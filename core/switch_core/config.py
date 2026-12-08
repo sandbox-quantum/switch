@@ -5,7 +5,7 @@ import uuid
 from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
 from cryptography import x509
@@ -19,7 +19,7 @@ from pydantic import (
     field_validator,
     model_validator,
 )
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 from switch_core.bridges.collaboration.inbound_limits import (
     DEFAULT_DOWNLOADS_AT_ONCE,
@@ -591,12 +591,21 @@ class SwitchConfig(BaseSettings):
     # lists. A slug not in the catalog, or a way its entry does not list, stops
     # the server; `core` without GATEWAY_PUBLIC_URL is a warning at startup,
     # and that service signs in through loopback where its entry lists it.
-    # Core's callback is registered with a vendor only where sign-ins use it,
-    # so naming `core` for a service whose client Core registers itself, or no
-    # longer naming it, registers a new client, and every connection to that
-    # service on this server must be reconnected once. Set the same value on
-    # every replica: they share one registered client per service.
+    # This names the way back for Switch Console's sign-ins only: one started
+    # in the gateway always comes back to Core's callback, which is registered
+    # wherever the entry lists `core` and GATEWAY_PUBLIC_URL is set. Set the
+    # same value on every replica: they share one registered client per
+    # service.
     service_sign_in_redirect: dict[str, _RedirectMode] = Field(default_factory=dict)
+    # Where the dashboard offers to sign in to a connector whose vendor
+    # admits this server's callback only once its admin approves it (Atlassian,
+    # Datadog) with a manual step: the vendor sends the browser to a loopback
+    # address, which the person pastes back. `auto` offers it except on a
+    # server whose GATEWAY_PUBLIC_URL is a loopback address (local
+    # development), whose own callback a vendor takes without approval. A
+    # server with no GATEWAY_PUBLIC_URL offers it, as its only web sign-in.
+    # `always` offers it everywhere, to try it.
+    service_manual_sign_in: Literal["auto", "always"] = "auto"
     # Whether a connector that takes a credential pasted in place of its
     # sign-in offers one that never expires (its catalog method says
     # `expires: never`, such as API and application keys), and hands it to
@@ -605,9 +614,32 @@ class SwitchConfig(BaseSettings):
     # way; a pasted credential its vendor ends (`expires: vendor`, a token
     # made with an end date) is offered either way. A never-expiring key can
     # only be revoked at the vendor: disconnecting or removing a grant
-    # forgets it in Switch but leaves it working. An `api_key` catalog entry
-    # stays refused either way.
-    allow_non_expiring_keys: bool = False
+    # forgets it in Switch but leaves it working. The same goes for an
+    # `api_key` catalog entry whose key its entry lets agents be handed (its
+    # token names a max_lifetime, as Marketo's does): off, it cannot be
+    # connected or granted. `true` allows them for every connector; a
+    # comma-separated list of connectors (`marketo`) only for those.
+    allow_non_expiring_keys: Annotated[bool | frozenset[str], NoDecode] = False
+
+    @field_validator("allow_non_expiring_keys", mode="before")
+    @classmethod
+    def _parse_allow_non_expiring_keys(cls, value: object) -> object:
+        if not isinstance(value, str):
+            return value
+        text = value.strip().lower()
+        if text in ("true", "1", "yes", "on"):
+            return True
+        if text in ("false", "0", "no", "off", ""):
+            return False
+        slugs = frozenset(part.strip() for part in text.split(",") if part.strip())
+        for slug in sorted(slugs):
+            if not _SERVICE_SLUG_RE.fullmatch(slug):
+                raise ValueError(
+                    "ALLOW_NON_EXPIRING_KEYS is true, false, or a comma-separated "
+                    f"list of connectors, not {slug!r}"
+                )
+        return slugs
+
     # Sets the Secure flag on the gateway's cookies (the switch_auth session
     # and the OIDC sign-in cookie), so they are never sent over plain HTTP.
     # Only a local stack served over http:// should turn it off.

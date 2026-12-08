@@ -290,8 +290,11 @@ only the sign-in's own token.
   one is refused (403 `forbidden`), and a connection made with one while it
   was on reads as `needs_reauthorization` (`method_not_offered`), is left out
   of a session's grants, and is refused at issue and grant time. A
-  never-expiring key can only be revoked at the vendor. An `api_key` entry
-  stays refused either way (`key_never_expires`).
+  never-expiring key can only be revoked at the vendor. The setting also
+  takes a comma-separated list of connectors (`marketo`), which allows such
+  keys for those alone. An `api_key` entry's key is handed to agents only
+  where the setting allows its connector and its entry gives it a
+  `max_lifetime`; otherwise it is refused (`key_never_expires`).
 - **Disconnecting** forgets the credential and says that only the vendor
   can revoke it.
 - **Switch Console** offers each method under the sign-in ("Use a token
@@ -355,6 +358,10 @@ catalog allows that it can:
   flow's code once; a page is shown only when the return cannot be verified
   or the consent was cancelled.
 
+A sign-in the gateway starts (`POST …/flows/web`) always comes back to Core's
+callback, so an entry signs in on the web wherever it lists `core` and the
+server has `GATEWAY_PUBLIC_URL`. The way back below is Console's.
+
 A deployment names the way back per service in `SERVICE_SIGN_IN_REDIRECT`, JSON
 such as `{"atlassian":"core"}`; a service it does not name comes back the first
 way its entry lists, which for an entry listing both is loopback. A slug not in
@@ -375,10 +382,15 @@ the MCP OAuth redirect URLs in Organization Settings), so that comes first; unti
 own error page, which never reaches Switch, and the start answers the callback
 (`callback_url`) for Console's Connect dialog to show under its spinner with
 the line "If <Service> shows an error, an admin must allow-list this URL at
-<Service>." Core's callback is registered only where sign-ins use it, so naming
-`core` for a service whose client Core registers, or no longer naming it,
+<Service>." Core's callback is registered wherever the entry lists it and the
+server has a public URL, beside Console's listener where the entry lists
+loopback, whichever way the server names: every vendor measured registers
+both (Atlassian, Bitbucket, Trello, Pendo, Datadog, Cloudflare, Notion, Sentry
+and Supabase, 2026-12-07), and those with an allow-list check it at sign-in,
+not at registration. Setting or removing `GATEWAY_PUBLIC_URL` therefore
 registers a new client at the next connect, and every connection to that
-service on the server reads as needing to reconnect, once. For a client the
+service on the server reads as needing to reconnect, once; naming a way back
+no longer does. For a client the
 operator registers, Connector apps lists the same addresses.
 
 Console's listener brings Console to the front as the code arrives, and
@@ -589,14 +601,16 @@ auth:
         label: Site
         secret: false
         choices: [example.com, eu.example.com]
+      # or a value held to a pattern (an account, a subdomain), in place of
+      # choices: `pattern: "[a-z0-9][a-z0-9-]{0,62}"`, matched in full
     identity:                   # checks the key, before anything is stored
-      method: GET               # or POST, with a JSON body
-      url: "https://api.{site}/me"          # a URL names only choices
+      method: GET               # or POST, with a JSON body or a form
+      url: "https://api.{site}/me"          # a URL names choices and patterns
       headers: { X-Api-Key: "{api_key}" }
       account_id: user.id       # optional: without it, the key's SHA-256
       label: user.email         # optional: without it, the name and choices
     help_url: https://docs.example.com/keys
-token: { kind: pass_through, max_lifetime: null }   # never handed to an agent
+token: { kind: pass_through, max_lifetime: null }   # null: never handed to an agent
 mcp:
   servers:
     - name: example
@@ -608,21 +622,36 @@ tools: { mode: pass_through }
 
 The loader refuses a template naming an unknown field, a URL naming a secret
 one, a server without headers, an entry naming `access` (a key reaches
-whatever its vendor let it), and a `max_lifetime` other than null.
+whatever its vendor let it), and a `max_lifetime` other than null or at most
+an hour.
 
-**A key is never handed to an agent.** It does not expire and only its vendor
-can revoke it, so whatever ran beside the agent could keep it for good, past a
-removed grant or a disconnect. The broker refuses to issue one (403
-`forbidden`), the services list marks it `key_never_expires`, and it can be
-neither connected nor granted; one already connected can be disconnected.
-What follows describes the connection as it was built, which stays in place
-for a later server-side use of the key.
+**A field held to a pattern** is typed freely, so a URL may hold it only where
+it can pick an account and never another host: as a whole host label followed
+by labels the template fixes (`https://{account}.example.com/...`, at least a
+domain and its suffix), or as a whole path segment (`.../v1/{database}/...`).
+The loader refuses it anywhere else: beside other text in a label or segment,
+in the domain itself, or in the query. Its pattern must compile and must not
+match an empty value. When someone connects, Core holds the value to the
+pattern in full and, whatever the pattern allows, to one DNS label where it is
+a host label and one unreserved path segment where it is a segment.
+
+**A key is handed to an agent only where the server allows it.** It does not
+expire and only its vendor can revoke it, so whatever ran beside the agent
+could keep it for good, past a removed grant or a disconnect. An entry whose
+`max_lifetime` is null never hands its key out. One whose `max_lifetime` is
+at most an hour (Marketo) hands it to the agent's session host where
+`ALLOW_NON_EXPIRING_KEYS` is `true` or names the connector; the host asks
+again within that hour, so a removed grant or a disconnect stops it there.
+Anywhere else the broker refuses to issue one (403 `forbidden`), the services
+list marks it `key_never_expires`, and it can be neither connected nor
+granted; one already connected can be disconnected.
 
 - **Connecting.** Switch Console shows the entry's fields (the services list
   carries them as `key`) and sends them to
   `PUT /gateway/service-connections/{service}/key`. Core holds each field to
-  the entry (a choice among its choices, a secret one printable line without
-  spaces), makes the identity call, and stores the fields encrypted only when
+  the entry (a choice among its choices, a pattern field to its pattern and
+  its place in the URL, a secret one printable line without spaces), makes
+  the identity call, and stores the fields encrypted only when
   the vendor accepts them; a refusal names the fields to check. One account
   is linked to one person in a workspace, as for a sign-in. Re-pasting
   replaces the key in place, keeping the grants.
@@ -640,9 +669,11 @@ for a later server-side use of the key.
 Datadog was the first entry built this way. Its remote MCP server takes an
 API key and an application key in headers named with underscores
 (`DD_API_KEY`, `DD_APPLICATION_KEY`), unlike its REST API's hyphens. Refused
-with every key, it now signs in instead (see [Datadog](#datadog)), and no
-shipped entry is connected with a key; the key tests run against an entry of
-their own.
+with every key, it now signs in instead (see [Datadog](#datadog)). Marketo is
+the shipped entry connected with a key: Adobe's MCP server takes the client
+ID, client secret and Munchkin ID in three headers, and the identity call
+POSTs a form to the instance's `identity/oauth/token`, so the secret stays
+out of URLs.
 
 ## Adding a connector
 
@@ -661,8 +692,9 @@ one of three shapes. Pick the first that fits:
 2. **A command-line tool with OAuth** (Google Workspace): `adapter: oauth` with
    `cli`, a pinned release per platform with its SHA-256, and the allow and
    deny lists that keep it to the vendor's own commands.
-3. **A key**: `adapter: api_key`, above, with `mcp` or `cli`. Such an entry
-   is refused today, since a key is never handed to an agent.
+3. **A key**: `adapter: api_key`, above, with `mcp` or `cli`. Its key reaches
+   agents only where `ALLOW_NON_EXPIRING_KEYS` allows the connector and the
+   entry gives it a `max_lifetime` of at most an hour.
 
 Then:
 

@@ -205,6 +205,34 @@ describe("a connector's page", () => {
     expect(await screen.findByText("Connected Datadog.")).toBeTruthy();
   });
 
+  it("names the saved keys in one line, and replaces them from the page's actions", async () => {
+    signedIn();
+    server(
+      serviceConnection({
+        slug: "marketo",
+        name: "Marketo",
+        auth_type: "api_key",
+        status: "active",
+        can_revoke: true,
+        method: "keys",
+        key: {
+          fields: [
+            { name: "munchkin_id", label: "Munchkin ID", secret: false, help: null, choices: null },
+            { name: "client_id", label: "Client ID", secret: true, help: null, choices: null },
+            { name: "client_secret", label: "Client secret", secret: true, help: null, choices: null },
+          ],
+          help_url: null,
+        },
+      }),
+    );
+    renderPage("marketo");
+
+    expect(await screen.findByText("Client ID and Client secret saved. Switch never shows them again.")).toBeTruthy();
+    expect(screen.queryByRole("textbox")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Replace keys" }));
+    expect(await screen.findByRole("dialog")).toBeTruthy();
+  });
+
   it("says the organization turned it off, and only its admins can change that", async () => {
     signedIn({ admin: true, orgAdmin: true });
     server(
@@ -760,6 +788,7 @@ describe("connecting from a connector's page", () => {
   afterEach(() => {
     cleanup();
     vi.unstubAllGlobals();
+    sessionStorage.clear();
     assign.mockClear();
     Object.defineProperty(window, "location", { configurable: true, writable: true, value: originalLocation });
   });
@@ -865,6 +894,137 @@ describe("connecting from a connector's page", () => {
     renderPage("example", null, "?sign_in=flow-1");
 
     expect(await screen.findByText(/already linked to another Switch user/)).toBeTruthy();
+  });
+
+  const allowList = {
+    admin: "An Example admin",
+    steps: "In Example, open Settings and add Switch's address.",
+    docs: "https://docs.example.test/allow",
+    callback_url: "https://switch.example.test/gateway/service-connections/example/flows/callback",
+  };
+
+  it("offers a manual step or a direct sign-in, with the admin's steps on request", async () => {
+    signedIn();
+    server(serviceConnection({ web_sign_in: true, manual_sign_in: true, web_allow_list: allowList }), [], null, {
+      "POST /service-connections/example/flows/web": { id: "flow-1", url: "https://switch.example.test/authorize?state=flow-1" },
+    });
+    renderPage();
+
+    fireEvent.click(await screen.findByRole("button", { name: /^Connect / }));
+    const dialog = await screen.findByRole("dialog", { name: "Connect Example" });
+    expect((within(dialog).getByRole("radio", { name: /Sign in with a manual step/ }) as HTMLInputElement).checked).toBe(true);
+    expect(within(dialog).getByRole("link", { name: "Connect in Switch Console" }).getAttribute("href")).toMatch(
+      /^switchdash:\/\/open\/connections\?server=.*&workspace=t1$/,
+    );
+    expect(within(dialog).queryByLabelText("Switch's address")).toBeNull();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Admin approval instructions" }));
+    expect((within(dialog).getByLabelText("Switch's address") as HTMLInputElement).value).toBe(allowList.callback_url);
+    expect(within(dialog).getByRole("link", { name: "Example's instructions" }).getAttribute("href")).toBe(allowList.docs);
+
+    fireEvent.click(within(dialog).getByRole("radio", { name: /Sign in directly/ }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Sign in at Example" }));
+    await waitFor(() => expect(assign).toHaveBeenCalledWith("https://switch.example.test/authorize?state=flow-1"));
+  });
+
+  it("connects with the address pasted back from a manual step", async () => {
+    signedIn();
+    const calls = server(serviceConnection({ manual_sign_in: true }), [], null, {
+      "POST /service-connections/example/flows/paste": { id: "flow-7", url: "https://vendor.example.test/authorize?state=flow-7" },
+      "POST /service-connections/example/flows/flow-7/paste": { status: "connected" },
+    });
+    renderPage();
+
+    fireEvent.click(await screen.findByRole("button", { name: /^Connect / }));
+    const choose = await screen.findByRole("dialog", { name: "Connect Example" });
+    expect((within(choose).getByRole("radio", { name: /Sign in directly/ }) as HTMLInputElement).disabled).toBe(true);
+    fireEvent.click(within(choose).getByRole("button", { name: "Sign in at Example" }));
+
+    const step = await screen.findByText("Complete these three steps to connect your account.").then(() => screen.getByRole("dialog"));
+    expect(within(step).getByRole("link", { name: /Sign in to Example/ }).getAttribute("href")).toBe(
+      "https://vendor.example.test/authorize?state=flow-7",
+    );
+    expect(assign).not.toHaveBeenCalled();
+    fireEvent.change(within(step).getByLabelText("Paste the address"), {
+      target: { value: "http://127.0.0.1:39231/callback?code=abc&state=flow-7" },
+    });
+    fireEvent.click(within(step).getByRole("button", { name: "Connect" }));
+
+    expect(await screen.findByText("Example is connected.")).toBeTruthy();
+    const pasted = calls.find((call) => call.method === "POST" && call.path.endsWith("/flow-7/paste"));
+    expect(pasted?.body).toEqual({ address: "http://127.0.0.1:39231/callback?code=abc&state=flow-7" });
+  });
+
+  it("comes back to the paste step after a reload, until it is closed", async () => {
+    signedIn();
+    server(serviceConnection({ manual_sign_in: true }), [], null, {
+      "POST /service-connections/example/flows/paste": { id: "flow-7", url: "https://vendor.example.test/authorize?state=flow-7" },
+    });
+    renderPage();
+    fireEvent.click(await screen.findByRole("button", { name: /^Connect / }));
+    fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Sign in at Example" }));
+    await screen.findByText("Complete these three steps to connect your account.").then(() => screen.getByRole("dialog"));
+
+    cleanup();
+    renderPage();
+    const step = await screen.findByText("Complete these three steps to connect your account.").then(() => screen.getByRole("dialog"));
+    expect(within(step).getByRole("link", { name: /Sign in to Example/ }).getAttribute("href")).toBe(
+      "https://vendor.example.test/authorize?state=flow-7",
+    );
+    fireEvent.click(within(step).getByRole("button", { name: "Cancel" }));
+
+    cleanup();
+    renderPage();
+    await screen.findByRole("button", { name: /^Connect / });
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  async function pasteInto(reply: Reply) {
+    signedIn();
+    server(serviceConnection({ manual_sign_in: true }), [], null, {
+      "POST /service-connections/example/flows/paste": { id: "flow-7", url: "https://vendor.example.test/authorize?state=flow-7" },
+      "POST /service-connections/example/flows/flow-7/paste": reply,
+    });
+    renderPage();
+
+    fireEvent.click(await screen.findByRole("button", { name: /^Connect / }));
+    fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Sign in at Example" }));
+    const step = await screen.findByText("Complete these three steps to connect your account.").then(() => screen.getByRole("dialog"));
+    fireEvent.change(within(step).getByLabelText("Paste the address"), { target: { value: "127.0.0.1:39231/x?code=a" } });
+    fireEvent.click(within(step).getByRole("button", { name: "Connect" }));
+    return step;
+  }
+
+  it("asks to start again when a pasted sign-in has ended", async () => {
+    const step = await pasteInto(
+      new Reply(410, { detail: "This sign-in has ended. It expired, was declined, or a newer one replaced it. Start again." }),
+    );
+    expect(await within(step).findByText(/This sign-in has ended/)).toBeTruthy();
+    expect(within(step).getByRole("button", { name: "Start again" })).toBeTruthy();
+  });
+
+  it("says why the vendor refused, and asks to start again, rather than wait for another paste", async () => {
+    const step = await pasteInto(new Reply(410, { detail: "Example sign-in was cancelled." }));
+    expect(await within(step).findByText("Example sign-in was cancelled.")).toBeTruthy();
+    expect(within(step).getByRole("button", { name: "Start again" })).toBeTruthy();
+  });
+
+  it("keeps the paste step open for another try when only the address was wrong", async () => {
+    const step = await pasteInto(new Reply(400, { detail: "That isn't the address Example sent you to." }));
+    expect(await within(step).findByText("That isn't the address Example sent you to.")).toBeTruthy();
+    expect(within(step).queryByRole("button", { name: "Start again" })).toBeNull();
+  });
+
+  it("says again what the vendor's admin must allow when a sign-in fails", async () => {
+    signedIn();
+    server(serviceConnection({ web_sign_in: true, web_allow_list: allowList }), [], null, {
+      "GET /service-connections/example/flows/flow-1": { status: "pending", account: null, error: null, warning: null },
+      "DELETE /service-connections/example/flows/flow-1": {},
+    });
+    renderPage("example", null, "?sign_in=flow-1");
+
+    expect(await screen.findByText("The Example sign-in didn't finish. Connect again.")).toBeTruthy();
+    expect(screen.getByText(/An Example admin must allow Switch's address/)).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Open Switch Console" })).toBeTruthy();
   });
 
   it("says a sign-in that never came back didn't finish, and one that expired has", async () => {

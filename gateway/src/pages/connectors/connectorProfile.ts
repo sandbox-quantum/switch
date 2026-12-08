@@ -50,12 +50,12 @@ export type ConnectWay = "key" | "web" | "paste" | "console";
 export function connectWay(
   connection: Pick<
     ServiceConnection,
-    "enabled" | "auth_type" | "workspace_enabled" | "connectable" | "web_sign_in" | "paste"
+    "enabled" | "auth_type" | "workspace_enabled" | "connectable" | "web_sign_in" | "manual_sign_in" | "paste"
   >,
 ): ConnectWay | null {
   if (!connection.enabled || !connection.workspace_enabled || !connection.connectable) return null;
   if (connection.auth_type === "api_key") return "key";
-  if (connection.web_sign_in) return "web";
+  if (connection.web_sign_in || connection.manual_sign_in) return "web";
   return connection.paste.length > 0 ? "paste" : "console";
 }
 
@@ -127,6 +127,13 @@ export const CONNECT_CHOICES: Record<string, { signIn: ConnectChoice; token: Con
 export const CONSOLE_SIGN_IN_NOTE =
   "To sign in with your account instead, connect it from Switch Console on your computer.";
 
+/** A Switch Console link to its Connectors, in the workspace the dashboard
+ * is showing, on the Switch the dashboard belongs to. */
+export function consoleConnectorsLink(workspaceId: string, origin: string): string {
+  const query = new URLSearchParams({ server: origin, workspace: workspaceId });
+  return `switchdash://open/connections?${query.toString()}`;
+}
+
 /** On the card of a connector whose sign-in can only finish in Switch Console. */
 export const CONSOLE_CONNECT_CARD = "Connect in Switch Console.";
 
@@ -137,7 +144,7 @@ export const CONSOLE_CONNECT_NOTE =
 export function brokenLine(
   connection: Pick<
     ServiceConnection,
-    "status" | "auth_type" | "web_sign_in" | "method" | "reconnect_code" | "reconnect_reason"
+    "status" | "auth_type" | "web_sign_in" | "manual_sign_in" | "method" | "reconnect_code" | "reconnect_reason"
   >,
 ): string | null {
   if (connection.status === "active" || connection.status === "not_connected") return null;
@@ -153,7 +160,7 @@ export function brokenLine(
         ? "Its token needs replacing before agents can use it again."
         : "Its keys need replacing before agents can use them again.")
     );
-  return connection.web_sign_in
+  return connection.web_sign_in || connection.manual_sign_in
     ? "It needs a fresh sign-in before agents can use it again."
     : "It needs a fresh sign-in, from Switch Console, before agents can use it again.";
 }

@@ -47,6 +47,7 @@ from switch_core.gateway.cloud_controllers import (
     start_stalled,
     start_summary,
     waiting_for_room,
+    wake_controller_machine,
     workspace_reported,
 )
 from switch_core.gateway.dependencies import (
@@ -594,6 +595,30 @@ async def _ensure_for(
     return await machine_summary(session, machine, workspace)
 
 
+@router.post("/wake")
+async def wake(
+    user: Annotated[User, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> dict:
+    """The owner came back to an app (a window took focus, a page loaded):
+    their machine in the bound workspace, woken if it was put to sleep when
+    idle and kept awake otherwise, as a message to one of its agents would
+    (`wake_controller_machine`). A machine they stopped, or one paused,
+    turned off, retained or on its way out, is left as it is. `machine` is
+    null when they have none here, or none enrolled yet."""
+    machine = await CloudMachineStore().live_for(session, user.id, require_tenant_id())
+    workspace = None if machine is None else await workspace_on(session, machine.id)
+    if workspace is None or workspace.controller_id is None:
+        return {"machine": None}
+    woken = await wake_controller_machine(
+        session, workspace.controller_id, datetime.now(UTC), "returned"
+    )
+    await session.commit()
+    if woken is None:
+        return {"machine": None}
+    return {"machine": await machine_summary(session, woken, workspace)}
+
+
 @router.get("/{machine_id}")
 async def status(
     machine_id: str,
@@ -656,8 +681,14 @@ async def lifecycle(
         # was started over already, so there is nothing more to do.
         await session.commit()
         return {"machine": await machine_summary(session, machine, workspace)}
+    # One revision on from what the caller saw is taken in two cases: the
+    # sweep put it to sleep since, or (for Start) something started it since,
+    # as its owner coming back does (`wake`). That Start then has nothing left
+    # to do and says so, where a refusal would read as the box not starting.
+    one_on = machine.revision == body.revision + 1
+    started_since = body.action == "start" and machine.desired_state == "running"
     if machine.revision != body.revision and not (
-        idle_sleeping(machine) and machine.revision == body.revision + 1
+        one_on and (idle_sleeping(machine) or started_since)
     ):
         raise refusal(route, "revision_mismatch", 409, "revision mismatch")
     retrying_retire = (

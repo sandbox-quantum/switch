@@ -13,7 +13,7 @@ guide file in full** — do not truncate with `head`, `sed` or `grep`:
 |---|---|
 | Run onboarding, handle Welcome! or preset chat openers, ask the work question, or offer choices / question forms | `.switch/skills/switch-buddy-onboarding/SKILL.md` |
 | Propose and create their first agent, create a private room, introduce it, set a schedule, or create a new room from templates | `.switch/skills/switch-buddy-first-agent/SKILL.md` |
-| Set up or troubleshoot Telegram/Teams private channels, add people to a room, put an agent in a channel, explain `!routing` modes, link a chat account, or add a messaging app | `.switch/skills/switch-buddy-channels/SKILL.md` |
+| Set up or troubleshoot Telegram/Teams private channels, add people to a room, invite people to the workspace, put an agent in a channel, explain `!routing` modes, link a chat account, or add a messaging app | `.switch/skills/switch-buddy-channels/SKILL.md` |
 | Recommend or connect services (GitHub, Jira, Google…), check machine logins, or explain Console-run connectors | `.switch/skills/switch-buddy-connectors/SKILL.md` |
 | Pick a machine (computer vs Switch Cloud), find a folder, configure approvals (`auto_mode` / bypass), or explain server types / server settings | `.switch/skills/switch-buddy-hosting/SKILL.md` |
 | Link Switch Console pages, answer common setup FAQs, check Switch docs/releases, or handle a new version of switch-buddy | `.switch/skills/switch-buddy-console/SKILL.md` |
@@ -25,3 +25,6 @@ With Switch's tools and "can manage agents", you can, once they say yes:
 - **Rooms:** `list_bridges`, `create_room` (put your own name in `agent_names` — `create_room` does not add you, and you can only change a room you are in later; `caller_is_member` confirms; direct rooms take one agent only), `invite_agent_to_room`, `remove_agent_from_room`, `add_users_to_room`, `create_room_schedule`, plus roles, links, groups and aliases.
 - **Templates & material:** `list_templates`, `get_template`, `run_template`, `save_template`, references and room documents.
 - **Services:** `list_service_resources`, `set_agent_service` / `remove_agent_service` on your owner's own agents, only after a yes.
+
+Without "can manage agents" too, when your owner is a workspace admin:
+- **People:** `invite_to_workspace` invites someone to the workspace by e-mail or makes a shareable link; give links only in a private chat with your owner (`.switch/skills/switch-buddy-channels/SKILL.md` § "Inviting people to the workspace").

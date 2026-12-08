@@ -21,33 +21,32 @@ export type MachinePresentation = {
 };
 
 /**
- * What of a Switch Cloud machine says whether it rests: both apps' copies of
- * the server's machine carry these. `start.kind` is `first` until a box has
- * ever been ready.
+ * What telling a machine asleep or waking needs of it. Looser than
+ * `CloudMachine` (plain strings), so Switch Console's own machine type, read
+ * from the wire, is taken as it is.
  */
-export type RestingFields = Pick<
+export type MachineAtRest = Pick<
   CloudMachine,
-  | 'state'
-  | 'desired_state'
-  | 'sleeping'
-  | 'stopped_by_admin'
-  | 'error_code'
-  | 'retain_until'
-  | 'backend'
-> & { start?: { kind: string } | null };
+  'sleeping' | 'stopped_by_admin' | 'error_code' | 'retain_until'
+> & {
+  state: string;
+  desired_state: string;
+  backend?: string;
+  start?: { kind: string; waiting_for_room?: boolean } | null;
+};
 
-function isRetained(machine: RestingFields): boolean {
+function isRetained(machine: MachineAtRest): boolean {
   return (
     machine.desired_state === 'retained' ||
     (machine.state === 'retained' && machine.desired_state !== 'running')
   );
 }
 
-function isBox(machine: RestingFields): boolean {
+function isBox(machine: MachineAtRest): boolean {
   return machine.backend === 'box';
 }
 
-function isBeingDeleted(machine: RestingFields, now: number): boolean {
+function isBeingDeleted(machine: MachineAtRest, now: number): boolean {
   if (machine.state === 'error' && machine.error_code === 'machine_needs_attention') return false;
   return (
     machine.state === 'deleting' ||
@@ -58,7 +57,7 @@ function isBeingDeleted(machine: RestingFields, now: number): boolean {
   );
 }
 
-export function isMachineAsleep(machine: RestingFields, now: number): boolean {
+export function isMachineAsleep(machine: MachineAtRest, now: number): boolean {
   return (
     machine.sleeping &&
     !isAdminStopped(machine) &&
@@ -68,8 +67,39 @@ export function isMachineAsleep(machine: RestingFields, now: number): boolean {
   );
 }
 
-function isAdminStopped(machine: RestingFields): boolean {
+function isAdminStopped(machine: MachineAtRest): boolean {
   return machine.stopped_by_admin;
+}
+
+/**
+ * Switch Cloud at rest, the one rule Switch Console's sidebar and the
+ * dashboard both tell it by: `asleep` after its idle time, `waking` once a
+ * box was asked to run again and until it is ready, null otherwise (awake,
+ * stopped by its owner or an administrator, in error, put away, being
+ * deleted, or no machine).
+ *
+ * A first start, a box waiting for room, and a v1 machine's boot are not a
+ * wake: they take minutes, not the half minute a wake does. `start` is said
+ * only once the box is on its way up, so a box asked to run with none said
+ * is a wake all the same.
+ */
+export type CloudRest = 'asleep' | 'waking' | null;
+
+export function cloudRest(machine: MachineAtRest | undefined, now: number): CloudRest {
+  if (machine === undefined) return null;
+  if (isMachineAsleep(machine, now)) return 'asleep';
+  if (
+    machine.backend === 'box' &&
+    machine.desired_state === 'running' &&
+    machine.state !== 'ready' &&
+    machine.state !== 'error' &&
+    !isAdminStopped(machine) &&
+    !isBeingDeleted(machine, now) &&
+    machine.start?.kind !== 'first' &&
+    !machine.start?.waiting_for_room
+  )
+    return 'waking';
+  return null;
 }
 
 /**
@@ -77,19 +107,20 @@ function isAdminStopped(machine: RestingFields): boolean {
  * `asleep` after it went idle (the next message wakes it), `put-away` for a
  * box put away unused (Start brings it back), `retained` for a v1 machine
  * put away with no agents left (its files kept for now), `stopped` by its
- * owner, `starting` on a box's first start and `waking` on any other. Red is
+ * owner, `waking` for a wake as `cloudRest` tells one, and `starting` for a
+ * first start, a box waiting for room or a v1 machine's boot. Red is
  * for what is left: an error, an administrator's stop, deletion.
  */
 export type MachineRest = 'asleep' | 'put-away' | 'retained' | 'stopped' | 'starting' | 'waking';
 
-export function cloudMachineRest(machine: RestingFields, now: number): MachineRest | null {
+export function cloudMachineRest(machine: MachineAtRest, now: number): MachineRest | null {
   if (isAdminStopped(machine) || isBeingDeleted(machine, now) || machine.state === 'error')
     return null;
   if (isRetained(machine)) return isBox(machine) ? 'put-away' : 'retained';
   if (isMachineAsleep(machine, now)) return 'asleep';
   if (machine.desired_state === 'stopped') return 'stopped';
   if (machine.desired_state === 'running' && machine.state !== 'ready')
-    return machine.start?.kind === 'first' ? 'starting' : 'waking';
+    return cloudRest(machine, now) === 'waking' ? 'waking' : 'starting';
   return null;
 }
 
@@ -101,7 +132,7 @@ export function cloudMachineRest(machine: RestingFields, now: number): MachineRe
  */
 export function deviceRest(
   device: { id: string; state: string },
-  machines: readonly (RestingFields & { controller_id: string | null })[] | null | undefined,
+  machines: readonly (MachineAtRest & { controller_id: string | null })[] | null | undefined,
   now: number
 ): MachineRest | null {
   if (device.state === 'online' || device.state === 'revoked' || !machines) return null;

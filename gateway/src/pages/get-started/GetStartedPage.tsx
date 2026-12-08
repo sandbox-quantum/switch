@@ -8,10 +8,13 @@ import {
   ProviderActionPanel,
   ProviderChoiceCard,
 } from "@switch-console/chat-ui/components/provider-choice";
+import { SetupChecklist } from "@switch-console/chat-ui/components/setup-checklist";
 import {
-  SetupChecklist,
-  type SetupStageState,
-} from "@switch-console/chat-ui/components/setup-checklist";
+  browserSignInAccount,
+  buddySetupLines,
+  buddySetupStages,
+  buddySignInTurn,
+} from "@switch-console/chat-ui/model/buddy-setup";
 import type { BrowserSignInState } from "@switch-console/chat-ui/contracts/machine-logins";
 import { failureText } from "@switch-console/chat-ui/model/failures";
 import {
@@ -20,6 +23,7 @@ import {
   RemoveOpenAiKeyDialog,
 } from "@switch-console/chat-ui/components/openai-key-panel";
 import { GiveMachineLogin } from "@switch-console/chat-ui/components/give-machine-login";
+import { isOpenCodeKey, OpenCodeKeySteps } from "@switch-console/chat-ui/components/opencode-key-steps";
 import {
   type LoginKind,
   type LoginKindOption,
@@ -1239,17 +1243,21 @@ function LoginForm({
           options={kinds}
         />
       )}
-      <p className="text-xs text-foreground-muted">
-        <WithCode
-          text={
-            browser
-              ? `Sign in with your ${account} account`
-              : vertex
-              ? `${name} signs in to Google Vertex AI. Pick the JSON key of a service account that can use only Vertex AI (roles/aiplatform.user), or the sign-in \`gcloud auth application-default login\` writes.`
-              : loginHint(provider, name, shown.value, "key")
-          }
-        />
-      </p>
+      {isOpenCodeKey(provider, shown.value) ? (
+        <OpenCodeKeySteps />
+      ) : (
+        <p className="text-xs text-foreground-muted">
+          <WithCode
+            text={
+              browser
+                ? `Sign in with your ${account} account`
+                : vertex
+                ? `${name} signs in to Google Vertex AI. Pick the JSON key of a service account that can use only Vertex AI (roles/aiplatform.user), or the sign-in \`gcloud auth application-default login\` writes.`
+                : loginHint(provider, name, shown.value, "key")
+            }
+          />
+        </p>
+      )}
       {browser ? null : vertex ? (
         <>
           <div className="flex gap-2">
@@ -1283,7 +1291,7 @@ function LoginForm({
           type="password"
           aria-label={shown.label}
           autoFocus
-          placeholder={shown.label}
+          placeholder={isOpenCodeKey(provider, shown.value) ? "oc_sk_…" : shown.label}
           autoComplete="off"
           className={INPUT_CLASS}
           value={credential}
@@ -1574,8 +1582,6 @@ function SettingUpPage({
   }, [up, providerReady, controller, provider, person, onCreated, attempt, step]);
 
   const stage = !up ? 0 : !providerReady ? 1 : 2;
-  const stateOf = (index: number): SetupStageState =>
-    index < stage ? "done" : index === stage ? "current" : "next";
   const stoppedByAdmin = !useLocal && machine?.stopped_by_admin === true;
   const deviceError = stoppedByAdmin
     ? `A Switch administrator stopped ${deviceName}. Contact them to have it released.`
@@ -1592,14 +1598,16 @@ function SettingUpPage({
 
   const waitingToStart = !deviceError && !error && !readError && login === "browser" && !up;
   const takingLong = !deviceError && !error && !readError && !waitingToStart && long;
-  const lines = done
-    ? ["Everything is set up, let’s start!"]
-    : [
-        `Great choice! I’m setting myself up on ${deviceName} with ${name}.`,
-        ...(signInId !== null ? [`I need my own ${name} sign-in. Open the page and sign in for me:`] : []),
-        ...(waitingToStart ? [`Waiting for ${deviceName} to start… I’ll open the sign-in here once it’s up.`] : []),
-        ...(takingLong ? ["Still on it: the first setup can take a few minutes."] : []),
-      ];
+  const signInTurn = buddySignInTurn(signInId === null ? null : signInState);
+  const lines = buddySetupLines({
+    done,
+    deviceName,
+    providerName: name,
+    account: browserSignInAccount(provider, name),
+    signIn: signInTurn,
+    waitingToStart,
+    takingLong,
+  });
 
   return (
     <BuddyFrame
@@ -1659,17 +1667,19 @@ function SettingUpPage({
           <SetupChecklist
             title="Setting up switch-buddy…"
             showTitle={false}
-            stages={[
-              { label: stageLabel, state: stateOf(0) },
-              { label: `Connecting ${name}`, state: stateOf(1) },
-              { label: "Finalizing your buddy", state: stateOf(2) },
-            ]}
+            stages={buddySetupStages({
+              deviceLabel: stageLabel,
+              providerName: name,
+              stage,
+              yourTurn: signInTurn === "copy-code" || signInTurn === "sign-in",
+            })}
             note={null}
           />
           {signInId !== null && (
             <div className="border-t border-black/10 pt-5 dark:border-white/10">
               <QueryClientProvider client={providersQueryClient}>
                 <BrowserSignInPanel
+                  key={signInId}
                   machineName={deviceName}
                   provider={provider}
                   providerName={name}

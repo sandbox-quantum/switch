@@ -53,6 +53,61 @@ version of their own to them without also giving them a release of their own.
 ### [Unreleased]
 
 #### Added
+- **Marketo connector.** Connect Marketo with a LaunchPoint custom service's
+  client ID and secret and the instance's Munchkin ID. Switch checks them with
+  Marketo, stores them encrypted, and hands them to each granted agent's session
+  host, which sends them to Adobe's MCP server in headers and hides them from
+  the agent. Agents act as the API-only user, not as the person. The credentials
+  never expire and only Marketo can revoke them, so Marketo is offered only
+  where `ALLOW_NON_EXPIRING_KEYS` allows it. Adobe's MCP server answers only
+  instances Adobe has enabled for it.
+- **`ALLOW_NON_EXPIRING_KEYS` takes a list of connectors.** Besides `true` and
+  `false`, it accepts a comma-separated list of connector slugs (`marketo`),
+  which allows never-expiring keys for those connectors alone; Datadog's API
+  and application keys stay refused unless `datadog` is named. A slug the
+  catalog does not have stops the server at startup. In the Helm chart,
+  `switchCore.allowNonExpiringKeys` takes a list too. A chart from before this
+  release reads any non-empty value as `true`.
+- **A sleeping cloud box wakes when its owner comes back.** Opening the
+  dashboard, coming back to its tab, or clicking or typing in it wakes the
+  person's Switch Cloud box in that workspace if it slept after its idle
+  time, and keeps an awake one from sleeping, at most once a minute
+  (`POST /gateway/hosted-machines/wake`). A page left open with nobody at it
+  does neither. Before, only a message to one of its agents woke it. A box
+  its owner stopped, or one paused, turned off, retained or being deleted,
+  is left as it is. AI providers says "Asleep" or "Waking up" for it, not
+  "Offline". A Start sent from a page that still showed the box asleep is
+  taken once the box was woken, where it was refused as a revision mismatch.
+- **Connectors that signed in only through Switch Console connect from the
+  dashboard too.** Atlassian, Bitbucket, Cloudflare, Datadog, Notion, Pendo,
+  Sentry, Supabase and Trello now connect from Connectors in the browser on a
+  server with `GATEWAY_PUBLIC_URL`, and still connect from Switch Console as
+  before. A sign-in started in the browser comes back to the server's callback,
+  `<GATEWAY_PUBLIC_URL>/gateway/service-connections/<service>/flows/callback`;
+  one started in Console comes back to Console unless
+  `SERVICE_SIGN_IN_REDIRECT` names `core` for the service. Atlassian and
+  Bitbucket take the server's callback only once an admin of the person's
+  Atlassian site allows it, Trello only where its organization's admin has
+  not limited the Atlassian MCP server's allowed domains, Pendo once an organization admin approves the
+  server's host under OAuth approvals, and Datadog once an organization admin
+  adds the callback to the MCP OAuth redirect URLs; until then the browser
+  sign-in stops at the vendor's own error page, and Console's keeps working.
+  On a server with `GATEWAY_PUBLIC_URL`, Switch registers a new client with
+  each of these vendors at the next connect, so existing connections to them
+  read as needing to reconnect, once.
+- **The dashboard says what a vendor's admin must allow before connecting.**
+  Connect on Atlassian, Bitbucket, Pendo or Datadog first shows who must allow
+  Switch's address at the vendor, where they do it, a link to the vendor's
+  instructions, and the server's callback to copy, with "Continue to <name>".
+  A sign-in that fails or doesn't come back shows the same steps. Both offer
+  connecting from Switch Console instead, which needs no admin step, with a
+  link that opens Console's Connectors.
+- **Connect Atlassian, Bitbucket, Pendo or Datadog from the dashboard without
+  the vendor's admin.** Connect offers a sign-in with a manual step beside the
+  direct one: the vendor sends the browser to an address on the person's own
+  computer, which they copy back into Switch. A server at a loopback address
+  (local development) offers only the direct sign-in, which the vendor takes
+  there without approval; `SERVICE_MANUAL_SIGN_IN=always` offers both.
 - **Invite links for organizations whose members come from WorkOS.** An org
   admin can make one link for several people: Invite users › Get a shareable
   link, in an organization kept in WorkOS, makes a link that adds whoever
@@ -362,6 +417,13 @@ version of their own to them without also giving them a release of their own.
   breaker staying open and auto-route left turned off.
 
 #### Changed
+- **The dashboard's provider sign-in says when it's your turn.** Get started
+  on Switch Cloud stops the checklist on "Sign in to <provider> · your turn"
+  while the sign-in waits on the person, and the browser sign-in (Get started
+  and AI providers) is numbered steps: the code to type there first, then the
+  page, and the page's address with Copy link for another browser or
+  computer. The OpenCode Go key form links to the OpenCode console and walks
+  through making a personal API key.
 - **The license-first refusal is coded.** Creating an organization before
   accepting the license answers 409 with `code: "license_first"` beside the
   sentence in `detail`, so a client can show the license instead of the
@@ -785,6 +847,11 @@ version of their own to them without also giving them a release of their own.
   already refuse it.
 
 #### Fixed
+- **Removing access to Datadog's API and application keys no longer gives
+  them an end date.** Removing a grant, or switching Datadog off, said the
+  Datadog token "remains valid until" an hour later; keys never expire, so it
+  now says they stay valid in Datadog. Disconnecting them, or replacing them
+  with a token or a sign-in, says only to revoke them in Datadog.
 - **A generic OIDC callback hands Switch Console only its own sign-in.** The
   login keeps its state in the session, and a stale callback (an older tab, a
   second sign-in in the same browser) no longer reaches the Console waiting on
@@ -6221,6 +6288,22 @@ version of their own to them without also giving them a release of their own.
 
 #### Added
 
+- **Connect Marketo.** Connectors offers Marketo where the server allows it,
+  with a form for the Munchkin ID, client ID and client secret. Connecting says
+  the credentials do not expire and are passed to each granted agent's device,
+  hidden from the agent; adding an agent says agents share an integration
+  identity in Marketo; disconnecting says to reset the client secret in
+  Marketo to invalidate them. A refusal the server explains is shown without
+  its HTTP status.
+- **Switch Cloud wakes when you come back, and says when it sleeps.**
+  Opening Switch Console, bringing its window back, or clicking or typing in
+  it wakes your sleeping Switch Cloud box (at most once a minute), whichever
+  sidebar tab or view is showing. While it sleeps or wakes, the
+  sidebar says "Switch Cloud is asleep" or "Switch Cloud is waking up" above
+  your agents, and its agents show a moon instead of a red cloud, so they
+  don't read as broken. Before, a sleeping box showed its agents offline
+  until one of them was sent a message.
+
 - **Sign a machine's provider in with a browser.** Giving a machine (a Switch
   Cloud machine included) a provider login now offers "Sign in with browser"
   first where the machine's controller can run one, so a login no longer needs
@@ -6345,6 +6428,19 @@ version of their own to them without also giving them a release of their own.
   it should ask.
 
 #### Changed
+
+- **Signing a provider in through a browser says when it's your turn.**
+  Setting switch-buddy up on Switch Cloud now stops the checklist on "Sign in
+  to <provider> · your turn" (a still icon with a slow, muted pulse, still
+  under reduced motion) instead of spinning, and buddy says what to do. The
+  sign-in is numbered steps: with a code to type there (Codex, OpenCode) the
+  code comes first, and Copy code & open sign-in page copies it and opens the
+  page, which no longer opens by itself before the code is seen. The page's
+  address shows beneath with Copy link, to finish signing in from another
+  browser or computer. The same steps are used when giving a machine a login.
+- **The OpenCode Go key form says how to make the key.** It links to the
+  OpenCode console and walks through making a personal API key, which every
+  OpenCode Go plan accepts.
 
 - **Linking a chat account says it worked and stays open.** Once the account
   confirms, the link dialog and the sign-in walk-through's link step show a

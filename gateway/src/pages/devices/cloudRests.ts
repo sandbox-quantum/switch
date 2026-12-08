@@ -1,4 +1,4 @@
-import { type MachineRest, type RestingFields, deviceRest } from "@switch-console/chat-ui/model/cloud-machine-state";
+import { type MachineRest, type MachineAtRest, deviceRest } from "@switch-console/chat-ui/model/cloud-machine-state";
 import { useQuery } from "@tanstack/react-query";
 import { useCallback } from "react";
 import type { AgentListEntry } from "../../data/api";
@@ -62,7 +62,7 @@ export function withListedRests(
   devices: readonly Pick<WorkspaceDevice, "id" | "cloud_rest">[] | undefined,
   restOf: RestOf,
 ): RestOf {
-  const listed = new Map<string, RestingFields>();
+  const listed = new Map<string, MachineAtRest>();
   for (const device of devices ?? []) if (device.cloud_rest !== null) listed.set(device.id, device.cloud_rest);
   return (device) => {
     const machine = listed.get(device.id);

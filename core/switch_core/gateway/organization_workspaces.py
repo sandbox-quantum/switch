@@ -615,7 +615,14 @@ async def invite_to_organization_workspace(
         _,
     ):
         return await mint_invitation(
-            bound, invitation_store, config, mailer, workspace_id, req, actor=user
+            bound,
+            invitation_store,
+            config,
+            mailer,
+            workspace_id,
+            req,
+            actor=user,
+            via_agent=None,
         )
 
 
