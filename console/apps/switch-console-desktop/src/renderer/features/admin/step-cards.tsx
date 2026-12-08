@@ -46,7 +46,7 @@ export function StepCard({
       >
         {done ? <Check aria-hidden className="size-3.5" /> : number}
       </span>
-      <div className="min-w-0 flex-1 space-y-1.5 text-sm">
+      <div className="min-w-0 flex-1 space-y-1.5 text-sm break-words">
         {title !== null && (
           <div className="flex items-center gap-2">
             <p className="font-semibold">{title}</p>
