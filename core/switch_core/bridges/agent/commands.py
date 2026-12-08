@@ -1410,6 +1410,17 @@ async def _auto_route_fallback(
                     "Run `!list-agents`.",
                 )
                 return
+        before = auto_route_fallback_in(row.metadata_)
+        if before == (target.id if target is not None else None):
+            await _reply(
+                client,
+                room,
+                event,
+                f"**{_label(target)}** is this room's triage agent already."
+                if target is not None
+                else "This room has no triage agent already.",
+            )
+            return
         try:
             await set_auto_route_fallback(session, client._room_store, row, target)
         except AutoRouteRefused as refused:
@@ -1417,7 +1428,7 @@ async def _auto_route_fallback(
             return
         await session.commit()
 
-    await _reply(
+    await _reply_room_changed(
         client,
         room,
         event,

@@ -635,3 +635,36 @@ class TestMarksTheRoomChange:
 
         assert host.types == [AdminMessageType.COMMAND_RESULT]
         assert not await _on(session_factory, room_id)
+
+    async def test_naming_and_clearing_the_triage_agent_are_room_changes(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        room_id = await _room(session_factory)
+        await _agents(session_factory, room_id)
+        host, _ = _host(session_factory, room_id)
+
+        await _run(host, "fallback @triage")
+        await _run(host, "fallback off")
+
+        assert host.types == [AdminMessageType.ROOM_CHANGE] * 2
+
+    async def test_naming_the_triage_agent_it_has_already_changes_nothing(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        room_id = await _room(session_factory)
+        await _agents(session_factory, room_id)
+        host, posted = _host(session_factory, room_id)
+
+        await _run(host, "fallback @triage")
+        await _run(host, "fallback @triage")
+        await _run(host, "fallback off")
+        await _run(host, "fallback off")
+
+        assert "is this room's triage agent already" in posted[1]
+        assert posted[3] == "This room has no triage agent already."
+        assert host.types == [
+            AdminMessageType.ROOM_CHANGE,
+            AdminMessageType.COMMAND_RESULT,
+            AdminMessageType.ROOM_CHANGE,
+            AdminMessageType.COMMAND_RESULT,
+        ]
