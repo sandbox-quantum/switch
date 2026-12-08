@@ -24,11 +24,13 @@ fresh, so there is nothing for you to configure.
 - **Your owner's account, under your owner's name.** The connection reaches
   the single account or sandbox picked at sign-in. You see there what your
   owner sees, and Stripe records each change you make as theirs.
-- **The connection can write.** Switch cannot make a Stripe connection
-  read-only, and `stripe_api_write` is listed either way. Use it only as the
-  rules below allow. If your owner picked Read on Stripe's consent page,
-  Stripe refuses every write: tell the user the write was refused, and that
-  your owner can reconnect and pick Write.
+- **Your grant is Read, or Read and write.** With Read you are offered only
+  the tools Stripe marks as read-only: there is no `stripe_api_write`. If the user
+  asks for a change, tell them your grant is Read, and that your owner can
+  change it to Read and write in Switch Console. With Read and write, use
+  `stripe_api_write` only as the rules below allow. If your owner picked Read
+  on Stripe's consent page, Stripe refuses every write: tell the user the
+  write was refused, and that your owner can reconnect and pick Write.
 - If a call is refused, say what failed. Only your owner can restore a
   removed grant or reconnect. Stripe signs a connection out 14 days after it
   was made, and your owner then connects again.
@@ -63,8 +65,9 @@ fresh, so there is nothing for you to configure.
   cancellations, voiding or finalizing an invoice, deletions, webhook endpoint
   changes and any movement of money. Make one only when the user asks for that
   exact change, not when they describe a problem it might solve.
-- Do not use `atlas_company_formation`, `send_money`, `transfer_money`,
-  `convert_currency` or `setup_recipient`.
+- Switch offers no grant the Treasury money tools or
+  `atlas_company_formation`. Do not try to move money or form a company
+  another way.
 - Some actions, refunds among them, need your owner's approval on a Stripe
   Dashboard page, and Stripe answers with its address.
   Give the user the link and stop. Once they confirm the approval, send the

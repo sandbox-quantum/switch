@@ -18,8 +18,8 @@ const recordSchema = z.strictObject({ shape: z.string().nullable() });
  * What of an agent's grants a session builds its tools from as it starts: each
  * granted service, its skill, its vendor MCP servers and command-line tools,
  * and which of their tools it may call. A change here needs a new session
- * host. The access level, resources and revision are not part of it: tokens
- * carry those, and a running session's tokens follow them within half a
+ * host. The access level, resources and revision are not part of it, except
+ * as the tools a level offers (`listed_tools`, `vendor_read_only`): tokens carry them, and a running session's tokens follow them within half a
  * minute (`AgentServiceTokens`). Null when the grants could not be read.
  */
 export function servicesShape(services: SessionServices): string | null {
@@ -31,6 +31,12 @@ export function servicesShape(services: SessionServices): string | null {
         service: grant.service,
         tool_mode: grant.tool_mode,
         tools: [...grant.tools].sort(),
+        // Left out where null, so a session from before the lists keeps its shape.
+        ...(grant.listed_tools === null ? {} : { listed_tools: [...grant.listed_tools].sort() }),
+        ...(grant.vendor_read_only ? { vendor_read_only: true } : {}),
+        ...(grant.withheld_tools.length === 0
+          ? {}
+          : { withheld_tools: [...grant.withheld_tools].sort() }),
         skill: grant.skill,
         mcp_servers: grant.mcp_servers,
         cli_tools: grant.cli_tools,

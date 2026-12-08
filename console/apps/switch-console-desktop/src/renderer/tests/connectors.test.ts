@@ -91,6 +91,8 @@ function entry(overrides: Partial<ConnectionCatalogEntry> = {}): ConnectionCatal
     server_setup_needed: false,
     read_only_reason: null,
     pass_through: true,
+    grant_levels: false,
+    levels_from_vendor: false,
     token_lifetime: 3600,
     agent_access_note: null,
     loopback_ports: null,
@@ -928,6 +930,20 @@ describe('the agents on a connector page', () => {
     expect(offersAddAgent(entry({ pass_through: true }))).toBe(true);
     expect(offersAddAgent(entry({ pass_through: false }))).toBe(false);
     expect(offersAddAgent(entry({ slug: 'github', pass_through: false }))).toBe(true);
+  });
+
+  it('says an agent added to a service with levels starts at Read', () => {
+    expect(addAgentIntro(entry({ pass_through: true }))).toContain(
+      'with what your connection allows'
+    );
+    expect(addAgentIntro(entry({ pass_through: true, grant_levels: true }))).toContain(
+      'with Read: only the tools that look things up'
+    );
+    const labelled = addAgentIntro(
+      entry({ pass_through: true, grant_levels: true, levels_from_vendor: true })
+    );
+    expect(labelled).toContain('with Read: only the tools Example marks as read-only');
+    expect(labelled).toContain('based on Example-provided tool classifications');
   });
 
   it('starts a GitHub choice at the first account with nothing chosen, read only', () => {

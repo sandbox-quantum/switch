@@ -1002,6 +1002,11 @@
       "flags": []
     },
     {
+      "route": "GET /gateway/service-connections/{service}/tool-levels",
+      "auth": "session",
+      "flags": []
+    },
+    {
       "route": "GET /gateway/service-connections/{service}/workspace",
       "auth": "session",
       "flags": []

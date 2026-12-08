@@ -83,6 +83,11 @@ export function agentConnectionCards(
   return { cards, unconnected };
 }
 
+/** A leveled on/off grant's level, as its badge and picker name it. */
+export function levelLabel(access: 'read' | 'write'): string {
+  return access === 'write' ? 'Read and write' : 'Read';
+}
+
 /**
  * What is wrong with the card's grant, where something is: the badge's words,
  * and for a GitHub grant short of its repositories, which the app fixes, a
@@ -111,7 +116,8 @@ export function connectionCardTrouble(
 /** The card's badge: what the agent has of the service now. */
 export function connectionCardStatus(card: AgentConnectionCard): string {
   if (card.grant === null || !grantStands(card.grant)) return 'Off';
-  if (card.kind === 'on-off') return 'On';
+  if (card.kind === 'on-off')
+    return card.service?.grant_levels ? levelLabel(card.grant.access) : 'On';
   return card.grant.access === 'write' ? 'Read and push' : 'Read';
 }
 

@@ -80,6 +80,20 @@ export const serviceGrantSchema = z.object({
   access: z.enum(['read', 'write']),
   tool_mode: z.enum(['allow', 'deny']),
   tools: z.array(z.string()),
+  /**
+   * The only tools of the vendor's MCP servers the session may list and call,
+   * for a service Switch lists by level; null where the vendor's tools pass
+   * through as it lists them, and from a Switch that predates the lists.
+   */
+  listed_tools: z.array(z.string()).nullable().default(null),
+  /**
+   * True where the session may list and call only the tools the vendor's own
+   * annotations mark read-only (`readOnlyHint`): a read grant on a service
+   * whose levels follow the vendor's labels. False from a Switch from before it.
+   */
+  vendor_read_only: z.boolean().default(false),
+  /** Tools of the vendor's MCP servers no grant is offered, whatever their label. */
+  withheld_tools: z.array(z.string()).default([]),
   resources: z.record(z.string(), z.unknown()),
   /** Moves on every change to the grant. Absent from a Switch from before it. */
   revision: z.number().int().optional(),
@@ -270,7 +284,10 @@ export async function issueServiceToken(
 ): Promise<IssuedServiceToken | ServiceRefusal> {
   const url =
     switchEndpoint.endpoint.replace(/\/$/, '') +
-    `/agents/${encodeURIComponent(switchEndpoint.agentId)}/service-tokens/${encodeURIComponent(service)}`;
+    `/agents/${encodeURIComponent(switchEndpoint.agentId)}/service-tokens/${encodeURIComponent(service)}` +
+    // This host offers a grant only its level's vendor tools (`VendorServer`),
+    // which Switch asks of a host before it hands out a Stripe token.
+    '?tool_levels=true';
   let response: Response;
   try {
     response = await agentFetch(

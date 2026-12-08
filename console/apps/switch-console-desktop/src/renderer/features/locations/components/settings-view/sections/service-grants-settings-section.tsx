@@ -147,7 +147,7 @@ export function ServiceGrantsRow({
   // GitHub connected with a pasted token is on or off, among the others.
   const githubService = services.data?.find((service) => service.slug === 'github');
   const githubApp = githubService === undefined || githubThroughApp(githubService);
-  // Services whose agents use the owner's own token: on or off, nothing to choose.
+  // Services whose agents use the owner's own token: on or off, at a level where it lists its tools.
   const onOff = (services.data ?? []).filter((service) => service.enabled && service.pass_through);
   const onOffSlugs = new Set(onOff.map((service) => service.slug));
   return (
@@ -217,8 +217,11 @@ export function ServiceGrantsRow({
           grant={current.grants.find((grant) => grant.service === service.slug) ?? null}
           agentName={agentName}
           busy={change.isPending}
-          onTurnOn={() => set(service.slug, null, {})}
+          onTurnOn={(access) => set(service.slug, access, {})}
           onTurnOff={() => remove(service.slug)}
+          readToolLevels={() =>
+            rpc.workspaces.getToolLevels({ workspaceId, service: service.slug })
+          }
         />
       ))}
 

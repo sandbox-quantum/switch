@@ -300,7 +300,7 @@ export const ConnectorAgentsSection = observer(function ConnectorAgentsSection({
                     {[
                       runsOn(agent.agent_id),
                       githubThroughApp(connection) ? grantedRepositories(agent) : null,
-                      grantedAccess(agent, connection.pass_through),
+                      grantedAccess(agent, connection.pass_through && !connection.grant_levels),
                     ]
                       .filter(Boolean)
                       .join(' · ')}

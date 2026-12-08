@@ -4326,6 +4326,13 @@ export interface ServiceConnection {
    * repositories; true for GitHub connected with a pasted token.
    */
   pass_through: boolean;
+  /**
+   * Whether a pass-through grant still names Read or Write: the service lists
+   * its tools by level, and a Read grant is offered only the reading ones.
+   */
+  grant_levels: boolean;
+  /** Whether those levels follow the vendor's own labels on its tools, not lists in Switch. */
+  levels_from_vendor: boolean;
   /** The longest a token handed out lives, in seconds; null when the catalog does not say. */
   token_lifetime: number | null;
   /** What a person pastes to connect a service connected with a key, and
@@ -4496,6 +4503,13 @@ export async function setWorkspaceService(
 /** Drop the workspace's own setting, so its organization's default applies. */
 export async function clearWorkspaceService(service: string): Promise<{ warning: string | null }> {
   return jsonRequest(`/workspace/services/${service}`, "DELETE");
+}
+
+/** What each level of a service offers, by its vendor's own tool labels. */
+export type ToolLevels = { read: string[]; write: string[]; never: string[] };
+
+export async function fetchToolLevels(service: string): Promise<ToolLevels> {
+  return jsonRequest<ToolLevels>(`/service-connections/${encodeURIComponent(service)}/tool-levels`, "GET");
 }
 
 export async function removeServiceGrant(
