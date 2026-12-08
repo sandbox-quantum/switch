@@ -393,13 +393,24 @@ class ServiceConnectionStore:
 
     async def withdrawn_until(
         self, session: AsyncSession, services: list[str], conditions: tuple[Any, ...]
-    ) -> dict[str, datetime]:
+    ) -> dict[tuple[str, str | None], datetime]:
         """For each of `services`, whose tokens no vendor can revoke alone, when
         the last token matching `conditions` that was withdrawn but is still
-        valid expires. A service with none is left out."""
+        valid expires, by the way its owner is connected now (None where the
+        owner is no longer connected). A service with none is left out."""
         rows = await session.execute(
             select(
-                ServiceTokenIssuance.service, func.max(ServiceTokenIssuance.expires_at)
+                ServiceTokenIssuance.service,
+                ServiceConnection.method,
+                func.max(ServiceTokenIssuance.expires_at),
+            )
+            .outerjoin(
+                ServiceConnection,
+                and_(
+                    ServiceConnection.tenant_id == ServiceTokenIssuance.tenant_id,
+                    ServiceConnection.user_id == ServiceTokenIssuance.owner_id,
+                    ServiceConnection.service == ServiceTokenIssuance.service,
+                ),
             )
             .where(
                 ServiceTokenIssuance.tenant_id == require_tenant_id(),
@@ -409,9 +420,9 @@ class ServiceConnectionStore:
                 ServiceTokenIssuance.expires_at > func.now(),
                 *conditions,
             )
-            .group_by(ServiceTokenIssuance.service)
+            .group_by(ServiceTokenIssuance.service, ServiceConnection.method)
         )
-        return {service: until for service, until in rows.tuples()}
+        return {(service, method): until for service, method, until in rows.tuples()}
 
     async def queue_orphaned(self, session: AsyncSession) -> None:
         """Queue every live token whose grant, or owner's membership, is gone,

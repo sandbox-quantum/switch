@@ -23,7 +23,13 @@ import {
   setServiceGrant,
   githubThroughApp,
 } from "../../data/api";
-import { GitHubGrantForm, REMOVED_NOTE, repositoryNames } from "../agents/ServiceAccessSection";
+import {
+  GitHubGrantForm,
+  REMOVED_NOTE,
+  integrationIdentityNote,
+  repositoryNames,
+  sharesIntegrationIdentity,
+} from "../agents/ServiceAccessSection";
 import { grantLabel, openAgentNote } from "./connectorProfile";
 
 function repositoryCount(grant: ServiceGrant): number {
@@ -298,7 +304,9 @@ export default function ConnectorAgents({
             {chosen?.addressing_open && <Alert severity="warning">{openAgentNote(null)}</Alert>}
             {!isGitHub && (
               <Typography variant="body2" color="text.secondary">
-                It acts as you at {connection.name}, with what you allowed when you connected it.
+                {sharesIntegrationIdentity(connection)
+                  ? integrationIdentityNote(connection.name)
+                  : `It acts as you at ${connection.name}, with what you allowed when you connected it.`}
               </Typography>
             )}
             {isGitHub && chosen && (
