@@ -1,4 +1,4 @@
-import { Bot, Plus } from "lucide-react";
+import { Plus } from "lucide-react";
 import {
   Alert,
   Autocomplete,
@@ -13,6 +13,7 @@ import {
   Typography,
 } from "@mui/material";
 import { useState } from "react";
+import AgentPicture from "../../components/AgentPicture";
 import {
   type GitHubConnection,
   type GrantedAgent,
@@ -29,10 +30,13 @@ import {
   integrationIdentityNote,
   repositoryNames,
   sharesIntegrationIdentity,
+  storedRepositoryNames,
 } from "../agents/ServiceAccessSection";
 import { grantLabel, openAgentNote } from "./connectorProfile";
+import { FixAccessDialog, reachNames, ReachChip, RepositoryChips } from "./GrantReach";
 
 function repositoryCount(grant: ServiceGrant): number {
+  if (grant.reach) return grant.reach.repositories.length;
   const ids = grant.resources.repository_ids;
   return Array.isArray(ids) ? ids.length : 0;
 }
@@ -40,7 +44,15 @@ function repositoryCount(grant: ServiceGrant): number {
 /** A GitHub grant's repositories by name, where the viewer's own GitHub
  * reaches them all: someone else's agent's, or one the viewer can no longer
  * see, is counted instead of listed by number. */
-function repositoryNamesIfKnown(github: GitHubConnection | null, grant: ServiceGrant): string[] | null {
+function repositoryNamesIfKnown(
+  github: GitHubConnection | null,
+  grant: ServiceGrant,
+  own: boolean,
+): string[] | null {
+  if (own) {
+    const stored = storedRepositoryNames(grant);
+    if (stored) return stored;
+  }
   if (github?.status !== "connected") return null;
   const installation = github.installations.find((i) => i.id === grant.resources.installation_id);
   if (!installation) return null;
@@ -49,6 +61,37 @@ function repositoryNamesIfKnown(github: GitHubConnection | null, grant: ServiceG
     names.every((name) => installation.repositories.some((r) => r.name === name))
     ? names
     : null;
+}
+
+/** The repositories a card shows, and which are missing: as Switch last
+ * checked them where it keeps what was chosen, else as the viewer sees them. */
+function cardRepositories(
+  github: GitHubConnection | null,
+  grant: ServiceGrant,
+  own: boolean,
+): { names: string[]; missing: Set<string> } | null {
+  if (grant.reach) return reachNames(grant.reach);
+  const names = repositoryNamesIfKnown(github, grant, own);
+  return names ? { names, missing: new Set() } : null;
+}
+
+/** Whether the grant no longer reaches every repository it chose. */
+function short(grant: ServiceGrant): boolean {
+  return grant.reach !== null && grant.reach !== undefined && grant.reach.state !== "ok";
+}
+
+/** The banner over the cards, for the viewer's own agents short of repositories. */
+export function shortBanner(names: string[]): string | null {
+  if (names.length === 0) return null;
+  const who = names.length === 1 ? names[0] : `${names.length} of your agents`;
+  return `${who} no longer ${names.length === 1 ? "reaches" : "reach"} every repository granted. Use Fix access on ${names.length === 1 ? "its card" : "their cards"} below.`;
+}
+
+/** What the agent list says of an agent that the connector's own lists don't. */
+export interface AgentLook {
+  /** What the agent is ("Codex CLI"). */
+  type: string;
+  iconUrl: string | null;
 }
 
 interface Entry {
@@ -90,23 +133,32 @@ function entriesOf(
 function AgentCard({
   entry,
   agentType,
+  iconUrl,
+  thirdPartyAvatars,
   connection,
   github,
   busy,
   onManage,
   onRemove,
+  onFix,
 }: {
   entry: Entry;
   /** What the agent is ("Codex CLI"); null where the agent list didn't say. */
   agentType: string | null;
+  iconUrl: string | null;
+  thirdPartyAvatars: boolean | null;
   connection: ServiceConnection;
   github: GitHubConnection | null;
   busy: boolean;
   onManage: (() => void) | null;
   onRemove: (() => void) | null;
+  /** Fix a grant short of repositories; null where the viewer can't. */
+  onFix: (() => void) | null;
 }) {
-  const repositories = githubThroughApp(connection) ? repositoryNamesIfKnown(github, entry.grant) : null;
+  const own = entry.ownerName === null;
+  const repositories = githubThroughApp(connection) ? cardRepositories(github, entry.grant, own) : null;
   const count = repositoryCount(entry.grant);
+  const shortOf = short(entry.grant);
   const detail = [
     agentType,
     entry.ownerName,
@@ -126,38 +178,38 @@ function AgentCard({
       }}
       data-testid={`connector-agent-${entry.agentId}`}
     >
-      <Box
-        aria-hidden
-        sx={{
-          width: 36,
-          height: 36,
-          flexShrink: 0,
-          display: "inline-flex",
-          alignItems: "center",
-          justifyContent: "center",
-          border: "1px solid var(--sw-border)",
-          borderRadius: "8px",
-          backgroundColor: "var(--sw-muted)",
-          color: "var(--sw-muted-foreground)",
-        }}
-      >
-        <Bot size={18} />
+      <Box aria-hidden sx={{ display: "inline-flex", flexShrink: 0 }}>
+        <AgentPicture name={entry.name} iconUrl={iconUrl} size={36} thirdParty={thirdPartyAvatars} />
       </Box>
       <Box sx={{ flex: 1, minWidth: 0 }}>
         {/* Clear of the buttons, which the line below may run under. */}
         <Typography variant="body2" sx={{ fontWeight: 600, pr: (onManage ? 10 : 0) + (onRemove ? 10 : 0) }} noWrap>
           {entry.name}
         </Typography>
-        <Typography
-          variant="body2"
-          color="text.secondary"
-          noWrap
-          title={[entry.grant.summary, repositories?.join(", ")].filter(Boolean).join("\n")}
-        >
+        <Typography variant="body2" color="text.secondary" noWrap title={entry.grant.summary}>
           {detail.join(" · ")}
         </Typography>
+        {repositories && repositories.names.length > 0 && (
+          <Box data-testid={`connector-agent-repos-${entry.agentId}`}>
+            <RepositoryChips names={repositories.names} missing={repositories.missing} />
+          </Box>
+        )}
+        {shortOf && (
+          <Stack direction="row" spacing={1} sx={{ mt: 1, alignItems: "center", flexWrap: "wrap" }} useFlexGap>
+            <ReachChip reach={entry.grant.reach} />
+            {onFix ? (
+              <Button size="small" variant="outlined" color="warning" disabled={busy} onClick={onFix}>
+                Fix access
+              </Button>
+            ) : (
+              <Typography variant="caption" color="text.secondary">
+                Only {entry.ownerName ?? "its owner"} can fix this.
+              </Typography>
+            )}
+          </Stack>
+        )}
         {entry.addressingOpen && (
-          <Typography variant="caption" color="text.secondary">
+          <Typography variant="caption" color="text.secondary" component="p">
             {openAgentNote(entry.ownerName)}
           </Typography>
         )}
@@ -188,23 +240,32 @@ export default function ConnectorAgents({
   connection,
   own,
   workspace,
-  agentTypes,
+  agentLooks,
+  thirdPartyAvatars,
   meId,
   workspaceName,
   github,
   githubError,
+  onReconnect,
+  onRefresh,
   onChanged,
 }: {
   connection: ServiceConnection;
   own: ServiceAgent[];
   /** Every agent granted it in the workspace, for an admin; null for anyone else. */
   workspace: GrantedAgent[] | null;
-  /** Each agent's type, by its id. */
-  agentTypes: ReadonlyMap<string, string>;
+  /** Each agent's type and picture, by its id. */
+  agentLooks: ReadonlyMap<string, AgentLook>;
+  /** Whether the server allows generated avatars; null until it has said. */
+  thirdPartyAvatars: boolean | null;
   meId: string;
   workspaceName: string;
   github: GitHubConnection | null;
   githubError: string | null;
+  /** Sign in to the connector again; null where that isn't done from here. */
+  onReconnect: (() => void) | null;
+  /** Read the page again, keeping what it says. */
+  onRefresh: () => void;
   onChanged: (notice: string | null) => void;
 }) {
   const [busy, setBusy] = useState(false);
@@ -212,8 +273,13 @@ export default function ConnectorAgents({
   const [adding, setAdding] = useState(false);
   const [chosen, setChosen] = useState<ServiceAgent | null>(null);
   const [managing, setManaging] = useState<Entry | null>(null);
+  const [fixing, setFixing] = useState<Entry | null>(null);
+  const [bannerClosed, setBannerClosed] = useState(false);
   const isGitHub = githubThroughApp(connection);
   const entries = entriesOf(own, workspace, meId);
+  const banner = isGitHub
+    ? shortBanner(entries.filter((entry) => entry.ownerName === null && short(entry.grant)).map((entry) => entry.name))
+    : null;
   const addable = own.filter((agent) => !agent.granted && agent.grantable);
   const usable =
     connection.status === "active" &&
@@ -236,6 +302,17 @@ export default function ConnectorAgents({
     }
   };
 
+  const picture = (agent: ServiceAgent, size: number) => (
+    <Box aria-hidden sx={{ display: "inline-flex", flexShrink: 0 }}>
+      <AgentPicture
+        name={agent.name}
+        iconUrl={agentLooks.get(agent.agent_id)?.iconUrl ?? null}
+        size={size}
+        thirdParty={thirdPartyAvatars}
+      />
+    </Box>
+  );
+
   const grantGitHub = (agentId: string) => (access: "read" | "write", resources: Record<string, unknown>) =>
     void act(() => setServiceGrant(agentId, "github", { access, resources }), null);
 
@@ -252,6 +329,11 @@ export default function ConnectorAgents({
           </Button>
         )}
       </Stack>
+      {banner && !bannerClosed && (
+        <Alert severity="warning" onClose={() => setBannerClosed(true)} data-testid="grants-short-banner">
+          {banner}
+        </Alert>
+      )}
       {error && (
         <Alert severity="error" onClose={() => setError(null)}>
           {error}
@@ -275,7 +357,9 @@ export default function ConnectorAgents({
             <AgentCard
               key={entry.agentId}
               entry={entry}
-              agentType={agentTypes.get(entry.agentId) ?? null}
+              agentType={agentLooks.get(entry.agentId)?.type ?? null}
+              iconUrl={agentLooks.get(entry.agentId)?.iconUrl ?? null}
+              thirdPartyAvatars={thirdPartyAvatars}
               connection={connection}
               github={github}
               busy={busy}
@@ -285,6 +369,7 @@ export default function ConnectorAgents({
                   ? () => void act(() => removeServiceGrant(entry.agentId, connection.slug), REMOVED_NOTE)
                   : null
               }
+              onFix={entry.ownerName === null && isGitHub ? () => setFixing(entry) : null}
             />
           ))}
         </Box>
@@ -299,7 +384,24 @@ export default function ConnectorAgents({
               getOptionLabel={(agent) => agent.name}
               value={chosen}
               onChange={(_, agent) => setChosen(agent)}
-              renderInput={(params) => <TextField {...params} label="Your agent" />}
+              renderOption={({ key, ...props }, agent) => (
+                <Box component="li" key={key} {...props} sx={{ gap: 1.5 }}>
+                  {picture(agent, 24)}
+                  {agent.name}
+                </Box>
+              )}
+              renderInput={(params) => (
+                <TextField
+                  {...params}
+                  label="Your agent"
+                  slotProps={{
+                    input: {
+                      ...params.InputProps,
+                      startAdornment: chosen ? <Box sx={{ ml: 0.5, display: "inline-flex" }}>{picture(chosen, 24)}</Box> : undefined,
+                    },
+                  }}
+                />
+              )}
             />
             {chosen?.addressing_open && <Alert severity="warning">{openAgentNote(null)}</Alert>}
             {!isGitHub && (
@@ -342,6 +444,17 @@ export default function ConnectorAgents({
           )}
         </DialogActions>
       </Dialog>
+
+      {fixing && (
+        <FixAccessDialog
+          agentId={fixing.agentId}
+          agentName={fixing.name}
+          grant={fixing.grant}
+          onReconnect={onReconnect}
+          onClose={() => setFixing(null)}
+          onChanged={onRefresh}
+        />
+      )}
 
       {managing && (
         <Dialog open onClose={busy ? undefined : () => setManaging(null)} maxWidth="sm" fullWidth>

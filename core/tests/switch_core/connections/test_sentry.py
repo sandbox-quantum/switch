@@ -253,6 +253,7 @@ async def _signed_in(session_factory, *, expires_in: float):
             tool_mode="deny",
             tools=[],
             resources={},
+            chosen_resources={},
             account_id="123",
             created_by=owner.id,
         )

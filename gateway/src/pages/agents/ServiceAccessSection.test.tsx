@@ -10,7 +10,13 @@ import {
   type ServiceGrants,
 } from "../../data/api";
 import { useAuth } from "../../data/AuthContext";
-import ServiceAccessSection, { BY_COMMAND, BY_ORGANIZATION_ADMIN, GitHubGrantForm, setUpByOrganizationAdmin } from "./ServiceAccessSection";
+import ServiceAccessSection, {
+  BY_COMMAND,
+  BY_ORGANIZATION_ADMIN,
+  GitHubGrantForm,
+  repositoryNames,
+  setUpByOrganizationAdmin,
+} from "./ServiceAccessSection";
 import { serviceConnection } from "../../test/serviceConnection";
 
 vi.mock("../../data/AuthContext", () => ({
@@ -118,11 +124,26 @@ const GRANTED: ServiceGrants = {
       tools: [],
       effective_tools: [],
       resources: { installation_id: 7, repository_ids: [70] },
+      reach: null,
       summary: "helper can read and push to 1 repository, acting as the GitHub App.",
     },
   ],
   addressing_open: true,
 };
+
+describe("a GitHub grant's repositories", () => {
+  const connected = { ...GITHUB, method: "oauth", sso_hidden_organizations: [] } as GitHubConnection;
+  const grant = (resources: Record<string, unknown>) => ({ ...GRANTED.grants[0]!, resources });
+
+  it("are named as kept with the grant, else as the viewer still sees them", () => {
+    expect(
+      repositoryNames(null, grant({ installation_id: 7, repository_ids: [70], repository_names: ["o/kept"] })),
+    ).toEqual(["o/kept"]);
+    expect(repositoryNames(connected, grant({ installation_id: 7, repository_ids: [70] }))).toEqual([
+      "example-org/project",
+    ]);
+  });
+});
 
 describe("ServiceAccessSection", () => {
   afterEach(() => {
@@ -259,6 +280,7 @@ describe("ServiceAccessSection", () => {
             tools: [],
             effective_tools: [],
             resources: {},
+            reach: null,
             summary: "helper reads and writes Example as you.",
           },
         ],
@@ -383,6 +405,7 @@ describe("ServiceAccessSection", () => {
             tools: [],
             effective_tools: [],
             resources: {},
+            reach: null,
             summary: "helper reads Example as you.",
           },
         ],

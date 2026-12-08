@@ -22,6 +22,7 @@ import SuccessSnackbar from "../../components/SuccessSnackbar";
 import {
   ApiError,
   type ConnectedPerson,
+  type GitHubAppUsed,
   type GitHubConnection,
   type ServiceAgent,
   type ServiceConnection,
@@ -29,6 +30,7 @@ import {
   disconnectService,
   dropSignIn,
   fetchGitHubConnection,
+  fetchAvatarSettings,
   fetchServiceAgents,
   fetchServiceConnections,
   fetchServiceInWorkspace,
@@ -43,7 +45,8 @@ import { formatDate } from "../../theme/format";
 import { AllowListAfterFailure } from "./AllowListSteps";
 import ConnectWayDialog, { pendingManualSignIn } from "./ConnectWayDialog";
 import ConnectChoices, { offersChoices } from "./ConnectChoices";
-import ConnectorAgents from "./ConnectorAgents";
+import { useLoad } from "../workspace/useLoad";
+import ConnectorAgents, { type AgentLook } from "./ConnectorAgents";
 import ConnectorIcon from "./ConnectorIcon";
 import GitHubSetupSteps, { setupUnfinished } from "./GitHubSetupSteps";
 import {
@@ -213,9 +216,10 @@ export default function ConnectorPage() {
   const [connection, setConnection] = useState<ServiceConnection | null>(null);
   const [own, setOwn] = useState<ServiceAgent[]>([]);
   const [inWorkspace, setInWorkspace] = useState<ServiceInWorkspace | null>(null);
-  // Each agent's type, by id, for the agent cards: the connector's own lists
-  // name the agents but not what they are.
-  const [agentTypes, setAgentTypes] = useState<ReadonlyMap<string, string>>(new Map());
+  // Each agent's type and picture, by id, for the agent cards and picker: the
+  // connector's own lists name the agents but not what they are or look like.
+  const [agentLooks, setAgentLooks] = useState<ReadonlyMap<string, AgentLook>>(new Map());
+  const avatars = useLoad(fetchAvatarSettings);
   // Whether the agents and the people connected were read: until they are,
   // or when reading them failed, neither list is drawn, so a failure never
   // reads as "nobody uses it".
@@ -280,7 +284,9 @@ export default function ConnectorPage() {
       ]);
       setOwn(agents);
       setInWorkspace(workspace);
-      setAgentTypes(new Map(listed.map((entry) => [entry.id, entry.connector_type])));
+      setAgentLooks(
+        new Map(listed.map((entry) => [entry.id, { type: entry.connector_type, iconUrl: entry.icon_url ?? null }])),
+      );
       setListsLoaded(true);
       if (connectorId === "github" && found.status === "active") readGitHub();
       setError(null);
@@ -617,6 +623,9 @@ export default function ConnectorPage() {
             ? [
                 { label: "Sign-in", value: signInLabel(connection) },
                 { label: "Agent access lasts", value: accessLastsLabel(connection) },
+                ...(isGitHubPage && github?.app
+                  ? [{ label: "GitHub App", value: <GitHubAppInUse app={github.app} /> }]
+                  : []),
               ]
             : []
         }
@@ -660,11 +669,14 @@ export default function ConnectorPage() {
           connection={connection}
           own={own}
           workspace={inWorkspace?.agents ?? null}
-          agentTypes={agentTypes}
+          agentLooks={agentLooks}
+          thirdPartyAvatars={avatars.data?.third_party_avatars_enabled ?? null}
           meId={meId}
           workspaceName={workspaceName}
           github={github}
           githubError={githubError}
+          onReconnect={way === "web" ? connect : null}
+          onRefresh={() => void load()}
           onChanged={(warning) => changed(null, warning)}
         />
       )}
@@ -779,5 +791,19 @@ export default function ConnectorPage() {
       )}
       <SuccessSnackbar message={toast} onClose={() => setToast(null)} />
     </div>,
+  );
+}
+
+/** The GitHub App this workspace signs in through, and whose it is: people
+ * sign in at the workspace through Switch's own App until their organization
+ * saves one of its own. */
+function GitHubAppInUse({ app }: { app: GitHubAppUsed }) {
+  return (
+    <span data-testid="github-app-in-use">
+      <a href={app.url} target="_blank" rel="noopener noreferrer" className="underline">
+        {app.slug}
+      </a>
+      {app.source === "organization" ? " (your organization's own)" : " (Switch's)"}
+    </span>
   );
 }
