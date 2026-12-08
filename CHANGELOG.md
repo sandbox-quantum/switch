@@ -879,6 +879,8 @@ version of their own to them without also giving them a release of their own.
   already refuse it.
 
 #### Fixed
+- **The dashboard's Create room button is the same size as Create template.**
+  It was drawn smaller than the other pages' header buttons.
 - **A GitHub grant follows its owner to another GitHub App, repository by
   repository.** A grant now keeps every repository its owner chose, apart
   from where it is placed: the installation of the App in use that reaches
