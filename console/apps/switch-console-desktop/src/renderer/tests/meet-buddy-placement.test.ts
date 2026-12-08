@@ -431,9 +431,7 @@ describe('getting started on Switch Cloud', () => {
       provider: 'claude',
     });
     await wait(1600);
-    expect(lines()).toContain(
-      'I need my own Claude Code sign-in. Open the page and sign in for me:'
-    );
+    expect(lines()).toContain('Your turn: sign in with your Claude account.');
     expect(managedAgents.giveMachineLogin).not.toHaveBeenCalled();
   });
 

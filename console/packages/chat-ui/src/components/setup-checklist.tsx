@@ -1,8 +1,11 @@
-import { Circle, CircleCheck } from 'lucide-react';
+import { Circle, CircleCheck, CircleDot } from 'lucide-react';
 import { Spinner } from '../primitives/spinner';
 
-/** Where one stage of a setup is: done, under way, or still to come. */
-export type SetupStageState = 'done' | 'current' | 'next';
+/**
+ * Where one stage of a setup is: done, under way, waiting on the person
+ * (`yours`, such as a sign-in only they can finish), or still to come.
+ */
+export type SetupStageState = 'done' | 'current' | 'yours' | 'next';
 
 /**
  * A setup told as a few plain stages, each ticked, turning or waiting, under
@@ -41,10 +44,18 @@ export function SetupChecklist({
               <CircleCheck aria-hidden className="size-4 text-green-500" />
             ) : state === 'current' ? (
               <Spinner aria-hidden className="size-4" />
+            ) : state === 'yours' ? (
+              <CircleDot
+                aria-hidden
+                className="size-4 animate-pulse [animation-duration:2.4s] motion-reduce:animate-none"
+              />
             ) : (
               <Circle aria-hidden className="size-4" />
             )}
-            {label}
+            <span>
+              {label}
+              {state === 'yours' && <span className="text-foreground-muted"> · your turn</span>}
+            </span>
           </li>
         ))}
       </ul>

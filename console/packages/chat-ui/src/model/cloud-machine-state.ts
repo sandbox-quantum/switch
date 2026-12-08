@@ -19,14 +19,29 @@ export type MachinePresentation = {
   actions: MachineAction[];
 };
 
-function isRetained(machine: CloudMachine): boolean {
+/**
+ * What telling a machine asleep or waking needs of it. Looser than
+ * `CloudMachine` (plain strings), so Switch Console's own machine type, read
+ * from the wire, is taken as it is.
+ */
+export type MachineAtRest = Pick<
+  CloudMachine,
+  'sleeping' | 'stopped_by_admin' | 'error_code' | 'retain_until'
+> & {
+  state: string;
+  desired_state: string;
+  backend?: string;
+  start?: { kind: string; waiting_for_room: boolean } | null;
+};
+
+function isRetained(machine: MachineAtRest): boolean {
   return (
     machine.desired_state === 'retained' ||
     (machine.state === 'retained' && machine.desired_state !== 'running')
   );
 }
 
-function isBeingDeleted(machine: CloudMachine, now: number): boolean {
+function isBeingDeleted(machine: MachineAtRest, now: number): boolean {
   if (machine.state === 'error' && machine.error_code === 'machine_needs_attention') return false;
   return (
     machine.state === 'deleting' ||
@@ -37,7 +52,7 @@ function isBeingDeleted(machine: CloudMachine, now: number): boolean {
   );
 }
 
-export function isMachineAsleep(machine: CloudMachine, now: number): boolean {
+export function isMachineAsleep(machine: MachineAtRest, now: number): boolean {
   return (
     machine.sleeping &&
     !isAdminStopped(machine) &&
@@ -47,8 +62,39 @@ export function isMachineAsleep(machine: CloudMachine, now: number): boolean {
   );
 }
 
-function isAdminStopped(machine: CloudMachine): boolean {
+function isAdminStopped(machine: MachineAtRest): boolean {
   return machine.stopped_by_admin;
+}
+
+/**
+ * Switch Cloud at rest, the one rule Switch Console's sidebar and the
+ * dashboard both tell it by: `asleep` after its idle time, `waking` once a
+ * box was asked to run again and until it is ready, null otherwise (awake,
+ * stopped by its owner or an administrator, in error, put away, being
+ * deleted, or no machine).
+ *
+ * A first start, a box waiting for room, and a v1 machine's boot are not a
+ * wake: they take minutes, not the half minute a wake does. `start` is said
+ * only once the box is on its way up, so a box asked to run with none said
+ * is a wake all the same.
+ */
+export type CloudRest = 'asleep' | 'waking' | null;
+
+export function cloudRest(machine: MachineAtRest | undefined, now: number): CloudRest {
+  if (machine === undefined) return null;
+  if (isMachineAsleep(machine, now)) return 'asleep';
+  if (
+    machine.backend === 'box' &&
+    machine.desired_state === 'running' &&
+    machine.state !== 'ready' &&
+    machine.state !== 'error' &&
+    !isAdminStopped(machine) &&
+    !isBeingDeleted(machine, now) &&
+    machine.start?.kind !== 'first' &&
+    !machine.start?.waiting_for_room
+  )
+    return 'waking';
+  return null;
 }
 
 function machineLabel(machine: CloudMachine, now: number): string {

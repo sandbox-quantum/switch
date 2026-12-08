@@ -1,9 +1,9 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Controller, ProviderStatus } from "../../data/management";
+import type { CloudMachine, Controller, ProviderStatus } from "../../data/management";
 import { answer } from "../../test/signedIn";
-import AIProvidersPage from "./AIProvidersPage";
+import AIProvidersPage, { cloudRestLabel } from "./AIProvidersPage";
 import { providersQueryClient } from "./DeviceProviders";
 
 function report(provider: string, extra: Partial<ProviderStatus> = {}): ProviderStatus {
@@ -348,5 +348,40 @@ describe("AIProvidersPage", () => {
     renderPage();
 
     expect(await screen.findByText("Couldn't load your devices: Switch is restarting.", {}, { timeout: 5000 })).toBeTruthy();
+  });
+});
+
+describe("cloudRestLabel", () => {
+  const asleep = {
+    state: "stopped",
+    desired_state: "stopped",
+    sleeping: true,
+    stopped_by_admin: false,
+    error_code: null,
+    retain_until: null,
+    backend: "box",
+    start: null,
+  } as unknown as CloudMachine;
+  const starting = { ...asleep, state: "provisioning", desired_state: "running", sleeping: false } as CloudMachine;
+
+  it("says asleep for a box that slept, and waking up once it was asked to run again", () => {
+    expect(cloudRestLabel(asleep)).toMatch(/^Asleep/);
+    expect(cloudRestLabel({ ...starting, state: "stopped" } as CloudMachine)).toMatch(/^Waking up/);
+    expect(
+      cloudRestLabel({ ...starting, start: { kind: "wake", since: null, waiting_for_room: false } } as CloudMachine),
+    ).toMatch(/^Waking up/);
+  });
+
+  it("says neither for a first start, a box waiting for room, a v1 machine, one in error, or one that is up", () => {
+    const first = { kind: "first", since: null, waiting_for_room: false };
+    const noRoom = { kind: "wake", since: null, waiting_for_room: true };
+    expect(cloudRestLabel({ ...starting, start: first } as CloudMachine)).toBeNull();
+    expect(cloudRestLabel({ ...starting, start: noRoom } as CloudMachine)).toBeNull();
+    expect(cloudRestLabel({ ...starting, backend: "vm" } as CloudMachine)).toBeNull();
+    expect(cloudRestLabel({ ...asleep, state: "error" } as CloudMachine)).toBeNull();
+    expect(cloudRestLabel({ ...asleep, stopped_by_admin: true } as CloudMachine)).toBeNull();
+    expect(cloudRestLabel({ ...asleep, desired_state: "deleted" } as CloudMachine)).toBeNull();
+    expect(cloudRestLabel({ ...starting, state: "ready" } as CloudMachine)).toBeNull();
+    expect(cloudRestLabel(undefined)).toBeNull();
   });
 });
