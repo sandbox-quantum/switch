@@ -296,7 +296,7 @@ class TestLicense:
             "version": hashlib.sha256(text.encode()).hexdigest()[:16],
             "text": text,
         }
-        assert text.startswith("Switch AI Service Agreement\n\nLast Updated: ")
+        assert text.startswith("Switch AI Service Agreement\n\nPLEASE READ THIS SERVICE AGREEMENT")
         assert text.endswith("\n\nEND OF SERVICE AGREEMENT\n")
         # Plain text, as the panel shows it: none of the page's Markdown.
         assert "**" not in text and "](" not in text and "\n#" not in text

@@ -1,8 +1,9 @@
 """The license Switch is offered under, and who has accepted it.
 
 The text is the Switch AI Service Agreement as published at
-https://docs.switchagents.ai/legal/terms, word for word, shipped inside the
-`switch_core` package (`switch_core/SERVICE_AGREEMENT.txt`) as plain text, so
+https://docs.switchagents.ai/legal/terms, word for word but for the page's
+"Last Updated" line, shipped inside the `switch_core` package
+(`switch_core/SERVICE_AGREEMENT.txt`) as plain text, so
 every install has it: a wheel, the server image and an editable checkout
 alike. It is read on first use, and a server missing it still starts: only
 the license routes fail, with a 503 that names the problem. Its version is a
