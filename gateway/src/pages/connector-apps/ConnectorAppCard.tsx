@@ -5,10 +5,10 @@ import {
   Button,
   Chip,
   CircularProgress,
-  Dialog,
   DialogActions,
   DialogContent,
   DialogTitle,
+  Drawer,
   IconButton,
   Menu,
   MenuItem,
@@ -49,7 +49,7 @@ import {
 import RemoveDialog from "./RemoveDialog";
 import { StepCard, StepCards } from "./StepCards";
 import { useConnectorAppScope } from "./scope";
-import SetupDialog, { type SetupMode } from "./SetupDialog";
+import SetupDialog, { SIDE_PANEL_PAPER, type SetupMode } from "./SetupDialog";
 import UpdateSecretDialog from "./UpdateSecretDialog";
 
 const CHIP_COLOR: Record<CardState, "success" | "default" | "warning"> = {
@@ -106,49 +106,55 @@ function ManageHereDialog({
 
   const firstOpen = items.findIndex((item) => !item.done);
   return (
-    <Dialog open={open} onClose={onClose} fullWidth maxWidth="sm">
-      <DialogTitle>Move {app.name} into Switch</DialogTitle>
-      <DialogContent>
-        <Stack spacing={2}>
-          <Typography variant="body2">
-            It&apos;s the same app, kept in Switch instead of the configuration, so nobody is
-            disconnected while you move it.
-          </Typography>
-          <StepCards>
-            {items.map((item, index) => (
-              <StepCard
-                key={item.title}
-                number={index + 1}
-                title={item.title}
-                state={item.done ? "done" : index === firstOpen ? "current" : "later"}
-                tag={item.onServer ? "Outside Switch" : null}
-              >
-                <Typography variant="body2" color="text.secondary">
-                  {item.text}
-                </Typography>
-                {index === 0 && !item.done && (
-                  <Box>
-                    <Button
-                      size="small"
-                      variant="contained"
-                      disabled={busy}
-                      onClick={() => void copy()}
-                      startIcon={busy ? <CircularProgress size={14} /> : undefined}
-                    >
-                      Copy into Switch
-                    </Button>
-                  </Box>
-                )}
-              </StepCard>
-            ))}
-          </StepCards>
-          {error && <Alert severity="error">{error}</Alert>}
-        </Stack>
-      </DialogContent>
-      <DialogActions>
-        <Button onClick={onClose}>Close</Button>
-      </DialogActions>
-    </Dialog>
+    <Drawer anchor="right" open={open} onClose={onClose} slotProps={{ paper: { sx: SIDE_PANEL_PAPER } }}>
+      <Box
+        role="region"
+        aria-label={`Move ${app.name} into Switch`}
+        sx={{ display: "flex", flexDirection: "column", minHeight: "100%" }}
+      >
+        <DialogTitle>Move {app.name} into Switch</DialogTitle>
+        <DialogContent>
+          <Stack spacing={2}>
+            <Typography variant="body2">
+              It&apos;s the same app, kept in Switch instead of the configuration, so nobody is
+              disconnected while you move it.
+            </Typography>
+            <StepCards>
+              {items.map((item, index) => (
+                <StepCard
+                  key={item.title}
+                  number={index + 1}
+                  title={item.title}
+                  state={item.done ? "done" : index === firstOpen ? "current" : "later"}
+                  tag={item.onServer ? "Outside Switch" : null}
+                >
+                  <Typography variant="body2" color="text.secondary">
+                    {item.text}
+                  </Typography>
+                  {index === 0 && !item.done && (
+                    <Box>
+                      <Button
+                        size="small"
+                        variant="contained"
+                        disabled={busy}
+                        onClick={() => void copy()}
+                        startIcon={busy ? <CircularProgress size={14} /> : undefined}
+                      >
+                        Copy into Switch
+                      </Button>
+                    </Box>
+                  )}
+                </StepCard>
+              ))}
+            </StepCards>
+            {error && <Alert severity="error">{error}</Alert>}
+          </Stack>
+        </DialogContent>
+        <DialogActions sx={{ mt: "auto", borderTop: "1px solid var(--sw-border)" }}>
+          <Button onClick={onClose}>Close</Button>
+        </DialogActions>
+      </Box>
+    </Drawer>
   );
 }
 
