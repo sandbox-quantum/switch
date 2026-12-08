@@ -11,6 +11,7 @@ import { useAuth } from "../../data/AuthContext";
 import { pastedConnector, serviceConnection } from "../../test/serviceConnection";
 import ConnectorPage from "./ConnectorPage";
 import { DORMANT_NOTE } from "./ConnectorAgents";
+import { accountChangedNote } from "./GrantReach";
 import { SWITCH_TO_TOKEN_NOTE } from "./PasteDialog";
 
 vi.mock("../../data/AuthContext", () => ({ useAuth: vi.fn() }));
@@ -40,6 +41,7 @@ const grant = (overrides: Partial<ServiceGrant> = {}): ServiceGrant => ({
   tool_mode: "deny",
   tools: [],
   effective_tools: [],
+  account_changed: false,
   resources: {},
   reach: null,
   summary: "builder can read and write Example.",
@@ -856,6 +858,40 @@ describe("a connector's page", () => {
     expect(await screen.findByRole("button", { name: "Sign in with the GitHub App instead" })).toBeTruthy();
     expect((await screen.findByTestId("connector-agent-dormant-a1")).textContent).toBe(DORMANT_NOTE);
     expect(screen.queryByRole("button", { name: "Fix access" })).toBeNull();
+  });
+
+  it("marks a grant made for another account as giving no access, and grants it again", async () => {
+    signedIn();
+    const calls = server(
+      serviceConnection({ status: "active", consent: "write", can_revoke: true }),
+      [
+        agent({ agent_id: "a1", name: "builder", granted: true, grant: grant({ account_changed: true }) }),
+        agent({ agent_id: "a2", name: "planner", granted: true, grant: grant() }),
+      ],
+      null,
+      { "PUT /agents/a1/service-grants/example": { grant: grant(), warning: null } },
+    );
+    renderPage();
+
+    const stale = await screen.findByTestId("connector-agent-account-changed-a1");
+    expect(within(stale).getByText("No access")).toBeTruthy();
+    expect(stale.textContent).toContain(accountChangedNote("Example"));
+    expect(screen.queryByTestId("connector-agent-account-changed-a2")).toBeNull();
+    // It stands until the grant is made again: there is nothing to close.
+    const banner = screen.getByTestId("grants-account-changed-banner");
+    expect(banner.textContent).toBe(
+      "builder was granted Example for another account than the one connected now, so it has no Example access. Use Grant again on its card below.",
+    );
+    expect(within(banner).queryByRole("button")).toBeNull();
+
+    fireEvent.click(within(stale).getByRole("button", { name: "Grant again" }));
+    await waitFor(() =>
+      expect(calls).toContainEqual({
+        method: "PUT",
+        path: "/agents/a1/service-grants/example",
+        body: { resources: {} },
+      }),
+    );
   });
 
   it("names the GitHub App once, and not while GitHub is on a token", async () => {

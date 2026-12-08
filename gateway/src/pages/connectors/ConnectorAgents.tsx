@@ -4,6 +4,7 @@ import {
   Autocomplete,
   Box,
   Button,
+  Chip,
   Dialog,
   DialogActions,
   DialogContent,
@@ -34,7 +35,7 @@ import {
   storedRepositoryNames,
 } from "../agents/ServiceAccessSection";
 import { grantLabel, openAgentNote } from "./connectorProfile";
-import { FixAccessDialog, reachNames, ReachChip, RepositoryChips } from "./GrantReach";
+import { accountChangedNote, FixAccessDialog, reachNames, ReachChip, RepositoryChips } from "./GrantReach";
 
 function repositoryCount(grant: ServiceGrant): number {
   if (grant.reach) return grant.reach.repositories.length;
@@ -84,6 +85,14 @@ function short(grant: ServiceGrant): boolean {
 /** On a grant made through the GitHub App while GitHub is on a pasted token. */
 export const DORMANT_NOTE =
   "Granted through the GitHub App, so it gives no access while GitHub is connected with a token. Sign in with the GitHub App again and it works again.";
+
+/** The banner over the cards, for the viewer's own agents granted for another account. */
+export function accountChangedBanner(service: string, names: string[]): string | null {
+  if (names.length === 0) return null;
+  const one = names.length === 1;
+  const who = one ? names[0] : `${names.length} of your agents`;
+  return `${who} ${one ? "was" : "were"} granted ${service} for another account than the one connected now, so ${one ? "it has" : "they have"} no ${service} access. Use Grant again on ${one ? "its card" : "their cards"} below.`;
+}
 
 /** The banner over the cards, for the viewer's own agents short of repositories. */
 export function shortBanner(names: string[]): string | null {
@@ -146,6 +155,7 @@ function AgentCard({
   onManage,
   onRemove,
   onFix,
+  onRegrant,
 }: {
   entry: Entry;
   /** What the agent is ("Codex CLI"); null where the agent list didn't say. */
@@ -159,12 +169,18 @@ function AgentCard({
   onRemove: (() => void) | null;
   /** Fix a grant short of repositories; null where the viewer can't. */
   onFix: (() => void) | null;
+  /** Make a grant for another account again; null where the viewer can't. */
+  onRegrant: (() => void) | null;
 }) {
   const own = entry.ownerName === null;
-  const repositories = githubThroughApp(connection) ? cardRepositories(github, entry.grant, own) : null;
+  const accountChanged = entry.grant.account_changed;
+  const repositories =
+    githubThroughApp(connection) || (accountChanged && connection.slug === "github")
+      ? cardRepositories(github, entry.grant, own)
+      : null;
   const count = repositoryCount(entry.grant);
   // Only through the App: on a pasted token the grant gives no access at all.
-  const shortOf = short(entry.grant) && githubThroughApp(connection);
+  const shortOf = !accountChanged && short(entry.grant) && githubThroughApp(connection);
   const detail = [
     agentType,
     entry.ownerName,
@@ -200,7 +216,26 @@ function AgentCard({
             <RepositoryChips names={repositories.names} missing={repositories.missing} />
           </Box>
         )}
-        {!githubThroughApp(connection) && connection.slug === "github" && entry.grant.reach && (
+        {accountChanged && (
+          <Box sx={{ mt: 1 }} data-testid={`connector-agent-account-changed-${entry.agentId}`}>
+            <Stack direction="row" spacing={1} sx={{ alignItems: "center", flexWrap: "wrap" }} useFlexGap>
+              <Chip size="small" color="error" label="No access" />
+              {onRegrant ? (
+                <Button size="small" variant="outlined" color="warning" disabled={busy} onClick={onRegrant}>
+                  Grant again
+                </Button>
+              ) : (
+                <Typography variant="caption" color="text.secondary">
+                  Only {entry.ownerName ?? "its owner"} can fix this.
+                </Typography>
+              )}
+            </Stack>
+            <Typography variant="caption" color="text.secondary" component="p" sx={{ mt: 0.5 }}>
+              {accountChangedNote(connection.name)}
+            </Typography>
+          </Box>
+        )}
+        {!accountChanged && !githubThroughApp(connection) && connection.slug === "github" && entry.grant.reach && (
           <Alert severity="warning" sx={{ mt: 1 }} data-testid={`connector-agent-dormant-${entry.agentId}`}>
             {DORMANT_NOTE}
           </Alert>
@@ -289,8 +324,17 @@ export default function ConnectorAgents({
   const isGitHub = githubThroughApp(connection);
   const entries = entriesOf(own, workspace, meId);
   const banner = isGitHub
-    ? shortBanner(entries.filter((entry) => entry.ownerName === null && short(entry.grant)).map((entry) => entry.name))
+    ? shortBanner(
+        entries
+          .filter((entry) => entry.ownerName === null && !entry.grant.account_changed && short(entry.grant))
+          .map((entry) => entry.name),
+      )
     : null;
+  // Not closable: it stands until each of these is granted again.
+  const accountBanner = accountChangedBanner(
+    connection.name,
+    entries.filter((entry) => entry.ownerName === null && entry.grant.account_changed).map((entry) => entry.name),
+  );
   const addable = own.filter((agent) => !agent.granted && agent.grantable);
   const usable =
     connection.status === "active" &&
@@ -363,6 +407,11 @@ export default function ConnectorAgents({
           </Button>
         )}
       </Stack>
+      {accountBanner && (
+        <Alert severity="warning" data-testid="grants-account-changed-banner">
+          {accountBanner}
+        </Alert>
+      )}
       {banner && !bannerClosed && (
         <Alert severity="warning" onClose={() => setBannerClosed(true)} data-testid="grants-short-banner">
           {banner}
@@ -404,6 +453,17 @@ export default function ConnectorAgents({
                   : null
               }
               onFix={entry.ownerName === null && isGitHub ? () => setFixing(entry) : null}
+              onRegrant={
+                entry.ownerName !== null || !usable
+                  ? null
+                  : isGitHub
+                    ? () => setManaging(entry)
+                    : () =>
+                        void act(
+                          () => setServiceGrant(entry.agentId, connection.slug, { access: null, resources: {} }),
+                          null,
+                        )
+              }
             />
           ))}
         </Box>

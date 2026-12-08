@@ -38,7 +38,7 @@ import {
   githubThroughApp,
 } from "../../data/api";
 import { useAuth } from "../../data/AuthContext";
-import { FixAccessDialog, reachNames, ReachChip, RepositoryChips } from "../connectors/GrantReach";
+import { accountChangedNote, FixAccessDialog, reachNames, ReachChip, RepositoryChips } from "../connectors/GrantReach";
 
 type Access = "read" | "write";
 
@@ -261,7 +261,15 @@ export default function ServiceAccessSection({
                   : { names: repositoryNames(github, grant), missing: new Set<string>() })}
               />
             )}
-            {grant.service === "github" && grant.reach && grant.reach.state !== "ok" && (
+            {grant.account_changed && (
+              <Box sx={{ mt: 1 }} data-testid={`grant-account-changed-${grant.service}`}>
+                <Chip size="small" color="error" label="No access" />
+                <Typography variant="caption" color="text.secondary" component="p" sx={{ mt: 0.5 }}>
+                  {accountChangedNote(grant.name)}
+                </Typography>
+              </Box>
+            )}
+            {!grant.account_changed && grant.service === "github" && grant.reach && grant.reach.state !== "ok" && (
               <Stack direction="row" spacing={1} sx={{ mt: 1, alignItems: "center" }}>
                 <ReachChip reach={grant.reach} />
                 <Button size="small" variant="outlined" color="warning" disabled={busy} onClick={() => setFixing(grant)}>

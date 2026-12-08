@@ -925,6 +925,12 @@ version of their own to them without also giving them a release of their own.
   kept either way, and an App grant on a token says it gives no access until
   the App sign-in is back. Before, the only way was Disconnect, which
   removed every grant.
+- **A grant made for another account says it gives no access.** When a
+  connector is connected again as a different account, each agent card on
+  its page, and the grant on the agent's page, shows "No access" with why,
+  and the card offers Grant again. A banner over the cards stays until
+  every such grant is made again. Before, the only sign was a notice that
+  could be closed, and the cards looked as if nothing was wrong.
 - **A GitHub token says which granted repositories it can't reach.** Its
   answer names each one with why, and the session tells the agent that a
   repository git or gh reached for is in its grant but can't be reached

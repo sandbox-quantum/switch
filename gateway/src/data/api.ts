@@ -4115,6 +4115,9 @@ export async function deleteBudget(tenantId: string, budgetId: string): Promise<
 
 /** A grant giving an agent access to its owner's connection to a service. */
 export interface ServiceGrant {
+  /** Made for another account than the one connected now, so it gives no
+   * access until it is made again. */
+  account_changed: boolean;
   service: string;
   name: string;
   access: "read" | "write";

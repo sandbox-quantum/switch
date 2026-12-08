@@ -18,6 +18,7 @@ import ServiceAccessSection, {
   setUpByOrganizationAdmin,
 } from "./ServiceAccessSection";
 import { serviceConnection } from "../../test/serviceConnection";
+import { accountChangedNote } from "../connectors/GrantReach";
 
 vi.mock("../../data/AuthContext", () => ({
   useAuth: vi.fn(() => ({
@@ -123,6 +124,7 @@ const GRANTED: ServiceGrants = {
       tool_mode: "deny",
       tools: [],
       effective_tools: [],
+      account_changed: false,
       resources: { installation_id: 7, repository_ids: [70] },
       reach: null,
       summary: "helper can read and push to 1 repository, acting as the GitHub App.",
@@ -171,6 +173,13 @@ describe("ServiceAccessSection", () => {
     expect(OWNER_ONLY_POLICY.rules).toEqual([
       expect.objectContaining({ owner: true, owner_agents: false, users: [], agents: [] }),
     ]);
+  });
+
+  it("says a grant made for another account gives no access", async () => {
+    mockServer({ ...GRANTED, grants: [{ ...GRANTED.grants[0]!, account_changed: true }] });
+    renderSection(<ServiceAccessSection agent={agent} canGrant onAgentUpdated={vi.fn()} />);
+    const stale = await screen.findByTestId("grant-account-changed-github");
+    expect(stale.textContent).toBe(`No access${accountChangedNote("GitHub")}`);
   });
 
   it("says what removing a grant does, and does not, on the agent's own machine", async () => {
@@ -279,6 +288,7 @@ describe("ServiceAccessSection", () => {
             tool_mode: "deny",
             tools: [],
             effective_tools: [],
+            account_changed: false,
             resources: {},
             reach: null,
             summary: "helper reads and writes Example as you.",
@@ -404,6 +414,7 @@ describe("ServiceAccessSection", () => {
             tool_mode: "allow",
             tools: [],
             effective_tools: [],
+            account_changed: false,
             resources: {},
             reach: null,
             summary: "helper reads Example as you.",

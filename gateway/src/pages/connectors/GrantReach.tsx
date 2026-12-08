@@ -135,6 +135,11 @@ export function RepositoryChips({ names, missing }: { names: string[]; missing: 
 }
 
 /** Partial access or No access; nothing for a grant that reaches all it chose. */
+/** On a grant was made for another account than the one connected now. */
+export function accountChangedNote(service: string): string {
+  return `Granted for another ${service} account than the one connected now, so it gives no access. Grant it again to use this account.`;
+}
+
 export function ReachChip({ reach }: { reach: GrantReach | null }) {
   const label = reach ? reachLabel(reach.state) : null;
   if (!reach || !label) return null;
