@@ -117,7 +117,7 @@ export function Fact({ label, children }: { label: string; children: ReactNode }
  */
 export function AppInReviewNotice({ vendor }: { vendor: string }) {
   return (
-    <Alert variant="warning" data-testid="app-in-review">
+    <Alert className="border-border" data-testid="app-in-review">
       <TriangleAlert aria-hidden />
       <AlertTitle>{vendor} will warn that this app isn&apos;t verified</AlertTitle>
       <AlertDescription>
