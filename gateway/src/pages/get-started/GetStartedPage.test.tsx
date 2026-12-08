@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router";
@@ -5,7 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CloudMachine, Controller, ManagedAgent } from "../../data/management";
 import { GET_SWITCH_CONSOLE_URL } from "../templates/OpenInConsoleDialog";
 import { report } from "../../telemetry/report";
-import GetStartedPage from "./GetStartedPage";
+import { MANAGED_AGENTS_QUERY_KEY } from "./buddyPresence";
+import GetStartedPage, { startDecision } from "./GetStartedPage";
 import type { CloudSnapshot } from "./useCloudDevice";
 import { preferReducedMotion } from "../../test/reducedMotion";
 
@@ -199,9 +201,9 @@ function Where() {
   return <span data-testid="where">{location.pathname + location.search}</span>;
 }
 
-function renderPage() {
+function renderPage(entry = "/get-started") {
   return render(
-    <MemoryRouter initialEntries={["/get-started"]}>
+    <MemoryRouter initialEntries={[entry]}>
       <Routes>
         <Route path="/get-started" element={<GetStartedPage />} />
         <Route path="*" element={null} />
@@ -1254,7 +1256,7 @@ describe("what Get started reports", () => {
       { name: "onboarding_page", page: "setting_up", path: "cloud" },
       { name: "onboarding_page", page: "welcome_chat", path: "cloud" },
     ]);
-    const base = { name: "buddy_step", path: "cloud", failure_reason: "none" };
+    const base = { name: "buddy_step", path: "cloud", source: "get_started", failure_reason: "none" };
     expect(steps()).toEqual([
       { ...base, action: "provider_selected", provider: "claude", login_kind: "none" },
       { ...base, action: "start", provider: "claude", login_kind: "setup_token" },
@@ -1277,6 +1279,7 @@ describe("what Get started reports", () => {
           provider: "claude",
           path: "cloud",
           login_kind: "setup_token",
+          source: "get_started",
           failure_reason: "login_refused",
         }),
       { timeout: 4000 },
@@ -1305,7 +1308,247 @@ describe("what Get started reports", () => {
       provider: "none",
       path: "cloud",
       login_kind: "none",
+      source: "get_started",
       failure_reason: "none",
     });
+  });
+});
+
+describe("opened from a pending switch-buddy entry, with ?start=<provider>", () => {
+  const reported = () => vi.mocked(report).mock.calls.map(([name, properties]) => ({ name, ...properties }));
+  const steps = () => reported().filter((event) => event.name === "buddy_step");
+  const CHECKING = "Checking that Claude Code is signed in on your device…";
+
+  it("goes straight to setting up with a provider signed in on the device, then opens buddy's chat", async () => {
+    device.snapshot = snapshot({ controller: controller("ok") });
+    onboarding.createBuddy.mockResolvedValue({ agentId: "a1", name: buddy.name });
+    renderPage("/get-started?start=claude");
+    await waitFor(() =>
+      expect(onboarding.createBuddy).toHaveBeenCalledWith({
+        controllerId: "c1",
+        provider: "claude",
+        person: { name: "Ada Lovelace", email: "ada@example.com" },
+      }),
+    );
+    expect(screen.queryByText(PROVIDER_ASK)).toBeNull();
+    expect(screen.queryByRole("button", { name: /Signed in on Switch Cloud/ })).toBeNull();
+    await waitFor(
+      () => expect(screen.getByTestId("where").textContent).toBe("/chats/agents/a1?chat=r1"),
+      { timeout: 3000 },
+    );
+    expect(onboarding.giveMachineLogin).not.toHaveBeenCalled();
+
+    expect(reported().filter((event) => event.name === "onboarding_page")).toEqual([
+      { name: "onboarding_page", page: "setting_up", path: "cloud" },
+      { name: "onboarding_page", page: "welcome_chat", path: "cloud" },
+    ]);
+    const base = {
+      name: "buddy_step",
+      provider: "claude",
+      path: "cloud",
+      login_kind: "already_signed_in",
+      source: "pending_entry",
+      failure_reason: "none",
+    };
+    expect(steps()).toEqual([
+      { ...base, action: "start" },
+      { ...base, action: "device_ready" },
+      { ...base, action: "created" },
+    ]);
+  });
+
+  it("waits for the device to say the provider is signed in, rather than taking not knowing for no", async () => {
+    device.snapshot = null;
+    onboarding.createBuddy.mockResolvedValue({ agentId: "a1", name: buddy.name });
+    renderPage("/get-started?start=claude");
+    expect((await screen.findByRole("status")).textContent).toContain(CHECKING);
+    expect(screen.queryByText(PROVIDER_ASK)).toBeNull();
+
+    // Read, but waking: its controller has not reported yet.
+    setDevice(
+      snapshot({
+        machine: machine({ state: "provisioning", sleeping: true }),
+        controller: { ...controller("ok"), status: null } as unknown as Controller,
+      }),
+    );
+    expect(screen.getByRole("status").textContent).toContain(CHECKING);
+    expect(screen.queryByText(PROVIDER_ASK)).toBeNull();
+    expect(reported().filter((event) => event.name === "onboarding_page")).toEqual([]);
+
+    setDevice(snapshot({ controller: controller("ok") }));
+    await waitFor(() => expect(onboarding.createBuddy).toHaveBeenCalled());
+    expect(steps()[0]).toMatchObject({ action: "start", provider: "claude", source: "pending_entry" });
+  });
+
+  it("can be set up another way while the device has not said", async () => {
+    device.snapshot = null;
+    renderPage("/get-started?start=claude");
+    fireEvent.click(await screen.findByRole("button", { name: "Set up another way" }));
+    setDevice(snapshot());
+    expect(await screen.findByText(PROVIDER_ASK)).toBeTruthy();
+    expect(steps()).toContainEqual(
+      expect.objectContaining({ action: "setup_opened", source: "pending_entry" }),
+    );
+    // Decided once: the device saying so later does not take the page away.
+    setDevice(snapshot({ controller: controller("ok") }));
+    expect(screen.getByText(PROVIDER_ASK)).toBeTruthy();
+    expect(onboarding.createBuddy).not.toHaveBeenCalled();
+  });
+
+  it("goes on as today when the provider is not signed in on the device", async () => {
+    device.snapshot = snapshot({ controller: controller("missing") });
+    renderPage("/get-started?start=claude");
+    expect(await screen.findByText(PROVIDER_ASK)).toBeTruthy();
+    expect(screen.queryByRole("status", { name: "Setting up switch-buddy…" })).toBeNull();
+    expect(onboarding.createBuddy).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Skip for now" }));
+    expect(steps()).toContainEqual(expect.objectContaining({ action: "skip", source: "pending_entry" }));
+  });
+
+  it("opens the buddy the person already has, without asking", async () => {
+    device.snapshot = snapshot({ controller: controller("ok"), agents: [buddy] });
+    renderPage("/get-started?start=claude");
+    await waitFor(() =>
+      expect(screen.getByTestId("where").textContent).toBe("/chats/agents/a1?chat=r1"),
+    );
+    expect(onboarding.welcomeChat).toHaveBeenCalledWith({ agentId: "a1", agentName: buddy.name });
+    expect(onboarding.createBuddy).not.toHaveBeenCalled();
+    expect(steps()).toEqual([
+      {
+        name: "buddy_step",
+        action: "opened_existing",
+        provider: "none",
+        path: "cloud",
+        login_kind: "none",
+        source: "pending_entry",
+        failure_reason: "none",
+      },
+    ]);
+  });
+
+  it("shows why the buddy's chat could not be opened, on Meet switch-buddy with its Open button", async () => {
+    device.snapshot = snapshot({ agents: [buddy] });
+    onboarding.welcomeChat.mockRejectedValue(new Error("Switch did not answer."));
+    renderPage("/get-started?start=claude");
+    expect((await screen.findByRole("alert")).textContent).toContain("Switch did not answer.");
+    expect(screen.getByRole("button", { name: "Open switch-buddy" })).toBeTruthy();
+  });
+
+  it("ignores a provider Switch does not list", async () => {
+    device.snapshot = snapshot({ controller: controller("ok") });
+    renderPage("/get-started?start=not-a-provider");
+    expect(await screen.findByText(PROVIDER_ASK)).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Signed in on Switch Cloud/ })).toBeTruthy();
+    expect(onboarding.createBuddy).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Skip for now" }));
+    expect(steps()).toContainEqual(expect.objectContaining({ action: "skip", source: "get_started" }));
+  });
+
+  it("goes on as today, saying why, when the device cannot be read", async () => {
+    device.snapshot = null;
+    device.error = "Switch Cloud could not be reached.";
+    renderPage("/get-started?start=claude");
+    expect((await screen.findByRole("alert")).textContent).toContain("Switch Cloud could not be reached.");
+    expect(screen.queryByText(CHECKING)).toBeNull();
+    expect(onboarding.createBuddy).not.toHaveBeenCalled();
+  });
+
+  it("starts on the person's own device where the workspace has no cloud devices", async () => {
+    device.snapshot = snapshot({ available: false, machine: null, controller: null });
+    setControllers([controller("ok")]);
+    onboarding.createBuddy.mockResolvedValue({ agentId: "a1", name: buddy.name });
+    renderPage("/get-started?start=claude");
+    await waitFor(() =>
+      expect(onboarding.createBuddy).toHaveBeenCalledWith(
+        expect.objectContaining({ controllerId: "c1", provider: "claude" }),
+      ),
+    );
+    expect(steps()[0]).toMatchObject({ action: "start", path: "local", source: "pending_entry" });
+  });
+
+  it("has Home, Agents and Chats read the person's agents again once the buddy is made", async () => {
+    device.snapshot = snapshot({ controller: controller("ok") });
+    onboarding.createBuddy.mockResolvedValue({ agentId: "a1", name: buddy.name });
+    const client = new QueryClient();
+    client.setQueryData(MANAGED_AGENTS_QUERY_KEY, []);
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter initialEntries={["/get-started?start=claude"]}>
+          <Routes>
+            <Route path="/get-started" element={<GetStartedPage />} />
+            <Route path="*" element={null} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    expect(client.getQueryState(MANAGED_AGENTS_QUERY_KEY)?.isInvalidated).toBe(false);
+    await waitFor(() => expect(onboarding.createBuddy).toHaveBeenCalled());
+    await waitFor(() =>
+      expect(client.getQueryState(MANAGED_AGENTS_QUERY_KEY)?.isInvalidated).toBe(true),
+    );
+  });
+});
+
+describe("startDecision", () => {
+  const providers = SERVER_PROVIDERS;
+  const none = { snapshot: null, error: null };
+  const decide = (overrides: Partial<Parameters<typeof startDecision>[0]>) =>
+    startDecision({
+      asked: "claude",
+      providers,
+      providersError: null,
+      cloud: { snapshot: snapshot({ controller: controller("ok") }), error: null },
+      local: none,
+      ...overrides,
+    });
+
+  it("starts with a signed-in provider and no buddy", () => {
+    expect(decide({})).toBe("start");
+  });
+
+  it("waits while the providers or the device are not known", () => {
+    expect(decide({ providers: null })).toBe("wait");
+    expect(decide({ cloud: none })).toBe("wait");
+    expect(
+      decide({ cloud: { snapshot: snapshot({ controller: null }), error: null } }),
+    ).toBe("wait");
+    const unreported = { ...controller("ok"), status: null } as unknown as Controller;
+    expect(decide({ cloud: { snapshot: snapshot({ controller: unreported }), error: null } })).toBe("wait");
+    expect(
+      decide({ cloud: { snapshot: snapshot({ available: false, controller: null }), error: null } }),
+    ).toBe("wait");
+  });
+
+  it("goes on as today when it is known not to be signed in, unlisted, or unreadable", () => {
+    expect(decide({ cloud: { snapshot: snapshot(), error: null } })).toBe("as_today");
+    expect(decide({ asked: "not-a-provider" })).toBe("as_today");
+    expect(decide({ providers: null, providersError: "no" })).toBe("as_today");
+    expect(decide({ cloud: { snapshot: null, error: "unreachable" } })).toBe("as_today");
+    expect(
+      decide({ cloud: { snapshot: snapshot({ controller: null }), error: "unreachable" } }),
+    ).toBe("as_today");
+    expect(
+      decide({
+        cloud: { snapshot: snapshot({ available: false, controller: null }), error: null },
+        local: { snapshot: { controllers: [], selected: null }, error: null },
+      }),
+    ).toBe("as_today");
+  });
+
+  it("decides from the last report while a later read fails", () => {
+    expect(decide({ cloud: { snapshot: snapshot({ controller: controller("ok") }), error: "blip" } })).toBe(
+      "start",
+    );
+  });
+
+  it("opens the buddy the person has", () => {
+    expect(decide({ cloud: { snapshot: snapshot({ agents: [buddy] }), error: null } })).toBe("open");
+  });
+
+  it("reads the person's own device where the workspace has no cloud devices", () => {
+    const cloud = { snapshot: snapshot({ available: false, machine: null, controller: null }), error: null };
+    expect(decide({ cloud, local: { snapshot: { controllers: [controller("ok")], selected: controller("ok") }, error: null } })).toBe("start");
+    expect(decide({ cloud, local: { snapshot: { controllers: [controller("missing")], selected: controller("missing") }, error: null } })).toBe("as_today");
+    expect(decide({ cloud, local: { snapshot: null, error: "unreachable" } })).toBe("as_today");
   });
 });

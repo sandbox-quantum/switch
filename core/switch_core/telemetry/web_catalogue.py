@@ -192,6 +192,10 @@ WEB_CATALOGUE: dict[str, dict[str, PropertyType]] = {
             "already_signed_in",
             "none",
         ),
+        # Where Get started was opened from: on its own, or from a pending
+        # switch-buddy entry (Home, Agents or Chats) asking it to start with a
+        # provider already signed in (`/get-started?start=<provider>`).
+        "source": one_of("get_started", "pending_entry"),
         "failure_reason": one_of(
             "none",
             "https_required",
