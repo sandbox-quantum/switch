@@ -429,7 +429,7 @@ export default function SetupDialog({
           {step === 2 && (
             <>
               <Typography variant="subtitle1" sx={{ fontWeight: 600 }}>
-                Step 2 of 3 · Paste its values
+                {impact === null ? "Step 2 of 3 · Paste its values" : "Step 3 of 3 · Check and save"}
               </Typography>
               <TextField
                 label="Client ID"
