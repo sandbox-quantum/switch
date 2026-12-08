@@ -16,6 +16,7 @@ from switch_core.bridges.agent.commands import (
     _cmd_help,
 )
 from switch_core.bridges.collaboration.own_app_setup import slack_manifest
+from switch_core.clients.admin_messages import AdminMessageType
 from switch_core.db.models import (
     TENANT_ZERO_ID,
     Agent,
@@ -95,8 +96,10 @@ def _host(
     sender: str | None = None,
 ) -> tuple[SimpleNamespace, list[str]]:
     """A command host for `room_id`. The command's sender is the Switch user
-    `sender`, or the room's owner when it is None."""
+    `sender`, or the room's owner when it is None. `host.types` is each
+    reply's message type."""
     posted: list[str] = []
+    types: list[object] = []
 
     async def _resolve_sender(
         session: AsyncSession, _transport_user_id: str
@@ -111,10 +114,12 @@ def _host(
     async def _resolve_room_meta(_transport_room_id: str) -> SimpleNamespace:
         return SimpleNamespace(room_id=room_id, name="room")
 
-    async def _reply_command(_room_id: str, body: str, **_kw: object) -> None:
+    async def _reply_command(_room_id: str, body: str, **kw: object) -> None:
         posted.append(body)
+        types.append(kw.get("message_type", AdminMessageType.COMMAND_RESULT))
 
     host = SimpleNamespace(
+        types=types,
         session_factory=session_factory,
         _resolve_room_meta=_resolve_room_meta,
         reply_command=_reply_command,
@@ -562,4 +567,71 @@ class TestOneAgentOrAutoRoute:
 
         await _run(host, "off")
         assert posted[-1].startswith("Routing here is now **Follow-ups**")
+        assert not await _on(session_factory, room_id)
+
+
+class TestMarksTheRoomChange:
+    """A platform that answered the command privately (Teams' `/` menu) tells
+    the room who made a change, so the result says whether it made one."""
+
+    async def test_on_and_off_are_room_changes(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        room_id = await _room(session_factory)
+        host, _ = _host(session_factory, room_id)
+
+        await _run(host, "on")
+        await _run(host, "off")
+
+        assert host.types == [AdminMessageType.ROOM_CHANGE] * 2
+
+    async def test_on_where_it_is_on_already_is_not(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        room_id = await _room(session_factory)
+        host, posted = _host(session_factory, room_id)
+
+        await _run(host, "on")
+        await _run(host, "on")
+
+        assert posted[-1].startswith(
+            "Routing here is **Auto-route** (this room's own choice)."
+        )
+        assert host.types == [
+            AdminMessageType.ROOM_CHANGE,
+            AdminMessageType.COMMAND_RESULT,
+        ]
+
+    @pytest.mark.parametrize("args", ["", "maybe"])
+    async def test_shown_or_usage_is_an_ordinary_command_result(
+        self, session_factory: async_sessionmaker[AsyncSession], args: str
+    ) -> None:
+        room_id = await _room(session_factory)
+        host, _ = _host(session_factory, room_id)
+
+        await _run(host, args)
+
+        assert host.types == [AdminMessageType.COMMAND_RESULT]
+
+    async def test_on_without_a_decision_service_is_an_ordinary_command_result(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        room_id = await _room(session_factory)
+        host, _ = _host(session_factory, room_id, endpoint=False)
+
+        await _run(host, "on")
+
+        assert host.types == [AdminMessageType.COMMAND_RESULT]
+        assert not await _on(session_factory, room_id)
+
+    async def test_a_member_refused_is_an_ordinary_command_result(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        room_id = await _room(session_factory)
+        member = await _user(session_factory, "member", "member")
+        host, _ = _host(session_factory, room_id, sender=member)
+
+        await _run(host, "on")
+
+        assert host.types == [AdminMessageType.COMMAND_RESULT]
         assert not await _on(session_factory, room_id)

@@ -105,6 +105,8 @@ version of their own to them without also giving them a release of their own.
   Teams' `/` menu in a channel or group chat is answered to the person who
   picked it, and a change it makes to the room (an agent added or removed, an
   alias, the routing, room admins) is told to everyone, naming who made it.
+  One that changes nothing, such as choosing the routing or alias the room
+  already has, is answered to you alone.
   The no-agents notice offers the `/` menu only in channels and group chats.
   The Teams app's description tells people to type `!help` (app version
   1.2.0, which organisations get when their admin approves the app again).

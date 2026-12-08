@@ -9,6 +9,7 @@ import pytest
 from switch_core.addressing import owner_and_owner_agents_policy
 from switch_core.bridges.agent import commands
 from switch_core.bridges.agent.commands import COMMANDS_BY_NAME, _cmd_remove_agent
+from switch_core.clients.admin_messages import AdminMessageType
 from switch_core.db.models import Room
 from switch_core.delivery.addressing import AddressingDecision, SenderPrincipal
 
@@ -46,6 +47,8 @@ class _Harness:
     `allowed` is what the target's addressing policy says to the sender;
     `principal` is who the sender resolves to; `admins` are the Switch users
     who administer the workspace, and `operators` those who run the server.
+    `removes=False` is a concurrent removal that took the agent out first, so
+    this one takes out nobody. `types` is each reply's message type.
     """
 
     def __init__(
@@ -60,8 +63,10 @@ class _Harness:
         operators: set[str] = frozenset(),  # type: ignore[assignment]
         aliases: dict[str, str] | None = None,
         channel_type: str = "channel_public",
+        removes: bool = True,
     ) -> None:
         self.posted: list[str] = []
+        self.types: list[AdminMessageType] = []
         self.removed: list[tuple[str, list[str]]] = []
         users = {
             uid: SimpleNamespace(
@@ -106,8 +111,9 @@ class _Harness:
         async def _resolve_room_meta(_room_id: str) -> SimpleNamespace:
             return SimpleNamespace(room_id="room-1", name="Feature room")
 
-        async def _reply_command(_room_id, body, **_kw):  # type: ignore[no-untyped-def]
+        async def _reply_command(_room_id, body, **kw):  # type: ignore[no-untyped-def]
             self.posted.append(body)
+            self.types.append(kw.get("message_type", AdminMessageType.COMMAND_RESULT))
 
         async def _get_agent(_session, agent_id):  # type: ignore[no-untyped-def]
             return agents.get(agent_id)
@@ -125,6 +131,7 @@ class _Harness:
 
         async def _remove_agents_from_room(room_id, agent_ids, **_kw):  # type: ignore[no-untyped-def]
             self.removed.append((room_id, list(agent_ids)))
+            return len(agent_ids) if removes else 0
 
         async def _admin_room_ids(*_a: object, **_kw: object) -> set[str]:
             return set()
@@ -430,3 +437,66 @@ class TestAnAgentOpenToOthers:
         )
         await h.run("@alice-agent")
         assert h.removed == [("room-1", ["a1"])]
+
+
+class TestRemoveAgentMarksTheRoomChange:
+    """A platform that answered the command privately (Teams' `/` menu) tells
+    the room who made a change, so the result says whether it made one."""
+
+    async def test_an_agent_removed_is_a_room_change(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        h = _Harness(
+            monkeypatch,
+            allowed=False,
+            principal=_person(_ALICE),
+            agents={"a1": _TARGET},
+            room_agent_ids=["a1"],
+        )
+        await h.run("@alice-agent")
+        assert h.types == [AdminMessageType.ROOM_CHANGE]
+
+    async def test_an_agent_a_concurrent_removal_took_out_first_is_not(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        h = _Harness(
+            monkeypatch,
+            allowed=False,
+            principal=_person(_ALICE),
+            agents={"a1": _TARGET},
+            room_agent_ids=["a1"],
+            removes=False,
+        )
+        await h.run("@alice-agent")
+        assert h.removed == [("room-1", ["a1"])]
+        assert h.posted == ["**alice-agent (AI agent)** had left this room already."]
+        assert h.types == [AdminMessageType.COMMAND_RESULT]
+
+    async def test_a_refusal_is_an_ordinary_command_result(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        h = _Harness(
+            monkeypatch,
+            allowed=True,
+            principal=_person(_BOB),
+            agents={"a1": _TARGET},
+            room_agent_ids=["a1"],
+        )
+        await h.run("@alice-agent")
+        assert h.removed == []
+        assert h.types == [AdminMessageType.COMMAND_RESULT]
+
+    @pytest.mark.parametrize("args", ["@alice-agent", ""])
+    async def test_nobody_to_remove_is_an_ordinary_command_result(
+        self, monkeypatch: pytest.MonkeyPatch, args: str
+    ) -> None:
+        h = _Harness(
+            monkeypatch,
+            allowed=True,
+            principal=_person(_ALICE),
+            agents={"a1": _TARGET},
+            room_agent_ids=[],
+        )
+        await h.run(args)
+        assert h.removed == []
+        assert h.types == [AdminMessageType.COMMAND_RESULT]

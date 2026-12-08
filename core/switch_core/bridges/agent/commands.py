@@ -1185,6 +1185,7 @@ async def _set_routing(
                 "room's messages for you. Nothing was changed.",
             )
             return
+        before = await client._room_store.routing_choice(session, room_id)
         try:
             await set_room_routing(
                 session, availability, client._room_store, row, mode, target
@@ -1194,8 +1195,14 @@ async def _set_routing(
             return
         await session.commit()
         await session.refresh(row)
+        changed = await client._room_store.routing_choice(session, room_id) != before
         state = await room_routing_state(session, availability, row)
-    await _reply_room_changed(client, room, event, _routing_reply(state, changed=True))
+    if changed:
+        await _reply_room_changed(
+            client, room, event, _routing_reply(state, changed=True)
+        )
+    else:
+        await _reply(client, room, event, _routing_reply(state, changed=False))
 
 
 async def _takes_instructions_from(
@@ -1599,16 +1606,25 @@ async def _cmd_set_alias(
         except AliasError as exc:
             await _reply(client, room, event, f"⚠️ {exc}")
             return
+        label = agent_label_with_identifier(target.display_name, target.name)
+        # No leading `@` on the alias: this reply is posted to the room, and a
+        # live `@<alias>` would be re-parsed as a mention addressing the agent.
+        if aliases_by_agent.get(target.id) == alias:
+            await _reply(
+                client,
+                room,
+                event,
+                f"**{label}** goes by `{alias}` in this room already.",
+            )
+            return
         await client._room_store.set_alias(session, meta.room_id, target.id, alias)
         await session.commit()
 
-    # No leading `@` on the alias: this reply is posted to the room, and a live
-    # `@<alias>` would be re-parsed as a mention addressing the aliased agent.
     await _reply_room_changed(
         client,
         room,
         event,
-        f"Alias set — address **{agent_label_with_identifier(target.display_name, target.name)}** as `{alias}` in this room.",
+        f"Alias set — address **{label}** as `{alias}` in this room.",
     )
 
 
@@ -1961,12 +1977,17 @@ async def _cmd_remove_agent(
         if await _refused(client, room, event, decision):
             return
 
-    await host._room_service.remove_agents_from_room(
+    removed = await host._room_service.remove_agents_from_room(
         meta.room_id, [target.id], removed_by=event.user_name or None
     )
-    await _reply_room_changed(
-        client, room, event, f"Removed **{_label(target)}** from this room."
-    )
+    if removed:
+        await _reply_room_changed(
+            client, room, event, f"Removed **{_label(target)}** from this room."
+        )
+    else:
+        await _reply(
+            client, room, event, f"**{_label(target)}** had left this room already."
+        )
 
 
 async def _cmd_remove_user(
