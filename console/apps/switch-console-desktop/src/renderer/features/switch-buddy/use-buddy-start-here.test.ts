@@ -21,7 +21,8 @@ vi.mock('@renderer/features/managed-agents/use-managed-agents', () => ({
 }));
 vi.mock('@renderer/lib/hooks/useFeatureFlags', () => ({ useFeatureFlags: () => ({}) }));
 
-const { buddyStartHere, useBuddyStartHere } = await import('./use-buddy-start-here');
+const { buddyStartHere, pendingBuddyTooltip, useBuddyStartHere } =
+  await import('./use-buddy-start-here');
 
 const OFFERED = [
   { id: 'claude', name: 'Claude Code' },
@@ -139,5 +140,22 @@ describe('useBuddyStartHere', () => {
     expect(rpc.embeddedController.precheckProviders).not.toHaveBeenCalled();
     expect(rpc.embeddedController.precheckedProviders).not.toHaveBeenCalled();
     view.unmount();
+  });
+});
+
+describe('pendingBuddyTooltip', () => {
+  it('asks to connect a provider only when none is ready here', () => {
+    expect(pendingBuddyTooltip('switch-buddy-max', { kind: 'none' })).toBe(
+      'switch-buddy-max — connect an AI provider to start it'
+    );
+    expect(
+      pendingBuddyTooltip('switch-buddy-max', {
+        kind: 'ready',
+        provider: { id: 'claude', name: 'Claude Code' },
+      })
+    ).toBe('switch-buddy-max — not set up yet');
+    expect(pendingBuddyTooltip('switch-buddy-max', { kind: 'checking' })).toBe(
+      'switch-buddy-max — not set up yet'
+    );
   });
 });

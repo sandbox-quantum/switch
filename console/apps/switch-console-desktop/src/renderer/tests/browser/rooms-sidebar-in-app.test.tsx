@@ -64,6 +64,10 @@ vi.mock('@renderer/features/managed-agents/use-managed-agents', () => ({
   useManagedAgents: () => ({ data: [] }),
 }));
 vi.mock('@renderer/features/switch-buddy/buddy-pending', () => ({ useBuddyPending: () => false }));
+vi.mock('@renderer/features/switch-buddy/use-buddy-start-here', () => ({
+  useBuddyStartHere: () => ({ kind: 'none' }),
+  pendingBuddyTooltip: () => '',
+}));
 vi.mock('@renderer/lib/hooks/useFeatureFlags', () => ({
   useFeatureFlags: () => ({ agent_chats: true }),
 }));

@@ -25,6 +25,10 @@ import { useManagedAgents } from '@renderer/features/managed-agents/use-managed-
 import { BuddyAvatar } from '@renderer/features/switch-buddy/buddy-avatar';
 import { useBuddyPending } from '@renderer/features/switch-buddy/buddy-pending';
 import { buddyPerson } from '@renderer/features/switch-buddy/buddy-person';
+import {
+  pendingBuddyTooltip,
+  useBuddyStartHere,
+} from '@renderer/features/switch-buddy/use-buddy-start-here';
 import { switchServersStore } from '@renderer/features/switch-servers/switch-servers-store';
 import { useListedRoomsInActiveScope } from '@renderer/features/switch-servers/use-listed-rooms';
 import { mayConnectMessagingApp } from '@renderer/features/switch-servers/workspace-admin';
@@ -121,10 +125,12 @@ export const SidebarMainSection = observer(function SidebarMainSection() {
 const PendingBuddyRow = observer(function PendingBuddyRow({ serverId }: { serverId: string }) {
   const active = useCurrentViewId() === 'switchBuddy';
   const name = expectedBuddyName(buddyPerson(serverId));
+  // Only says to connect a provider when none is ready here to start it with.
+  const start = useBuddyStartHere(serverId, true);
   return (
     <SidebarMenuRow
       isActive={active}
-      title={`${name} — not set up yet`}
+      title={pendingBuddyTooltip(name, start)}
       onMouseDown={(event) => event.preventDefault()}
       onClick={() => appState.navigation.navigate('switchBuddy', { serverId })}
       className="h-[32px] py-0 text-[13.5px]"

@@ -88,3 +88,13 @@ export function useBuddyStartHere(serverId: string, enabled: boolean): BuddyStar
   if (!enabled) return { kind: 'none' };
   return decide(precheck.data);
 }
+
+/**
+ * The pending buddy's sidebar tooltip: to connect a provider only when none
+ * is ready here to start it with, else just that it is not set up yet.
+ */
+export function pendingBuddyTooltip(name: string, start: BuddyStartHere): string {
+  return start.kind === 'none'
+    ? `${name} — connect an AI provider to start it`
+    : `${name} — not set up yet`;
+}
