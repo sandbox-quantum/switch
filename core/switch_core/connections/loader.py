@@ -176,6 +176,21 @@ class ApiKeyField(BaseModel):
         return self
 
 
+class ChoiceValue(BaseModel):
+    """A value an OAuth entry's URLs may name, set by what the person picked
+    for one of its choices: `values[i]` when they picked that choice's
+    `i`-th item. For a vendor whose hosts differ by more than one part per
+    site (an MCP host `mcp-eu.example.com` beside an account host
+    `eu.example.com`)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+    name: str = Field(pattern=FIELD_NAME_PATTERN)
+    choice: str = Field(pattern=FIELD_NAME_PATTERN)
+    values: list[Annotated[str, Field(pattern=CHOICE_PATTERN)]] = Field(
+        min_length=1, max_length=20
+    )
+
+
 class OAuthClient(BaseModel):
     """How Core has its OAuth client at the vendor, and where a sign-in returns.
 
@@ -244,6 +259,10 @@ class OAuthClient(BaseModel):
     connection was made with. A client Core registers is registered once per
     choice, since each may be another authorization server.
 
+    `choice_values`: further values those URLs may name, each set by one
+    choice (`ChoiceValue`). Only what was picked is kept; these are worked
+    out from it wherever a URL is rendered.
+
     `short_grant`: what a person must do on the vendor's consent page when it
     granted less than Switch asks for (a box the vendor does not always
     tick), said after "Connect again and" in place of "allow what it asks
@@ -281,12 +300,30 @@ class OAuthClient(BaseModel):
         default=None, min_length=1, max_length=400, pattern=r"^[^\n]+$"
     )
     choices: list[ApiKeyField] = Field(default_factory=list, max_length=4)
+    choice_values: list[ChoiceValue] = Field(default_factory=list, max_length=4)
 
     @model_validator(mode="after")
     def _consistent(self) -> "OAuthClient":
         names = [field.name for field in self.choices]
         if len(set(names)) != len(names):
             raise ValueError("two choices share a name")
+        lists = {field.name: field.choices or [] for field in self.choices}
+        for value in self.choice_values:
+            if value.name in lists or names.count(value.name):
+                raise ValueError(f"choice value {value.name} is named after a choice")
+            if value.choice not in lists:
+                raise ValueError(
+                    f"choice value {value.name} is set by {value.choice}, "
+                    "which is not a choice"
+                )
+            if len(value.values) != len(lists[value.choice]):
+                raise ValueError(
+                    f"choice value {value.name} needs one value for each of "
+                    f"{value.choice}'s {len(lists[value.choice])} choices"
+                )
+        value_names = [value.name for value in self.choice_values]
+        if len(set(value_names)) != len(value_names):
+            raise ValueError("two choice values share a name")
         if any(field.secret for field in self.choices):
             raise ValueError(
                 "a choice before a sign-in is picked from a list, never a secret"
@@ -381,6 +418,21 @@ class OAuthClient(BaseModel):
     def first_choices(self) -> dict[str, str]:
         """The first of each choice's list."""
         return {field.name: (field.choices or [])[0] for field in self.choices}
+
+    def template_names(self) -> set[str]:
+        """What the entry's URLs may name: its choices and choice values."""
+        return {field.name for field in self.choices} | {
+            value.name for value in self.choice_values
+        }
+
+    def template_values(self, choices: Mapping[str, str]) -> dict[str, str]:
+        """`choices`, checked, with each choice value they set."""
+        values = self.checked_choices(choices)
+        lists = {field.name: field.choices or [] for field in self.choices}
+        for value in self.choice_values:
+            picked = lists[value.choice].index(values[value.choice])
+            values[value.name] = value.values[picked]
+        return values
 
 
 class ConnectionIdentity(BaseModel):
@@ -1258,14 +1310,14 @@ class ConnectionDefinition(BaseModel):
                 "MCP servers, and this entry has none"
             )
         oauth = self.auth.oauth
-        choices = set() if oauth is None else {field.name for field in oauth.choices}
+        choices = set() if oauth is None else oauth.template_names()
         for method in methods:
             _check_paste_headers(method, choices)
 
     def _check_oauth_templates(self) -> None:
         """An OAuth entry's URLs name only its choices, and only as `{name}`."""
         oauth = self.auth.oauth
-        choices = set() if oauth is None else {field.name for field in oauth.choices}
+        choices = set() if oauth is None else oauth.template_names()
         urls: list[tuple[str, str | None]] = [
             *(
                 (f"MCP server {server.name}", url)

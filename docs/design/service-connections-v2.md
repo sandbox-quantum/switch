@@ -160,6 +160,28 @@ from), its identity's, and its `authorization_url`, `token_url` and
 choice that is secret or has no list, and any template at all in an entry
 without choices.
 
+Where a vendor's hosts differ by more than one part per site (an MCP host
+`mcp-eu.example.com` beside an account host `eu.example.com`), the entry
+names further values a choice sets, one for each item in its list, and its
+URLs may name those too:
+
+```yaml
+    choices:
+      - { name: region, label: Example region, secret: false,
+          choices: [example.com, eu.example.com] }
+    choice_values:
+      - { name: mcp_host, choice: region,
+          values: [mcp.example.com, mcp-eu.example.com] }
+mcp:
+  servers:
+    - { name: example, url: "https://{mcp_host}/mcp" }
+```
+
+Only what the person picked is checked and kept; the values it sets are
+worked out from it wherever a URL is rendered, so changing them needs no
+reconnect. The loader refuses a value named after a choice, set by
+something that is not a choice, or without one value per item.
+
 `GET /gateway/service-connections` answers each entry's choices as
 `sign_in_choices` (name, label, help and list, as a key form's fields; null
 for an entry without), and Switch Console's Connect dialog shows a picker for

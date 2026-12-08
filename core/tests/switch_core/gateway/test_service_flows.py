@@ -55,6 +55,7 @@ from tests.switch_core.connections.fake_vendor import (
 )
 from tests.switch_core.connections.standing import availability, standing
 from tests.switch_core.connections.test_loader import (
+    CHOICE_VALUES_ENTRY,
     CHOICES_ENTRY,
     GET_IDENTITY,
     INTROSPECTION_IDENTITY,
@@ -2268,7 +2269,11 @@ class SitesWorld:
 
 
 def _sites_world(
-    session_factory: async_sessionmaker[AsyncSession], root: Path, *, web: bool
+    session_factory: async_sessionmaker[AsyncSession],
+    root: Path,
+    *,
+    web: bool,
+    entry: str,
 ) -> SitesWorld:
     """Example at two sites, chosen before signing in, each its own
     authorization server, accounts and MCP server. With `web`, the server
@@ -2278,7 +2283,7 @@ def _sites_world(
     shutil.copytree(CATALOG_ROOT, root)
     _write_example(
         root,
-        CHOICES_ENTRY.replace(
+        entry.replace(
             "redirect: [loopback, core]",
             "redirect: [loopback, core]\n    loopback_ports: [43123, 43124]\n"
             "    revocation_discovered: true",
@@ -2357,7 +2362,9 @@ class TestChoices:
     async def test_signs_in_at_the_site_chosen_and_keeps_it(
         self, session_factory, tmp_path
     ) -> None:
-        world = _sites_world(session_factory, tmp_path / "catalog", web=False)
+        world = _sites_world(
+            session_factory, tmp_path / "catalog", web=False, entry=CHOICES_ENTRY
+        )
         ada = await add_member(session_factory, "ada")
         async with world.harness.client() as client:
             console = Console(client, ada)
@@ -2403,7 +2410,9 @@ class TestChoices:
     async def test_a_start_without_a_choice_the_entry_offers_is_refused(
         self, session_factory, tmp_path, choices, detail
     ) -> None:
-        world = _sites_world(session_factory, tmp_path / "catalog", web=False)
+        world = _sites_world(
+            session_factory, tmp_path / "catalog", web=False, entry=CHOICES_ENTRY
+        )
         ada = await add_member(session_factory, "ada")
         async with world.harness.client() as client:
             refused = await Console(client, ada).start(choices=choices)
@@ -2435,7 +2444,9 @@ class TestChoices:
     async def test_signs_in_from_the_web_at_the_site_chosen(
         self, session_factory, tmp_path
     ) -> None:
-        world = _sites_world(session_factory, tmp_path / "catalog", web=True)
+        world = _sites_world(
+            session_factory, tmp_path / "catalog", web=True, entry=CHOICES_ENTRY
+        )
         flows = world.harness.gateway_app.state.service_flows
         catalog = load_catalog(tmp_path / "catalog")
         assert flows.web_ready(catalog["example"].definition) is True
@@ -2478,7 +2489,9 @@ class TestChoices:
     async def test_a_web_start_without_a_choice_the_entry_offers_is_refused(
         self, session_factory, tmp_path, choices, detail
     ) -> None:
-        world = _sites_world(session_factory, tmp_path / "catalog", web=True)
+        world = _sites_world(
+            session_factory, tmp_path / "catalog", web=True, entry=CHOICES_ENTRY
+        )
         ada = await add_member(session_factory, "ada")
         async with world.harness.client() as client:
             refused = await Browser(client, ada).start(choices=choices)
@@ -2491,7 +2504,9 @@ class TestChoices:
     ) -> None:
         """More choices than any entry asks, or a name or value longer than
         any list holds, is refused before the entry's choices are checked."""
-        world = _sites_world(session_factory, tmp_path / "catalog", web=True)
+        world = _sites_world(
+            session_factory, tmp_path / "catalog", web=True, entry=CHOICES_ENTRY
+        )
         ada = await add_member(session_factory, "ada")
         async with world.harness.client() as client:
             for choices in (
@@ -2506,7 +2521,9 @@ class TestChoices:
     async def test_refreshes_and_revokes_at_the_connections_own_site(
         self, session_factory, tmp_path
     ) -> None:
-        world = _sites_world(session_factory, tmp_path / "catalog", web=False)
+        world = _sites_world(
+            session_factory, tmp_path / "catalog", web=False, entry=CHOICES_ENTRY
+        )
         ada = await add_member(session_factory, "ada")
         eu = world.sites["eu.example.test"]
         async with world.harness.client() as client:
@@ -2532,7 +2549,9 @@ class TestChoices:
     async def test_people_at_two_sites_keep_both_connections(
         self, session_factory, tmp_path
     ) -> None:
-        world = _sites_world(session_factory, tmp_path / "catalog", web=False)
+        world = _sites_world(
+            session_factory, tmp_path / "catalog", web=False, entry=CHOICES_ENTRY
+        )
         ada = await add_member(session_factory, "ada")
         grace = await add_member(session_factory, "grace")
         async with world.harness.client() as client:
@@ -2568,7 +2587,9 @@ class TestChoices:
     async def test_the_list_says_how_and_with_what_each_was_connected(
         self, session_factory, tmp_path, monkeypatch
     ) -> None:
-        world = _sites_world(session_factory, tmp_path / "catalog", web=False)
+        world = _sites_world(
+            session_factory, tmp_path / "catalog", web=False, entry=CHOICES_ENTRY
+        )
         # The list answers the catalog the server loaded at import.
         monkeypatch.setattr(
             "switch_core.gateway.service_connections.CATALOG",
@@ -2600,7 +2621,9 @@ class TestChoices:
     async def test_a_session_calls_the_mcp_server_at_the_connections_site(
         self, session_factory, tmp_path
     ) -> None:
-        world = _sites_world(session_factory, tmp_path / "catalog", web=False)
+        world = _sites_world(
+            session_factory, tmp_path / "catalog", web=False, entry=CHOICES_ENTRY
+        )
         ada = await add_member(session_factory, "ada")
         async with world.harness.client() as client:
             await _connect_at(world, Console(client, ada), "eu.example.test")
@@ -2628,6 +2651,42 @@ class TestChoices:
                 "url": "https://mcp.eu.example.test/v1/mcp",
                 "headers": {"Authorization": "Bearer {token}"},
             }
+        ]
+
+    async def test_a_session_calls_the_mcp_host_the_connections_site_sets(
+        self, session_factory, tmp_path
+    ) -> None:
+        world = _sites_world(
+            session_factory,
+            tmp_path / "catalog",
+            web=False,
+            entry=CHOICE_VALUES_ENTRY.replace(
+                "mcp-eu.example.test", "mcp.eu.example.test"
+            ),
+        )
+        ada = await add_member(session_factory, "ada")
+        async with world.harness.client() as client:
+            await _connect_at(world, Console(client, ada), "eu.example.test")
+        async with session_factory() as session:
+            agent = await add_agent(session, name="planner", owner_id=ada.id)
+            await STORE.save_grant(
+                session,
+                agent_id=agent.id,
+                owner_id=ada.id,
+                service="example",
+                access="write",
+                tool_mode="deny",
+                tools=[],
+                resources={},
+                account_id="acct-eu",
+                created_by=ada.id,
+            )
+            await session.commit()
+            [grant] = await world.broker.grants_for(
+                session, agent, Principal.agent_key()
+            )
+        assert [server["url"] for server in grant["mcp_servers"]] == [
+            "https://mcp.eu.example.test/v1/mcp"
         ]
 
 

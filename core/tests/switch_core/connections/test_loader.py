@@ -1816,6 +1816,71 @@ def test_loads_an_oauth_entry_whose_urls_name_its_choices(catalog_copy):
     assert definition.auth.identity.url == "https://api.{site}/me"
 
 
+CHOICE_VALUES = (
+    "    choice_values:\n"
+    "      - name: mcp_host\n"
+    "        choice: site\n"
+    "        values: [mcp.example.test, mcp-eu.example.test]\n"
+)
+# Example's MCP host at each site is not its account host with one part
+# changed, so the MCP server names a value the site sets.
+CHOICE_VALUES_ENTRY = CHOICES_ENTRY.replace(CHOICES, CHOICES + CHOICE_VALUES).replace(
+    "https://mcp.{site}/v1/mcp", "https://{mcp_host}/v1/mcp"
+)
+
+
+def test_a_choice_sets_the_values_an_entrys_urls_name(catalog_copy):
+    _write_example(catalog_copy, CHOICE_VALUES_ENTRY)
+    definition = load_catalog(catalog_copy)["example"].definition
+    oauth = definition.auth.oauth
+    assert oauth is not None
+    [value] = oauth.choice_values
+    assert (value.name, value.choice, value.values) == (
+        "mcp_host",
+        "site",
+        ["mcp.example.test", "mcp-eu.example.test"],
+    )
+    assert oauth.template_names() == {"site", "mcp_host"}
+    assert oauth.template_values({"site": "eu.example.test"}) == {
+        "site": "eu.example.test",
+        "mcp_host": "mcp-eu.example.test",
+    }
+    # What is checked and kept is still only what was picked.
+    assert oauth.checked_choices({"site": "eu.example.test"}) == {
+        "site": "eu.example.test"
+    }
+    with pytest.raises(ChoicesError, match="must be one of"):
+        oauth.template_values({"site": "elsewhere.test"})
+    assert definition.mcp is not None
+    assert definition.mcp.servers[0].url == "https://{mcp_host}/v1/mcp"
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "message"),
+    [
+        ("        choice: site\n", "        choice: region\n", "which is not a choice"),
+        (
+            "        values: [mcp.example.test, mcp-eu.example.test]\n",
+            "        values: [mcp.example.test]\n",
+            "needs one value for each of site's 2 choices",
+        ),
+        ("      - name: mcp_host\n", "      - name: site\n", "named after a choice"),
+        (
+            "https://{mcp_host}/v1/mcp",
+            "https://{other_host}/v1/mcp",
+            "may name only a choice field, not 'other_host'",
+        ),
+    ],
+)
+def test_rejects_choice_values_that_do_not_fit(catalog_copy, old, new, message):
+    assert old in CHOICE_VALUES_ENTRY
+    _write_example(catalog_copy, CHOICE_VALUES_ENTRY.replace(old, new))
+    with pytest.raises(
+        CatalogError, match=f"(?s)example is invalid.*{re.escape(message)}"
+    ):
+        load_catalog(catalog_copy)
+
+
 def test_an_entry_without_choices_has_none(catalog_copy):
     _write_example(catalog_copy)
     oauth = load_catalog(catalog_copy)["example"].definition.auth.oauth

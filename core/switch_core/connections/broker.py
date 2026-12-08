@@ -514,9 +514,10 @@ def _server_url(
     with the connection's choices. An api_key entry's stays a template, which
     the session host fills from the fields its token carries."""
     url = server.url_for(access)
-    if entry.definition.adapter != "oauth":
+    oauth = entry.definition.auth.oauth
+    if entry.definition.adapter != "oauth" or oauth is None:
         return url
-    return render(url, choices)
+    return render(url, oauth.template_values(choices))
 
 
 def _never_expires(name: str) -> str:

@@ -568,6 +568,14 @@ class OAuthAdapter:
                 )
         raise ServiceAdapterError(f"{self._name} publishes no {what}.")
 
+    def _render(self, template: str, choices: Mapping[str, str]) -> str:
+        """`template` rendered with a sign-in's choices and the values they
+        set."""
+        try:
+            return render(template, self._oauth.template_values(choices))
+        except ChoicesError as error:
+            raise ServiceAdapterError(str(error)) from None
+
     def _checked(self, choices: Mapping[str, str]) -> dict[str, str]:
         """A sign-in's choices, as the entry offers them."""
         try:
@@ -603,8 +611,8 @@ class OAuthAdapter:
     async def _find_endpoints(self, choices: dict[str, str]) -> AuthorizationEndpoints:
         if self._oauth.authorization_url is not None and self._oauth.token_url:
             return AuthorizationEndpoints(
-                authorization=render(self._oauth.authorization_url, choices),
-                token=render(self._oauth.token_url, choices),
+                authorization=self._render(self._oauth.authorization_url, choices),
+                token=self._render(self._oauth.token_url, choices),
                 registration=None,
                 revocation=None,
                 introspection=None,
@@ -616,7 +624,7 @@ class OAuthAdapter:
                 f"{self._name} names no OAuth endpoints and has no MCP server to "
                 "discover them from."
             )
-        mcp_url = render(self._mcp_url, choices)
+        mcp_url = self._render(self._mcp_url, choices)
         server = urlsplit(mcp_url)
         origin = f"{server.scheme}://{server.netloc}"
         path = server.path.rstrip("/")
@@ -912,7 +920,7 @@ class OAuthAdapter:
         if self._identity.mcp_tool is not None:
             assert self._mcp_url is not None
             body = await self._mcp_identity(
-                access_token, render(self._mcp_url, checked)
+                access_token, self._render(self._mcp_url, checked)
             )
         elif self._identity.introspection:
             body = await self._introspect(access_token, checked)
@@ -921,7 +929,7 @@ class OAuthAdapter:
             response = await self._send(
                 self._http.build_request(
                     "GET",
-                    render(self._identity.url, checked),
+                    self._render(self._identity.url, checked),
                     headers={
                         "Authorization": f"Bearer {access_token}",
                         "Accept": "application/json",
@@ -1249,7 +1257,7 @@ class OAuthAdapter:
     def _paste_headers(
         self, method: PasteMethod, values: Mapping[str, str], choices: Mapping[str, str]
     ) -> dict[str, str]:
-        fields = {**values, **choices}
+        fields = {**values, **self._oauth.template_values(choices)}
         return {name: render(value, fields) for name, value in method.headers.items()}
 
     async def _status(self, request: httpx.Request) -> int:
@@ -1285,7 +1293,7 @@ class OAuthAdapter:
             )
         status = await self._status(
             self._initialize(
-                render(self._mcp_url, choices),
+                self._render(self._mcp_url, choices),
                 self._paste_headers(method, values, choices),
             )
         )
@@ -1315,7 +1323,7 @@ class OAuthAdapter:
         response = await self._send(
             self._http.build_request(
                 "GET",
-                render(self._identity.url, choices),
+                self._render(self._identity.url, choices),
                 headers={
                     **self._paste_headers(method, values, choices),
                     "Accept": "application/json",
@@ -1396,7 +1404,7 @@ class OAuthAdapter:
             if self._oauth.revocation_discovered
             else None
             if self._oauth.revocation_url is None
-            else render(self._oauth.revocation_url, choices)
+            else self._render(self._oauth.revocation_url, choices)
         )
         if url is None:
             raise ServiceAdapterError(

@@ -53,6 +53,7 @@ from tests.switch_core.connections.fake_vendor import (
 )
 from tests.switch_core.connections.test_broker import _user, pass_through_catalog
 from tests.switch_core.connections.test_loader import (
+    CHOICE_VALUES_ENTRY,
     CHOICES_ENTRY,
     CLI_ENTRY,
     OAUTH_ENTRY,
@@ -786,6 +787,17 @@ class TestChoices:
         await adapter.endpoints({"site": "eu.example.test"})
         metadata = "https://auth.eu.example.test/.well-known/oauth-authorization-server"
         assert sites["eu.example.test"].paths.count(metadata) == 1
+
+    async def test_discovers_endpoints_at_the_host_a_choice_sets(self) -> None:
+        adapter, sites = self._adapter(
+            CHOICE_VALUES_ENTRY.replace("mcp-eu.example.test", "mcp.eu.example.test")
+        )
+        there = await adapter.endpoints({"site": "eu.example.test"})
+        assert (there.token, there.resource) == (
+            "https://auth.eu.example.test/token",
+            "https://mcp.eu.example.test/v1/mcp",
+        )
+        assert sites["example.test"].paths == []
 
     async def test_names_the_catalogs_endpoints_for_the_choice(self) -> None:
         adapter, sites = self._adapter(
