@@ -6515,11 +6515,18 @@ version of their own to them without also giving them a release of their own.
 
 #### Added
 
-- **An agent's GitHub card says when its grant falls short.** In an
-  agent's Connectors, the GitHub card is marked Partial access or No access
-  when the grant reaches only some or none of its repositories, and its
-  drawer says how many it reaches and that it is fixed from GitHub's page
-  under Connectors on the web dashboard.
+- **Fix GitHub grants in Console.** GitHub's page under Connectors marks
+  each agent whose grant reaches only some or none of its repositories, or
+  was made as another GitHub account, with one notice counting them, and its
+  card's Fix access lists each missing repository with why, where on GitHub
+  to fix it, and Drop, which asks first. A grant made as another account can
+  be reconnected as that account, granted again or removed. The page says
+  when the organization replaced its GitHub App, and when App grants are
+  paused while GitHub is on a token, and GitHub moves between its App and a
+  token without Disconnect, keeping every grant. An agent's GitHub card under
+  its Connectors says Partial access or No access, with the same Fix access.
+  The sign-in line reads "Sign in with GitHub, through your organization's
+  app", as other connectors' do.
 - **A session says when a granted GitHub repository can't be reached.**
   When git or gh reaches for a repository that is in the agent's GitHub grant
   but that Switch can't reach now, the session tells the agent so, and that

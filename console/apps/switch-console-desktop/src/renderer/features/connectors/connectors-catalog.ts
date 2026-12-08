@@ -190,17 +190,18 @@ export function keyAccessText(entry: ConnectionCatalogEntry): string | null {
   return `Whatever the key allows at ${entry.name}. Switch can't read a key's scopes.`;
 }
 
-/** "Your organization's GitHub App (acme-switch)", "Switch's GitHub App (switch-example)". */
+/**
+ * GitHub's sign-in through its App, said as other connectors' are, with the
+ * App's name after it: "Sign in with GitHub, through your organization's app
+ * (acme-switch)".
+ */
 function githubAppLabel(
   entry: Pick<ConnectionCatalogEntry, 'app_source' | 'github_app_slug'>
 ): string {
-  const whose =
-    entry.app_source === 'organization'
-      ? 'Your organization’s GitHub App'
-      : entry.app_source === 'server'
-        ? 'Switch’s GitHub App'
-        : 'GitHub App';
-  return entry.github_app_slug ? `${whose} (${entry.github_app_slug})` : whose;
+  const how = entry.app_source
+    ? `Sign in with GitHub, ${throughApp(entry.app_source)}`
+    : 'Sign in with GitHub';
+  return entry.github_app_slug ? `${how} (${entry.github_app_slug})` : how;
 }
 
 /** How the service is connected, for the profile's side column. */

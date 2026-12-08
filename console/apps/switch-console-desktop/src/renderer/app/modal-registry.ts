@@ -7,8 +7,10 @@ import {
 import { RenameAgentModal } from '@renderer/features/agent-identity/rename-agent-modal';
 import { RenameChatModal } from '@renderer/features/chats/components/chat-modals';
 import { CommandPaletteModal } from '@renderer/features/command-palette/command-palette-modal';
+import { AccountChangedDialog } from '@renderer/features/connectors/account-changed-dialog';
 import { ConnectServiceModal } from '@renderer/features/connectors/connect-service-modal';
 import { DisconnectServiceDialog } from '@renderer/features/connectors/disconnect-dialog';
+import { FixGitHubAccessDialog } from '@renderer/features/connectors/fix-github-access-dialog';
 import {
   DeleteLibraryItemModal,
   NewLibraryItemModal,
@@ -135,6 +137,8 @@ export const modalRegistry = {
   connectChatModal: createModal(ConnectChatModal, { size: 'md' }),
   connectServiceModal: createModal(ConnectServiceModal, { size: 'md' }),
   disconnectServiceModal: createModal(DisconnectServiceDialog, { size: 'sm' }),
+  fixGitHubAccessModal: createModal(FixGitHubAccessDialog, { size: 'md' }),
+  accountChangedModal: createModal(AccountChangedDialog, { size: 'md' }),
   connectorAppSetupModal: createModal(ConnectorAppSetupDialog, {
     size: 'md',
     dismissOnOutsideClick: false,
