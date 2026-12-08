@@ -31,4 +31,14 @@ describe("signInLabel", () => {
     );
     expect(signInLabel(github({ app_source: "server" }))).toBe("Sign in with GitHub, through Switch's App");
   });
+
+  it("names whose app a sign-in through a registered app goes through", () => {
+    const google = (overrides: Parameters<typeof serviceConnection>[0]) =>
+      serviceConnection({ slug: "google-workspace", name: "Google Workspace", publisher: "Google", ...overrides });
+    expect(signInLabel(google({ sign_in_app: "server" }))).toBe("Sign in at Google, through Switch's app");
+    expect(signInLabel(google({ sign_in_app: "organization" }))).toBe(
+      "Sign in at Google, through your organization's app",
+    );
+    expect(signInLabel(google({ sign_in_app: null }))).toBe("Sign in at Google");
+  });
 });

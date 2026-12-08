@@ -2310,8 +2310,8 @@ class TestWorkspaceSwitch:
             await _connect_key(g, session_factory)
         assert (caught.value.status_code, caught.value.code) == (403, "forbidden")
         assert caught.value.message == (
-            "Telemetry keys do not expire and only Telemetry can revoke them, so "
-            "Switch does not hand them to agents."
+            "Telemetry only issues keys that never expire, and this Switch server "
+            "doesn't allow those."
         )
         assert "telemetry" not in {
             service for service, _, _ in await _all_connections(session_factory)

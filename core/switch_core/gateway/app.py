@@ -22,6 +22,7 @@ from switch_core.clients.client_lifecycle_service import ClientLifecycleService
 from switch_core.config import SwitchConfig
 from switch_core.connections.app_credentials import ConnectorApps, install_github_app
 from switch_core.connections.flows import ServiceFlows
+from switch_core.connections.loader import CATALOG, apps_in_review
 from switch_core.connections.sign_in_flows import SignInFlows
 from switch_core.db.stores.agent_store import AgentStore
 from switch_core.db.stores.api_key_store import ApiKeyStore
@@ -286,6 +287,7 @@ def create_gateway_app(
         config.service_sign_in_redirect,
         app.state.sign_in_flows,
         config.service_manual_sign_in,
+        apps_in_review(CATALOG, config.service_apps_in_review),
     )
     app.include_router(service_connections_router, tags=["service-connections"])
     app.include_router(service_flows_router, tags=["service-connections"])

@@ -1,4 +1,8 @@
-import type { ConnectorFix, ConnectorsTab } from '@switch-console/chat-ui/contracts/connectors';
+import {
+  type ConnectorFix,
+  type ConnectorsTab,
+  throughApp,
+} from '@switch-console/chat-ui/contracts/connectors';
 import { filterConnections } from '@renderer/features/switch-servers/connections-filter';
 import {
   FLAGS_NOT_READ_YET,
@@ -211,7 +215,9 @@ export function signInLabel(entry: ConnectionCatalogEntry): string {
       ? `Switch GitHub App, or a ${token.label.toLowerCase()}`
       : githubAppLabel(entry);
   }
-  return entry.auth_type === 'api_key' ? 'Key' : `Sign in at ${entry.publisher ?? entry.name}`;
+  if (entry.auth_type === 'api_key') return 'Key';
+  const at = `Sign in at ${entry.publisher ?? entry.name}`;
+  return entry.sign_in_app ? `${at}, ${throughApp(entry.sign_in_app)}` : at;
 }
 
 /** How long what an agent is handed lasts, for the profile's side column. */

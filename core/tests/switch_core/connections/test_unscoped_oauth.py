@@ -75,7 +75,7 @@ async def test_unscoped_sign_in_records_explicit_consent_without_invented_scopes
     stored = Mock(spec=StoredFlow)
     repository = Mock(spec=SignInFlows)
     repository.start = AsyncMock(return_value=stored)
-    flows = ServiceFlows(None, {}, repository, "auto")
+    flows = ServiceFlows(None, {}, repository, "auto", frozenset())
     await flows.start(
         definition=_definition(),
         tenant_id="example-tenant",
@@ -117,7 +117,7 @@ def test_consent_does_not_mistake_empty_scopes_for_read_only(
         Identity("example-account", "Example"),
         {},
     )
-    flows = ServiceFlows(None, {}, Mock(spec=SignInFlows), "auto")
+    flows = ServiceFlows(None, {}, Mock(spec=SignInFlows), "auto", frozenset())
     if expected is None:
         with pytest.raises(FlowError):
             flows.consent(exchange)
