@@ -61,8 +61,10 @@ from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.agent_session_store import AgentSessionStore
 from switch_core.db.stores.agent_store import AgentStore
 from switch_core.db.stores.api_key_store import ApiKeyStore
+from switch_core.db.stores.external_user_store import ExternalUserStore
 from switch_core.db.stores.hosted_machine_store import _workspace_row
 from switch_core.db.stores.organization_store import OrganizationStore
+from switch_core.db.stores.room_group_store import RoomGroupStore
 from switch_core.db.stores.room_role_store import RoomRoleStore
 from switch_core.db.stores.room_store import RoomStore
 from switch_core.db.stores.switch_core_process_store import SwitchCoreProcessStore
@@ -178,6 +180,8 @@ def protocol_service(
     svc.agent_session_store = AgentSessionStore()
     svc.user_store = UserStore()
     svc.room_role_store = RoomRoleStore()
+    svc.room_group_store = RoomGroupStore()
+    svc.external_user_store = ExternalUserStore()
     return svc
 
 

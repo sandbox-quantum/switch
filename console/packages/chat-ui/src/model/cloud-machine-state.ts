@@ -279,3 +279,48 @@ export function machinePresentation(machine: CloudMachine, now: number): Machine
     actions: machineActions(machine, now),
   };
 }
+
+/**
+ * What signing a provider in on a machine, or checking one, takes as the
+ * machine stands now:
+ * - `online`: it is up, so the request runs at once.
+ * - `waking`: Switch Cloud asleep, waking or starting. The request wakes a
+ *   sleeping one and waits for it, so it goes ahead; the person is told it
+ *   takes a moment.
+ * - `start`: Switch Cloud its owner stopped, or put away. Only its owner
+ *   starts it, so they are asked first.
+ * - `blocked`: Switch Cloud nobody here can start (`reason` says why).
+ * - `offline`: a computer that is not connected, which nothing here can wake.
+ */
+export type ProviderAccess =
+  | { kind: 'online' }
+  | { kind: 'waking' }
+  | { kind: 'start' }
+  | { kind: 'blocked'; reason: string }
+  | { kind: 'offline' };
+
+export function providerAccess(
+  online: boolean,
+  cloud: MachineAtRest | undefined,
+  now: number
+): ProviderAccess {
+  // A machine still connected while it stops counts as stopped: a request
+  // sent to it now would wait until it runs again.
+  const stopping =
+    cloud !== undefined && cloud.desired_state !== 'running' && !isMachineAsleep(cloud, now);
+  if (online && !stopping) return { kind: 'online' };
+  if (cloud === undefined) return { kind: 'offline' };
+  if (isAdminStopped(cloud))
+    return {
+      kind: 'blocked',
+      reason: 'an administrator stopped it. Contact them to have it released.',
+    };
+  if (isBeingDeleted(cloud, now)) return { kind: 'offline' };
+  if (cloud.state === 'error')
+    return { kind: 'blocked', reason: 'it is in error. Retry it from its machine card first.' };
+  if (isMachineAsleep(cloud, now) || cloud.desired_state === 'running') return { kind: 'waking' };
+  // Start brings a box that was put away back too (the server claims it again).
+  if (cloud.desired_state === 'stopped' || (isRetained(cloud) && cloud.backend === 'box'))
+    return { kind: 'start' };
+  return { kind: 'offline' };
+}

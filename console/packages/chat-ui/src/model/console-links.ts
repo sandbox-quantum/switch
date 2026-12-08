@@ -18,8 +18,9 @@
  *
  * `agent-rule` is an agent's settings with a rule filled in for its owner to
  * check and save: who else may talk to it (`allow_user` by chat account id,
- * `allow_username` by chat username, `allow_agent` by agent id) and in which
- * rooms (`in_room`, none for every room). It is a page of its own rather than
+ * `allow_username` by chat username, `allow_agent` by agent id, or
+ * `allow_anyone=1` for anyone) and where (`in_room` by room, or `in_group` by
+ * room group; neither for every room). It is a page of its own rather than
  * a query on `agent`, so an older Console says it cannot open it instead of
  * opening the settings without the rule.
  *
@@ -34,7 +35,7 @@ type PageSpec = {
   /** What the page is, for the catalogue a person or agent reads. */
   description: string;
   /** Whether the page names one thing, as the link's last segment. */
-  id?: 'agent' | 'room' | 'template';
+  id?: 'agent' | 'room' | 'template' | 'connector';
   /** The values `tab` may take, when the page has tabs. */
   tabs?: readonly string[];
   /**
@@ -72,6 +73,10 @@ export const CONSOLE_PAGES = {
     description: 'Connect a messaging app (Slack, Discord, Telegram, Teams).',
   },
   connections: { description: 'Connectors: services such as GitHub, for you and your agents.' },
+  connector: {
+    description: 'One connector, by its slug (github, atlassian…): connect it, or turn it on.',
+    id: 'connector',
+  },
   invite: { description: 'Invite people to the workspace.' },
   admin: {
     description:
@@ -103,7 +108,7 @@ export type ConsolePage = keyof typeof CONSOLE_PAGES;
 
 export type ConsoleLink = {
   page: ConsolePage;
-  /** The agent, room or template the page shows; null for a page with no id. */
+  /** The agent, room, template or connector the page shows; null for a page with no id. */
   id: string | null;
   tab: string | null;
   /** The address of the server the link means, or null for the current one. */
@@ -127,8 +132,12 @@ export type RuleSuggestion = {
   /** Chat accounts, by their username on the chat app. */
   usernames: string[];
   agents: string[];
-  /** The rooms the rule is for; empty for every room. */
+  /** Anyone, person or agent, in the rooms or room groups the rule is for. */
+  anyone: boolean;
+  /** The rooms the rule is for. */
   rooms: string[];
+  /** The room groups the rule is for; with no rooms either, every room. */
+  roomGroups: string[];
 };
 
 /** The query keys of a suggested rule, as `RuleSuggestion` names each. */
@@ -136,10 +145,12 @@ export const RULE_SUGGESTION_PARAMS = {
   users: 'allow_user',
   usernames: 'allow_username',
   agents: 'allow_agent',
+  anyone: 'allow_anyone',
   rooms: 'in_room',
+  roomGroups: 'in_group',
 } as const satisfies Record<keyof RuleSuggestion, string>;
 
-const RULE_KEYS = Object.keys(RULE_SUGGESTION_PARAMS) as (keyof RuleSuggestion)[];
+const RULE_LIST_KEYS = ['users', 'usernames', 'agents', 'rooms', 'roomGroups'] as const;
 const RULE_MAX_PER_KEY = 20;
 const USERNAME_MAX = 200;
 
@@ -154,20 +165,43 @@ const ID = /^[A-Za-z0-9_.:-]{1,200}$/;
 
 /**
  * The rule a query suggests, read by the same rules on every client and on
- * the server (`_rule_suggestion_ok` in switch-core's `deeplinks.py`); a
+ * the server (`rule_suggestion_problem` in switch-core's `deeplinks.py`); a
  * reason, for the person, when it names nobody or is malformed.
  */
 export function parseRuleSuggestion(params: URLSearchParams): RuleSuggestionResult {
+  const anyone = params.getAll(RULE_SUGGESTION_PARAMS.anyone);
   const rule: RuleSuggestion = {
     users: params.getAll(RULE_SUGGESTION_PARAMS.users),
     usernames: params.getAll(RULE_SUGGESTION_PARAMS.usernames),
     agents: params.getAll(RULE_SUGGESTION_PARAMS.agents),
+    anyone: anyone.length > 0,
     rooms: params.getAll(RULE_SUGGESTION_PARAMS.rooms),
+    roomGroups: params.getAll(RULE_SUGGESTION_PARAMS.roomGroups),
   };
-  if (rule.users.length + rule.usernames.length + rule.agents.length === 0) {
+  const named = rule.users.length + rule.usernames.length + rule.agents.length > 0;
+  if (rule.anyone) {
+    if (anyone.length !== 1 || anyone[0] !== '1') {
+      return { ok: false, reason: 'This link is malformed where it says anyone.' };
+    }
+    if (named) {
+      return {
+        ok: false,
+        reason: 'This link suggests letting anyone in and also names people or agents.',
+      };
+    }
+    if (rule.rooms.length + rule.roomGroups.length === 0) {
+      return {
+        ok: false,
+        reason: 'This link suggests letting anyone in without saying in which rooms.',
+      };
+    }
+  } else if (!named) {
     return { ok: false, reason: 'This link suggests letting nobody talk to the agent.' };
   }
-  for (const key of RULE_KEYS) {
+  if (rule.rooms.length > 0 && rule.roomGroups.length > 0) {
+    return { ok: false, reason: 'This link names both rooms and room groups.' };
+  }
+  for (const key of RULE_LIST_KEYS) {
     if (rule[key].length > RULE_MAX_PER_KEY) {
       return {
         ok: false,
@@ -178,7 +212,8 @@ export function parseRuleSuggestion(params: URLSearchParams): RuleSuggestionResu
   if (rule.usernames.some((name) => name.trim() === '' || name.length > USERNAME_MAX)) {
     return { ok: false, reason: 'This link names a chat username that is empty or too long.' };
   }
-  if ([...rule.users, ...rule.agents, ...rule.rooms].some((id) => !ID.test(id))) {
+  const ids = [...rule.users, ...rule.agents, ...rule.rooms, ...rule.roomGroups];
+  if (ids.some((id) => !ID.test(id))) {
     return { ok: false, reason: 'This link names something by a malformed id.' };
   }
   return { ok: true, rule };
@@ -186,9 +221,10 @@ export function parseRuleSuggestion(params: URLSearchParams): RuleSuggestionResu
 
 /** Add `rule` to `query`, as a link or a dashboard address carries it. */
 export function appendRuleSuggestion(rule: RuleSuggestion, query: URLSearchParams): void {
-  for (const key of RULE_KEYS) {
+  for (const key of RULE_LIST_KEYS) {
     for (const value of rule[key]) query.append(RULE_SUGGESTION_PARAMS[key], value);
   }
+  if (rule.anyone) query.append(RULE_SUGGESTION_PARAMS.anyone, '1');
 }
 
 /** Read a `switchdash://open/…` link; a reason, for the person, when it is not one. */

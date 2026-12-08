@@ -281,7 +281,14 @@ describe('openConsoleLink', () => {
     expect(suggestRule).toHaveBeenCalledWith(
       'srv-1',
       'a-1',
-      { users: [], usernames: ['sam'], agents: ['b-2'], rooms: ['r-1'] },
+      {
+        users: [],
+        usernames: ['sam'],
+        agents: ['b-2'],
+        rooms: ['r-1'],
+        anyone: false,
+        roomGroups: [],
+      },
       navigation
     );
     expect(navigate).toHaveBeenCalledWith('managedAgent', {
@@ -338,6 +345,11 @@ describe('openConsoleLink', () => {
       name: 'switch-buddy-ada',
       section: 'connections',
     });
+  });
+
+  it("opens one connector's page on Connectors", async () => {
+    await openConsoleLink('switchdash://open/connector/github');
+    expect(navigate).toHaveBeenCalledWith('connectors', { serverId: 'srv-1', connector: 'github' });
   });
 
   it('switches to the server a link names', async () => {

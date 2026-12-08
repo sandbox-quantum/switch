@@ -7,6 +7,7 @@ type Choice = { id: string; label: string };
 /** What the workspace has for a suggested rule to name. */
 export type SuggestionChoices = {
   rooms: readonly Choice[];
+  roomGroups: readonly Choice[];
   users: readonly Choice[];
   agents: readonly Choice[];
 };
@@ -22,10 +23,12 @@ export type SuggestionViewer = {
 /** A suggested rule, ready to show as a draft, with what it names in words. */
 export type ResolvedSuggestion = {
   rule: AddressingRule;
-  /** The people and agents it lets in, by name. */
+  /** The people and agents it lets in, by name; empty when it lets anyone in. */
   subjects: string[];
-  /** The rooms by name; empty for every room. */
+  /** The rooms by name. */
   rooms: string[];
+  /** The room groups by name; with no rooms either, every room. */
+  roomGroups: string[];
 };
 
 export type SuggestionResult =
@@ -83,22 +86,25 @@ export function resolveRuleSuggestion(
   }
   const agents = byId(choices.agents, suggested.agents, 'agent');
   const rooms = byId(choices.rooms, suggested.rooms, 'room');
+  const roomGroups = byId(choices.roomGroups, suggested.roomGroups, 'room group');
   if (reasons.length > 0) return { ok: false, reasons };
 
   const roomIds = unique(rooms.map((choice) => choice.id));
+  const groupIds = unique(roomGroups.map((choice) => choice.id));
   return {
     ok: true,
     suggestion: {
       rule: {
         rooms: roomIds.length > 0 ? roomIds : '*',
-        room_groups: '*',
-        users: unique(users.map((choice) => choice.id)),
-        agents: unique(agents.map((choice) => choice.id)),
+        room_groups: groupIds.length > 0 ? groupIds : '*',
+        users: suggested.anyone ? '*' : unique(users.map((choice) => choice.id)),
+        agents: suggested.anyone ? '*' : unique(agents.map((choice) => choice.id)),
         owner: false,
         owner_agents: false,
       },
       subjects: unique([...users, ...agents].map((choice) => choice.label)),
       rooms: unique(rooms.map((choice) => choice.label)),
+      roomGroups: unique(roomGroups.map((choice) => choice.label)),
     },
   };
 }

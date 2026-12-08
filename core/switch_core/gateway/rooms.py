@@ -1708,7 +1708,7 @@ async def post_room_users(
         session, room_store, room_id, principal, "add_person", owns_target=False
     )
     try:
-        await room_service.add_users_to_room(room_id, req.user_names, via="person")
+        await room_service.add_users_to_room(room_id, req.user_names)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     await session.commit()

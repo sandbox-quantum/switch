@@ -41,7 +41,7 @@ describe("the route table's reach", () => {
 
   it("sends each redirect to a page", () => {
     const pages = new Set(ROUTES.filter((r) => r.kind !== "redirect").map((r) => r.path));
-    // A redirect may carry a query for the page it leads to (`/chats?tab=rooms`).
+    // A redirect may carry a query for the page it leads to (`/rooms?new=room`).
     const dangling = ROUTES.filter(
       (r) => r.kind === "redirect" && !pages.has(r.to.split("?")[0]),
     ).map((r) => r.path);
@@ -242,13 +242,13 @@ describe("the rail", () => {
     expect(item("Agents")).toMatchObject({ to: "/agents", activeFor: ["/agents"] });
   });
 
-  it("leaves rooms to Chats", () => {
-    expect(item("Chats")).toMatchObject({ to: "/chats", activeFor: ["/chats", "/rooms"] });
+  it("takes Rooms to the rooms list, and lights Chats only on Chats", () => {
+    expect(item("Rooms")).toMatchObject({ to: "/rooms", activeFor: ["/rooms"] });
+    expect(item("Chats")).toMatchObject({ to: "/chats", activeFor: ["/chats"] });
   });
 
-  it("makes /rooms and /rooms/new redirects rather than pages", () => {
-    for (const path of ["/rooms", "/rooms/new"]) {
-      expect(accessTo(path, member)).toBeNull();
-    }
+  it("makes /rooms a page and /rooms/new a redirect", () => {
+    expect(accessTo("/rooms", member)).toEqual({ allowed: true });
+    expect(accessTo("/rooms/new", member)).toBeNull();
   });
 });

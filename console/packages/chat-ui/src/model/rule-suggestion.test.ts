@@ -8,6 +8,7 @@ const CHOICES = {
     { id: 'r-1', label: 'general' },
     { id: 'r-2', label: 'ops' },
   ],
+  roomGroups: [{ id: 'g-1', label: 'Incidents' }],
   users: [
     { id: 'u-1', label: 'sam' },
     { id: 'u-2', label: 'Ada' },
@@ -22,11 +23,50 @@ const suggest = (rule: Partial<RuleSuggestion>) => ({
   users: [],
   usernames: [],
   agents: [],
+  anyone: false,
   rooms: [],
+  roomGroups: [],
   ...rule,
 });
 
 describe('resolveRuleSuggestion', () => {
+  it('lets anyone in, in the room groups given', () => {
+    expect(
+      resolveRuleSuggestion(
+        suggest({ anyone: true, roomGroups: ['g-1'] }),
+        CHOICES,
+        ownerAndMyAgentsPolicy(),
+        OWNER
+      )
+    ).toEqual({
+      ok: true,
+      suggestion: {
+        rule: {
+          rooms: '*',
+          room_groups: ['g-1'],
+          users: '*',
+          agents: '*',
+          owner: false,
+          owner_agents: false,
+        },
+        subjects: [],
+        rooms: [],
+        roomGroups: ['Incidents'],
+      },
+    });
+  });
+
+  it('refuses a room group the workspace does not have', () => {
+    expect(
+      resolveRuleSuggestion(
+        suggest({ anyone: true, roomGroups: ['g-9'] }),
+        CHOICES,
+        ownerAndMyAgentsPolicy(),
+        OWNER
+      )
+    ).toEqual({ ok: false, reasons: ['No room group with the id "g-9" is in this workspace.'] });
+  });
+
   it('turns ids and usernames into a rule naming them, in the rooms given', () => {
     expect(
       resolveRuleSuggestion(
@@ -48,6 +88,7 @@ describe('resolveRuleSuggestion', () => {
         },
         subjects: ['sam', 'Ada', 'planner'],
         rooms: ['ops'],
+        roomGroups: [],
       },
     });
   });

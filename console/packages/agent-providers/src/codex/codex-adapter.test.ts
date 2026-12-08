@@ -414,6 +414,7 @@ describe('CodexAdapter', () => {
           sourceHome,
           config: 'model = "m"\n',
           defaultSandbox: managedCodexSandbox(mode),
+          sandboxNetwork: false,
         });
         const adapter = createCodexAdapter();
         await adapter.startSession({

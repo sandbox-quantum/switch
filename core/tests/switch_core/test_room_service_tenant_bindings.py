@@ -1023,7 +1023,7 @@ class TestLoadRoomCrossTenantIsolation:
             lambda: svc.delete_room("room-b", retire_channel=False),
             lambda: svc.add_agents_to_room("room-b", agent_ids=["agent-1"]),
             lambda: svc.remove_agents_from_room("room-b", ["agent-1"]),
-            lambda: svc.add_users_to_room("room-b", ["alice"], via="person"),
+            lambda: svc.add_users_to_room("room-b", ["alice"]),
             lambda: svc.remove_users_from_room("room-b", ["alice"], removed_by="bob"),
             lambda: svc.remove_people_from_room("room-b", ["U1"]),
             lambda: svc.link_bridge_to_room(

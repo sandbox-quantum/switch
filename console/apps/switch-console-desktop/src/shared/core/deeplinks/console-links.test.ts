@@ -65,13 +65,30 @@ describe('parseConsoleLink', () => {
     ).toMatchObject({
       page: 'agent-rule',
       id: 'a-1',
-      rule: { users: ['u-1', 'u-2'], usernames: ['sam lee'], agents: ['b-2'], rooms: ['r-1'] },
+      rule: {
+        users: ['u-1', 'u-2'],
+        usernames: ['sam lee'],
+        agents: ['b-2'],
+        rooms: ['r-1'],
+        anyone: false,
+        roomGroups: [],
+      },
     });
     expect(ok('switchdash://open/agent-rule/a-1?allow_agent=b-2').rule).toEqual({
       users: [],
       usernames: [],
       agents: ['b-2'],
+      anyone: false,
       rooms: [],
+      roomGroups: [],
+    });
+    expect(ok('switchdash://open/agent-rule/a-1?allow_anyone=1&in_group=g-1').rule).toEqual({
+      users: [],
+      usernames: [],
+      agents: [],
+      anyone: true,
+      rooms: [],
+      roomGroups: ['g-1'],
     });
     expect(ok('switchdash://open/agent/a-1?allow_agent=b-2').rule).toBeNull();
   });
@@ -90,6 +107,11 @@ describe('parseConsoleLink', () => {
     expect(reason(`allow_agent=b&${Array(21).fill('in_room=r').join('&')}`)).toMatch(
       /more than 20 values for in_room/
     );
+    expect(reason('allow_anyone=1')).toMatch(/without saying in which rooms/);
+    expect(reason('allow_anyone=yes&in_room=r-1')).toMatch(/malformed where it says anyone/);
+    expect(reason('allow_anyone=1&allow_agent=b&in_room=r-1')).toMatch(/also names people/);
+    expect(reason('allow_agent=b&in_room=r-1&in_group=g-1')).toMatch(/both rooms and room groups/);
+    expect(reason('in_group=g-1')).toMatch(/letting nobody/);
     expect(reason('allow_agent=b&tab=settings')).toMatch(/no "settings" tab/);
   });
 
@@ -108,7 +130,14 @@ describe('parseConsoleLink', () => {
   });
 
   it('reads back every link it writes', () => {
-    const rule = { users: ['u-1'], usernames: ['sam lee'], agents: ['b-2'], rooms: ['r-1'] };
+    const rule = {
+      users: ['u-1'],
+      usernames: ['sam lee'],
+      agents: ['b-2'],
+      rooms: ['r-1'],
+      anyone: false,
+      roomGroups: [],
+    };
     for (const page of Object.keys(CONSOLE_PAGES) as ConsolePage[]) {
       const spec = CONSOLE_PAGES[page] as { id?: string; tabs?: readonly string[] };
       const link = consoleLink(page, {
