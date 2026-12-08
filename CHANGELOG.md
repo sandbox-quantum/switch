@@ -74,20 +74,6 @@ version of their own to them without also giving them a release of their own.
   switch-buddy's Teams setup step show that Switch is in no Microsoft Teams
   team yet, with Manage Microsoft Teams… for admins, until a default team is
   set. New room leaves the app out until then, and says why.
-- **A room in Switch says who was put in it.** A room no messaging app
-  carries gets a line when an agent makes it for people ("switch-buddy
-  created this room with Ada and Bea"), when someone makes a group with other
-  people, and whenever a person or an agent is added ("Bea was added to this
-  room"). The line is unread for the people in the room, so a room someone
-  was put in shows on its row, on the Rooms tab and on Chats, which nothing
-  did before. Rooms on a messaging app are not told: the app says who joined.
-- **Agents can see which access a connector takes before offering it.**
-  `get_my_context` lists, for each service, `access_levels` (what
-  `set_agent_service`'s `access` may be: read and write, read only, or none
-  where a grant is on or off) and `on_or_off_gives` (what an on-or-off grant
-  reaches on the owner's connection). Only GitHub connected by sign-in takes a
-  level; switch-buddy no longer offers "read only" for a service that cannot
-  give it.
 
 #### Changed
 - **When a messaging app refuses one of Switch's messages, the room and the
@@ -135,6 +121,52 @@ version of their own to them without also giving them a release of their own.
 - **"On behalf of" mentions the person by their account on that app.** A
   message Switch posts for someone mentions them by their handle on that
   messaging app, or names them without an @ when they have none there.
+
+#### Fixed
+- **Agents see the commands people typed.** A room's history read as an
+  empty message where someone typed a command; it now reads as typed, for
+  example `!invite-agent @helper`.
+- **"Added … to this room" comes before the agent's greeting.**
+- **Open in Microsoft Teams works without the Teams app.** The dashboard
+  opens Teams through Teams' own link again, which opens the app where there
+  is one and Teams on the web where there is not. A group chat's Open link
+  opens the chat.
+- **Teams notices land in the right place, and chats keep working after a
+  restart.** A notice under an agent's reply lands in the same Teams post as
+  the reply, and 1:1 and group chats are no longer addressed as channels
+  after Switch restarts.
+- **Pressing a button on a Switch card in Teams no longer shows an error**
+  after the press is handled.
+- **A name inside a fenced code block is no longer turned into a mention** on
+  any platform.
+
+### [0.33.2] - 2026-12-08
+
+#### Changed
+- **Chats list only your own agents.** The Chats surface no longer shows other
+  people's agents, matching the private-scoping of rooms and devices.
+
+### [0.33.1] - 2026-12-08
+
+#### Added
+- **Stripe connector**, with Read or Write grant levels that Switch enforces.
+- **Snowflake connector**, on a shared account value an app pins.
+- **A room in Switch says who was put in it.** A room no messaging app
+  carries gets a line when an agent makes it for people ("switch-buddy
+  created this room with Ada and Bea"), when someone makes a group with other
+  people, and whenever a person or an agent is added ("Bea was added to this
+  room"). The line is unread for the people in the room, so a room someone
+  was put in shows on its row, on the Rooms tab and on Chats, which nothing
+  did before. Rooms on a messaging app are not told: the app says who joined.
+- **Agents can see which access a connector takes before offering it.**
+  `get_my_context` lists, for each service, `access_levels` (what
+  `set_agent_service`'s `access` may be: read and write, read only, or none
+  where a grant is on or off) and `on_or_off_gives` (what an on-or-off grant
+  reaches on the owner's connection). Only GitHub connected by sign-in takes a
+  level; switch-buddy no longer offers "read only" for a service that cannot
+  give it.
+
+#### Changed
 - **Inviting to an organization kept in its account settings opens on the
   shareable link.** An e-mail invitation there shows no link to pass on, so
   the link is now what Invite users offers first, with Invite by email one
@@ -158,27 +190,17 @@ version of their own to them without also giving them a release of their own.
   see every device under Organization › Devices.
 
 #### Fixed
-- **Agents see the commands people typed.** A room's history read as an
-  empty message where someone typed a command; it now reads as typed, for
-  example `!invite-agent @helper`.
-- **"Added … to this room" comes before the agent's greeting.**
-- **Open in Microsoft Teams works without the Teams app.** The dashboard
-  opens Teams through Teams' own link again, which opens the app where there
-  is one and Teams on the web where there is not. A group chat's Open link
-  opens the chat.
-- **Teams notices land in the right place, and chats keep working after a
-  restart.** A notice under an agent's reply lands in the same Teams post as
-  the reply, and 1:1 and group chats are no longer addressed as channels
-  after Switch restarts.
-- **Pressing a button on a Switch card in Teams no longer shows an error**
-  after the press is handled.
-- **A name inside a fenced code block is no longer turned into a mention** on
-  any platform.
 - **An invite link works for someone who was also invited by e-mail.** In an
   organization kept in its account settings, a person holding an e-mailed
   invitation they had not accepted yet was refused by an invite link and told
   to use the e-mail. The link now accepts that invitation for them, at the
   role it names.
+
+#### Security
+- **A batch of security hardening.** Fixes across tenant scoping, request
+  validation (SSRF and path/redirect handling), authorization checks, private
+  channel validation, and output escaping on the messaging bridges. Upgrading
+  is recommended.
 
 ### [0.33.0] - 2026-12-08
 
