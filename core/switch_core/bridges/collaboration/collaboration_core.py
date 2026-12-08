@@ -506,9 +506,10 @@ def _no_agents_notice(slash_hint: str | None, replies_and_commands: str | None) 
 
     `replies_and_commands` is set for a chat that hands the bot nothing else
     (a Telegram group with Group Privacy on, a Discord server whose app may
-    not read messages): there a typed `!invite-agent` and an @-mention of an
-    agent never arrive, so only the slash command is offered, and the
-    adapter's sentence says what does reach an agent.
+    not read messages, a Teams group chat): there a typed `!invite-agent` and
+    an @-mention of an agent never arrive, so only the slash command is
+    offered, and the adapter's sentence says what does reach an agent. With
+    no slash command, that sentence says how to add one too.
     """
     if replies_and_commands is not None and slash_hint:
         return (
@@ -516,6 +517,12 @@ def _no_agents_notice(slash_hint: str | None, replies_and_commands: str | None) 
             "agents in it yet — so no one is here to respond to messages.\n\n"
             "**To add an agent**, send the command from the menu (swap in the "
             f"agent you want):\n• {slash_hint}.\n\n"
+            f"{replies_and_commands}"
+        )
+    if replies_and_commands is not None:
+        return (
+            "👋 I've linked this channel to a new Switch room, but there are no "
+            "agents in it yet — so no one is here to respond to messages.\n\n"
             f"{replies_and_commands}"
         )
     typed = "• `!invite-agent @agent-name` — type it here in the channel"

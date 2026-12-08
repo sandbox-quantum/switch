@@ -3491,6 +3491,41 @@ class TeamsAdapter(PlatformAdapter):
     def translate_inbound(self, raw_message: str) -> str:
         return raw_message
 
+    async def sees_only_replies_and_commands(self, channel_id: str) -> bool:
+        """A group chat hands the bot only messages that @mention the app: the
+        app asks for no permission to read a whole chat. A channel is read in
+        full through its Graph subscription, so only one whose capture failed,
+        or waits for Switch to be added to its team, hears no more than that.
+        A chat whose type is not known yet is told by its id's shape."""
+        known = self._channel_type.get(channel_id)
+        if known == "group" or (known is None and channel_id.endswith("@thread.v2")):
+            return True
+        return (
+            channel_id in self._capture_failures or channel_id in self._capture_parked
+        )
+
+    async def agent_greeting(
+        self, channel_id: str, agent_name: str, greeting: str
+    ) -> str:
+        """Where Teams hands Switch only messages that mention the app, a tag
+        of the agent alone never arrives, so the greeting says to mention the
+        app with it."""
+        if not await self.sees_only_replies_and_commands(channel_id):
+            return greeting
+        return (
+            f"Hi! I'm {agent_name}. Switch only sees messages here that mention "
+            f"the Switch app, so mention the Switch app and @{agent_name} "
+            "together when you need me."
+        )
+
+    def replies_and_commands_hint(self) -> str:
+        return (
+            "Switch only sees messages here that mention the Switch app. To add "
+            "an agent, mention the Switch app and type `!invite-agent "
+            "@agent-name`; once an agent is in the room, mention the Switch app "
+            "together with the agent's @name to talk to it."
+        )
+
     # ── Inbound listener ─────────────────────────────────────────────────────
 
     async def _handle_http_messages(self, request: web.Request) -> web.Response:

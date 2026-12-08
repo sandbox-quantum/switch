@@ -96,6 +96,7 @@ from switch_core.delivery.addressing import (
     AddressingResolver,
     SenderPrincipal,
 )
+from switch_core.delivery.conversation import UntaggedReach
 from switch_core.events import CommandEvent
 from switch_core.platform_access import administers_on_record
 from switch_core.room_invites import not_addressable_refusal
@@ -116,7 +117,7 @@ logger = logging.getLogger(__name__)
 
 
 #: Content key on an agent's join greeting, so a bridge can say how to reach
-#: the agent where the usual "tag @agent" would not work (a Telegram group the
+#: the agent where the room's own line would not work (a Telegram group the
 #: bot sees only replies and commands in).
 AGENT_GREETING_KEY = "com.switch.agent_greeting"
 
@@ -130,6 +131,23 @@ AGENT_GREETINGS = [
     "Hey! I'm on standby — @{name} to get started.",
     "Hi there! Just @{name} me when you're ready.",
 ]
+
+
+def agent_greeting(name: str, reach: UntaggedReach) -> str:
+    """What an agent says as it joins a shared room, true to how a message
+    that tags nobody reaches it there now. `name` is the handle people tag."""
+    if reach is UntaggedReach.EVERY_MESSAGE:
+        return (
+            f"Hi! I'm {name}. Every message here that tags nobody comes to me, "
+            "so there's no need to tag me."
+        )
+    if reach is UntaggedReach.WHILE_ONE_TO_ONE:
+        return (
+            f"Hi! I'm {name}. While it's just you and me here, write here and "
+            f"I'll answer, no need to tag me. Once others join, tag @{name}."
+        )
+    return random.choice(AGENT_GREETINGS).format(name=name)
+
 
 CommandHandler = Callable[
     ["AgentRecipient", RoomRef, CommandEvent, bool], Awaitable[None]
@@ -488,6 +506,7 @@ async def _reply(
     body: str,
     *,
     format: Literal["text", "markdown"] = "markdown",
+    extra_content: dict[str, object] | None = None,
 ) -> None:
     """Post a command result threaded under the originating command message.
 
@@ -501,7 +520,11 @@ async def _reply(
     while an agent answers in its own voice.
     """
     await client.reply_command(
-        room.room_id, body, format=format, thread_root_id=event.thread_id
+        room.room_id,
+        body,
+        format=format,
+        thread_root_id=event.thread_id,
+        extra_content=extra_content,
     )
 
 
@@ -3186,14 +3209,20 @@ async def _cmd_agents_greet(
 ) -> None:
     async with client.session_factory() as session:
         agent = await client._fresh_agent(session)
-    if is_direct:
+        reach = None if is_direct else await client.untagged_reach(session)
+    if reach is None:
         label = agent_label(agent.display_name, agent.name)
         await _reply(client, room, event, f"Hi! I'm {label} — how can I help?")
     else:
         # `@{name}` here is a live mention handle the reader tags back, so it
         # stays the identifier whatever the agent is displayed as.
-        greeting = random.choice(AGENT_GREETINGS).format(name=agent.name)
-        await _reply(client, room, event, greeting)
+        await _reply(
+            client,
+            room,
+            event,
+            agent_greeting(agent.name, reach),
+            extra_content={AGENT_GREETING_KEY: True},
+        )
 
 
 # ── Registry ──────────────────────────────────────────────────────────────────
