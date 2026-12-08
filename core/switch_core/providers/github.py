@@ -447,6 +447,41 @@ class GitHubConnections:
                 f"The GitHub App's installation on {login or 'this account'} is "
                 "suspended. Unsuspend it in GitHub's settings to use it."
             )
+        return await self._find(token, installation_id, wanted)
+
+    async def reached(self, token: str, wanted: set[int]) -> GitHubReach:
+        """Those of `wanted` the person reaches through each installation of
+        the App they see that isn't suspended, paging each installation only
+        until every one of `wanted` is found."""
+        installations, sso_hidden = await self._installations(token)
+        result = []
+        for installation in installations:
+            if not isinstance(installation, dict):
+                raise GitHubError("GitHub returned an invalid installation.")
+            if installation.get("suspended_at"):
+                continue
+            account = installation.get("account")
+            installation_id = installation.get("id")
+            if (
+                type(installation_id) is not int
+                or installation_id <= 0
+                or not isinstance(account, dict)
+                or not isinstance(account.get("login"), str)
+            ):
+                raise GitHubError("GitHub returned an invalid installation.")
+            found = await self._find(token, installation_id, wanted)
+            result.append(
+                {
+                    "id": installation_id,
+                    "account": account["login"],
+                    "repositories": found or [],
+                }
+            )
+        return GitHubReach(installations=result, sso_hidden=sso_hidden)
+
+    async def _find(
+        self, token: str, installation_id: int, wanted: set[int]
+    ) -> list[dict] | None:
         missing = set(wanted)
         found: list[dict] = []
         for page in range(1, INSTALLATION_PAGES + 1):

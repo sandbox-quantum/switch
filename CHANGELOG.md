@@ -838,11 +838,14 @@ version of their own to them without also giving them a release of their own.
   moves to the new App's installation that reaches the same repositories.
   Before, the grant kept naming the old App's installation and every token
   for it was refused with "no longer reaches the chosen installation", while
-  the grant still looked fine. A grant the new App doesn't reach is removed,
-  and the reconnect says which agents to grant GitHub again.
+  the grant still looked fine. A grant no installation of the new App
+  reaches whole is kept as it was, never removed: the reconnect names those
+  agents, and connecting GitHub again once the App reaches their
+  repositories moves them, as does switching back to the old App. When
+  GitHub can't be asked during the reconnect, every grant is left alone.
 - **An agent can say which GitHub repositories it was granted.** A grant now
   keeps its repositories' names, `get_my_context` lists the caller's own
-  grants under `you.grants` (service, access, account and repositories), and
+  grants under `you.grants` (service, access, account, state and repositories), and
   the GitHub skill says where to find them. The dashboard shows the names on
   the connector's agent rows, and warns about a grant whose installation the
   owner's connection no longer reaches.

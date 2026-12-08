@@ -75,7 +75,7 @@ export function grantNeedsRegrant(github: GitHubConnection | null, grant: Servic
 }
 
 export const REGRANT_NOTE =
-  "This grant was made through a GitHub App installation your GitHub account no longer reaches, so the agent gets no token. Grant it again.";
+  "This grant was made through a GitHub App installation your GitHub account no longer reaches, so the agent gets no token. Once the App reaches its repositories, connect GitHub again to move it there, or grant it again.";
 
 /** The repositories a GitHub grant names, by full name: as kept with the
  * grant, else where the person can still see them. */

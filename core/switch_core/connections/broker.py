@@ -286,6 +286,25 @@ def _client_replaced(
     )
 
 
+def _signed_in_again(
+    previous: ServiceConnection | None,
+    account_id: str,
+    oauth_client_id: str | None,
+    method: ConnectionMethod,
+) -> bool:
+    """Whether this is a sign-in through an app as `previous`'s own account,
+    after one through an app too, so the grants on it can be placed again
+    where this sign-in reaches their repositories."""
+    return (
+        previous is not None
+        and method == "oauth"
+        and previous.method == "oauth"
+        and previous.account_id == account_id
+        and previous.oauth_client_id is not None
+        and oauth_client_id is not None
+    )
+
+
 def _app_switched(
     previous: ServiceConnection | None,
     account_id: str,
@@ -295,22 +314,19 @@ def _app_switched(
     """Whether a sign-in as `previous`'s own account goes through another
     app than `previous` did, so its grants were made through the old one."""
     return (
-        previous is not None
-        and method == "oauth"
-        and previous.method == "oauth"
-        and previous.account_id == account_id
-        and previous.oauth_client_id is not None
-        and oauth_client_id is not None
+        _signed_in_again(previous, account_id, oauth_client_id, method)
+        and previous is not None
         and previous.oauth_client_id != oauth_client_id
     )
 
 
 @dataclass(frozen=True)
 class _Relocator:
-    """Where a grant made through another app lands on the new one (None
-    where it can't), and why none can, when the vendor could not be asked."""
+    """Where a grant lands through the app signed in through (None where no
+    one installation reaches its repositories), or, where the vendor could
+    not be asked, no placing at all and why."""
 
-    placed: Callable[[dict[str, Any]], dict[str, Any] | None]
+    placed: Callable[[dict[str, Any]], dict[str, Any] | None] | None
     problem: str | None
 
 
@@ -2589,7 +2605,14 @@ class ServiceBroker:
                 retryable=False,
             ) from None
         relocate = await self._grant_relocator(
-            session, user_id, service, secret, oauth_client_id, method, choices
+            session,
+            user_id,
+            service,
+            secret,
+            account_id,
+            oauth_client_id,
+            method,
+            choices,
         )
         try:
             await self._store.lock_connection(session, user_id, service)
@@ -2646,36 +2669,49 @@ class ServiceBroker:
             method=method,
             choices=choices,
         )
-        # Signed in again through another app (an organization saved, replaced
-        # or removed its own) as the same account: a grant names an
-        # installation of the old app, so it moves to the new app's that
-        # reaches its repositories, or goes where none does.
-        app_switched = not method_switched and _app_switched(
-            previous, account_id, oauth_client_id, method
-        )
-        lost: list[str] = []
-        if app_switched and relocate is not None:
+        # Signed in again as the same account: a grant names an installation
+        # of the app it was made through, so it moves to the installation of
+        # this app that reaches its repositories. That follows an
+        # organization saving, replacing or removing its own app, and picks
+        # up repositories added to the app since. A grant no installation
+        # reaches is kept as it was, never removed: it gives no access until
+        # its repositories are reached, and moves back if the old app does.
+        app_switched = _app_switched(previous, account_id, oauth_client_id, method)
+        unmoved: list[str] = []
+        if (
+            not method_switched
+            and _signed_in_again(previous, account_id, oauth_client_id, method)
+            and relocate is not None
+        ):
             for grant in await self._store.list_connection_grants(
                 session, user_id, service
             ):
+                # Made as another account: not this sign-in's to move.
+                if grant.account_id != account_id:
+                    continue
+                if relocate.placed is None:
+                    if app_switched:
+                        unmoved.append(grant.agent_id)
+                    continue
                 placed = relocate.placed(dict(grant.resources))
                 if placed is None:
-                    await self._store.delete_grant(session, grant.id)
-                    lost.append(grant.agent_id)
-                else:
+                    unmoved.append(grant.agent_id)
+                elif placed != grant.resources:
                     await self._store.move_grant(session, grant.id, placed)
-        if lost:
-            regrant = sorted(
-                set(regrant)
-                | set(
-                    await session.scalars(
-                        select(func.coalesce(Agent.display_name, Agent.name)).where(
-                            Agent.tenant_id == require_tenant_id(),
-                            Agent.id.in_(lost),
-                        )
+        unmoved_names = (
+            list(
+                await session.scalars(
+                    select(func.coalesce(Agent.display_name, Agent.name))
+                    .where(
+                        Agent.tenant_id == require_tenant_id(),
+                        Agent.id.in_(unmoved),
                     )
+                    .order_by(Agent.name)
                 )
             )
+            if unmoved
+            else []
+        )
         if method_switched:
             await self._store.delete_grants(session, user_id, service)
         elif previous is not None and replaced_account != account_id:
@@ -2692,7 +2728,8 @@ class ServiceBroker:
             details={
                 "service": service,
                 "relinked": previous is not None,
-                "grants_dropped": len(regrant) if method_switched else len(lost),
+                "grants_dropped": len(regrant) if method_switched else 0,
+                "grants_without_access": len(unmoved),
             },
         )
         await session.commit()
@@ -2743,12 +2780,18 @@ class ServiceBroker:
         if withdrawn is not None:
             warnings.append(withdrawn)
         warnings.extend(to_do)
-        if lost and relocate is not None and relocate.problem is not None:
-            warnings.append(relocate.problem)
-        elif lost:
+        if unmoved_names and relocate is not None and relocate.problem is not None:
             warnings.append(
-                f"The {name} app you connected through now doesn't reach every "
-                "repository some agents had."
+                f"{relocate.problem} These agents' grants were kept as they were, "
+                f"and give no {name} access until you connect {name} again: "
+                f"{', '.join(unmoved_names)}."
+            )
+        elif unmoved_names:
+            warnings.append(
+                f"These agents get no {name} access until the app you connected "
+                f"through reaches all their repositories: {', '.join(unmoved_names)}. "
+                f"Their grants are kept. Add the repositories to the app on {name} "
+                f"and connect {name} again, or grant {name} to them again."
             )
         if regrant:
             warnings.append(
@@ -2762,45 +2805,53 @@ class ServiceBroker:
         user_id: str,
         service: str,
         secret: ConnectionSecret,
+        account_id: str,
         oauth_client_id: str | None,
         method: ConnectionMethod,
         choices: dict[str, str],
     ) -> _Relocator | None:
-        """Where the grants on the person's connection land when this
-        sign-in goes through another app than the last (`_app_switched`), as
-        the new app's adapter places them: None where they need no moving.
-        Asked before the connection's lock, as it calls the vendor; `connect`
-        checks again under the lock. Where the vendor cannot be asked, every
-        grant goes, and the warning says why."""
+        """Where the grants on the person's connection land when they sign in
+        again through an app (`_signed_in_again`), as that app's adapter
+        places them: None where there is nothing to place. Asked before the
+        connection's lock, as it calls the vendor; `connect` checks again
+        under the lock. Where the vendor cannot be asked, nothing is placed
+        and the grants stay as they were."""
         previous = await self._store.get_connection(session, user_id, service)
         token = secret.access_token
-        if token is None or not _app_switched(
-            previous,
-            "" if previous is None else previous.account_id,
-            oauth_client_id,
-            method,
+        if token is None or not _signed_in_again(
+            previous, account_id, oauth_client_id, method
         ):
             return None
+        wanted = {
+            repository_id
+            for grant in await self._store.list_connection_grants(
+                session, user_id, service
+            )
+            for repository_id in grant.resources.get("repository_ids", [])
+            if type(repository_id) is int
+        }
+        if not wanted:
+            return None
+        name = self._entry(service).definition.name
         try:
             adapter = await self._revoker(service, oauth_client_id, choices)
         except ServiceUnavailableError:
-            return None
+            return _Relocator(None, f"{name} could not be reached.")
         if not isinstance(adapter, GitHubAdapter):
             return None
         try:
             async with asyncio.timeout(VENDOR_CALL_SECONDS):
-                return _Relocator(await adapter.relocator(token), None)
+                return _Relocator(await adapter.relocator(token, wanted), None)
         except (ServiceAdapterError, TimeoutError) as error:
             logger.warning(
-                "%s grants could not be moved to the new app: error_type=%s",
+                "%s grants could not be placed for the new sign-in: error_type=%s",
                 service,
                 type(error).__name__,
             )
-            name = self._entry(service).definition.name
             return _Relocator(
-                lambda _resources: None,
-                f"{name} could not list what the new app reaches, so the agents' "
-                f"{name} grants were removed.",
+                None,
+                f"{name} could not list the repositories the app you connected "
+                "through reaches.",
             )
 
     async def discard_sign_in(

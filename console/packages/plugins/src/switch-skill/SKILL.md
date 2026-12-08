@@ -1280,7 +1280,7 @@ ui-avatars.com is not accepted.
     app;
   - the services they connected and which agents use them, and what you
     were granted yourself (`you.grants`: each service, its access, the
-    account, and for GitHub the repositories by name);
+    account, its state, and for GitHub the repositories by name);
   - their agents and, when you have "can manage agents", their machines and
     how each agent runs on them (left out otherwise).
 

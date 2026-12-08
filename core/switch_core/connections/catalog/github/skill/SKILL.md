@@ -13,7 +13,9 @@ nothing to set up or renew.
 
 `get_my_context` names them: `you.grants`, the `github` entry's
 `repositories` (`owner/name`) and `account` (your owner's GitHub login).
-Answer "which repositories can you reach?" from there. Where `repositories`
+Answer "which repositories can you reach?" from there. Where its `state` is
+not `ok`, tell your owner what it says to do (connect GitHub again, or grant
+it to you again) instead of retrying. Where `repositories`
 is null (a grant made before Switch kept names), list them with the grant's
 own token:
 

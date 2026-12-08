@@ -484,14 +484,14 @@ class GitHubAdapter:
         }
 
     async def relocator(
-        self, access_token: str
+        self, access_token: str, wanted: set[int]
     ) -> Callable[[dict[str, Any]], dict[str, Any] | None]:
-        """For a sign-in through this App, what a grant made through another
-        App reaches here: the one installation of this App that the person
-        sees every granted repository through (repository ids are GitHub's,
-        the same through any App), or None where there is none."""
+        """For a sign-in through this App, where a grant on `wanted`
+        repositories lands here: the one installation of this App that the
+        person sees every granted repository through (repository ids are
+        GitHub's, the same through any App), or None where there is none."""
         try:
-            reach = await self._app().repositories(access_token)
+            reach = await self._app().reached(access_token, wanted)
         except GitHubError as error:
             raise _vendor_error(error) from None
 

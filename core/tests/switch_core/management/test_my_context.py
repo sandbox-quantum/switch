@@ -657,9 +657,61 @@ async def test_it_tells_an_agent_what_it_was_granted(
             "service": "github",
             "access": "write",
             "account": "example-user",
+            "state": "ok",
             "repositories": ["example-org/app"],
         }
     ]
+
+
+async def _grant_github(harness: Harness, buddy_id: str, ada_id: str, account: str):
+    async with harness.session_factory() as session:
+        await connect_github(session, ada_id, TEST_KEYRING)
+        await ServiceConnectionStore().save_grant(
+            session,
+            agent_id=buddy_id,
+            owner_id=ada_id,
+            service="github",
+            access="read",
+            tool_mode="deny",
+            tools=[],
+            resources={"installation_id": 456, "repository_ids": [789]},
+            account_id=account,
+            created_by=ada_id,
+        )
+        await session.commit()
+
+
+async def test_a_grant_made_as_another_account_names_none(
+    harness: Harness, client: httpx.AsyncClient
+) -> None:
+    """The login connected now is not the one the grant was made as."""
+    harness.protocol.service_broker = harness.broker
+    buddy_id, key, ada_id = await _setup(harness)
+    await _grant_github(harness, buddy_id, ada_id, "2002")
+
+    (grant,) = (await _context(client, buddy_id, key))["you"]["grants"]
+
+    assert (grant["account"], grant["state"]) == (None, "account_changed")
+
+
+async def test_a_grant_through_a_replaced_app_needs_reconnecting(
+    harness: Harness, client: httpx.AsyncClient
+) -> None:
+    harness.protocol.service_broker = harness.broker
+    buddy_id, key, ada_id = await _setup(harness)
+    await _grant_github(harness, buddy_id, ada_id, "1001")
+    async with harness.session_factory() as session:
+        await session.execute(
+            update(ServiceConnection)
+            .where(ServiceConnection.user_id == ada_id)
+            .values(oauth_client_id="old-client")
+        )
+        await session.commit()
+    harness.vendor.client_id = "new-client"
+
+    (grant,) = (await _context(client, buddy_id, key))["you"]["grants"]
+
+    assert grant["state"] == "reconnect_needed"
 
 
 async def _confirm(

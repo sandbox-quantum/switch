@@ -34,6 +34,7 @@ from switch_core.db.models import (
     Agent,
     MessagingInstall,
     ServiceConnection,
+    ServiceGrant,
     Tenant,
     TenantMember,
     User,
@@ -62,11 +63,17 @@ async def get_my_context() -> dict[str, Any]:
 
         `you`: {name, can_manage_agents, grants}, the agent making the call.
         `grants` are the services your owner granted you, each {service,
-        access, account, repositories}: `access` "read" or "write",
-        `account` the owner's account at the service (a GitHub login), and
-        `repositories` the GitHub repositories granted, "owner/name", or null
-        where the grant names none (a pasted token, or a grant made before
-        names were kept: then `gh api installation/repositories` lists them).
+        access, account, state, repositories}: `access` "read" or "write",
+        `account` the owner's account at the service the grant was made as
+        (a GitHub login), or null where that account is no longer connected,
+        `state` "ok", "not_connected" (your owner disconnected the service),
+        "account_changed" (your owner connected another account since, and
+        must grant it to you again) or "reconnect_needed" (your owner must
+        connect the service again); "ok" means nothing known stops it, and
+        asking for a token still checks it. `repositories` are the GitHub
+        repositories granted, "owner/name", or null where the grant names
+        none (a pasted token, or a grant made before names were kept: then
+        `gh api installation/repositories` lists them).
         `person`: your owner, {name, email, workspace_role, workspace_admin,
         runs_server}. `workspace_role` is "admin" or "member".
         `workspace_admin` is whether they may set up messaging apps and invite
@@ -199,17 +206,27 @@ async def get_my_context() -> dict[str, Any]:
             connection.service: connection
             for connection in await _CONNECTIONS.list_connections(session, owner.id)
         }
-        own_grants = [
-            {
-                "service": grant.service,
-                "access": grant.access,
-                "account": None
-                if grant.service not in connections
-                else connections[grant.service].external_identity,
-                "repositories": grant.resources.get("repository_names"),
-            }
-            for grant in await _CONNECTIONS.list_grants(session, caller.id)
-        ]
+        own_grants = []
+        for grant in await _CONNECTIONS.list_grants(session, caller.id):
+            connection = connections.get(grant.service)
+            state = _grant_state(
+                grant,
+                connection,
+                await _connection_status(
+                    session, protocol.service_broker, grant.service, connection
+                ),
+            )
+            own_grants.append(
+                {
+                    "service": grant.service,
+                    "access": grant.access,
+                    "account": None
+                    if connection is None or state == "account_changed"
+                    else connection.external_identity,
+                    "state": state,
+                    "repositories": grant.resources.get("repository_names"),
+                }
+            )
         grants = {
             agent.id: [
                 grant.service
@@ -325,6 +342,34 @@ async def get_my_context() -> dict[str, Any]:
         await port.list_machines(tenant_id, owner.id) if port is not None else None
     )
     return context
+
+
+async def _connection_status(
+    session: AsyncSession,
+    broker: Any,
+    service: str,
+    connection: ServiceConnection | None,
+) -> str:
+    """The owner's connection to `service` as the Connectors page shows it."""
+    if connection is None:
+        return "not_connected"
+    if broker is None:
+        return connection.status
+    return broker.connection_status(await broker.standing(session, service), connection)
+
+
+def _grant_state(
+    grant: ServiceGrant, connection: ServiceConnection | None, status: str
+) -> str:
+    """What stands in the way of a grant, as far as Switch's own records
+    say, without asking the service."""
+    if connection is None:
+        return "not_connected"
+    if grant.account_id != connection.account_id:
+        return "account_changed"
+    if status != "active":
+        return "reconnect_needed"
+    return "ok"
 
 
 def _how_to_add(protocol: Any) -> list[dict[str, Any]]:

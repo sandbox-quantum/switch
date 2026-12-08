@@ -246,7 +246,7 @@ describe("wording", () => {
     const impact = removeImpact(github, "organization");
     expect(impact.onGitHub).toBe("https://github.com/apps/switch-for-acme");
     expect(impact.lines).toContain(
-      "2 agent grants stop working until their owners reconnect. On reconnecting, a grant moves to the new App where that App reaches the same repositories; any other has to be granted again.",
+      "2 agent grants stop working until their owners reconnect. On reconnecting, a grant moves to the new App where that App reaches the same repositories. Any other is kept, with no access until the App reaches them or its owner grants it again.",
     );
   });
 

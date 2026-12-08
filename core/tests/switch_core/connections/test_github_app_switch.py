@@ -1,7 +1,9 @@
-"""A GitHub grant when its owner signs in again through another App: an
-organization saves its own, replaces it, or removes it. The grant names an
-installation of the old App; it moves to the new App's installation that
-reaches the same repositories, or goes, and the owner is told to grant again."""
+"""A GitHub grant when its owner signs in again: through another App (an
+organization saves its own, replaces it, or removes it), or the same one. The
+grant names an installation of the App it was made through; it moves to the
+installation of the App signed in through that reaches the same
+repositories. One no installation reaches is kept as it was, never removed,
+and the owner is told."""
 
 import json
 import time
@@ -46,19 +48,23 @@ def _app(
         repos = installations.get(installation_id)
         return None if repos is None else [r for r in repos if r["id"] in wanted]
 
-    async def repositories(token):
+    async def reached(token, wanted):
         if fails:
             raise GitHubError("GitHub is down.")
         return GitHubReach(
             installations=[
-                {"id": i, "account": "acme", "repositories": repos}
+                {
+                    "id": i,
+                    "account": "acme",
+                    "repositories": [r for r in repos if r["id"] in wanted],
+                }
                 for i, repos in installations.items()
             ],
             sso_hidden=[],
         )
 
     app.installation_repositories = installation_repositories
-    app.repositories = repositories
+    app.reached = reached
     return app
 
 
@@ -204,7 +210,30 @@ async def test_a_grant_moves_back_when_the_organization_removes_its_app(
     assert await _issue(broker, session_factory, agent.id)
 
 
-async def test_a_grant_the_new_app_does_not_reach_goes_and_the_owner_is_told(
+async def test_a_grant_the_new_app_does_not_reach_is_kept_and_the_owner_is_told(
+    session_factory, tmp_path
+):
+    broker, owner, agent = await _world(
+        session_factory, _adapter(_app(tmp_path, "switch", {456: [PROJECT, OTHER]}))
+    )
+    await _connect(broker, session_factory, owner, "switch", "ghu_1")
+    before = await _grant(broker, session_factory, owner, agent, 456, [789, 790])
+
+    # The organization's App is installed on only one of the two.
+    broker.replace_adapter("github", _adapter(_app(tmp_path, "org", {999: [PROJECT]})))
+    warning = await _connect(broker, session_factory, owner, "org", "ghu_2")
+
+    (grant,) = await _grants(session_factory, agent)
+    assert grant.resources == before.resources
+    assert warning is not None
+    assert (
+        "These agents get no GitHub access until the app you connected through "
+        "reaches all their repositories: builder. Their grants are kept."
+    ) in warning
+    assert "Grant GitHub again to these agents" not in warning
+
+
+async def test_a_kept_grant_moves_once_the_app_reaches_its_repositories(
     session_factory, tmp_path
 ):
     broker, owner, agent = await _world(
@@ -212,33 +241,83 @@ async def test_a_grant_the_new_app_does_not_reach_goes_and_the_owner_is_told(
     )
     await _connect(broker, session_factory, owner, "switch", "ghu_1")
     await _grant(broker, session_factory, owner, agent, 456, [789, 790])
-
-    # The organization's App is installed on only one of the two.
     broker.replace_adapter("github", _adapter(_app(tmp_path, "org", {999: [PROJECT]})))
-    warning = await _connect(broker, session_factory, owner, "org", "ghu_2")
+    await _connect(broker, session_factory, owner, "org", "ghu_2")
 
-    assert await _grants(session_factory, agent) == []
-    assert warning is not None
-    assert "doesn't reach every repository" in warning
-    assert "Grant GitHub again to these agents: builder." in warning
+    # Someone adds the other repository to the organization's App on GitHub.
+    broker.replace_adapter(
+        "github", _adapter(_app(tmp_path, "org", {999: [PROJECT, OTHER]}))
+    )
+    warning = await _connect(broker, session_factory, owner, "org", "ghu_3")
+
+    (grant,) = await _grants(session_factory, agent)
+    assert grant.resources["installation_id"] == 999
+    assert grant.resources["repository_ids"] == [789, 790]
+    assert warning is None or "no GitHub access" not in warning
+    assert await _issue(broker, session_factory, agent.id)
 
 
-async def test_grants_go_when_the_new_app_cannot_be_asked(session_factory, tmp_path):
+async def test_a_kept_grant_moves_back_when_the_old_app_returns(
+    session_factory, tmp_path
+):
+    broker, owner, agent = await _world(
+        session_factory, _adapter(_app(tmp_path, "switch", {456: [PROJECT, OTHER]}))
+    )
+    await _connect(broker, session_factory, owner, "switch", "ghu_1")
+    await _grant(broker, session_factory, owner, agent, 456, [789, 790])
+    broker.replace_adapter("github", _adapter(_app(tmp_path, "org", {999: [PROJECT]})))
+    await _connect(broker, session_factory, owner, "org", "ghu_2")
+
+    broker.replace_adapter(
+        "github", _adapter(_app(tmp_path, "switch", {456: [PROJECT, OTHER]}))
+    )
+    await _connect(broker, session_factory, owner, "switch", "ghu_3")
+
+    (grant,) = await _grants(session_factory, agent)
+    assert grant.resources["installation_id"] == 456
+    assert grant.resources["repository_ids"] == [789, 790]
+    assert await _issue(broker, session_factory, agent.id)
+
+
+async def test_grants_stay_when_the_new_app_cannot_be_asked(session_factory, tmp_path):
     broker, owner, agent = await _world(
         session_factory, _adapter(_app(tmp_path, "switch", {456: [PROJECT]}))
     )
     await _connect(broker, session_factory, owner, "switch", "ghu_1")
-    await _grant(broker, session_factory, owner, agent, 456, [789])
+    before = await _grant(broker, session_factory, owner, agent, 456, [789])
 
     broker.replace_adapter(
         "github", _adapter(_app(tmp_path, "org", {999: [PROJECT]}, fails=True))
     )
     warning = await _connect(broker, session_factory, owner, "org", "ghu_2")
 
-    assert await _grants(session_factory, agent) == []
+    (grant,) = await _grants(session_factory, agent)
+    assert grant.resources == before.resources
     assert warning is not None
-    assert "could not list what the new app reaches" in warning
-    assert "Grant GitHub again to these agents: builder." in warning
+    assert (
+        "GitHub could not list the repositories the app you connected through "
+        "reaches. These agents' grants were kept as they were, and give no "
+        "GitHub access until you connect GitHub again: builder."
+    ) in warning
+
+
+async def test_signing_in_again_through_the_same_app_when_github_fails_says_nothing(
+    session_factory, tmp_path
+):
+    broker, owner, agent = await _world(
+        session_factory, _adapter(_app(tmp_path, "switch", {456: [PROJECT]}))
+    )
+    await _connect(broker, session_factory, owner, "switch", "ghu_1")
+    before = await _grant(broker, session_factory, owner, agent, 456, [789])
+
+    broker.replace_adapter(
+        "github", _adapter(_app(tmp_path, "switch", {456: [PROJECT]}, fails=True))
+    )
+    warning = await _connect(broker, session_factory, owner, "switch", "ghu_2")
+
+    (grant,) = await _grants(session_factory, agent)
+    assert grant.revision == before.revision
+    assert warning is None or "no GitHub access" not in warning
 
 
 async def test_signing_in_again_through_the_same_app_leaves_grants_alone(

@@ -636,7 +636,7 @@ export function removeImpact(
   if (app.agent_grants > 0)
     lines.push(
       app.kind === "github_app"
-        ? `${counted(app.agent_grants, "agent grant stops", "agent grants stop")} working until ${app.agent_grants === 1 ? "its owner reconnects" : "their owners reconnect"}. On reconnecting, a grant moves to the new App where that App reaches the same repositories; any other has to be granted again.`
+        ? `${counted(app.agent_grants, "agent grant stops", "agent grants stop")} working until ${app.agent_grants === 1 ? "its owner reconnects" : "their owners reconnect"}. On reconnecting, a grant moves to the new App where that App reaches the same repositories. Any other is kept, with no access until the App reaches them or its owner grants it again.`
         : `${counted(app.agent_grants, "agent grant stops", "agent grants stop")} working until ${app.agent_grants === 1 ? "its owner reconnects" : "their owners reconnect"}. The grants themselves are kept.`,
     );
   return { lead, lines, onGitHub };
