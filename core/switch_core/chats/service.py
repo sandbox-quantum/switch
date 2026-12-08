@@ -2261,6 +2261,14 @@ class ChatService:
                 f"Your chat with the Switch app in {label} belongs to an archived "
                 "room in Switch. Restore that room to continue there.",
             )
+        if not agent_ids:
+            raise ChatError(
+                409,
+                "CHAT_IN_USE",
+                f"Your chat with the Switch app in {label} is already a room in "
+                f"Switch, with no agent in it. Continue there: bring {agent_label} "
+                f"in with !invite-agent @{agent.name}.",
+            )
         if agent_ids != [agent.id]:
             raise ChatError(
                 409,
@@ -2284,7 +2292,8 @@ class ChatService:
                     409,
                     "CHAT_IN_USE",
                     f"{agent_label} left your chat with the Switch app in {label} "
-                    "while Switch was opening it. Try again.",
+                    "while Switch was opening it. Continue there: bring it back "
+                    f"with !invite-agent @{agent.name}.",
                 )
         return room
 

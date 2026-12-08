@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import weakref
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 
@@ -960,3 +961,128 @@ async def test_a_teams_chat_already_a_room_with_other_agents_is_refused(
     assert _code(response) == "CHAT_IN_USE"
     assert "!invite-agent @helper" in response.json()["detail"]["message"]
     assert posts.calls == []
+
+
+async def _rooms_on_alices_chat(chats: _Harness) -> list[Room]:
+    async with chats.factory() as session:
+        return list(
+            (
+                await session.execute(
+                    select(Room).where(Room.external_channel_id == "a:chat-alice")
+                )
+            ).scalars()
+        )
+
+
+async def test_a_teams_chat_already_an_archived_room_is_refused(
+    chats: _Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    posts = _Posts(chats, monkeypatch)
+    agent = await chats.agent("helper", owner=chats.alice)
+    bridge_id, _ = await _teams(chats)
+    existing = await _existing_direct_room(chats, bridge_id, [agent])
+    async with chats.factory() as session:
+        await session.execute(
+            update(Room)
+            .where(Room.id == existing)
+            .values(archived_at=datetime.now(UTC))
+        )
+        await session.commit()
+
+    response = await _create_with_greeting(chats, agent, bridge_id, "c1")
+
+    assert response.status_code == 409
+    assert _code(response) == "CHAT_IN_USE"
+    assert response.json()["detail"]["message"] == (
+        "Your chat with the Switch app in Microsoft Teams belongs to an archived "
+        "room in Switch. Restore that room to continue there."
+    )
+    assert posts.calls == []
+    [room] = await _rooms_on_alices_chat(chats)
+    assert room.id == existing
+    assert room.archived_at is not None
+
+
+@pytest.mark.parametrize("channel_type", ["group", "channel_private"])
+async def test_a_teams_chat_already_a_room_that_is_not_direct_is_refused(
+    chats: _Harness, monkeypatch: pytest.MonkeyPatch, channel_type: str
+) -> None:
+    posts = _Posts(chats, monkeypatch)
+    agent = await chats.agent("helper", owner=chats.alice)
+    bridge_id, _ = await _teams(chats)
+    existing = await _existing_direct_room(chats, bridge_id, [agent])
+    async with chats.factory() as session:
+        await session.execute(
+            update(Room).where(Room.id == existing).values(channel_type=channel_type)
+        )
+        await session.commit()
+
+    response = await _create_with_greeting(chats, agent, bridge_id, "c1")
+
+    assert response.status_code == 409
+    assert _code(response) == "CHAT_IN_USE"
+    assert response.json()["detail"]["message"] == (
+        "Your chat with the Switch app in Microsoft Teams is already used by "
+        "another room in Switch, so it cannot be your chat with helper."
+    )
+    assert posts.calls == []
+    assert [room.id for room in await _rooms_on_alices_chat(chats)] == [existing]
+
+
+async def test_a_teams_chat_already_a_room_the_agent_left_is_refused(
+    chats: _Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The refusal names what stands in the way: the agent isn't there."""
+    posts = _Posts(chats, monkeypatch)
+    agent = await chats.agent("helper", owner=chats.alice)
+    bridge_id, _ = await _teams(chats)
+    existing = await _existing_direct_room(chats, bridge_id, [])
+
+    response = await _create_with_greeting(chats, agent, bridge_id, "c1")
+
+    assert response.status_code == 409
+    assert _code(response) == "CHAT_IN_USE"
+    assert response.json()["detail"]["message"] == (
+        "Your chat with the Switch app in Microsoft Teams is already a room in "
+        "Switch, with no agent in it. Continue there: bring helper in with "
+        "!invite-agent @helper."
+    )
+    assert posts.calls == []
+    assert [room.id for room in await _rooms_on_alices_chat(chats)] == [existing]
+    async with chats.factory() as session:
+        assert await RoomStore().get_agent_ids(session, existing) == []
+
+
+async def test_a_teams_chat_the_agent_leaves_while_it_is_opened_is_refused(
+    chats: _Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    agent = await chats.agent("helper", owner=chats.alice)
+    bridge_id, _ = await _teams(chats)
+    existing = await _existing_direct_room(chats, bridge_id, [agent])
+    greeted: list[str] = []
+
+    async def post_as_agent(
+        tenant_id: str,
+        agent_id: str,
+        room_id: str,
+        body: str,
+        *,
+        thread_root_id: str | None,
+        client_txn_id: str,
+    ) -> str | None:
+        greeted.append(room_id)
+        return None
+
+    monkeypatch.setattr(chats.service._router, "post_as_agent", post_as_agent)
+
+    response = await _create_with_greeting(chats, agent, bridge_id, "c1")
+
+    assert response.status_code == 409
+    assert _code(response) == "CHAT_IN_USE"
+    assert response.json()["detail"]["message"] == (
+        "helper left your chat with the Switch app in Microsoft Teams while "
+        "Switch was opening it. Continue there: bring it back with "
+        "!invite-agent @helper."
+    )
+    assert greeted == [existing]
+    assert [room.id for room in await _rooms_on_alices_chat(chats)] == [existing]
