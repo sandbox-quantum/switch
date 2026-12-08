@@ -19,7 +19,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING, TypeVar, cast
+from typing import TYPE_CHECKING, Literal, TypeVar, cast
 
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -45,6 +45,7 @@ from switch_core.bridges.collaboration.adapter import (
     CardRejectedError,
     MessagePartlySent,
     PlatformAdapter,
+    PlatformRefused,
     PlatformThrottled,
     PrivateNoticeRefused,
     SupportsReadBack,
@@ -90,7 +91,7 @@ from switch_core.chat_account_links import (
     way_back_to_switch,
     with_way_back,
 )
-from switch_core.clients.actor import Actor, ClientConfig, HumanActor
+from switch_core.clients.actor import Actor, ClientConfig, HumanActor, SystemActor
 from switch_core.clients.admin_messages import (
     ADMIN_MARKER,
     AGENT_CHANGE_KEY,
@@ -98,6 +99,7 @@ from switch_core.clients.admin_messages import (
     AUTO_REPLY_FLAG,
     CARD_ANSWER_MARKER,
     PLATFORM_MARKER,
+    RELAY_FAILED_ABOUT_KEY,
     SAID_FOR_AGENT_FLAG,
     SENDER_IS_APP_MARKER,
     AdminMessageType,
@@ -379,6 +381,15 @@ def _said_by_switch(content: Mapping[str, object]) -> bool:
     )
 
 
+_REASON_CHARS = 300
+
+
+def _short_reason(error: Exception) -> str:
+    """An error's own words, cut to a length a room notice can carry."""
+    text = " ".join(str(error).split()) or type(error).__name__
+    return text if len(text) <= _REASON_CHARS else text[: _REASON_CHARS - 1] + "…"
+
+
 @dataclass
 class _PendingOutboundGroup:
     """Files of a multi-attachment message seen so far, keyed by group index."""
@@ -390,6 +401,9 @@ class _PendingOutboundGroup:
     # the bridge next posts it if this process stops first.
     room_id: str
     from_seq: int
+    # The first of its files to arrive, which says who sent the post and in
+    # which thread, for a notice about it.
+    lead: TransportMedia
     parts: dict[int, OutboundAttachment] = field(default_factory=dict)
     # The room event of each file, by group index.
     event_ids: dict[int, str] = field(default_factory=dict)
@@ -613,6 +627,11 @@ class CollaborationCore:
     # Whose Switch account each chat account that spoke is linked to
     # (`_linked_person`): until when, and who.
     _linked_people: dict[str, tuple[float, str | None]] = {}
+    # (channel id, "post" or "card") for each channel whose room has been told
+    # that something failed to reach it, until something of that kind gets
+    # through again (`_tell_room_relay_failed`). Replaced rather than mutated,
+    # so this default is never shared.
+    _relay_failures_told: frozenset[tuple[str, str]] = frozenset()
 
     def __init__(
         self,
@@ -5456,6 +5475,18 @@ class CollaborationCore:
             )
             return
 
+        if (
+            isinstance(admin_marker, dict)
+            and admin_marker.get("type") == AdminMessageType.RELAY_FAILED.value
+        ):
+            # The room's half of a failure the platform already has a
+            # stand-in for, or could not take at all.
+            logger.debug(
+                "[BRIDGE-OUT] %s is a relay-failure notice; it stays in the room",
+                event.event_id,
+            )
+            return
+
         logger.debug(
             "[BRIDGE-OUT] sending to channel=%s sender=%s admin=%s platform=%s",
             channel_id,
@@ -5470,6 +5501,7 @@ class CollaborationCore:
 
         if not await self._claim_outbound(channel_id, event.event_id):
             return
+        refused: PlatformRefused | None = None
         try:
             message_ref = await self._post_outbound_message(
                 channel_id,
@@ -5481,10 +5513,23 @@ class CollaborationCore:
             )
         except MessagePartlySent as partial:
             message_ref = self._partly_posted(event.event_id, channel_id, partial)
+        except PlatformRefused as refusal:
+            refused = refusal
         except (Exception, asyncio.CancelledError):
             await asyncio.shield(self._release_outbound(event.event_id))
             raise
-        await self._settle_outbound(event.event_id, message_ref)
+        if refused is not None:
+            await self._settle_refused(
+                channel_id,
+                event,
+                event.event_id,
+                sender_name,
+                thread_root_ref,
+                refused,
+            )
+        else:
+            await self._settle_outbound(event.event_id, message_ref)
+            self._relay_got_through(channel_id, "post", message_ref)
         settled = event_content.get(AGENT_CHANGE_SETTLED_KEY)
         if admin_marker is not None and isinstance(settled, dict):
             await self._settle_agent_change_notice(channel_id, settled)
@@ -5644,11 +5689,12 @@ class CollaborationCore:
             if room_wide
             else self._adapter.translate_outbound(body)
         )
+        card_refused: UISpecError | CardRejectedError | None = None
         if UI_CONTENT_KEY in event_content:
             try:
                 # Re-parsed: the card crossed the transport since it was checked.
                 spec = parse_ui_spec(event_content[UI_CONTENT_KEY])
-                return await self._adapter.send_ui_message(
+                card_ref = await self._adapter.send_ui_message(
                     channel_id,
                     sender_name,
                     spec,
@@ -5662,13 +5708,30 @@ class CollaborationCore:
                     event.event_id,
                     error,
                 )
-        return await self._adapter.send_message(
+                card_refused = error
+            else:
+                self._relay_got_through(channel_id, "card", card_ref)
+                return card_ref
+        message_ref = await self._adapter.send_message(
             channel_id,
             sender_name,
             text,
             thread_root_id=thread_root_ref,
             room_wide_mention=room_wide,
         )
+        if card_refused is not None:
+            await self._tell_room_relay_failed(
+                channel_id,
+                event,
+                about_event_id=event.event_id,
+                what="card",
+                body=(
+                    f"⚠️ {self._adapter.escape_label_for_body(sender_name)}'s "
+                    f"card wasn't shown in {self._adapter.platform_name}; people "
+                    f"there see its text only. Why: {_short_reason(card_refused)}"
+                ),
+            )
+        return message_ref
 
     async def _outbound_thread_root_ref(
         self, event_content: dict[str, object], channel_id: str
@@ -5807,7 +5870,10 @@ class CollaborationCore:
                 pending = self._outbound_groups.setdefault(
                     group_id,
                     _PendingOutboundGroup(
-                        total=total, room_id=room.room_id, from_seq=event.seq
+                        total=total,
+                        room_id=room.room_id,
+                        from_seq=event.seq,
+                        lead=event,
                     ),
                 )
                 pending.from_seq = min(pending.from_seq, event.seq)
@@ -5868,10 +5934,21 @@ class CollaborationCore:
                 )
         except MessagePartlySent as partial:
             message_ref = self._partly_posted(event.event_id, channel_id, partial)
+        except PlatformRefused as refused:
+            await self._settle_refused(
+                channel_id,
+                event,
+                event.event_id,
+                sender_name,
+                thread_root_ref,
+                refused,
+            )
+            return
         except (Exception, asyncio.CancelledError):
             await asyncio.shield(self._release_outbound(event.event_id))
             raise
         await self._settle_outbound(event.event_id, message_ref)
+        self._relay_got_through(channel_id, "post", message_ref)
 
     def held_from(self, room_id: str) -> int | None:
         """The first file of a multi-file message in this room still waiting
@@ -6001,10 +6078,21 @@ class CollaborationCore:
             )
         except MessagePartlySent as partial:
             message_ref = self._partly_posted(claim_event_id, channel_id, partial)
+        except PlatformRefused as refused:
+            await self._settle_refused(
+                channel_id,
+                pending.lead,
+                claim_event_id,
+                sender_name,
+                thread_root_ref,
+                refused,
+            )
+            return
         except (Exception, asyncio.CancelledError):
             await asyncio.shield(self._release_outbound(claim_event_id))
             raise
         await self._settle_outbound(claim_event_id, message_ref)
+        self._relay_got_through(channel_id, "post", message_ref)
 
     async def _download_media(
         self, client: WorkspaceConsumer, media_uri: str | None, filename: str
@@ -6166,6 +6254,201 @@ class CollaborationCore:
                 transport_event_id=transport_event_id,
             )
             await session.commit()
+
+    async def _settle_refused(
+        self,
+        channel_id: str,
+        event: TransportMessage,
+        claim_event_id: str,
+        sender_name: str | None,
+        thread_root_ref: str | None,
+        refused: PlatformRefused,
+    ) -> None:
+        """Settle the claim on a post the platform refused for good, and say
+        so on both sides.
+
+        Where the channel still takes posts, a short stand-in goes in its
+        place and the claim is settled with it, so whatever is threaded under
+        the message (a Switch Trust note, the agent's follow-up) has a post to
+        sit under rather than landing on its own. Where nothing can be posted
+        there, the claim is let go. Either way the room is told, under the
+        message (`_tell_room_relay_failed`). The refusal is counted as a
+        bridge error, since it never reaches `_counted_outbound` as one.
+        """
+        platform = self._adapter.platform_name
+        logger.warning(
+            "[BRIDGE-OUT] %s refused %s in channel %s: %s",
+            platform,
+            claim_event_id,
+            channel_id,
+            refused,
+        )
+        metrics().increment(
+            BRIDGE_ERRORS,
+            {
+                "bridge": "collaboration",
+                "platform": self._bridge_type,
+                "direction": "outbound",
+                "kind": classify_bridge_error(refused, type(self._adapter)),
+            },
+        )
+        stand_in: str | None = None
+        try:
+            if refused.channel_reachable:
+                stand_in = await self._post_stand_in(
+                    channel_id, sender_name, thread_root_ref, refused
+                )
+        finally:
+            await asyncio.shield(self._settle_outbound(claim_event_id, stand_in))
+        name = self._adapter.escape_label_for_body(sender_name or "Switch")
+        await self._tell_room_relay_failed(
+            channel_id,
+            event,
+            about_event_id=claim_event_id,
+            what="post",
+            body=(
+                f"⚠️ {name}'s message didn't reach {platform}, so people there "
+                f"can't see it: {refused.reason} Until a message gets through "
+                "there, Switch won't repeat this notice."
+            ),
+        )
+
+    async def _post_stand_in(
+        self,
+        channel_id: str,
+        sender_name: str | None,
+        thread_root_ref: str | None,
+        refused: PlatformRefused,
+    ) -> str | None:
+        """Post a line in place of a refused message, where it would have
+        gone; its ref, or None when the platform would not take that either."""
+        name = self._adapter.escape_label_for_body(sender_name or "Switch")
+        try:
+            return await self._adapter.admin_message(
+                channel_id,
+                f"⚠️ A message from {name} couldn't be shown here: "
+                f"{refused.reason} It's in the Switch room.",
+                thread_root_ref,
+            )
+        except Exception:
+            logger.error(
+                "[BRIDGE-OUT] %s took no stand-in for a refused message in "
+                "channel %s either; nothing there says a message is missing",
+                self._adapter.platform_name,
+                channel_id,
+                exc_info=True,
+            )
+            return None
+
+    async def _tell_room_relay_failed(
+        self,
+        channel_id: str,
+        event: TransportMessage,
+        *,
+        about_event_id: str,
+        what: Literal["post", "card"],
+        body: str,
+    ) -> None:
+        """Tell the room, under the message, that it did not reach the
+        platform as sent; addressed to the agent that wrote it.
+
+        At most once per channel for each `what` until one of that kind gets
+        through (`_relay_got_through`): a channel that takes nothing would
+        otherwise collect a notice for every message after the first, and an
+        agent answering each notice would add another. Never about Switch's own
+        messages, so a notice cannot be about a notice. Switch speaking for an
+        agent (its greeting, an auto-reply) is told but addresses nobody,
+        since the agent did not write it.
+
+        The notice carries `AUTO_REPLY_FLAG` as well, so the agent it reaches
+        answers nothing on its behalf: no refusal, no "no session" reply, no
+        machine woken. Nothing here raises: the message has been settled, and
+        this runs in the delivery loop."""
+        content = event.content
+        if ADMIN_MARKER in content or PLATFORM_MARKER in content:
+            return
+        key = (channel_id, what)
+        if key in self._relay_failures_told:
+            logger.info(
+                "[BRIDGE-OUT] %s did not reach channel %s as sent either; its "
+                "room was told about the first and is not told again",
+                about_event_id,
+                channel_id,
+            )
+            return
+        rooms = self._channel_to_room.get(channel_id)
+        if rooms is None:
+            logger.error(
+                "[BRIDGE-OUT] channel %s has no room any more to tell that %s did "
+                "not reach it",
+                channel_id,
+                about_event_id,
+            )
+            return
+        room_id, transport_room_id = rooms
+        tenant_id = await self._room_tenant(room_id)
+        admin = next(
+            (
+                client
+                for client in self._client_lifecycle.get_by_type("admin", tenant_id)
+                if isinstance(client, SystemActor)
+            ),
+            None,
+        )
+        if admin is None:
+            logger.error(
+                "[BRIDGE-OUT] no admin client is running for tenant %s, so room "
+                "%s was not told: %s",
+                tenant_id,
+                room_id,
+                body,
+            )
+            return
+        extra: dict[str, object] = {AUTO_REPLY_FLAG: True}
+        if not _said_by_switch(content):
+            agent_id = await self._agent_id_of(tenant_id, event.sender)
+            if agent_id is not None:
+                extra[RELAY_FAILED_ABOUT_KEY] = agent_id
+        try:
+            posted = await admin.send_admin(
+                transport_room_id,
+                body,
+                message_type=AdminMessageType.RELAY_FAILED,
+                thread_root_id=event.thread_root_id or about_event_id,
+                extra_content=extra,
+            )
+        except Exception:
+            logger.error(
+                "[BRIDGE-OUT] could not tell room %s that %s did not reach "
+                "channel %s: %s",
+                room_id,
+                about_event_id,
+                channel_id,
+                body,
+                exc_info=True,
+            )
+            return
+        if posted is not None:
+            self._relay_failures_told = self._relay_failures_told | {key}
+
+    def _relay_got_through(self, channel_id: str, what: str, ref: str | None) -> None:
+        """Something of `what` reached the channel as `ref`: the next failure
+        there is a new one, and the room is told about it. A send that
+        returned no ref may have posted nothing, so it ends nothing."""
+        key = (channel_id, what)
+        if ref is not None and key in self._relay_failures_told:
+            self._relay_failures_told = self._relay_failures_told - {key}
+
+    async def _agent_id_of(self, tenant_id: str, transport_user_id: str) -> str | None:
+        """The agent a room participant is, or None for anyone else."""
+        async with tenant_session(self._session_factory, tenant_id) as session:
+            client = await self._client_store.get_by_transport_user_id(
+                session, transport_user_id
+            )
+            if client is None:
+                return None
+            agent = await self._agent_store.get_by_client_id(session, client.id)
+        return agent.id if agent is not None else None
 
     async def _record_message_map(
         self,
