@@ -72,6 +72,12 @@ vi.mock('@renderer/features/managed-agents/use-managed-agents', async (importOri
   ...(await importOriginal<object>()),
   useRunsOnThisComputer: () => machine.thisComputer,
 }));
+// Whether a Switch Cloud machine is resting is read from the server through a
+// query; the agent here has no machine, so it is never resting.
+vi.mock('@renderer/features/managed-agents/use-machine-rest', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  useMachineRest: () => null,
+}));
 // The profile's power and move buttons start and stop the agent through the
 // server; what they call is covered where they are drawn (rooms-sidebar-polish).
 vi.mock('@renderer/features/managed-agents/use-managed-agent-actions', () => ({
