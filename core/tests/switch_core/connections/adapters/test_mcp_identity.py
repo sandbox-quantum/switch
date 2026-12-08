@@ -1399,7 +1399,11 @@ async def test_tool_labels_read_each_tools_read_only_annotation(monkeypatch):
     async with guarded_async_client(_NOTHING_ALLOWED) as http:
         adapter = _adapter(http)
         labels = await adapter.tool_labels("example-bearer-value", adapter._mcp_url)
-    assert labels == {"search_items": True, "update_item": False, "send_feedback": False}
+    assert labels == {
+        "search_items": True,
+        "update_item": False,
+        "send_feedback": False,
+    }
     assert calls == [
         (adapter._mcp_url, {"Authorization": "Bearer example-bearer-value"})
     ]
