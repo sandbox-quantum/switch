@@ -300,9 +300,8 @@ def test_send_message_does_not_translate_again() -> None:
 
 
 def test_both_command_prefixes_name_the_same_command() -> None:
-    # Teams has no server-registered slash commands: a manifest command list
-    # types the text into the compose box, so `/help` arrives as an ordinary
-    # message. By the time we see it the two prefixes are the same thing.
+    # `/help` after an @mention of the app arrives as text, which is what the
+    # app's mention menu inserts, so the two prefixes are the same thing.
     assert TeamsAdapter._command_name("!list-agents") == "list-agents"
     assert TeamsAdapter._command_name("/list-agents") == "list-agents"
 
@@ -311,12 +310,23 @@ def test_a_bare_word_is_not_mistaken_for_a_command_name() -> None:
     assert TeamsAdapter._command_name("list-agents") == "list-agents"
 
 
-def test_the_invite_hint_offers_the_slash_form_unconditionally() -> None:
-    hint = _adapter().slash_invite_hint()
+def test_the_invite_hint_offers_teams_menu_in_a_channel_or_group_chat() -> None:
+    # Picked from Teams' `/` menu, never typed: a `/` typed at the start of a
+    # message opens Teams' own menu rather than reaching Switch.
+    adapter = _adapter()
+    adapter._channel_type["19:grp@thread.v2"] = "group"
 
-    assert hint is not None
-    assert "/invite-agent" in hint
-    # Teams has no server-registered slash commands, so `/` is just a message
-    # prefix the bot parses. It works whether or not the operator has declared
-    # a command list, and the hint must not imply otherwise.
-    assert "manifest" not in hint
+    for channel in ("19:c@thread.tacv2", "19:grp@thread.v2"):
+        hint = adapter.slash_invite_hint(channel)
+        assert hint is not None
+        assert hint.startswith("`invite-agent` from Teams' `/` menu")
+        assert "/invite-agent" not in hint
+
+
+def test_the_invite_hint_offers_nothing_in_a_one_to_one_chat() -> None:
+    # Teams' `/` menu has no app commands in a 1:1 chat.
+    adapter = _adapter()
+    adapter._channel_type["a:1personal"] = "direct"
+
+    assert adapter.slash_invite_hint("a:1personal") is None
+    assert _adapter().slash_invite_hint("a:1unknown") is None

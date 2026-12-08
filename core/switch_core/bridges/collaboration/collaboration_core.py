@@ -2249,12 +2249,13 @@ class CollaborationCore:
 
     def _buddy_notice(
         self,
+        channel_id: str,
         sender_name: str,
         *,
         linked: bool,
         channel_agents: list[tuple[str, str]] | None,
     ) -> str:
-        hint = self._adapter.slash_invite_hint()
+        hint = self._adapter.slash_invite_hint(channel_id)
         invite_command = hint.split(" — ")[0] if hint else "`!invite-agent @agent-name`"
         return _buddy_unavailable_notice(
             sender_name=sender_name,
@@ -2279,7 +2280,10 @@ class CollaborationCore:
                 await self._adapter.admin_message(
                     msg.channel_id,
                     self._buddy_notice(
-                        msg.sender_name, linked=person is not None, channel_agents=None
+                        msg.channel_id,
+                        msg.sender_name,
+                        linked=person is not None,
+                        channel_agents=None,
                     ),
                     msg.root_id or msg.message_ref,
                 )
@@ -2336,7 +2340,10 @@ class CollaborationCore:
         notice: str | None = None
         if buddy is None:
             notice = self._buddy_notice(
-                msg.sender_name, linked=person is not None, channel_agents=agents
+                msg.channel_id,
+                msg.sender_name,
+                linked=person is not None,
+                channel_agents=agents,
             )
         elif buddy.name not in {name for name, _ in agents}:
             try:
@@ -4121,7 +4128,7 @@ class CollaborationCore:
         await self._adapter.admin_message(
             channel_id,
             _no_agents_notice(
-                self._adapter.slash_invite_hint(),
+                self._adapter.slash_invite_hint(channel_id),
                 self._adapter.replies_and_commands_hint()
                 if await self._adapter.sees_only_replies_and_commands(channel_id)
                 else None,

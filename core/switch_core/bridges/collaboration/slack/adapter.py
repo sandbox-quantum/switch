@@ -2646,7 +2646,7 @@ class SlackAdapter(PlatformAdapter):
         # that posts as an agent on the same background.
         return on_slack_background(super().adapt_icon_url(icon_url))
 
-    def slash_invite_hint(self) -> str:
+    def slash_invite_hint(self, channel_id: str) -> str:
         # Slack passes a slash command's whole tail through as free text, so the
         # invocation reads exactly like the `!` form.
         return "`/invite-agent @agent-name` — the Slack slash command"

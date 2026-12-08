@@ -1726,14 +1726,16 @@ class PlatformAdapter(ABC):
         """
         return f"<@{token}>"
 
-    def slash_invite_hint(self) -> str | None:
-        """How to run `invite-agent` as a native slash command here, if at all.
+    def slash_invite_hint(self, channel_id: str) -> str | None:
+        """How to run `invite-agent` as a native slash command in this
+        channel, if at all.
 
         The `/` form is per-platform: Slack declares its commands in the app
-        manifest, Discord registers them per guild, and Telegram and Teams
-        accept `/` as an ordinary message prefix, while Mattermost has nothing —
-        so the no-agents notice must not advertise a `/` form on a bridge that
-        has none to offer.
+        manifest, Discord registers them per guild, and Telegram accepts `/` as
+        an ordinary message prefix, while Mattermost has nothing — so the
+        no-agents notice must not advertise a `/` form on a bridge that has none
+        to offer. On Teams it is picked from Teams' own `/` menu, which offers
+        it in a channel or group chat but not in a one-to-one chat.
         The invocation differs too, since Slack and Telegram take a free-text
         tail where Discord names each argument as its own field, so each adapter
         spells out its own.

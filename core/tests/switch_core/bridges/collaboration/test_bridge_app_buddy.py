@@ -53,7 +53,7 @@ def _adapter() -> SimpleNamespace:
         answer_thread=answer_thread,
         notices=notices,
         gateway_public_url="https://switch.example.com",
-        slash_invite_hint=lambda: (
+        slash_invite_hint=lambda _channel_id: (
             "`/invite-agent @agent-name` — the Slack slash command"
         ),
         translate_inbound=lambda text: text,
