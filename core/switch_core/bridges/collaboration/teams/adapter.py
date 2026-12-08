@@ -13,7 +13,7 @@ from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING, Any, ClassVar, Literal
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, cast
 from urllib.parse import quote, unquote, urlsplit
 
 import httpx
@@ -27,7 +27,10 @@ from switch_core.bridges.collaboration.adapter import (
     CardRejectedError,
     ChannelNotBindable,
     ConfigEditRefused,
+    MessagePartlySent,
     PlatformAdapter,
+    PlatformRefused,
+    PlatformThrottled,
     RemovalFailed,
     RequestCard,
     RichContent,
@@ -35,6 +38,7 @@ from switch_core.bridges.collaboration.adapter import (
     RichContentThrottled,
     TurnActivity,
 )
+from switch_core.bridges.collaboration.chunking import split_markdown
 from switch_core.bridges.collaboration.models import (
     BridgeConnectionConfig,
     BridgeCredentialError,
@@ -87,13 +91,17 @@ from switch_core.bridges.collaboration.teams.cards import (
     ui_spec_elements,
 )
 from switch_core.bridges.collaboration.teams.connector import (
+    ACTIVITY_SIZE_LIMIT,
+    ActivityTooLarge,
     BotConnectorClient,
     BotConnectorConflict,
     BotConnectorError,
     BotConnectorGone,
+    BotConnectorNotInConversation,
     BotConnectorRefused,
     BotConnectorThrottled,
     BotConnectorUnavailable,
+    activity_size,
     checked_payload,
 )
 from switch_core.bridges.collaboration.teams.crypto import (
@@ -179,6 +187,39 @@ _THROTTLE_BACKOFF = 5.0
 
 Ours, not Microsoft's, and only used when the 429 carried no `Retry-After`.
 """
+
+_SEND_THROTTLE_WAIT = 30.0
+"""How long one relayed message waits out Teams' rate limit before it is
+handed back to be posted later (`TeamsStillThrottled`).
+
+The room's later messages wait behind it, so this is short: long enough for
+the usual one-second `Retry-After`, not for an organisation that stays
+throttled.
+"""
+
+_PART_CHARS = 7000
+"""How many characters of a message one Teams post carries.
+
+Not Microsoft's figure, which is about the serialised activity
+(`connector.ACTIVITY_SIZE_LIMIT`). A message carries its body twice, in the
+card and in `fallbackText`, and JSON can double what a character costs, so
+this is a first cut that usually fits. Each part is still measured once built,
+and one that is over is split again (`_PART_CHARS_FLOOR`).
+"""
+
+_PART_CHARS_FLOOR = 500
+"""The smallest part a message over the size limit is split down to. A part
+this short that is still over is not text making it large (it is mentions, or
+a card), so it is refused rather than split further."""
+
+_FURTHER_REFS_KEPT = 256
+"""How many split messages' later parts are kept for the bridge to map
+(`take_further_refs`). Bounded, since a notice nobody maps is never taken."""
+
+_SUMMARY_CHARS = 200
+"""How much of a message its `summary` previews. Teams shows it in a
+notification and a chat list, never as the message, so a line is all it needs
+and the body is not carried a third time."""
 
 _CONFLICT_BACKOFF = 1.0
 """How long to wait after Teams reports the activity changed under an edit.
@@ -836,6 +877,39 @@ class TeamsConnectionConfig(BridgeConnectionConfig):
         return self
 
 
+class TeamsStillThrottled(BotConnectorThrottled, PlatformThrottled):
+    """Teams went on answering 429 to a post after the adapter waited as long
+    as it waits inside one delivery, and nothing of the post went out.
+
+    A `BotConnectorThrottled` still, so what handles Teams' refusals handles
+    this; a `PlatformThrottled` as well, so the bridge posts the message later
+    instead of dropping it.
+    """
+
+    retry_after: float
+
+    def __init__(self, error: BotConnectorThrottled, *, retry_after: float) -> None:
+        # Not through `BotConnectorError.__init__`, whose `super()` call would
+        # reach `PlatformThrottled` without the wait.
+        PlatformThrottled.__init__(self, str(error), retry_after=retry_after)
+        self.status = error.status
+        self.code = error.code
+
+
+def _summary(label: str, body: str) -> str:
+    """The plain-text line Teams shows for a message in a notification or a
+    preview: who sent it and how it starts."""
+    text = " ".join(_MENTION_TAG.sub(r"\1", body).split())
+    if len(text) > _SUMMARY_CHARS:
+        text = text[: _SUMMARY_CHARS - 1].rstrip() + "…"
+    return f"{label}: {text}"
+
+
+def _refusal_detail(error: BotConnectorError) -> str:
+    """The status and code Teams answered with, for a sentence about it."""
+    return " ".join(str(part) for part in (error.status, error.code) if part)
+
+
 class TeamsAdapter(PlatformAdapter):
     """Microsoft Teams collaboration adapter.
 
@@ -1115,8 +1189,16 @@ class TeamsAdapter(PlatformAdapter):
         # "" records that Graph was asked and could not say. See
         # `_uses_post_layout` for what an unknown layout is treated as.
         self._channel_layouts: dict[str, str] = {}
-        # message id -> (service_url, conversation_id) for later edit/delete.
+        # message id -> (service_url, conversation_id) for later edit/delete,
+        # and for a reply to it to find the post it is in (`_reply_address`).
         self._sent: dict[str, tuple[str, str]] = {}
+        # The first part of each message `_send_parts` split, to the ids of
+        # the rest, until the bridge takes them to map (`take_further_refs`).
+        self._further_refs: OrderedDict[str, list[str]] = OrderedDict()
+        # Channels Teams last answered "the app is not in this conversation"
+        # for, which a private channel nobody added the app to is: listed by
+        # `attention` until the app is seen added or a post there succeeds.
+        self._not_in_channel: set[str] = set()
         # conversation id -> the lock ordering this bridge's writes to it.
         self._conversation_writes: OrderedDict[str, _ConversationWrites] = OrderedDict()
         # Inbound de-duplication — the Bot Framework and Graph capture paths can
@@ -1509,10 +1591,19 @@ class TeamsAdapter(PlatformAdapter):
         keeps still-valid subscriptions and clears stale ones, then this creates
         any that are missing. ``_ensure_channel_subscription`` skips channels
         already subscribed and logs (does not raise) on failure, so one bad
-        channel does not block the rest."""
+        channel does not block the rest.
+
+        A chat's type is kept as well, from the room it is bound to, so a post
+        to it after a restart is addressed as a chat before the chat next
+        speaks. A channel's privacy is not taken from the room: that comes
+        from Graph, or from creating the channel."""
         for channel_id, channel_type in channels:
             if channel_type in ("channel_public", "channel_private"):
                 await self._ensure_channel_subscription(channel_id)
+            elif channel_type in ("direct", "group", "lobby"):
+                self._channel_type.setdefault(
+                    channel_id, cast("ChannelType", channel_type)
+                )
 
     async def _renewal_loop(self) -> None:
         """Keep subscriptions alive and the organisation's approval checked.
@@ -1693,6 +1784,19 @@ class TeamsAdapter(PlatformAdapter):
                 "A Teams admin in this organisation has blocked the Switch app, "
                 "so Switch cannot post there until they allow it again."
             )
+        if self._not_in_channel:
+            names = ", ".join(
+                sorted(
+                    self._channel_names.get(channel_id) or channel_id
+                    for channel_id in self._not_in_channel
+                )
+            )
+            notes.append(
+                "Switch can't post in these Teams channels because the Switch "
+                f"app hasn't been added to them: {names}. A private channel "
+                "needs the app added on its own: in Teams, open the channel's "
+                "⋯ menu, choose Manage channel > Apps, and add Switch."
+            )
         return " ".join(notes) or None
 
     async def withdraw(self) -> None:
@@ -1856,12 +1960,13 @@ class TeamsAdapter(PlatformAdapter):
     def _is_channel(self, channel_id: str) -> bool:
         """Whether ``channel_id`` is a Teams channel (threaded) vs a flat chat.
 
-        Learned type wins; otherwise fall back to the id shape (channels use
-        ``@thread.tacv2``). Switch-created channels default to channel."""
+        Learned type wins; otherwise the id's shape decides (`_is_channel_id`),
+        so a chat not heard from since a restart is still posted to as a chat
+        rather than addressed as a thread that does not exist."""
         known = self._channel_type.get(channel_id)
         if known is not None:
             return known in ("channel_public", "channel_private")
-        return "@thread.tacv2" in channel_id or channel_id not in self._channel_type
+        return _is_channel_id(channel_id)
 
     @staticmethod
     def _thread_conversation(channel_id: str, root_id: str) -> str:
@@ -1877,27 +1982,45 @@ class TeamsAdapter(PlatformAdapter):
         _, sep, root = conversation_id.partition(";messageid=")
         return root if sep and root else None
 
-    def _reply_conversation(
+    def _reply_address(
         self, channel_id: str, thread_root_id: str | None
-    ) -> str | None:
-        """Where a reply goes, or None to say a channel post must be opened.
+    ) -> tuple[str, str | None]:
+        """The service URL and conversation a reply goes to; the conversation
+        is None to say a channel post must be opened.
 
         The thread root may arrive as a publication reference rather than a
         bare message id — `admin_message`'s callers name the conversation a
         card is in, and a card that opened its own post *is* that conversation.
         Where it does, the address it carries is used as given: it is the one
         Teams confirmed, and reconstructing it from a channel id would throw
-        away the part that survives a restart.
+        away the part that survives a restart. Its service URL is used too: a
+        bridge that has only heard from one region since it started would
+        otherwise send a reply to a card in another region's conversation to
+        the region it happens to know.
+
+        A bare root this bridge posted goes where that message went (`_sent`).
+        Teams addresses a reply by the post it is in, and a message Switch
+        treats as a thread's root may itself be a reply inside a post: an
+        agent's answer steered under the question it answers
+        (`_post_to_answer_in`). Named as its own post, a notice under it would
+        land at the channel root or nowhere. Only until a restart, as `_locate`
+        is: after one the bare id is taken as the post, as it always was.
         """
         if thread_root_id is not None:
             carried = _read_publication_ref(thread_root_id)
             if carried is not None:
-                return carried[1]
+                return carried[0], carried[1]
         if not self._is_channel(channel_id):
-            return channel_id
+            return self._service_url_for(channel_id), channel_id
         if thread_root_id is None:
-            return None
-        return self._thread_conversation(channel_id, thread_root_id)
+            return self._service_url_for(channel_id), None
+        sent = self._sent.get(thread_root_id)
+        if sent is not None:
+            return sent
+        return (
+            self._service_url_for(channel_id),
+            self._thread_conversation(channel_id, thread_root_id),
+        )
 
     @asynccontextmanager
     async def _writes_to(self, conversation_id: str) -> AsyncIterator[None]:
@@ -2049,7 +2172,7 @@ class TeamsAdapter(PlatformAdapter):
             # Notification/preview text; without it Teams renders a
             # "cards.unsupported" placeholder in toasts, mobile, and link previews.
             # Plain text, rendered by no markup engine, so the label goes in raw.
-            "summary": f"{agent.field_label}: {body}",
+            "summary": _summary(agent.field_label, body),
             "attachments": [
                 card_attachment(agent_message_card(agent, body, mentions, below))
             ],
@@ -2072,9 +2195,13 @@ class TeamsAdapter(PlatformAdapter):
         # `content` arrives rendered: every caller of `send_message` runs
         # `translate_outbound` first, and rendering again here put the body
         # through the conversion twice.
-        activity = await self._message_activity(sender_name, content, [])
+        async def activity(part: str) -> dict[str, Any]:
+            return await self._message_activity(sender_name, part, [])
+
         thread_root_id = await self._post_to_answer_in(channel_id, thread_root_id)
-        return await self._relay(self._connector, channel_id, thread_root_id, activity)
+        return await self._send_parts(
+            self._connector, channel_id, thread_root_id, content, activity
+        )
 
     async def send_ui_message(
         self,
@@ -2093,7 +2220,9 @@ class TeamsAdapter(PlatformAdapter):
 
         A card Teams refuses, or that is over the activity size limit, raises
         `CardRejectedError` before anything was posted, so the caller posts the
-        body instead. An
+        body instead. A refusal that would refuse the body too (the app is not
+        in the channel, Teams went on throttling) is raised as it would be for
+        the body, so the room is not told the card was the problem. An
         unknown outcome is not raised, since the card may be in the channel.
         """
         if self._connector is None:
@@ -2115,14 +2244,24 @@ class TeamsAdapter(PlatformAdapter):
                     ),
                 )
             except BotConnectorRefused as error:
-                raise CardRejectedError(str(error)) from error
+                logger.warning("A card for %s was not sent: %s", channel_id, error)
+                raise CardRejectedError(self._card_refusal_reason(error)) from error
         thread_root_id = await self._post_to_answer_in(channel_id, thread_root_id)
         try:
-            msg_id = await self._relay(
+            msg_id = await self._relay_waiting(
                 self._connector, channel_id, thread_root_id, activity
             )
         except BotConnectorRefused as error:
-            raise CardRejectedError(str(error)) from error
+            refused = self._channel_refusal(channel_id, error)
+            if refused is not None:
+                raise refused from error
+            logger.warning(
+                "Teams refused a card in %s (%s): %s",
+                channel_id,
+                _refusal_detail(error) or "refused before sending",
+                error,
+            )
+            raise CardRejectedError(self._card_refusal_reason(error)) from error
         except BotConnectorError:
             logger.error(
                 "Teams did not confirm the card in %s; it may have been posted, so "
@@ -2139,7 +2278,7 @@ class TeamsAdapter(PlatformAdapter):
         agent = await self.agent_rendering(sender_name)
         return {
             "type": "message",
-            "summary": f"{agent.field_label}: {body}",
+            "summary": _summary(agent.field_label, body),
             "attachments": [
                 card_attachment(
                     agent_card(agent, body, [], ui_spec_elements(spec, self._card_text))
@@ -2204,31 +2343,36 @@ class TeamsAdapter(PlatformAdapter):
         thread_root_id: str | None,
         activity: dict[str, Any],
     ) -> str:
-        """Send one relayed activity and remember where it went.
+        """Send one relayed activity and remember where it went (see
+        `_reply_address` for where that is).
 
-        Where the thread root is a publication reference the address it carries
-        is used whole, service URL included: a bridge that has only heard from
-        one region since it started would otherwise send a reply to a card in
-        another region's conversation to the region it happens to know.
+        Teams answering that the app is not in the conversation is noted for
+        `attention`, and a post that lands clears it.
         """
-        carried = _read_publication_ref(thread_root_id) if thread_root_id else None
-        service_url = carried[0] if carried else self._service_url_for(channel_id)
-        conversation_id = self._reply_conversation(channel_id, thread_root_id)
-        if conversation_id is None:
-            conversation_id, msg_id = await connector.create_channel_thread(
-                service_url=service_url,
-                channel_id=channel_id,
-                tenant_id=self._me.org_tenant_id,
-                activity=activity,
-            )
+        service_url, addressed = self._reply_address(channel_id, thread_root_id)
+        try:
+            if addressed is None:
+                conversation_id, msg_id = await connector.create_channel_thread(
+                    service_url=service_url,
+                    channel_id=channel_id,
+                    tenant_id=self._me.org_tenant_id,
+                    activity=activity,
+                )
+            else:
+                conversation_id = addressed
+                msg_id = await connector.send_to_conversation(
+                    service_url=service_url,
+                    conversation_id=conversation_id,
+                    activity=activity,
+                )
+        except BotConnectorNotInConversation:
+            self._not_in_channel.add(channel_id)
+            raise
+        self._not_in_channel.discard(channel_id)
+        if addressed is None:
             # A message that opened its own post is that post.
             remembered = msg_id
         else:
-            msg_id = await connector.send_to_conversation(
-                service_url=service_url,
-                conversation_id=conversation_id,
-                activity=activity,
-            )
             # `_last_post` holds a post id, so a reply contributes the post it
             # went into rather than itself — read back off the conversation,
             # which is the one form a publication reference and a bare root
@@ -2255,13 +2399,264 @@ class TeamsAdapter(PlatformAdapter):
 
         body = self._admin_body(self.translate_outbound(content), drawn)
         thread_root_id = await self._post_to_answer_in(channel_id, thread_root_id)
+        return await self._send_parts(
+            self._connector, channel_id, thread_root_id, body, self._admin_activity
+        )
+
+    async def _admin_activity(self, body: str) -> dict[str, Any]:
         activity: dict[str, Any] = {"type": "message", "text": _hard_wrap(body)}
         mentions = self._mention_entities(body)
         if mentions:
             # A plain-text activity carries its mention entities directly; only
             # a card puts them under `msteams`.
             activity["entities"] = mentions
-        return await self._relay(self._connector, channel_id, thread_root_id, activity)
+        return activity
+
+    async def _send_parts(
+        self,
+        connector: BotConnectorClient,
+        channel_id: str,
+        thread_root_id: str | None,
+        text: str,
+        build: Callable[[str], Awaitable[dict[str, Any]]],
+    ) -> str:
+        """Post `text` as however many messages Teams' size limit needs, each
+        built by `build`; the FIRST one's id, which the bridge maps the room
+        event to.
+
+        Each part is measured once built (`activity_size`), and one over the
+        limit, or answered 413, is split again rather than refused. The later
+        parts go where the first did: into its post in a posts channel, and in
+        order after it in a chat or a chat-layout channel. Their ids are kept
+        for `take_further_refs`, so a reply to any part threads.
+
+        Nothing posted, the refusal is raised as what it means for the room
+        (`_post_refusal`). A later part refused ends the run: the channel is
+        told how much of the message it has, and `MessagePartlySent` is raised
+        so the parts already there are not posted again.
+        """
+        pending = split_markdown(text, _PART_CHARS)
+        first_ref: str | None = None
+        rest_root = thread_root_id
+        further: list[str] = []
+        while pending:
+            part = pending.pop(0)
+            activity = await build(part)
+            if (
+                activity_size(activity) > ACTIVITY_SIZE_LIMIT
+                and len(part) > _PART_CHARS_FLOOR
+            ):
+                pending[:0] = self._split_smaller(part)
+                continue
+            try:
+                msg_id = await self._relay_waiting(
+                    connector, channel_id, rest_root, activity
+                )
+            except ActivityTooLarge as error:
+                if len(part) > _PART_CHARS_FLOOR:
+                    pending[:0] = self._split_smaller(part)
+                    continue
+                failure: BotConnectorError = error
+            except BotConnectorError as error:
+                failure = error
+            else:
+                if first_ref is None:
+                    first_ref = msg_id
+                    if thread_root_id is None and await self._uses_post_layout(
+                        channel_id
+                    ):
+                        rest_root = msg_id
+                else:
+                    further.append(msg_id)
+                    self._keep_further_refs(first_ref, further)
+                continue
+            if first_ref is None:
+                refused = self._post_refusal(channel_id, failure)
+                if refused is failure:
+                    raise failure
+                raise refused from failure
+            delivered = 1 + len(further)
+            total = delivered + 1 + len(pending)
+            await self._say_partly_sent(
+                connector, channel_id, rest_root, delivered, total, failure
+            )
+            raise MessagePartlySent(
+                platform=self.display_name,
+                first_ref=first_ref,
+                delivered=delivered,
+                total=total,
+            ) from failure
+        if first_ref is None:
+            raise RuntimeError(f"Nothing to send to Teams channel {channel_id}")
+        return first_ref
+
+    @staticmethod
+    def _split_smaller(part: str) -> list[str]:
+        return split_markdown(part, max(_PART_CHARS_FLOOR, len(part) // 2))
+
+    async def _say_partly_sent(
+        self,
+        connector: BotConnectorClient,
+        channel_id: str,
+        thread_root_id: str | None,
+        delivered: int,
+        total: int,
+        failure: BotConnectorError,
+    ) -> None:
+        logger.error(
+            "Only %d of %d parts of a message reached Teams channel %s: %s",
+            delivered,
+            total,
+            channel_id,
+            failure,
+        )
+        notice = (
+            f"⚠️ Only {delivered} of {total} parts of this message reached "
+            "Teams. The whole message is in the Switch room."
+        )
+        try:
+            await self._relay_waiting(
+                connector,
+                channel_id,
+                thread_root_id,
+                await self._admin_activity(notice),
+            )
+        except BotConnectorError as error:
+            logger.error(
+                "Could not tell Teams channel %s that a message is missing its "
+                "last %d parts; nothing there says it is cut short: %s",
+                channel_id,
+                total - delivered,
+                error,
+            )
+
+    def _keep_further_refs(self, first_ref: str, further: list[str]) -> None:
+        self._further_refs[first_ref] = list(further)
+        self._further_refs.move_to_end(first_ref)
+        while len(self._further_refs) > _FURTHER_REFS_KEPT:
+            self._further_refs.popitem(last=False)
+
+    def take_further_refs(self, message_ref: str) -> list[str]:
+        """Every part after the first of a message `_send_parts` split, so a
+        reply to a later part of a long answer finds the answer."""
+        return self._further_refs.pop(message_ref, [])
+
+    async def _relay_waiting(
+        self,
+        connector: BotConnectorClient,
+        channel_id: str,
+        thread_root_id: str | None,
+        activity: dict[str, Any],
+    ) -> str:
+        """`_relay`, waiting out Teams' rate limit for up to
+        `_SEND_THROTTLE_WAIT` in all. Past that the last 429 is raised, for
+        the caller to hand the message back (`_channel_refusal`)."""
+        waited = 0.0
+        while True:
+            try:
+                return await self._relay(
+                    connector, channel_id, thread_root_id, activity
+                )
+            except BotConnectorThrottled as error:
+                delay = (
+                    error.retry_after
+                    if error.retry_after is not None
+                    else _THROTTLE_BACKOFF
+                )
+                if waited + delay > _SEND_THROTTLE_WAIT:
+                    raise
+                logger.warning(
+                    "Teams throttled a post to channel %s; trying again in %.1fs",
+                    channel_id,
+                    delay,
+                )
+                await asyncio.sleep(delay)
+                waited += delay
+
+    def _channel_refusal(
+        self, channel_id: str, error: BotConnectorError
+    ) -> Exception | None:
+        """What a refusal of a post means for the channel rather than for the
+        post: nothing can go there for now, or not this moment. None when it
+        is about the post itself."""
+        if isinstance(error, BotConnectorThrottled):
+            return TeamsStillThrottled(
+                error,
+                retry_after=(
+                    error.retry_after
+                    if error.retry_after is not None
+                    else _THROTTLE_BACKOFF
+                ),
+            )
+        if isinstance(error, BotConnectorNotInConversation):
+            reason = self._not_in_conversation_reason(channel_id)
+        elif error.code == "BotDisabledByAdmin":
+            reason = "a Teams admin in this organisation has blocked the Switch app."
+        elif isinstance(error, BotConnectorGone):
+            reason = (
+                "Teams says the conversation it was sent to doesn't exist. The "
+                "channel or chat may have been deleted."
+            )
+        elif error.status == 403:
+            reason = (
+                f"Teams won't let the Switch app post there ({_refusal_detail(error)})."
+            )
+        else:
+            return None
+        return PlatformRefused(str(error), reason=reason, channel_reachable=False)
+
+    def _post_refusal(self, channel_id: str, error: BotConnectorError) -> Exception:
+        """The exception a refusal of a whole post is raised as.
+
+        `PlatformRefused` where Teams said no for good, so the bridge says so
+        in the room; `TeamsStillThrottled` where it is only throttling; the
+        error itself for everything else, such as an answer that never came
+        (the post may exist) or credentials Teams no longer takes."""
+        refused = self._channel_refusal(channel_id, error)
+        if refused is not None:
+            return refused
+        if isinstance(error, ActivityTooLarge):
+            return PlatformRefused(
+                str(error),
+                reason="it's too large for a Teams message, even split into parts.",
+                channel_reachable=True,
+            )
+        if (
+            isinstance(error, BotConnectorRefused)
+            and not isinstance(error, BotConnectorConflict)
+            and error.status is not None
+            and 400 <= error.status < 500
+            and error.status != 401
+        ):
+            return PlatformRefused(
+                str(error),
+                reason=f"Teams refused it ({_refusal_detail(error)}).",
+                channel_reachable=True,
+            )
+        return error
+
+    def _not_in_conversation_reason(self, channel_id: str) -> str:
+        kind = self._channel_type.get(channel_id)
+        if kind == "channel_private":
+            return (
+                "the Switch app hasn't been added to this private channel. In "
+                "Teams, open the channel's ⋯ menu, choose Manage channel > "
+                "Apps, and add Switch."
+            )
+        if kind in ("direct", "group", "lobby"):
+            return "the Switch app isn't in this chat. Add it to the chat in Teams."
+        return (
+            "the Switch app isn't in this channel. If it's a private or shared "
+            "channel, open its ⋯ menu in Teams, choose Manage channel > Apps, "
+            "and add Switch; otherwise add Switch to the channel's team."
+        )
+
+    @staticmethod
+    def _card_refusal_reason(error: BotConnectorRefused) -> str:
+        if isinstance(error, ActivityTooLarge):
+            return "the card is too large for a Teams message."
+        detail = _refusal_detail(error)
+        return f"Teams refused the card ({detail})." if detail else str(error)
 
     def _locate(self, channel_id: str, message_ref: str) -> tuple[str, str]:
         """Resolve ``(service_url, conversation_id)`` for a previously sent
@@ -3011,7 +3406,24 @@ class TeamsAdapter(PlatformAdapter):
         self._channel_layouts[channel_id] = str(channel.get("layoutType") or "")
         # Capture the new channel's messages right away.
         await self._ensure_channel_subscription(channel_id)
-        return CreatedChannel(id=channel_id, name=created_name)
+        if not is_private:
+            return CreatedChannel(id=channel_id, name=created_name)
+        # Teams makes an app be added to each private channel on its own, and
+        # nothing Switch holds can add it: capture reads the channel through
+        # Graph regardless, but every post Switch makes there is refused until
+        # someone adds the app by hand.
+        self._not_in_channel.add(channel_id)
+        return CreatedChannel(
+            id=channel_id,
+            name=created_name,
+            setup_note=(
+                f"Add the Switch app to the private Teams channel {created_name} "
+                "before Switch can post there: in Teams, open the channel's ⋯ "
+                "menu, choose Manage channel > Apps, and add Switch. Until "
+                "then, what people write there reaches this room, but nothing "
+                "from here reaches them."
+            ),
+        )
 
     def can_own_channel(self, external_user_id: str) -> bool:
         """Only a directory (Entra) account can own a channel. Switch records a
@@ -4533,6 +4945,7 @@ class TeamsAdapter(PlatformAdapter):
                 # The bot was added to a channel/team → start capturing all of
                 # its messages via a Graph subscription (channels only; chats are
                 # captured through the Bot Framework path).
+                self._not_in_channel.discard(channel_id)
                 team_id = self._team_of_channel.get(channel_id)
                 if self._me.shared and team_id:
                     await self._switch_joined_team(team_id)

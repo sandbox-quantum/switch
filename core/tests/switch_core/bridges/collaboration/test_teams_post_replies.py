@@ -46,7 +46,7 @@ class _Connector:
         activity: dict[str, Any],
     ) -> tuple[str, str]:
         self.new_posts.append(channel_id)
-        return f"{channel_id};messageid=new", "msg-new"
+        return f"{channel_id};messageid=msg-new", "msg-new"
 
     async def send_to_conversation(
         self, *, service_url: str, conversation_id: str, activity: dict[str, Any]
@@ -198,3 +198,96 @@ def test_a_group_chat_records_no_post() -> None:
 
     assert connector.new_posts == []
     assert connector.replies == [_CHAT, _CHAT]
+
+
+# ── A notice under a message Teams steered into a post ───────────────────────
+
+
+def test_a_notice_under_a_steered_reply_goes_in_the_post_it_is_in() -> None:
+    # The agent's answer had no thread in Switch, so Teams put it under the
+    # question as a reply. Teams addresses a reply by its post, so a notice
+    # under the answer goes into the question's post, not to a thread named
+    # after a reply, which lands at the channel root or nowhere.
+    adapter, connector = _adapter()
+    _run(_seen(adapter, root_id=None, ref="post-1"))
+    answer = _run(adapter.send_message(_CHANNEL, "james", "an answer"))
+
+    _run(adapter.admin_message(_CHANNEL, "A Switch Trust note.", answer))
+
+    assert connector.replies == [
+        f"{_CHANNEL};messageid=post-1",
+        f"{_CHANNEL};messageid=post-1",
+    ]
+
+
+def test_a_notice_under_a_post_the_agent_opened_goes_under_that_post() -> None:
+    adapter, connector = _adapter()
+    opened = _run(adapter.send_message(_CHANNEL, "james", "good morning"))
+
+    _run(adapter.admin_message(_CHANNEL, "A Switch Trust note.", opened))
+
+    assert connector.replies == [f"{_CHANNEL};messageid={opened}"]
+
+
+def test_a_root_this_bridge_never_posted_is_taken_as_the_post() -> None:
+    adapter, connector = _adapter()
+
+    _run(adapter.admin_message(_CHANNEL, "A command's answer.", "post-7"))
+
+    assert connector.replies == [f"{_CHANNEL};messageid=post-7"]
+
+
+def test_a_steered_reply_in_a_group_chat_stays_flat() -> None:
+    adapter, connector = _adapter()
+    sent = _run(adapter.send_message(_CHAT, "james", "hello"))
+
+    _run(adapter.admin_message(_CHAT, "A note.", sent))
+
+    assert connector.replies == [_CHAT, _CHAT]
+
+
+# ── A chat not heard from since a restart ────────────────────────────────────
+
+
+def _fresh_adapter() -> tuple[TeamsAdapter, _Connector]:
+    """As after a restart: no conversation's type learned yet."""
+    adapter, connector = _adapter()
+    adapter._channel_type.clear()
+    return adapter, connector
+
+
+def test_an_unknown_one_to_one_chat_is_posted_to_as_a_chat() -> None:
+    adapter, connector = _fresh_adapter()
+
+    _run(adapter.admin_message("a:1personalchat", "Added james.", "1733650000000"))
+
+    assert connector.replies == ["a:1personalchat"]
+    assert connector.new_posts == []
+
+
+def test_an_unknown_group_chat_is_posted_to_as_a_chat() -> None:
+    adapter, connector = _fresh_adapter()
+
+    _run(adapter.send_message("19:abc@thread.v2", "james", "hello"))
+
+    assert connector.replies == ["19:abc@thread.v2"]
+
+
+def test_an_unknown_channel_is_still_a_channel() -> None:
+    adapter, connector = _fresh_adapter()
+
+    _run(adapter.admin_message(_CHANNEL, "Added james.", "post-1"))
+
+    assert connector.replies == [f"{_CHANNEL};messageid=post-1"]
+
+
+def test_a_chat_shaped_like_a_channel_is_known_from_its_room() -> None:
+    # An older group chat can carry a channel-shaped id. Its room says what it
+    # is, so it is posted to flat from the first message after a restart.
+    adapter, connector = _fresh_adapter()
+    chat = "19:legacy@thread.skype"
+    _run(adapter.ensure_channel_subscriptions([(chat, "group")]))
+
+    _run(adapter.admin_message(chat, "Alias set.", "1733650000000"))
+
+    assert connector.replies == [chat]
