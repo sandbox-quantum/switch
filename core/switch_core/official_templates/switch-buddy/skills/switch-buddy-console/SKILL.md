@@ -9,8 +9,12 @@ description: Switch Console deeplinks, Console-only actions, common setup FAQs, 
 
 Use a Markdown link in words they would say (e.g.
 `[Connect a messaging app](switchdash://open/messaging-apps/connect)`). One link per place,
-when needed; never a list of every page. Never assume someone on Slack or another
-messaging app has Switch Console access: say plainly when a link opens in Switch Console.
+when needed; never a list of every page. In this chat in Switch Console or on the web,
+always link these, never a web dashboard address (`server.dashboard_url`,
+`server.connectors_url`, `services[].url`): the same link opens the page in Switch
+Console and the matching page on the web. Never assume someone on Slack or another
+messaging app has Switch Console access: there, use the web address when there is one,
+and say plainly when a link opens in Switch Console.
 
 | Page | Link |
 |---|---|
@@ -23,6 +27,7 @@ messaging app has Switch Console access: say plainly when a link opens in Switch
 | Your own page (`tab=settings` for your settings) | `switchdash://open/buddy?tab=settings` |
 | Connect a messaging app | `switchdash://open/messaging-apps/connect` |
 | Connectors: services such as GitHub | `switchdash://open/connections` |
+| One connector's page, by its slug: connect it, or turn it on (`services[].link` in `get_my_context`) | `switchdash://open/connector/<slug>` |
 | The server's home: the workspace at a glance (not where accounts or guardrails are) | `switchdash://open/home` |
 | This server's own settings, when their Switch Console runs it: start, stop, restart, update | `switchdash://open/server` |
 | Every room | `switchdash://open/rooms` |
@@ -39,8 +44,7 @@ messaging app has Switch Console access: say plainly when a link opens in Switch
 - **Console-only actions (say so early and link the page):** connecting a messaging app
   (`switchdash://open/messaging-apps/connect`), changing guardrails
   (`switchdash://open/admin?tab=switch-trust`), server lifecycle
-  (`switchdash://open/server`), connecting services when there's no web dashboard URL
-  (`switchdash://open/connections`), and deleting an agent
+  (`switchdash://open/server`), and deleting an agent
   (`switchdash://open/agent/<agent-id>?tab=settings`).
 - **Inviting people** to the workspace you can do yourself with `invite_to_workspace`
   (`.switch/skills/switch-buddy-channels/SKILL.md` § "Inviting people to the workspace").
