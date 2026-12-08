@@ -9,13 +9,20 @@ from urllib.parse import parse_qs
 import httpx
 import pytest
 
-from switch_core.connections.adapters import ServiceAdapterError
+from switch_core.connections.adapters import ConnectionSecret, ServiceAdapterError
 from switch_core.connections.adapters.oauth import (
+    Identity,
     OAuthAdapter,
     OAuthClientCredentials,
+    SignIn,
     StaticClient,
 )
+from switch_core.connections.flows import Exchange, FlowError, ServiceFlows
 from switch_core.connections.loader import CATALOG
+from switch_core.connections.sign_in_flows import SignInFlows
+from switch_core.db.models import TENANT_ZERO_ID
+from tests.conftest import TEST_KEYRING
+from tests.switch_core.connections.test_broker import _user
 
 PINS = {
     "account": "myorg-myaccount",
@@ -129,3 +136,47 @@ async def test_the_mcp_server_is_at_the_pinned_database_schema_and_name(snowflak
     assert url == (
         f"https://{HOST}/api/v2/databases/SALES/schemas/PUBLIC/mcp-servers/SWITCH_MCP"
     )
+
+
+async def test_a_grant_naming_the_role_it_signed_in_under_is_write(session_factory):
+    """Asked for session:role:all, Snowflake answers with the role itself
+    (session:role:SWITCH_MCP_ROLE, measured), so only refresh_token is
+    checked in the answer."""
+    async with session_factory() as session:
+        owner = await _user(session, "snowflake-owner")
+        await session.commit()
+    flows = ServiceFlows(
+        "https://switch.example.test",
+        {},
+        SignInFlows(session_factory, TEST_KEYRING),
+        "auto",
+        frozenset(),
+    )
+    flow = await flows.start(
+        definition=CATALOG["snowflake"].definition,
+        tenant_id=TENANT_ZERO_ID,
+        user_id=owner.id,
+        state="synthetic-snowflake-state",
+        port=39231,
+        completion_secret="synthetic-completion",
+        owner_label="snowflake-owner",
+        choices={},
+    )
+    details = flow.stored.details
+    assert details["scopes"] == ["refresh_token", "session:role:all"]
+    assert details["write_scopes"] == ["refresh_token"]
+
+    def consent(scopes: list[str]) -> str:
+        return flows.consent(
+            Exchange(
+                flow.stored,
+                SignIn(ConnectionSecret({}), scopes, "synthetic-client", {}),
+                Identity("ADA", "ADA"),
+                {},
+            )
+        )
+
+    assert consent(["refresh_token", "session:role:SWITCH_MCP_ROLE"]) == "write"
+    # Without offline access the connection could not outlast its first token.
+    with pytest.raises(FlowError, match="granted less"):
+        consent(["session:role:SWITCH_MCP_ROLE"])

@@ -4,6 +4,7 @@ import shutil
 from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
 
 from switch_core.connections.adapters.oauth import _path_value
 from switch_core.connections.loader import (
@@ -13,6 +14,7 @@ from switch_core.connections.loader import (
     CatalogError,
     ChoicesError,
     ConnectionDefinition,
+    LevelAccess,
     apps_in_review,
     choice_key,
     load_catalog,
@@ -601,6 +603,21 @@ def test_the_shipped_snowflake_entry_signs_in_at_the_account_its_app_pins():
     assert definition.access.read is None
     assert definition.access.write is not None
     assert definition.access.write.scopes == ["refresh_token", "session:role:all"]
+    # Snowflake answers session:role:all with the role's own name.
+    assert definition.access.write.granted_scopes == ["refresh_token"]
+
+
+@pytest.mark.parametrize(
+    "level",
+    [
+        {"scopes": ["a", "b"], "granted_scopes": ["c"]},
+        {"scopes": ["a"], "granted_scopes": []},
+        {"permissions": {"issues": "read"}, "granted_scopes": ["a"]},
+    ],
+)
+def test_a_level_checks_in_its_answer_only_scopes_it_asks_for(level):
+    with pytest.raises(ValidationError):
+        LevelAccess.model_validate(level)
 
 
 @pytest.mark.parametrize(

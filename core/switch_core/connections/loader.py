@@ -1031,6 +1031,10 @@ class LevelAccess(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
     scopes: list[str] | None = None
     permissions: dict[str, AccessLevel] | None = None
+    # The scopes a token answer must name for the sign-in to reach this
+    # level, where the vendor answers a scope in its own words: Snowflake
+    # answers session:role:all with the role it signed in under.
+    granted_scopes: list[str] | None = None
 
     @model_validator(mode="after")
     def _one_kind(self) -> "LevelAccess":
@@ -1038,7 +1042,21 @@ class LevelAccess(BaseModel):
             raise ValueError("an access level holds scopes or permissions, not both")
         if self.permissions == {}:
             raise ValueError("an access level needs at least one scope or permission")
+        if self.granted_scopes is not None:
+            if self.scopes is None:
+                raise ValueError("granted_scopes needs scopes")
+            if not self.granted_scopes:
+                raise ValueError("granted_scopes needs at least one scope")
+            if not set(self.granted_scopes) <= set(self.scopes):
+                raise ValueError("granted_scopes must be among the level's scopes")
         return self
+
+    @property
+    def answered_scopes(self) -> list[str]:
+        """The scopes a token answer must name to reach this level."""
+        if self.granted_scopes is not None:
+            return list(self.granted_scopes)
+        return list(self.scopes or [])
 
 
 # A scope as a token answer lists it: one printable word.

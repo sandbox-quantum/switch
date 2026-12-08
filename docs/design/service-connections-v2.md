@@ -1684,6 +1684,9 @@ long-lived key.
   the account's host. The MCP server advertises protected-resource metadata
   only where External OAuth is bound.
 - Scopes: `refresh_token` and `session:role:all`, the person's default role.
+  The token answer names the role it signed in under (`session:role:<ROLE>`,
+  measured), not `session:role:all`, so the level sets `granted_scopes:
+  [refresh_token]`: the scopes a token answer must name to reach it.
   The role decides what the server's tools may do, so there is one level,
   labelled "Read and write".
 - Identity: Snowflake has no call that names the token's user without running

@@ -97,7 +97,10 @@ access:
   # Switch cannot tell reading from writing: the role decides, and a role
   # that can write lets agents write. session:role:all signs in under the
   # person's default role, which ALLOWED_ROLES_LIST holds to the one set up
-  # for Switch; refresh_token asks for offline access.
+  # for Switch; refresh_token asks for offline access. The token answer
+  # names the role it signed in under (session:role:<ROLE>), not
+  # session:role:all (measured), so only refresh_token is checked there.
   write:
     scopes: [refresh_token, "session:role:all"]
+    granted_scopes: [refresh_token]
 tools: { mode: pass_through }

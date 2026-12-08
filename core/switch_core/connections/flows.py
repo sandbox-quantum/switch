@@ -537,9 +537,9 @@ class ServiceFlows:
                     # None where the entry offers no read level: a sign-in
                     # short of the write scopes is then refused.
                     "read_scopes": (
-                        None if access.read is None else list(access.read.scopes or [])
+                        None if access.read is None else access.read.answered_scopes
                     ),
-                    "write_scopes": list(level.scopes) if consent == "write" else [],
+                    "write_scopes": level.answered_scopes if consent == "write" else [],
                     "consent_markers": (
                         None
                         if access.consent is None
