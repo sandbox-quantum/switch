@@ -128,6 +128,9 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/hosted-controller")
 
 QUEUED_TIMEOUT = timedelta(minutes=10)
+# A box in error that never hosted an agent is released this long after it
+# failed, however long idle boxes are kept awake: nobody is waiting on it.
+ERRORED_UNCLAIMED_AFTER = timedelta(minutes=30)
 
 
 def _now() -> datetime:
@@ -374,11 +377,13 @@ def _start_timed_out(machine: CloudMachine, now: datetime) -> bool:
 
 
 def _errored_unclaimed(machine: CloudMachine, now: datetime, idle_minutes: int) -> bool:
+    """Whether a box in error is past `ERRORED_UNCLAIMED_AFTER`. Never with
+    idle stops off (`idle_minutes` 0), when Switch releases nothing idle."""
     return (
         idle_minutes > 0
         and machine.state == "error"
         and machine.desired_state not in {"retained", "deleted"}
-        and now - machine.updated_at > timedelta(minutes=idle_minutes)
+        and now - machine.updated_at > ERRORED_UNCLAIMED_AFTER
     )
 
 

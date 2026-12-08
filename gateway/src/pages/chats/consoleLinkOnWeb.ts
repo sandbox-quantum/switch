@@ -1,7 +1,9 @@
 import {
+  appendRuleSuggestion,
   type ConsoleLink,
   type ConsolePage,
   parseConsoleLink,
+  type RuleSuggestion,
 } from "@switch-console/chat-ui/model/console-links";
 
 /**
@@ -10,14 +12,18 @@ import {
  * null for one with no counterpart on the web yet.
  */
 export function webPathOf(link: ConsoleLink): string | null {
-  return WEB_PAGES[link.page](link.id === null ? "" : encodeURIComponent(link.id), link.tab);
+  return WEB_PAGES[link.page](link.id === null ? "" : encodeURIComponent(link.id), link.tab, link);
 }
 
-const WEB_PAGES: Record<ConsolePage, (id: string, tab: string | null) => string | null> = {
+const WEB_PAGES: Record<
+  ConsolePage,
+  (id: string, tab: string | null, link: ConsoleLink) => string | null
+> = {
   home: () => "/",
   agents: () => "/agents",
   "agents/new": () => "/agents",
-  agent: (id, tab) => (tab === "chats" ? `/chats/agents/${id}` : `/agents/${id}`),
+  agent: (id, tab) => agentPath(id, tab, null),
+  "agent-rule": (id, _tab, link) => agentPath(id, "settings", link.rule),
   buddy: () => "/chats",
   rooms: () => "/chats?tab=rooms",
   room: (id) => `/chats/rooms/${id}`,
@@ -31,6 +37,22 @@ const WEB_PAGES: Record<ConsolePage, (id: string, tab: string | null) => string 
   settings: (_id, tab) => settingsPath(tab),
   server: () => null,
 };
+
+/** An agent's page section, by the Console tab it does the job of. */
+const AGENT_SECTIONS: Record<string, string> = {
+  settings: "settings",
+  connections: "connectors",
+};
+
+/** An agent's page in Chats, on the section a tab names, with the rule a link suggests. */
+function agentPath(id: string, tab: string | null, rule: RuleSuggestion | null): string {
+  const query = new URLSearchParams();
+  const section = tab === null ? undefined : AGENT_SECTIONS[tab];
+  if (section !== undefined) query.set("section", section);
+  if (rule !== null) appendRuleSuggestion(rule, query);
+  const search = query.toString();
+  return `/chats/agents/${id}${search === "" ? "" : `?${search}`}`;
+}
 
 function adminPath(tab: string | null): string | null {
   switch (tab) {

@@ -176,6 +176,15 @@ _CONSOLE_LINK_HOST = "open"
 # The same rule Switch Console applies to the id a page names.
 _CONSOLE_LINK_ID = re.compile(r"[A-Za-z0-9_.:-]{1,200}")
 
+# What an `agent-rule` link may suggest letting talk to the agent, and where:
+# chat accounts by id or by username, agents by id, and the rooms the rule is
+# for (none for every room). Switch Console reads them by the same rules
+# (`parseRuleSuggestion`).
+_RULE_SUBJECTS = ("allow_user", "allow_username", "allow_agent")
+_RULE_ROOM = "in_room"
+_RULE_MAX_PER_KEY = 20
+_RULE_USERNAME_MAX = 200
+
 
 @dataclass(frozen=True)
 class ConsolePage:
@@ -185,13 +194,15 @@ class ConsolePage:
     through; `tabs` maps each tab the page has to its own name.
     `former_tabs` maps tabs the page had before to the tab each became, so a
     link an agent wrote from older instructions still reads (`formerTabs` in
-    Switch Console's catalogue).
+    Switch Console's catalogue). `suggests_rule` marks the page whose query
+    carries a suggested addressing rule (`_RULE_SUBJECTS`).
     """
 
     name: str
     has_id: bool = False
     tabs: Mapping[str, str] = field(default_factory=dict)
     former_tabs: Mapping[str, str] = field(default_factory=dict)
+    suggests_rule: bool = False
 
 
 # Switch Console's link catalogue (`CONSOLE_PAGES` in
@@ -210,6 +221,11 @@ CONSOLE_PAGES: Mapping[str, ConsolePage] = {
             "connections": "your agent's connectors",
             "settings": "your agent's settings",
         },
+    ),
+    "agent-rule": ConsolePage(
+        "your agent's settings, with a suggested change to who can talk to it",
+        has_id=True,
+        suggests_rule=True,
     ),
     "rooms": ConsolePage("the list of rooms"),
     "room": ConsolePage("the room's page", has_id=True),
@@ -300,10 +316,28 @@ class ConsoleLink:
         return f"{base}{CONSOLE_LINK_REDIRECT_PATH}/{self.path}{suffix}"
 
 
+def _rule_suggestion_ok(params: Mapping[str, list[str]]) -> bool:
+    """Whether an `agent-rule` query suggests someone, in well-formed terms."""
+    if not any(params.get(key) for key in _RULE_SUBJECTS):
+        return False
+    for key in (*_RULE_SUBJECTS, _RULE_ROOM):
+        values = params.get(key, [])
+        if len(values) > _RULE_MAX_PER_KEY:
+            return False
+        for value in values:
+            if key == "allow_username":
+                if not value.strip() or len(value) > _RULE_USERNAME_MAX:
+                    return False
+            elif not _CONSOLE_LINK_ID.fullmatch(value):
+                return False
+    return True
+
+
 def parse_console_link_path(path: str, query: str) -> ConsoleLink | None:
     """The Console page `path` and `query` name, or None when Switch Console
-    has no such page, the page's id is missing or malformed, or it has no
-    such tab — the same rules Switch Console reads a link by."""
+    has no such page, the page's id is missing or malformed, it has no such
+    tab, or the rule it suggests names nobody or is malformed — the same
+    rules Switch Console reads a link by."""
     segments = [segment for segment in path.split("/") if segment]
     joined = "/".join(segments)
     page: str | None = None
@@ -318,10 +352,13 @@ def parse_console_link_path(path: str, query: str) -> ConsoleLink | None:
         return None
     if page_id is not None and not _CONSOLE_LINK_ID.fullmatch(page_id):
         return None
-    tabs = parse_qs(query, keep_blank_values=True).get("tab")
+    params = parse_qs(query, keep_blank_values=True)
+    tabs = params.get("tab")
     tab = tabs[0] if tabs else None
     spec = CONSOLE_PAGES[page]
     if tab is not None and tab not in spec.tabs and tab not in spec.former_tabs:
+        return None
+    if spec.suggests_rule and not _rule_suggestion_ok(params):
         return None
     return ConsoleLink(page=page, id=page_id, tab=tab, query=query)
 

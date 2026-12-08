@@ -1532,8 +1532,10 @@ async def test_owner_stopped_empty_machine_is_left_alone(controller_app):
 
 
 async def test_errored_machine_that_never_hosted_an_agent_is_released(controller_app):
+    """Released 30 minutes after it failed (`ERRORED_UNCLAIMED_AFTER`), not
+    after the idle window, which is longer."""
     app = controller_app
-    app.config.hosted_idle_stop_minutes = 30
+    app.config.hosted_idle_stop_minutes = 120
     machine_id, _ = await _empty_machine(
         app,
         state="error",
@@ -1560,7 +1562,7 @@ async def test_errored_machine_that_never_hosted_an_agent_is_released(controller
 
 async def test_errored_machine_that_enrolled_is_left_for_its_owner(controller_app):
     app = controller_app
-    app.config.hosted_idle_stop_minutes = 30
+    app.config.hosted_idle_stop_minutes = 120
     await enrolled(app, agents=0)
     await update_machine(
         app.factory,
@@ -1569,7 +1571,7 @@ async def test_errored_machine_that_enrolled_is_left_for_its_owner(controller_ap
         error="The instance failed its status checks.",
         updated_at=datetime.now(UTC) - timedelta(minutes=31),
     )
-    [item] = await list_machines(app.client)
+    [item] = await swept(app)
     assert (item["state"], item["desired_state"], item["revision"]) == (
         "error",
         "running",
@@ -1579,14 +1581,31 @@ async def test_errored_machine_that_enrolled_is_left_for_its_owner(controller_ap
 
 async def test_recently_errored_empty_machine_is_left_alone(controller_app):
     app = controller_app
-    app.config.hosted_idle_stop_minutes = 30
+    app.config.hosted_idle_stop_minutes = 120
     machine_id, _ = await _empty_machine(
         app,
         state="error",
         error="The instance failed its status checks.",
         updated_at=datetime.now(UTC) - timedelta(minutes=10),
     )
-    item = await listed(app.client, machine_id)
+    item = await swept_one(app, machine_id)
+    assert (item["state"], item["desired_state"], item["revision"]) == (
+        "error",
+        "running",
+        1,
+    )
+
+
+async def test_errored_machine_is_never_released_with_idle_stops_off(controller_app):
+    app = controller_app
+    app.config.hosted_idle_stop_minutes = 0
+    machine_id, _ = await _empty_machine(
+        app,
+        state="error",
+        error="The instance failed its status checks.",
+        updated_at=datetime.now(UTC) - timedelta(minutes=31),
+    )
+    item = await swept_one(app, machine_id)
     assert (item["state"], item["desired_state"], item["revision"]) == (
         "error",
         "running",

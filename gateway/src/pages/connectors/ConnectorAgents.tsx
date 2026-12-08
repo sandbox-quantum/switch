@@ -1,4 +1,4 @@
-import { Bot, Plus } from "lucide-react";
+import { Plus } from "lucide-react";
 import {
   Alert,
   Autocomplete,
@@ -13,6 +13,7 @@ import {
   Typography,
 } from "@mui/material";
 import { useEffect, useRef, useState } from "react";
+import AgentPicture from "../../components/AgentPicture";
 import {
   type GitHubConnection,
   type GrantedAgent,
@@ -24,7 +25,14 @@ import {
   setServiceGrant,
   githubThroughApp,
 } from "../../data/api";
-import { GitHubGrantForm, REMOVED_NOTE, repositoryNames, storedRepositoryNames } from "../agents/ServiceAccessSection";
+import {
+  GitHubGrantForm,
+  REMOVED_NOTE,
+  integrationIdentityNote,
+  repositoryNames,
+  sharesIntegrationIdentity,
+  storedRepositoryNames,
+} from "../agents/ServiceAccessSection";
 import { grantLabel, openAgentNote } from "./connectorProfile";
 import { FixAccessDialog, reachNames, ReachChip, RepositoryChips } from "./GrantReach";
 
@@ -80,6 +88,13 @@ export function shortBanner(names: string[]): string | null {
   return `${who} no longer ${names.length === 1 ? "reaches" : "reach"} every repository granted. Use Fix access on ${names.length === 1 ? "its card" : "their cards"} below.`;
 }
 
+/** What the agent list says of an agent that the connector's own lists don't. */
+export interface AgentLook {
+  /** What the agent is ("Codex CLI"). */
+  type: string;
+  iconUrl: string | null;
+}
+
 interface Entry {
   agentId: string;
   name: string;
@@ -119,6 +134,8 @@ function entriesOf(
 function AgentCard({
   entry,
   agentType,
+  iconUrl,
+  thirdPartyAvatars,
   connection,
   github,
   busy,
@@ -129,6 +146,8 @@ function AgentCard({
   entry: Entry;
   /** What the agent is ("Codex CLI"); null where the agent list didn't say. */
   agentType: string | null;
+  iconUrl: string | null;
+  thirdPartyAvatars: boolean | null;
   connection: ServiceConnection;
   github: GitHubConnection | null;
   busy: boolean;
@@ -160,22 +179,8 @@ function AgentCard({
       }}
       data-testid={`connector-agent-${entry.agentId}`}
     >
-      <Box
-        aria-hidden
-        sx={{
-          width: 36,
-          height: 36,
-          flexShrink: 0,
-          display: "inline-flex",
-          alignItems: "center",
-          justifyContent: "center",
-          border: "1px solid var(--sw-border)",
-          borderRadius: "8px",
-          backgroundColor: "var(--sw-muted)",
-          color: "var(--sw-muted-foreground)",
-        }}
-      >
-        <Bot size={18} />
+      <Box aria-hidden sx={{ display: "inline-flex", flexShrink: 0 }}>
+        <AgentPicture name={entry.name} iconUrl={iconUrl} size={36} thirdParty={thirdPartyAvatars} />
       </Box>
       <Box sx={{ flex: 1, minWidth: 0 }}>
         {/* Clear of the buttons, which the line below may run under. */}
@@ -236,7 +241,8 @@ export default function ConnectorAgents({
   connection,
   own,
   workspace,
-  agentTypes,
+  agentLooks,
+  thirdPartyAvatars,
   meId,
   workspaceName,
   github,
@@ -249,8 +255,10 @@ export default function ConnectorAgents({
   own: ServiceAgent[];
   /** Every agent granted it in the workspace, for an admin; null for anyone else. */
   workspace: GrantedAgent[] | null;
-  /** Each agent's type, by its id. */
-  agentTypes: ReadonlyMap<string, string>;
+  /** Each agent's type and picture, by its id. */
+  agentLooks: ReadonlyMap<string, AgentLook>;
+  /** Whether the server allows generated avatars; null until it has said. */
+  thirdPartyAvatars: boolean | null;
   meId: string;
   workspaceName: string;
   github: GitHubConnection | null;
@@ -318,6 +326,17 @@ export default function ConnectorAgents({
     }
   };
 
+  const picture = (agent: ServiceAgent, size: number) => (
+    <Box aria-hidden sx={{ display: "inline-flex", flexShrink: 0 }}>
+      <AgentPicture
+        name={agent.name}
+        iconUrl={agentLooks.get(agent.agent_id)?.iconUrl ?? null}
+        size={size}
+        thirdParty={thirdPartyAvatars}
+      />
+    </Box>
+  );
+
   const grantGitHub = (agentId: string) => (access: "read" | "write", resources: Record<string, unknown>) =>
     void act(() => setServiceGrant(agentId, "github", { access, resources }), null);
 
@@ -362,7 +381,9 @@ export default function ConnectorAgents({
             <AgentCard
               key={entry.agentId}
               entry={entry}
-              agentType={agentTypes.get(entry.agentId) ?? null}
+              agentType={agentLooks.get(entry.agentId)?.type ?? null}
+              iconUrl={agentLooks.get(entry.agentId)?.iconUrl ?? null}
+              thirdPartyAvatars={thirdPartyAvatars}
               connection={connection}
               github={github}
               busy={busy}
@@ -387,12 +408,31 @@ export default function ConnectorAgents({
               getOptionLabel={(agent) => agent.name}
               value={chosen}
               onChange={(_, agent) => setChosen(agent)}
-              renderInput={(params) => <TextField {...params} label="Your agent" />}
+              renderOption={({ key, ...props }, agent) => (
+                <Box component="li" key={key} {...props} sx={{ gap: 1.5 }}>
+                  {picture(agent, 24)}
+                  {agent.name}
+                </Box>
+              )}
+              renderInput={(params) => (
+                <TextField
+                  {...params}
+                  label="Your agent"
+                  slotProps={{
+                    input: {
+                      ...params.InputProps,
+                      startAdornment: chosen ? <Box sx={{ ml: 0.5, display: "inline-flex" }}>{picture(chosen, 24)}</Box> : undefined,
+                    },
+                  }}
+                />
+              )}
             />
             {chosen?.addressing_open && <Alert severity="warning">{openAgentNote(null)}</Alert>}
             {!isGitHub && (
               <Typography variant="body2" color="text.secondary">
-                It acts as you at {connection.name}, with what you allowed when you connected it.
+                {sharesIntegrationIdentity(connection)
+                  ? integrationIdentityNote(connection.name)
+                  : `It acts as you at ${connection.name}, with what you allowed when you connected it.`}
               </Typography>
             )}
             {isGitHub && chosen && (

@@ -97,6 +97,7 @@ function server(
   return answer({
     "GET /service-connections": { connections: [connection] },
     "GET /agents": [],
+    "GET /agents/avatar-settings": { third_party_avatars_enabled: false },
     [`GET /service-connections/${connection.slug}/agents`]: agents,
     ...(workspace ? { [`GET /service-connections/${connection.slug}/workspace`]: workspace } : {}),
     ...extra,
@@ -204,6 +205,34 @@ describe("a connector's page", () => {
       }),
     );
     expect(await screen.findByText("Connected Datadog.")).toBeTruthy();
+  });
+
+  it("names the saved keys in one line, and replaces them from the page's actions", async () => {
+    signedIn();
+    server(
+      serviceConnection({
+        slug: "marketo",
+        name: "Marketo",
+        auth_type: "api_key",
+        status: "active",
+        can_revoke: true,
+        method: "keys",
+        key: {
+          fields: [
+            { name: "munchkin_id", label: "Munchkin ID", secret: false, help: null, choices: null },
+            { name: "client_id", label: "Client ID", secret: true, help: null, choices: null },
+            { name: "client_secret", label: "Client secret", secret: true, help: null, choices: null },
+          ],
+          help_url: null,
+        },
+      }),
+    );
+    renderPage("marketo");
+
+    expect(await screen.findByText("Client ID and Client secret saved. Switch never shows them again.")).toBeTruthy();
+    expect(screen.queryByRole("textbox")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Replace keys" }));
+    expect(await screen.findByRole("dialog")).toBeTruthy();
   });
 
   it("says the organization turned it off, and only its admins can change that", async () => {
@@ -343,19 +372,31 @@ describe("a connector's page", () => {
         agent({ agent_id: "a3", name: "standalone", grantable: false }),
       ],
       null,
-      { "PUT /agents/a2/service-grants/example": { grant: grant(), warning: null } },
+      {
+        "PUT /agents/a2/service-grants/example": { grant: grant(), warning: null },
+        "GET /agents": [
+          { id: "a1", connector_type: "Codex CLI", icon_url: "https://example.com/builder.png" },
+          { id: "a2", connector_type: "Claude Code", icon_url: "https://example.com/planner.png" },
+        ],
+      },
     );
     renderPage();
 
     const card = await screen.findByTestId("connector-agent-a1");
-    expect(within(card).getByText("On")).toBeTruthy();
-    expect(within(card).getByText("On").getAttribute("title")).toContain("builder can read and write Example.");
+    expect(card.querySelector("img")?.getAttribute("src")).toBe("https://example.com/builder.png");
+    expect(within(card).getByText("Codex CLI · On").getAttribute("title")).toContain(
+      "builder can read and write Example.",
+    );
     fireEvent.click(screen.getByRole("button", { name: "Add agent" }));
     const dialog = await screen.findByRole("dialog");
     fireEvent.mouseDown(within(dialog).getByLabelText("Your agent"));
     // An agent on its own runtime can't be granted a connector, so isn't offered.
     expect(screen.queryByRole("option", { name: "standalone" })).toBeNull();
-    fireEvent.click(await screen.findByRole("option", { name: "planner" }));
+    const planner = await screen.findByRole("option", { name: "planner" });
+    expect(planner.querySelector("img")?.getAttribute("src")).toBe("https://example.com/planner.png");
+    fireEvent.click(planner);
+    // The chosen agent's picture stays in the field.
+    expect(dialog.querySelector("img")?.getAttribute("src")).toBe("https://example.com/planner.png");
     fireEvent.click(within(dialog).getByRole("button", { name: "Add" }));
 
     await waitFor(() =>

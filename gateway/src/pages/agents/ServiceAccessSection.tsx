@@ -341,10 +341,12 @@ export default function ServiceAccessSection({
  */
 export function onOffGrantNote(
   agentName: string,
-  service: Pick<ServiceConnection, "name" | "token_lifetime" | "key">,
+  service: Pick<ServiceConnection, "name" | "token_lifetime" | "key" | "auth_type">,
 ): string {
   const { name } = service;
   const off = `Turning it off stops its sessions using ${name} within a minute.`;
+  if (sharesIntegrationIdentity(service))
+    return `On, ${agentName} uses ${name}. ${integrationIdentityNote(name)} ${off}`;
   if (service.key)
     return `On, ${agentName} uses ${name} with your key, as far as the key allows. ${off}`;
   const note = `On, ${agentName} acts as you at ${name}, with everything your ${name} connector allows. ${off}`;
@@ -665,4 +667,18 @@ export function GitHubNotes() {
       <li>Not available on Windows yet.</li>
     </Box>
   );
+}
+
+/**
+ * Whether agents granted `service` use keys handed to their session host (an
+ * API user's, as Marketo's), which act as that one integration identity.
+ */
+export function sharesIntegrationIdentity(
+  service: Pick<ServiceConnection, "auth_type" | "token_lifetime">,
+): boolean {
+  return service.auth_type === "api_key" && service.token_lifetime !== null;
+}
+
+export function integrationIdentityNote(name: string): string {
+  return `Agents share an integration identity in ${name}. Individual requests are not attributed to your personal account.`;
 }

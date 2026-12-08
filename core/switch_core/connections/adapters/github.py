@@ -263,7 +263,7 @@ class GitHubAdapter:
         self, method: PasteMethod, submitted: Mapping[str, str]
     ) -> dict[str, str]:
         """The pasted token, one printable line, and nothing else."""
-        return checked_fields("GitHub", method.fields, submitted)
+        return checked_fields("GitHub", method.fields, submitted, {})
 
     def pasted_secret(
         self, method: PasteMethod, values: Mapping[str, str], choices: Mapping[str, str]
