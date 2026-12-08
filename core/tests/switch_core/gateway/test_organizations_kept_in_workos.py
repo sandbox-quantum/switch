@@ -380,7 +380,7 @@ class TestCreating:
         async with _client_on(
             _with(session_factory, workos), bob, None, isid
         ) as client:
-            response = await client.post("/organizations", json={"name": "Acme"})
+            response = await client.post("/organizations", json={"name": "Bob's Own"})
 
         assert response.status_code == 201, response.text
         assert len(workos.created) == 1

@@ -48,7 +48,7 @@ from switch_core.db.stores.organization_store import (
 )
 from switch_core.db.stores.tenant_store import TenantSlugTaken
 from switch_core.db.stores.user_store import UserStore
-from switch_core.db.tenant_lookup import tenants_of_organization
+from switch_core.db.tenant_lookup import organizations_named, tenants_of_organization
 from switch_core.gateway.auth import (
     AuthenticatedCaller,
     SignedIn,
@@ -115,8 +115,9 @@ def _derive_slug(name: str) -> str:
 
     The slug is an identifier, not the name: the row keeps the name its
     creator typed exactly, and a slug that is already taken gets a short
-    random suffix (`_slugs` below). Refusing instead would tell anyone who can
-    sign up which names exist on this server.
+    random suffix (`_slugs` below). A workspace's name may repeat across
+    organizations; an organization's may not
+    (`refuse_an_organization_name_taken`).
     """
     slug = _SLUG_INVALID_CHARS.sub("-", name.strip().lower()).strip("-")
     if not slug:
@@ -189,6 +190,27 @@ async def refuse_a_workspace_name_taken(
                 status_code=409,
                 detail=f"{organization.name} already has a workspace called “{tenant.name}”.",
             )
+
+
+async def refuse_an_organization_name_taken(
+    session_factory: async_sessionmaker[AsyncSession], name: str
+) -> None:
+    """409 when an organization is already called `name`, in any case.
+
+    Two of the same name cannot be told apart, and people of one company who
+    each make one end up apart without knowing it. Refusing tells whoever
+    asks that the name is in use, and lets the first to take a name keep
+    others from it; both are accepted for that. A check made before the
+    organization is, not a constraint, so two made at the same moment could
+    still share a name."""
+    if await organizations_named(session_factory, name):
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"An organization called “{name.strip()}” already exists. Ask "
+                "its admin to invite you, or choose another name."
+            ),
+        )
 
 
 async def lock_workspace_allowance(
@@ -326,6 +348,7 @@ async def create_organization_for(
     )
     # Nothing is held while the directory is asked.
     await session.commit()
+    await refuse_an_organization_name_taken(session_factory, name)
     try:
         planned = await record_organization(
             organization_directory,

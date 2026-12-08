@@ -464,9 +464,8 @@ class TestCreateTenant:
     async def test_a_taken_slug_gets_a_suffix_rather_than_a_409(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
-        """A 409 would tell the caller that a workspace of that name exists
-        somewhere on the server. Nobody types the slug, so a suffixed one costs
-        them nothing."""
+        """Two names that differ can share a slug. Nobody types the slug, so
+        a suffixed one costs them nothing."""
         await _make_tenant(session_factory, TENANT_A)
         user_id = await _make_member(
             session_factory, name="second-founder", tenant_id=TENANT_A, role="member"
@@ -478,12 +477,41 @@ class TestCreateTenant:
         ) as client:
             first = await client.post("/tenants", json={"name": "Widgets Inc"})
             assert first.status_code == 201, first.text
-            second = await client.post("/tenants", json={"name": "Widgets Inc"})
+            second = await client.post("/tenants", json={"name": "Widgets-Inc"})
 
         assert second.status_code == 201, second.text
         assert first.json()["slug"] == "widgets-inc"
         assert second.json()["slug"].startswith("widgets-inc-")
         assert second.json()["id"] != first.json()["id"]
+
+    async def test_a_name_an_organization_already_has_is_refused_in_any_case(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        """Two organizations of one name cannot be told apart, and people of
+        one company who each made one never met."""
+        await _make_tenant(session_factory, TENANT_A)
+        user_id = await _make_member(
+            session_factory, name="late-founder", tenant_id=TENANT_A, role="member"
+        )
+        token = _token(user_id, "late-founder@example.invalid", TENANT_A)
+
+        async with _client(
+            _app(session_factory, one_organization_one_workspace=False), token
+        ) as client:
+            first = await client.post("/tenants", json={"name": "Widgets Inc"})
+            assert first.status_code == 201, first.text
+            second = await client.post("/tenants", json={"name": " widgets inc "})
+
+        assert second.status_code == 409, second.text
+        assert second.json()["detail"] == (
+            "An organization called “widgets inc” already exists. Ask its admin "
+            "to invite you, or choose another name."
+        )
+        async with session_factory() as session:
+            named = await session.scalars(
+                select(Organization).where(Organization.slug.like("widgets-inc%"))
+            )
+            assert len(list(named)) == 1
 
     async def test_invite_only_refuses_a_non_operator(
         self, session_factory: async_sessionmaker[AsyncSession]

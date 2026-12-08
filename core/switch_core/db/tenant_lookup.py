@@ -1,4 +1,4 @@
-"""The whole exemption from row-level security, written out as twenty-six functions.
+"""The whole exemption from row-level security, written out as twenty-seven functions.
 
 Row-level security is enforced by `require_tenant_id()` (`db/rls_ddl.py`),
 which raises when no tenant is bound. That is the property everything else
@@ -257,6 +257,14 @@ and created before the time the caller passes, or finished and still carrying
 its sealed login. It discloses which workspaces have a controller that was
 asked to check a provider login lately; the sweep is its only caller.
 
+**`organizations_named` is the twenty-seventh**: the organizations called a
+given name, whatever its case. Someone creating an organization is in none
+yet, so whether the name is taken has to be read with nothing bound. It
+discloses that an organization of that name exists, to anyone who may create
+one, which is the point: a second organization of the same name cannot be
+told from the first, and people of one company who each made one never met
+(`refuse_an_organization_name_taken`). It answers with ids, never a row.
+
 Why not the obvious alternatives is argued in
 `docs/old/multi-tenancy-phase1-db.md`, "The bootstrap problem"; the short
 version is that returning rows instead of tenant ids would put a second copy
@@ -353,7 +361,7 @@ class TenantLookup:
         return f"{self.name}({', '.join('text' for _ in self.arguments)})"
 
 
-# The twenty-six of them. Ordered as the three shapes above: enumeration, then
+# The twenty-seven of them. Ordered as the three shapes above: enumeration, then
 # credential resolution, then deriving a tenant from an identifier in hand.
 TENANT_LOOKUPS: tuple[TenantLookup, ...] = (
     TenantLookup(
@@ -686,6 +694,19 @@ TENANT_LOOKUPS: tuple[TenantLookup, ...] = (
         ),
     ),
     TenantLookup(
+        name="organizations_named",
+        arguments=("name",),
+        query=(
+            "SELECT id FROM organizations "
+            "WHERE lower(btrim(name)) = lower(btrim(p_name)) ORDER BY id"
+        ),
+        purpose=(
+            "The organizations called a name, in any case, so that creating "
+            "a second one of the same name is refused. Its creator is in no "
+            "organization yet, so nothing can be bound to read it."
+        ),
+    ),
+    TenantLookup(
         name="tenant_of_messaging_install",
         arguments=("platform", "external_workspace_id"),
         query=(
@@ -758,12 +779,12 @@ def attach_tenant_lookups(metadata: MetaData) -> None:
 # ── Calling them ──────────────────────────────────────────────────────────────
 
 # One `text()` per lookup, written out rather than assembled from `lookup.name`
-# at call time: the twenty-six names are fixed and known here, so there is nothing
+# at call time: the twenty-seven names are fixed and known here, so there is nothing
 # for a call site to build. Each bind is named after the lookup's own argument,
 # which is what lets `_call` zip them positionally against the dataclass and
 # fail loudly on a mismatch rather than binding the workspace to the platform.
 # The assertion below is what keeps this dict from quietly falling behind
-# `TENANT_LOOKUPS`: a twenty-seventh lookup with no entry here fails at import, not
+# `TENANT_LOOKUPS`: a twenty-eighth lookup with no entry here fails at import, not
 # with a `KeyError` on whatever request reaches it first.
 _LOOKUP_STATEMENTS: dict[str, TextClause] = {
     "all_tenant_ids": text("SELECT tenant_id FROM all_tenant_ids() AS tenant_id"),
@@ -844,6 +865,9 @@ _LOOKUP_STATEMENTS: dict[str, TextClause] = {
     ),
     "tenants_with_login_checks_to_sweep": text(
         "SELECT tenant_id FROM tenants_with_login_checks_to_sweep(:kind, :created_before) AS tenant_id"
+    ),
+    "organizations_named": text(
+        "SELECT organization_id FROM organizations_named(:name) AS organization_id"
     ),
 }
 
@@ -987,6 +1011,15 @@ async def tenants_with_login_checks_to_sweep(
         TENANT_LOOKUPS_BY_NAME["tenants_with_login_checks_to_sweep"],
         kind,
         _instant(created_before),
+    )
+
+
+async def organizations_named(
+    session_factory: async_sessionmaker[AsyncSession], name: str
+) -> list[str]:
+    """The ids of the organizations called `name`, in any case."""
+    return await _call(
+        session_factory, TENANT_LOOKUPS_BY_NAME["organizations_named"], name
     )
 
 
