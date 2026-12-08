@@ -152,6 +152,9 @@ class AdminMessageType(StrEnum):
     AUTO_ROUTE_UNAVAILABLE = "auto_route_unavailable"
     # A change an admin made to the room's settings, told in the room.
     ROOM_SETTINGS_NOTICE = "room_settings_notice"
+    # Who a room was made with, or who was added to it since, told in a room
+    # no messaging app carries (`RoomService.tell_added`).
+    ROOM_MEMBERSHIP = "room_membership"
     # A person's message or command refused because its room is frozen or
     # archived (`room_read_only.py`), told to them.
     ROOM_READ_ONLY = "room_read_only"

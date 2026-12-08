@@ -52,6 +52,22 @@ version of their own to them without also giving them a release of their own.
 
 ### [Unreleased]
 
+#### Added
+- **A room in Switch says who was put in it.** A room no messaging app
+  carries gets a line when an agent makes it for people ("switch-buddy
+  created this room with Ada and Bea"), when someone makes a group with other
+  people, and whenever a person or an agent is added ("Bea was added to this
+  room"). The line is unread for the people in the room, so a room someone
+  was put in shows on its row, on the Rooms tab and on Chats, which nothing
+  did before. Rooms on a messaging app are not told: the app says who joined.
+- **Agents can see which access a connector takes before offering it.**
+  `get_my_context` lists, for each service, `access_levels` (what
+  `set_agent_service`'s `access` may be: read and write, read only, or none
+  where a grant is on or off) and `on_or_off_gives` (what an on-or-off grant
+  reaches on the owner's connection). Only GitHub connected by sign-in takes a
+  level; switch-buddy no longer offers "read only" for a service that cannot
+  give it.
+
 #### Changed
 - **Inviting to an organization kept in its account settings opens on the
   shareable link.** An e-mail invitation there shows no link to pass on, so

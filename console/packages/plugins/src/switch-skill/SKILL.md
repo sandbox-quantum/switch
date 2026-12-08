@@ -1318,7 +1318,12 @@ ui-avatars.com is not accepted.
   - whether their own chat account is linked (`your_account_link` says whether
     it is confirmed or still waiting for its code), and their username on each
     app;
-  - the services they connected and which agents use them, and what you
+  - the services they connected and which agents use them, with the access
+    a grant of each may ask for (`access_levels`: `["read", "write"]`,
+    `["read"]`, or `[]` where a grant is on or off and takes no `access`)
+    and what an on-or-off grant gives (`on_or_off_gives`: "read" or "write"
+    as your owner allowed when connecting, or "credential" for whatever a
+    pasted token allows), and what you
     were granted yourself (`you.grants`: each service, its access, the
     account, its state, and for GitHub the repositories by name, with any
     it no longer reaches and why);
@@ -1363,7 +1368,9 @@ ui-avatars.com is not accepted.
   `update_agent_detail` above, so tell them what to send or press.
   `remove_agent_service` applies at once. For a service with selectable resources, call `list_service_resources`
   first, confirm which items to grant, and pass them in `set_agent_service`'s
-  `resources` dict.
+  `resources` dict. Offer read or write only where `get_my_context` lists the
+  level in the service's `access_levels`: most services are on or off, and a
+  grant that names a level there is refused.
 - **A connected service's own confirmations.** A service's MCP server may ask
   for a confirmation with a form of its own (MCP elicitation). Codex shows such
   a form as an approval; in other hosts it may never reach your session, and

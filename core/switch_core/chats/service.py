@@ -1300,8 +1300,15 @@ class ChatService:
     async def add_member(
         self, tenant_id: str, actor: User, room_id: str, target_user_id: str
     ) -> Room:
-        """Switch Console's Add: `admit_member`, reported as a Console add."""
-        room, newly = await self._admit(tenant_id, actor, room_id, target_user_id)
+        """Switch Console's Add: `admit_member`, reported as a Console add,
+        and told in the room unless they added themselves."""
+        room, newly = await self._admit(
+            tenant_id,
+            actor,
+            room_id,
+            target_user_id,
+            announce=actor.id != target_user_id,
+        )
         if newly:
             emit_safely(
                 self._telemetry,
@@ -1316,11 +1323,19 @@ class ChatService:
         """Put a tenant member in a room for a manager, with the checks
         Console's Add makes, but not reported as one: a template or an agent's
         tool putting the person a room was made for in it."""
-        room, _ = await self._admit(tenant_id, actor, room_id, target_user_id)
+        room, _ = await self._admit(
+            tenant_id, actor, room_id, target_user_id, announce=False
+        )
         return room
 
     async def _admit(
-        self, tenant_id: str, actor: User, room_id: str, target_user_id: str
+        self,
+        tenant_id: str,
+        actor: User,
+        room_id: str,
+        target_user_id: str,
+        *,
+        announce: bool,
     ) -> tuple[Room, bool]:
         async with tenant_session(self.session_factory, tenant_id) as session:
             room = await self._visible_room(session, tenant_id, actor, room_id)
@@ -1328,20 +1343,25 @@ class ChatService:
             target = await self._require_tenant_member(
                 session, tenant_id, target_user_id
             )
-        return await self._join_person(tenant_id, room.id, target)
+        return await self._join_person(tenant_id, room.id, target, announce=announce)
 
-    async def join_member(self, tenant_id: str, room_id: str, target: User) -> Room:
+    async def join_member(
+        self, tenant_id: str, room_id: str, target: User, *, announce: bool
+    ) -> Room:
         """Put a tenant member's member client in the room, with no check on
         who asks: the caller has already authorised the join."""
-        room, _ = await self._join_person(tenant_id, room_id, target)
+        room, _ = await self._join_person(tenant_id, room_id, target, announce=announce)
         return room
 
     async def _join_person(
-        self, tenant_id: str, room_id: str, target: User
+        self, tenant_id: str, room_id: str, target: User, *, announce: bool
     ) -> tuple[Room, bool]:
         """`join_member`, and whether the person was not in the room before.
         Only an add from Console is a `console_member_added`; people named when
-        a room is made elsewhere are only a `room_users_added`."""
+        a room is made elsewhere are only a `room_users_added`. With
+        `announce`, the room is told of someone new to it
+        (`RoomService.tell_added`), after they start reading, so the line is
+        unread to them too."""
         target_user_id = target.id
         client = await self.member_actor(tenant_id, target)
         async with tenant_session(self.session_factory, tenant_id) as session:
@@ -1363,6 +1383,8 @@ class ChatService:
         async with tenant_session(self.session_factory, tenant_id) as session:
             member_ids = [member.id for member, _ in await self.members(session, room)]
         self._memberships_changed(tenant_id, member_ids, [room.id])
+        if announce and not already_in:
+            await self._room_service.tell_added(room, [target.name])
         return room, not already_in
 
     async def join_people(
@@ -1372,9 +1394,11 @@ class ChatService:
         *,
         user_names: list[str],
         user_ids: list[str],
+        announce: bool,
     ) -> list[str]:
         """Put people in a room that has no messaging app, for a caller already
         authorised to say who is in it. Returns the names that did not make it.
+        `announce` tells the room of each one new to it.
 
         A name is a tenant member's Switch name or email, exactly; one that
         matches nobody, or more than one person, is returned rather than
@@ -1406,7 +1430,7 @@ class ChatService:
             else:
                 unresolved.append(name)
         for user in targets.values():
-            await self.join_member(tenant_id, room_id, user)
+            await self.join_member(tenant_id, room_id, user, announce=announce)
         return unresolved
 
     async def remove_people(
@@ -2148,6 +2172,16 @@ class ChatService:
         if members and cast("CursorResult[Any]", finished).rowcount == 1:
             emit_safely(
                 self._telemetry, "room_users_added", {"user_count": len(members)}
+            )
+            # The people named were not there to see it made: the line is
+            # what makes the room unread for them.
+            await self._room_service.tell_created(
+                room,
+                user.name,
+                [
+                    *(member.name for member in members),
+                    *(agent.display_name or agent.name for agent in agents),
+                ],
             )
         if (
             announce_room_id is not None
