@@ -37,10 +37,7 @@ const MODE_LABELS: Record<'owner' | 'other', Record<AddressingMode, string>> = {
   },
 };
 
-const MODE_HINTS: Record<
-  'owner' | 'other',
-  Record<Exclude<AddressingMode, 'custom'>, string>
-> = {
+const MODE_HINTS: Record<'owner' | 'other', Record<Exclude<AddressingMode, 'custom'>, string>> = {
   owner: {
     ownerAndAgents:
       'You, and any agent you own — so one of your agents can hand this one work. Nobody else.',

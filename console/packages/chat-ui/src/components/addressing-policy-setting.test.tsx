@@ -162,6 +162,8 @@ describe('AddressingPolicySetting', () => {
         host={hostWith(vi.fn(() => new Promise<void>(() => {})))}
         readOnly={false}
         ownedByViewer={false}
+        suggestion={null}
+        onSuggestionDone={() => {}}
       />
     );
     expect(screen.getByText('Who can talk to this agent')).toBeTruthy();
@@ -206,6 +208,8 @@ describe('AddressingPolicySetting', () => {
         host={hostWith(vi.fn())}
         readOnly
         ownedByViewer={false}
+        suggestion={null}
+        onSuggestionDone={() => {}}
       />
     );
     expect(document.body.textContent).toContain('Users: Its owner, alice');
@@ -213,7 +217,14 @@ describe('AddressingPolicySetting', () => {
     unmount();
 
     render(
-      <AddressingPolicySetting saved={rules} host={hostWith(vi.fn())} readOnly ownedByViewer />
+      <AddressingPolicySetting
+        saved={rules}
+        host={hostWith(vi.fn())}
+        readOnly
+        ownedByViewer
+        suggestion={null}
+        onSuggestionDone={() => {}}
+      />
     );
     expect(document.body.textContent).toContain('Users: Me (the agent’s owner), alice');
     expect(document.body.textContent).toContain('Agents: My agents (anyone I own)');
@@ -257,6 +268,7 @@ describe('AddressingPolicySetting', () => {
         saved={{ rules: [{ rooms: ['r1'], room_groups: '*', users: ['ext-1'], agents: [] }] }}
         host={{ ...hostWith(save), canWiden: false }}
         readOnly={false}
+        ownedByViewer
         suggestion={null}
         onSuggestionDone={() => {}}
       />
@@ -298,6 +310,7 @@ describe('a rule a link suggests', () => {
         saved={ownerAndMyAgentsPolicy()}
         host={{ ...hostWith(save), ...options.host }}
         readOnly={false}
+        ownedByViewer
         suggestion={options.suggestion ?? { ok: true, rule: SUGGESTED }}
         onSuggestionDone={done}
       />
