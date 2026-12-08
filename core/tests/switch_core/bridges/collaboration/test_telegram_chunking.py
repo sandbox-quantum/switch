@@ -18,6 +18,8 @@ from switch_core.bridges.collaboration.telegram.adapter import (
 from switch_core.bridges.collaboration.telegram.chunking import (
     MAX_MESSAGE,
     chunk_message,
+    closing_tags,
+    open_tags,
     safe_split,
 )
 
@@ -32,7 +34,7 @@ def _render(markdown: str) -> str:
 
 def _tags_balanced(text: str) -> bool:
     stack: list[str] = []
-    for match in re.finditer(r"<(/?)([a-z]+)[^>]*>", text):
+    for match in re.finditer(r"<(/?)([a-z][a-z0-9-]*)[^>]*>", text):
         if match.group(1):
             if not stack or stack[-1] != match.group(2):
                 return False
@@ -245,3 +247,28 @@ def test_safe_split_skips_tag_newline_to_earlier_line_break() -> None:
     assert cut == 2500
 
 
+@pytest.mark.parametrize(
+    ("open_tag", "close_tag"),
+    [
+        ("<tg-spoiler>", "</tg-spoiler>"),
+        ('<tg-emoji emoji-id="5368324170671202286">', "</tg-emoji>"),
+        ("<expandable-blockquote>", "</expandable-blockquote>"),
+    ],
+)
+def test_hyphenated_telegram_tags_close_and_reopen_intact(
+    open_tag: str, close_tag: str
+) -> None:
+    body = open_tag + "x" * 4090 + close_tag
+
+    assert open_tags(open_tag + "x") == [(close_tag[2:-1], open_tag)]
+    assert closing_tags(open_tag + "x") == close_tag
+    assert open_tags(body) == []
+
+    chunks = chunk_message(body)
+
+    assert len(chunks) == 2
+    assert all(len(c) <= MAX_MESSAGE for c in chunks)
+    assert all(_tags_balanced(c) for c in chunks)
+    assert chunks[0].endswith(close_tag)
+    assert chunks[1].startswith(open_tag)
+    assert _visible("".join(chunks)) == _visible(body)

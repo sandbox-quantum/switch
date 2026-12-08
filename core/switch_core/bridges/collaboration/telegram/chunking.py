@@ -19,7 +19,7 @@ logger = logging.getLogger(__name__)
 
 MAX_MESSAGE = 4096
 
-_TAG_RE = re.compile(r"<(/?)([a-z]+)[^>]*>")
+_TAG_RE = re.compile(r"<(/?)([a-z][a-z0-9-]*)[^>]*>")
 
 # An HTML entity, and how far back from a cut one can start and still be
 # straddling it: the longest Telegram's renderer emits is `&quot;`, and the
