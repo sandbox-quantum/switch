@@ -40,11 +40,39 @@ export function spawnProvider(
   options: SpawnOptions
 ): ChildProcess {
   const target = resolved(command, args, options.env);
-  return spawn(target.command, target.args, {
+  const child = spawn(target.command, target.args, {
     ...options,
     windowsHide: true,
     windowsVerbatimArguments: target.windowsVerbatimArguments,
   });
+  running.add(child);
+  const ended = () => running.delete(child);
+  child.once('exit', ended);
+  child.once('error', ended);
+  return child;
+}
+
+/** The provider processes `spawnProvider` started that have not exited. */
+const running = new Set<ChildProcess>();
+
+const TERMINATIONS = ['SIGTERM', 'SIGINT', 'SIGHUP'] as const;
+
+/**
+ * For a process that runs one short job and is ended from outside when the
+ * job overruns (a provider check, a model listing): a signal that ends it
+ * ends the CLIs it started first. Without this they outlive it, since a
+ * `finally` never runs in a process a signal ends, and a server such as
+ * `opencode serve` then runs until someone kills it by hand.
+ *
+ * The process still ends by the signal, so whoever sent it sees the same
+ * result. Windows delivers no such signal to handle.
+ */
+export function stopProvidersOnTermination(): void {
+  for (const signal of TERMINATIONS)
+    process.once(signal, () => {
+      for (const child of running) child.kill('SIGKILL');
+      process.kill(process.pid, signal);
+    });
 }
 
 export async function execProvider(

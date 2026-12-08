@@ -22,10 +22,8 @@ from switch_core.bridges.collaboration.own_app_setup import (
 )
 from switch_core.bridges.collaboration.slack.adapter import SlackAdapter
 from switch_core.bridges.collaboration.slack.install import BOT_SCOPES
-from switch_core.feature_flags import DECISION_ROUTING
 
-# Every flag that adds a command, so every command is there to check.
-ALL_ON = {DECISION_ROUTING: True}
+FLAGS: dict[str, bool] = {}
 
 
 def _client(answers: dict[str, tuple[int, Any]]) -> httpx.AsyncClient:
@@ -38,7 +36,7 @@ def _client(answers: dict[str, tuple[int, Any]]) -> httpx.AsyncClient:
 
 class TestSlackManifest:
     def test_asks_for_what_this_server_uses(self) -> None:
-        manifest = slack_manifest(ALL_ON)
+        manifest = slack_manifest(FLAGS)
 
         assert manifest["oauth_config"]["scopes"]["bot"] == list(BOT_SCOPES)
         assert manifest["settings"]["socket_mode_enabled"] is True
@@ -51,13 +49,13 @@ class TestSlackManifest:
     def test_shows_the_apps_messages_but_takes_none(self) -> None:
         # The prompt that confirms a linked account arrives in the app's own
         # conversation (CHOO-4121); nothing typed there reaches an agent.
-        app_home = slack_manifest(ALL_ON)["features"]["app_home"]
+        app_home = slack_manifest(FLAGS)["features"]["app_home"]
 
         assert app_home["messages_tab_enabled"] is True
         assert app_home["messages_tab_read_only_enabled"] is True
 
     def test_subscribes_to_a_channel_being_deleted_or_archived(self) -> None:
-        bot_events = slack_manifest(ALL_ON)["settings"]["event_subscriptions"][
+        bot_events = slack_manifest(FLAGS)["settings"]["event_subscriptions"][
             "bot_events"
         ]
 
@@ -67,7 +65,7 @@ class TestSlackManifest:
     def test_every_registered_command_does_something(self) -> None:
         registered = {
             c["command"].removeprefix("/")
-            for c in slack_manifest(ALL_ON)["features"]["slash_commands"]
+            for c in slack_manifest(FLAGS)["features"]["slash_commands"]
         }
         by_name = {command.name: command for command in COMMANDS}
 
@@ -85,28 +83,24 @@ class TestSlackManifest:
         )
 
         assert "/does-nothing" not in {
-            c["command"] for c in slack_manifest(ALL_ON)["features"]["slash_commands"]
+            c["command"] for c in slack_manifest(FLAGS)["features"]["slash_commands"]
         }
 
     def test_stays_inside_slacks_limits(self) -> None:
-        for command in slack_manifest(ALL_ON)["features"]["slash_commands"]:
+        for command in slack_manifest(FLAGS)["features"]["slash_commands"]:
             assert 0 < len(command["description"]) <= 100, command
             assert command["command"] == command["command"].lower()
             assert len(command["command"]) <= 32
 
-    def test_leaves_out_a_command_whose_flag_is_off(self) -> None:
-        """A server without auto-route offers no `/auto-route` to a team
-        setting up its own Slack app; with the flag on it does."""
-        off = {c["command"] for c in slack_manifest({})["features"]["slash_commands"]}
-
-        assert "/auto-route" not in off
-        assert {"/help", "/follow-ups", "/assign-agent"} <= off
-        assert "/auto-route" in {
-            c["command"] for c in slack_manifest(ALL_ON)["features"]["slash_commands"]
+    def test_lists_the_routing_commands(self) -> None:
+        listed = {
+            c["command"] for c in slack_manifest(FLAGS)["features"]["slash_commands"]
         }
 
+        assert {"/help", "/follow-ups", "/assign-agent", "/auto-route"} <= listed
+
     def test_the_create_link_carries_the_manifest(self) -> None:
-        manifest = slack_manifest(ALL_ON)
+        manifest = slack_manifest(FLAGS)
         query = parse_qs(urlsplit(slack_create_url(manifest)).query)
 
         assert query["new_app"] == ["1"]
@@ -117,7 +111,7 @@ class TestSlackManifest:
         characters and opens its app list instead of the prefilled dialog.
         6,000 leaves room for the next few commands and events; four more
         bot events stand in for the next additions."""
-        manifest = slack_manifest(ALL_ON)
+        manifest = slack_manifest(FLAGS)
         assert len(slack_create_url(manifest)) <= 6000
 
         manifest["settings"]["event_subscriptions"]["bot_events"] += [
@@ -129,7 +123,7 @@ class TestSlackManifest:
         assert len(slack_create_url(manifest)) <= 6000
 
     def test_every_command_has_a_short_phrase(self) -> None:
-        for command in slack_manifest(ALL_ON)["features"]["slash_commands"]:
+        for command in slack_manifest(FLAGS)["features"]["slash_commands"]:
             assert command["command"].removeprefix("/") in (
                 own_app_setup._SLACK_DESCRIPTIONS
             ), command
@@ -137,7 +131,7 @@ class TestSlackManifest:
 
     def test_only_commands_with_arguments_escape_mentions(self) -> None:
         by_name = {command.name: command for command in COMMANDS}
-        for entry in slack_manifest(ALL_ON)["features"]["slash_commands"]:
+        for entry in slack_manifest(FLAGS)["features"]["slash_commands"]:
             takes_arguments = bool(by_name[entry["command"][1:]].args_spec)
             assert entry.get("should_escape", False) is takes_arguments, entry
             assert ("usage_hint" in entry) is takes_arguments, entry

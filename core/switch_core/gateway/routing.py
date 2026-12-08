@@ -6,9 +6,6 @@ and the dashboard, the same settings as `!routing`.
   `PUT /rooms/{id}/routing` for the room's owner, its room admins and
   workspace admins (`room_policy`'s "configure"), as `PUT /rooms/{id}/auto-route`.
 - `GET/PUT /decision-settings/default-routing` for workspace admins.
-
-Mounted with the `follow_the_conversation` flag (`gateway/app.py`), without
-which no routing mode acts.
 """
 
 from __future__ import annotations

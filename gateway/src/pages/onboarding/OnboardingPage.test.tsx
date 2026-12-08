@@ -5,6 +5,13 @@ import { useAuth } from "../../data/AuthContext";
 import OnboardingPage from "./OnboardingPage";
 import { preferReducedMotion } from "../../test/reducedMotion";
 
+/** The accept button once the license has loaded, so a press is not lost on a button still disabled. */
+async function acceptLicenseButton(): Promise<HTMLElement> {
+  const button = await screen.findByRole("button", { name: "I have reviewed and accept the license" });
+  await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(false));
+  return button;
+}
+
 // Before each test, since some unstub every global after theirs.
 beforeEach(() => preferReducedMotion());
 
@@ -90,7 +97,7 @@ describe("OnboardingPage", () => {
         [200, [{ id: "o1", name: "Acme Inc" }]],
         [200, []],
       ],
-      "POST /organizations/o1/leave": [200, { ok: true }],
+      "POST /organizations/o1/leave?delete_owned=false": [200, { ok: true, warning: null, deleted: null }],
       ...NO_OFFERS,
     });
     signedIn(false);
@@ -105,7 +112,7 @@ describe("OnboardingPage", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Leave" }));
 
     expect(await screen.findByText("You left Acme Inc.")).toBeTruthy();
-    expect(asked).toContain("POST /organizations/o1/leave");
+    expect(asked).toContain("POST /organizations/o1/leave?delete_owned=false");
     expect(screen.queryByText(/You're still in Acme Inc/)).toBeNull();
   });
 
@@ -182,7 +189,7 @@ describe("OnboardingPage where the dashboard onboards people", () => {
         can_create_workspace: true,
       },
       refresh: vi.fn(),
-      capabilities: { features: { gateway_onboarding: true } },
+      capabilities: { features: { hosted_agents: true } },
     } as unknown as ReturnType<typeof useAuth>);
     render(<OnboardingPage />, { wrapper: MemoryRouter });
 
@@ -190,7 +197,7 @@ describe("OnboardingPage where the dashboard onboards people", () => {
     expect(screen.getByText("License").closest("li")?.getAttribute("aria-current")).toBe("step");
     expect(screen.queryByLabelText("Organization name")).toBeNull();
     expect(await screen.findByText("The Switch license.")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "I have reviewed and accept the license" }));
+    fireEvent.click(await acceptLicenseButton());
 
     expect(await screen.findByLabelText("Organization name")).toBeTruthy();
     expect(screen.getByText("Organization").closest("li")?.getAttribute("aria-current")).toBe("step");
@@ -212,12 +219,42 @@ describe("OnboardingPage where the dashboard onboards people", () => {
         can_create_workspace: true,
       },
       refresh: vi.fn(),
-      capabilities: { features: { gateway_onboarding: true } },
+      capabilities: { features: { hosted_agents: true } },
     } as unknown as ReturnType<typeof useAuth>);
     render(<OnboardingPage />, { wrapper: MemoryRouter });
 
     expect(await screen.findByLabelText("Organization name")).toBeTruthy();
     expect(screen.queryByRole("heading", { name: "Review the license" })).toBeNull();
+  });
+
+  it("asks for the organization's name and the invite link one at a time", async () => {
+    answer({
+      "GET /organizations/without-workspace": NONE_LEFT,
+      ...NO_OFFERS,
+      "GET /auth/me/license": [200, { version: "v2", accepted_version: "v2", accepted_at: null }],
+    });
+    vi.mocked(useAuth).mockReturnValue({
+      session: {
+        user: { id: "u1", name: "Ada", email: "ada@example.com", is_operator: false },
+        tenant: null,
+        tenants: [],
+        state: "needs_workspace",
+        can_create_workspace: true,
+      },
+      refresh: vi.fn(),
+      capabilities: { features: { hosted_agents: true } },
+    } as unknown as ReturnType<typeof useAuth>);
+    render(<OnboardingPage />, { wrapper: MemoryRouter });
+
+    expect(await screen.findByLabelText("Organization name")).toBeTruthy();
+    expect(screen.queryByText(/one workspace of the same name/)).toBeNull();
+    expect(screen.queryByLabelText("Invite link")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Join with invite link" }));
+
+    expect(await screen.findByLabelText("Invite link")).toBeTruthy();
+    expect(screen.queryByLabelText("Organization name")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Create organization" }));
+    expect(await screen.findByLabelText("Organization name")).toBeTruthy();
   });
 });
 
@@ -263,12 +300,21 @@ describe("OnboardingPage where organizations are kept in the shared account", ()
     // Where the dashboard doesn't onboard people nothing follows the
     // organization, so there are no sign-up steps.
     expect(screen.queryByLabelText("Sign-up steps")).toBeNull();
-    fireEvent.click(
-      await screen.findByRole("button", { name: "I have reviewed and accept the license" }),
-    );
+    fireEvent.click(await acceptLicenseButton());
 
     expect(await screen.findByRole("heading", { name: "Welcome to Switch Rooms!" })).toBeTruthy();
     expect(asked).toContain("PUT /auth/me/license");
+  });
+
+  it("offers no invite link, as people join through the account's own invitations", async () => {
+    answer({ "GET /organizations/without-workspace": NONE_LEFT, ...NO_OFFERS, ...ACCEPTED });
+    signedInHere(true);
+    render(<OnboardingPage />, { wrapper: MemoryRouter });
+
+    expect(await screen.findByText("Create a new organization for your team.")).toBeTruthy();
+    expect(screen.queryByText(/invited to/)).toBeNull();
+    expect(screen.queryByLabelText("Invite link")).toBeNull();
+    expect(screen.queryByRole("button", { name: /invite/i })).toBeNull();
   });
 
   it("sets up the organization by its name, as Switch Trust asks it", async () => {
@@ -387,6 +433,7 @@ describe("OnboardingPage where organizations are kept in the shared account", ()
     fireEvent.click(screen.getByRole("button", { name: "Sign in again" }));
     expect(location.assign).toHaveBeenCalledWith("/gateway/auth/oidc/login?next=%2F");
     expect(screen.queryByLabelText(/^Organization name/)).toBeNull();
+    expect(screen.queryByLabelText("Invite link")).toBeNull();
   });
 });
 

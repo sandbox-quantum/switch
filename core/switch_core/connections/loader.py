@@ -29,6 +29,7 @@ the skill file sessions are then given.
 """
 
 import json
+import logging
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -38,6 +39,8 @@ from urllib.parse import urlsplit
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+
+logger = logging.getLogger(__name__)
 
 CATALOG_ROOT = Path(__file__).parent / "catalog"
 MAX_SKILL_BYTES = 32 * 1024
@@ -192,6 +195,22 @@ class ApiKeyField(BaseModel):
         return self
 
 
+class AllowList(BaseModel):
+    """What a vendor's admin does before it accepts Core's callback, for a
+    vendor that refuses a web sign-in to an address its admin has not
+    allowed. The dashboard shows it, with this server's callback, before the
+    browser leaves for the vendor and again if the sign-in fails.
+
+    `admin`: who allows it ("An Atlassian organization admin"). `steps`:
+    where they do it, as one or two sentences. `docs`: the vendor's page on
+    it."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+    admin: str = Field(min_length=1, max_length=120, pattern=r"^[^\n]+$")
+    steps: str = Field(min_length=1, max_length=400, pattern=r"^[^\n]+$")
+    docs: str = Field(pattern=HTTPS_URL_PATTERN)
+
+
 class OAuthClient(BaseModel):
     """How Core has its OAuth client at the vendor, and where a sign-in returns.
 
@@ -199,7 +218,10 @@ class OAuthClient(BaseModel):
     the dashboard or names in `<client_settings>_CLIENT_CONFIG_PATH`; or `dynamic`, one Core registers
     itself on first connect and stores. `redirect`: where the browser may come
     back with the code, `core` (Core's own callback) or `loopback` (Switch
-    Console's listener on 127.0.0.1), in the order offered. Without
+    Console's listener on 127.0.0.1). Console's sign-ins come back the first
+    way listed unless the server names another; sign-ins started on the web
+    always come back to `core`, so only an entry that lists it signs in on
+    the web. Without
     `authorization_url` and `token_url`, both are discovered from the MCP
     server's metadata. `revocation_url` is where a disconnect revokes the
     sign-in, where the vendor has one; `revocation_discovered` revokes at the
@@ -267,6 +289,20 @@ class OAuthClient(BaseModel):
     type or pick it. A URL may hold it only as a whole host label of a domain
     the template fixes, or a whole path segment (`url_placements`), and
     every value is checked against both again each time it is used.
+
+    `short_grant`: what a person must do on the vendor's consent page when it
+    granted less than Switch asks for (a box the vendor does not always
+    tick), said after "Connect again and" in place of "allow what it asks
+    for.".
+
+    `allow_list`: what the vendor's admin does before a sign-in started on
+    the web can come back to Core's callback (`AllowList`); only for an entry
+    that lists `core`.
+
+    `manual_sign_in`: the dashboard may also start a sign-in that comes back
+    to the loopback address, which the vendor takes without its admin, and
+    the person pastes that address back; only for an entry that lists
+    `loopback`.
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
@@ -296,10 +332,19 @@ class OAuthClient(BaseModel):
     revocation_ends_tokens: bool = False
     omit_resource: bool = False
     unchecked: str | None = Field(default=None, min_length=1, max_length=400)
+    short_grant: str | None = Field(
+        default=None, min_length=1, max_length=400, pattern=r"^[^\n]+$"
+    )
     choices: list[ApiKeyField] = Field(default_factory=list, max_length=4)
+    allow_list: AllowList | None = None
+    manual_sign_in: bool = False
 
     @model_validator(mode="after")
     def _consistent(self) -> "OAuthClient":
+        if self.allow_list is not None and "core" not in self.redirect:
+            raise ValueError("allow_list is for an entry that lists core")
+        if self.manual_sign_in and "loopback" not in self.redirect:
+            raise ValueError("manual_sign_in is for an entry that lists loopback")
         names = [field.name for field in self.choices]
         if len(set(names)) != len(names):
             raise ValueError("two choices share a name")
@@ -442,7 +487,11 @@ class ConnectionIdentity(BaseModel):
     `arguments` go to the MCP tool in place of `{}`. They are fixed catalog
     text, such as a self-reference that the vendor documents as the caller
     ("me"). A value never comes from a person or from the vendor, so it has
-    no template braces and no control characters."""
+    no template braces and no control characters.
+
+    A `0` in a path indexes a list, for a vendor that answers with the one
+    account a sign-in reaches inside a list (Supabase's organizations). The
+    list must hold exactly that one entry, or the sign-in fails."""
 
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
     url: str | None = Field(default=None, pattern=HTTPS_URL_PATTERN)
@@ -484,41 +533,71 @@ class ConnectionIdentity(BaseModel):
             self.account_id
         ):
             raise ValueError("account_id lists a path twice")
+        paths = (
+            self.account_id if isinstance(self.account_id, list) else [self.account_id]
+        )
+        for path in [*paths, self.label]:
+            if any(part.isdigit() and part != "0" for part in path.split(".")):
+                raise ValueError(
+                    f"identity path {path} indexes a list, which must hold "
+                    "exactly one entry, so it indexes it with 0"
+                )
         return self
 
 
 class ApiKeyIdentity(BaseModel):
     """The call that checks a pasted key and says whose it is: `method` to
-    `url`, with `headers` (and a JSON `body`, for a POST), each a template of
-    the fields. `account_id` and `label` are dotted paths in its JSON answer;
-    without `account_id` the account is the key itself (its SHA-256), and
-    without `label` the connection is named by the service and its choices."""
+    `url`, with `headers`, each a template of the fields, and for a POST a
+    JSON `body` or a `form`, whose values are templates of the fields too (a
+    client credential exchanged for a token, which the check then drops).
+    The key goes in the headers or the form, never the URL. `account_id` and
+    `label` are dotted paths in its JSON answer; without `account_id` the
+    account is the key itself (its SHA-256), and without `label` the
+    connection is named by the service and its choices."""
 
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
     method: Literal["GET", "POST"]
     url: str = Field(pattern=HTTPS_URL_PATTERN)
     headers: dict[Annotated[str, Field(pattern=HEADER_NAME_PATTERN)], str] = Field(
-        min_length=1
+        default_factory=dict
     )
     body: dict[str, object] | None = None
+    form: (
+        dict[Annotated[str, Field(pattern=r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")], str]
+        | None
+    ) = Field(default=None, min_length=1, max_length=8)
     account_id: str | None = Field(default=None, pattern=JSON_PATH_PATTERN)
     label: str | None = Field(default=None, pattern=JSON_PATH_PATTERN)
 
     @model_validator(mode="after")
     def _body_for_post(self) -> "ApiKeyIdentity":
-        if (self.body is not None) != (self.method == "POST"):
+        if self.body is not None and self.form is not None:
+            raise ValueError("an identity call sends a JSON body or a form, not both")
+        sends = self.body is not None or self.form is not None
+        if sends != (self.method == "POST"):
             raise ValueError("a POST identity call sends a body, and only one does")
+        if not self.headers and self.form is None:
+            raise ValueError("an identity call sends the key in headers or a form")
         return self
+
+    def templates(self) -> list[str]:
+        """The header and form values, which name the fields."""
+        return [*self.headers.values(), *(self.form or {}).values()]
 
 
 class ApiKeySignIn(BaseModel):
     """How a person connects with a key: the fields they paste or pick, the
-    call that checks them, and where they make the key (`help_url`)."""
+    call that checks them, and where they make the key (`help_url`).
+    `revoke` is the sentence a disconnect ends with, on how to end the key at
+    the vendor, where the vendor's way is more than revoking a key."""
 
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
     fields: list[ApiKeyField] = Field(min_length=1, max_length=4)
     identity: ApiKeyIdentity
     help_url: str | None = Field(default=None, pattern=HTTPS_URL_PATTERN)
+    revoke: str | None = Field(
+        default=None, min_length=1, max_length=200, pattern=r"^[^\n]+$"
+    )
 
     @model_validator(mode="after")
     def _fields_used_well(self) -> "ApiKeySignIn":
@@ -532,7 +611,7 @@ class ApiKeySignIn(BaseModel):
             choices=self.choice_names(),
             patterns=self.pattern_names(),
             urls=[self.identity.url],
-            values=list(self.identity.headers.values()),
+            values=self.identity.templates(),
             where="the identity call",
         )
         return self
@@ -650,7 +729,8 @@ class PasteMethod(BaseModel):
     the person reads how to make one; `create_url`, where the vendor offers
     it, opens the vendor's form for a new one already filled in for Switch;
     `manage_url` is the vendor's page listing the ones a person has made,
-    where one is deleted.
+    where one is deleted. `tip` is one short line shown beside the form, for
+    what the vendor's form gets wrong most often.
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
@@ -665,6 +745,7 @@ class PasteMethod(BaseModel):
     create_url: str | None = Field(default=None, pattern=HTTPS_URL_PATTERN)
     manage_url: str | None = Field(default=None, pattern=HTTPS_URL_PATTERN)
     help_url: str | None = Field(default=None, pattern=HTTPS_URL_PATTERN)
+    tip: str | None = Field(default=None, min_length=1, max_length=160)
 
     @model_validator(mode="after")
     def _consistent(self) -> "PasteMethod":
@@ -770,14 +851,44 @@ class TokenPolicy(BaseModel):
 
 class McpServer(BaseModel):
     """One vendor MCP server. `headers` are an api_key entry's, templates of
-    its fields; an OAuth entry's server takes the token as a bearer."""
+    its fields; an OAuth entry's server takes the token as a bearer.
+
+    `read_url` is the same server in the vendor's own read-only mode, which a
+    read grant is given in place of `url`: for a vendor whose tools both read
+    and write (a SQL tool), where listing tools by level cannot hold a grant
+    to reading. It differs from `url` only in its query.
+    """
 
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
     name: str = Field(pattern=SLUG_PATTERN)
     url: str = Field(pattern=HTTPS_URL_PATTERN)
+    read_url: str | None = Field(default=None, pattern=HTTPS_URL_PATTERN)
     headers: dict[Annotated[str, Field(pattern=HEADER_NAME_PATTERN)], str] | None = (
         Field(default=None, min_length=1)
     )
+
+    @model_validator(mode="after")
+    def _read_url_is_the_same_server(self) -> "McpServer":
+        if self.read_url is None:
+            return self
+        url, read = urlsplit(self.url), urlsplit(self.read_url)
+        if (read.scheme, read.netloc, read.path) != (url.scheme, url.netloc, url.path):
+            raise ValueError(
+                f"MCP server {self.name}'s read_url is the same server as its url, "
+                "differing only in the query"
+            )
+        if not read.query or read.query == url.query:
+            raise ValueError(
+                f"MCP server {self.name}'s read_url names the read-only mode in "
+                "its query"
+            )
+        return self
+
+    def url_for(self, access: str) -> str:
+        """Where a grant at `access` calls the server."""
+        if access == "read" and self.read_url is not None:
+            return self.read_url
+        return self.url
 
 
 class ConnectionMcp(BaseModel):
@@ -1161,15 +1272,27 @@ class ConnectionDefinition(BaseModel):
             )
         if self.enabled and (self.auth.api_key is None or not (self.mcp or self.cli)):
             raise ValueError("an api_key entry needs auth.api_key, and mcp or cli")
+        # A key does not expire. With no lifetime it is never handed to an
+        # agent; with one, it is handed out only where the server allows keys
+        # that never expire (ALLOW_NON_EXPIRING_KEYS), and the session host
+        # asks again within that lifetime.
         if self.token is not None and (
-            self.token.kind != "pass_through" or self.token.max_lifetime is not None
+            self.token.kind != "pass_through"
+            or (
+                self.token.max_lifetime is not None
+                and self.token.max_lifetime > MINTED_MAX_LIFETIME
+            )
         ):
             raise ValueError(
-                "a key does not expire, so it is never handed to an agent: "
-                "token is { kind: pass_through, max_lifetime: null }"
+                "a key is handed out as it is, if at all: token is "
+                "{ kind: pass_through, max_lifetime: null }, or a lifetime of "
+                f"at most {MINTED_MAX_LIFETIME} seconds where a server allows "
+                "keys that never expire"
             )
         if self.access is not None:
             raise ValueError("a key reaches whatever its vendor let it: no access")
+        if self.mcp is not None and any(s.read_url for s in self.mcp.servers):
+            raise ValueError("a key has no read level, so no read_url")
         if self.tools is not None and self.tools.mode != "pass_through":
             raise ValueError("an api_key entry's tools pass through")
         sign_in = self.auth.api_key
@@ -1302,6 +1425,15 @@ class ConnectionDefinition(BaseModel):
             raise ValueError("an OAuth access token expires: name its max_lifetime")
         if self.tools is not None and self.tools.mode != "pass_through":
             raise ValueError("an oauth entry's tools pass through until classified")
+        if (
+            self.mcp is not None
+            and any(server.read_url for server in self.mcp.servers)
+            and (self.access is None or self.access.write is None)
+        ):
+            raise ValueError(
+                "read_url is what a read grant is given in place of url, for an "
+                "entry that also has a write level"
+            )
         if self.access is not None and any(
             level is not None and level.scopes is None
             for level in (self.access.read, self.access.write)
@@ -1336,8 +1468,9 @@ class ConnectionDefinition(BaseModel):
         pinned = set() if oauth is None else oauth.pinned_names()
         urls: list[tuple[str, str | None]] = [
             *(
-                (f"MCP server {server.name}", server.url)
+                (f"MCP server {server.name}", url)
                 for server in (self.mcp.servers if self.mcp is not None else [])
+                for url in (server.url, server.read_url)
             ),
             (
                 "the identity call",
@@ -1597,6 +1730,32 @@ def load_catalog(root: Path) -> dict[str, Connection]:
         raise CatalogError("The connection catalog is empty.")
     _check_server_names(catalog)
     return catalog
+
+
+def apps_in_review(catalog: dict[str, Connection], named: list[str]) -> frozenset[str]:
+    """The services in `named` (`SERVICE_APPS_IN_REVIEW`) that sign in
+    through an app the server registers at its vendor. A name that is not
+    such a service only affects a notice, so it is left out with a warning
+    rather than stopping the server."""
+    kept: set[str] = set()
+    for slug in named:
+        entry = catalog.get(slug)
+        if entry is None:
+            logger.warning(
+                "SERVICE_APPS_IN_REVIEW names %s, which is not in the catalog; ignoring it",
+                slug,
+            )
+            continue
+        oauth = entry.definition.auth.oauth
+        if oauth is None or oauth.registration != "static":
+            logger.warning(
+                "SERVICE_APPS_IN_REVIEW names %s, which does not sign in through "
+                "an app this server registers; ignoring it",
+                slug,
+            )
+            continue
+        kept.add(slug)
+    return frozenset(kept)
 
 
 def with_access_profiles(

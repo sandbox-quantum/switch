@@ -489,6 +489,44 @@ async def hand_over_everything(
     return handed
 
 
+async def count_handed_over(
+    session: AsyncSession, *, tenant_id: str, owner_id: str
+) -> dict[str, int]:
+    """How many of each kind `hand_over_everything` would hand over from
+    `owner_id` in the workspace bound on `session` now, kinds with none left
+    out. A template whose name the heir already uses is counted too: only
+    trying the hand-over finds those."""
+    counts: dict[str, int] = {}
+    for kind, model in _HANDED_OVER:
+        rows: list[Owned] = list(
+            await session.scalars(
+                select(model).where(
+                    model.tenant_id == tenant_id, model.owner_id == owner_id
+                )
+            )
+        )
+        passing = sum(
+            1
+            for row in rows
+            if not (isinstance(row, (Room, Document)) and kind_refusal(row) is not None)
+        )
+        if passing:
+            counts[kind] = passing
+    return counts
+
+
+async def count_kept_rooms(
+    session: AsyncSession, *, tenant_id: str, owner_id: str
+) -> int:
+    """How many rooms `owner_id` owns in the workspace bound on `session` that
+    a hand-over leaves with them: chats, which stay with the people in them
+    (`kind_refusal`)."""
+    rooms = await session.scalars(
+        select(Room).where(Room.tenant_id == tenant_id, Room.owner_id == owner_id)
+    )
+    return sum(1 for room in rooms if kind_refusal(room) is not None)
+
+
 async def _template_passes(
     session: AsyncSession, template: Template, heir_id: str
 ) -> bool:

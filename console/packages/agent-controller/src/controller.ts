@@ -745,11 +745,19 @@ export async function runController(
     });
   };
 
-  const takeUpLogin = async (provider: Provider) => {
-    const status = await providers.check(provider, { verify: true });
+  const takeUpLogin = async (provider: Provider, options: { verify: boolean }) => {
+    const status = await providers.check(provider, options);
     await reporter?.sendNow();
     void reconcileLocally();
     return { status, problem: providers.loginProblem(provider) };
+  };
+
+  const signedInByItsCli = async (provider: Provider) => {
+    const status = providers.signedInByItsCli(provider);
+    if (!status) return null;
+    await reporter?.sendNow();
+    void reconcileLocally();
+    return status;
   };
 
   let operationsQueued = false;
@@ -792,7 +800,20 @@ export async function runController(
             return status;
           },
           checkLogin: (provider, sealed) => providers.checkCandidate(provider, sealed),
-          takeUpLogin,
+          ...(boxed
+            ? {
+                signOut: async (provider: Provider) => {
+                  const problem = await boxed.forgetKeptLogin(provider);
+                  if (problem) return { problem };
+                  // The CLI has no login now: checked for real, and agents move off it.
+                  const status = await providers.check(provider, { verify: true });
+                  await reporter?.sendNow();
+                  void reconcileLocally();
+                  return { status };
+                },
+              }
+            : {}),
+          takeUpLogin: (provider) => takeUpLogin(provider, { verify: true }),
           signInWithBrowser: async (operationId, provider) =>
             boxed?.browserSignInRefusal(provider) ??
             signInWithBrowser(operationId, provider, {
@@ -800,7 +821,10 @@ export async function runController(
               keys,
               controllerId: identity.controllerId,
               binaryPath: (name) => providers.binaryPath(name),
-              takeUpLogin: (name) => queue.run(() => takeUpLogin(name)),
+              takeUpLogin: (name, options) => queue.run(() => takeUpLogin(name, options)),
+              signedInByItsCli,
+              // Not queued: the agent placed on this login starts meanwhile.
+              checkBehind: (name) => takeUpLogin(name, { verify: false }),
               signal: stop.signal,
               timeoutMs: BROWSER_SIGN_IN_TIMEOUT_MS,
               progressEveryMs: BROWSER_SIGN_IN_PROGRESS_MS,

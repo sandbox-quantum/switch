@@ -255,7 +255,7 @@ describe("the room's Configuration tab", () => {
     fireEvent.click(screen.getByRole("button", { name: "Delete room" }));
 
     await waitFor(() =>
-      expect(screen.getByTestId("location").textContent).toBe("/chats?tab=rooms"),
+      expect(screen.getByTestId("location").textContent).toBe("/rooms"),
     );
     const deleted = vi.mocked(fetch).mock.calls.find(([, init]) => init?.method === "DELETE");
     expect(String(deleted?.[0])).toBe("/gateway/rooms/r1?retire_channel=false");

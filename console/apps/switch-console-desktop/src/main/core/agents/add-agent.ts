@@ -23,6 +23,7 @@ import { db } from '@main/db/client';
 import { agents as agentsTable } from '@main/db/schema';
 import { log } from '@main/lib/logger';
 import type { AgentProviderConfig } from '@shared/core/agents/agent-provider-config';
+import { AGENT_NAME_PATTERN } from '@shared/core/agents/agent-slug';
 import type { Agent } from '@shared/core/agents/agents';
 import type { AgentProviderId } from '@shared/core/providers/agent-provider-registry';
 import {
@@ -205,6 +206,16 @@ export type NewAgentChecks =
  * the same directory and credentials slot.
  */
 export async function checkNewAgent(params: AddAgentParams): Promise<NewAgentChecks> {
+  if (
+    typeof params.name !== 'string' ||
+    !AGENT_NAME_PATTERN.test(params.name) ||
+    params.name.includes('..')
+  ) {
+    return {
+      kind: 'invalid-name',
+      message: `The name ${params.name} is not a valid agent name.`,
+    };
+  }
   if (params.sshHost === null && !checkIsValidDirectory(params.dir)) {
     return {
       kind: 'error',
@@ -313,6 +324,13 @@ export async function writeNewAgentConfigFile(
   workdirFs: PluginFs,
   params: AddAgentParams
 ): Promise<void> {
+  if (
+    typeof params.name !== 'string' ||
+    !AGENT_NAME_PATTERN.test(params.name) ||
+    params.name.includes('..')
+  ) {
+    throw new Error(`The name ${params.name} is not a valid agent name.`);
+  }
   await writeAgentConfigFile(
     workdirFs,
     params.name,

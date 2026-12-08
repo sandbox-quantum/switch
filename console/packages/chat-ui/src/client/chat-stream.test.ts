@@ -41,6 +41,8 @@ function message(roomId: string, seq: number): ChatMessage {
     threadReplyCount: 0,
     threadLastReplySeq: null,
     kickoff: null,
+    agentChange: null,
+    agentChangeSettled: null,
   };
 }
 

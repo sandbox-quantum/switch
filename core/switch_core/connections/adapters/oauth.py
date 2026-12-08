@@ -471,12 +471,27 @@ def _identity_body(result: CallToolResult) -> dict[str, Any] | None:
     return body if isinstance(body, dict) else None
 
 
+class _NotOneEntry(Exception):
+    """A list an identity path indexes that does not hold exactly one entry."""
+
+    def __init__(self, count: int) -> None:
+        super().__init__(count)
+        self.count = count
+
+
 def _path_value(document: Any, path: str) -> Any:
+    """The value at a dotted path. A `0` indexes a list, which must hold
+    exactly one entry: an answer naming several accounts names none."""
     value = document
     for part in path.split("."):
-        if not isinstance(value, dict):
+        if isinstance(value, list) and part.isdigit():
+            if len(value) != 1:
+                raise _NotOneEntry(len(value))
+            value = value[0]
+        elif isinstance(value, dict):
+            value = value.get(part)
+        else:
             return None
-        value = value.get(part)
     return value
 
 
@@ -535,13 +550,16 @@ class OAuthAdapter:
             )
         return response
 
-    def _json(self, response: httpx.Response, what: str, limit: int) -> dict[str, Any]:
+    def _parsed(self, response: httpx.Response, what: str, limit: int) -> Any:
         if len(response.content) > limit:
             raise ServiceAdapterError(f"{self._name}'s {what} is too large.")
         try:
-            body = response.json()
+            return response.json()
         except ValueError:
-            body = None
+            return None
+
+    def _json(self, response: httpx.Response, what: str, limit: int) -> dict[str, Any]:
+        body = self._parsed(response, what, limit)
         if not isinstance(body, dict):
             raise ServiceAdapterError(f"{self._name}'s {what} is not a JSON object.")
         return body
@@ -917,7 +935,10 @@ class OAuthAdapter:
         ids = self._identity.account_id
         kept: dict[str, Any] = {}
         for path in [*(ids if isinstance(ids, list) else [ids]), self._identity.label]:
-            value = _path_value(body, path)
+            try:
+                value = _path_value(body, path)
+            except _NotOneEntry:
+                continue
             if type(value) not in (str, int):
                 continue
             *parents, leaf = path.split(".")
@@ -949,6 +970,7 @@ class OAuthAdapter:
                 f"{self._name} names its user only when a sign-in is made, so "
                 "Switch cannot ask whose this token is."
             )
+        body: dict[str, Any] | list[Any]
         if self._identity.mcp_tool is not None:
             assert self._mcp_url is not None
             body = await self._mcp_identity(
@@ -977,7 +999,7 @@ class OAuthAdapter:
                     f"{self._name} would not say whose sign-in this is "
                     f"(HTTP {response.status_code})."
                 )
-            body = self._json(response, "account", MAX_IDENTITY_BYTES)
+            body = self._account(response)
         return self._in_tenant(self._identity_of(body), checked)
 
     def _in_tenant(self, identity: Identity, choices: Mapping[str, str]) -> Identity:
@@ -993,16 +1015,33 @@ class OAuthAdapter:
 
     def _identity_from(self, response: httpx.Response) -> Identity:
         """The account the identity call's answer names."""
-        return self._identity_of(self._json(response, "account", MAX_IDENTITY_BYTES))
+        return self._identity_of(self._account(response))
 
-    def _identity_of(self, body: dict[str, Any]) -> Identity:
+    def _account(self, response: httpx.Response) -> dict[str, Any] | list[Any]:
+        """The identity call's answer: an object, or a list an identity path
+        indexes."""
+        body = self._parsed(response, "account", MAX_IDENTITY_BYTES)
+        if not isinstance(body, dict | list):
+            raise ServiceAdapterError(
+                f"{self._name}'s account is not a JSON object or list."
+            )
+        return body
+
+    def _identity_of(self, body: dict[str, Any] | list[Any]) -> Identity:
         """The account an identity answer's body names."""
         paths = self._identity.account_id
-        parts = (
-            [_path_value(body, path) for path in paths]
-            if isinstance(paths, list)
-            else [_path_value(body, paths)]
-        )
+        try:
+            parts = (
+                [_path_value(body, path) for path in paths]
+                if isinstance(paths, list)
+                else [_path_value(body, paths)]
+            )
+            label = _path_value(body, self._identity.label)
+        except _NotOneEntry as listed:
+            raise ServiceAdapterError(
+                f"{self._name} answered with {listed.count} accounts for this "
+                "sign-in, and Switch needs exactly one."
+            ) from None
         if any(type(part) not in (str, int) or not str(part).strip() for part in parts):
             raise ServiceAdapterError(f"{self._name} did not name the account's id.")
         # Escape each component so a separator in an id cannot alias another account.
@@ -1011,7 +1050,6 @@ class OAuthAdapter:
             if isinstance(paths, list)
             else str(parts[0])
         )
-        label = _path_value(body, self._identity.label)
         return Identity(
             account_id, label if isinstance(label, str) and label else account_id
         )

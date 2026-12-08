@@ -75,7 +75,7 @@ vi.mock('@renderer/features/switch-servers/switch-servers-store', () => ({
   switchServersStore: { activeServerId: 'srv-1', servers: [{ id: 'srv-1', name: 'Dev' }] },
 }));
 vi.mock('@renderer/features/switch-servers/workspace-admin', () => ({
-  administersWorkspaceInScope: () => true,
+  mayConnectMessagingApp: () => true,
 }));
 
 import { Dialog } from '@switch-console/chat-ui/primitives/dialog';
@@ -399,6 +399,7 @@ describe('linking your account once an app is added', () => {
     expect(showModal).toHaveBeenCalledWith('claimIdentityModal', {
       workspaceId: 'ws-1',
       bridgeId: 'b-new',
+      offerBuddy: true,
     });
     expect(toast).not.toHaveBeenCalled();
   });
@@ -467,6 +468,7 @@ describe('linking your account once an app is added', () => {
     expect(showModal).toHaveBeenCalledWith('claimIdentityModal', {
       workspaceId: 'ws-1',
       bridgeId: 'b-own',
+      offerBuddy: true,
     });
   });
 

@@ -55,10 +55,7 @@ STORE = ServiceConnectionStore()
 SITE = "eu.example.test"
 TOKEN = "expat_ab12_SYNTHETICTOKENVALUE"
 KEYS = ("SYNTHETIC-API-KEY", "SYNTHETIC-APP-KEY")
-NEVER_EXPIRES = (
-    "Example keys do not expire and only Example can revoke them, so Switch "
-    "does not hand them to agents."
-)
+NEVER_EXPIRES = "Example keys never expire, and this Switch server doesn't allow those."
 
 
 class Pasting:
@@ -197,6 +194,7 @@ async def _connected(
             tool_mode="deny",
             tools=[],
             resources={},
+            chosen_resources={},
             account_id=checked.account_id,
             created_by=owner.id,
         )

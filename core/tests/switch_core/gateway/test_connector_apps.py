@@ -103,6 +103,9 @@ class FakeGitHub:
             "pull_requests": "write",
             "metadata": "read",
         }
+        self.conversions = 0
+        # GitHub turning the App's own key away, as for an App deleted since.
+        self.refuses_key = False
 
     def pem(self, key: rsa.RSAPrivateKey | None = None) -> str:
         return (
@@ -115,8 +118,31 @@ class FakeGitHub:
             .decode()
         )
 
+    # The one code GitHub would trade for this App, as from a manifest.
+    MANIFEST_CODE = "example-manifest-code"
+
     def handle(self, request: httpx.Request) -> httpx.Response:
+        if request.url.path.startswith("/app-manifests/") and request.method == "POST":
+            self.conversions += 1
+            if request.url.path != f"/app-manifests/{self.MANIFEST_CODE}/conversions":
+                return httpx.Response(404, json={"message": "Not Found"})
+            return httpx.Response(
+                201,
+                json={
+                    "id": 1,
+                    "slug": "example-app",
+                    "name": "Switch (switch.example.com)",
+                    "client_id": self.client_id,
+                    "client_secret": self.client_secret,
+                    "pem": self.pem(),
+                    "webhook_secret": None,
+                    "owner": {"login": "example-org"},
+                    "html_url": "https://github.com/apps/example-app",
+                },
+            )
         if request.url.path == "/app" and request.method == "GET":
+            if self.refuses_key:
+                return httpx.Response(401, json={"message": "Integration not found"})
             token = request.headers.get("authorization", "").removeprefix("Bearer ")
             try:
                 claims = jwt.decode(token, self.key.public_key(), algorithms=["RS256"])
@@ -260,7 +286,6 @@ class World:
             keyring=TEST_KEYRING,
             public_url=self.public_url,
             server_name="switch.example.com",
-            redirects=config.service_sign_in_redirect,
         )
         apps = ConnectorApps(
             catalog=self.catalog,
@@ -300,6 +325,8 @@ class World:
             self.public_url,
             config.service_sign_in_redirect,
             SignInFlows(self.session_factory, TEST_KEYRING),
+            "auto",
+            frozenset(),
         )
         app.include_router(connector_apps_router)
         app.include_router(service_connections_router)
@@ -561,6 +588,7 @@ class TestOnlyTheOperator:
             "linear",
             "notion",
             "sentry",
+            "supabase",
             "trello",
         } & set(apps)
         assert set(body) == {"public_url", "apps"}
@@ -1427,6 +1455,7 @@ class TestImportAndRemove:
             "connected_members": 0,
             "workspaces": 0,
             "agent_grants": 0,
+            "grant_accounts": [],
         }
         assert gone.status_code == 404
         assert await _rows(session_factory) == []
@@ -1530,6 +1559,7 @@ class TestCheckAndImpact:
                                 tool_mode="deny",
                                 tools=[],
                                 resources={},
+                                chosen_resources={},
                                 account_id="account-ada-default",
                                 created_by=user.id,
                             )
@@ -1552,11 +1582,13 @@ class TestCheckAndImpact:
             "connected_members": 3,
             "workspaces": 2,
             "agent_grants": 2,
+            "grant_accounts": [],
         }
         assert same.json() == {
             "connected_members": 0,
             "workspaces": 0,
             "agent_grants": 0,
+            "grant_accounts": [],
         }
         [google] = [a for a in listed.json()["apps"] if a["slug"] == GOOGLE]
         assert (
@@ -1607,3 +1639,185 @@ class TestNoSecretLeaves:
             for text in [r.text for r in responses] + [audit, logged]:
                 assert secret not in text
         assert STATIC_CLIENT_SECRET[-4:] in responses[2].text
+
+
+class TestGitHubManifest:
+    """GitHub's App made from Switch's manifest, its keys traded for the code
+    GitHub sends back, nothing typed."""
+
+    async def test_the_manifest_is_the_app_the_steps_describe(
+        self, world: World, operator
+    ) -> None:
+        await world.install()
+        async with world.harness.client() as client:
+            started = await client.post(
+                f"{APPS}/github/manifest",
+                json={
+                    "redirect_url": "http://127.0.0.1:4100/created",
+                    "organization": "example-org",
+                    "only_owner": True,
+                    "name_tag": "a1b2c3",
+                },
+                cookies=cookies_for(operator),
+            )
+        assert started.status_code == 200, started.text
+        body = started.json()
+        assert body["action"] == (
+            "https://github.com/organizations/example-org/settings/apps/new"
+        )
+        manifest = body["manifest"]
+        assert manifest["redirect_url"] == "http://127.0.0.1:4100/created"
+        assert manifest["callback_urls"] == [
+            f"{PUBLIC}/gateway/provider-connections/github/callback"
+        ]
+        assert manifest["default_permissions"] == {
+            "contents": "write",
+            "pull_requests": "write",
+        }
+        assert "hook_attributes" not in manifest
+        assert manifest["description"].startswith("Lets AI agents in Switch")
+        assert manifest["public"] is False
+
+    async def test_the_code_saves_the_app_github_made(
+        self, world: World, operator, session_factory
+    ) -> None:
+        await world.install()
+        async with world.harness.client() as client:
+            converted = await client.post(
+                f"{APPS}/github/manifest/conversion",
+                json={"code": FakeGitHub.MANIFEST_CODE, "replace": False},
+                cookies=cookies_for(operator),
+            )
+        assert converted.status_code == 200, converted.text
+        body = converted.json()
+        assert body["created"] == {
+            "name": "Switch (switch.example.com)",
+            "owner": "example-org",
+            "html_url": "https://github.com/apps/example-app",
+        }
+        assert all(check["ok"] for check in body["checks"])
+        assert GITHUB_SECRET not in converted.text
+        [row] = await _rows(session_factory)
+        assert row.client_id == GITHUB_CLIENT_ID
+
+    async def test_a_saved_app_is_refused_before_the_code_is_spent(
+        self, world: World, operator, session_factory
+    ) -> None:
+        await world.install()
+        async with world.harness.client() as client:
+            cookies = cookies_for(operator)
+            saved = await client.put(
+                f"{APPS}/github", json=_github_body(world), cookies=cookies
+            )
+            assert saved.status_code == 200, saved.text
+            started = await client.post(
+                f"{APPS}/github/manifest",
+                json={
+                    "redirect_url": f"{PUBLIC}/connector-apps",
+                    "only_owner": False,
+                    "name_tag": "a1b2c3",
+                },
+                cookies=cookies,
+            )
+            converted = await client.post(
+                f"{APPS}/github/manifest/conversion",
+                json={"code": FakeGitHub.MANIFEST_CODE, "replace": False},
+                cookies=cookies,
+            )
+        assert started.status_code == 409
+        assert converted.status_code == 409
+        assert "already saved" in converted.json()["detail"]
+        assert world.github.conversions == 0
+
+    async def test_a_refused_save_says_where_the_app_github_made_is(
+        self, world: World, operator, session_factory
+    ) -> None:
+        await world.install()
+        world.github.refuses_key = True
+        async with world.harness.client() as client:
+            converted = await client.post(
+                f"{APPS}/github/manifest/conversion",
+                json={"code": FakeGitHub.MANIFEST_CODE, "replace": False},
+                cookies=cookies_for(operator),
+            )
+        assert converted.status_code == 422, converted.text
+        body = converted.json()
+        assert "https://github.com/apps/example-app" in body["detail"]
+        assert body["created"]["html_url"] == "https://github.com/apps/example-app"
+        assert GITHUB_SECRET not in converted.text
+        assert await _rows(session_factory) == []
+
+    async def test_github_sends_the_code_only_to_switch_or_this_computer(
+        self, world: World, operator
+    ) -> None:
+        await world.install()
+        async with world.harness.client() as client:
+            cookies = cookies_for(operator)
+            answers = [
+                (
+                    await client.post(
+                        f"{APPS}/github/manifest",
+                        json={
+                            "redirect_url": url,
+                            "only_owner": False,
+                            "name_tag": "a1b2c3",
+                        },
+                        cookies=cookies,
+                    )
+                ).status_code
+                for url in (
+                    f"{PUBLIC}/connector-apps",
+                    "http://127.0.0.1:4100/created",
+                    "http://localhost:5173/connector-apps",
+                    "https://elsewhere.example.net/created",
+                    "https://127.0.0.1:4100/created",
+                )
+            ]
+        assert answers == [200, 200, 200, 422, 422]
+
+    async def test_an_app_anyone_may_install_is_public(
+        self, world: World, operator
+    ) -> None:
+        await world.install()
+        async with world.harness.client() as client:
+            started = await client.post(
+                f"{APPS}/github/manifest",
+                json={
+                    "redirect_url": f"{PUBLIC}/connector-apps",
+                    "only_owner": False,
+                    "name_tag": "a1b2c3",
+                },
+                cookies=cookies_for(operator),
+            )
+        assert started.status_code == 200, started.text
+        assert started.json()["manifest"]["public"] is True
+
+    async def test_a_spent_code_is_refused_and_nothing_saved(
+        self, world: World, operator, session_factory
+    ) -> None:
+        await world.install()
+        async with world.harness.client() as client:
+            converted = await client.post(
+                f"{APPS}/github/manifest/conversion",
+                json={"code": "spent", "replace": False},
+                cookies=cookies_for(operator),
+            )
+        assert converted.status_code == 422
+        assert "create the App again" in converted.json()["detail"]
+        assert await _rows(session_factory) == []
+
+    async def test_only_a_github_app_has_a_manifest(
+        self, world: World, operator
+    ) -> None:
+        await world.install()
+        async with world.harness.client() as client:
+            started = await client.post(
+                f"{APPS}/{GOOGLE}/manifest",
+                json={
+                    "redirect_url": "http://127.0.0.1:4100/created",
+                    "only_owner": False,
+                    "name_tag": "a1b2c3",
+                },
+                cookies=cookies_for(operator),
+            )
+        assert started.status_code == 404

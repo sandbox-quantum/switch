@@ -16,7 +16,7 @@ import {
   useMessageScroller,
 } from '../ui/message-scroller';
 import { ChatComposer } from './chat-composer';
-import { Entrance, TypedEntranceSaid, useChatEntrance } from './chat-entrance';
+import { Entrance, TypedEntranceSaid, useChatEntrance, useEntranceHeld } from './chat-entrance';
 import { ChatTimelineView } from './chat-timeline';
 
 /** How often the session behind each agent is looked up again while the chat is open. */
@@ -98,6 +98,7 @@ export const ChatPanel = observer(function ChatPanel({
   const [replyTo, setReplyTo] = useState<ChatMessage | null>(null);
   const lost = timeline.accessLost || chatsStore.removed.has(roomId);
   const entrance = useChatEntrance(roomId);
+  const held = useEntranceHeld();
   const [typedSaid, setTypedSaid] = useState(false);
   const onTypedSaid = useCallback(() => setTypedSaid(true), []);
   // What is under a typed first message waits for it to be said; with no
@@ -200,11 +201,12 @@ export const ChatPanel = observer(function ChatPanel({
                   onReply={setReplyTo}
                   entrance={entrance}
                   disabled={composerDisabled !== null}
+                  direct={chat ? chat.channelType === 'direct' : unsaved !== undefined}
                 />
               </TypedEntranceSaid.Provider>
             )}
             {/* Under the first message, it comes in just after it. */}
-            {timeline.loaded && !typing && (
+            {timeline.loaded && !typing && !(held && entrance.firstAgent) && (
               <Entrance play={entrance.firstAgent} order={entrance.typed ? 0 : 1}>
                 {afterMessages}
               </Entrance>

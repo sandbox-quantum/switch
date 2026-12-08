@@ -106,9 +106,3 @@ export function consoleRunLink(templateId: string, workspaceId: string, origin: 
 export function consoleBuddyLink(workspaceId: string, origin: string): string {
   return consoleLink("buddy", workspaceId, origin, {});
 }
-
-/** The link that opens Switch Console's Templates page, where a template is
- * imported, written or made from a room. */
-export function consoleTemplatesLink(workspaceId: string, origin: string): string {
-  return consoleLink("templates", workspaceId, origin, {});
-}

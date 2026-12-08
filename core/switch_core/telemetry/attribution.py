@@ -14,7 +14,9 @@ Every event carries a `source`, added by the service the way it adds
 
 The person is the signed-in account a request acts for, and is never sent as
 is: the service turns it into the deployment's pseudonym for that person
-(`telemetry/pseudonyms.py`).
+(`telemetry/pseudonyms.py`). Someone acting from a messaging app also carries
+the chat account they acted from, so a person with no Switch account is still
+one person in the counts rather than part of the server.
 
 **Bound to the task that bound it.** A binding is honoured only in the task
 that made it. Work a request hands to a task of its own (a bridge it starts,
@@ -62,6 +64,19 @@ class Attribution:
     source: Source
     # The Switch account id of the person who caused the event, or None.
     person: str | None
+    # The chat account a person caused it from, when they did it on a
+    # messaging app: `chat_account_key`, never the platform's own id. Most
+    # people on a messaging app have no Switch account, and this is how they
+    # are counted at all (`pseudonyms.Pseudonyms.chat_device_id`). Never set
+    # for an app or a bot posting there.
+    chat_account: str | None = None
+
+
+def chat_account_key(bridge_id: str, external_user_id: str) -> str:
+    """The key a chat account is known by in telemetry: the connection it is
+    on and the platform's id for it there, which together name one account
+    and are only ever hashed (`Pseudonyms.chat_device_id`), never sent."""
+    return f"{bridge_id}:{external_user_id}"
 
 
 SYSTEM = Attribution(source="system", person=None)
@@ -94,11 +109,16 @@ def current_attribution() -> Attribution:
 
 
 @contextmanager
-def attributed(source: Source, *, person: str | None) -> Iterator[None]:
+def attributed(
+    source: Source, *, person: str | None, chat_account: str | None = None
+) -> Iterator[None]:
     """Attribute what this task reports inside the block to `source` and
-    `person`."""
+    `person`, and to the chat account they acted from, if they did."""
     token = _binding.set(
-        _Binding(Attribution(source=source, person=person), _current_task())
+        _Binding(
+            Attribution(source=source, person=person, chat_account=chat_account),
+            _current_task(),
+        )
     )
     with restore_unless_finalising(lambda: _binding.reset(token)):
         yield
@@ -121,6 +141,21 @@ def bind_person(person: str) -> None:
     """
     _binding.set(
         _Binding(replace(current_attribution(), person=person), _current_task())
+    )
+
+
+def bind_sender(person: str | None, chat_account: str | None) -> None:
+    """Name who sent the message this task is handling, until the task ends:
+    the Switch account and the chat account (`chat_account_key`) of a
+    person's message arriving from a messaging app, or neither for one that
+    is no person's. Both at once, always, so nothing from a message handled
+    earlier in the task can be left on this one: a chat account reported
+    beside the wrong account is merged into it for good."""
+    _binding.set(
+        _Binding(
+            replace(current_attribution(), person=person, chat_account=chat_account),
+            _current_task(),
+        )
     )
 
 

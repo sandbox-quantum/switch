@@ -681,6 +681,20 @@ SERVICE_TOKEN_REQUESTS = _spec(
     "connector",
     "outcome",
 )
+# A GitHub grant placed again in a way that changed it: moved to another
+# installation, or repositories gone missing or back. `trigger` is reconnect,
+# token, check or sweep; `outcome` the grant's state after it (ok, partial,
+# no_access). A run of partial or no_access after an App change is people
+# reconnecting before the new App was installed where their agents work.
+SERVICE_GRANT_PLACEMENTS = _spec(
+    "switch.service_grants.placements",
+    "sum",
+    "{placement}",
+    "GitHub grants placed again with a change, by trigger and the grant's "
+    "state after it.",
+    "trigger",
+    "outcome",
+)
 
 # ── Process and runtime ──────────────────────────────────────────────────────
 # What an infrastructure agent would report, and there is none deployed. Still
@@ -1434,9 +1448,10 @@ HOSTED_BOXES_BY_IMAGE = _spec(
     "switch.hosted.boxes_by_image",
     "gauge",
     "{box}",
-    "Hosted agents v2 boxes by the image their box container last ran, as "
-    "the digest's first 12 hex characters in `image` (`unknown` when not "
-    "reported), for following an update across boxes. Never which box.",
+    "Hosted agents v2 boxes by the image their box container runs (asleep: "
+    "the one it wakes on), as the digest's first 12 hex characters in "
+    "`image` (`unknown` when not reported), for following an update across "
+    "boxes. Never which box.",
     "image",
 )
 HOSTED_AGENTS_PER_BOX_MAX = _spec(
@@ -1654,6 +1669,7 @@ CATALOGUE: dict[str, MetricSpec] = {
         AGENTS_CONNECTED,
         CONSUMERS_RUNNING,
         SERVICE_TOKEN_REQUESTS,
+        SERVICE_GRANT_PLACEMENTS,
         RUNTIME_MEMORY_RSS,
         RUNTIME_CPU_SECONDS,
         RUNTIME_OPEN_FDS,

@@ -48,6 +48,19 @@ export const UPDATE_CHANNEL = isCanary ? 'v1-canary' : 'v1-stable';
 export const ARTIFACT_PREFIX = isCanary ? 'switch-console-canary' : 'switch-console';
 export const IS_CANARY = isCanary;
 export const IS_DEV = isDev;
+
+// The URL scheme each build is the handler of for the links it makes for
+// itself: the page a browser sign-in ends on offers one back into the app.
+// Stable keeps `switchdash`, the scheme every server and every posted link
+// names. Canary and dev builds each claim one of their own, so that with two
+// installed side by side a link one of them made cannot open the other — every
+// build still claims and accepts `switchdash://` for the links servers make.
+// Mirrored in app-identity.canary.ts (keep in sync).
+export const OWN_DEEPLINK_SCHEME = isCanary
+  ? 'switchdash-canary'
+  : isDev
+    ? 'switchdash-dev'
+    : 'switchdash';
 export const IS_RELEASE_BUILD = isRelease;
 
 // GitHub repo the desktop app publishes releases to / reads auto-updates from.
@@ -82,7 +95,7 @@ export const RELEASE_REPO_NAME = 'switch';
 // run among them, which starts the server with feature flags a stable release
 // may not know yet), so it needs the server canary runs.
 export const STABLE_SWITCH_VERSION = '0.32.1';
-export const CANARY_SWITCH_VERSION = '0.33.0-rc.2';
+export const CANARY_SWITCH_VERSION = '0.33.0-rc.3';
 export const COMPATIBLE_SWITCH_VERSION =
   isCanary || isDev ? CANARY_SWITCH_VERSION : STABLE_SWITCH_VERSION;
 

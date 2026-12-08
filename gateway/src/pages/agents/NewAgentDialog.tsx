@@ -5,6 +5,7 @@ import {
   NewAgentDialog as SharedNewAgentDialog,
   type NewAgentHost,
 } from "@switch-console/chat-ui/components/new-agent-dialog";
+import { deviceRest } from "@switch-console/chat-ui/model/cloud-machine-state";
 import { NO_PROVIDER_PERMISSIONS, type NewAgentFormState } from "@switch-console/chat-ui/model/new-agent-form";
 import { defaultAgentPolicy } from "@switch-console/chat-ui/model/owner-policy";
 import { providerReportSettled } from "@switch-console/chat-ui/model/provider-catalogue";
@@ -17,7 +18,6 @@ import AgentIconPicker from "../../components/AgentIconPicker";
 import { closeUnlessBusy } from "../../components/closeUnlessBusy";
 import { AGENT_NAME_PATTERN, slugifyAgentName } from "../../data/agentNames";
 import { agentPath } from "../../data/agentPaths";
-import { useAuth } from "../../data/AuthContext";
 import {
   fetchAvatarSettings,
   loadAgents,
@@ -25,6 +25,7 @@ import {
   updateAgentCanManageAgents,
 } from "../../data/api";
 import {
+  type CloudMachine,
   type Controller,
   createManagedAgent,
   fetchProviders,
@@ -49,20 +50,29 @@ import {
 } from "../get-started/onboarding";
 import { ConsoleHint } from "../get-started/ConsoleHint";
 import { ProviderIcon } from "../get-started/ProviderIcon";
+import { WEB_SERVER_ID } from "../chats/webServer";
 import AddMachineDialog from "../machines/AddMachineDialog";
 import { useAddressingChoices } from "./addressingChoices";
 
 /** Who can talk to the agent: the control the agent's settings use, with its rule editor. */
 function AddressingChoice({ form, onOpenMessagingApps }: { form: NewAgentFormState; onOpenMessagingApps: () => void }) {
-  const { loadErrors, ...choices } = useAddressingChoices(true);
+  const { loadErrors, rooms, roomGroups, users, agents, unlinkedApps } = useAddressingChoices(true);
   return (
     <>
       <AddressingPolicyControl
         value={form.addressingPolicy}
         onChange={form.setAddressingPolicy}
-        {...choices}
+        rooms={rooms}
+        roomGroups={roomGroups}
+        users={users}
+        agents={agents}
+        unlinkedApps={unlinkedApps}
         onOpenMessagingApps={onOpenMessagingApps}
         inlineLabel={null}
+        notice={null}
+        // The agent is created for whoever creates it, and its owner may let anyone in.
+        canWiden
+        suggestedIndex={null}
       />
       {loadErrors.map((message) => (
         <span key={message} role="alert" className="text-xs text-destructive">
@@ -73,13 +83,15 @@ function AddressingChoice({ form, onOpenMessagingApps }: { form: NewAgentFormSta
   );
 }
 
-function deviceOf(device: Controller): NewAgentDevice {
+/** A device as the form lists it; `cloudMachine` is the person's own, which says whether it rests. */
+function deviceOf(device: Controller, cloudMachine: CloudMachine | null, now: number): NewAgentDevice {
   const cloud = device.kind === "ec2";
   return {
     id: device.id,
     name: deviceName(device),
     cloud,
     online: device.state === "online",
+    rest: cloudMachine ? deviceRest(device, [cloudMachine], now) : null,
     tag: cloud ? "cloud" : device.kind === "console" ? "Switch Console" : "computer",
     icon: cloud ? "cloud" : "server",
     os: device.platform?.os ?? null,
@@ -162,7 +174,6 @@ function NewAgent({
   onAddDevice: () => void;
 }) {
   const navigate = useNavigate();
-  const { capabilities } = useAuth();
   const devices = useOwnDevices();
   // The person's Switch Cloud machine, claimed when they have none; null where the server offers none.
   const hosted = useQuery({
@@ -198,9 +209,10 @@ function NewAgent({
   const providerName = (id: string) => providers.data?.find((each) => each.id === id)?.label ?? id;
 
   const host: NewAgentHost = {
+    serverId: WEB_SERVER_ID,
     cloudOnly,
     cloudNote: <CloudNote onAddDevice={onAddDevice} />,
-    devices: devices.data && (!cloudOnly || cloudMachine) ? controllers.map(deviceOf) : undefined,
+    devices: devices.data && (!cloudOnly || cloudMachine) ? controllers.map((device) => deviceOf(device, cloudMachine, Date.now())) : undefined,
     devicesError: wakeError ?? hosted.error ?? devices.error,
     providers: providers.data?.map((each) => ({ id: each.id, name: each.label, fields: each.advanced_fields })),
     providersError: providers.error,
@@ -252,6 +264,7 @@ function NewAgent({
             provider={provider}
             providerName={providerName(provider)}
             onClose={close}
+            ready={() => Promise.resolve()}
           />
         )
       );
@@ -282,7 +295,7 @@ function NewAgent({
       await updateAgentAddressingPolicy(agentId, addressingPolicy);
       if (canManageAgents) await updateAgentCanManageAgents(agentId, true);
     },
-    openAgent: (agentId) => navigate(agentPath(agentId, capabilities)),
+    openAgent: (agentId) => navigate(agentPath(agentId)),
     startFromTemplate: () => navigate("/templates"),
     addDevice: () => {
       onClose();

@@ -56,6 +56,8 @@ class _FakeProvisioning:
 
 
 class _RecordingAdapter:
+    dm_channel_is_private_channel = False
+
     def __init__(self, calls: list[str]) -> None:
         self._calls = calls
 

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { lstat, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import type { ModelChoice } from '@switch-console/shared/session-v1';
 import {
   type ModelSelection,
@@ -25,6 +25,7 @@ import type {
   TokenUsage,
   TurnOutcome,
 } from '../events';
+import { withinDirectory } from '../host/device-policy';
 import { mcpApprovalContent, toolInputDetail } from '../mcp-approval';
 import { noopLogger, type ProviderLogger } from '../transport/stdio-json-rpc';
 import { mergeUsage } from '../usage';
@@ -168,6 +169,8 @@ interface State {
   /** The Switch extension's path, as Pi names the extension in its errors. */
   extension: string;
   cwd: string;
+  /** Where an attachment may be read from, symbolic links resolved: the working directory and the host's staging directory. */
+  attachmentRoots: string[];
   /** The variables naming the home and application data folders, which `pathScope` reads. */
   pathEnv: Record<string, string>;
   runtimeMode: RuntimeMode;
@@ -237,6 +240,35 @@ function mcpParts(toolName: string): { server: string; tool: string } {
     : { server: rest, tool: rest };
 }
 
+/** A path runs through a symbolic link whose target does not exist, so where it leads cannot be told. */
+class DanglingLinkError extends Error {}
+
+/**
+ * `path` with every symbolic link resolved, as far as it exists: the real path
+ * of its nearest existing ancestor, with the missing rest joined on. A link
+ * whose target is missing is refused rather than taken for a missing file,
+ * since its target could be created anywhere.
+ */
+async function realpathOfNearest(path: string): Promise<string> {
+  const missing: string[] = [];
+  let current = path;
+  for (;;) {
+    try {
+      return join(await realpath(current), ...missing.reverse());
+    } catch (error) {
+      const parent = dirname(current);
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || parent === current) throw error;
+      const entry = await lstat(current).catch((statError: NodeJS.ErrnoException) => {
+        if (statError.code === 'ENOENT') return null;
+        throw statError;
+      });
+      if (entry) throw new DanglingLinkError(`${current} is a symbolic link to nothing.`);
+      missing.push(basename(current));
+      current = parent;
+    }
+  }
+}
+
 /**
  * Pi's own coding agent, driven over its RPC mode (`pi --mode rpc`) with a
  * Switch extension loaded for the session alone. Pi never asks before a tool
@@ -277,6 +309,9 @@ export class PiAdapter implements ProviderAdapter {
     if (this.sessions.has(input.sessionId))
       throw new ProviderSessionError(PROVIDER, input.sessionId, 'session already started');
     const cwd = await realpath(input.cwd);
+    const attachmentRoots = [cwd];
+    if (input.attachmentRoot)
+      attachmentRoots.push(await realpathOfNearest(resolve(input.attachmentRoot)));
     let mcpServers: ReturnType<typeof piMcpServers>;
     try {
       mcpServers = piMcpServers(input.mcpServers);
@@ -322,6 +357,7 @@ export class PiAdapter implements ProviderAdapter {
       removal: null,
       extension,
       cwd,
+      attachmentRoots,
       pathEnv: Object.fromEntries(
         PATH_ENV.flatMap((name) => (input.env[name] ? [[name, input.env[name]]] : []))
       ),
@@ -386,6 +422,9 @@ export class PiAdapter implements ProviderAdapter {
 
   async sendTurn(input: ProviderSendTurnInput): Promise<ProviderTurnStartResult> {
     const state = this.require(input.sessionId);
+    for (const attachment of input.attachments ?? []) {
+      await this.resolveAttachmentPath(state, attachment.path);
+    }
     state.queue.push(input);
     if (!state.turn) this.drain(state);
     return { turnId: input.turnId };
@@ -529,18 +568,49 @@ export class PiAdapter implements ProviderAdapter {
     });
   }
 
+  private async resolveAttachmentPath(state: State, attachmentPath: string): Promise<string> {
+    if (!attachmentPath || typeof attachmentPath !== 'string' || attachmentPath.includes('\0')) {
+      throw new ProviderSessionError(
+        this.provider,
+        state.id,
+        `Invalid attachment path: ${String(attachmentPath)}`
+      );
+    }
+    let real: string;
+    try {
+      real = await realpathOfNearest(resolve(state.cwd, attachmentPath));
+    } catch (error) {
+      if (!(error instanceof DanglingLinkError)) throw error;
+      throw new ProviderSessionError(
+        this.provider,
+        state.id,
+        `Attachment path '${attachmentPath}' leads through a symbolic link to nothing.`,
+        { cause: error }
+      );
+    }
+    if (!state.attachmentRoots.some((root) => withinDirectory(root, real))) {
+      throw new ProviderSessionError(
+        this.provider,
+        state.id,
+        `Attachment path '${attachmentPath}' is outside the session workspace and its staged attachments.`
+      );
+    }
+    return real;
+  }
+
   private async prompt(state: State, input: ProviderSendTurnInput): Promise<void> {
     if (input.model) await this.selectModel(state, input.model);
     const images: Array<{ type: 'image'; data: string; mimeType: string }> = [];
     const files: string[] = [];
     for (const attachment of input.attachments ?? []) {
+      const path = await this.resolveAttachmentPath(state, attachment.path);
       if (attachment.mimeType.startsWith('image/'))
         images.push({
           type: 'image',
-          data: (await readFile(attachment.path)).toString('base64'),
+          data: (await readFile(path)).toString('base64'),
           mimeType: attachment.mimeType,
         });
-      else files.push(attachment.path);
+      else files.push(path);
     }
     const message = files.length
       ? `${input.text}\n\nAttached files:\n${files.map((path) => `- ${path}`).join('\n')}`

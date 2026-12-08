@@ -26,6 +26,7 @@ from switch_core.accounts.deletion import (
     AccountDeletionWaiting,
     Workspace,
 )
+from switch_core.accounts.own_organizations import OwnOrganizationsDeletion
 from switch_core.box_cluster import box_cluster_on
 from switch_core.bridges.agent.protocol.agent_core import AgentCore
 from switch_core.bridges.collaboration.lifecycle_service import (
@@ -142,6 +143,7 @@ from switch_core.gateway.schemas import (
     LinkedIdentity,
     LoginRequest,
     OidcLoginOptionView,
+    OwnOrganizationOut,
     PendingIdentity,
     ServerDeclaration,
     SessionStateResponse,
@@ -207,6 +209,10 @@ async def _withdraw_unchecked(
     if slot is not None and slot.running is not None:
         return
     try:
+        # Cancelled while it read the account: that read is dropped, and
+        # the refund starts a transaction of its own.
+        if session.in_transaction():
+            await asyncio.shield(session.rollback())
         await asyncio.shield(attempt.withdrawn(session))
     except Exception:
         logger.warning(
@@ -287,11 +293,11 @@ async def login(
         raise HTTPException(status_code=403, detail="Password login is disabled")
 
     attempt = await admit_login(session, config, req.email, request)
-    user = await user_store.get_by_email(session, req.email)
-    # One connection at a time, and none held across bcrypt.
-    await session.commit()
     taken: PasswordCheckSlot | None = None
     try:
+        user = await user_store.get_by_email(session, req.email)
+        # One connection at a time, and none held across bcrypt.
+        await session.commit()
         async with password_check_slot(config) as slot:
             taken = slot
             matched = await password_matches_off_loop(user, req.password, slot)
@@ -750,8 +756,7 @@ async def auth_config(
     return AuthConfigResponse(
         password_login_enabled=config.gateway_password_login_enabled,
         signup_enabled=config.gateway_signup_joins_tenant_zero,
-        web_signup_enabled=config.gateway_signup_open
-        and config.gateway_onboarding_enabled,
+        web_signup_enabled=config.gateway_signup_open and config.hosted_agents_enabled,
         test_account_reset_enabled=config.gateway_allow_test_account_reset,
         oidc_enabled=config.gateway_sso_enabled,
         oidc_provider_label=config.gateway_oidc_provider_label,
@@ -760,6 +765,10 @@ async def auth_config(
             for option in config.gateway_oidc_login_options
         ],
         oidc_browser_handoff=config.gateway_sso_enabled,
+        oidc_sign_up_screen=config.gateway_workos_sign_in,
+        sign_in_provider=(
+            config.gateway_sign_in_provider if config.gateway_sso_enabled else None
+        ),
         signup_mode=config.gateway_signup_mode,
         telemetry_enabled=_telemetry_enabled(),
         deployment_kind=config.deployment_kind,
@@ -1025,11 +1034,22 @@ async def check_my_account_deletion(
             machines=notice.boxes,
             moved_recently=moved_recently,
         )
+    own = _own_organizations_deletion(request, session_factory, deletion)
+    organizations = await own.own_organizations(user.id)
     return AccountDeletionCheck(
-        refusal=await deletion.refusal(session, user, workspaces),
+        refusal=await own.refusal(session, user, workspaces, with_organizations=False),
         machine=machine,
         machines=notice.boxes,
         moved_recently=moved_recently,
+        organizations=[
+            OwnOrganizationOut(id=o.id, name=o.name, workspaces=o.workspaces)
+            for o in organizations
+        ],
+        refusal_with_organizations=(
+            await own.refusal(session, user, workspaces, with_organizations=True)
+            if organizations
+            else None
+        ),
     )
 
 
@@ -1101,7 +1121,11 @@ async def delete_my_account(
     workspaces = await _workspaces_to_delete(
         deletion, session_factory, user_store, user.id
     )
-    reason = await deletion.refusal(session, user, workspaces)
+    own = _own_organizations_deletion(request, session_factory, deletion)
+    with_organizations = req.delete_organizations
+    reason = await own.refusal(
+        session, user, workspaces, with_organizations=with_organizations
+    )
     if reason is not None:
         raise HTTPException(status_code=409, detail=reason)
     # The checks only read. Their transaction ends here, so the connection is
@@ -1127,9 +1151,16 @@ async def delete_my_account(
     )
     await _end_identity_sessions_before_deleting(identity_sessions, user.id, here)
     try:
-        changes = await deletion.delete(session, user, workspaces, actor_id=user.id)
+        changes = await own.delete(
+            session,
+            user,
+            workspaces,
+            with_organizations=with_organizations,
+            actor_id=user.id,
+        )
     except AccountDeletionWaiting as waiting:
-        # Still removing the cloud machine: nothing of the account has gone.
+        # Still removing the cloud machine, or a purge waiting on what lives
+        # outside Switch: nothing of the account has gone.
         if not progress:
             raise HTTPException(status_code=409, detail=str(waiting)) from None
         return DeleteAccountProgress(
@@ -1436,6 +1467,19 @@ def _account_deletion(
         admin_email=config.gateway_admin_email,
         admin_notices=notices,
         machines=request.app.state.organization_purge,
+    )
+
+
+def _own_organizations_deletion(
+    request: Request,
+    session_factory: async_sessionmaker[AsyncSession],
+    deletion: AccountDeletion,
+) -> OwnOrganizationsDeletion:
+    return OwnOrganizationsDeletion(
+        session_factory=session_factory,
+        purge=request.app.state.organization_purge,
+        deletion=deletion,
+        outside=request.app.state.outside_switch,
     )
 
 

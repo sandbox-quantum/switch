@@ -349,6 +349,7 @@ async def test_a_stop_press_goes_in_under_the_shared_action_id() -> None:
             action_id=INTERRUPT_ACTION,
             value=RUNNING_TURN,
             message_ref=f"{CHANNEL_ID}:{STATUS_MESSAGE_ID}",
+            interaction_id="9001",
         )
     ]
 

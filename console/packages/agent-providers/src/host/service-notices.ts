@@ -49,6 +49,30 @@ export function ungrantedRepositoryNotice(
     : `${repository} is not in this agent's ${name} grant, so git and gh have no ${name} access to it.`;
 }
 
+const MISSING_REASONS: Record<string, string> = {
+  not_in_installation: "the GitHub App's installation doesn't include it",
+  app_not_installed: "the GitHub App isn't installed on its account",
+  sso_hidden: "its organization's single sign-on isn't authorized",
+  suspended: "the GitHub App's installation on its account is suspended",
+  other_account: "the App reaches it through another account than the grant's other repositories",
+  not_writable: 'its owner can no longer push to it',
+  unreachable: 'GitHub no longer shows it to its owner',
+};
+
+/**
+ * The notice for a repository the agent's grant chose but its token does not
+ * reach now: unlike one never granted, its owner can fix it in Switch.
+ */
+export function missingRepositoryNotice(
+  service: string,
+  repository: string,
+  reason: string | null
+): string {
+  const name = serviceName(service);
+  const why = reason !== null && reason in MISSING_REASONS ? ` (${MISSING_REASONS[reason]})` : '';
+  return `${repository} is in this agent's ${name} grant, but Switch can't reach it now${why}, so git and gh have no ${name} access to it. The agent's owner can fix it on ${name}'s page in Switch, under Connectors.`;
+}
+
 /** The notice for a service the session could not get through Switch; `fallback` as above. */
 export function serviceFallbackNotice(service: string, reason: string, fallback: boolean): string {
   const name = serviceName(service);

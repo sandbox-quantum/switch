@@ -24,6 +24,7 @@ from switch_core.bridges.collaboration.models import (
     PrivateChannelBindRefused,
     RetireOutcome,
 )
+from switch_core.channel_links import channel_deeplink
 from switch_core.chats import is_console_chat, people_are_members
 from switch_core.clients.client_lifecycle_service import ClientLifecycleService
 from switch_core.config import SwitchConfig
@@ -47,7 +48,6 @@ from switch_core.decision.room import (
     set_auto_route_on,
 )
 from switch_core.decision.settings import DecisionAvailability
-from switch_core.feature_flags import SWITCH_BUDDY
 from switch_core.gateway.auth import (
     authorize_room,
     decide_room_action,
@@ -166,6 +166,7 @@ from switch_core.template_runs import (
     NewAgentPlan,
     RunUndone,
     TemplateAgents,
+    one_buddy_per_person,
     opening_rooms_as_made,
     room_ids_of,
 )
@@ -174,8 +175,6 @@ from switch_core.template_v2 import is_v2_text
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
-# Mounted only with the `decision_routing` flag on (`gateway/app.py`): a
-# server without auto-route has no such setting to change.
 auto_route_router = APIRouter()
 
 
@@ -231,21 +230,11 @@ async def _require_member_change(
 
 
 async def _external_channel_url(room: Room) -> str | None:
-    """Native deeplink to open the room's external channel in the messaging
-    app, built by the live collaboration adapter. None when not bridged, the
-    bridge isn't running, or the platform has no such scheme."""
+    """The room's channel deeplink (`channel_links.channel_deeplink`); None,
+    without asking any bridge, for a room on none."""
     if not room.bridge_id or not room.external_channel_id:
         return None
-    adapter = get_collab_lifecycle().get_adapter(room.bridge_id)
-    if adapter is None:
-        return None
-    try:
-        return await adapter.channel_deeplink(room.external_channel_id)
-    except Exception:
-        logger.warning(
-            "Failed to build channel deeplink for room %s", room.id, exc_info=True
-        )
-        return None
+    return await channel_deeplink(get_collab_lifecycle(), room)
 
 
 def _channel_on_delete(room: Room, bridge_type: str | None) -> ChannelRetirement | None:
@@ -325,9 +314,7 @@ async def _build_room_detail(
             if uid not in taken
         ]
     routing = await room_routing_state(session, decisions, room)
-    auto_route = (
-        _auto_route_detail(auto_route_from(routing)) if decisions.enabled else None
-    )
+    auto_route = _auto_route_detail(auto_route_from(routing))
     # Not held across the deeplink, which can ask the platform on a cache miss.
     await session.commit()
     external_channel_url = await _external_channel_url(room)
@@ -751,6 +738,8 @@ async def create_room_from_yaml(
         )
         parsed = await rooms_yaml.read_template(text, inputs=inputs, builtins=builtins)
         await rooms_yaml.check_entity_params(parsed, reader=reader)
+        await rooms_yaml.check_bridges(parsed, creator=builtins["$creator"])
+        await rooms_yaml.check_invites(parsed, user_id=user.id, agent_id=None)
         if isinstance(parsed.spec, GroupSpec):
             return await rooms_yaml.provision_group(
                 parsed.spec,
@@ -932,6 +921,9 @@ async def run_template_document(
 
     The agents a run of a known template creates are recorded as its
     install (``template_installs``), so a later revision can update them.
+    A run of switch-buddy's template by someone who already has a
+    switch-buddy in the workspace is refused: 409 ``agents_not_created`` with
+    the problem ``buddy_exists``, naming it (``one_buddy_per_person``).
     A successful run of a template named by ``template_id``, with that
     template's own document, is counted for the catalogue here, for the
     caller, so the run Switch Console reports after it is not counted again
@@ -940,16 +932,12 @@ async def run_template_document(
     """
     loaded = (
         await readable_template(
-            body.template_id, session, template_store, user, is_admin, config
+            body.template_id, session, template_store, user, is_admin
         )
         if body.template_id is not None
         else None
     )
-    source = vouched_source(
-        body.template,
-        loaded,
-        switch_buddy=config.feature_flags[SWITCH_BUDDY],
-    )
+    source = vouched_source(body.template, loaded)
     inputs = body.inputs or {}
     try:
         if is_v2_text(body.template):
@@ -989,32 +977,43 @@ async def run_template_document(
         raise HTTPException(status_code=409, detail=str(e)) from e
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
-    with making_from_template(None if source is None else source.template_id):
-        result = await _run_as_person(
-            rooms_yaml,
-            protocol,
-            user,
-            is_admin,
-            plans=plan.new_agents,
-            document=plan.document,
-            inputs=plan.inputs or None,
-            template_name=body.template_name,
-            room_addressing=plan.room_addressing,
-        )
-    if source is not None and isinstance(result, dict):
-        await record_install(
+    template_id = None if source is None else source.template_id
+    try:
+        async with one_buddy_per_person(
             protocol.session_factory,
             require_tenant_id(),
-            owner_id=user.id,
-            source=source,
-            document=body.template,
-            inputs=inputs,
-            builtins=builtins,
-            plans=plan.new_agents,
-            created=result["created_agents"],
-            telemetry=protocol.telemetry,
-            created_by_kind="user",
-        )
+            user.id,
+            template_id,
+            plan.new_agents,
+        ):
+            with making_from_template(template_id):
+                result = await _run_as_person(
+                    rooms_yaml,
+                    protocol,
+                    user,
+                    is_admin,
+                    plans=plan.new_agents,
+                    document=plan.document,
+                    inputs=plan.inputs or None,
+                    template_name=body.template_name,
+                    room_addressing=plan.room_addressing,
+                )
+            if source is not None and isinstance(result, dict):
+                await record_install(
+                    protocol.session_factory,
+                    require_tenant_id(),
+                    owner_id=user.id,
+                    source=source,
+                    document=body.template,
+                    inputs=inputs,
+                    builtins=builtins,
+                    plans=plan.new_agents,
+                    created=result["created_agents"],
+                    telemetry=protocol.telemetry,
+                    created_by_kind="user",
+                )
+    except AgentsNotCreated as error:
+        return _refused_run(error)
     if isinstance(result, dict):
         report_template_run(
             protocol.telemetry,
@@ -1709,7 +1708,7 @@ async def post_room_users(
         session, room_store, room_id, principal, "add_person", owns_target=False
     )
     try:
-        await room_service.add_users_to_room(room_id, req.user_names, via="person")
+        await room_service.add_users_to_room(room_id, req.user_names)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     await session.commit()

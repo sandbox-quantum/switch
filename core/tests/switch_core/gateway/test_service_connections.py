@@ -148,14 +148,14 @@ class TestConnections:
         assert entries["atlassian"]["mcp_urls"] == ["https://mcp.atlassian.com/v2/mcp"]
         # No workspace switch on this server: nobody decided, it reads as on.
         assert (github["organization_locked"], github["decided_by"]) == (False, None)
-        monday = entries["monday"]
-        assert (monday["pass_through"], monday["token_lifetime"]) == (False, None)
-        assert monday["configured"] is False
-        assert monday["unavailable_code"] == "coming_soon"
-        assert monday["enabled"] is False
-        assert monday["connectable"] is False
-        assert monday["status"] == "not_connected"
-        assert (monday["method"], monday["choices"]) == (None, None)
+        clickup = entries["clickup"]
+        assert (clickup["pass_through"], clickup["token_lifetime"]) == (False, None)
+        assert clickup["configured"] is False
+        assert clickup["unavailable_code"] == "coming_soon"
+        assert clickup["enabled"] is False
+        assert clickup["connectable"] is False
+        assert clickup["status"] == "not_connected"
+        assert (clickup["method"], clickup["choices"]) == (None, None)
         atlassian = entries["atlassian"]
         assert (atlassian["pass_through"], atlassian["token_lifetime"]) == (
             True,
@@ -164,7 +164,7 @@ class TestConnections:
         assert atlassian["loopback_ports"] == [39231, 39232, 39233, 39234, 39235]
         # Their own connection is theirs to disconnect; there is nothing to
         # disconnect where they have none.
-        assert (github["can_revoke"], monday["can_revoke"]) == (True, False)
+        assert (github["can_revoke"], clickup["can_revoke"]) == (True, False)
         assert atlassian["agent_access_note"] is None
         assert "hour after each sign-in" in entries["sentry"]["agent_access_note"]
 
@@ -335,11 +335,11 @@ class TestGrants:
         owner = await add_member(harness.session_factory, "ada")
         agent_id, _ = await agent_with_key(harness.session_factory, owner, "builder")
 
-        monday = await _put(harness, owner, agent_id, {"resources": {}}, "monday")
+        clickup = await _put(harness, owner, agent_id, {"resources": {}}, "clickup")
         unknown = await _put(harness, owner, agent_id, {"resources": {}}, "nowhere")
 
-        assert monday.status_code == 422
-        assert monday.json()["detail"] == "Not available yet."
+        assert clickup.status_code == 422
+        assert clickup.json()["detail"] == "Not available yet."
         assert unknown.status_code == 404
 
     async def test_tools_and_resources_outside_the_grant(
@@ -581,7 +581,6 @@ class TestWorkspaceSwitch:
     async def test_the_list_says_which_services_the_workspace_has_on(
         self, gated: Harness
     ) -> None:
-        await services_on_by_default(gated.session_factory)
         owner = await add_member(gated.session_factory, "ada")
         await connect(gated.session_factory, owner.id, consent="read")
         await _switch_off(gated, "datadog", owner.id)
@@ -598,9 +597,10 @@ class TestWorkspaceSwitch:
         assert entries["github"]["consent"] == "read"
         assert entries["atlassian"]["consent"] is None
 
-    async def test_a_new_workspace_reads_every_service_off_until_one_is_switched_on(
+    async def test_off_by_default_every_service_reads_off_until_one_is_switched_on(
         self, gated: Harness
     ) -> None:
+        await services_on_by_default(gated.session_factory, False)
         owner = await add_member(gated.session_factory, "ada")
         assert all(
             entry["workspace_enabled"] is False
@@ -769,7 +769,7 @@ class TestYourAgents:
         response = await _agents(harness, member)
         assert (response.status_code, response.json()) == (200, [])
 
-    @pytest.mark.parametrize("service", ["nowhere", "monday"])
+    @pytest.mark.parametrize("service", ["nowhere", "clickup"])
     async def test_an_unknown_or_placeholder_service_is_not_found(
         self, harness: Harness, service: str
     ) -> None:

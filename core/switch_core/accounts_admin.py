@@ -826,7 +826,6 @@ async def deletion_services(
             keyring=config.keyring,
             public_url=config.gateway_public_url,
             server_name=config.id_server_name,
-            redirects=config.service_sign_in_redirect,
         )
         connector_apps = build_connector_apps(
             config,
@@ -835,13 +834,9 @@ async def deletion_services(
             registration=registration,
         )
         await connector_apps.load()
-        organization_apps = (
-            OrganizationApps(
-                apps=connector_apps,
-                store=OrganizationAppCredentialStore(config.keyring),
-            )
-            if config.organization_connector_apps_enabled
-            else None
+        organization_apps = OrganizationApps(
+            apps=connector_apps,
+            store=OrganizationAppCredentialStore(config.keyring),
         )
         broker = build_service_broker(
             config,

@@ -1,7 +1,8 @@
 import { useEffect } from "react";
 import { Navigate, useLocation } from "react-router";
 import { useAuth } from "../../data/AuthContext";
-import { inviteTokenFromHash, storePendingEmailConfirmation } from "../../data/sessionState";
+import { inviteTokenFromHash } from "@switch-console/chat-ui/model/invite-link";
+import { storePendingEmailConfirmation } from "../../data/sessionState";
 
 /** `/confirm-email#token=…`: keep the token for this tab and carry on, as
  * `InviteCapture` does. Signed out, that is the login page, and the token

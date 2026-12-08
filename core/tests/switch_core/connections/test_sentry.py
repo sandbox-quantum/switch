@@ -255,6 +255,7 @@ async def _signed_in(session_factory, *, expires_in: float):
             tool_mode="deny",
             tools=[],
             resources={},
+            chosen_resources={},
             account_id="123",
             created_by=owner.id,
         )
@@ -302,7 +303,9 @@ async def test_a_sentry_flow_cannot_fall_back_to_read_consent(session_factory):
     async with session_factory() as session:
         owner = await _user(session, "sentry-owner")
         await session.commit()
-    flows = ServiceFlows(None, {}, SignInFlows(session_factory, TEST_KEYRING))
+    flows = ServiceFlows(
+        None, {}, SignInFlows(session_factory, TEST_KEYRING), "auto", frozenset()
+    )
     flow = await flows.start(
         definition=SENTRY,
         tenant_id=TENANT_ZERO_ID,

@@ -131,6 +131,11 @@ export type OwnedMachine = ManagedMachine & {
    * registered one. Never this computer, whose controller keeps none.
    */
   acceptsLogins: boolean;
+  /**
+   * Its controller signs a provider in through a browser on the machine (the
+   * server's `browser_sign_in`); null from a server too old to say.
+   */
+  browserSignIn: boolean | null;
   /** The owner's Switch Cloud machine, offered as "Switch Cloud" rather than by name. */
   cloud: boolean;
   /**

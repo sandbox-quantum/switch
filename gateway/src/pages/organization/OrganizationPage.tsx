@@ -9,7 +9,7 @@ import {
 } from "../../data/api";
 import { useAuth } from "../../data/AuthContext";
 import { announceOrganizationRenamed } from "../../data/organizationEvents";
-import { normalizedOrgName, orgNameProblem } from "../../data/orgName";
+import { normalizedOrgName, orgNameProblem } from "@switch-console/chat-ui/model/org-name";
 import EditableField from "../../components/EditableField";
 import SuccessSnackbar from "../../components/SuccessSnackbar";
 import { useLoad } from "../workspace/useLoad";

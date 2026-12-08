@@ -111,7 +111,6 @@ function Devices({
     userId: user.id,
     devices: data.devices,
     label,
-    capabilities,
     showOwner,
     setNotice,
     refresh,
@@ -341,6 +340,7 @@ function Devices({
           />
           <ManagedAgentsTable
             rows={agentRows}
+            restOf={data.restOf}
             showOwner={showOwner}
             providerLabel={label}
             actionsFor={agentActions}

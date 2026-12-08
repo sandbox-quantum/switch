@@ -110,7 +110,7 @@ class SlackRoom:
             _event_for_external_post=_event_for_external_post,
             _handle_text_answer=_nothing,
             _repair_placeholder_username=_nothing,
-            _maybe_guide_self_mention=_nothing,
+            _self_mention_to_buddy=_nothing,
             _trust_client=NullTrustClient(),
             _session_factory=world.session_factory,
             _room_tenant=AsyncMock(return_value="tenant-1"),

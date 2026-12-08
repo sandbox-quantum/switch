@@ -19,6 +19,9 @@ const serverById = vi.hoisted(() => vi.fn());
 const listJoinDomains = vi.hoisted(() => vi.fn());
 const addJoinDomain = vi.hoisted(() => vi.fn());
 const removeJoinDomain = vi.hoisted(() => vi.fn());
+const inviteWay = vi.hoisted(() => vi.fn());
+const inviteToOrganization = vi.hoisted(() => vi.fn());
+const openServerPage = vi.hoisted(() => vi.fn());
 
 vi.hoisted(() => {
   window.electronAPI ??= {
@@ -37,6 +40,8 @@ vi.mock('@renderer/lib/ipc', () => ({
       listJoinDomains,
       addJoinDomain,
       removeJoinDomain,
+      inviteWay,
+      inviteToOrganization,
     },
   },
   events: { on: () => () => {}, emit: () => {} },
@@ -50,10 +55,13 @@ vi.mock('@renderer/features/switch-servers/switch-servers-store', () => ({
   switchServersStore: { serverById },
 }));
 
+vi.mock('@renderer/features/switch-servers/open-server-page', () => ({ openServerPage }));
+
 import { Dialog } from '@switch-console/chat-ui/primitives/dialog';
 import { InvitePeopleModal } from '@renderer/features/workspaces/invite-people-modal';
 import { modalStore } from '@renderer/lib/modal/modal-store';
 import { administersWorkspace } from '@shared/core/workspaces/workspaces';
+import { RpcError } from '@shared/lib/ipc/rpc-error';
 
 const onClose = vi.fn();
 
@@ -99,6 +107,9 @@ beforeEach(() => {
   listJoinDomains.mockReset().mockResolvedValue({ kind: 'unsupported' });
   addJoinDomain.mockReset().mockResolvedValue(undefined);
   removeJoinDomain.mockReset().mockResolvedValue(undefined);
+  inviteWay.mockReset().mockResolvedValue({ kind: 'links' });
+  inviteToOrganization.mockReset();
+  openServerPage.mockReset().mockResolvedValue(undefined);
   onClose.mockReset();
   modalStore.closeGuardActive = false;
 });
@@ -540,5 +551,140 @@ describe('joining by e-mail domain', () => {
     await render();
 
     expect(section()).toBeNull();
+  });
+});
+
+describe('where the organization keeps its members in the shared account', () => {
+  const ORGANIZATION = {
+    id: 'org-1',
+    name: 'Acme Corp',
+    administers: true,
+    directoryTakesChanges: true,
+  };
+
+  function directory(overrides: Partial<typeof ORGANIZATION> = {}) {
+    inviteWay.mockResolvedValue({
+      kind: 'directory',
+      organization: { ...ORGANIZATION, ...overrides },
+    });
+  }
+
+  beforeEach(() => {
+    serverById.mockReturnValue({
+      ...server(false, null),
+      url: 'https://switch.example.com',
+      dashboardUrl: null,
+    });
+  });
+
+  it('invites by e-mail only, to the organization, with no link and none of the links’ list', async () => {
+    directory();
+    const el = await render();
+
+    expect(el.textContent).toContain('Invite users to Acme Corp');
+    expect(el.querySelector('#invite-organization-email')).not.toBeNull();
+    expect(el.textContent).not.toContain('Get a shareable link');
+    expect(el.textContent).not.toContain('Invitations');
+    expect(el.textContent).not.toContain('email domains');
+    expect(listInvitations).not.toHaveBeenCalled();
+    expect(listJoinDomains).not.toHaveBeenCalled();
+    // Named as the dashboard and Switch Trust name them.
+    expect(el.querySelector('[aria-label="Role"]')!.textContent).toContain('Viewer');
+  });
+
+  it('has the shared account e-mail each address, and says who was e-mailed', async () => {
+    directory();
+    inviteToOrganization.mockResolvedValue({});
+    const el = await render();
+
+    await type(
+      el.querySelector<HTMLInputElement>('#invite-organization-email')!,
+      'ada@example.com bo@example.com'
+    );
+    await act(async () => button(el, 'Send invites').click());
+    await settle();
+
+    expect(inviteToOrganization.mock.calls.map(([input]) => input)).toEqual([
+      { workspaceId: 'ws-1', email: 'ada@example.com', role: 'member' },
+      { workspaceId: 'ws-1', email: 'bo@example.com', role: 'member' },
+    ]);
+    expect(el.textContent).toContain(
+      'Invites emailed to 2 people: ada@example.com, bo@example.com'
+    );
+    expect(createInvitation).not.toHaveBeenCalled();
+    expect(el.textContent).not.toContain('Copy link');
+  });
+
+  it('stays on the form, saying why, when nothing was sent', async () => {
+    directory();
+    inviteToOrganization.mockRejectedValue(new Error('That address already has an invitation.'));
+    const el = await render();
+
+    await type(
+      el.querySelector<HTMLInputElement>('#invite-organization-email')!,
+      'ada@example.com'
+    );
+    await act(async () => button(el, 'Send invite').click());
+    await settle();
+
+    expect(el.textContent).toContain('That address already has an invitation.');
+    expect(el.querySelector('#invite-organization-email')).not.toBeNull();
+  });
+
+  it('offers the web dashboard when the shared account asks for a fresh sign-in', async () => {
+    directory();
+    inviteToOrganization.mockRejectedValue(
+      new RpcError({
+        __switchConsoleRpcError: true,
+        message: 'Sign in again to invite people. Nothing was changed.',
+        code: 'DirectorySignInRequiredError',
+      })
+    );
+    const el = await render();
+
+    await type(
+      el.querySelector<HTMLInputElement>('#invite-organization-email')!,
+      'ada@example.com'
+    );
+    await act(async () => button(el, 'Send invite').click());
+    await settle();
+
+    expect(el.textContent).toContain('Sign in again to invite people.');
+    // The address waits in the box for after that sign-in.
+    expect(el.querySelectorAll('[data-testid="invite-email-chip"]')).toHaveLength(1);
+    await act(async () => button(el, 'Invite from the web dashboard').click());
+    expect(openServerPage).toHaveBeenCalledWith(
+      'srv-1',
+      'https://switch.example.com/settings/org/users?workspace=t1'
+    );
+  });
+
+  it('tells anyone but an Org Admin who invites, rather than offering a form', async () => {
+    directory({ administers: false });
+    const el = await render();
+
+    expect(el.textContent).toContain('Ask an admin of your organization to invite them.');
+    expect(el.querySelector('#invite-organization-email')).toBeNull();
+  });
+
+  it('says where people are added when Switch cannot make the change there', async () => {
+    directory({ directoryTakesChanges: false });
+    const el = await render();
+
+    expect(el.textContent).toContain('Add people and make someone an organization admin there');
+    expect(el.querySelector('#invite-organization-email')).toBeNull();
+  });
+
+  it('says so, and offers to ask again, when the server could not be asked', async () => {
+    inviteWay.mockRejectedValueOnce(new Error('Switch is unreachable.'));
+    const el = await render();
+
+    expect(el.textContent).toContain('Switch is unreachable.');
+    inviteWay.mockResolvedValue({ kind: 'links' });
+    listInvitations.mockResolvedValue({ invitations: [], emailEnabled: true });
+    await act(async () => button(el, 'Try again').click());
+    await settle();
+
+    expect(el.querySelector('#invite-people-email')).not.toBeNull();
   });
 });

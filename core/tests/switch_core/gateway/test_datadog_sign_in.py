@@ -75,7 +75,7 @@ def _world(
     *,
     public_url: str | None,
     named: RedirectMode | None,
-    allow_non_expiring_keys: bool = False,
+    allow_non_expiring_keys: bool | frozenset[str] = False,
 ) -> World:
     """The server as `main` builds it for Datadog: its adapter from the
     registry, the way back the server names, whether it allows keys that
@@ -93,7 +93,6 @@ def _world(
             keyring=TEST_KEYRING,
             public_url=public_url,
             server_name="switch.local",
-            redirects=redirects,
         ),
     )
     assert isinstance(adapter, OAuthAdapter)
@@ -114,7 +113,11 @@ def _world(
     harness = build_harness(session_factory)
     harness.gateway_app.state.service_broker = broker
     harness.gateway_app.state.service_flows = ServiceFlows(
-        public_url, redirects, SignInFlows(session_factory, TEST_KEYRING)
+        public_url,
+        redirects,
+        SignInFlows(session_factory, TEST_KEYRING),
+        "auto",
+        frozenset(),
     )
     harness.gateway_app.include_router(service_connections_router)
     harness.gateway_app.include_router(service_flows_router)
@@ -207,6 +210,7 @@ async def _grant(session: AsyncSession, owner: User, account_id: str) -> Agent:
         tool_mode="deny",
         tools=[],
         resources={},
+        chosen_resources={},
         account_id=account_id,
         created_by=owner.id,
     )
@@ -523,10 +527,7 @@ class TestUse:
         assert entries["github"]["sign_in_choices"] is None
 
 
-NEVER_EXPIRES = (
-    "Datadog keys do not expire and only Datadog can revoke them, so Switch "
-    "does not hand them to agents."
-)
+NEVER_EXPIRES = "Datadog keys never expire, and this Switch server doesn't allow those."
 
 
 CONNECTED_BEFORE = "Datadog was connected before it asked for a site."

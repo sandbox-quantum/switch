@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { MemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Me } from "../../data/api";
 import { useAuth } from "../../data/AuthContext";
@@ -9,7 +10,6 @@ vi.mock("../../data/AuthContext", () => ({ useAuth: vi.fn() }));
 
 const auth = {
   logout: vi.fn(async () => {}),
-  logoutEverywhere: vi.fn(async () => {}),
   recheck: vi.fn(async () => {}),
   finishSignOut: vi.fn(),
 };
@@ -93,13 +93,12 @@ describe("Your account", () => {
     signedIn();
     answer({ "GET /auth/me": me() });
     render(<AccountPage />);
-    const signOutEverywhere = await screen.findByRole("button", { name: "Sign out of all devices" });
-    const row = signOutEverywhere.parentElement as HTMLElement;
-    expect(within(row).getByRole("button", { name: "Sign out" })).toBeTruthy();
+    const signOut = await screen.findByRole("button", { name: "Sign out" });
+    const row = signOut.parentElement as HTMLElement;
     expect(getComputedStyle(row).flexWrap).toBe("wrap");
     expect(getComputedStyle(row).flexShrink).toBe("0");
     expect(getComputedStyle(row).maxWidth).toBe("100%");
-    expect(getComputedStyle(signOutEverywhere).whiteSpace).toBe("nowrap");
+    expect(getComputedStyle(signOut).whiteSpace).toBe("nowrap");
     // The text gives way to the buttons only down to about 320px; then they
     // drop below it rather than squeezing it a word to a line.
     expect(getComputedStyle(row.previousElementSibling as HTMLElement).flexBasis).toBe("320px");
@@ -152,49 +151,14 @@ describe("Your account", () => {
     expect(auth.recheck).not.toHaveBeenCalled();
   });
 
-  it("signs out of this browser, holding both buttons while it does", async () => {
+  it("signs out of this browser, and offers no sign-out of every device", async () => {
     signedIn();
     answer({ "GET /auth/me": me() });
     render(<AccountPage />);
     const card = within(await screen.findByRole("region", { name: "Sign out" }));
     fireEvent.click(card.getByRole("button", { name: "Sign out" }));
     expect(auth.logout).toHaveBeenCalledTimes(1);
-    expect(
-      (card.getByRole("button", { name: "Sign out of all devices" }) as HTMLButtonElement).disabled,
-    ).toBe(true);
-    fireEvent.click(card.getByRole("button", { name: "Sign out of all devices" }));
-    expect(auth.logoutEverywhere).not.toHaveBeenCalled();
-  });
-
-  it("signs out of every device", async () => {
-    signedIn();
-    answer({ "GET /auth/me": me() });
-    render(<AccountPage />);
-    const card = within(await screen.findByRole("region", { name: "Sign out" }));
-    fireEvent.click(card.getByRole("button", { name: "Sign out of all devices" }));
-    expect(auth.logoutEverywhere).toHaveBeenCalledTimes(1);
-    expect((card.getByRole("button", { name: "Sign out" }) as HTMLButtonElement).disabled).toBe(
-      true,
-    );
-  });
-
-  it("says so when signing out of every device fails, and lets you try again", async () => {
-    signedIn();
-    auth.logoutEverywhere.mockRejectedValueOnce(new Error("Internal Server Error"));
-    answer({ "GET /auth/me": me() });
-    render(<AccountPage />);
-    const card = within(await screen.findByRole("region", { name: "Sign out" }));
-    fireEvent.click(card.getByRole("button", { name: "Sign out of all devices" }));
-    expect((await card.findByRole("alert")).textContent).toBe(
-      "Couldn't sign out of every device: Internal Server Error",
-    );
-    const again = card.getByRole("button", {
-      name: "Sign out of all devices",
-    }) as HTMLButtonElement;
-    expect(again.disabled).toBe(false);
-    fireEvent.click(again);
-    expect(auth.logoutEverywhere).toHaveBeenCalledTimes(2);
-    await waitFor(() => expect(card.queryByRole("alert")).toBeNull());
+    expect(card.getAllByRole("button")).toHaveLength(1);
   });
 
   it("says so when signing out of this browser fails", async () => {
@@ -266,7 +230,7 @@ describe("Deleting your account", () => {
 it("says up front what stands in the way, in place of the form", async () => {
     signedIn();
     const reason =
-      "You're the only organization admin of Acme Group, which has other users. Make one of them an organization admin first.";
+      "You're the only organization admin of Acme Group, which has other users. Make one of them an organization admin, or remove them from it, first.";
     const calls = answer({
       "GET /auth/me": me(),
       "GET /auth/me/deletion": { refusal: reason },
@@ -302,6 +266,85 @@ it("says up front what stands in the way, in place of the form", async () => {
     expect(calls.filter((c) => c.method === "DELETE")).toHaveLength(1);
   });
 
+  it("offers to delete an organization only you are in, ticked by default", async () => {
+    signedIn();
+    const calls = answer({
+      "GET /auth/me": me(),
+      "GET /auth/me/deletion": {
+        refusal: null,
+        organizations: [{ id: "org-1", name: "Acme", workspaces: ["Acme HQ"] }],
+        refusal_with_organizations: null,
+      },
+      "DELETE /auth/me": { ok: true },
+    });
+    render(<AccountPage />);
+    const dialog = within(await openDelete());
+    const box = (await dialog.findByRole("checkbox", { name: "Also delete Acme" })) as HTMLInputElement;
+    expect(box.checked).toBe(true);
+    expect(dialog.getByText(/Its workspace \(Acme HQ\), rooms, agents and messaging apps/)).toBeTruthy();
+    expect(dialog.getByText(/Switch Trust/)).toBeTruthy();
+    fireEvent.change(dialog.getByLabelText("Type ada@example.test to confirm"), {
+      target: { value: "ada@example.test" },
+    });
+    fireEvent.click(dialog.getByRole("button", { name: "Delete account" }));
+    expect(await dialog.findByText("Your account has been deleted")).toBeTruthy();
+    expect(calls.find((c) => c.method === "DELETE")?.body).toEqual({
+      email: "ada@example.test",
+      delete_organizations: true,
+    });
+  });
+
+  it("says an unticked organization stays, and keeps it", async () => {
+    signedIn();
+    const calls = answer({
+      "GET /auth/me": me(),
+      "GET /auth/me/deletion": {
+        refusal: null,
+        organizations: [{ id: "org-1", name: "Acme", workspaces: [] }],
+        refusal_with_organizations: null,
+      },
+      "DELETE /auth/me": { ok: true },
+    });
+    render(<AccountPage />);
+    const dialog = within(await openDelete());
+    fireEvent.click(await dialog.findByRole("checkbox", { name: "Also delete Acme" }));
+    expect(dialog.getByText(/Acme stays, with no members/)).toBeTruthy();
+    fireEvent.change(dialog.getByLabelText("Type ada@example.test to confirm"), {
+      target: { value: "ada@example.test" },
+    });
+    fireEvent.click(dialog.getByRole("button", { name: "Delete account" }));
+    expect(await dialog.findByText("Your account has been deleted")).toBeTruthy();
+    expect(calls.find((c) => c.method === "DELETE")?.body).toEqual({
+      email: "ada@example.test",
+      delete_organizations: false,
+    });
+  });
+
+  it("refuses only the choice that is refused", async () => {
+    signedIn();
+    const keeping = "Acme HQ is connected to Slack and nobody else is in it. Disconnect it first.";
+    answer({
+      "GET /auth/me": me(),
+      "GET /auth/me/deletion": {
+        refusal: keeping,
+        organizations: [{ id: "org-1", name: "Acme", workspaces: ["Acme HQ"] }],
+        refusal_with_organizations: null,
+      },
+    });
+    render(<AccountPage />);
+    const dialog = within(await openDelete());
+    const box = await dialog.findByRole("checkbox", { name: "Also delete Acme" });
+    fireEvent.change(dialog.getByLabelText("Type ada@example.test to confirm"), {
+      target: { value: "ada@example.test" },
+    });
+    const confirm = dialog.getByRole("button", { name: "Delete account" }) as HTMLButtonElement;
+    expect(confirm.disabled).toBe(false);
+    expect(dialog.queryByText(keeping)).toBeNull();
+    fireEvent.click(box);
+    expect(dialog.getByText(keeping)).toBeTruthy();
+    expect(confirm.disabled).toBe(true);
+  });
+
   it("deletes once the email is typed, then signs out on closing", async () => {
     signedIn();
     const calls = answer({
@@ -324,7 +367,10 @@ it("says up front what stands in the way, in place of the form", async () => {
     expect(confirm.disabled).toBe(false);
     fireEvent.click(confirm);
     expect(await dialog.findByText("Your account has been deleted")).toBeTruthy();
-    expect(calls.find((c) => c.method === "DELETE")?.body).toEqual({ email: "ADA@example.test" });
+    expect(calls.find((c) => c.method === "DELETE")?.body).toEqual({
+      email: "ADA@example.test",
+      delete_organizations: false,
+    });
     // It asks for progress, so a deletion still waiting is never read as done.
     expect(calls.find((c) => c.method === "DELETE")?.query).toBe("progress=1");
     expect(calls.find((c) => c.path === "/auth/me/deletion")?.query).toBe("");
@@ -671,5 +717,112 @@ describe("Deleting your account with a cloud box in each workspace", () => {
     expect(
       await dialog.findByText(/Your Switch Cloud box and all its files will be removed,/),
     ).toBeTruthy();
+  });
+});
+
+describe("Your organizations", () => {
+  const ORGANIZATIONS = [
+    { id: "org-1", slug: "acme", name: "Acme", role: "member" },
+    { id: "org-2", slug: "globex", name: "Globex", role: "org_admin" },
+  ];
+
+  // A list is answered as `[200, list]`: a bare array reads as `[status, body]`.
+
+  /** Signed in to Acme's workspace, with the session read again on leaving. */
+  function signedInToAcme() {
+    vi.mocked(useAuth).mockReturnValue({
+      ...auth,
+      session: { user: { id: "u1" }, tenant: { id: "w1", organization_id: "org-1" } },
+      refresh: vi.fn(async () => {}),
+    } as unknown as ReturnType<typeof useAuth>);
+  }
+
+  async function organizationsCard() {
+    const card = within(await screen.findByRole("region", { name: "Your organizations" }));
+    await card.findByRole("list", { name: "Organizations" });
+    return card;
+  }
+
+  it("lists each organization you're in with Leave, those without a workspace too, once each", async () => {
+    signedInToAcme();
+    answer({
+      "GET /auth/me": me(),
+      "GET /organizations": [200, ORGANIZATIONS],
+      "GET /organizations/without-workspace": [
+        200,
+        [
+          { id: "org-3", name: "Initech" },
+          { id: "org-2", name: "Globex" },
+        ],
+      ],
+    });
+    render(<AccountPage />);
+    const card = await organizationsCard();
+
+    const rows = card.getAllByRole("listitem");
+    expect(rows.map((row) => row.getAttribute("aria-label"))).toEqual(["Acme", "Globex", "Initech"]);
+    for (const row of rows) {
+      expect(within(row).getByRole("button", { name: "Leave" })).toBeTruthy();
+    }
+    expect(within(rows[2]).getByText("You're in none of its workspaces.")).toBeTruthy();
+    expect(within(rows[0]).queryByText("You're in none of its workspaces.")).toBeNull();
+  });
+
+  it("opens the leave preview for the organization picked, and lists it no more once left", async () => {
+    signedInToAcme();
+    let listed = ORGANIZATIONS;
+    const calls = answer({
+      "GET /auth/me": me(),
+      "GET /organizations": () => [200, listed],
+      "GET /organizations/without-workspace": [200, []],
+      "GET /organizations/org-2/leave": {
+        organization: { id: "org-2", name: "Globex" },
+        linked: true,
+        workspaces: [
+          {
+            id: "w2",
+            name: "Globex HQ",
+            handed_over_to: { id: "u9", name: "Cy Admin", email: "cy@example.test" },
+          },
+        ],
+        belongings: { agents: [], machines: 0, cloud_boxes: 0, service_connections: 0, handed_over: {} },
+        refusal: null,
+      },
+      "POST /organizations/org-2/leave": () => {
+        listed = ORGANIZATIONS.filter((o) => o.id !== "org-2");
+        return { ok: true, warning: null, deleted: null };
+      },
+    });
+    render(
+      <MemoryRouter>
+        <AccountPage />
+      </MemoryRouter>,
+    );
+    const card = await organizationsCard();
+    fireEvent.click(within(card.getByRole("listitem", { name: "Globex" })).getByRole("button", { name: "Leave" }));
+
+    const dialog = within(await screen.findByRole("dialog", { name: "Leave Globex?" }));
+    expect(await dialog.findByText(/passes to Cy Admin \(cy@example\.test\)/)).toBeTruthy();
+    expect(dialog.getByText(/Switch Trust/)).toBeTruthy();
+    fireEvent.click(dialog.getByRole("button", { name: "Leave" }));
+
+    expect(await card.findByText("You left Globex.")).toBeTruthy();
+    await waitFor(() => expect(card.queryByRole("listitem", { name: "Globex" })).toBeNull());
+    expect(card.getByRole("listitem", { name: "Acme" })).toBeTruthy();
+    expect(calls.find((c) => c.method === "POST")?.query).toBe("delete_owned=false");
+  });
+
+  it("says so when the organizations can't be read", async () => {
+    signedInToAcme();
+    answer({
+      "GET /auth/me": me(),
+      "GET /organizations": [500, { detail: "Database unavailable" }],
+      "GET /organizations/without-workspace": [200, []],
+    });
+    render(<AccountPage />);
+    const card = within(await screen.findByRole("region", { name: "Your organizations" }));
+    expect((await card.findByRole("alert")).textContent).toBe(
+      "Couldn't read which organizations you're in: Database unavailable",
+    );
   });
 });

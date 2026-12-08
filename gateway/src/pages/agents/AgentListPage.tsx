@@ -1,6 +1,7 @@
 import "@switch-console/chat-ui/theme.css";
 import { AddAgentTile, AgentCard, AgentCardGrid } from "@switch-console/chat-ui/components/agent-cards";
 import { ServerPage } from "@switch-console/chat-ui/components/server-page";
+import { agentRestState } from "@switch-console/chat-ui/model/cloud-machine-state";
 import { SHARED_UI_CLASS } from "@switch-console/chat-ui/model/scope";
 import { Alert, AlertAction, AlertDescription } from "@switch-console/chat-ui/primitives/alert";
 import { Button } from "@switch-console/chat-ui/primitives/button";
@@ -28,8 +29,11 @@ import {
 } from "../../data/api";
 import { AGENT_MANAGEMENT } from "../../data/featureFlags";
 import { type ListScope, agentsInScope, listScopeOf } from "../../data/listScope";
+import { type RestOf, agentRest, useCloudRests } from "../devices/cloudRests";
+import { useBuddyPending } from "../get-started/buddyPresence";
 import { useLoad } from "../workspace/useLoad";
 import { NewAgentDialog } from "./NewAgentDialog";
+import { PendingBuddyCard } from "./PendingBuddyCard";
 import RegisterAgentDialog from "./RegisterAgentDialog";
 import RenameAgentDialog from "./RenameAgentDialog";
 
@@ -52,6 +56,28 @@ const STATUS: Record<AgentListEntry["status"], { label: string; dot: string; det
 };
 
 const STATUSES = ["online", "offline", "not_tracked"] as const;
+
+const REST_DOT = { idle: "bg-foreground-muted", warning: "bg-foreground-warning" } as const;
+
+/**
+ * How an agent's card says where it stands, and the value the Status filter
+ * keeps for it: the list's own status, or, for one whose own Switch Cloud
+ * device is resting, that (asleep rather than offline).
+ */
+export function shownStatus(
+  agent: Pick<AgentListEntry, "status" | "device">,
+  restOf: RestOf,
+): { value: string; label: string; dot: string; detail?: string } {
+  const rest = agentRest(agent, restOf);
+  if (rest === null) return { value: agent.status, ...STATUS[agent.status] };
+  const state = agentRestState(rest, "device");
+  return {
+    value: `rest:${state.label}`,
+    label: state.label,
+    dot: state.tone === "warning" ? REST_DOT.warning : REST_DOT.idle,
+    ...(state.detail ? { detail: `${state.label}: ${state.detail}` } : {}),
+  };
+}
 
 type FilterField = "type" | "parent" | "owner" | "status" | "device";
 
@@ -85,14 +111,21 @@ export function deviceLabels(agents: readonly AgentListEntry[]): Map<string, str
 
 const byLabel = (a: FilterOption, b: FilterOption) => a.label.localeCompare(b.label);
 
-/** What each filter reads off an agent. */
-const FILTER_VALUE: Record<FilterField, (agent: AgentListEntry) => string> = {
-  type: (agent) => agent.connector_type,
-  parent: (agent) => agent.parent_agent_id ?? TOP_LEVEL,
-  owner: (agent) => agent.owner_id ?? NO_OWNER,
-  status: (agent) => agent.status,
-  device: (agent) => agent.device?.id ?? NO_DEVICE,
-};
+/** What each filter reads off an agent; the status as its card says it (`shownStatus`). */
+function filterValue(field: FilterField, agent: AgentListEntry, restOf: RestOf): string {
+  switch (field) {
+    case "type":
+      return agent.connector_type;
+    case "parent":
+      return agent.parent_agent_id ?? TOP_LEVEL;
+    case "owner":
+      return agent.owner_id ?? NO_OWNER;
+    case "status":
+      return shownStatus(agent, restOf).value;
+    case "device":
+      return agent.device?.id ?? NO_DEVICE;
+  }
+}
 
 const FILTER_LABEL: Record<FilterField, { label: string; all: string }> = {
   type: { label: "Type", all: "All types" },
@@ -131,6 +164,37 @@ function FilterSelect({
   );
 }
 
+/**
+ * Whether the person's pending switch-buddy card stays through the filters
+ * and search: it is their own top-level agent-to-be, with no type, status or
+ * device yet. So any Type, Status or Device filter hides it, a Parent filter
+ * keeps it only at "Top level", an Owner filter only at the person
+ * themselves, and a search must match its expected name or theirs.
+ */
+export function pendingBuddyMatches({
+  filters,
+  needle,
+  name,
+  userId,
+  userName,
+}: {
+  filters: Partial<Record<FilterField, string>>;
+  /** The search, trimmed and lower-cased; empty for none. */
+  needle: string;
+  /** The name the buddy will have. */
+  name: string;
+  userId: string;
+  userName: string | null;
+}): boolean {
+  const kept = (Object.entries(filters) as [FilterField, string][]).every(([field, value]) => {
+    if (value === ALL) return true;
+    if (field === "parent") return value === TOP_LEVEL;
+    if (field === "owner") return value === userId;
+    return false;
+  });
+  return kept && (needle === "" || [name, userName ?? ""].join("\n").toLocaleLowerCase().includes(needle));
+}
+
 /** The workspace's agents, or a member's own, as cards in Console's design:
  * read and filtered here, opened for everything else. */
 export default function AgentListPage() {
@@ -145,6 +209,7 @@ export default function AgentListPage() {
       key={scope}
       scope={scope}
       userId={session.user.id}
+      userName={session.user.name}
       workspace={tenant.name}
       showDevices={capabilities.features[AGENT_MANAGEMENT]}
       capabilities={capabilities}
@@ -155,12 +220,14 @@ export default function AgentListPage() {
 function AgentList({
   scope,
   userId,
+  userName,
   workspace,
   showDevices,
   capabilities,
 }: {
   scope: ListScope;
   userId: string;
+  userName: string | null;
   workspace: string;
   showDevices: boolean;
   capabilities: Capabilities;
@@ -168,6 +235,10 @@ function AgentList({
   const navigate = useNavigate();
   const { data, error, loading, refetch } = useLoad(loadAgents);
   const avatars = useLoad(fetchAvatarSettings);
+  const restOf = useCloudRests();
+  // The person's own buddy before it exists, from their own managed agents:
+  // with an admin's view of everyone's agents, still only theirs.
+  const buddy = useBuddyPending();
   const [newOpen, setNewOpen] = useState(false);
   const [registerOpen, setRegisterOpen] = useState(false);
   // Switch runs a new agent on one of the person's devices where it manages
@@ -220,9 +291,16 @@ function AgentList({
       ...(rows.some((agent) => !agent.device) ? [{ value: NO_DEVICE, label: "No device" }] : []),
     ];
     // Only the statuses some agent here has, so none returns nothing.
-    const statuses: FilterOption[] = STATUSES.filter((status) => rows.some((agent) => agent.status === status)).map(
-      (value) => ({ value, label: STATUS[value].label }),
-    );
+    const shown = rows.map((agent) => shownStatus(agent, restOf));
+    const statuses: FilterOption[] = [
+      ...STATUSES.filter((status) => shown.some((each) => each.value === status)).map((value) => ({
+        value,
+        label: STATUS[value].label,
+      })),
+      ...[...new Map(shown.filter((each) => each.value.startsWith("rest:")).map((each) => [each.value, each.label]))]
+        .map(([value, label]) => ({ value, label }))
+        .sort(byLabel),
+    ];
     return {
       type: types,
       parent: parents,
@@ -230,13 +308,13 @@ function AgentList({
       status: statuses,
       ...(showDevices ? { device: deviceOptions } : {}),
     };
-  }, [rows, nameById, devices, yours, showDevices]);
+  }, [rows, nameById, devices, yours, showDevices, restOf]);
 
   const needle = query.trim().toLocaleLowerCase();
   const shown = rows
     .filter((agent) =>
       (Object.keys(options) as FilterField[]).every(
-        (field) => filters[field] === ALL || FILTER_VALUE[field](agent) === filters[field],
+        (field) => filters[field] === ALL || filterValue(field, agent, restOf) === filters[field],
       ),
     )
     .filter(
@@ -254,6 +332,14 @@ function AgentList({
           .includes(needle),
     )
     .sort((a, b) => b.created_at.localeCompare(a.created_at));
+  // Only the filters this list offers count; one it does not show is never set.
+  const offeredFilters = Object.fromEntries((Object.keys(options) as FilterField[]).map((field) => [field, filters[field]]));
+  const pendingBuddy =
+    buddy.state === "pending" &&
+    buddy.expectedName !== null &&
+    pendingBuddyMatches({ filters: offeredFilters, needle, name: buddy.expectedName, userId, userName })
+      ? buddy.expectedName
+      : null;
   const filtering = needle !== "" || Object.values(filters).some((value) => value !== ALL);
 
   const actionsFor = (agent: AgentListEntry): ReactNode => {
@@ -300,7 +386,7 @@ function AgentList({
 
   const card = (agent: AgentListEntry) => {
     const label = agent.display_name ?? agent.name;
-    const status = STATUS[agent.status];
+    const status = shownStatus(agent, restOf);
     const device = showDevices && agent.device ? (devices.get(agent.device.id) ?? agent.device.name) : null;
     const owner = agent.owner_name ?? (agent.owner_id ? "an unknown owner" : null);
     const parent = agent.parent_agent_id ? (nameById.get(agent.parent_agent_id) ?? agent.parent_agent_id) : null;
@@ -331,7 +417,7 @@ function AgentList({
           </div>
         }
         actions={actionsFor(agent)}
-        onOpen={() => navigate(agentPath(agent.id, capabilities))}
+        onOpen={() => navigate(agentPath(agent.id))}
       />
     );
   };
@@ -385,6 +471,9 @@ function AgentList({
         )}
         <AgentCardGrid>
           <AddAgentTile onClick={() => (managed ? setNewOpen(true) : setRegisterOpen(true))} />
+          {pendingBuddy !== null && (
+            <PendingBuddyCard name={pendingBuddy} note={yours ? null : userName ? `by ${userName}` : null} />
+          )}
           {shown.map(card)}
         </AgentCardGrid>
       </>

@@ -8,6 +8,14 @@ export const FIX_LABEL = {
   turn_on: 'Turn on',
 } as const satisfies Record<ConnectorFix, string>;
 
+/** Whose registered app a sign-in goes through: the organization's own, or the server's. */
+export type SignInApp = 'organization' | 'server';
+
+/** "through Switch's app", "through your organization's app": said after how a connector signs in. */
+export function throughApp(app: SignInApp): string {
+  return app === 'organization' ? "through your organization's app" : "through Switch's app";
+}
+
 export type ConnectorTone = 'muted' | 'problem' | 'good';
 
 /** The badge variant for a card's tone. */

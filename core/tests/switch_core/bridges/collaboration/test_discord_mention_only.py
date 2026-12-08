@@ -194,7 +194,7 @@ def test_a_direct_message_is_answered_in_discord_s_own_words() -> None:
     sends link prompts to."""
     adapter = _own_adapter()
 
-    for command in (None, "start", "invite-agent"):
+    for command in ("start", "invite-agent"):
         notice = adapter.lobby_notice(command)
         assert "link prompts" in notice
         assert "server" in notice

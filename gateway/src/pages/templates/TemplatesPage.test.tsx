@@ -1,5 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
+import type { ChatHost } from "@switch-console/chat-ui/host";
+import { withChatHost } from "@switch-console/chat-ui/testing";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TemplateSummary } from "../../data/api";
@@ -95,7 +97,12 @@ type Answer = { status: number; body: unknown };
 
 /** The page over a server that answers each `METHOD /path` from `routes`
  * (the listing by default), with the template page behind it. */
-function showWith(listing: TemplateSummary[] | Answer, routes: Record<string, Answer> = {}, features = ALL_OFF) {
+function showWith(
+  listing: TemplateSummary[] | Answer,
+  routes: Record<string, Answer> = {},
+  features = ALL_OFF,
+  chatHost: Partial<ChatHost> | null = null,
+) {
   signIn(features);
   const calls: string[] = [];
   vi.stubGlobal(
@@ -115,14 +122,15 @@ function showWith(listing: TemplateSummary[] | Answer, routes: Record<string, An
       return new Response(body, { status: answer.status });
     }),
   );
-  render(
+  const page = (
     <MemoryRouter initialEntries={["/templates"]}>
       <Routes>
         <Route path="/templates" element={<TemplatesPage />} />
         <Route path="/templates/:id" element={<p>Template page</p>} />
       </Routes>
-    </MemoryRouter>,
+    </MemoryRouter>
   );
+  render(chatHost ? withChatHost(page, chatHost) : page);
   return calls;
 }
 
@@ -291,8 +299,9 @@ describe("TemplatesPage", () => {
     expect(within(dialog).getByLabelText("Access").textContent).toMatch(/private/i);
   });
 
-  it("creates with the personal agent, in Console, or from YAML written here", async () => {
-    showWith([MINE], {}, { ...ALL_OFF, agent_management: true, switch_buddy: true });
+  it("asks switch-buddy in a new chat where the dashboard has chats, or writes the YAML here", async () => {
+    const ask = vi.fn();
+    showWith([MINE], {}, { ...ALL_OFF, agent_management: true }, { useAskBuddy: () => ask });
     const user = userEvent.setup();
     const menuItems = async () => {
       await user.click(await screen.findByRole("button", { name: "Create template" }));
@@ -301,44 +310,48 @@ describe("TemplatesPage", () => {
 
     let menu = await menuItems();
     expect(menu.getAllByRole("menuitem").map((i) => i.textContent)).toEqual([
-      "Create with your personal agentOpens a chat with your agent",
-      "Create in ConsoleFill in the template form",
+      "Ask switch-buddyOpens a chat to write it",
       "Write the YAML herePaste it in or load a file",
     ]);
-    fireEvent.click(menu.getByRole("menuitem", { name: /Create with your personal agent/ }));
-    fireEvent.click(
-      within(await screen.findByRole("dialog", { name: "Create with your personal agent" })).getByRole("button", {
-        name: "Open in Switch Console",
-      }),
-    );
-    expect(assign).toHaveBeenLastCalledWith(
-      `switchdash://open/buddy?server=${encodeURIComponent(window.location.origin)}&workspace=ten-1`,
-    );
-
-    menu = await menuItems();
-    fireEvent.click(menu.getByRole("menuitem", { name: /Create in Console/ }));
-    fireEvent.click(
-      within(await screen.findByRole("dialog", { name: "Create in Console" })).getByRole("button", {
-        name: "Open in Switch Console",
-      }),
-    );
-    expect(assign).toHaveBeenLastCalledWith(
-      `switchdash://open/templates?server=${encodeURIComponent(window.location.origin)}&workspace=ten-1`,
-    );
+    fireEvent.click(menu.getByRole("menuitem", { name: /Ask switch-buddy/ }));
+    expect(ask).toHaveBeenCalledWith("Help me create a template.");
 
     menu = await menuItems();
     fireEvent.click(menu.getByRole("menuitem", { name: /Write the YAML here/ }));
     expect(await screen.findByRole("dialog", { name: "New template" })).toBeTruthy();
   });
 
-  it("offers no personal agent where switch-buddy is not served", async () => {
-    showWith([MINE], {}, { ...ALL_OFF, agent_management: true });
+  it("offers no switch-buddy to someone who has none yet", async () => {
+    showWith([MINE], {}, { ...ALL_OFF, agent_management: true }, { useAskBuddy: () => null });
     await userEvent.setup().click(await screen.findByRole("button", { name: "Create template" }));
     const items = within(await screen.findByRole("menu")).getAllByRole("menuitem");
-    expect(items.map((i) => i.textContent)).toEqual([
-      "Create in ConsoleFill in the template form",
+    expect(items.map((i) => i.textContent)).toEqual(["Write the YAML herePaste it in or load a file"]);
+  });
+
+  it("asks switch-buddy in Switch Console where the dashboard has no chats", async () => {
+    showWith([MINE], {}, { ...ALL_OFF, agent_management: true });
+    await userEvent.setup().click(await screen.findByRole("button", { name: "Create template" }));
+    const menu = within(await screen.findByRole("menu"));
+    expect(menu.getAllByRole("menuitem").map((i) => i.textContent)).toEqual([
+      "Ask switch-buddyOpens your chat with it in Switch Console",
       "Write the YAML herePaste it in or load a file",
     ]);
+    fireEvent.click(menu.getByRole("menuitem", { name: /Ask switch-buddy/ }));
+    fireEvent.click(
+      within(await screen.findByRole("dialog", { name: "Ask switch-buddy" })).getByRole("button", {
+        name: "Open in Switch Console",
+      }),
+    );
+    expect(assign).toHaveBeenLastCalledWith(
+      `switchdash://open/buddy?server=${encodeURIComponent(window.location.origin)}&workspace=ten-1`,
+    );
+  });
+
+  it("offers no switch-buddy where agents are not managed", async () => {
+    showWith([MINE], {}, ALL_OFF);
+    await userEvent.setup().click(await screen.findByRole("button", { name: "Create template" }));
+    const items = within(await screen.findByRole("menu")).getAllByRole("menuitem");
+    expect(items.map((i) => i.textContent)).toEqual(["Write the YAML herePaste it in or load a file"]);
   });
 
   it("shows the server's reason the catalogue did not load, instead of the cards", async () => {

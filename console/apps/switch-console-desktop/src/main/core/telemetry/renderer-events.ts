@@ -64,6 +64,8 @@ const RENDERER_TELEMETRY_SCHEMAS = {
       'create_workspace',
       'meet_buddy',
       'provider_setup',
+      'license',
+      'team_survey',
     ]),
     path: z.enum(['none', 'cloud', 'local', 'external']),
     rehearsal: z.boolean(),
@@ -89,6 +91,8 @@ const RENDERER_TELEMETRY_SCHEMAS = {
       'sent_to_create_workspace',
       'connections_skipped',
       'agent_step_closed',
+      'license_accepted',
+      'survey_answered',
     ]),
     outcome: z.enum(['success', 'failure']),
     rehearsal: z.boolean(),
@@ -147,7 +151,7 @@ const RENDERER_TELEMETRY_SCHEMAS = {
     rehearsal: z.boolean(),
   }),
   home_action: z.object({
-    action: z.enum(['chip', 'connect_ai', 'message']),
+    action: z.enum(['chip', 'connect_ai', 'start_buddy', 'message']),
     chip: z.enum([
       'connect_chat_app',
       'first_agent',

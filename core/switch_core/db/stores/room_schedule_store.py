@@ -17,13 +17,22 @@ class RoomScheduleStore:
         return schedule
 
     async def get(self, session: AsyncSession, schedule_id: str) -> RoomSchedule | None:
-        return await session.get(RoomSchedule, schedule_id)
+        result = await session.execute(
+            select(RoomSchedule).where(
+                RoomSchedule.id == schedule_id,
+                RoomSchedule.tenant_id == require_tenant_id(),
+            )
+        )
+        return result.scalar_one_or_none()
 
     async def for_room(self, session: AsyncSession, room_id: str) -> list[RoomSchedule]:
-        """The room's schedules, oldest first."""
+        """The room's schedules in the bound workspace, oldest first."""
         result = await session.execute(
             select(RoomSchedule)
-            .where(RoomSchedule.room_id == room_id)
+            .where(
+                RoomSchedule.tenant_id == require_tenant_id(),
+                RoomSchedule.room_id == room_id,
+            )
             .order_by(RoomSchedule.created_at, RoomSchedule.id)
         )
         return list(result.scalars())
@@ -33,11 +42,15 @@ class RoomScheduleStore:
         await session.flush()
 
     async def count_in_room(self, session: AsyncSession, room_id: str) -> int:
-        """How many schedules the room holds, paused and spent ones included."""
+        """How many schedules the room holds in the bound workspace, paused and
+        spent ones included."""
         result = await session.execute(
             select(func.count())
             .select_from(RoomSchedule)
-            .where(RoomSchedule.room_id == room_id)
+            .where(
+                RoomSchedule.tenant_id == require_tenant_id(),
+                RoomSchedule.room_id == room_id,
+            )
         )
         return int(result.scalar_one())
 
@@ -88,6 +101,7 @@ class RoomScheduleStore:
         result = await session.execute(
             update(RoomSchedule)
             .where(
+                RoomSchedule.tenant_id == require_tenant_id(),
                 RoomSchedule.id == schedule_id,
                 RoomSchedule.next_run_at == due_at,
                 RoomSchedule.paused.is_(False),

@@ -9,9 +9,12 @@ const keepSeparateDashboard = vi.hoisted(() => vi.fn(async () => {}));
 
 vi.mock('electron', () => ({
   BrowserWindow: vi.fn(),
+  WebContentsView: vi.fn(),
   session: { fromPartition: vi.fn() },
   shell: { openExternal: vi.fn(async () => {}) },
 }));
+const getMainWindow = vi.hoisted(() => vi.fn());
+vi.mock('@main/app/window', () => ({ getMainWindow }));
 vi.mock('@main/app/deeplinks', () => ({ appReturnUrl: () => null, bringToFront: vi.fn() }));
 vi.mock('@main/core/managed-switch-server/secrets', () => ({ readSecrets }));
 vi.mock('@main/core/managed-switch-server/host/host-for-server', () => ({
@@ -21,7 +24,11 @@ vi.mock('@main/core/managed-switch-server/host/host-for-server', () => ({
       : 'local-switch-server:secrets',
 }));
 const registerServerPageLinkHandlers = vi.hoisted(() => vi.fn());
-vi.mock('@main/utils/externalLinks', () => ({ registerServerPageLinkHandlers }));
+const requestExternalLinkOpen = vi.hoisted(() => vi.fn());
+vi.mock('@main/utils/externalLinks', () => ({
+  registerServerPageLinkHandlers,
+  requestExternalLinkOpen,
+}));
 vi.mock('./servers-store', () => ({ getSessionCookie, setSessionCookie }));
 vi.mock('./server-address', () => ({ keepSeparateDashboard }));
 const consoleIdentityHeaders = vi.hoisted(() =>
@@ -41,6 +48,8 @@ vi.mock('@main/lib/logger', () => ({ log: { warn: logWarn, error: vi.fn(), info:
 const {
   callbackHostHop,
   cancelOidcLogin,
+  OIDC_BROWSER_LINGER_MS,
+  OIDC_BROWSER_LOGIN_TIMEOUT_MS,
   oidcLogin,
   passwordLogin,
   reauthenticateManagedServer,
@@ -48,7 +57,9 @@ const {
   SILENT_LOGIN_HOLD_MS,
   signup,
 } = await import('./auth');
+const { moveAuthKitView } = await import('./authkit-view');
 const electron = await import('electron');
+const { signInErrorMessage } = await import('@switch-console/chat-ui/model/sign-in-options');
 
 const REMOTE = {
   id: 'srv-remote',
@@ -201,6 +212,7 @@ describe('refreshSession', () => {
       'X-Switch-Console-Id': 'console-1',
       'X-Switch-Console-Name': 'alice@laptop',
     });
+    getSessionCookie.mockResolvedValueOnce('old-jwt');
     fetchMock.mockResolvedValue({
       ok: true,
       headers: { get: () => null, getSetCookie: () => ['switch_auth=fresh-jwt; Path=/; HttpOnly'] },
@@ -223,6 +235,17 @@ describe('refreshSession', () => {
       ok: false,
       status: 401,
       headers: { get: () => null, getSetCookie: () => [] },
+    });
+
+    expect(await refreshSession(REMOTE, 'old-jwt')).toBeNull();
+    expect(setSessionCookie).not.toHaveBeenCalled();
+  });
+
+  it('drops a renewal that finishes after the session was signed out', async () => {
+    getSessionCookie.mockResolvedValueOnce(null);
+    fetchMock.mockResolvedValue({
+      ok: true,
+      headers: { get: () => null, getSetCookie: () => ['switch_auth=fresh-jwt; Path=/; HttpOnly'] },
     });
 
     expect(await refreshSession(REMOTE, 'old-jwt')).toBeNull();
@@ -454,7 +477,7 @@ describe('the sign-in window', () => {
     const result = oidcLogin(
       { id: 's1', name: 'Server', url: 'https://switch.example', dashboardUrl: null } as never,
       null,
-      false
+      'window'
     );
     const sent = (url: string) => {
       let headers: Record<string, string> = {};
@@ -494,7 +517,7 @@ describe('oidcLogin', () => {
         destroy: vi.fn(),
       } as never;
     });
-    const result = oidcLogin(server as never, null, false);
+    const result = oidcLogin(server as never, null, 'window');
     closed?.();
     expect(await result).toMatchObject({ success: false, error: { kind: 'cancelled' } });
     return (loadURL.mock.calls[0] as unknown as [string])[0];
@@ -603,7 +626,7 @@ describe('oidcLogin following an older server to its callback host', () => {
 
   it('restarts on the host the provider returns to, and keeps it as the dashboard', async () => {
     const win = signInWindow();
-    const result = oidcLogin(ONE_ADDRESS, null, false);
+    const result = oidcLogin(ONE_ADDRESS, null, 'window');
 
     expect(win.redirect(idp(CALLBACK))).toHaveBeenCalledOnce();
     expect(win.loadURL.mock.calls.map(([url]) => url)).toEqual([
@@ -621,7 +644,7 @@ describe('oidcLogin following an older server to its callback host', () => {
 
   it('carries the sign-in option to the host it restarts on', async () => {
     const win = signInWindow();
-    const result = oidcLogin(ONE_ADDRESS, 'google', false);
+    const result = oidcLogin(ONE_ADDRESS, 'google', 'window');
 
     win.redirect(idp(CALLBACK));
     expect(win.loadURL.mock.calls.map(([url]) => url)).toEqual([
@@ -635,7 +658,7 @@ describe('oidcLogin following an older server to its callback host', () => {
 
   it('leaves a sign-in alone that returns to the host it started on', async () => {
     const win = signInWindow();
-    const result = oidcLogin(ONE_ADDRESS, null, false);
+    const result = oidcLogin(ONE_ADDRESS, null, 'window');
 
     expect(
       win.redirect(idp('https://switch-api.example.com/gateway/auth/oidc/callback'))
@@ -649,7 +672,7 @@ describe('oidcLogin following an older server to its callback host', () => {
 
   it('asks only the first redirect that leaves the starting host', async () => {
     const win = signInWindow();
-    const result = oidcLogin(ONE_ADDRESS, null, false);
+    const result = oidcLogin(ONE_ADDRESS, null, 'window');
 
     // The same host again (an upgrade to HTTPS, say) is not the decision.
     expect(
@@ -669,7 +692,7 @@ describe('oidcLogin following an older server to its callback host', () => {
   it('does not take the first load, cancelled by the hop, for a failure', async () => {
     let cancel!: (cause: Error) => void;
     const win = signInWindow(new Promise((_resolve, reject) => (cancel = reject)));
-    const result = oidcLogin(ONE_ADDRESS, null, false);
+    const result = oidcLogin(ONE_ADDRESS, null, 'window');
 
     win.redirect(idp(CALLBACK));
     cancel(new Error('ERR_ABORTED (-3)'));
@@ -681,7 +704,7 @@ describe('oidcLogin following an older server to its callback host', () => {
 
   it('keeps the server’s pages from opening windows or leaving the web', async () => {
     const win = signInWindow();
-    const result = oidcLogin(ONE_ADDRESS, null, false);
+    const result = oidcLogin(ONE_ADDRESS, null, 'window');
 
     expect(registerServerPageLinkHandlers).toHaveBeenCalledExactlyOnceWith(win.webContents);
 
@@ -696,7 +719,7 @@ describe('oidcLogin following an older server to its callback host', () => {
         new Error('Secure secret storage is unavailable on this system.')
       );
       const win = signInWindow();
-      const result = oidcLogin(ONE_ADDRESS, null, false);
+      const result = oidcLogin(ONE_ADDRESS, null, 'window');
 
       win.signedIn();
 
@@ -718,7 +741,7 @@ describe('oidcLogin following an older server to its callback host', () => {
   it('is signed in even when the host cannot be kept', async () => {
     keepSeparateDashboard.mockRejectedValueOnce(new Error('database is locked'));
     const win = signInWindow();
-    const result = oidcLogin(ONE_ADDRESS, null, false);
+    const result = oidcLogin(ONE_ADDRESS, null, 'window');
 
     win.redirect(idp(CALLBACK));
     win.signedIn();
@@ -734,7 +757,7 @@ describe('oidcLogin following an older server to its callback host', () => {
 describe('oidcLogin in the system browser', () => {
   /** Starts the sign-in, reports the page the browser was sent to, and cancels it. */
   async function openedPage(server: { id: string }): Promise<URL> {
-    const result = oidcLogin(server as never, 'google', true);
+    const result = oidcLogin(server as never, 'google', 'browser');
     await vi.waitFor(() => expect(electron.shell.openExternal).toHaveBeenCalledOnce());
     cancelOidcLogin(server.id);
     expect(await result).toMatchObject({ success: false, error: { kind: 'cancelled' } });
@@ -787,7 +810,7 @@ describe('oidcLogin in the system browser', () => {
         : new Response('{}', { status: 200, headers: { 'set-cookie': 'switch_auth=jwt; Path=/' } })
     );
 
-    const result = oidcLogin(OLDER as never, null, true);
+    const result = oidcLogin(OLDER as never, null, 'browser');
     await vi.waitFor(() => expect(electron.shell.openExternal).toHaveBeenCalledOnce());
     const page = new URL(vi.mocked(electron.shell.openExternal).mock.calls[0]![0]);
     expect(`${page.origin}${page.pathname}`).toBe(
@@ -815,6 +838,154 @@ describe('oidcLogin in the system browser', () => {
     );
   });
 
+  /** Starts a sign-in and answers where the browser was sent. */
+  async function started(server: { id: string }) {
+    const result = oidcLogin(server as never, null, 'browser');
+    await vi.waitFor(() => expect(electron.shell.openExternal).toHaveBeenCalledOnce());
+    const page = new URL(vi.mocked(electron.shell.openExternal).mock.calls[0]![0]);
+    return {
+      result,
+      state: page.searchParams.get('state')!,
+      returnTo: page.searchParams.get('return_to')!,
+    };
+  }
+
+  /** The browser coming back to the listener with `query`. */
+  async function comeBack(
+    returnTo: string,
+    query: Record<string, string>
+  ): Promise<{ status: number; body: string }> {
+    const back = new URL(returnTo);
+    back.search = new URLSearchParams(query).toString();
+    return new Promise((resolve, reject) =>
+      get(back, (res) => {
+        let body = '';
+        res.setEncoding('utf8');
+        res.on('data', (chunk: string) => (body += chunk));
+        res.on('end', () => resolve({ status: res.statusCode ?? 0, body }));
+      }).on('error', reject)
+    );
+  }
+
+  it('stops waiting when the server sends a sign-in back that did not finish, and says why', async () => {
+    const { result, state, returnTo } = await started(EXTERNAL);
+    const page = await comeBack(returnTo, { error: 'account_conflict', state });
+
+    const message = signInErrorMessage('account_conflict');
+    expect(await result).toEqual({ success: false, error: { kind: 'failed', message } });
+    expect(page.status).toBe(400);
+    expect(page.body).toContain('linked to this sign-in yet');
+    expect(page.body).toContain('Go back to Switch Console to try again.');
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('takes a sign-in cancelled at the identity provider as cancelled', async () => {
+    const { result, state, returnTo } = await started(EXTERNAL);
+    await comeBack(returnTo, { error: 'cancelled', state });
+    expect(await result).toMatchObject({ success: false, error: { kind: 'cancelled' } });
+  });
+
+  it('keeps waiting through an answer that is not its own', async () => {
+    const { result, state, returnTo } = await started(EXTERNAL);
+    expect((await comeBack(returnTo, { error: 'refused', state: 'someone-else' })).status).toBe(
+      400
+    );
+    expect((await comeBack(returnTo, { error: '<b>', state })).status).toBe(400);
+    let done = false;
+    void result.then(() => (done = true));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(done).toBe(false);
+    cancelOidcLogin('srv-external');
+    expect(await result).toMatchObject({ success: false, error: { kind: 'cancelled' } });
+  });
+
+  it('tells a browser that comes back after it was cancelled to start again, and trades nothing', async () => {
+    const { result, state, returnTo } = await started(EXTERNAL);
+    cancelOidcLogin('srv-external');
+    expect(await result).toMatchObject({ success: false, error: { kind: 'cancelled' } });
+
+    const late = await comeBack(returnTo, { code: 'c', state });
+    expect(late.status).toBe(410);
+    expect(late.body).toContain('no longer waiting for this sign-in');
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('keeps no session for a sign-in cancelled while its code was being traded, and ends it on the server', async () => {
+    let answerExchange!: (response: Response) => void;
+    fetchMock.mockImplementation(async (url: string) =>
+      url.endsWith('/auth/oidc/exchange')
+        ? new Promise<Response>((resolve) => (answerExchange = resolve))
+        : new Response('{"ok":true}', { status: 200 })
+    );
+    const { result, state, returnTo } = await started(EXTERNAL);
+    const page = comeBack(returnTo, { code: 'c', state });
+    await vi.waitFor(() => expect(answerExchange).toBeDefined());
+
+    cancelOidcLogin('srv-external');
+    expect(await result).toMatchObject({ success: false, error: { kind: 'cancelled' } });
+    answerExchange(
+      new Response('{"user_id":"u-1"}', {
+        status: 200,
+        headers: { 'set-cookie': 'switch_auth=late-jwt; Path=/' },
+      })
+    );
+
+    const late = await page;
+    expect(late.status).toBe(410);
+    expect(late.body).toContain('no longer waiting for this sign-in');
+    expect(setSessionCookie).not.toHaveBeenCalled();
+    expect(keepServerUserIdFrom).not.toHaveBeenCalled();
+    const [logoutUrl, logout] = fetchMock.mock.calls[1] as [string, RequestInit];
+    expect(logoutUrl).toBe('https://switch-api.example.com/gateway/auth/logout');
+    expect(logout.method).toBe('POST');
+    expect((logout.headers as Record<string, string>).Cookie).toBe('switch_auth=late-jwt');
+  });
+
+  it('finishes a sign-in whose session is already being kept when it is cancelled', async () => {
+    let saved!: () => void;
+    setSessionCookie.mockImplementationOnce(
+      () => new Promise<void>((resolve) => (saved = resolve))
+    );
+    fetchMock.mockResolvedValue(
+      new Response('{}', { status: 200, headers: { 'set-cookie': 'switch_auth=jwt; Path=/' } })
+    );
+    const { result, state, returnTo } = await started(EXTERNAL);
+    const page = comeBack(returnTo, { code: 'c', state });
+    await vi.waitFor(() => expect(saved).toBeDefined());
+
+    cancelOidcLogin('srv-external');
+    saved();
+
+    expect(await result).toEqual({ success: true, data: true });
+    expect((await page).status).toBe(200);
+    expect(setSessionCookie).toHaveBeenCalledExactlyOnceWith('srv-external', 'jwt');
+  });
+
+  it('waits long enough for a new account’s sign-up, then gives up and says so', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const { result, state, returnTo } = await started(EXTERNAL);
+      let done = false;
+      void result.then(() => (done = true));
+      await vi.advanceTimersByTimeAsync(20 * 60_000);
+      expect(done).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(OIDC_BROWSER_LOGIN_TIMEOUT_MS - 20 * 60_000);
+      expect(await result).toMatchObject({
+        success: false,
+        error: { kind: 'failed', message: expect.stringMatching(/after an hour/) },
+      });
+      const late = await comeBack(returnTo, { code: 'c', state });
+      expect(late.body).toContain('stopped waiting for this sign-in after an hour');
+
+      // Then the listener goes.
+      await vi.advanceTimersByTimeAsync(OIDC_BROWSER_LINGER_MS);
+      await expect(comeBack(returnTo, { code: 'c', state })).rejects.toThrow();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('starts on the server’s own address when it cannot ask where sign-in returns', async () => {
     fetchMock.mockRejectedValueOnce(new TypeError('fetch failed'));
     const page = await openedPage({
@@ -829,5 +1000,358 @@ describe('oidcLogin in the system browser', () => {
       'switch-servers: could not ask where the server’s sign-in returns to',
       expect.objectContaining({ server: 'srv-down' })
     );
+  });
+});
+
+describe('oidcLogin on AuthKit’s page in the app’s window', () => {
+  const AUTHORIZE = 'https://api.workos.example/user_management/authorize?client_id=c';
+  const AUTHKIT = 'https://auth.example.org/?client_id=c';
+  const signedInResponse = () =>
+    new Response('{}', { status: 200, headers: { 'set-cookie': 'switch_auth=jwt; Path=/' } });
+
+  const BOUNDS = { x: 100, y: 200, width: 400, height: 580 };
+  const movedToBrowser = vi.fn();
+  /** AuthKit's page, asked for at `BOUNDS`. */
+  const IN_VIEW = { authKitView: BOUNDS, movedToBrowser };
+
+  /** The sign-in page in the app's window, with handles on what it would see and do. */
+  function authKitWindow() {
+    const listeners = new Map<string, ((...args: unknown[]) => void)[]>();
+    let openHandler: ((details: { url: string }) => { action: string }) | undefined;
+    let destroyed = false;
+    const loadURL = vi.fn(async (_url: string) => {});
+    const destroy = vi.fn(() => {
+      destroyed = true;
+    });
+    const webContents = {
+      on: (event: string, listener: (...args: unknown[]) => void) => {
+        listeners.set(event, [...(listeners.get(event) ?? []), listener]);
+      },
+      setWindowOpenHandler: (handler: typeof openHandler) => {
+        openHandler = handler;
+      },
+      loadURL,
+      isDestroyed: () => destroyed,
+      close: destroy,
+      focus: vi.fn(),
+    };
+    let addHeaders:
+      | ((
+          details: { url: string; requestHeaders: Record<string, string> },
+          callback: (answer: { requestHeaders: Record<string, string> }) => void
+        ) => void)
+      | undefined;
+    vi.mocked(electron.session.fromPartition).mockReturnValue({
+      on: vi.fn(),
+      webRequest: {
+        onBeforeSendHeaders: vi.fn((listener) => {
+          addHeaders = listener;
+        }),
+      },
+    } as never);
+    const setBounds = vi.fn();
+    const view = { webContents, setBounds, setBorderRadius: vi.fn() };
+    vi.mocked(electron.WebContentsView).mockImplementation(function () {
+      return view as never;
+    });
+    // The app's own window, whose page the sign-in page is shown over.
+    const hostListeners = new Map<string, () => void>();
+    const addChildView = vi.fn();
+    const removeChildView = vi.fn();
+    getMainWindow.mockReturnValue({
+      isDestroyed: () => false,
+      contentView: { addChildView, removeChildView },
+      webContents: {
+        getZoomFactor: () => 1.5,
+        on: (event: string, listener: () => void) => hostListeners.set(event, listener),
+        off: (event: string) => hostListeners.delete(event),
+      },
+    });
+    const emit = (event: string, details: Record<string, unknown>) => {
+      const preventDefault = vi.fn();
+      (listeners.get(event) ?? []).forEach((listener) => listener({ ...details, preventDefault }));
+      return preventDefault;
+    };
+    return {
+      loadURL,
+      destroy,
+      webContents,
+      view,
+      setBounds,
+      addChildView,
+      removeChildView,
+      /** The page the window was opened on. */
+      async started(): Promise<URL> {
+        await vi.waitFor(() => expect(loadURL).toHaveBeenCalledOnce());
+        return new URL(loadURL.mock.calls[0]![0]);
+      },
+      redirect: (url: string) => emit('will-redirect', { url, isMainFrame: true }),
+      navigate: (url: string) => emit('will-navigate', { url, isMainFrame: true }),
+      windowOpen: (url: string) => openHandler?.({ url }),
+      /** The headers the window's request to `url` goes with. */
+      sent(url: string): Record<string, string> {
+        let headers: Record<string, string> = {};
+        addHeaders?.({ url, requestHeaders: { Accept: '*/*' } }, (answer) => {
+          headers = answer.requestHeaders;
+        });
+        return headers;
+      },
+      /** The app's own page reloads, taking with it the form that asked for the sign-in page. */
+      close: () => hostListeners.get('did-navigate')?.(),
+    };
+  }
+
+  /** A browser, or the window, coming back to the listener with `query`. */
+  async function comeBack(returnTo: string, query: Record<string, string>): Promise<number> {
+    const back = new URL(returnTo);
+    back.search = new URLSearchParams(query).toString();
+    return new Promise((resolve, reject) =>
+      get(back, (res) => res.resume().on('end', () => resolve(res.statusCode ?? 0))).on(
+        'error',
+        reject
+      )
+    );
+  }
+
+  /** Where the system browser was sent, once it was. */
+  async function browserPage(): Promise<URL> {
+    await vi.waitFor(() => expect(electron.shell.openExternal).toHaveBeenCalledOnce());
+    return new URL(vi.mocked(electron.shell.openExternal).mock.calls[0]![0]);
+  }
+
+  it('shows AuthKit’s sign-in on the app’s page, and is signed in when it hands back', async () => {
+    fetchMock.mockResolvedValue(signedInResponse());
+    const win = authKitWindow();
+    const result = oidcLogin(EXTERNAL, null, IN_VIEW);
+    const start = await win.started();
+
+    expect(`${start.origin}${start.pathname}`).toBe(
+      'https://switch.example.com/gateway/auth/oidc/login'
+    );
+    expect(start.searchParams.get('provider')).toBeNull();
+    const returnTo = start.searchParams.get('return_to')!;
+    expect(returnTo).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/switch-sign-in$/);
+    expect(registerServerPageLinkHandlers).toHaveBeenCalledExactlyOnceWith(win.webContents);
+
+    expect(win.redirect(AUTHORIZE)).not.toHaveBeenCalled();
+    expect(win.redirect(AUTHKIT)).not.toHaveBeenCalled();
+    expect(win.navigate('https://auth.example.org/email-verification')).not.toHaveBeenCalled();
+    expect(
+      win.redirect('https://switch.example.com/gateway/auth/oidc/callback?code=x')
+    ).not.toHaveBeenCalled();
+    const back = `${returnTo}?code=c&state=${start.searchParams.get('state')}`;
+    expect(win.redirect(back)).not.toHaveBeenCalled();
+    expect(await comeBack(returnTo, { code: 'c', state: start.searchParams.get('state')! })).toBe(
+      200
+    );
+
+    expect(await result).toEqual({ success: true, data: true });
+    expect(setSessionCookie).toHaveBeenCalledExactlyOnceWith('srv-external', 'jwt');
+    await vi.waitFor(() => expect(win.destroy).toHaveBeenCalledOnce());
+    expect(electron.shell.openExternal).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['https://accounts.google.com/o/oauth2/v2/auth?client_id=x', 'GoogleOAuth'],
+    ['https://github.com/login/oauth/authorize?client_id=x', 'GitHubOAuth'],
+    ['https://login.microsoftonline.com/common/oauth2/v2.0/authorize', 'MicrosoftOAuth'],
+  ])(
+    'does not load %s, and signs in afresh in the browser straight to %s',
+    async (url, provider) => {
+      fetchMock.mockResolvedValue(signedInResponse());
+      const win = authKitWindow();
+      const result = oidcLogin(EXTERNAL, null, IN_VIEW);
+      const start = await win.started();
+      win.redirect(AUTHORIZE);
+      win.redirect(AUTHKIT);
+
+      expect(win.redirect(url)).toHaveBeenCalledOnce();
+
+      const page = await browserPage();
+      expect(`${page.origin}${page.pathname}`).toBe(
+        'https://switch.example.com/gateway/auth/oidc/login'
+      );
+      expect(page.searchParams.get('authkit_provider')).toBe(provider);
+      expect(page.searchParams.get('login_hint')).toBeNull();
+      // A sign-in of its own, not the window's carried on.
+      expect(page.searchParams.get('state')).not.toBe(start.searchParams.get('state'));
+      expect(page.searchParams.get('return_to')).not.toBe(start.searchParams.get('return_to'));
+      await vi.waitFor(() => expect(win.destroy).toHaveBeenCalledOnce());
+      expect(movedToBrowser).toHaveBeenCalledOnce();
+
+      await comeBack(page.searchParams.get('return_to')!, {
+        code: 'c',
+        state: page.searchParams.get('state')!,
+      });
+      expect(await result).toEqual({ success: true, data: true });
+    }
+  );
+
+  it('sends an organization’s own sign-in to the browser on AuthKit’s page, from the address typed', async () => {
+    const win = authKitWindow();
+    const result = oidcLogin(EXTERNAL, null, IN_VIEW);
+    await win.started();
+    win.redirect(AUTHORIZE);
+    win.redirect(AUTHKIT);
+
+    expect(
+      win.redirect('https://sso.customer.example/login?login_hint=ada%40customer.example')
+    ).toHaveBeenCalledOnce();
+
+    const page = await browserPage();
+    expect(page.searchParams.get('authkit_provider')).toBeNull();
+    expect(page.searchParams.get('login_hint')).toBe('ada@customer.example');
+    cancelOidcLogin('srv-external');
+    expect(await result).toMatchObject({ success: false, error: { kind: 'cancelled' } });
+  });
+
+  it('starts AuthKit’s page plainly in the browser when no address was passed on', async () => {
+    const win = authKitWindow();
+    const result = oidcLogin(EXTERNAL, null, IN_VIEW);
+    await win.started();
+    win.redirect(AUTHORIZE);
+    win.redirect(AUTHKIT);
+    win.navigate('https://sso.customer.example/login');
+
+    const page = await browserPage();
+    expect(page.searchParams.get('authkit_provider')).toBeNull();
+    expect(page.searchParams.get('login_hint')).toBeNull();
+    cancelOidcLogin('srv-external');
+    await result;
+  });
+
+  it('takes a provider a page opens in a new window to the browser, and links to the browser as links', async () => {
+    const win = authKitWindow();
+    const result = oidcLogin(EXTERNAL, null, IN_VIEW);
+    await win.started();
+    win.redirect(AUTHORIZE);
+    win.redirect(AUTHKIT);
+
+    expect(win.windowOpen('https://workos.example/legal/terms')).toEqual({ action: 'deny' });
+    expect(requestExternalLinkOpen).toHaveBeenCalledExactlyOnceWith(
+      'https://workos.example/legal/terms'
+    );
+    expect(electron.shell.openExternal).not.toHaveBeenCalled();
+
+    expect(win.windowOpen('https://github.com/login/oauth/authorize')).toEqual({
+      action: 'deny',
+    });
+    expect((await browserPage()).searchParams.get('authkit_provider')).toBe('GitHubOAuth');
+    cancelOidcLogin('srv-external');
+    await result;
+  });
+
+  it('starts the browser once, however many ways the page tries to leave', async () => {
+    const win = authKitWindow();
+    const result = oidcLogin(EXTERNAL, null, IN_VIEW);
+    await win.started();
+    win.redirect(AUTHORIZE);
+    win.redirect(AUTHKIT);
+    win.redirect('https://accounts.google.com/o/oauth2/auth');
+    expect(win.navigate('https://github.com/login')).toHaveBeenCalledOnce();
+
+    expect((await browserPage()).searchParams.get('authkit_provider')).toBe('GoogleOAuth');
+    cancelOidcLogin('srv-external');
+    await result;
+    expect(electron.shell.openExternal).toHaveBeenCalledOnce();
+  });
+
+  it('refuses a page that is not on the web, and starts nothing', async () => {
+    const win = authKitWindow();
+    const result = oidcLogin(EXTERNAL, null, IN_VIEW);
+    await win.started();
+
+    expect(win.navigate('switchdash://open')).toHaveBeenCalledOnce();
+    win.close();
+
+    expect(await result).toMatchObject({ success: false, error: { kind: 'cancelled' } });
+    expect(electron.shell.openExternal).not.toHaveBeenCalled();
+  });
+
+  it("says its requests to the server are Console's, and leaves WorkOS's alone", async () => {
+    const win = authKitWindow();
+    const result = oidcLogin(EXTERNAL, null, IN_VIEW);
+    await win.started();
+
+    expect(win.sent('https://switch.example.com/gateway/auth/oidc/callback?code=x')).toEqual({
+      Accept: '*/*',
+      'X-Switch-Client': 'console',
+    });
+    expect(win.sent('https://switch-api.example.com/gateway/auth/oidc/login')).toEqual({
+      Accept: '*/*',
+      'X-Switch-Client': 'console',
+    });
+    expect(win.sent(AUTHORIZE)).toEqual({ Accept: '*/*' });
+    expect(win.sent(AUTHKIT)).toEqual({ Accept: '*/*' });
+    win.close();
+    await result;
+  });
+
+  it('takes the app’s page reloading for the sign-in cancelled, and puts the sign-in page away', async () => {
+    const win = authKitWindow();
+    const result = oidcLogin(EXTERNAL, null, IN_VIEW);
+    await win.started();
+    win.close();
+    expect(await result).toMatchObject({ success: false, error: { kind: 'cancelled' } });
+    expect(electron.shell.openExternal).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(win.removeChildView).toHaveBeenCalledExactlyOnceWith(win.view));
+    expect(win.destroy).toHaveBeenCalledOnce();
+  });
+
+  it('puts the page where the app’s page keeps room for it, in the window’s own pixels, and moves it', async () => {
+    const win = authKitWindow();
+    const result = oidcLogin(EXTERNAL, null, IN_VIEW);
+    await win.started();
+
+    // The app's page is zoomed to 150%.
+    expect(win.addChildView).toHaveBeenCalledExactlyOnceWith(win.view);
+    expect(win.setBounds).toHaveBeenLastCalledWith({ x: 150, y: 300, width: 600, height: 870 });
+    moveAuthKitView('srv-external', { x: 100, y: 120, width: 400, height: 580 });
+    expect(win.setBounds).toHaveBeenLastCalledWith({ x: 150, y: 180, width: 600, height: 870 });
+
+    cancelOidcLogin('srv-external');
+    await result;
+    await vi.waitFor(() => expect(win.removeChildView).toHaveBeenCalledOnce());
+    // Nothing left to move once it is put away.
+    moveAuthKitView('srv-external', { x: 0, y: 0, width: 1, height: 1 });
+    expect(win.setBounds).toHaveBeenCalledTimes(2);
+  });
+
+  it('puts the sign-in page away when the sign-in is cancelled from Console', async () => {
+    const win = authKitWindow();
+    const result = oidcLogin(EXTERNAL, null, IN_VIEW);
+    await win.started();
+    cancelOidcLogin('srv-external');
+    expect(await result).toMatchObject({ success: false, error: { kind: 'cancelled' } });
+    await vi.waitFor(() => expect(win.destroy).toHaveBeenCalledOnce());
+  });
+
+  it('says so when the sign-in page cannot be opened', async () => {
+    const win = authKitWindow();
+    win.loadURL.mockRejectedValueOnce(
+      Object.assign(new Error('ERR_NAME_NOT_RESOLVED (-105)'), { code: 'ERR_NAME_NOT_RESOLVED' })
+    );
+    expect(await oidcLogin(EXTERNAL, null, IN_VIEW)).toEqual({
+      success: false,
+      error: {
+        kind: 'failed',
+        message: 'Could not open the sign-in page: ERR_NAME_NOT_RESOLVED (-105)',
+      },
+    });
+  });
+
+  it('does not take a load the page cancelled for a failure', async () => {
+    const win = authKitWindow();
+    win.loadURL.mockRejectedValueOnce(
+      Object.assign(new Error('ERR_ABORTED (-3)'), { code: 'ERR_ABORTED' })
+    );
+    const result = oidcLogin(EXTERNAL, null, IN_VIEW);
+    await win.started();
+    let done = false;
+    void result.then(() => (done = true));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(done).toBe(false);
+    cancelOidcLogin('srv-external');
+    expect(await result).toMatchObject({ success: false, error: { kind: 'cancelled' } });
   });
 });

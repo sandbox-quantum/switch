@@ -85,8 +85,13 @@ class ApiKeyStore:
     async def get_by_user_and_type(
         self, session: AsyncSession, user_id: str, key_type: str
     ) -> list[ApiKey]:
+        """`user_id`'s keys of type `key_type` in the bound tenant."""
         result = await session.execute(
-            select(ApiKey).where(ApiKey.user_id == user_id, ApiKey.type == key_type)
+            select(ApiKey).where(
+                ApiKey.tenant_id == require_tenant_id(),
+                ApiKey.user_id == user_id,
+                ApiKey.type == key_type,
+            )
         )
         return list(result.scalars().all())
 

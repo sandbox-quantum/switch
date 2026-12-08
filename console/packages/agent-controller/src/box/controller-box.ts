@@ -16,6 +16,7 @@ import {
   startReserveFromEnv,
   type ValveEvent,
 } from '@switch-console/agent-providers/box';
+import type { BrowserSignInProvider } from '@switch-console/plugins/browser-sign-in';
 import type { AgentHub } from '../agent-hub';
 import { ControllerApiError, type ControllerClient } from '../api';
 import type { FrontLogin } from '../controller';
@@ -51,11 +52,15 @@ import {
   BOX_BROWSER_SIGN_IN,
   gatewayPlanFor,
   type LoginCaches,
+  SIGN_IN_PROXY_ASK_MS,
+  SIGN_IN_PROXY_HOSTS,
+  SIGN_IN_PROXY_RETRY_MS,
+  SIGN_IN_PROXY_WAIT_MS,
   VertexTokenCache,
 } from './gateway-logins';
-import { heldGatewayProxy } from './gateway-proxy';
+import { heldGatewayProxy, signInProxyEnv } from './gateway-proxy';
 import { boxHubValve } from './hub-valve';
-import { isKeptLoginProvider, writeKeptLogin } from './kept-logins';
+import { forgetKeptLogin, isKeptLoginProvider, writeKeptLogin } from './kept-logins';
 import type { LauncherLink, LinkState } from './launcher-link';
 import type { LauncherMeasure } from './launcher-measure';
 import type { LauncherRunner } from './launcher-runner';
@@ -67,6 +72,7 @@ import { MemorySourceCheck } from './memory-source-check';
 import type { OwnerMarkers } from './owner-marker';
 import { connectionIsHost } from './peer-check';
 import { ProviderGateway } from './provider-gateway';
+import { tunnelAnswer } from './proxy-transport';
 import { AgentRest, type SweepResult } from './rest';
 import { readSplitBoxMemory } from './split-memory';
 import type { LaunchGate, ProbeEnv } from './split-runtime';
@@ -532,14 +538,28 @@ export class BoxController {
    * - `keepLogin`: puts Cursor's or Antigravity's login files in the agents'
    *   home (`kept-logins.ts`): here on an unsplit box, through the launcher on
    *   a split one.
+   * - `proxy`: asks the proxy the CLI will use for a tunnel to the provider's
+   *   sign-in host. Squid learns a new box's login only when its password file
+   *   is next read, up to a minute after the box starts, and refuses it (407)
+   *   until then, so the sign-in waits for it.
    */
   browserSignIn(): {
     env: Record<string, string>;
     keepLogin: (provider: string, files: Record<string, string>) => Promise<void>;
+    proxy: {
+      answer: (provider: BrowserSignInProvider) => Promise<number | null>;
+      retryEveryMs: number;
+      waitAtMostMs: number;
+    };
   } {
-    const proxy = heldGatewayProxy();
     return {
-      env: proxy ? { HTTPS_PROXY: proxy, https_proxy: proxy } : {},
+      env: signInProxyEnv(heldGatewayProxy()),
+      proxy: {
+        answer: (provider) =>
+          tunnelAnswer(new URL(`https://${SIGN_IN_PROXY_HOSTS[provider]}/`), SIGN_IN_PROXY_ASK_MS),
+        retryEveryMs: SIGN_IN_PROXY_RETRY_MS,
+        waitAtMostMs: SIGN_IN_PROXY_WAIT_MS,
+      },
       keepLogin: async (provider, files) => {
         if (!isKeptLoginProvider(provider))
           throw new Error(`Switch Cloud keeps no ${provider} login on the box.`);
@@ -552,6 +572,31 @@ export class BoxController {
           );
       },
     };
+  }
+
+  /**
+   * Signs Cursor or Antigravity out on the box: the login files a browser
+   * sign-in kept where the agents read them are removed (the launcher's home
+   * on a split box). Null once done, or why it couldn't be.
+   */
+  async forgetKeptLogin(provider: string): Promise<{ code: string; message: string } | null> {
+    if (!isKeptLoginProvider(provider))
+      return {
+        code: 'operation_unsupported',
+        message: `Switch Cloud keeps no ${provider} sign-in on the box to sign out of.`,
+      };
+    const split = this.split;
+    if (!split) {
+      await forgetKeptLogin(homedir(), provider);
+      return null;
+    }
+    const reply = await split.link.order({ kind: 'forget-login', provider });
+    if (!reply.ok)
+      return {
+        code: 'internal',
+        message: `The agents container did not sign ${provider} out (${reply.code ?? 'failed'}).`,
+      };
+    return null;
   }
 
   // -- Providers, status and reconciling -------------------------------------

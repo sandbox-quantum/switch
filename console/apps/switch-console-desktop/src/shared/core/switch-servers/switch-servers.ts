@@ -215,6 +215,12 @@ export type UpdateServerResult = {
   propagation: ServerApiUrlPropagation;
 };
 
+/**
+ * Where on the app's page the sign-in page of a server signing in through
+ * WorkOS AuthKit goes, in the page's own pixels from its top left corner.
+ */
+export type SignInViewBounds = { x: number; y: number; width: number; height: number };
+
 /** Authentication and account capabilities — read unauthenticated from
  * `GET /gateway/auth/config` so the UI shows the right options. */
 export type SwitchAuthConfig = {
@@ -227,6 +233,13 @@ export type SwitchAuthConfig = {
   /** Whether the server can hand a sign-in back to this computer, so the
    * system browser can be used; false for a server predating it. */
   oidcBrowserHandoff: boolean;
+  /**
+   * Who the server's browser sign-in goes through (`sign_in_provider`):
+   * `workos` for WorkOS AuthKit's hosted page, which Console can show on its
+   * own sign-in page; `oidc` for a generic OIDC provider. Null with no browser
+   * sign-in, and for a server predating the field, which keeps the browser.
+   */
+  signInProvider: 'workos' | 'oidc' | null;
   /** Whether anyone may create an account with an email and password. False
    * for a server predating the field. */
   signupEnabled: boolean;
@@ -246,6 +259,41 @@ export type SwitchAuthConfig = {
  * cloud machine still being torn down), and asking again carries on.
  */
 export type TestAccountResetProgress = { finished: boolean; waiting: string | null };
+
+/**
+ * What this computer stopped once an account was deleted on a server: the
+ * server deleted the account's agents and revoked its machines, so anything
+ * here still running for them would only retry with dead credentials. Nothing
+ * local is deleted.
+ */
+export type StoppedForDeletedAccount = {
+  /** The account's agents on this computer, stopped and kept, with their folders. */
+  stopped: string[];
+  /** Agents that could not be stopped now, and why. They stay stopped from the next launch. */
+  failed: { name: string; error: string }[];
+  /**
+   * Agents left running because Switch could not be asked whether they were the
+   * account's: the deletion went ahead, and they are the person's to check.
+   */
+  unconfirmed: string[];
+  /** Whether this computer's managed-agents machine for the server was stopped. */
+  machine: boolean;
+  /**
+   * Why that machine was left running, when this computer is one and was: it
+   * is another account's, or Switch could not be asked whose it is.
+   */
+  machineLeftRunning: 'another_account' | 'unconfirmed' | null;
+};
+
+/**
+ * Where deleting an account has got to: `finished` once it is gone, this
+ * Console signed out of it, and what this computer ran for it stopped (said in
+ * `stopped`); otherwise `waiting` says what it waits on (a cloud box still
+ * being removed), nothing of the account is gone yet, and asking again carries on.
+ */
+export type DeleteAccountProgress =
+  | { finished: true; stopped: StoppedForDeletedAccount }
+  | { finished: false; waiting: string | null };
 
 /** What a switch-core says about itself to an authenticated client (CHOO-1865).
  *
@@ -1406,6 +1454,15 @@ export type AddressingRule = {
 
 export type AddressingPolicy = {
   rules: AddressingRule[];
+};
+
+/** An agent's addressing policy, and what the signed-in user may do with it. */
+export type AgentAddressing = {
+  /** Null when the agent is open (no policy set). */
+  policy: AddressingPolicy | null;
+  /** They may let more people or agents address it: its owner, or a
+   * workspace admin when it acts for no person. */
+  canWiden: boolean;
 };
 
 /**

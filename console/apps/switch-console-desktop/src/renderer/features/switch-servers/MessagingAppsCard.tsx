@@ -64,7 +64,7 @@ import { switchRoomsStore } from './switch-rooms-store';
 import { switchServersStore } from './switch-servers-store';
 import { unconfirmedLinksQuery } from './unconfirmed-links';
 import { useMyIdentities, useMyPendingIdentities } from './use-my-identities';
-import { administersWorkspaceInScope } from './workspace-admin';
+import { mayConnectMessagingApp } from './workspace-admin';
 
 /**
  * The messaging apps bridged to a server, which account in each one is the
@@ -99,7 +99,7 @@ export const MessagingAppsCard = observer(function MessagingAppsCard({
   const workspaceId = workspacesStore.idOnServerInScope(serverId);
   // Everyone links their own accounts here; the workspace's side (connecting
   // an app, its token, its defaults) is for its admins.
-  const isAdmin = administersWorkspaceInScope(serverId);
+  const isAdmin = workspaceId !== null && mayConnectMessagingApp(workspaceId);
   const flags = useFeatureFlags(serverId);
   // With chats on, Switch Console's own chats and rooms need no messaging app.
   const chatsWithoutApp = flags.agent_chats || flags.group_chats;
@@ -489,7 +489,7 @@ export function MessagingAppRow({
   const platform = bridgePlatformLabel(bridge.type);
   const claim = () => {
     if (workspaceId === null) return;
-    showClaimIdentity({ workspaceId, bridgeId: bridge.id });
+    showClaimIdentity({ workspaceId, bridgeId: bridge.id, offerBuddy: true });
   };
   const confirmLink = (
     target: { id: string; externalUsername: string },
@@ -499,6 +499,7 @@ export function MessagingAppRow({
     showClaimIdentity({
       workspaceId,
       bridgeId: bridge.id,
+      offerBuddy: true,
       confirm: { identityId: target.id, externalUsername: target.externalUsername, kind },
     });
   };

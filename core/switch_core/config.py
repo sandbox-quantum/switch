@@ -5,7 +5,7 @@ import uuid
 from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
 from cryptography import x509
@@ -19,7 +19,7 @@ from pydantic import (
     field_validator,
     model_validator,
 )
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 from switch_core.bridges.collaboration.inbound_limits import (
     DEFAULT_DOWNLOADS_AT_ONCE,
@@ -28,16 +28,11 @@ from switch_core.bridges.collaboration.inbound_limits import (
 from switch_core.decision.routing import RoutingMode
 from switch_core.feature_flags import (
     ALWAYS_ON_FEATURE_FLAGS,
-    BUDDY_SLACK_HANDOFF,
-    DECISION_ROUTING,
     FLAG_REQUIRES,
-    FOLLOW_THE_CONVERSATION,
-    GATEWAY_ONBOARDING,
+    FOLLOWING_FEATURE_FLAGS,
     HOSTED_AGENTS,
     HOSTED_AWAKE_BUDGETS,
     KNOWN_FEATURE_FLAGS,
-    ORGANIZATION_CONNECTOR_APPS,
-    SERVICE_CONNECTIONS,
     SWITCH_CLOUD,
 )
 from switch_core.keys import Keyring
@@ -162,12 +157,14 @@ WORKOS_IDENTITY_ISSUER = "https://api.workos.com/user_management"
 
 class HostedBoxUpdate(BaseModel):
     """The box image update now rolling out, as `HOSTED_BOX_UPDATE` (JSON):
-    the operator's target `image` (pinned by digest), how urgent it is, and
-    when it was published, which its deadline counts from
-    (`visibility/box_updates.py`). Set beside the operator's own `image`."""
+    the operator's target `image` (pinned by digest), how urgently a box
+    that never goes quiet is made to take it (`critical` at once, `high`
+    within 4 hours, `low` within 2 days), and when it was published, which
+    that counts from (`visibility/box_updates.py`). Set beside the
+    operator's own `image`; it applies to that image only."""
 
     image: str = Field(pattern=r"^[^\s@]+@sha256:[0-9a-f]{64}$")
-    severity: Literal["critical", "high", "medium", "low"]
+    urgency: Literal["critical", "high", "low"]
     published_at: AwareDatetime
 
 
@@ -279,16 +276,17 @@ class SwitchConfig(BaseSettings):
 
     # Feature flags that are on for this deployment: comma-separated keys from
     # `feature_flags.KNOWN_FEATURE_FLAGS`. Every other flag is off, except the
-    # `ALWAYS_ON_FEATURE_FLAGS`. Fixed for the life of the process; an unknown
+    # `ALWAYS_ON_FEATURE_FLAGS`, and each of the `FOLLOWING_FEATURE_FLAGS` is
+    # whatever the flag it follows is. Fixed for the life of the process; an unknown
     # key is a startup error rather than a silently ignored typo.
     feature_flags_enabled: str = ""
     # Set by Switch Console on a server it runs for someone (MANAGED_BY_CONSOLE),
     # so an agent can tell them apart from Switch Cloud and a self-hosted server.
     managed_by_console: bool = False
 
-    # Follow the conversation (feature flag `follow_the_conversation`).
-    # How long after an agent's answer a person's next channel message still
-    # counts as a follow-up to it.
+    # Follow the conversation (`delivery/conversation.py`): how long after an
+    # agent's answer a person's next channel message still counts as a
+    # follow-up to it.
     follow_the_conversation_window_seconds: int = Field(default=300, ge=1, le=3600)
 
     # How far one message reaches (`delivery/router.py`). The most agents one
@@ -303,7 +301,7 @@ class SwitchConfig(BaseSettings):
     message_max_addressed_agents: int = Field(default=20, ge=1)
     agent_turns_without_person: int = Field(default=0, ge=0)
 
-    # Decision routing (feature flag `decision_routing`): the decision service
+    # Decision routing (`delivery/decision.py`): the decision service
     # Switch asks who should answer a message no rule delivered to anyone
     # (`POST {DECISION_ENDPOINT_URL}`). Every workspace uses it, and the model
     # behind it is that service's configuration, unless (self-hosted servers
@@ -326,7 +324,8 @@ class SwitchConfig(BaseSettings):
     decision_breaker_cooloff_s: float = Field(default=300.0, gt=0, le=86400)
     # The routing mode of a room that has not chosen one (`!routing`) in a
     # workspace that has no default of its own (`decision/routing.py`):
-    # `auto_route`, `follow_ups` or `mentions_only`. Unset, `auto_route`. Read
+    # `auto_route`, `follow_ups` or `mentions_only`. Unset, `auto_route` where
+    # DECISION_ENDPOINT_URL is set and `follow_ups` where it is not. Read
     # through `default_routing`.
     decision_default_routing: DefaultRoutingSetting | None = None
     # Deprecated, replaced by DECISION_DEFAULT_ROUTING: false, with that unset,
@@ -516,7 +515,7 @@ class SwitchConfig(BaseSettings):
     # `hosted_launch_capacity` and `hosted_box_ceiling`, and Core refuses to
     # start if the pool would leave fewer than 2 of either for people.
     hosted_pool_size: int = Field(default=0, ge=0)
-    hosted_idle_stop_minutes: int = Field(default=30, ge=0, le=1440)
+    hosted_idle_stop_minutes: int = Field(default=120, ge=0, le=1440)
     # How long a message may wait for room on a full box before it's let go and the agent shows
     # `waiting_too_long`. Sent to each box controller in Core's answer to its status report.
     # Separate from the box's 3-minute start timeout.
@@ -531,9 +530,9 @@ class SwitchConfig(BaseSettings):
     # or a slow trickle can't fill the cluster.
     hosted_provisions_per_minute: int = Field(default=5, ge=1, le=60)
     hosted_box_ceiling: int = Field(default=50, ge=1, le=10_000)
-    # The box image update now rolling out (`HostedBoxUpdate`), or none. With
-    # one, boxes still awake on an older image past its deadline are flagged,
-    # and for a critical one stopped at the deadline, their owners told first.
+    # The box image update now rolling out (`HostedBoxUpdate`), or none: its
+    # urgency, for the operator's target image. Without one, the operator's
+    # reported target is rolled out as `low`.
     hosted_box_update: HostedBoxUpdate | None = None
     # How long a record of each service token Core issued is kept: which agent,
     # on whose connection, through which controller, with what reach.
@@ -583,6 +582,15 @@ class SwitchConfig(BaseSettings):
     # ask for some scopes, e.g. {"google-workspace": "drive-file"}. Unknown
     # services or profiles stop the server.
     service_access_profiles: dict[str, str] = Field(default_factory=dict)
+    # Catalog services whose app this server registered at the vendor is
+    # still waiting on the vendor's review, as JSON: ["<slug>", ...]. Until the
+    # vendor passes it, its consent page warns that the app is unverified, so
+    # a person about to sign in through the server's app is told what they
+    # will see and how to go on. An organization's own app is never marked.
+    # Take a service out once the vendor passes the app. A malformed name
+    # stops the server; a service that does not sign in through an app the
+    # server registers is ignored with a warning.
+    service_apps_in_review: list[str] = Field(default_factory=list)
     # Where a service's sign-ins come back, for a catalog entry that lists more
     # than one way (Atlassian's, Datadog's), as JSON:
     # {"<slug>": "loopback" | "core"}.
@@ -594,12 +602,21 @@ class SwitchConfig(BaseSettings):
     # lists. A slug not in the catalog, or a way its entry does not list, stops
     # the server; `core` without GATEWAY_PUBLIC_URL is a warning at startup,
     # and that service signs in through loopback where its entry lists it.
-    # Core's callback is registered with a vendor only where sign-ins use it,
-    # so naming `core` for a service whose client Core registers itself, or no
-    # longer naming it, registers a new client, and every connection to that
-    # service on this server must be reconnected once. Set the same value on
-    # every replica: they share one registered client per service.
+    # This names the way back for Switch Console's sign-ins only: one started
+    # in the gateway always comes back to Core's callback, which is registered
+    # wherever the entry lists `core` and GATEWAY_PUBLIC_URL is set. Set the
+    # same value on every replica: they share one registered client per
+    # service.
     service_sign_in_redirect: dict[str, _RedirectMode] = Field(default_factory=dict)
+    # Where the dashboard offers to sign in to a connector whose vendor
+    # admits this server's callback only once its admin approves it (Atlassian,
+    # Datadog) with a manual step: the vendor sends the browser to a loopback
+    # address, which the person pastes back. `auto` offers it except on a
+    # server whose GATEWAY_PUBLIC_URL is a loopback address (local
+    # development), whose own callback a vendor takes without approval. A
+    # server with no GATEWAY_PUBLIC_URL offers it, as its only web sign-in.
+    # `always` offers it everywhere, to try it.
+    service_manual_sign_in: Literal["auto", "always"] = "auto"
     # Whether a connector that takes a credential pasted in place of its
     # sign-in offers one that never expires (its catalog method says
     # `expires: never`, such as API and application keys), and hands it to
@@ -608,9 +625,32 @@ class SwitchConfig(BaseSettings):
     # way; a pasted credential its vendor ends (`expires: vendor`, a token
     # made with an end date) is offered either way. A never-expiring key can
     # only be revoked at the vendor: disconnecting or removing a grant
-    # forgets it in Switch but leaves it working. An `api_key` catalog entry
-    # stays refused either way.
-    allow_non_expiring_keys: bool = False
+    # forgets it in Switch but leaves it working. The same goes for an
+    # `api_key` catalog entry whose key its entry lets agents be handed (its
+    # token names a max_lifetime, as Marketo's does): off, it cannot be
+    # connected or granted. `true` allows them for every connector; a
+    # comma-separated list of connectors (`marketo`) only for those.
+    allow_non_expiring_keys: Annotated[bool | frozenset[str], NoDecode] = False
+
+    @field_validator("allow_non_expiring_keys", mode="before")
+    @classmethod
+    def _parse_allow_non_expiring_keys(cls, value: object) -> object:
+        if not isinstance(value, str):
+            return value
+        text = value.strip().lower()
+        if text in ("true", "1", "yes", "on"):
+            return True
+        if text in ("false", "0", "no", "off", ""):
+            return False
+        slugs = frozenset(part.strip() for part in text.split(",") if part.strip())
+        for slug in sorted(slugs):
+            if not _SERVICE_SLUG_RE.fullmatch(slug):
+                raise ValueError(
+                    "ALLOW_NON_EXPIRING_KEYS is true, false, or a comma-separated "
+                    f"list of connectors, not {slug!r}"
+                )
+        return slugs
+
     # Sets the Secure flag on the gateway's cookies (the switch_auth session
     # and the OIDC sign-in cookie), so they are never sent over plain HTTP.
     # Only a local stack served over http:// should turn it off.
@@ -2016,6 +2056,11 @@ class SwitchConfig(BaseSettings):
         """Every known flag and whether this deployment turned it on, or
         whether it is on whatever the deployment says."""
         enabled = self._enabled_feature_flags() | ALWAYS_ON_FEATURE_FLAGS
+        for flag, leader in FOLLOWING_FEATURE_FLAGS.items():
+            if leader in enabled:
+                enabled.add(flag)
+            else:
+                enabled.discard(flag)
         return {key: key in enabled for key in sorted(KNOWN_FEATURE_FLAGS)}
 
     @property
@@ -2043,45 +2088,23 @@ class SwitchConfig(BaseSettings):
         return self.feature_flags[HOSTED_AWAKE_BUDGETS]
 
     @property
-    def gateway_onboarding_enabled(self) -> bool:
-        return self.feature_flags[GATEWAY_ONBOARDING]
-
-    @property
-    def service_connections_enabled(self) -> bool:
-        return self.feature_flags[SERVICE_CONNECTIONS]
-
-    @property
-    def organization_connector_apps_enabled(self) -> bool:
-        return self.feature_flags[ORGANIZATION_CONNECTOR_APPS]
-
-    @property
-    def follow_the_conversation_enabled(self) -> bool:
-        return self.feature_flags[FOLLOW_THE_CONVERSATION]
-
-    @property
-    def decision_routing_enabled(self) -> bool:
-        return self.feature_flags[DECISION_ROUTING]
-
-    @property
     def default_routing(self) -> RoutingMode:
         """The server's default routing mode: DECISION_DEFAULT_ROUTING, else
-        `follow_ups` where the deprecated DECISION_AUTO_ROUTE_DEFAULT_ON is
-        false, else `auto_route`. A server that does not route by decision
-        defaults to `follow_ups` in place of `auto_route`, which could not
-        act there."""
+        what the deprecated DECISION_AUTO_ROUTE_DEFAULT_ON says (`follow_ups`
+        for false, `auto_route` for true), else `auto_route` on a server with
+        a decision service (DECISION_ENDPOINT_URL) and `follow_ups` on one
+        without, where auto-route could not act."""
         if self.decision_default_routing is not None:
-            mode = RoutingMode(self.decision_default_routing)
-        elif self.decision_auto_route_default_on is False:
-            mode = RoutingMode.FOLLOW_UPS
-        else:
-            mode = RoutingMode.AUTO_ROUTE
-        if mode is RoutingMode.AUTO_ROUTE and not self.decision_routing_enabled:
+            return RoutingMode(self.decision_default_routing)
+        if self.decision_auto_route_default_on is not None:
+            return (
+                RoutingMode.AUTO_ROUTE
+                if self.decision_auto_route_default_on
+                else RoutingMode.FOLLOW_UPS
+            )
+        if self.decision_endpoint_url is None:
             return RoutingMode.FOLLOW_UPS
-        return mode
-
-    @property
-    def buddy_slack_handoff_enabled(self) -> bool:
-        return self.feature_flags[BUDDY_SLACK_HANDOFF]
+        return RoutingMode.AUTO_ROUTE
 
     @model_validator(mode="after")
     def _validate_outbound_allowed_private_hosts(self) -> "SwitchConfig":
@@ -2184,6 +2207,15 @@ class SwitchConfig(BaseSettings):
                 raise ValueError(
                     f"SERVICE_ACCESS_PROFILES names an invalid profile for {slug}: "
                     f"{profile!r}"
+                )
+        return self
+
+    @model_validator(mode="after")
+    def _validate_service_apps_in_review(self) -> "SwitchConfig":
+        for slug in self.service_apps_in_review:
+            if not _SERVICE_SLUG_RE.fullmatch(slug):
+                raise ValueError(
+                    f"SERVICE_APPS_IN_REVIEW names an invalid service: {slug!r}"
                 )
         return self
 

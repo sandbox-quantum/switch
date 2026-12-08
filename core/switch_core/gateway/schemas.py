@@ -305,9 +305,8 @@ class RoomDetail(RoomSummary):
     # when it has not seen one. A room not named after its channel can take
     # it with `POST /rooms/{id}/sync-name`.
     linked_channel_name: str | None = None
-    # Null on a server with the `decision_routing` flag off, where rooms have
-    # no auto-route to show. Deprecated for `routing`, and derived from it.
-    auto_route: RoomAutoRoute | None
+    # Deprecated for `routing`, and derived from it.
+    auto_route: RoomAutoRoute
     routing: RoomRoutingDetail
 
 
@@ -1438,6 +1437,10 @@ class DeleteAccountRequest(BaseModel):
     an SSO account has no password to ask for."""
 
     email: str
+    # Delete with the account the organizations only the person is in
+    # (`accounts/own_organizations.py`). Older clients don't send it, and
+    # keep those organizations as before.
+    delete_organizations: bool = False
 
 
 class DeleteAccountProgress(BaseModel):
@@ -1467,6 +1470,12 @@ class StartOverResponse(BaseModel):
     end_session_url: str | None
 
 
+class OwnOrganizationOut(BaseModel):
+    id: str
+    name: str
+    workspaces: list[str]
+
+
 class AccountDeletionCheck(BaseModel):
     """Whether `DELETE /auth/me` would go ahead now. `refusal` is the sentence
     it would refuse with, saying what to do first, or None. `machine` is the
@@ -1481,6 +1490,11 @@ class AccountDeletionCheck(BaseModel):
     # How many: a person has a box in each workspace they use (a v1 machine is one).
     machines: int = 0
     moved_recently: bool = False
+    # The organizations only the person is in, which deleting with
+    # `delete_organizations` deletes too, and what that would refuse with.
+    # `refusal` is for a deletion that keeps them.
+    organizations: list[OwnOrganizationOut] = []
+    refusal_with_organizations: str | None = None
 
 
 class SignupRequest(BaseModel):
@@ -1627,6 +1641,79 @@ class OrganizationWithoutWorkspace(BaseModel):
 
     id: str
     name: str
+
+
+class LeavingOrganization(BaseModel):
+    """The organization a leave preview is for."""
+
+    id: str
+    name: str
+
+
+class LeavingHeir(BaseModel):
+    """Who receives what the person leaving owns in a workspace."""
+
+    id: str
+    name: str
+    email: str
+
+
+class LeavingWorkspace(BaseModel):
+    """A workspace leaving the organization takes the person out of, and who
+    receives what they own there: None when nobody does, and it stays
+    theirs."""
+
+    id: str
+    name: str
+    handed_over_to: LeavingHeir | None
+
+
+class LeavingBelongings(BaseModel):
+    """What the person owns in those workspaces (`member_belongings.Belongings`):
+    `agents` (by name), `machines` (devices) and `cloud_boxes` are deleted
+    only when they confirm it (`delete_owned`); `service_connections` go
+    with any leave; `handed_over` counts, by kind, what passes to the heirs;
+    `rooms_kept` counts the chats they started, which stay as they are, with
+    the people in them, for the organization's admins to manage."""
+
+    agents: list[str]
+    machines: int
+    cloud_boxes: int
+    service_connections: int
+    handed_over: dict[str, int]
+    rooms_kept: int
+
+
+class LeavePreviewResponse(BaseModel):
+    """What leaving an organization would do now, changing nothing.
+    `linked`: its members are kept in WorkOS, so leaving it also takes the
+    person out of the organization there, and in every product that shares
+    it (Switch Trust). `refusal`: why leaving would be refused now, as
+    `POST /organizations/{id}/leave` would say it, or None."""
+
+    organization: LeavingOrganization
+    linked: bool
+    workspaces: list[LeavingWorkspace]
+    belongings: LeavingBelongings
+    refusal: str | None
+
+
+class LeftDeleted(BaseModel):
+    """What leaving deleted at the person's confirmation (`delete_owned`)."""
+
+    agents: int
+    machines: int
+    cloud_boxes: int
+
+
+class LeaveOrganizationResponse(BaseModel):
+    """The organization was left. `warning`: what could not be finished
+    everywhere, for the person to see; `deleted`: what went at their
+    confirmation, None without one."""
+
+    ok: bool
+    warning: str | None
+    deleted: LeftDeleted | None
 
 
 class CurrentOrganizationResponse(BaseModel):
@@ -1792,6 +1879,9 @@ class SessionStateResponse(BaseModel):
     # in that account that Switch doesn't follow yet: creating one is
     # refused, and onboarding says why.
     in_unfollowed_organization: bool
+    # Whether the caller has been shown the "Free Beta for Switch Cloud"
+    # dialog, by the dashboard or Switch Console (`gateway/free_beta.py`).
+    free_beta_seen: bool
 
 
 MAX_INVITATION_USES = 100
@@ -1808,7 +1898,8 @@ class OrganizationInvitationCreateRequest(BaseModel):
 class OrganizationInvitationResponse(BaseModel):
     """An invitation to the organization, as the directory has it: `role` in
     Switch's terms, `state` the directory's (pending, accepted, revoked,
-    expired)."""
+    expired). `accept_url` is the link the directory's e-mail carries, while
+    the invitation is pending, for the admin to share themselves."""
 
     id: str
     email: str
@@ -1816,6 +1907,46 @@ class OrganizationInvitationResponse(BaseModel):
     state: str
     created_at: datetime
     expires_at: datetime
+    accept_url: str | None = None
+
+
+# An organization invite link (`gateway/organization_invite_links.py`): fewer
+# uses and a shorter life than a workspace link, since redeeming one adds the
+# person to the organization's directory, and Switch Trust with it.
+MAX_ORGANIZATION_LINK_USES = 50
+MAX_ORGANIZATION_LINK_HOURS = 24 * 30
+MAX_ORGANIZATION_LINK_DOMAINS = 10
+
+
+class OrganizationInviteLinkCreateRequest(BaseModel):
+    """A link that adds whoever redeems it to an organization whose members
+    its directory keeps, as a Member. `allowed_domains`, when given, are the
+    email domains it is good for."""
+
+    expires_in_hours: int = Field(default=168, gt=0, le=MAX_ORGANIZATION_LINK_HOURS)
+    uses_remaining: int = Field(default=10, ge=1, le=MAX_ORGANIZATION_LINK_USES)
+    allowed_domains: list[str] | None = Field(
+        default=None, max_length=MAX_ORGANIZATION_LINK_DOMAINS
+    )
+
+
+class OrganizationInviteLinkResponse(BaseModel):
+    """An organization invite link as its admins see it: never its token."""
+
+    id: str
+    uses_remaining: int
+    allowed_domains: list[str] | None
+    created_by: str
+    # The maker's name, or None for an account since deleted.
+    created_by_name: str | None
+    created_at: datetime
+    expires_at: datetime
+    revoked_at: datetime | None
+
+
+class OrganizationInviteLinkCreateResponse(OrganizationInviteLinkResponse):
+    # The plaintext token, here only (`InvitationStore.create`).
+    token: str
 
 
 class InvitationCreateRequest(BaseModel):
@@ -1949,6 +2080,8 @@ class JoinableTenant(BaseModel):
     tenant_id: str
     tenant_slug: str
     tenant_name: str
+    # None only for a workspace from before organizations.
+    organization_name: str | None
     domain: str
 
 
@@ -2099,7 +2232,7 @@ class AuthConfigResponse(BaseModel):
     # Sign-up that lands the account in a workspace, which Console offers.
     signup_enabled: bool
     # Whether the web dashboard's sign-in page offers sign-up too, behind
-    # `gateway_onboarding`: also under "open" sign-up, where the account
+    # `hosted_agents`: also under "open" sign-up, where the account
     # starts in no workspace and the dashboard has it create one.
     web_signup_enabled: bool
     test_account_reset_enabled: bool
@@ -2111,6 +2244,15 @@ class AuthConfigResponse(BaseModel):
     # Whether `/auth/oidc/login` can hand the sign-in back to an app listening
     # on this computer (`return_to`), so the app may use the system browser.
     oidc_browser_handoff: bool
+    # Whether `/auth/oidc/login?screen_hint=sign-up` opens the identity
+    # provider on its sign-up screen (true for WorkOS AuthKit; false for
+    # generic OIDC, which ignores `screen_hint`).
+    oidc_sign_up_screen: bool
+    # Who `/auth/oidc/login` signs people in through: "workos" for WorkOS
+    # AuthKit's own hosted sign-in, which takes `authkit_provider` and which
+    # Switch Console may show in a window of its own; "oidc" for a generic
+    # OIDC provider; None when the server has no browser sign-in.
+    sign_in_provider: Literal["oidc", "workos"] | None
     # Where a first sign-in lands (`SwitchConfig.gateway_signup_mode`), so the
     # page can say whether signing in also creates an account of your own.
     signup_mode: Literal["default_tenant", "invite_only", "open"]

@@ -172,7 +172,9 @@ def refuse_managing_self(agent_id: str) -> None:
     if agent_id == get_agent_id():
         raise PermissionError(
             "An agent can't change its own settings, permissions or services. "
-            "Your owner changes them on your page in Switch Console."
+            "Your owner changes them on your page in Switch Console. To let "
+            "more people or agents talk to you, call request_agent_rule: your "
+            "owner approves it in the room."
         )
 
 
@@ -273,10 +275,12 @@ async def create_agent(
     its machine's own workspace for it, is not created by this call: your
     owner confirms it themselves. Every check is made first, then
     the request is posted in the room you are connected to (connect to one
-    first) and waits for your owner to send `!agent-change <name> confirm`
-    there within two minutes; otherwise it lapses and nothing is created.
-    Only the owner can confirm it, never you or another agent. Tell the
-    person what it creates and what to send.
+    first) and waits for your owner to press Approve on Switch's notice or
+    send `!agent-change <name> confirm` there within ten minutes; otherwise
+    it expires and nothing is created, and your owner can reopen it for
+    another ten minutes with the notice's Ask again button or `!agent-change
+    <name> again`. Only the owner can confirm it, never you or another agent.
+    Tell the person what it creates and how to approve it.
 
     The machine must be online and have the provider installed and logged in.
     When it is not, nothing is created and the error says why (with a reason

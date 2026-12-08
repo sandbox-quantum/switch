@@ -1111,8 +1111,8 @@ class MessageRouter:
         media_limits: MediaLimits,
         fan_out: FanOutLimits,
     ) -> None:
-        """`decisions` is the decision client, None when this server does
-        not route by decision (the `decision_routing` flag is off), and
+        """`decisions` is the decision client, None for a router that never
+        routes by decision (an admin tool's), and
         `decision_gate` the operator's kill switch and this process's breaker
         in front of it (`decision/gate.py`). A message still waiting for a
         decision after `decision_max_age_seconds` is dropped. `send_limits` are
@@ -2937,7 +2937,10 @@ class MessageRouter:
         async with tenant_session(self.services.session_factory, tenant_id) as session:
             due = await session.scalar(
                 select(PendingAttachmentGroup)
-                .where(PendingAttachmentGroup.deadline <= func.now())
+                .where(
+                    PendingAttachmentGroup.tenant_id == tenant_id,
+                    PendingAttachmentGroup.deadline <= func.now(),
+                )
                 .order_by(PendingAttachmentGroup.deadline)
                 .limit(1)
                 .with_for_update(skip_locked=True)
@@ -2961,6 +2964,7 @@ class MessageRouter:
                 await session.execute(
                     update(PendingAttachmentGroup)
                     .where(
+                        PendingAttachmentGroup.tenant_id == tenant_id,
                         PendingAttachmentGroup.room_id == room_id,
                         PendingAttachmentGroup.group_id == group_id,
                     )

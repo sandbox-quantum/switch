@@ -49,7 +49,6 @@ from switch_core.gateway.schemas import (
 )
 from tests.switch_core.accounts.test_ownership_transfer import _grant_github
 from tests.switch_core.gateway.agent_route_harness import (
-    SERVICES_ON,
     add_agent,
     add_user,
 )
@@ -185,7 +184,6 @@ class TestAgentPermissions:
                     _detail_protocol(),  # type: ignore[arg-type]
                     user,
                     admin,
-                    SERVICES_ON,  # type: ignore[arg-type]
                 )
                 return detail.can_manage, [c.can_manage for c in detail.children]
 
@@ -257,7 +255,6 @@ class TestAgentPermissions:
                     _detail_protocol(),  # type: ignore[arg-type]
                     owner,
                     False,
-                    SERVICES_ON,  # type: ignore[arg-type]
                 )
 
             if deleted == "child":
@@ -412,27 +409,19 @@ class TestAgentPermissions:
             assert "github" not in await reason(admin, True)
 
     @pytest.mark.parametrize(
-        (
-            "caller",
-            "services_on",
-            "known_type",
-            "change_manage_agents",
-            "grant_services",
-        ),
+        ("caller", "known_type", "change_manage_agents", "grant_services"),
         [
-            ("owner", True, "claude-code", True, True),
-            ("owner", False, "claude-code", True, False),
-            ("owner", True, None, True, False),
-            ("owner", True, "retired-type", True, False),
-            ("admin", True, "claude-code", False, False),
-            ("member", True, "claude-code", False, False),
+            ("owner", "claude-code", True, True),
+            ("owner", None, True, False),
+            ("owner", "retired-type", True, False),
+            ("admin", "claude-code", False, False),
+            ("member", "claude-code", False, False),
         ],
     )
     async def test_only_the_owner_may_change_what_the_agent_itself_may_do(
         self,
         session_factory: async_sessionmaker[AsyncSession],
         caller: str,
-        services_on: bool,
         known_type: str | None,
         change_manage_agents: bool,
         grant_services: bool,
@@ -454,7 +443,6 @@ class TestAgentPermissions:
                 _detail_protocol(),  # type: ignore[arg-type]
                 owner if caller == "owner" else member,
                 caller == "admin",
-                SimpleNamespace(service_connections_enabled=services_on),  # type: ignore[arg-type]
             )
 
             assert (detail.can_change_manage_agents, detail.can_grant_services) == (

@@ -56,7 +56,7 @@ describe("DevicePage", () => {
     expect(screen.getByText("100.0 GB free of 500.0 GB")).toBeTruthy();
 
     fireEvent.click(screen.getByText("helper").closest("button") as HTMLElement);
-    expect(await screen.findByText("At /agents/helper")).toBeTruthy();
+    expect(await screen.findByText("At /chats/agents/helper")).toBeTruthy();
   });
 
   it("asks your own device to restart its controller", async () => {

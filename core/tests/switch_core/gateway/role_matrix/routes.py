@@ -158,6 +158,18 @@ ROUTES: dict[str, Case] = {
         json={"access": "read", "resources": {}},
         why="Made on the owner's own connections; anyone else is told it isn't there.",
     ),
+    "POST /gateway/agents/{agent_id}/service-grants/{service}/check": post(
+        f"{G}/agents/{{granted_agent}}/service-grants/github/check",
+        owner(),
+        why="Made on the owner's own connections; anyone else is told it isn't there.",
+    ),
+    "POST /gateway/agents/{agent_id}/service-grants/{service}/drop": post(
+        f"{G}/agents/{{granted_agent}}/service-grants/github/drop",
+        # The owner reaches the drop, which refuses one still reached.
+        owner(ok=422),
+        json={"repository_ids": [1]},
+        why="Made on the owner's own connections; anyone else is told it isn't there.",
+    ),
     "DELETE /gateway/agents/{agent_id}/service-grants/{service}": delete(
         f"{G}/agents/{{granted_agent}}/service-grants/github", owner()
     ),
@@ -255,6 +267,11 @@ ROUTES: dict[str, Case] = {
         anyone(ok=409),
         json={"version": "not-the-current-one"},
         why="Your own: refused, the version not being the current license's.",
+    ),
+    "PUT /gateway/auth/me/free-beta-seen": put(
+        f"{G}/auth/me/free-beta-seen",
+        SELF,
+        why="Your own: that you have seen the Free Beta dialog.",
     ),
     "GET /gateway/auth/me/deletion": get(f"{G}/auth/me/deletion", SELF),
     "DELETE /gateway/auth/me": Case(
@@ -458,6 +475,11 @@ ROUTES: dict[str, Case] = {
     "GET /gateway/organizations/without-workspace": get(
         f"{G}/organizations/without-workspace", SELF
     ),
+    "GET /gateway/organizations/{organization_id}/leave": get(
+        f"{G}/organizations/no-such-organization/leave",
+        anyone(ok=404),
+        why="Your own membership; nobody here is in this organization.",
+    ),
     "POST /gateway/organizations/{organization_id}/leave": post(
         f"{G}/organizations/no-such-organization/leave",
         anyone(ok=404),
@@ -569,6 +591,22 @@ ROUTES: dict[str, Case] = {
         org_admin(ok=409),
         why="Its admin's; an organization kept here has no directory invitations.",
     ),
+    "GET /gateway/organizations/current/invitation-links": get(
+        f"{G}/organizations/current/invitation-links",
+        org_admin(ok=409),
+        why="Its admin's; an organization kept here makes invite links from a workspace's users instead, and says so.",
+    ),
+    "POST /gateway/organizations/current/invitation-links": post(
+        f"{G}/organizations/current/invitation-links",
+        org_admin(ok=409),
+        json={},
+        why="Its admin's; an organization kept here makes invite links from a workspace's users instead, and says so.",
+    ),
+    "DELETE /gateway/organizations/current/invitation-links/{invitation_id}": delete(
+        f"{G}/organizations/current/invitation-links/invitation_matrix",
+        org_admin(ok=409),
+        why="Its admin's; an organization kept here makes invite links from a workspace's users instead, and says so.",
+    ),
     "GET /gateway/organizations/current/services": get(
         f"{G}/organizations/current/services", org_admin()
     ),
@@ -606,6 +644,20 @@ ROUTES: dict[str, Case] = {
         f"{G}/organizations/current/connector-apps/github/impact",
         org_admin(),
         client_id="example",
+    ),
+    "POST /gateway/organizations/current/connector-apps/{service}/manifest": post(
+        f"{G}/organizations/current/connector-apps/github/manifest",
+        org_admin(),
+        json={
+            "redirect_url": "http://127.0.0.1:4100/created",
+            "only_owner": False,
+            "name_tag": "a1b2c3",
+        },
+    ),
+    "POST /gateway/organizations/current/connector-apps/{service}/manifest/conversion": post(
+        f"{G}/organizations/current/connector-apps/github/manifest/conversion",
+        org_admin(),
+        json={"code": "example-code", "replace": False},
     ),
     "DELETE /gateway/organizations/current/connector-apps/{service}": delete(
         f"{G}/organizations/current/connector-apps/github", org_admin()
@@ -653,6 +705,22 @@ ROUTES: dict[str, Case] = {
         operator(),
         ONLY_ORGANIZATION,
         client_id="example",
+    ),
+    "POST /gateway/connector-apps/{service}/manifest": post(
+        f"{G}/connector-apps/github/manifest",
+        operator(),
+        json={
+            "redirect_url": "http://127.0.0.1:4100/created",
+            "only_owner": False,
+            "name_tag": "a1b2c3",
+        },
+        why=ONLY_ORGANIZATION,
+    ),
+    "POST /gateway/connector-apps/{service}/manifest/conversion": post(
+        f"{G}/connector-apps/github/manifest/conversion",
+        operator(),
+        json={"code": "example-code", "replace": False},
+        why=ONLY_ORGANIZATION,
     ),
     "DELETE /gateway/connector-apps/{service}": delete(
         f"{G}/connector-apps/github", operator(), why=ONLY_ORGANIZATION
@@ -1337,6 +1405,7 @@ ROUTES: dict[str, Case] = {
         anyone(ok=503),
         why="Your own; this server offers no cloud machines.",
     ),
+    "POST /gateway/hosted-machines/wake": post(f"{G}/hosted-machines/wake", SELF),
     "GET /gateway/hosted-machines/{machine_id}": get(
         f"{G}/hosted-machines/no-such-machine",
         anyone(ok=404),
@@ -1391,6 +1460,19 @@ ROUTES: dict[str, Case] = {
         f"{G}/service-connections/atlassian/flows/web",
         anyone(ok=503),
         why="Your own sign-in, from the dashboard; this server has no Atlassian app to sign in through.",
+    ),
+    "POST /gateway/service-connections/{service}/flows/paste": post(
+        f"{G}/service-connections/atlassian/flows/paste",
+        anyone(ok=503),
+        why="Your own manual-step sign-in; this server has no Atlassian app to sign in through.",
+    ),
+    "POST /gateway/service-connections/{service}/flows/{flow_id}/paste": post(
+        f"{G}/service-connections/atlassian/flows/{{service_flow}}/paste",
+        owner(ok=503, refused=410),
+        json={
+            "address": "http://127.0.0.1:39235/switch-services/callback?code=m&state=m"
+        },
+        why="Its owner's; refused then, this server having no Atlassian app.",
     ),
     "GET /gateway/service-connections/{service}/flows/{flow_id}": get(
         f"{G}/service-connections/atlassian/flows/{{service_flow}}",

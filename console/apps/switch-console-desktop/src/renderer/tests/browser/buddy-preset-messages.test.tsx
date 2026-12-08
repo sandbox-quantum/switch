@@ -76,6 +76,8 @@ function openerMessage(body: string): ChatMessage {
     namedUserIds: [],
     mentions: [],
     kickoff: null,
+    agentChange: null,
+    agentChangeSettled: null,
   };
 }
 
@@ -113,6 +115,7 @@ async function renderPresetChat(name: string, body: string, dark = false) {
             activities={[]}
             onReply={() => {}}
             entrance={NO_ENTRANCE}
+            direct={false}
           />
         </ChatHostProvider>
       </QueryClientProvider>

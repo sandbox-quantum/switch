@@ -10,6 +10,7 @@ import {
   verifyClaudeSignIn,
 } from '@switch-console/agent-providers';
 import { pluginRegistry } from '@switch-console/plugins/agents';
+import { KEPT_LOGIN_FILES } from '@switch-console/plugins/browser-sign-in';
 import type { LoginCheck, LoginVerdict } from './box/login-check';
 import type { MeminfoReading } from './box/meminfo';
 import type { RestState } from './box/rest';
@@ -289,20 +290,26 @@ export function unusableLoginMessage(login: Pick<GivenLogin, 'provider' | 'kind'
   if (login.provider === 'codex' && login.kind === 'auth-json')
     return 'Switch Cloud uses a Codex sign-in file only when it holds a ChatGPT sign-in (from `codex login`). Sign Codex in with the browser, or add an OpenAI API key.';
   if (login.provider === 'opencode' && login.kind === 'auth-json')
-    return 'Switch Cloud uses an OpenCode sign-in file only when it holds a ChatGPT sign-in. Sign OpenCode in with the browser.';
+    return 'Switch Cloud uses an OpenCode sign-in file only when it holds a ChatGPT sign-in. Give OpenCode an OpenCode Go API key instead.';
   if (login.provider === 'claude' && login.kind === 'vertex')
     return "Switch Cloud can't use Vertex AI in this login's region. Give it a Claude setup token or API key, or a Vertex AI login in a region with its own endpoint.";
   return `Switch Cloud can't use this ${login.provider} login. Give it an API key instead.`;
 }
 
 /** Fixed words, by who checked the key: nothing the provider said, and nothing of the key. */
-function loginRejected(provider: Provider): string {
+export function loginRejected(provider: Provider, verdict: 'rejected' | 'unsubscribed'): string {
+  if (provider === 'opencode')
+    return verdict === 'unsubscribed'
+      ? 'This key works, but its OpenCode account has no OpenCode Go subscription. Subscribe at opencode.ai, or use a key from an account that has one.'
+      : "OpenCode Go didn't accept this key. Check it's copied in full and still active.";
   return provider === 'codex'
     ? "OpenAI didn't accept this key. Check it's copied in full and still active."
     : "Google didn't accept this key.";
 }
 
 function loginNotChecked(provider: Provider): string {
+  if (provider === 'opencode')
+    return "Couldn't reach OpenCode Go to check this key. It will be checked again.";
   return provider === 'codex'
     ? "Couldn't reach OpenAI to check this key. It will be checked again."
     : "Couldn't reach Google to check this key. It will be checked again.";
@@ -321,7 +328,10 @@ export class ProviderStatuses {
   private readonly entries = new Map<Provider, ProviderEntry>();
   private refreshing: Promise<void> | null = null;
   /** Each provider's given-login verdict, by revision (`loginVerdict`). */
-  private readonly verdicts = new Map<Provider, { revision: string; verdict: 'ok' | 'rejected' }>();
+  private readonly verdicts = new Map<
+    Provider,
+    { revision: string; verdict: Exclude<LoginVerdict, 'unreachable'> }
+  >();
   private givenDisabled = false;
   private checks = 0;
 
@@ -399,6 +409,41 @@ export class ProviderStatuses {
     if (changed) this.deps.onChange();
   }
 
+  /**
+   * Records that the provider's own CLI has just signed in (a browser sign-in
+   * that ended with Cursor's or Antigravity's login kept where agents read
+   * it), as its own login, before any check confirms it: the CLI said so, and
+   * its check takes most of a minute on a box. It counts as fresh, so
+   * starting an agent on it doesn't wait on a check (`givenLogin` checks a
+   * stale entry first); the check the caller starts behind it replaces it
+   * with what the provider's own check says, and a later check that knows
+   * more always wins over this (`sequence`). Nothing is recorded for a
+   * provider never located here.
+   */
+  signedInByItsCli(provider: Provider): ProviderStatus | null {
+    const previous = this.entries.get(provider);
+    if (!previous || !previous.status.installed) return null;
+    const at = this.deps.now();
+    const status: ProviderStatus = {
+      ...previous.status,
+      auth: 'ok',
+      auth_source: 'local',
+      checked_at: new Date(at).toISOString(),
+    };
+    delete status.reason;
+    delete status.auth_problem;
+    this.entries.set(provider, {
+      ...previous,
+      status,
+      at,
+      login: null,
+      problem: null,
+      sequence: ++this.checks,
+    });
+    if (fingerprintProvider(previous.status) !== fingerprintProvider(status)) this.deps.onChange();
+    return status;
+  }
+
   /** Every check made so far, with where each provider's CLI was found: what `seed` takes. */
   results(): ProviderSeed {
     return this.deps.providers.flatMap((provider) => {
@@ -410,7 +455,8 @@ export class ProviderStatuses {
   /**
    * Checks one provider now, its own login first, then one given to the
    * machine. With `verify`, a login the provider says it has is also tried
-   * with a test prompt; without it, only when it was not already known to work.
+   * with a test prompt; with `verify: false`, never; without either, only when
+   * it was not already known to work.
    */
   async check(provider: Provider, options: { verify?: boolean } = {}): Promise<ProviderStatus> {
     const sequence = ++this.checks;
@@ -422,6 +468,7 @@ export class ProviderStatuses {
     if (
       located &&
       readiness?.status === 'authenticated' &&
+      options.verify !== false &&
       (options.verify || !(knownToWork?.auth === 'ok' && knownToWork.auth_source === 'local'))
     )
       readiness = (await this.tryLogin(provider, located.path)) ?? readiness;
@@ -465,14 +512,14 @@ export class ProviderStatuses {
             // Nothing is known about the key: handled as a check that didn't run.
             signedIn = { status: 'unknown', message: '', models: [] };
         }
-        if (verdict === 'rejected') {
-          problem = { code: 'login_rejected', message: loginRejected(provider) };
+        if (verdict === 'rejected' || verdict === 'unsubscribed') {
+          problem = { code: 'login_rejected', message: loginRejected(provider, verdict) };
           status = {
             ...status,
             auth: 'expired',
             auth_source: 'sealed',
             reason: 'provider_login_expired',
-            auth_problem: loginRejected(provider),
+            auth_problem: loginRejected(provider, verdict),
           };
         } else if (signedIn?.status === 'authenticated') {
           login = given.login;
@@ -536,8 +583,15 @@ export class ProviderStatuses {
           };
         }
       } else if (given) {
-        problem = given.problem;
-        if (problem) status = { ...status, auth_problem: problem.message.slice(0, 300) };
+        // Cursor and Antigravity keep their login on a box, never given: their own check is the whole answer.
+        const keptOnBox =
+          this.deps.box &&
+          given.problem.code === 'provider_login_missing' &&
+          Object.hasOwn(KEPT_LOGIN_FILES, provider);
+        if (!keptOnBox) {
+          problem = given.problem;
+          status = { ...status, auth_problem: problem.message.slice(0, 300) };
+        }
       } else {
         const held = this.entries.get(provider);
         login = held?.login ?? null;

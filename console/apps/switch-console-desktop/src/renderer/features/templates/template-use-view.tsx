@@ -589,6 +589,7 @@ const TemplateUsePanel = observer(function TemplateUsePanel() {
           showModal('claimIdentityModal', {
             workspaceId,
             bridgeId: templateBridge.id,
+            offerBuddy: true,
             onSuccess: () => refreshIdentities(),
           })
       : null;

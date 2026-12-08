@@ -46,6 +46,7 @@ from switch_core.db.stores.revoked_session_store import RevokedSessionStore
 from switch_core.db.stores.room_store import RoomStore
 from switch_core.db.stores.user_store import UserStore
 from switch_core.db.tenant_lookup import (
+    directory_organizations_of_user,
     only_organization_id,
     tenant_of_invitation,
     tenants_bindable_by_user,
@@ -909,6 +910,9 @@ class AuthenticatedCaller:
     # None while it has not (`gateway/email_verification.py`).
     email_verified_at: datetime.datetime | None
     is_operator: bool
+    # The workspace the session selects, as minted and not checked against a
+    # membership, or None (`AuthenticatedSession.tenant_claim`).
+    tenant_claim: str | None
 
 
 async def get_authenticated_caller(
@@ -944,6 +948,7 @@ async def get_authenticated_caller(
         email=user.email,
         email_verified_at=user.email_verified_at,
         is_operator=user.role == "admin",
+        tenant_claim=payload.get("tenant_id"),
     )
 
 
@@ -1481,6 +1486,41 @@ async def initial_tenant_claim(
     return None
 
 
+async def signed_in_tenant_claim(
+    session_factory: async_sessionmaker[AsyncSession],
+    user_store: UserStore,
+    user: User,
+    workos_organization_id: str | None,
+) -> str | None:
+    """`initial_tenant_claim`, except that a sign-in for one WorkOS
+    organization (an invitation to it, or the one picked on AuthKit's page)
+    lands in that organization's workspace, where the person may enter it,
+    rather than where they were last or on the workspace picker, which would
+    ask them to choose again."""
+    if workos_organization_id is not None:
+        bindable = set(await tenants_bindable_by(session_factory, user.id))
+        # The lookup also returns the organizations following WorkOS that the
+        # person is already in, so keep only the one this sign-in was for.
+        for organization_id in await directory_organizations_of_user(
+            session_factory, user.id, [workos_organization_id]
+        ):
+            async with organization_session(
+                session_factory, organization_id
+            ) as session:
+                organization = await session.get(Organization, organization_id)
+            if (
+                organization is None
+                or organization.workos_organization_id != workos_organization_id
+            ):
+                continue
+            for tenant_id in sorted(
+                await tenants_of_organization(session_factory, organization_id)
+            ):
+                if tenant_id in bindable:
+                    return tenant_id
+    return await initial_tenant_claim(session_factory, user_store, user)
+
+
 async def rebind_if_left(
     request: Request,
     response: Response,
@@ -1494,7 +1534,32 @@ async def rebind_if_left(
     onto the one `initial_tenant_claim` picks, or none, as deleting a
     workspace does, rather than leave it naming one they left. A re-mint, so
     it keeps the session's sign-in time (`session_auth_time`)."""
-    if require_tenant_id() in await tenants_bindable_by(session_factory, user.id):
+    await rebind_unless_enters(
+        request,
+        response,
+        session_factory,
+        user_store,
+        user,
+        config,
+        require_tenant_id(),
+    )
+
+
+async def rebind_unless_enters(
+    request: Request,
+    response: Response,
+    session_factory: async_sessionmaker[AsyncSession],
+    user_store: UserStore,
+    user: User,
+    config: SwitchConfig,
+    tenant_claim: str | None,
+) -> None:
+    """`rebind_if_left` for the workspace the session selects,
+    `tenant_claim`, on a route that binds none: nothing when it selects
+    none, or one they may still enter."""
+    if tenant_claim is None or tenant_claim in await tenants_bindable_by(
+        session_factory, user.id
+    ):
         return
     set_session_cookie(
         response,
@@ -1742,6 +1807,7 @@ def describe_session_state(
         ),
         organizations_unreadable=directory_organizations == "unreadable",
         in_unfollowed_organization=directory_organizations == "member",
+        free_beta_seen=user.free_beta_seen_at is not None,
         can_add_workspace=tenants_isolated
         and tenant is not None
         and not linked_organization

@@ -15,7 +15,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { silentLogger } from './log';
 import type { SeparateUsersConfig } from './separate-users';
 import { ControllerStore } from './store';
-import { environmentLine, SystemdRuntime } from './systemd-runtime';
+import { SystemdRuntime } from './systemd-runtime';
 import { buildWatcherTemplate } from './template';
 
 const RELAY = {
@@ -161,9 +161,19 @@ describe.skipIf(process.platform === 'win32')('SystemdRuntime', () => {
     expect(statSync(root).mode & 0o7777).toBe(0o1770);
     expect(statSync(join(root, 'watcher', 'config.json')).mode & 0o777).toBe(0o640);
     // Only provider settings, and none naming a path in the controller's home.
-    expect(readFileSync(join(config.dataDir, 'units', '01', 'environment'), 'utf8')).toBe(
-      "ANTHROPIC_API_KEY='sk-placeholder'\n"
-    );
+    expect(
+      JSON.parse(readFileSync(join(config.dataDir, 'units', '01', 'environment.json'), 'utf8'))
+    ).toEqual({ ANTHROPIC_API_KEY: 'sk-placeholder' });
+    // The provider variables reach the host as a credential, not its saved configuration.
+    expect(saved.start.input.env.ANTHROPIC_API_KEY).toBeUndefined();
+  });
+
+  it('removes the environment file an older unit loaded as an EnvironmentFile', async () => {
+    const legacy = join(config.dataDir, 'units', '01', 'environment');
+    mkdirSync(dirname(legacy), { recursive: true });
+    writeFileSync(legacy, "LD_PRELOAD='/tmp/x.so'\n");
+    await start('agent-1');
+    expect(existsSync(legacy)).toBe(false);
   });
 
   it("gives an agent the variables a provider's runtime asks for, but a path in the controller's home", async () => {
@@ -174,9 +184,9 @@ describe.skipIf(process.platform === 'win32')('SystemdRuntime', () => {
     };
     runtime = makeRuntime();
     await start('agent-1');
-    expect(readFileSync(join(config.dataDir, 'units', '01', 'environment'), 'utf8')).toBe(
-      "ANTHROPIC_API_KEY='sk-placeholder'\nCOPILOT_GITHUB_TOKEN='token-placeholder'\n"
-    );
+    expect(
+      JSON.parse(readFileSync(join(config.dataDir, 'units', '01', 'environment.json'), 'utf8'))
+    ).toEqual({ ANTHROPIC_API_KEY: 'sk-placeholder', COPILOT_GITHUB_TOKEN: 'token-placeholder' });
   });
 
   it('gives each agent a user of its own, and says so when none is left', async () => {
@@ -593,13 +603,5 @@ describe.skipIf(process.platform === 'win32')('SystemdRuntime', () => {
     ]);
     expect(existsSync(join(config.agentsDir, '01'))).toBe(false);
     expect(store.agentUser('agent-1')).toBeNull();
-  });
-});
-
-// Linux only: systemd and Linux users.
-describe.skipIf(process.platform === 'win32')('environmentLine', () => {
-  it('quotes a value so systemd reads it back as is', () => {
-    expect(environmentLine('KEY', 'a b$c"d')).toBe(`KEY='a b$c"d'`);
-    expect(environmentLine('KEY', `it's $x "y" \\z`)).toBe(`KEY="it's \\$x \\"y\\" \\\\z"`);
   });
 });

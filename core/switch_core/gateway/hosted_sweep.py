@@ -37,8 +37,10 @@ HOSTED_SWEEP_KEY = "all"
 HOSTED_SWEEP_EVERY_SECONDS = 15.0
 
 # More work for each pass, handed in by the wiring (agent management's sweep
-# of login checks): run in a transaction of its own, after the machines'.
-AlsoSweep = Callable[[AsyncSession, datetime], Awaitable[None]]
+# of login checks), after the machines'. It opens its own sessions: it spans
+# tenants, so it binds each one it works in rather than sharing an unbound
+# session, which row-level security refuses to write through.
+AlsoSweep = Callable[[async_sessionmaker[AsyncSession], datetime], Awaitable[None]]
 # And work that holds no session of its own while it runs (it opens its own,
 # and may wait on a mail relay): the box image update sweep. Last in a pass.
 AfterSweep = Callable[[datetime], Awaitable[object]]
@@ -52,27 +54,40 @@ async def sweep_once(
     also: AlsoSweep | None = None,
     after: AfterSweep | None = None,
 ) -> bool:
-    """One pass, on a session with no tenant bound, then `also` in a
-    transaction of its own, with a box cluster only. Nothing without a hosted
-    controller config. True when it ran."""
+    """One pass, on a session with no tenant bound, then `also`, with a box
+    cluster only, then `after`. Nothing without a hosted controller config.
+    True when it ran.
+
+    Each step stands alone: one that fails is logged with its name and the
+    next still runs, so a broken login-check upkeep cannot hold back the box
+    image update behind it."""
     from switch_core.gateway.hosted_controller import sweep_hosted_machines
 
     current = settings()
     if current is None:
         return False
-    with no_tenant():
+
+    async def machines() -> None:
         async with session_factory() as session:
             await sweep_hosted_machines(
                 session, session_factory, config, current, now()
             )
             await session.commit()
-        if also is not None and box_cluster_on():
-            # Its own transaction: a failure here leaves the machines' pass done.
-            async with session_factory() as session:
-                await also(session, now())
-                await session.commit()
-        if after is not None:
-            await after(now())
+
+    steps: list[tuple[str, Callable[[], Awaitable[object]]]] = [("machines", machines)]
+    if also is not None and box_cluster_on():
+        steps.append(("login checks", lambda: also(session_factory, now())))
+    if after is not None:
+        steps.append(("box image update", lambda: after(now())))
+    with no_tenant():
+        for name, step in steps:
+            try:
+                await step()
+            except Exception as exc:
+                # A fixed line: no request, machine or error text.
+                logger.error(
+                    "Hosted sweep step %r failed (%s)", name, type(exc).__name__
+                )
     return True
 
 

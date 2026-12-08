@@ -3,8 +3,14 @@ import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { execProvider, findOnPath, spawnProvider, stopProvider } from './provider-process';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  execProvider,
+  findOnPath,
+  spawnProvider,
+  stopProvider,
+  stopProvidersOnTermination,
+} from './provider-process';
 
 let dir: string;
 beforeEach(() => {
@@ -29,6 +35,29 @@ describe.skipIf(process.platform === 'win32')('on macOS and Linux', () => {
     expect(await findOnPath('bin-tool', [empty, bin, dir].join(delimiter))).toBe(
       join(dir, 'bin-tool')
     );
+  });
+
+  it('ends the CLIs it started when a signal ends the process, and still ends by that signal', async () => {
+    const raised = vi.spyOn(process, 'kill').mockImplementation(() => true);
+    try {
+      stopProvidersOnTermination();
+      const finished = spawnProvider(process.execPath, ['-e', ''], { stdio: 'ignore' });
+      await once(finished, 'exit');
+      const server = spawnProvider(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
+        stdio: 'ignore',
+      });
+      await once(server, 'spawn');
+      const exited = once(server, 'exit');
+
+      process.emit('SIGTERM');
+
+      expect((await exited)[1]).toBe('SIGKILL');
+      expect(raised.mock.calls).toEqual([[process.pid, 'SIGTERM']]);
+    } finally {
+      raised.mockRestore();
+      for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const)
+        process.removeAllListeners(signal);
+    }
   });
 });
 

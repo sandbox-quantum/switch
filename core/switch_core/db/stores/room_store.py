@@ -276,7 +276,10 @@ class RoomStore:
         record of what happened."""
         result = await session.execute(
             select(Room)
-            .where(or_(Room.id == root_id, Room.run_id == root_id))
+            .where(
+                Room.tenant_id == require_tenant_id(),
+                or_(Room.id == root_id, Room.run_id == root_id),
+            )
             .order_by(Room.run_id.is_not(None), Room.created_at)
         )
         return list(result.scalars().all())
@@ -287,11 +290,12 @@ class RoomStore:
         Parents are set when a room is created and never change, so the walk
         cannot loop; the bound is only there so a corrupted row cannot hang a
         request."""
+        tenant_id = require_tenant_id()
         path: list[Room] = []
         current: str | None = room_id
         while current is not None and len(path) < 1000:
             room = await session.get(Room, current)
-            if room is None:
+            if room is None or room.tenant_id != tenant_id:
                 break
             path.append(room)
             current = room.parent_room_id
@@ -301,7 +305,9 @@ class RoomStore:
         self, session: AsyncSession, root_id: str, control: dict[str, object] | None
     ) -> None:
         await session.execute(
-            update(Room).where(Room.id == root_id).values(run_control=control)
+            update(Room)
+            .where(Room.tenant_id == require_tenant_id(), Room.id == root_id)
+            .values(run_control=control)
         )
 
     async def recent_run_roots(
@@ -320,7 +326,7 @@ class RoomStore:
             Room.template_name.is_not(None),
             Room.created_by_agent_id.is_not(None),
         )
-        stmt = select(root).where(in_run)
+        stmt = select(root).where(Room.tenant_id == require_tenant_id(), in_run)
         if user_id is not None:
             stmt = stmt.where(
                 Room.created_by == user_id,
@@ -1357,6 +1363,17 @@ class RoomStore:
         result = await session.execute(union(missing_agent, missing_system))
         return list(result.scalars().all())
 
+    async def count_by_bridge(self, session: AsyncSession, bridge_id: str) -> int:
+        """How many rooms on the bridge are not archived, the same rooms the
+        workspace's room count admits."""
+        return (
+            await session.scalar(
+                select(sa_func.count())
+                .select_from(Room)
+                .where(Room.bridge_id == bridge_id, Room.archived_at.is_(None))
+            )
+        ) or 0
+
     async def get_by_bridge(self, session: AsyncSession, bridge_id: str) -> list[Room]:
         result = await session.execute(select(Room).where(Room.bridge_id == bridge_id))
         return list(result.scalars().all())
@@ -1508,6 +1525,18 @@ class RoomStore:
             room.admin_mode = admin_mode
         if read_visibility is not None:
             room.read_visibility = read_visibility
+            if (
+                room.bridge_id is None
+                and room.external_channel_id is None
+                and room.channel_type in ("channel_public", "channel_private")
+                and "chat_operation_id" not in (room.metadata_ or {})
+                and "retired_bridge" not in (room.metadata_ or {})
+            ):
+                room.channel_type = (
+                    "channel_public"
+                    if read_visibility == "public"
+                    else "channel_private"
+                )
         await session.flush()
 
     async def set_platform_name(

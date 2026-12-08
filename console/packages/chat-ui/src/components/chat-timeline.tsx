@@ -1,10 +1,11 @@
 import { format, isToday, isYesterday } from 'date-fns';
 import { CornerUpLeft, Loader2, RotateCw, X } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
-import { Fragment, type ReactNode, useState } from 'react';
+import { Fragment, type ReactNode, useEffect, useState } from 'react';
 import type { ChatApproval } from '../contracts/activity';
 import type { ChatAgent, ChatKickoff, ChatMessage } from '../contracts/chats';
 import {
+  awaitingAgentStart,
   chatAgentNaming,
   isSessionStartingNotice,
   liveSessionStartingNotices,
@@ -39,6 +40,7 @@ import type { AgentActivity } from '../stores/chat-activity-store';
 import type { ChatTimeline, PendingSend } from '../stores/chat-timeline-store';
 import { ChatMarkdown } from '../ui/chat-markdown';
 import { FailedIcon, WorkLogRow } from '../ui/work-log';
+import { AgentChangeButtons } from './agent-change-buttons';
 import { BuddyPresetMessage } from './buddy-preset-message';
 import {
   AgentRow,
@@ -50,7 +52,7 @@ import {
 } from './chat-activity-block';
 import { requestAsker } from './chat-approval-card';
 import { ChatAttachments } from './chat-attachments';
-import { type ChatEntrance, Entrance } from './chat-entrance';
+import { type ChatEntrance, Entrance, useEntranceHeld } from './chat-entrance';
 import { MentionMark } from './mention-mark';
 import { TypedMessage } from './typed-message';
 
@@ -203,6 +205,8 @@ type Props = {
   entrance: ChatEntrance;
   /** When true, interactive prompt buttons follow the composer's disabled state. */
   disabled?: boolean;
+  /** A direct chat with its agent, where every message is for it. */
+  direct: boolean;
 };
 
 /**
@@ -219,8 +223,10 @@ export const ChatTimelineView = observer(function ChatTimelineView({
   onReply,
   entrance,
   disabled = false,
+  direct,
 }: Props) {
   const { chats, isOwnBuddy, sent } = useChatHost();
+  const held = useEntranceHeld();
   const chat = chats.chat?.(timeline.roomId);
   // Preset cards always render the current app's wording so existing users get
   // updated UI automatically, while the stored server message keeps the wording
@@ -234,7 +240,7 @@ export const ChatTimelineView = observer(function ChatTimelineView({
   // bubble's Retry rather than posted again under a fresh request id.
   const pendingByBody = new Map(timeline.pending.map((send) => [send.body, send]));
   const pendingPrompts = new Set(pendingByBody.keys());
-  const sendPresetPrompt = (body: string) => {
+  const sendPresetPrompt = (body: string, threadRootId: string | null = null) => {
     if (disabled) return;
     const existing = pendingByBody.get(body);
     if (existing) {
@@ -243,7 +249,7 @@ export const ChatTimelineView = observer(function ChatTimelineView({
     }
     timeline.send({
       body,
-      threadRootId: null,
+      threadRootId,
       mentionAgentIds: [],
       mentionUserIds: [],
       mentionSpans: [],
@@ -335,6 +341,20 @@ export const ChatTimelineView = observer(function ChatTimelineView({
     ])
   );
   const liveNotices = liveSessionStartingNotices(timeline.messages, turnAgents);
+  const awaiting =
+    liveNotices.size === 0
+      ? awaitingAgentStart({
+          messages: timeline.messages,
+          pending: timeline.pending,
+          agents,
+          direct,
+          turnAgents,
+          workingAgents: new Set(
+            activities.filter((activity) => activity.working).map((activity) => activity.agentId)
+          ),
+          now: Date.now(),
+        })
+      : null;
   // A kickoff's one-line headline ("Kickoff from …") says what its request
   // row already shows, so the request alone stands for both.
   const kickoffHeadlines = new Set(
@@ -343,6 +363,22 @@ export const ChatTimelineView = observer(function ChatTimelineView({
     )
   );
   const stopRows = hiddenStopRows(timeline.messages);
+  /** The state each agent change notice is in, by notice, from Switch's latest answer to it. */
+  const agentChangeStates = new Map(
+    timeline.messages.flatMap((message) =>
+      message.agentChangeSettled
+        ? [[message.agentChangeSettled.noticeId, message.agentChangeSettled] as const]
+        : []
+    )
+  );
+  /** Switch's answers under each notice that moved nothing on (a refusal), by notice. */
+  const agentChangeAnswers = new Map<string, number>();
+  for (const message of timeline.messages)
+    if (message.sender.kind === 'system' && message.threadRootId && !message.agentChangeSettled)
+      agentChangeAnswers.set(
+        message.threadRootId,
+        (agentChangeAnswers.get(message.threadRootId) ?? 0) + 1
+      );
   // Open requests whose turn shows under no loaded message still need an answer.
   const shownRequests = new Set(
     [...blocksByAnchor.values()].flatMap((blocks) =>
@@ -413,6 +449,8 @@ export const ChatTimelineView = observer(function ChatTimelineView({
         const notice = isSessionStartingNotice(message);
         if (notice && !liveNotices.has(message.messageId)) return null;
         if (foldedNotices.has(message.messageId) || stopRows.has(message.messageId)) return null;
+        if (held && (message.messageId === enteringId || message.messageId === enteringOwnId))
+          return null;
         if (message.sender.kind === 'system' && kickoffHeadlines.has(message.messageId))
           return null;
         const ended = turnEndNotice(message);
@@ -444,24 +482,14 @@ export const ChatTimelineView = observer(function ChatTimelineView({
           <Fragment key={message.messageId}>
             {separator}
             {notice ? (
-              <AgentRow
+              <SessionStartingRow
                 id={messageAnchorId(message.messageId)}
                 className={spacing(head)}
                 agent={agentLabel}
                 serverId={serverId}
                 head={head}
-                role="status"
-              >
-                <WorkLogRow
-                  icon={<Loader2 aria-hidden className="size-3.5 animate-spin" />}
-                  label={
-                    agents.length > 1
-                      ? `${agentLabel.name} is starting a session…`
-                      : 'Starting a session…'
-                  }
-                  active
-                />
-              </AgentRow>
+                named={agents.length > 1}
+              />
             ) : ended ? (
               <AgentRow
                 id={messageAnchorId(message.messageId)}
@@ -575,7 +603,7 @@ export const ChatTimelineView = observer(function ChatTimelineView({
                   </div>
                 </AgentRow>
               </Entrance>
-            ) : message.body.includes('\n') ? (
+            ) : message.body.includes('\n') || message.agentChange ? (
               // Multi-line / list system notices (such as held-change confirmations)
               // render left-aligned in a subtle card so bullets and wrapped lines
               // align cleanly instead of detaching under text-center.
@@ -587,7 +615,20 @@ export const ChatTimelineView = observer(function ChatTimelineView({
                   spacing()
                 )}
               >
-                <ChatMarkdown>{message.body}</ChatMarkdown>
+                <ChatMarkdown>
+                  {message.agentChange
+                    ? (agentChangeStates.get(message.messageId)?.text ?? message.agentChange.text)
+                    : message.body}
+                </ChatMarkdown>
+                {message.agentChange && (
+                  <AgentChangeButtons
+                    change={message.agentChange}
+                    state={agentChangeStates.get(message.messageId) ?? null}
+                    answers={agentChangeAnswers.get(message.messageId) ?? 0}
+                    disabled={disabled}
+                    onSend={(body) => sendPresetPrompt(body, message.messageId)}
+                  />
+                )}
               </div>
             ) : (
               // Short one-line system notices stay centered.
@@ -643,14 +684,76 @@ export const ChatTimelineView = observer(function ChatTimelineView({
         if (!requests.length) return null;
         return requestsRow(`requests:${activity.agentId}`, activity, requests);
       })}
-      {timeline.pending.map((send) => (
-        <Entrance key={send.requestId} play={send.requestId === enteringOwnId} order={0}>
-          <PendingBubble timeline={timeline} send={send} find={find} className={spacing()} />
-        </Entrance>
-      ))}
+      {timeline.pending.map((send) =>
+        held && send.requestId === enteringOwnId ? null : (
+          <Entrance key={send.requestId} play={send.requestId === enteringOwnId} order={0}>
+            <PendingBubble timeline={timeline} send={send} find={find} className={spacing()} />
+          </Entrance>
+        )
+      )}
+      {awaiting &&
+        !held &&
+        (() => {
+          const agent = agentOf(awaiting.agentId);
+          const head = startsBlock(awaiting.agentId);
+          return (
+            <Until at={awaiting.expiresAt}>
+              <SessionStartingRow
+                className={spacing(head)}
+                agent={rowAgent(
+                  agent,
+                  awaiting.agentId,
+                  agent?.name ?? awaiting.agentId,
+                  serverId,
+                  isOwnBuddy
+                )}
+                serverId={serverId}
+                head={head}
+                named={false}
+              />
+            </Until>
+          );
+        })()}
     </div>
   );
 });
+
+function SessionStartingRow({
+  agent,
+  named,
+  ...props
+}: {
+  id?: string;
+  className: string;
+  agent: RowAgent;
+  serverId: string;
+  head: boolean;
+  /** Whether to say which agent, in a chat with several. */
+  named: boolean;
+}) {
+  return (
+    <AgentRow {...props} agent={agent} role="status">
+      <WorkLogRow
+        icon={<Loader2 aria-hidden className="size-3.5 animate-spin" />}
+        label={named ? `${agent.name} is starting a session…` : 'Starting a session…'}
+        active
+      />
+    </AgentRow>
+  );
+}
+
+/** `children` until the time `at`, in epoch milliseconds. */
+function Until({ at, children }: { at: number; children: ReactNode }) {
+  const [over, setOver] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => setOver(true), Math.max(0, at - Date.now()));
+    return () => {
+      clearTimeout(timer);
+      setOver(false);
+    };
+  }, [at]);
+  return over ? null : children;
+}
 
 const PendingBubble = observer(function PendingBubble({
   timeline,

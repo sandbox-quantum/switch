@@ -9,7 +9,7 @@ import {
 } from '@switch-console/chat-ui/primitives/dialog';
 import { Input } from '@switch-console/chat-ui/primitives/input';
 import { Spinner } from '@switch-console/chat-ui/primitives/spinner';
-import { CircleCheck, Circle, ExternalLink, FileKey } from 'lucide-react';
+import { ExternalLink, FileKey } from 'lucide-react';
 import { useState } from 'react';
 import { failureText } from '@renderer/lib/errors/describe-failure';
 import { rpc } from '@renderer/lib/ipc';
@@ -27,13 +27,16 @@ import type {
 import {
   type Audience,
   type SecretField,
+  type SetupField,
   UPDATE_SECRET_NOTE,
   asksForOrgAddress,
   asksWhoConnects,
   confirmBeforeCheck,
   fitsChoice,
+  createStepTitle,
   menuLabel,
   moveChecklist,
+  offersOneClick,
   peopleIn,
   removeWarning,
   secretFields,
@@ -42,6 +45,10 @@ import {
   vendorName,
 } from './connector-apps';
 import { useReloadConnectorApps, useRememberChecks } from './connector-apps-queries';
+import { GitHubOneClick } from './github-one-click';
+import { StageBar, StepCard, StepCards } from './step-cards';
+
+const STAGES = ['Create the app', 'Paste and check its values'];
 
 export type SetupMode = 'set_up' | 'switch' | 'enter_again';
 
@@ -78,6 +85,40 @@ function Copyable({ value }: { value: string }) {
       <code className="min-w-0 flex-1 font-mono text-xs break-all">{value}</code>
       <CopyButton value={value} />
     </span>
+  );
+}
+
+/** Fields to fill in at the vendor, one row each: its label, then what goes in it. */
+function SetupFields({ fields }: { fields: SetupField[] }) {
+  return (
+    <dl className="mt-1.5 divide-y divide-border overflow-hidden rounded-md border border-border">
+      {fields.map((field) => (
+        <div
+          key={field.label}
+          className="grid grid-cols-[minmax(0,10rem)_minmax(0,1fr)] items-center gap-x-3 px-3 py-2"
+        >
+          <dt className="text-foreground-muted">{field.label}</dt>
+          <dd className="min-w-0">
+            {field.copy ? (
+              field.values.map((value) => (
+                <span key={value} className="flex items-center gap-1">
+                  <code className="min-w-0 flex-1 font-mono text-xs break-all">{value}</code>
+                  <CopyButton value={value} />
+                </span>
+              ))
+            ) : field.values.length === 1 ? (
+              <span className="font-medium">{field.values[0]}</span>
+            ) : (
+              <ul className="list-disc space-y-0.5 pl-4 font-medium">
+                {field.values.map((value) => (
+                  <li key={value}>{value}</li>
+                ))}
+              </ul>
+            )}
+          </dd>
+        </div>
+      ))}
+    </dl>
   );
 }
 
@@ -215,6 +256,7 @@ export function ConnectorAppSetupDialog({
   const [busy, setBusy] = useState(false);
   const [impact, setImpact] = useState<ConnectorAppImpact | null>(null);
   const [confirmed, setConfirmed] = useState(false);
+  const [byHand, setByHand] = useState(false);
   useCloseGuard(busy);
   const save = useSave(serverId, app.slug, `Could not save ${app.name}'s app.`);
 
@@ -240,7 +282,7 @@ export function ConnectorAppSetupDialog({
   const index = steps.indexOf(step);
   const stepName = {
     warning: 'Before you switch',
-    create: `Create the app at ${vendor}`,
+    create: createStepTitle(app),
     values: 'Paste its values',
   }[step];
 
@@ -284,12 +326,25 @@ export function ConnectorAppSetupDialog({
         ? `Enter ${app.name}'s app again`
         : `Set up ${app.kind === 'github_app' ? 'GitHub' : app.name}`;
 
+  if (offersOneClick(app, mode) && publicUrl !== null && !byHand)
+    return (
+      <GitHubOneClick
+        serverId={serverId}
+        service={app.slug}
+        publicUrl={publicUrl}
+        onByHand={() => setByHand(true)}
+        onSuccess={onSuccess}
+        onClose={onClose}
+      />
+    );
+
   return (
     <>
       <DialogHeader showCloseButton={!busy}>
         <DialogTitle>{title}</DialogTitle>
       </DialogHeader>
       <DialogContentArea className="space-y-4 pt-0">
+        {step !== 'warning' && <StageBar stages={STAGES} current={step === 'create' ? 1 : 2} />}
         {steps.length > 1 && (
           <p className="text-xs font-medium tracking-wide text-foreground-muted uppercase">
             Step {index + 1} of {steps.length} · {stepName}
@@ -310,7 +365,7 @@ export function ConnectorAppSetupDialog({
           <>
             {asksWhoConnects(app) && (
               <fieldset className="space-y-2">
-                <legend className="mb-2 text-sm font-medium">Who will connect?</legend>
+                <legend className="mb-2 text-sm font-medium">Who can connect?</legend>
                 <RadioGroup
                   value={audience}
                   onValueChange={(value) => setAudience(value as Audience)}
@@ -318,7 +373,7 @@ export function ConnectorAppSetupDialog({
                 >
                   <label className="flex items-center gap-2 text-sm">
                     <RadioGroupItem value="internal" />
-                    Only people in your Google organization (recommended)
+                    Your Google organization (recommended)
                   </label>
                   <label className="flex items-center gap-2 text-sm">
                     <RadioGroupItem value="external" />
@@ -346,14 +401,22 @@ export function ConnectorAppSetupDialog({
                 </p>
               </div>
             )}
-            <ol className="list-decimal space-y-3 pl-5 text-sm">
-              {setupInstructions(app, audience, publicUrl, orgAddress).map((instruction) => (
-                <li key={instruction.text}>
-                  {instruction.text}
+            <StepCards>
+              {setupInstructions(app, audience, publicUrl, orgAddress).map((instruction, i) => (
+                <StepCard
+                  key={instruction.text}
+                  number={i + 1}
+                  title={instruction.title ?? null}
+                  state="todo"
+                  tag={null}
+                >
+                  <p className={instruction.title ? 'text-foreground-muted' : undefined}>
+                    {instruction.text}
+                  </p>
                   {instruction.link && (
                     <button
                       type="button"
-                      className="ml-1 inline-flex items-center gap-1 text-foreground underline underline-offset-2"
+                      className="flex items-center gap-1 text-foreground underline underline-offset-2"
                       onClick={() =>
                         void openExternalUrl(
                           instruction.link!.href,
@@ -366,7 +429,7 @@ export function ConnectorAppSetupDialog({
                     </button>
                   )}
                   {instruction.items.length > 0 && (
-                    <ul className="mt-1 list-disc space-y-0.5 pl-5 font-mono text-xs">
+                    <ul className="list-disc space-y-0.5 pl-5 font-mono text-xs">
                       {instruction.items.map((item) => (
                         <li key={item}>{item}</li>
                       ))}
@@ -375,9 +438,13 @@ export function ConnectorAppSetupDialog({
                   {instruction.copy.map((value) => (
                     <Copyable key={value} value={value} />
                   ))}
-                </li>
+                  {instruction.fields.length > 0 && <SetupFields fields={instruction.fields} />}
+                  {instruction.after && (
+                    <p className="text-xs text-foreground-muted">{instruction.after}</p>
+                  )}
+                </StepCard>
               ))}
-            </ol>
+            </StepCards>
           </>
         )}
 
@@ -463,7 +530,14 @@ export function ConnectorAppSetupDialog({
               </p>
             )}
             {impact && (
-              <p role="status" className="text-sm text-foreground-warning">
+              <p
+                role="status"
+                className={
+                  impact.connected_members === 0
+                    ? 'text-sm text-foreground-muted'
+                    : 'text-sm text-foreground-warning'
+                }
+              >
                 {impact.connected_members === 0
                   ? 'Nobody is connected through the current app.'
                   : `${peopleIn(impact)} will need to reconnect.`}
@@ -634,6 +708,7 @@ export function ConnectorAppMoveDialog({
   useCloseGuard(busy);
   const items = moveChecklist(app);
   const copied = items[0]?.done ?? false;
+  const firstOpen = items.findIndex((item) => !item.done);
 
   const copy = async () => {
     setBusy(true);
@@ -651,38 +726,32 @@ export function ConnectorAppMoveDialog({
   return (
     <>
       <DialogHeader showCloseButton={!busy}>
-        <DialogTitle>Manage {app.name} here instead</DialogTitle>
+        <DialogTitle>Move {app.name} into Switch</DialogTitle>
       </DialogHeader>
       <DialogContentArea className="space-y-3 pt-0">
-        <ol className="space-y-3">
-          {items.map((item, index) => (
-            <li key={item.text} className="flex items-start gap-2 text-sm">
-              {item.done ? (
-                <CircleCheck
-                  aria-label="Done"
-                  className="mt-0.5 size-4 shrink-0 text-foreground-success"
-                />
-              ) : (
-                <Circle
-                  aria-label="To do"
-                  className="mt-0.5 size-4 shrink-0 text-foreground-muted"
-                />
-              )}
-              <div className="space-y-1.5">
-                <p>{item.text}</p>
-                {index === 0 && !item.done && (
-                  <Button size="sm" variant="outline" disabled={busy} onClick={() => void copy()}>
-                    {busy && <Spinner />}
-                    Copy into Switch
-                  </Button>
-                )}
-              </div>
-            </li>
-          ))}
-        </ol>
-        <p className="text-sm text-foreground-muted">
-          Nobody needs to reconnect: Switch keeps using the same app.
+        <p className="text-sm">
+          It&apos;s the same app, kept in Switch instead of the configuration, so nobody is
+          disconnected while you move it.
         </p>
+        <StepCards>
+          {items.map((item, index) => (
+            <StepCard
+              key={item.title}
+              number={index + 1}
+              title={item.title}
+              state={item.done ? 'done' : index === firstOpen ? 'current' : 'later'}
+              tag={item.onServer ? 'Outside Switch' : null}
+            >
+              <p className="text-foreground-muted">{item.text}</p>
+              {index === 0 && !item.done && (
+                <Button size="sm" disabled={busy} onClick={() => void copy()}>
+                  {busy && <Spinner />}
+                  Copy into Switch
+                </Button>
+              )}
+            </StepCard>
+          ))}
+        </StepCards>
         {error && (
           <p role="alert" className="text-sm text-destructive">
             {error}

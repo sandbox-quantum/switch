@@ -62,6 +62,7 @@ from typing import TYPE_CHECKING
 from switch_core.clients.admin_messages import (
     ADMIN_MARKER,
     AUTO_REPLY_FLAG,
+    CARD_ANSWER_MARKER,
     PLATFORM_MARKER,
     SENDER_IS_APP_MARKER,
 )
@@ -161,14 +162,12 @@ class ConversationSettings:
     `default_routing` is the server's default routing mode, for a room whose
     workspace has none (`SwitchConfig.default_routing`)."""
 
-    enabled: bool
     window_seconds: int
     default_routing: RoutingMode
 
     @classmethod
     def from_config(cls, config: SwitchConfig) -> ConversationSettings:
         return cls(
-            enabled=config.follow_the_conversation_enabled,
             window_seconds=config.follow_the_conversation_window_seconds,
             default_routing=config.default_routing,
         )
@@ -202,8 +201,6 @@ def may_follow(
 
     Most room chatter is settled here, before a pool slot is taken.
     """
-    if not settings.enabled:
-        return False
     if channel_type == "direct":
         return False
     if mentions_anyone(message.body):
@@ -214,6 +211,7 @@ def may_follow(
         for marker in (
             ADMIN_MARKER,
             AUTO_REPLY_FLAG,
+            CARD_ANSWER_MARKER,
             PLATFORM_MARKER,
             SENDER_IS_APP_MARKER,
         )

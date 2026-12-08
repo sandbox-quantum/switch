@@ -212,7 +212,6 @@ async def _detail_for_caller(
     detail: AgentDetail,
     user: User,
     is_admin: bool,
-    config: SwitchConfig,
 ) -> GatewayAgentDetail:
     """`detail` with what `user` may do with the agent, and with each of its
     children, filled in; as `_summaries_for_caller`, without whatever has been
@@ -233,9 +232,7 @@ async def _detail_for_caller(
         can_widen_addressing=await _may_widen_addressing(
             session, principal, detail.owner_id
         ),
-        can_grant_services=owner
-        and config.service_connections_enabled
-        and _has_known_spec(detail),
+        can_grant_services=owner and _has_known_spec(detail),
         children=[
             _with_capabilities(child, principal, facts)
             for child in detail.children
@@ -1018,7 +1015,6 @@ async def update_addressing_policy(
     protocol: Annotated[AgentCore, Depends(get_protocol)],
     user: Annotated[User, Depends(get_current_user)],
     is_admin: Annotated[bool, Depends(get_tenant_is_admin)],
-    config: Annotated[SwitchConfig, Depends(get_config)],
 ) -> GatewayAgentDetail:
     """Set or clear an agent's scoped addressing policy (CHOO-1585).
 
@@ -1106,7 +1102,7 @@ async def update_addressing_policy(
         room_role_store=protocol.room_role_store,
         connections=protocol.connections,
     )
-    return await _detail_for_caller(session, detail, user, is_admin, config)
+    return await _detail_for_caller(session, detail, user, is_admin)
 
 
 @router.put("/{agent_id}/can-manage-agents")
@@ -1120,7 +1116,6 @@ async def update_can_manage_agents(
     protocol: Annotated[AgentCore, Depends(get_protocol)],
     user: Annotated[User, Depends(get_current_user)],
     is_admin: Annotated[bool, Depends(get_tenant_is_admin)],
-    config: Annotated[SwitchConfig, Depends(get_config)],
 ) -> GatewayAgentDetail:
     """Turn the agent's "can manage agents" capability on or off.
 
@@ -1183,7 +1178,7 @@ async def update_can_manage_agents(
         room_role_store=protocol.room_role_store,
         connections=protocol.connections,
     )
-    return await _detail_for_caller(session, detail, user, is_admin, config)
+    return await _detail_for_caller(session, detail, user, is_admin)
 
 
 # Declared after the literal GET routes (e.g. /known-types) so those are matched
@@ -1198,7 +1193,6 @@ async def get_agent_detail(
     protocol: Annotated[AgentCore, Depends(get_protocol)],
     user: Annotated[User, Depends(get_current_user)],
     is_admin: Annotated[bool, Depends(get_tenant_is_admin)],
-    config: Annotated[SwitchConfig, Depends(get_config)],
 ) -> GatewayAgentDetail:
     agent = await agent_store.get(session, agent_id)
     if agent is None:
@@ -1215,4 +1209,4 @@ async def get_agent_detail(
         room_role_store=protocol.room_role_store,
         connections=protocol.connections,
     )
-    return await _detail_for_caller(session, detail, user, is_admin, config)
+    return await _detail_for_caller(session, detail, user, is_admin)

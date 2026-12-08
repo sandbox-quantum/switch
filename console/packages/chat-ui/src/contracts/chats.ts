@@ -92,6 +92,35 @@ export const chatKickoffSchema = z.object({
 });
 export type ChatKickoff = z.infer<typeof chatKickoffSchema>;
 
+/**
+ * On Switch's notice asking an owner to confirm a change an agent asked for:
+ * its buttons send `!agent-change <agentName> confirm|drop|again <nonce>`.
+ * `text` is the notice as drawn with buttons (the body says what to type
+ * instead), `ownerName` who may answer it, `expiresAt` when it lapses, in
+ * epoch seconds.
+ */
+export const chatAgentChangeSchema = z.object({
+  agentName: z.string(),
+  nonce: z.string(),
+  text: z.string(),
+  ownerName: z.string(),
+  expiresAt: z.number().int(),
+});
+export type ChatAgentChange = z.infer<typeof chatAgentChangeSchema>;
+
+/**
+ * On Switch's answer that moved such a notice on: which one, the state it is in
+ * now (`waiting` again, `expired`, or how it ended), the notice as it now reads,
+ * and, waiting again, when it expires (epoch seconds).
+ */
+export const chatAgentChangeSettledSchema = z.object({
+  noticeId: z.string(),
+  state: z.string(),
+  text: z.string(),
+  expiresAt: z.number().int().nullable(),
+});
+export type ChatAgentChangeSettled = z.infer<typeof chatAgentChangeSettledSchema>;
+
 export const chatMessageSchema = z.object({
   messageId: z.string(),
   seq: z.number().int(),
@@ -115,6 +144,9 @@ export const chatMessageSchema = z.object({
   threadLastReplySeq: z.number().int().nullable().default(null),
   /** Set on a template kickoff's request; null on everything else and from older servers. */
   kickoff: chatKickoffSchema.nullable().default(null),
+  /** Null on everything but such a notice, and from older servers. */
+  agentChange: chatAgentChangeSchema.nullable().default(null),
+  agentChangeSettled: chatAgentChangeSettledSchema.nullable().default(null),
 });
 export type ChatMessage = z.infer<typeof chatMessageSchema>;
 
@@ -271,8 +303,71 @@ export function requestIdOfClientTxn(clientTxn: string | null): string | null {
 /** The notice an agent posts to a room while a session starts to answer it. */
 export const SESSION_STARTING_MESSAGE = 'Starting a session to handle this — one moment.';
 
+/** Switch posts the notice addressed at whoever asked: `@handle Starting a session…`. */
+const LEADING_MENTIONS = /^(?:@\S+\s+)+/;
+
 export function isSessionStartingNotice(message: ChatMessage): boolean {
-  return message.sender.kind === 'agent' && message.body.trim() === SESSION_STARTING_MESSAGE;
+  return (
+    message.sender.kind === 'agent' &&
+    message.body.trim().replace(LEADING_MENTIONS, '') === SESSION_STARTING_MESSAGE
+  );
+}
+
+/** How long a message with no answer and no turn reads as its agent starting up. */
+export const SESSION_START_WAIT_MS = 10 * 60 * 1000;
+
+export type AwaitingAgentStart = { agentId: string; expiresAt: number };
+
+/**
+ * The chat's one agent, while the latest thing a person sent it has had no
+ * answer yet: no message from an agent since, no turn for it in the activity
+ * feed, and the agent working on nothing else. It reads as the agent starting
+ * a session, which no notice says when a session it already had is woken.
+ * In a chat that is not direct, only a message naming the agent counts. A
+ * command (`!…`) gets no answer to wait for, and after `SESSION_START_WAIT_MS`
+ * nothing is waited for, so a chat with no activity feed does not wait forever.
+ * `turnAgents` maps a message id to the agents with a turn under it.
+ */
+export function awaitingAgentStart({
+  messages,
+  pending,
+  agents,
+  direct,
+  turnAgents,
+  workingAgents,
+  now,
+}: {
+  messages: readonly ChatMessage[];
+  /** The sends from here the room has not echoed yet, oldest first. */
+  pending: readonly { body: string; state: string; mentionAgentIds: readonly string[] }[];
+  agents: readonly Pick<ChatAgent, 'id'>[];
+  direct: boolean;
+  turnAgents: ReadonlyMap<string, ReadonlySet<string>>;
+  /** Agents with a turn queued or running, wherever it shows. */
+  workingAgents: ReadonlySet<string>;
+  now: number;
+}): AwaitingAgentStart | null {
+  if (agents.length !== 1) return null;
+  const agentId = agents[0].id;
+  if (workingAgents.has(agentId)) return null;
+  const awaits = (body: string, named: readonly string[]) =>
+    !body.trim().startsWith('!') && (direct || named.includes(agentId));
+  const send = pending.at(-1);
+  if (send) {
+    return send.state === 'sending' && awaits(send.body, send.mentionAgentIds)
+      ? { agentId, expiresAt: now + SESSION_START_WAIT_MS }
+      : null;
+  }
+  for (let at = messages.length - 1; at >= 0; at--) {
+    const message = messages[at];
+    if (message.sender.kind === 'agent') return null;
+    if (message.sender.kind !== 'human') continue;
+    if (!awaits(message.body, message.namedAgentIds)) return null;
+    if (turnAgents.get(message.messageId)?.has(agentId)) return null;
+    const expiresAt = Date.parse(message.sentAt) + SESSION_START_WAIT_MS;
+    return expiresAt > now ? { agentId, expiresAt } : null;
+  }
+  return null;
 }
 
 /**

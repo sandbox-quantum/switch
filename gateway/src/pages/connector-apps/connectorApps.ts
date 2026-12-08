@@ -44,6 +44,19 @@ export interface Instruction {
   link: { label: string; href: string } | null;
   /** Values to pick at the vendor, one per line. */
   items: string[];
+  /** Fields to fill in at the vendor, as one table: a value to copy, or the values to pick. */
+  fields: SetupField[];
+  /** The step as an action, shown above its text; absent where the text says it all. */
+  title?: string;
+  /** Said after the step's link and values: what to do once they are in, or a limit to know. */
+  after?: string;
+}
+
+export interface SetupField {
+  label: string;
+  /** One value to paste, offered with a copy button; or the choices to make there, one per line. */
+  values: string[];
+  copy: boolean;
 }
 
 export interface SecretField {
@@ -63,7 +76,7 @@ const SNOWFLAKE = "snowflake";
 
 export function vendorName(app: Pick<ConnectorApp, "slug" | "kind" | "name">): string {
   if (app.kind === "github_app") return "GitHub";
-  if (app.slug === GOOGLE) return "Google";
+  if (app.slug === GOOGLE || app.slug === BIGQUERY) return "Google";
   return app.name;
 }
 
@@ -189,7 +202,7 @@ export function actionLabel(app: ConnectorApp, action: CardAction): string {
     case "set_up":
       return `Set up ${app.kind === "github_app" ? "GitHub" : app.name}`;
     case "manage_here":
-      return "Manage it here instead";
+      return "Move into Switch";
     case "check":
       return "Check it works";
     case "update_secret":
@@ -245,11 +258,11 @@ export function secretFields(app: Pick<ConnectorApp, "kind">): SecretField[] {
     : [secret];
 }
 
-/** "ends in ab12", or a key's fingerprint. */
+/** "ends in ab12", or a key's fingerprint, shown on the card's Secret row. */
 export function secretSummary(app: ConnectorApp): string | null {
   const secret = app.secrets.client_secret;
   const parts = [];
-  if (secret?.set) parts.push(secret.last4 ? `Secret ends in ${secret.last4}` : "Secret set");
+  if (secret?.set) parts.push(secret.last4 ? `Ends in ${secret.last4}` : "Set");
   const key = app.secrets.private_key;
   if (key?.set) parts.push(key.fingerprint ? `Key ${key.fingerprint}` : "Key set");
   return parts.length ? parts.join(" · ") : null;
@@ -257,6 +270,15 @@ export function secretSummary(app: ConnectorApp): string | null {
 
 export function usedBy(app: ConnectorApp): string {
   return `Used by ${peopleIn(app)}`;
+}
+
+/** Organizations that saved their own app in place of this one; null for none. */
+export function ownAppsSentence(app: Pick<ConnectorApp, "organizations_with_own_app">): string | null {
+  const count = app.organizations_with_own_app ?? 0;
+  if (count === 0) return null;
+  return count === 1
+    ? "1 organization uses its own App, so this one doesn't apply there."
+    : `${count} organizations use their own App, so this one doesn't apply there.`;
 }
 
 /** "Contents", "Contents and Pull requests", "A, B and C". */
@@ -273,7 +295,7 @@ export function readOnlySentence(app: Pick<ConnectorApp, "read_only" | "lacks_wr
 
 /** Google's choice of who may connect; it changes only the instructions. */
 export function asksWhoConnects(app: Pick<ConnectorApp, "slug">): boolean {
-  return app.slug === GOOGLE;
+  return app.slug === GOOGLE || app.slug === BIGQUERY;
 }
 
 /** Whether step 1 offers to turn its Setup steps into links to the person's own org. */
@@ -281,17 +303,52 @@ export function asksForOrgAddress(app: Pick<ConnectorApp, "slug">): boolean {
   return app.slug === SALESFORCE;
 }
 
-export function audienceText(audience: Audience): string {
-  return audience === "internal"
-    ? "Under Audience, choose Internal. Only people in your Google organization can connect, and Google doesn't need to review the app."
-    : "Under Audience, choose External, and add the people who will try it as test users. Until Google verifies the app, only test users can connect, and they must reconnect every 7 days. Because Switch reads Drive, Google's review includes a security assessment renewed every year.";
+/** Whether a sign-in asks for all of Drive (`drive` or `drive.readonly`), which Google reviews more closely. */
+export function readsAllOfDrive(app: Pick<ConnectorApp, "scopes">): boolean {
+  return app.scopes.some(
+    (scope) => scope.endsWith("/auth/drive") || scope.endsWith("/auth/drive.readonly"),
+  );
+}
+
+/** Google's Audience step: Internal, or External with test users until Google verifies the app. */
+export function audienceStep(audience: Audience, allOfDrive: boolean): Instruction {
+  const link = { label: "Open Audience", href: `${GOOGLE_CLOUD}/auth/audience` };
+  if (audience === "internal")
+    return {
+      title: "Set the audience",
+      text: "Select Internal. Google verification is not required for internal apps.",
+      after: "Internal is only available for projects within a Google organization. Greyed out? Use a project in your organization, or choose Anyone with a Google account above.",
+      copy: [],
+      link,
+      items: [],
+      fields: [],
+    };
+  const review = allOfDrive
+    ? " Because Switch reads all of Drive, Google's review includes a security assessment renewed every year."
+    : " To let anyone connect, publish the app and submit it for Google's verification.";
+  return {
+    title: "Set the audience",
+    text: "Select External, and add the people who will try it as test users.",
+    after: `Until Google verifies the app, only test users can connect, they see a warning that it is unverified, and they reconnect every 7 days.${review}`,
+    copy: [],
+    link,
+    items: [],
+    fields: [],
+  };
+}
+
+/** Step 1's heading: what is made at the vendor. */
+export function createStepTitle(app: Pick<ConnectorApp, "slug" | "name" | "kind">): string {
+  return app.slug === GOOGLE || app.slug === BIGQUERY
+    ? "Create an OAuth app"
+    : `Create the app at ${vendorName(app)}`;
 }
 
 const GOOGLE_CLOUD = "https://console.cloud.google.com";
 
 /** The addresses to register, in one step: a vendor that matches the port needs every one. */
 function redirectStep(intro: string, redirects: string[]): Instruction {
-  return { text: intro, copy: redirects, link: null, items: [] };
+  return { text: intro, copy: redirects, link: null, items: [], fields: [] };
 }
 
 /** Scopes one row per resource, its read and write side by side. */
@@ -365,37 +422,36 @@ export function setupInstructions(
   if (app.kind === "github_app")
     return [
       {
-        text: "In GitHub, create a new GitHub App: Settings, Developer settings, GitHub Apps. For an App owned by an organization, start from the organization's settings instead.",
+        text: "Create a new GitHub App on GitHub. For an App your organization owns, start from the organization's settings instead.",
         copy: [],
         link: { label: "Open GitHub", href: "https://github.com/settings/apps/new" },
         items: [],
+        fields: [],
       },
-      { text: "Set the Homepage URL to Switch's public URL:", copy: present(publicUrl), link: null, items: [] },
-      { text: "Set the Callback URL to:", copy: present(redirect), link: null, items: [] },
-      { text: "Keep Expire user authorization tokens turned on.", copy: [], link: null, items: [] },
       {
-        text: "Under Webhook, untick Active. Switch doesn't use GitHub's webhooks, and GitHub asks for a webhook URL while it is ticked.",
+        text: "Fill in these fields:",
         copy: [],
         link: null,
         items: [],
+        fields: [
+          { label: "Homepage URL", values: present(publicUrl), copy: true },
+          { label: "Callback URL", values: present(redirect), copy: true },
+          { label: "Expire user authorization tokens", values: ["Leave on"], copy: false },
+          { label: "Webhook", values: ["Untick Active"], copy: false },
+          {
+            label: "Repository permissions",
+            values: ["Contents: Read and write", "Pull requests: Read and write"],
+            copy: false,
+          },
+          { label: "Where can it be installed", values: ["Any account"], copy: false },
+        ],
       },
       {
-        text: "Under Repository permissions, set Contents and Pull requests to Read and write.",
+        text: "Create the GitHub App. On its page, generate a client secret and a private key, and keep the downloaded .pem file.",
         copy: [],
         link: null,
         items: [],
-      },
-      {
-        text: "Under Where can this GitHub App be installed, choose Any account, so people can install it on their own accounts and organizations. Choose Only on this account only if every member's repositories are in your own organization.",
-        copy: [],
-        link: null,
-        items: [],
-      },
-      {
-        text: "Create the GitHub App. On its page, generate a client secret, then a private key, and keep the downloaded .pem file.",
-        copy: [],
-        link: null,
-        items: [],
+        fields: [],
       },
     ];
   if (app.slug === SALESFORCE) {
@@ -405,19 +461,19 @@ export function setupInstructions(
         text: "This needs a Developer Edition or paid org: a trial has no SObject Mutations. In Setup, type MCP in Quick Find, open the MCP page it finds, and activate SObject Mutations. Leave SObject All and SObject Deletes off: they delete records.",
         copy: [],
         link: salesforceLink(setup, "Open the MCP page", "McpServer/home"),
-        items: [],
+        items: [], fields: [],
       },
       {
         text: "In Setup, type external client in Quick Find, open External Client App Manager, and choose New External Client App. Connected Apps don't work with Salesforce's hosted MCP.",
         copy: [],
         link: salesforceLink(setup, "Open New External Client App", "ManageExternalClientApplication/create"),
-        items: [],
+        items: [], fields: [],
       },
       {
         text: "Under API (Enable OAuth Settings), tick Enable OAuth.",
         copy: [],
         link: null,
-        items: [],
+        items: [], fields: [],
       },
       redirectStep(
         "In Callback URL, enter this:",
@@ -427,57 +483,74 @@ export function setupInstructions(
         text: "Under OAuth Scopes, add exactly these:",
         copy: [],
         link: null,
-        items: scopeRows(app.scopes),
+        items: scopeRows(app.scopes), fields: [],
       },
       {
         text: "Under Security, tick Require Secret for Web Server Flow and Issue JSON Web Token (JWT)-based access tokens for named users. PKCE is already on. Fill in Contact Email and create the app.",
         copy: [],
         link: null,
-        items: [],
+        items: [], fields: [],
       },
       {
         text: "On the app's Policies tab, choose Edit. Under OAuth Policies, App Authorization, Named User JWT-Based Access Token Settings, choose Set app-specific token timeout and pick 2 Hours. Switch never hands an agent a Salesforce token that lasts longer, so a longer org default would stop agents from reaching Salesforce.",
         copy: [],
         link: null,
-        items: [],
+        items: [], fields: [],
       },
       {
         text: "Copy the Consumer Key and Consumer Secret from the app's Settings. A new app can take a few minutes to start working: if the check fails right after you create it, wait and check again.",
         copy: [],
         link: salesforceLink(setup, "Open External Client App Manager", "ManageExternalClientApplication/home"),
-        items: [],
+        items: [], fields: [],
       },
     ];
   }
   if (app.slug === BIGQUERY)
     return [
       {
-        text: "In Google Cloud, create a project for Switch, or pick one. The BigQuery API is on in a new project.",
+        title: "Select a Google Cloud project",
+        text:
+          audience === "internal"
+            ? "Create or select a project under your organization. The BigQuery API is on in a new project."
+            : "Create or select a project. The BigQuery API is on in a new project.",
         copy: [],
-        link: { label: "Create a project", href: `${GOOGLE_CLOUD}/projectcreate` },
+        link: { label: "Open Google Cloud", href: `${GOOGLE_CLOUD}/home/dashboard` },
         items: [],
+        fields: [],
       },
       {
-        text: "In Google Auth Platform, under Branding, enter an app name people will recognise and a support email. Under Audience, choose who can sign in: Internal for your organization only, or External with each person added as a test user until the app is published. Until then, Google ends each sign-in after 7 days.",
+        title: "Configure branding",
+        text: "Enter an app name and support email.",
         copy: [],
         link: { label: "Open Branding", href: `${GOOGLE_CLOUD}/auth/branding` },
         items: [],
+        fields: [],
       },
+      audienceStep(audience, false),
       {
-        text: "Under Clients, create a client of type Web application.",
+        title: "Create an OAuth client",
+        text: "Select Web application as the application type.",
         copy: [],
         link: { label: "Open Clients", href: `${GOOGLE_CLOUD}/auth/clients` },
         items: [],
+        fields: [],
       },
-      redirectStep(
-        "Under Authorized redirect URIs, add each of these, create the client, and copy its Client ID and Client secret:",
-        app.redirect_uris,
-      ),
       {
+        title: "Add the redirect URIs",
+        text: "Paste each of these under Authorized redirect URIs.",
+        after: "Create the client and save its Client ID and Client secret.",
+        copy: app.redirect_uris,
+        link: null,
+        items: [],
+        fields: [],
+      },
+      {
+        title: "Give people BigQuery roles",
         text: "Give each person who connects the roles BigQuery MCP Tool User, BigQuery Job User and BigQuery Data Viewer on the project, or more where agents should change data.",
         copy: [],
         link: null,
         items: [],
+        fields: [],
       },
     ];
   if (app.slug === AIRTABLE)
@@ -486,13 +559,13 @@ export function setupInstructions(
         text: "In Airtable's Builder Hub, under OAuth integrations, register a new OAuth integration. Use an Airtable account your organization owns: whoever owns the integration can delete it, and that disconnects everyone.",
         copy: [],
         link: { label: "Open Builder Hub", href: "https://airtable.com/create/oauth" },
-        items: [],
+        items: [], fields: [],
       },
       {
         text: "Name it as people should see it on Airtable's consent page, for example Switch.",
         copy: [],
         link: null,
-        items: [],
+        items: [], fields: [],
       },
       redirectStep(
         "Under OAuth redirect URLs, add this one:",
@@ -502,19 +575,19 @@ export function setupInstructions(
         text: "Under Scopes, tick exactly these:",
         copy: [],
         link: null,
-        items: scopeRows(app.scopes),
+        items: scopeRows(app.scopes), fields: [],
       },
       {
         text: "Register the integration. On its page, generate a client secret, and copy the Client ID and the secret.",
         copy: [],
         link: null,
-        items: [],
+        items: [], fields: [],
       },
       {
         text: "Fill in its support email, privacy policy URL and terms of service URL. Until all three are set, Airtable lets only the owner connect.",
         copy: [],
         link: null,
-        items: [],
+        items: [], fields: [],
       },
     ];
   if (app.slug === SNOWFLAKE)
@@ -524,24 +597,28 @@ export function setupInstructions(
         copy: [],
         link: { label: "Open Snowflake's guide", href: SNOWFLAKE_MCP_DOCS },
         items: [],
+        fields: [],
       },
       {
         text: "Create a security integration for Switch, putting that role in ALLOWED_ROLES_LIST:",
         copy: [snowflakeIntegration(app.redirect_uri)],
         link: null,
         items: [],
+        fields: [],
       },
       {
         text: "Copy its client ID and client secret (OAUTH_CLIENT_ID and OAUTH_CLIENT_SECRET) from:",
         copy: ["SELECT SYSTEM$SHOW_OAUTH_CLIENT_SECRETS('SWITCH');"],
         link: null,
         items: [],
+        fields: [],
       },
       {
         text: "Next, enter them with the account identifier from your account URL, and the database, schema and name of the MCP server.",
         copy: [],
         link: null,
         items: [],
+        fields: [],
       },
     ];
   if (app.slug === ASANA)
@@ -550,59 +627,68 @@ export function setupInstructions(
         text: "In Asana's developer console, create a new app and choose MCP app as its type. Asana refuses sign-ins through an API app. Use an Asana account your organization owns: deleting the app disconnects everyone.",
         copy: [],
         link: { label: "Open the developer console", href: "https://app.asana.com/0/my-apps" },
-        items: [],
+        items: [], fields: [],
       },
       redirectStep("Under Redirect URLs, add each of these, exactly:", app.redirect_uris),
       {
         text: "Under Manage distribution, choose the workspaces whose members will connect, or Any workspace. A person outside them is refused at sign-in.",
         copy: [],
         link: null,
-        items: [],
+        items: [], fields: [],
       },
       {
         text: "MCP apps have no scopes to choose. Copy the app's Client ID and Client secret.",
         copy: [],
         link: null,
-        items: [],
+        items: [], fields: [],
       },
     ];
   if (app.slug === GOOGLE)
     return [
       {
-        text: "In Google Cloud, create a project for Switch, or pick an existing one.",
+        title: "Select a Google Cloud project",
+        text:
+          audience === "internal"
+            ? "Create or select a project under your organization."
+            : "Create or select a project.",
         copy: [],
-        link: { label: "Create a project", href: `${GOOGLE_CLOUD}/projectcreate` },
+        link: { label: "Open Google Cloud", href: `${GOOGLE_CLOUD}/home/dashboard` },
         items: [],
+        fields: [],
       },
       {
-        text: "In Google Auth Platform, under Branding, enter an app name people will recognise and a support email.",
+        title: "Configure branding",
+        text: "Enter an app name and support email.",
         copy: [],
         link: { label: "Open Branding", href: `${GOOGLE_CLOUD}/auth/branding` },
         items: [],
+        fields: [],
       },
+      audienceStep(audience, readsAllOfDrive(app)),
       {
-        text: audienceText(audience),
-        copy: [],
-        link: { label: "Open Audience", href: `${GOOGLE_CLOUD}/auth/audience` },
-        items: [],
-      },
-      {
-        text: "Under Clients, create a client of type Web application.",
+        title: "Create an OAuth client",
+        text: "Select Web application as the application type.",
         copy: [],
         link: { label: "Open Clients", href: `${GOOGLE_CLOUD}/auth/clients` },
         items: [],
+        fields: [],
       },
       {
-        text: "Add this under Authorized redirect URIs, create the client, and copy its Client ID and Client secret:",
+        title: "Add the redirect URI",
+        text: "Paste this under Authorized redirect URIs.",
+        after: "Create the client and save its Client ID and Client secret.",
         copy: present(redirect),
         link: null,
         items: [],
+        fields: [],
       },
       {
+        title: "Enable the APIs",
         text: "Enable the Google Drive, Docs, Sheets, Slides and Calendar APIs for the project.",
         copy: [],
         link: { label: "Open the API Library", href: `${GOOGLE_CLOUD}/apis/library` },
         items: [],
+        fields: [],
       },
     ];
   const steps = [
@@ -613,19 +699,46 @@ export function setupInstructions(
   ];
   // A vendor refuses a sign-in that asks for a scope its app lacks.
   if (app.scopes.length > 0)
-    steps.push({ text: "Give it exactly these scopes:", copy: [], link: null, items: app.scopes });
+    steps.push({ text: "Give it exactly these scopes:", copy: [], link: null, items: app.scopes, fields: [] });
   return steps;
 }
 
 export const UPDATE_SECRET_NOTE = "Nobody is disconnected.";
+
+/** "acme (12 repositories in 3 grants)", each GitHub account agents'
+ * grants name repositories on; null where they name none. */
+export function grantCoverage(usage: Pick<ConnectorAppImpact, "grant_accounts">): string | null {
+  const accounts = usage.grant_accounts ?? [];
+  if (accounts.length === 0) return null;
+  return accounts
+    .map(
+      (a) =>
+        `${a.account} (${counted(a.repositories, "repository", "repositories")} in ${counted(a.grants, "grant", "grants")})`,
+    )
+    .join(", ");
+}
+
+/** Where a new GitHub App must be installed before people reconnect, so
+ * their agents' grants move to it without losing a repository. */
+export function installFirst(usage: Pick<ConnectorAppImpact, "grant_accounts">): string | null {
+  const coverage = grantCoverage(usage);
+  if (coverage === null) return null;
+  const one = (usage.grant_accounts ?? []).length === 1;
+  return `Agents' grants name repositories on ${coverage}. Install the new App on ${one ? "that account" : "each of these"}, with those repositories, before people reconnect, and no agent loses one.`;
+}
 
 /** The warning before switching to another app. */
 export function switchWarning(app: ConnectorApp, impact: ConnectorAppImpact): string[] {
   const lines = [
     `Everyone connected through the current app (${peopleIn(impact)}) will need to reconnect, and their agents lose ${app.name} until they do.`,
   ];
-  if (app.kind === "github_app")
-    lines.push("They will also need to choose their repositories again.");
+  if (app.kind === "github_app") {
+    lines.push(
+      "Their agents keep their grants, which move to the new App as each person reconnects, for the repositories it is installed on.",
+    );
+    const install = installFirst(impact);
+    if (install) lines.push(install);
+  }
   lines.push(
     `If the old app's secret leaked, also delete it at ${vendorName(app)}: tokens already handed to agents stay valid until they expire.`,
   );
@@ -643,7 +756,7 @@ function counted(count: number, one: string, many: string): string {
 export function removeImpact(
   app: ConnectorApp,
   scope: ConnectorAppScope,
-): { lead: string; lines: string[] } {
+): { lead: string; lines: string[]; onGitHub: string | null } {
   const name = app.name;
   const fallsBack = scope === "organization" && app.server_app === true;
   const lead = fallsBack
@@ -652,9 +765,13 @@ export function removeImpact(
       ? `Nobody in your organization can connect ${name} until your organization sets up an app again.`
       : `Nobody can connect ${name} until an app is set up again.`;
   const lines: string[] = [];
+  // Switch forgets the App; GitHub keeps it, installed where it was, and its
+  // name stays taken there, so the same name can't be used again until it goes.
+  const onGitHub =
+    app.kind === "github_app" && app.fields.slug ? `https://github.com/apps/${app.fields.slug}` : null;
   if (app.connected_members === 0) {
     lines.push(`Nobody is connected through it, so nobody has to reconnect.`);
-    return { lead, lines };
+    return { lead, lines, onGitHub };
   }
   lines.push(
     fallsBack
@@ -669,9 +786,11 @@ export function removeImpact(
   );
   if (app.agent_grants > 0)
     lines.push(
-      `${counted(app.agent_grants, "agent grant stops", "agent grants stop")} working until ${app.agent_grants === 1 ? "its owner reconnects" : "their owners reconnect"}. The grants themselves are kept.`,
+      app.kind === "github_app"
+        ? `${counted(app.agent_grants, "agent grant stops", "agent grants stop")} working until ${app.agent_grants === 1 ? "its owner reconnects" : "their owners reconnect"}. On reconnecting, a grant moves to the new App where that App reaches the same repositories. Any other is kept, with no access until the App reaches them or its owner grants it again.`
+        : `${counted(app.agent_grants, "agent grant stops", "agent grants stop")} working until ${app.agent_grants === 1 ? "its owner reconnects" : "their owners reconnect"}. The grants themselves are kept.`,
     );
-  return { lead, lines };
+  return { lead, lines, onGitHub };
 }
 
 /** "Set up by Ada, 1 Oct 2026", or "Set up 1 Oct 2026 · changed by Ada, 15 Oct 2026"
@@ -709,7 +828,10 @@ export function confirmBeforeCheck(app: Pick<ConnectorApp, "slug">): Confirmatio
 }
 
 export interface ChecklistItem {
+  title: string;
   text: string;
+  /** Done where Switch is deployed, not on this page. */
+  onServer: boolean;
   done: boolean;
 }
 
@@ -727,12 +849,24 @@ const HELM_VALUES: Record<string, string> = {
 export function moveChecklist(app: ConnectorApp): ChecklistItem[] {
   const helm = HELM_VALUES[app.slug];
   return [
-    { text: "Copy into Switch. Nothing is retyped.", done: waitingForRestart(app) },
     {
+      title: "Copy the app into Switch",
+      text: "Switch saves the client and secret it uses now. Nothing is retyped.",
+      onServer: false,
+      done: waitingForRestart(app),
+    },
+    {
+      title: "Remove it from the configuration",
       text: `Remove ${variables(app)} from Switch's configuration.${helm ? ` For Helm, that is ${helm}.` : ""}`,
+      onServer: true,
       done: false,
     },
-    { text: "Restart Switch.", done: false },
+    {
+      title: "Restart Switch",
+      text: "After the restart, Switch uses the copy and this page manages the app.",
+      onServer: true,
+      done: false,
+    },
   ];
 }
 
@@ -750,3 +884,78 @@ export function changeBlocked(app: ConnectorApp, publicUrl: string | null): bool
 
 export const PUBLIC_URL_BANNER =
   "Set GATEWAY_PUBLIC_URL first: Google and GitHub need to know where to send people back to Switch.";
+
+// GitHub's limit on an App's name; the person can change it on GitHub's form.
+const GITHUB_APP_NAME_LIMIT = 34;
+
+function fitName(name: string, limit: number): string {
+  return name.length <= limit ? name : `${name.slice(0, limit - 1)}…`;
+}
+
+/** The name Switch asks GitHub for, as the server builds it
+ * (`github_manifest.app_name`): an organization's App is named for the
+ * organization, with `tag` (`githubAppNameTag`), as GitHub keeps App names
+ * unique across all of GitHub; the server's own is named for the server, so two
+ * Switch servers' Apps on one account can be told apart. */
+export function githubAppName(publicUrl: string, organization: { name: string } | null, tag: string): string {
+  if (organization === null) {
+    const host = publicUrl.replace(/^[a-z]+:\/\//i, "").replace(/\/.*$/, "");
+    return fitName(`Switch (${host})`, GITHUB_APP_NAME_LIMIT);
+  }
+  const prefix = "Switch for ";
+  const suffix = ` (${tag})`;
+  return `${prefix}${fitName(organization.name.trim(), GITHUB_APP_NAME_LIMIT - prefix.length - suffix.length)}${suffix}`;
+}
+
+/** Six random hex digits, new each time an App is made, that tell an
+ * organization's App name apart from any made before: GitHub keeps a deleted
+ * App's name for a while. */
+export function githubAppNameTag(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(3));
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/** What one-click setup asks GitHub for, listed before the person leaves for GitHub. */
+/** Who may install the App: "Only acme", "Only my account", or anyone. */
+export function onlyOwnerName(owner: "account" | "organization", organization: string): string {
+  if (owner === "account") return "Only my account";
+  return isGitHubLogin(organization) ? `Only ${organization}` : "Only this organization";
+}
+
+export function manifestSummary(name: string, installableBy: string): { label: string; value: string }[] {
+  return [
+    { label: "Name", value: name },
+    { label: "Permissions", value: "Contents, Pull requests: read and write" },
+    { label: "Who can install it", value: installableBy },
+    { label: "Webhook", value: "Off" },
+  ];
+}
+
+/** Whether `name` could be a GitHub organization's login. */
+export function isGitHubLogin(name: string): boolean {
+  return /^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/.test(name);
+}
+
+/** Under the organization field: what to type, or why what's typed won't do. */
+export function organizationHint(name: string): string {
+  return name !== "" && !isGitHubLogin(name)
+    ? "Use the name from its GitHub address: letters, numbers and hyphens only."
+    : "You must be an owner. If GitHub can't find it, the App goes on your own account.";
+}
+
+/** Shown when GitHub put the App somewhere other than the organization asked for. */
+export function ownerMismatch(asked: string | null, owner: string): string | null {
+  if (asked === null || asked.toLowerCase() === owner.toLowerCase()) return null;
+  return `You asked for ${asked}, but GitHub created the App on ${owner}. To move it, transfer it in the App's settings on GitHub.`;
+}
+
+/** Whether a set-up can go through GitHub's manifest: a GitHub App set up
+ * where none is saved. Switching apps first shows who reconnects, which
+ * needs the client ID. */
+export function offersOneClick(app: ConnectorApp, mode: "set_up" | "switch" | "enter_again"): boolean {
+  return app.kind === "github_app" && mode === "set_up";
+}
+
+/** Said before an organization's own GitHub App takes over from Switch's. */
+export const TAKES_OVER_NOTE =
+  "Anyone in your organization connected through Switch's GitHub App will need to reconnect through yours, and their agents lose GitHub until they do.";

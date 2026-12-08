@@ -1,14 +1,5 @@
 import type { CurrentTenant, Session } from "./api";
-import {
-  AGENT_MANAGEMENT,
-  DECISION_ROUTING,
-  type FeatureFlagKey,
-  type FeatureFlags,
-  GATEWAY_CHATS,
-  GATEWAY_ONBOARDING,
-  ORGANIZATION_CONNECTOR_APPS,
-  SERVICE_CONNECTIONS,
-} from "./featureFlags";
+import { AGENT_MANAGEMENT, type FeatureFlagKey, type FeatureFlags, HOSTED_AGENTS } from "./featureFlags";
 
 /** What the signed-in person may do across the dashboard, from the server's
  * own answers: the session, the current workspace and the deployment's
@@ -122,16 +113,7 @@ function feature(flag: FeatureFlagKey, what: string): Rule {
 }
 
 export const agentManagement = feature(AGENT_MANAGEMENT, "Agent management isn't");
-export const serviceConnections = feature(SERVICE_CONNECTIONS, "Connectors aren't");
-export const gatewayChats = feature(GATEWAY_CHATS, "Chats aren't");
-export const gatewayOnboarding = feature(GATEWAY_ONBOARDING, "Getting started on the web isn't");
-export const organizationConnectorApps = feature(
-  ORGANIZATION_CONNECTOR_APPS,
-  "Organization connector apps aren't",
-);
-export const decisionRouting = feature(DECISION_ROUTING, "Message routing isn't");
-
-export const messageRoutingManagers = allOf(workspaceAdmins, decisionRouting);
+export const gatewayOnboarding = feature(HOSTED_AGENTS, "Getting started on the web isn't");
 
 /** Allowed when any rule allows; otherwise the first rule's refusal. */
 export function anyOf(first: Rule, ...rest: Rule[]): Rule {
@@ -151,4 +133,16 @@ export function allOf(...rules: Rule[]): Rule {
     }
     return ALLOWED;
   };
+}
+
+/** Whether switch-buddy can be set up here: Get started is on (Switch Cloud's
+ * hosted agents) and Switch runs agents. The `/get-started` route's rule, so
+ * an entry that leads to setting the buddy up never leads to a page the
+ * person cannot open. */
+export const buddySetup: Rule = allOf(gatewayOnboarding, agentManagement);
+
+/** Whether `buddySetup` allows: Home, Agents and Chats offer a switch-buddy
+ * that is not set up yet only when it does. */
+export function buddySetupOffered(caps: Capabilities): boolean {
+  return buddySetup(caps).allowed;
 }

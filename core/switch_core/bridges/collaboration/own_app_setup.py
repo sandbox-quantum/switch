@@ -44,6 +44,7 @@ SLACK_BOT_EVENTS = (
     "group_archive",
     "reaction_added",
     "reaction_removed",
+    "app_home_opened",
 )
 
 #: Slack refuses a slash command description longer than this.

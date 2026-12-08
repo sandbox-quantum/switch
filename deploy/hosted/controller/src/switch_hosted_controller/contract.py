@@ -648,7 +648,9 @@ def run_services() -> Cluster:
         {"apiVersion": "v1", "kind": "ConfigMap",
          "metadata": {"name": box_scaler.EGRESS_HELD_CONFIGMAP, "namespace": HOME}, "data": {}},
     )  # fmt: skip
-    scaler = _client(InClusterKubeApi, cluster, ("_token", ""), ("_token_file", None))
+    scaler = _client(
+        InClusterKubeApi, cluster, ("_token", ""), ("_token_file", None), ("_template_images", {})
+    )
     base = boxes["base"]
     with cluster.acting(ACCOUNT["controller"], "scaler: the lists read"):
         scaler.box_map()

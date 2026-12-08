@@ -12,6 +12,7 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.bridges.collaboration.collaboration_core import CollaborationCore
+from switch_core.bridges.collaboration.models import InboundMessage
 from switch_core.db.models import (
     TENANT_ZERO_ID,
     AgentController,
@@ -23,6 +24,12 @@ from switch_core.db.models import (
 )
 from switch_core.gateway.email_domains import email_kind
 from switch_core.telemetry.agents import placement_of
+from switch_core.telemetry.attribution import (
+    Attribution,
+    attributed,
+    chat_account_key,
+    current_attribution,
+)
 from switch_core.telemetry.catalogue import TEMPLATE, validate
 from switch_core.telemetry.people import provider_of, service_of, workspace_role
 from switch_core.telemetry.templates import (
@@ -65,7 +72,9 @@ class TestMappings:
         assert template_of_room(True, None) == "saved"
         assert template_of_room(False, "Architecture Decision Room") == "none"
 
-    def test_every_official_template_is_a_value_the_catalogue_takes(self) -> None:
+    def test_every_official_template_and_switch_expert_are_values_the_catalogue_takes(
+        self,
+    ) -> None:
         assert {
             "switch-buddy",
             "switch-expert",
@@ -202,13 +211,17 @@ def _bridge(
     session_factory: async_sessionmaker[AsyncSession], bridge_id: str
 ) -> object:
     telemetry, _ = recording_telemetry()
-    return SimpleNamespace(
+    core = SimpleNamespace(
         _telemetry=telemetry,
         _linked_people={},
         _session_factory=session_factory,
         _bridge_tenant_id=TENANT_ZERO_ID,
         _bridge_id=bridge_id,
     )
+    core._read_linked_person = lambda external_user_id: (
+        CollaborationCore._read_linked_person(core, external_user_id)  # type: ignore[arg-type]
+    )
+    return core
 
 
 @pytest.mark.parametrize(
@@ -244,3 +257,111 @@ async def test_who_a_chat_account_is_is_read_once(
     again = await CollaborationCore._linked_person(core, account.external_user_id)  # type: ignore[arg-type]
 
     assert again == people[0]
+
+
+def _message(sender_id: str, *, from_app: bool) -> InboundMessage:
+    return InboundMessage(
+        channel_id="C1",
+        channel_type="channel_public",
+        sender_id=sender_id,
+        sender_name="ada",
+        content="hi",
+        message_ref="m1",
+        sender_is_app=from_app,
+    )
+
+
+@pytest.mark.parametrize("linked", [True, False])
+async def test_a_message_is_its_senders_by_their_chat_account(
+    session_factory: async_sessionmaker[AsyncSession], linked: bool
+) -> None:
+    """The chat account counts the sender whether or not a Switch account is
+    linked to it, so a person who only uses agents from Slack is still one
+    person; a linked one is also reported as their account."""
+    bridge, account, people = await _linked_world(
+        session_factory, 1 if linked else 0, verified=True
+    )
+    core = _bridge(session_factory, bridge.id)
+
+    with attributed("messaging_app", person=None):
+        await CollaborationCore._attribute_sender(  # type: ignore[arg-type]
+            core, _message(account.external_user_id, from_app=False)
+        )
+        bound = current_attribution()
+
+    assert bound == Attribution(
+        source="messaging_app",
+        person=people[0] if linked else None,
+        chat_account=chat_account_key(bridge.id, account.external_user_id),
+    )
+
+
+async def test_an_apps_message_is_no_ones(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """A workflow, an integration or another server's agent is not a person,
+    linked or not."""
+    bridge, account, _ = await _linked_world(session_factory, 1, verified=True)
+    core = _bridge(session_factory, bridge.id)
+
+    with attributed("messaging_app", person=None):
+        await CollaborationCore._attribute_sender(  # type: ignore[arg-type]
+            core, _message(account.external_user_id, from_app=True)
+        )
+        bound = current_attribution()
+
+    assert bound == Attribution(source="messaging_app", person=None)
+
+
+async def test_an_account_several_people_post_as_is_no_ones(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """Telegram's stand-in for a group's anonymous admins, a Slack app, a
+    Mattermost webhook: the accounts no one can link, for the same reason."""
+    bridge, account, _ = await _linked_world(session_factory, 0, verified=True)
+    core = _bridge(session_factory, bridge.id)
+    core._adapter = SimpleNamespace(  # type: ignore[attr-defined]
+        unlinkable_account_reason=lambda _id: "Several people post as this."
+    )
+
+    with attributed("messaging_app", person=None):
+        await CollaborationCore._attribute_sender(  # type: ignore[arg-type]
+            core, _message(account.external_user_id, from_app=False)
+        )
+        bound = current_attribution()
+
+    assert bound == Attribution(source="messaging_app", person=None)
+
+
+async def test_nothing_of_an_earlier_sender_is_left_on_the_next(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """Two messages handled in one task: the second sender, with no Switch
+    account, is not reported beside the first one's account, which would
+    merge their chat account into it for good."""
+    linked_bridge, linked, people = await _linked_world(
+        session_factory, 1, verified=True
+    )
+    core = _bridge(session_factory, linked_bridge.id)
+    stranger = f"U-{uuid.uuid4().hex[:6]}"
+
+    with attributed("messaging_app", person=None):
+        await CollaborationCore._attribute_sender(  # type: ignore[arg-type]
+            core, _message(linked.external_user_id, from_app=False)
+        )
+        assert current_attribution().person == people[0]
+        await CollaborationCore._attribute_sender(  # type: ignore[arg-type]
+            core, _message(stranger, from_app=False)
+        )
+        after_stranger = current_attribution()
+        await CollaborationCore._attribute_sender(  # type: ignore[arg-type]
+            core, _message(stranger, from_app=True)
+        )
+        after_app = current_attribution()
+
+    assert after_stranger == Attribution(
+        source="messaging_app",
+        person=None,
+        chat_account=chat_account_key(linked_bridge.id, stranger),
+    )
+    assert after_app == Attribution(source="messaging_app", person=None)

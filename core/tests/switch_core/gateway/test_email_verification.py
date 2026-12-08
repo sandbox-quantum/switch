@@ -225,6 +225,33 @@ class TestSigningIn:
             )
         assert (await _user(session_factory, squatter)).email_verified_at is None
 
+    async def test_an_unconfirmed_oidc_account_is_not_linked_to_a_different_identity(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        async with session_factory() as session:
+            squatter = await self._sign_in(
+                session,
+                email="eve2@example.invalid",
+                sub="squatter-eve2",
+                verified=False,
+            )
+        async with session_factory() as session:
+            with pytest.raises(UnconfirmedAccountLinkError, match="never confirmed"):
+                await self._sign_in(
+                    session,
+                    email="eve2@example.invalid",
+                    sub="real-eve2",
+                    verified=True,
+                )
+        async with session_factory() as session:
+            assert (
+                await UserStore().get_by_oidc_identity(
+                    session, iss=ISSUER, sub="real-eve2", match_legacy=False
+                )
+                is None
+            )
+        assert (await _user(session_factory, squatter.id)).email_verified_at is None
+
     async def test_a_confirmed_password_account_is_linked(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
@@ -256,6 +283,30 @@ class TestSigningIn:
             )
         assert linked.id == account
         assert (await _user(session_factory, account)).email_verified_at is not None
+
+    async def test_an_unconfirmed_oidc_account_is_not_linked_to_another_identity(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        async with session_factory() as session:
+            squatter = await self._sign_in(
+                session,
+                email="ida@example.invalid",
+                sub="squatter-ida",
+                verified=False,
+            )
+        async with session_factory() as session:
+            with pytest.raises(UnconfirmedAccountLinkError, match="never confirmed"):
+                await self._sign_in(
+                    session, email="ida@example.invalid", sub="real-ida", verified=True
+                )
+        async with session_factory() as session:
+            assert (
+                await UserStore().get_by_oidc_identity(
+                    session, iss=ISSUER, sub="real-ida", match_legacy=False
+                )
+                is None
+            )
+        assert (await _user(session_factory, squatter.id)).email_verified_at is None
 
 
 # ── What clears it ───────────────────────────────────────────────────────────
@@ -642,6 +693,12 @@ class TestTheConfirmationLink:
         ) as client:
             response = await client.post("/auth/email/confirmation")
         assert response.status_code == 502, response.text
+        # Retrying may never help (a relay refusing the address), so it says
+        # where to turn.
+        assert response.json()["detail"] == (
+            "We couldn't send the email. Try again later, or ask your "
+            "administrator if it keeps happening."
+        )
         user = await _user(session_factory, user_id)
         assert user.email_confirmation_sent_at is None
         assert user.email_confirmations_sent == []
@@ -872,3 +929,21 @@ class TestLimitsOnSendingLinks:
 
         assert sent.status_code == 200, sent.text
         assert len(mailer.sent) == 1
+
+
+def test_a_failed_send_names_switch_clouds_support_address_and_no_one_elses() -> None:
+    from types import SimpleNamespace
+
+    from switch_core.gateway.email_verification import _not_sent_message
+
+    cloud = SimpleNamespace(
+        deployment_kind="switch_cloud", gateway_support_email="help@example.com"
+    )
+    self_hosted = SimpleNamespace(
+        deployment_kind="self_hosted", gateway_support_email="help@example.com"
+    )
+    assert _not_sent_message(cloud) == (  # type: ignore[arg-type]
+        "We couldn't send the email. Try again later, or contact "
+        "help@example.com if it keeps happening."
+    )
+    assert "help@example.com" not in _not_sent_message(self_hosted)  # type: ignore[arg-type]

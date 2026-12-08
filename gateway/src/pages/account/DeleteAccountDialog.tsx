@@ -4,12 +4,14 @@ import {
   AlertTitle,
   Box,
   Button,
+  Checkbox,
   CircularProgress,
   Dialog,
   DialogActions,
   DialogContent,
   DialogContentText,
   DialogTitle,
+  FormControlLabel,
   IconButton,
   TextField,
   Typography,
@@ -19,6 +21,7 @@ import { useAuth } from "../../data/AuthContext";
 import {
   ApiError,
   type CloudKind,
+  type OwnOrganization,
   accountDeletionCheck,
   deleteMyAccount,
   resetTestAccount,
@@ -42,7 +45,17 @@ interface Props {
 type Check =
   | { state: "checking" }
   | { state: "refused"; reason: string }
-  | { state: "clear"; cloud: CloudKind; cloudCount: number; movedRecently: boolean }
+  | {
+      state: "clear";
+      cloud: CloudKind;
+      cloudCount: number;
+      movedRecently: boolean;
+      /** Only this person is in them: offered to delete with the account. */
+      organizations: OwnOrganization[];
+      /** What each choice would be refused with, when one would. */
+      refusalKeeping: string | null;
+      refusalWithOrganizations: string | null;
+    }
   // The check itself failed: the deletion still refuses whatever it would
   // have, so the form stays, saying the check didn't happen.
   | { state: "unchecked"; error: string };
@@ -60,6 +73,12 @@ type Run =
 
 function messageOf(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
+}
+
+/** "Acme", "Acme and Beta", "Acme, Beta and Gamma". */
+function listed(names: string[]): string {
+  if (names.length <= 1) return names.join("");
+  return `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
 }
 
 /** The person's own word for what they have: a v2 box, or a v1 device (the
@@ -92,6 +111,8 @@ export default function DeleteAccountDialog({ open, email, mode, onClose }: Prop
   const [sendingNow, setSendingNow] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [run, setRun] = useState<Run>({ state: "idle" });
+  // Ticked by default: an organization left with no members has nobody to run it.
+  const [withOrganizations, setWithOrganizations] = useState(true);
   // Read by `confirm` itself, so two presses before a render cannot both send.
   const sending = useRef(false);
   // The dialog stays open while it waits; a closed one stops asking.
@@ -107,18 +128,31 @@ export default function DeleteAccountDialog({ open, email, mode, onClose }: Prop
     setTyped("");
     setError(null);
     setRun({ state: "idle" });
+    setWithOrganizations(true);
     accountDeletionCheck(mode)
       .then((found) => {
         if (!current) return;
+        const offered = reset ? [] : found.organizations;
+        // Refused only when no choice would go ahead; otherwise the form
+        // stays and says which choice is refused, and why.
+        const refused =
+          offered.length === 0
+            ? found.refusal
+            : found.refusal !== null && found.refusalWithOrganizations !== null
+              ? found.refusalWithOrganizations
+              : null;
         setCheck(
-          found.refusal === null
+          refused === null
             ? {
                 state: "clear",
                 cloud: found.cloud,
                 cloudCount: found.cloudCount,
                 movedRecently: found.movedRecently,
+                organizations: offered,
+                refusalKeeping: offered.length === 0 ? null : found.refusal,
+                refusalWithOrganizations: found.refusalWithOrganizations,
               }
-            : { state: "refused", reason: found.refusal },
+            : { state: "refused", reason: refused },
         );
       })
       .catch((err) => {
@@ -127,15 +161,28 @@ export default function DeleteAccountDialog({ open, email, mode, onClose }: Prop
     return () => {
       current = false;
     };
-  }, [open, mode]);
+  }, [open, mode, reset]);
 
   const machine = check.state === "clear" ? cloudWord(check.cloud) : null;
   // A box in each workspace they use: then the copy speaks of all of them.
   const several = check.state === "clear" && check.cloud === "box" && check.cloudCount > 1;
   const busy = sendingNow || run.state === "waiting";
   const matches = typed.trim().toLowerCase() === email.toLowerCase();
+  const organizations = check.state === "clear" ? check.organizations : [];
+  const offered = organizations.length > 0;
+  const deletingOrganizations = offered && withOrganizations;
+  // What the chosen way would be refused with, said beside the choice.
+  const choiceRefusal =
+    check.state !== "clear" || !offered
+      ? null
+      : withOrganizations
+        ? check.refusalWithOrganizations
+        : check.refusalKeeping;
   const canConfirm =
-    (check.state === "clear" || check.state === "unchecked") && matches && !busy;
+    (check.state === "clear" || check.state === "unchecked") &&
+    choiceRefusal === null &&
+    matches &&
+    !busy;
 
   const confirm = async () => {
     if (!canConfirm || sending.current) return;
@@ -149,7 +196,7 @@ export default function DeleteAccountDialog({ open, email, mode, onClose }: Prop
       for (;;) {
         const progress = reset
           ? await resetTestAccount(confirmed)
-          : await deleteMyAccount(confirmed);
+          : await deleteMyAccount(confirmed, deletingOrganizations);
         if (progress.finished) {
           setRun({ state: "done", endSessionUrl: progress.endSessionUrl });
           return;
@@ -325,6 +372,15 @@ export default function DeleteAccountDialog({ open, email, mode, onClose }: Prop
                 </>
               )}
             </Box>
+            {offered && (
+              <OrganizationChoice
+                organizations={organizations}
+                checked={withOrganizations}
+                disabled={busy}
+                onChange={setWithOrganizations}
+                refusal={choiceRefusal}
+              />
+            )}
             {check.state === "unchecked" && (
               <Alert severity="warning" sx={{ mt: 2, overflowWrap: "anywhere" }}>
                 Couldn't check beforehand whether your account can be deleted ({check.error}). If
@@ -402,5 +458,74 @@ export default function DeleteAccountDialog({ open, email, mode, onClose }: Prop
         </DialogActions>
       )}
     </Dialog>
+  );
+}
+
+/** Deleting the organizations only this person is in along with the account,
+ * ticked by default. Left unticked, each stays with no members, for support
+ * to delete later. */
+function OrganizationChoice({
+  organizations,
+  checked,
+  disabled,
+  onChange,
+  refusal,
+}: {
+  organizations: OwnOrganization[];
+  checked: boolean;
+  disabled: boolean;
+  onChange: (checked: boolean) => void;
+  refusal: string | null;
+}) {
+  const names = organizations.map((o) => o.name);
+  const one = organizations.length === 1;
+  const workspaces = organizations.flatMap((o) => o.workspaces);
+  return (
+    <Box
+      sx={{
+        mt: 2,
+        p: 1.5,
+        border: "1px solid var(--sw-border)",
+        borderRadius: "12px",
+      }}
+    >
+      <FormControlLabel
+        sx={{ alignItems: "flex-start", m: 0 }}
+        control={
+          <Checkbox
+            checked={checked}
+            disabled={disabled}
+            onChange={(e) => onChange(e.target.checked)}
+            size="small"
+            sx={{ p: 0, mr: 1.25, mt: "1px" }}
+          />
+        }
+        label={
+          <Typography variant="body2" sx={{ fontWeight: 600 }}>
+            {one ? `Also delete ${names[0]}` : `Also delete ${listed(names)}`}
+          </Typography>
+        }
+      />
+      <Typography variant="body2" color="text.secondary" sx={{ mt: 0.75, pl: 3.5 }}>
+        {checked
+          ? `You're the only member of ${one ? "this organization" : "these organizations"}. ${
+              workspaces.length > 0
+                ? `${workspaces.length === 1 ? "Its workspace" : "Their workspaces"} (${listed(workspaces)}), `
+                : ""
+            }rooms, agents and messaging apps are deleted too, along with ${
+              one ? "its" : "their"
+            } sign-in. If you use ${one ? "it" : "them"} with Switch Trust, ${
+              one ? "it's" : "they're"
+            } removed there as well.`
+          : `${listed(names)} ${one ? "stays" : "stay"}, with no members and nobody to manage ${
+              one ? "it" : "them"
+            }. Contact support to delete ${one ? "it" : "them"} later.`}
+      </Typography>
+      {refusal !== null && (
+        <Alert severity="warning" sx={{ mt: 1.5, overflowWrap: "anywhere" }}>
+          {refusal}
+        </Alert>
+      )}
+    </Box>
   );
 }

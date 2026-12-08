@@ -65,6 +65,9 @@ _ROUTES_WITH_NO_TENANT_BOUND = {
     # first one. Only the person's own global `users` row.
     ("GET", "/auth/me/license"),
     ("PUT", "/auth/me/license"),
+    # That the person has seen the Free Beta dialog, which can be shown
+    # before their first workspace exists. Only their own `users` row.
+    ("PUT", "/auth/me/free-beta-seen"),
     ("POST", "/tenants"),
     ("POST", "/tenants/{tenant_id}/switch"),
     # Locks the caller's `users` row, which has no tenant, while it creates a
@@ -153,6 +156,9 @@ _ROUTES_THAT_NEVER_BIND_A_TENANT = {
     # first one. Only the person's own global `users` row.
     ("GET", "/auth/me/license"),
     ("PUT", "/auth/me/license"),
+    # That the person has seen the Free Beta dialog, which can be shown
+    # before their first workspace exists. Only their own `users` row.
+    ("PUT", "/auth/me/free-beta-seen"),
     # A caller with several memberships and no selection cannot reach
     # `get_current_user` by construction, and these are the routes such a
     # caller needs: list the workspaces, make one, pick one.
@@ -168,9 +174,11 @@ _ROUTES_THAT_NEVER_BIND_A_TENANT = {
     ("GET", "/organizations"),
     ("POST", "/organizations"),
     # The organizations the caller is left in with none of their workspaces,
-    # and leaving one: there is no workspace of theirs to bind. Each opens an
-    # `organization_session` of its own — see `leave_organization`.
+    # and leaving one, or seeing what leaving would do: there may be no
+    # workspace of theirs to bind. Each opens an `organization_session` of
+    # its own — see `leave_organization`.
     ("GET", "/organizations/without-workspace"),
+    ("GET", "/organizations/{organization_id}/leave"),
     ("POST", "/organizations/{organization_id}/leave"),
     # Accepting an invitation binds the tenant the *token* names, which is
     # neither the one on the caller's session nor one they belong to yet. It

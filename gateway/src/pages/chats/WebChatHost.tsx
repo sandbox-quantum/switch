@@ -12,7 +12,7 @@ import type { ParticipantMarks } from "@switch-console/chat-ui/components/partic
 import { pickAccent } from "@switch-console/chat-ui/model/agent-accent";
 import { attachmentFilename } from "@switch-console/chat-ui/model/attachment-filename";
 import { findBuddy } from "@switch-console/chat-ui/model/buddy";
-import { configureFailures } from "@switch-console/chat-ui/model/failures";
+import { configureFailures, failureText } from "@switch-console/chat-ui/model/failures";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { type ReactNode, createContext, useContext, useEffect, useMemo, useState } from "react";
 import { useLocation, useNavigate } from "react-router";
@@ -21,6 +21,7 @@ import { useAuth } from "../../data/AuthContext";
 import { fetchAvatarSettings } from "../../data/api";
 import { agentsClient } from "../../data/useManagedAgent";
 import { platformLabel } from "../../theme/format";
+import { askBuddy, buddyChatPath } from "./askBuddy";
 import { useAppLogos } from "../messaging-apps/appLogos";
 import { webLinkTarget } from "./consoleLinkOnWeb";
 import { webChatsClient, webFailures } from "./webChatClient";
@@ -248,6 +249,20 @@ export default function WebChatHost({ children }: { children: ReactNode }) {
         saveAttachment: (_serverId, roomId, attachment) =>
           saveAttachmentOf(roomId, attachment.uri, attachment.filename),
         isOwnBuddy: (_serverId, agentId) => ownBuddyId !== null && agentId === ownBuddyId,
+        useAskBuddy: () =>
+          ownBuddyId === null
+            ? null
+            : (text) => {
+                askBuddy(web, ownBuddyId, text)
+                  .then((roomId) => navigate(buddyChatPath(ownBuddyId, roomId)))
+                  .catch((cause: unknown) =>
+                    setToast({
+                      title: "Could not open the chat with switch-buddy",
+                      description: failureText(cause, "Switch did not answer."),
+                      variant: "destructive",
+                    }),
+                  );
+              },
         openLink: (href) => {
           // A link to a Console page opens the page that does its job here, where there is one.
           const target = webLinkTarget(href);
@@ -257,6 +272,12 @@ export default function WebChatHost({ children }: { children: ReactNode }) {
             setToast({
               title: "That page is in Switch Console",
               description: "It has no page in the web dashboard yet.",
+            });
+          else if (target.kind === "unreadable")
+            setToast({
+              title: "Could not open that link",
+              description: target.reason,
+              variant: "destructive",
             });
         },
         isModalOpen: () => document.querySelector('[role="dialog"][aria-modal="true"]') !== null,

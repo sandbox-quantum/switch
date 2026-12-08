@@ -23,6 +23,7 @@ from switch_core.agent_icon import (
     generated_icon_url,
     initials_icon_url,
     is_third_party_avatar,
+    platform_icon_url,
 )
 from switch_core.bridges.collaboration.ingress import CallbackEndpoint
 from switch_core.bridges.collaboration.install import InboundWebhook, WebhookRequest
@@ -527,7 +528,8 @@ class SupportsSharedConnection(Protocol):
     A distributed bridge (currently only Discord) starts inert and is handed the
     one shared connection once it is up — at boot for installs that already
     exist, and lazily on first event for one added at runtime. Attaching also
-    re-runs whatever start-time work needed the connection (agent identities).
+    re-runs whatever start-time work needed the connection (agent identities,
+    connection notices, member sync).
 
     Structural on purpose: the lifecycle, the gateway and boot narrow to this
     with `isinstance` and stay ignorant of the concrete adapter, and an adapter
@@ -787,6 +789,12 @@ class PlatformAdapter(ABC):
     #: would add them to the team.
     adds_creator_to_public_channel: ClassVar[bool] = True
 
+    #: Whether `create_dm_channel` makes a private channel rather than a
+    #: direct message. Its room is then an ordinary private room: its one
+    #: agent hears the one person in it without being named, as in any room
+    #: of two, and it can take more agents and people like any other channel.
+    dm_channel_is_private_channel: ClassVar[bool] = False
+
     #: Whether `is_channel_member` can tell if a person is in a channel. Where
     #: it cannot, only a workspace admin may bind a room to an existing
     #: private channel by id, since nobody else can be shown to be in it.
@@ -997,6 +1005,8 @@ class PlatformAdapter(ABC):
         self._relay_to_holder: Callable[[dict[str, str]], None] | None = None
         # Set by the lifecycle (`set_gateway_public_url`).
         self._gateway_public_url: str | None = None
+        # Set by the lifecycle (`set_dashboard_base_url`).
+        self._dashboard_base_url: str | None = None
 
     def set_max_attachment_bytes(self, max_bytes: int) -> None:
         self._max_attachment_bytes = max_bytes
@@ -1048,12 +1058,29 @@ class PlatformAdapter(ABC):
         avatar service (`agent_icon.is_third_party_avatar`)."""
         self._third_party_avatars = enabled
 
+    @property
+    def gateway_public_url(self) -> str | None:
+        """The dashboard's public origin links are built from, or None where
+        the deployment has none."""
+        return getattr(self, "_gateway_public_url", None)
+
     def set_gateway_public_url(self, gateway_public_url: str | None) -> None:
         """The server's public address (`GATEWAY_PUBLIC_URL`), which a link to
         a Switch Console page is rewritten to on a platform that cannot open
         `switchdash://`. None where the server has none, and those links are
         then named in words (`rewrite_console_links`)."""
         self._gateway_public_url = gateway_public_url
+
+    def set_dashboard_base_url(self, dashboard_base_url: str | None) -> None:
+        """Where the server's dashboard is (`SwitchConfig.dashboard_base_url`),
+        which messages about linking an account point back to. None where the
+        server has none, and those messages go without the pointer
+        (`chat_account_links.way_back_to_switch`)."""
+        self._dashboard_base_url = dashboard_base_url
+
+    @property
+    def dashboard_base_url(self) -> str | None:
+        return self._dashboard_base_url
 
     @classmethod
     def describe(cls, key: str) -> MessagingPlatform:
@@ -1494,6 +1521,44 @@ class PlatformAdapter(ABC):
         platform that draws card buttons has anything to do."""
         return None
 
+    async def admin_card(
+        self,
+        channel_id: str,
+        content: str,
+        spec: UISpec,
+        thread_root_id: str | None,
+        *,
+        fallback: str,
+        expires_at: datetime | None,
+    ) -> str | None:
+        """Post an admin/system message with the buttons of `spec` under it,
+        as the bridge's own identity (`admin_message`), such as the Approve
+        and Drop on a notice asking an owner to confirm a change, and when it
+        `expires_at`, beside them. A press comes back through the card press
+        path. A platform that draws no buttons posts `fallback` instead,
+        which is the default: it says what to type."""
+        return await self.admin_message(channel_id, fallback, thread_root_id)
+
+    def draws_admin_cards(self) -> bool:
+        """Whether `admin_card` draws its buttons here, rather than posting
+        the text that says what to type. Only a platform that overrides
+        `admin_card` to draw them says so."""
+        return False
+
+    async def update_admin_card(
+        self,
+        channel_id: str,
+        message_ref: str,
+        content: str,
+        spec: UISpec | None,
+        expires_at: datetime | None,
+    ) -> None:
+        """Rewrite the admin card posted as `message_ref` as `content`, with
+        the buttons of `spec` (none when None) and when it `expires_at`.
+        Never raises: the room has already been answered. Only a platform
+        that drew the buttons has anything to do."""
+        return None
+
     async def admin_message(
         self,
         channel_id: str,
@@ -1618,10 +1683,9 @@ class PlatformAdapter(ABC):
             "in the room, reply to its messages to talk to it."
         )
 
-    def lobby_notice(self, command: str | None) -> str:
-        """What a direct message to the app is answered with: the app's
-        direct chat is never a room. `command` is the in-room command the
-        message ran, or None for an ordinary message.
+    def lobby_notice(self, command: str) -> str:
+        """What a command run in the app's direct chat is answered with.
+        `command` is the in-room command the message ran.
 
         Where there is no directory (Telegram), writing to the bot is how
         Switch comes to know someone and Start is how they first do, so it is
@@ -3084,7 +3148,7 @@ class PlatformAdapter(ABC):
 
         Pure and synchronous so it composes with a single lookup: an override
         adjusts the URL, it does not go looking for one."""
-        return icon_url
+        return platform_icon_url(icon_url)
 
     def escape_label_for_body(self, label: str) -> str:
         """Neutralise a label's markup before it goes into message text.

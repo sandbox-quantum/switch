@@ -16,8 +16,13 @@ import { MessagingAppBanner } from "@switch-console/chat-ui/components/messaging
 import { MoveAgentModal, type MoveAgentMachine } from "@switch-console/chat-ui/components/move-agent-modal";
 import { NewRoomRow } from "@switch-console/chat-ui/components/new-room-row";
 import type { ChatSummary } from "@switch-console/chat-ui/contracts/chats";
+import {
+  MACHINE_REST_BADGE,
+  type MachineRest,
+  agentRestState,
+  deviceRest,
+} from "@switch-console/chat-ui/model/cloud-machine-state";
 import { isBuddy } from "@switch-console/chat-ui/model/buddy";
-import { buddySetupCardsEnabled } from "@switch-console/chat-ui/model/buddy-setup-step";
 import { isBuddyWelcomeChatName } from "@switch-console/chat-ui/model/buddy-welcome-message";
 import { webPageChannelLinks } from "@switch-console/chat-ui/model/channel-links";
 import { AgentAvatar, useChatHost, useOptionalChatHost } from "@switch-console/chat-ui/host";
@@ -25,8 +30,13 @@ import {
   agentConversations,
   byLatestDirectChat,
   isConsoleDirectChatSummary,
+  isConsoleGroupChatSummary,
 } from "@switch-console/chat-ui/model/agent-conversations";
-import { inAppRooms } from "@switch-console/chat-ui/model/room-apps";
+import {
+  IN_APP_ROOMS_COUNT_TITLE,
+  inAppRooms,
+  NO_IN_APP_ROOMS,
+} from "@switch-console/chat-ui/model/room-apps";
 import {
   byActivity,
   holdingOpenRoom,
@@ -37,7 +47,7 @@ import { Dialog, DialogContent } from "@switch-console/chat-ui/primitives/dialog
 import { SegmentedControl } from "@switch-console/chat-ui/primitives/segmented-control";
 import { SidebarMenuRow } from "@switch-console/chat-ui/primitives/sidebar";
 import type { ChatsStore } from "@switch-console/chat-ui/stores/chats-store";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Laptop, MessageCircle, Plug, Settings, UserRound } from "lucide-react";
 import { observer } from "mobx-react-lite";
 import { useEffect, useRef, useState } from "react";
@@ -60,17 +70,28 @@ import {
 } from "../../data/api";
 import { closeUnlessBusy } from "../../components/closeUnlessBusy";
 import { useAuth } from "../../data/AuthContext";
+import { chatsScope, forgetChatsLocation, rememberChatsLocation } from "../../data/chatsLanding";
 import { linkTargetFor } from "../../data/channelLinks";
 import type { RoomsNotice } from "../rooms/RoomDetailPage";
 import { agentsClient, useManagedAgent, useWorkspaceManagedAgent } from "../../data/useManagedAgent";
 import { NewRoomDialog } from "./NewRoomDialog";
 import { RoomChat } from "./RoomChat";
-import { WebBuddySetupCards } from "./WebBuddySetupCards";
+import { useWorkspaceBridges, WebBuddySetupCards } from "./WebBuddySetupCards";
 import { useWebChats } from "./WebChatHost";
 import { webChatsClient, webFailures } from "./webChatClient";
 import { WEB_SERVER_ID } from "./webServer";
 import { devicePath } from "../devices/webDevices";
+import { agentRest, useCloudRests } from "../devices/cloudRests";
 import { fetchHostedMachines } from "../get-started/onboarding";
+import { useBuddyPending } from "../get-started/buddyPresence";
+import {
+  PENDING_BUDDY_PARAM,
+  PENDING_BUDDY_PATH,
+  PENDING_BUDDY_VALUE,
+  PendingBuddyPane,
+  PendingBuddyRow,
+  useFreshOwnManagedAgents,
+} from "./PendingBuddy";
 import { AgentConnectorsView, AgentSettingsView } from "./AgentSettingsView";
 import type { Machine } from "@switch-console/chat-ui/client/agents-client";
 
@@ -87,6 +108,7 @@ function adaptMachineForMove(
   machine: Machine,
   provider: string,
   currentMachineId: string | null,
+  rest: MachineRest | null,
 ): MoveAgentMachine | null {
   if (machine.id === currentMachineId || machine.state === 'revoked') return null;
   const online = machine.state === 'online';
@@ -94,7 +116,9 @@ function adaptMachineForMove(
   let selectable = false;
   let tone: 'ok' | 'warning' | 'problem' | 'idle' = 'idle';
   let line = '';
-  if (!online) {
+  if (!online && rest) {
+    line = `${MACHINE_REST_BADGE[rest].label}. It can take agents once it is up.`;
+  } else if (!online) {
     tone = 'idle';
     line = 'Offline. Bring it online to move agents here.';
   } else if (!reported) {
@@ -120,6 +144,7 @@ function adaptMachineForMove(
     name: machine.name,
     kind: machine.kind,
     state: machine.state,
+    rest,
     thisComputer: false,
     selectable,
     selectabilityTone: tone,
@@ -147,30 +172,51 @@ function listedAgents(agents: AgentListEntry[], chats: ChatsStore, userId: strin
 const AgentList = observer(function AgentList({
   agents,
   selected,
+  pendingBuddy,
 }: {
   agents: AgentListEntry[];
   selected: string | null;
+  /**
+   * The person's switch-buddy while it is not set up yet, listed first; null
+   * when there is none to show. `holding` while it is not yet known whether
+   * there is, so the list does not first say it is empty.
+   */
+  pendingBuddy: { name: string; active: boolean } | "holding" | null;
 }) {
   const { chats } = useChatHost();
   const navigate = useNavigate();
   const listed = listedAgents(agents, chats, useAuth().user?.id ?? null);
+  const restOf = useCloudRests();
   const unread = (agentId: string) =>
     chats.chatsOfAgent(agentId).reduce((sum, chat) => sum + chats.unread(chat.roomId), 0);
   return (
     <div className="flex flex-col gap-[2px]" aria-label="Your agents">
-      {listed.length === 0 && (
+      {pendingBuddy !== null && pendingBuddy !== "holding" && (
+        <PendingBuddyRow
+          name={pendingBuddy.name}
+          active={pendingBuddy.active}
+          onOpen={() => navigate(PENDING_BUDDY_PATH)}
+        />
+      )}
+      {listed.length === 0 && pendingBuddy === null && (
         <p className="px-[9px] py-2 text-xs text-foreground-muted">No agents yet.</p>
       )}
       {listed.map((agent) => {
         const count = unread(agent.id);
-        const statusDotColor =
-          agent.status === "online"
+        const rest = agentRest(agent, restOf);
+        const resting = rest === null ? null : agentRestState(rest, "device");
+        const statusDotColor = resting
+          ? resting.tone === "warning"
+            ? "bg-foreground-warning"
+            : "bg-[var(--fg-passive)]"
+          : agent.status === "online"
             ? "bg-foreground-success"
             : agent.status === "offline"
               ? "bg-[var(--fg-passive)]"
               : "bg-foreground-muted";
-        const statusLabel =
-          agent.status === "online"
+        const statusLabel = resting
+          ? resting.label
+          : agent.status === "online"
             ? "Online"
             : agent.status === "offline"
               ? "Offline"
@@ -324,6 +370,8 @@ const RoomList = observer(function RoomList({
 }) {
   const { chats } = useChatHost();
   const navigate = useNavigate();
+  const { canAdminTenant } = useAuth();
+  const bridges = useWorkspaceBridges();
   const ordered = byActivity(listed, (room) => ({
     name: room.name,
     activityAt: roomActivityAt(chats.chat(room.id), room),
@@ -344,11 +392,17 @@ const RoomList = observer(function RoomList({
   }, [params, setParams]);
   return (
     <div className="flex flex-col gap-[2px]" aria-label="Your rooms">
-      <MessagingAppBanner onConnect={() => navigate("/settings/messaging-apps")} />
+      <MessagingAppBanner
+        canConnect={canAdminTenant}
+        connections={
+          bridges.data?.map((bridge) => ({ type: bridge.bridge_type, status: bridge.status })) ?? null
+        }
+        onOpen={() => navigate("/settings/messaging-apps")}
+      />
       <NewRoomRow onCreate={() => setCreating(true)} />
       <NewRoomDialog open={creating} onClose={() => setCreating(false)} />
       {rooms.length === 0 && (
-        <p className="px-[9px] py-2 text-xs text-foreground-muted">No rooms here yet.</p>
+        <p className="px-[9px] py-2 text-xs text-foreground-muted">{NO_IN_APP_ROOMS}</p>
       )}
       {rooms.map((room) => (
         <RoomRow
@@ -378,7 +432,10 @@ const RoomList = observer(function RoomList({
 /** A room opened from the Rooms list: its conversation when it is one of the person's chats. */
 const RoomPane = observer(function RoomPane({ roomId }: { roomId: string }) {
   const { chats } = useChatHost();
-  if (chats.chat(roomId)) return <RoomChat key={roomId} serverId={serverId} roomId={roomId} />;
+  const chat = chats.chat(roomId);
+  if (chat && isConsoleGroupChatSummary(chat))
+    return <RoomChat key={roomId} serverId={serverId} roomId={roomId} />;
+  if (chat) return <NotYourChat roomId={roomId} />;
   if (chats.userId === null && !chats.listError)
     return (
       <Typography color="text.secondary" sx={{ m: "auto" }}>
@@ -388,9 +445,9 @@ const RoomPane = observer(function RoomPane({ roomId }: { roomId: string }) {
   return <NotYourChat roomId={roomId} />;
 });
 
-/** Where the person's own agent runs, or whose agent it is. */
-function agentLine(agent: AgentListEntry, userId: string | null): AgentLine {
-  const status = agent.status === "offline" ? "Offline" : null;
+/** Where the person's own agent runs, or whose agent it is; `rest` is why its device rests (`agentRest`). */
+function agentLine(agent: AgentListEntry, userId: string | null, rest: MachineRest | null): AgentLine {
+  const status = rest !== null ? agentRestState(rest, "device").label : agent.status === "offline" ? "Offline" : null;
   const own = agent.owner_id === userId;
   const owner = agent.owner_name === null ? "Shared agent" : `Owned by ${agent.owner_name}`;
   if (agent.device)
@@ -534,7 +591,6 @@ const AgentPage = observer(function AgentPage({ agent }: { agent: AgentListEntry
   const [params, setParams] = useSearchParams();
   const { user, capabilities } = useAuth();
   const userId = user?.id ?? null;
-  const setupCards = buddySetupCardsEnabled(capabilities.features);
   const agentId = agent.id;
   const agentRooms = useAgentRooms(agentId);
   const own = agent.owner_id === userId;
@@ -557,6 +613,7 @@ const AgentPage = observer(function AgentPage({ agent }: { agent: AgentListEntry
   });
   // As on New agent: where Switch runs agents on Switch Cloud, there is no other device to move one to.
   const hosted = useQuery({ queryKey: ["hosted-machines"], queryFn: fetchHostedMachines });
+  const restOf = useCloudRests();
   const onSwitchCloud = hosted.data !== undefined && (hosted.data.available || hosted.data.machines.length > 0);
   const openMove =
     hosted.isPending || onSwitchCloud
@@ -582,6 +639,7 @@ const AgentPage = observer(function AgentPage({ agent }: { agent: AgentListEntry
       ? chosen
       : (direct[0]?.roomId ?? null);
   const listed = chats.userId !== null;
+  const shownChat = shownRoom ? chats.chat(shownRoom) : undefined;
   const open = (id: string) => setParams({ chat: id });
   const newChat = () => open(web.directChats.start(serverId, agentId));
 
@@ -636,7 +694,7 @@ const AgentPage = observer(function AgentPage({ agent }: { agent: AgentListEntry
           name={agentLabel(agent)}
           iconUrl={agent.icon_url ?? null}
           serverId={serverId}
-          line={agentLine(agent, userId)}
+          line={agentLine(agent, userId, agentRest(agent, restOf))}
           onOpenLine={
             agent.device
               ? () => navigate(devicePath(agent.device!.id))
@@ -654,18 +712,16 @@ const AgentPage = observer(function AgentPage({ agent }: { agent: AgentListEntry
                   : setParams({ section: "settings" })
               }
             />
-            {capabilities.features.service_connections && (
-              <ProfileButton
-                label="Connectors"
-                icon={Plug}
-                pressed={section === "connectors"}
-                onClick={() =>
-                  section === "connectors"
-                    ? setParams(chosen ? { chat: chosen } : shownRoom ? { room: shownRoom } : {})
-                    : setParams({ section: "connectors" })
-                }
-              />
-            )}
+            <ProfileButton
+              label="Connectors"
+              icon={Plug}
+              pressed={section === "connectors"}
+              onClick={() =>
+                section === "connectors"
+                  ? setParams(chosen ? { chat: chosen } : shownRoom ? { room: shownRoom } : {})
+                  : setParams({ section: "connectors" })
+              }
+            />
             {managementError && (
               <Alert severity="error" sx={{ mx: 2, mt: 2 }}>
                 Could not read agent management status: {managementError.message}
@@ -758,9 +814,9 @@ const AgentPage = observer(function AgentPage({ agent }: { agent: AgentListEntry
         ) : section === "connectors" ? (
           <AgentConnectorsView agentId={agentId} />
         ) : shownRoom ? (
-          chats.chat(shownRoom) ? (
+          shownChat && isConsoleGroupChatSummary(shownChat) ? (
             <RoomChat key={shownRoom} serverId={serverId} roomId={shownRoom} />
-          ) : listed ? (
+          ) : shownChat || listed ? (
             <NotYourChat roomId={shownRoom} />
           ) : null
         ) : roomId ? (
@@ -772,7 +828,7 @@ const AgentPage = observer(function AgentPage({ agent }: { agent: AgentListEntry
                 serverId={serverId}
                 roomId={roomId}
                 afterMessages={
-                  setupCards && isBuddy(agent) && isWelcomeChat(chats.chat(roomId)) ? (
+                  isBuddy(agent) && isWelcomeChat(chats.chat(roomId)) ? (
                     <WebBuddySetupCards
                       serverId={serverId}
                       roomId={roomId}
@@ -789,7 +845,7 @@ const AgentPage = observer(function AgentPage({ agent }: { agent: AgentListEntry
               serverId={serverId}
               roomId={roomId}
               afterMessages={
-                setupCards && isBuddy(agent) && isWelcomeChat(chats.chat(roomId)) ? (
+                isBuddy(agent) && isWelcomeChat(chats.chat(roomId)) ? (
                   <WebBuddySetupCards
                     serverId={serverId}
                     roomId={roomId}
@@ -825,6 +881,7 @@ const AgentPage = observer(function AgentPage({ agent }: { agent: AgentListEntry
                           m,
                           managedAgent.data!.definition.provider,
                           managedAgent.data!.controller_id,
+                          deviceRest(m, hosted.data?.machines, Date.now()),
                         ),
                       )
                       .filter((m): m is MoveAgentMachine => m !== null)
@@ -925,7 +982,9 @@ const Chats = observer(function Chats() {
   const shownRoom = inRooms ? (linkedRoomId ?? null) : null;
   const agents = useQuery({ queryKey: ["chat-agents"], queryFn: loadAgents, ...KEEP_FRESH });
   const { chats } = useChatHost();
-  const userId = useAuth().user?.id ?? null;
+  const { user, session } = useAuth();
+  const userId = user?.id ?? null;
+  const scope = chatsScope(user?.id, session?.tenant?.id);
   const rooms = useListedRooms(chats);
   const [tab, setTab] = useState<Tab>(() => {
     const urlTab = params.get("tab");
@@ -950,19 +1009,77 @@ const Chats = observer(function Chats() {
       setTab("agents");
     }
   }, [shownRoom, agentId, params]);
+  useEffect(() => {
+    localStorage.setItem(TAB_KEY, tab);
+  }, [tab]);
   const agent = agents.data?.find((each) => each.id === agentId) ?? null;
+  const queryClient = useQueryClient();
+  const presence = useBuddyPending();
+  useFreshOwnManagedAgents(KEEP_FRESH, agents.data?.map((each) => each.id));
+  // An agent the list has not read yet but a chat names (switch-buddy's
+  // Welcome chat, say), or the person's buddy once it exists, is listed
+  // without waiting for the next read.
+  const known = agents.data ? new Set(agents.data.map((each) => each.id)) : null;
+  const unlisted =
+    known === null
+      ? ""
+      : [
+          ...new Set([
+            ...[...chats.chats.values()].flatMap((each) => each.agents.map((one) => one.id)),
+            ...(presence.buddy ? [presence.buddy.agent_id] : []),
+          ]),
+        ]
+          .filter((id) => !known.has(id))
+          .sort()
+          .join("\n");
+  const askedToList = useRef("");
+  useEffect(() => {
+    if (unlisted === "" || unlisted === askedToList.current) return;
+    askedToList.current = unlisted;
+    void queryClient.invalidateQueries({ queryKey: ["chat-agents"] });
+  }, [unlisted, queryClient]);
+  const listed = agents.data ? listedAgents(agents.data, chats, userId) : null;
+  const nothingOpen = !agentId && !roomId && !shownRoom;
+  // The person's switch-buddy while it is not set up yet: listed first, its pane at `?buddy=setup`.
+  const pendingName = presence.state === "pending" ? presence.expectedName : null;
+  const buddyAsked = nothingOpen && params.get(PENDING_BUDDY_PARAM) === PENDING_BUDDY_VALUE;
+  const buddyListedId =
+    presence.state === "ready" && presence.buddy && known?.has(presence.buddy.agent_id)
+      ? presence.buddy.agent_id
+      : null;
+  // Asked for the pending buddy: kept while it is pending, being read, or made but not listed yet.
+  const holdingBuddy =
+    buddyAsked &&
+    (presence.state === "pending" ||
+      presence.state === "loading" ||
+      (presence.state === "ready" && buddyListedId === null));
+  // Once it exists and is listed, the address moves onto the real buddy.
+  const movingToBuddy = buddyAsked && buddyListedId !== null;
+  useEffect(() => {
+    if (movingToBuddy && buddyListedId) navigate(agentPath(buddyListedId), { replace: true });
+  }, [movingToBuddy, buddyListedId, navigate]);
+  // With no agent to list, the pending buddy's pane is what the Agents list opens on.
+  const pendingByDefault =
+    pendingName !== null && tab === "agents" && nothingOpen && listed !== null && listed.length === 0;
+  // The Chats rail item comes back here, unless the agent here is gone.
+  const agentGone = agentId !== undefined && agents.data !== undefined && agent === null;
+  useEffect(() => {
+    if (scope === null) return;
+    if (agentGone) forgetChatsLocation(scope);
+    else rememberChatsLocation(scope, location.pathname, location.search);
+  }, [scope, agentGone, location.pathname, location.search]);
   // With nothing open, the Agents list opens its first agent, which opens its latest chat.
   const firstAgentId =
-    tab === "agents" && !agentId && !roomId && !shownRoom && agents.data && chats.userId !== null
-      ? (listedAgents(agents.data, chats, userId)[0]?.id ?? null)
+    tab === "agents" && nothingOpen && !holdingBuddy && !movingToBuddy && listed && chats.userId !== null
+      ? (listed[0]?.id ?? null)
       : null;
   useEffect(() => {
     if (firstAgentId) navigate(`/chats/agents/${encodeURIComponent(firstAgentId)}`, { replace: true });
   }, [firstAgentId, navigate]);
   const listedCount =
     tab === "agents"
-      ? agents.data
-        ? listedAgents(agents.data, chats, userId).length
+      ? listed
+        ? listed.length + (pendingName !== null ? 1 : 0)
         : null
       : (rooms?.length ?? null);
   // While the agents show, a dot on Rooms says a room has something new.
@@ -972,6 +1089,9 @@ const Chats = observer(function Chats() {
   if (shownRoom) main = <RoomPane roomId={shownRoom} />;
   else if (roomId) main = <ChatByRoom roomId={roomId} />;
   else if (agent) main = <AgentPage key={agent.id} agent={agent} />;
+  else if (pendingName !== null && (buddyAsked || pendingByDefault))
+    main = <PendingBuddyPane name={pendingName} />;
+  else if (holdingBuddy || movingToBuddy) main = null;
   else if (agents.error)
     main = (
       <Typography color="error" sx={{ m: "auto" }}>
@@ -984,8 +1104,9 @@ const Chats = observer(function Chats() {
         There's no agent here, or you can't see it.
       </Typography>
     );
-  else if (agents.data) {
-    const some = tab === "agents" ? listedAgents(agents.data, chats, userId).length > 0 : true;
+  else if (listed && tab === "agents" && listed.length === 0 && presence.state === "loading") main = null;
+  else if (listed) {
+    const some = tab === "agents" ? listed.length > 0 : true;
     main = (
       <Stack sx={{ flex: 1, alignItems: "center", justifyContent: "center", gap: 1, p: 4 }}>
         <MessageCircle size={40} style={{ opacity: 0.4 }} />
@@ -1011,10 +1132,7 @@ const Chats = observer(function Chats() {
         <div className="flex items-center justify-between px-[9px] pt-4 pb-1.5">
           <SegmentedControl
             value={tab}
-            onChange={(next) => {
-              setTab(next);
-              localStorage.setItem(TAB_KEY, next);
-            }}
+            onChange={setTab}
             options={[
               { value: "agents", label: "Agents" },
               { value: "rooms", label: "Rooms", dot: roomsUnread && tab !== "rooms" },
@@ -1022,10 +1140,27 @@ const Chats = observer(function Chats() {
             ariaLabel="Show agents or rooms"
             quiet
           />
-          <span className="text-[11.5px] text-foreground-passive tabular-nums">{listedCount}</span>
+          <span
+            className="text-[11.5px] text-foreground-passive tabular-nums"
+            title={tab === "rooms" ? IN_APP_ROOMS_COUNT_TITLE : undefined}
+          >
+            {listedCount}
+          </span>
         </div>
         {tab === "agents"
-          ? agents.data && <AgentList agents={agents.data} selected={agent?.id ?? null} />
+          ? agents.data && (
+              <AgentList
+                agents={agents.data}
+                selected={agent?.id ?? null}
+                pendingBuddy={
+                  pendingName !== null
+                    ? { name: pendingName, active: buddyAsked || pendingByDefault }
+                    : presence.state === "loading"
+                      ? "holding"
+                      : null
+                }
+              />
+            )
           : rooms && <RoomList rooms={rooms} selected={shownRoom} />}
       </div>
       {main}

@@ -67,7 +67,6 @@ def _config(pool: int = 0) -> SimpleNamespace:
         hosted_agents_enabled=True,
         hosted_provisions_per_minute=5,
         hosted_box_ceiling=50,
-        gateway_onboarding_enabled=True,
     )
 
 

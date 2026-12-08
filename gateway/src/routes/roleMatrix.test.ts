@@ -21,13 +21,7 @@ import { AREAS, ROUTES, accessTo, menuOf, railFor } from "./routeTable";
  * page needs its row in `roleMatrix.ts`. */
 
 /** The flags every page of the matrix assumes on. */
-const ASSUMED = [
-  "agent_management",
-  "service_connections",
-  "organization_connector_apps",
-  "gateway_chats",
-  "gateway_onboarding",
-];
+const ASSUMED = ["agent_management", "hosted_agents"];
 
 /** The flags some pages of the matrix name, each held with it on and off. */
 const NAMED = [

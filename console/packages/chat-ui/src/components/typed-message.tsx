@@ -1,7 +1,7 @@
 import { useContext, useEffect, useState } from 'react';
 import { ChatMarkdown } from '../ui/chat-markdown';
 import { TypedEntranceSaid } from './chat-entrance';
-import { type BubbleEntrance, TypedBubble } from './meet-buddy-intro';
+import { type BubbleEntrance, TypedBubble } from './typed-bubble';
 
 /** The pause after a paragraph finishes typing before the next one starts. */
 const PARAGRAPH_GAP_MS = 450;

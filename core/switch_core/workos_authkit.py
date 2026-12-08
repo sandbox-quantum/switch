@@ -110,6 +110,14 @@ class AuthKitTokens:
 #: them, in the order to try them; none to refuse.
 ChooseOrganization = Callable[[list[AuthKitOrganization]], Awaitable[list[str]]]
 
+#: The identity providers a sign-in may go straight to, past AuthKit's own
+#: page, by WorkOS's names for them. Switch Console sends someone there in the
+#: system browser when they choose one on AuthKit's page in its sign-in window,
+#: where those providers refuse to sign anyone in.
+DIRECT_PROVIDERS = frozenset(
+    {"GoogleOAuth", "GitHubOAuth", "MicrosoftOAuth", "AppleOAuth"}
+)
+
 #: What WorkOS answers for an organization whose own policy the sign-in, or a
 #: session as it stands, does not meet: single sign-on, MFA, or a way of
 #: signing in it allows. Another organization, or signing in again its way,
@@ -180,18 +188,23 @@ class AuthKit:
         redirect_uri: str,
         state: str,
         challenge: str,
+        provider: str,
         extra: Mapping[str, str],
     ) -> str:
         """AuthKit's hosted sign-in, coming back to `redirect_uri` with a code
-        only the verifier behind `challenge` exchanges. `extra` carries what
-        WorkOS sent to the Initiate login URI for the sign-in to continue
+        only the verifier behind `challenge` exchanges. `provider` is
+        `authkit` for AuthKit's own page, or one of `DIRECT_PROVIDERS` to go
+        straight to that identity provider. `extra` carries what WorkOS sent
+        to the Initiate login URI for the sign-in to continue
         (`invitation_token`, `organization_id`, `login_hint`)."""
+        if provider != "authkit" and provider not in DIRECT_PROVIDERS:
+            raise ValueError(f"Not a provider AuthKit signs in through: {provider}")
         query = {
             **extra,
             "client_id": self.client_id,
             "redirect_uri": redirect_uri,
             "response_type": "code",
-            "provider": "authkit",
+            "provider": provider,
             "state": state,
             "code_challenge": challenge,
             "code_challenge_method": "S256",
@@ -362,6 +375,20 @@ class AuthKit:
             if isinstance(item, dict) and isinstance(item.get("id"), str)
         ]
         return organizations, pending
+
+    async def invitation_organization(self, token: str) -> str | None:
+        """The WorkOS organization the invitation `token` is to, or None for
+        one to the application alone."""
+        path = f"/user_management/invitations/by_token/{quote(token, safe='')}"
+        response = await self._request("GET", path, authorized=True)
+        if response.status_code != 200:
+            raise self._refusal(response, path)
+        organization_id = _body(response).get("organization_id")
+        return (
+            organization_id
+            if isinstance(organization_id, str) and organization_id
+            else None
+        )
 
     async def active_session_ids(self, user_id: str) -> set[str]:
         """The ids of the AuthKit sessions of WorkOS user `user_id` (a

@@ -89,6 +89,8 @@ import {
   setServiceGrant,
   setWorkspaceService,
   removeServiceGrant,
+  checkServiceGrant,
+  dropServiceGrantRepositories,
   updateCanManageAgents,
   updateAgentDescription,
   updateMidTurnDelivery,
@@ -183,10 +185,11 @@ import type {
   SlackTokensChecked,
 } from '@shared/core/switch-servers/own-app-setup';
 import type { ServicePaste } from '@shared/core/switch-servers/service-connection';
-import type { ServiceGrants } from '@shared/core/switch-servers/service-grants';
+import type { ServiceGrant, ServiceGrants } from '@shared/core/switch-servers/service-grants';
 import type {
   BridgeInstallState,
   AddressingPolicy,
+  AgentAddressing,
   AgentRenameOutcome,
   AddTeamsTeamResult,
   AgentIconBackfill,
@@ -243,10 +246,12 @@ import { createRPCController } from '@shared/lib/ipc/rpc';
 import {
   addWorkspaceJoinDomain,
   createWorkspaceInvitation,
+  inviteToWorkspaceOrganization,
   listWorkspaceInvitations,
   listWorkspaceJoinDomains,
   removeWorkspaceJoinDomain,
   revokeWorkspaceInvitation,
+  workspaceInviteWay,
 } from './invitations';
 import { listServersWithoutMembership } from './reconcile-workspaces';
 import {
@@ -581,6 +586,12 @@ export const workspacesController = createRPCController({
 
   listRooms: (workspaceId: string): Promise<RemoteRoomSummary[]> =>
     withWorkspaceSession(workspaceId, fetchRooms),
+
+  /** Whether the workspace invites with its own links, or through its organization's directory. */
+  inviteWay: workspaceInviteWay,
+
+  /** Org Admins of a `directory` organization only. */
+  inviteToOrganization: inviteToWorkspaceOrganization,
 
   /** Admins only; the gateway refuses anyone else with a 403. */
   listInvitations: listWorkspaceInvitations,
@@ -1862,10 +1873,31 @@ export const workspacesController = createRPCController({
       removeServiceGrant(server, params.agentId, params.service)
     ),
 
+  /** Check the agent's GitHub grant with GitHub again; owner only. Resolves to the grant as checked. */
+  checkServiceGrant: (params: {
+    workspaceId: string;
+    agentId: string;
+    service: string;
+  }): Promise<ServiceGrant> =>
+    withWorkspaceSession(params.workspaceId, (server) =>
+      checkServiceGrant(server, params.agentId, params.service)
+    ),
+
+  /** Drop repositories the agent's GitHub grant no longer reaches; owner only. Resolves to the grant after. */
+  dropServiceGrantRepositories: (params: {
+    workspaceId: string;
+    agentId: string;
+    service: string;
+    repositoryIds: number[];
+  }): Promise<ServiceGrant> =>
+    withWorkspaceSession(params.workspaceId, (server) =>
+      dropServiceGrantRepositories(server, params.agentId, params.service, params.repositoryIds)
+    ),
+
   getAddressingPolicy: (params: {
     workspaceId: string;
     agentId: string;
-  }): Promise<AddressingPolicy | null> =>
+  }): Promise<AgentAddressing> =>
     withWorkspaceSession(params.workspaceId, (server) =>
       fetchAddressingPolicy(server, params.agentId)
     ),

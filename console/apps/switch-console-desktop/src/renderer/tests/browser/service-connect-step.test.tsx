@@ -39,6 +39,8 @@ const EXAMPLE: ConnectionCatalogEntry = {
   name: 'Example',
   category: 'Development',
   description: 'Example access',
+  publisher: null,
+  links: null,
   enabled: true,
   auth_type: 'oauth',
   connectable: true,
@@ -192,6 +194,27 @@ it('says what limits agent access before the sign-in starts', async () => {
   );
 
   expect(dialog().textContent).toContain('Agents have Example for the hour after each sign-in.');
+});
+
+it('says before the sign-in that the vendor will warn of an app it is still verifying', async () => {
+  await render(
+    <ServiceConnectStep
+      calls={serverServiceCalls('server')}
+      connection={{ ...EXAMPLE, publisher: 'Google', sign_in_app: 'server', app_in_review: true }}
+      reconnecting={false}
+      startOn={null}
+      onBack={() => {}}
+      onConnected={() => {}}
+    />
+  );
+
+  expect(dialog().textContent).toContain("Google will warn that this app isn't verified");
+});
+
+it('says nothing of a review for an app the vendor has verified', async () => {
+  await render(connectStep());
+
+  expect(dialog().textContent).not.toContain("isn't verified");
 });
 
 it('says nothing more for a service without such a limit', async () => {
@@ -510,6 +533,7 @@ const PASTED_TOKEN = {
   ],
   help_url: 'https://docs.datadoghq.com/account_management/personal-access-tokens/',
   create_url: null,
+  tip: null,
   expires: 'vendor' as const,
   access_note: 'Reaches what your token allows.',
 };
@@ -522,6 +546,7 @@ const PASTED_KEYS = {
   ],
   help_url: 'https://docs.datadoghq.com/account_management/api-app-keys/',
   create_url: null,
+  tip: null,
   expires: 'never' as const,
   access_note: 'Reaches what your keys allow.',
 };

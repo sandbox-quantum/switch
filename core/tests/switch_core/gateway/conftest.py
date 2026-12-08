@@ -333,6 +333,7 @@ def _chat_service(
         user_store=UserStore(),
         message_store=_MESSAGE_STORE,
         router=message_router,
+        collab_lifecycle=None,  # type: ignore[arg-type]
         media_store=MediaStore(),
         usage_store=UsageStore(),
         id_server_name="switch.test",
@@ -340,7 +341,6 @@ def _chat_service(
         staged_upload_max_files=STAGED_UPLOAD_MAX_FILES,
         staged_upload_max_bytes=STAGED_UPLOAD_MAX_BYTES,
         staged_upload_ttl=timedelta(days=1),
-        buddy_slack_handoff_enabled=True,
         connections=connections,
         trust_client=NullTrustClient(),
         message_observer=message_observer,

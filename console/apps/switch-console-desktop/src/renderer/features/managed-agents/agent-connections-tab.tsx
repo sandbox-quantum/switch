@@ -1,10 +1,12 @@
 import { AgentConnectionsTab as AgentConnectionsPage } from '@switch-console/chat-ui/components/agent-connections-tab';
 import { ownerOnlyRequest } from '@switch-console/chat-ui/model/agent-connections';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useConnectService } from '@renderer/features/connectors/use-connect-service';
 import { GitHubGrantForm } from '@renderer/features/locations/components/settings-view/sections/service-grants-settings-section';
 import { ConnectionIcon } from '@renderer/features/switch-servers/connection-icon';
 import { rpc } from '@renderer/lib/ipc';
 import { useNavigate } from '@renderer/lib/layout/navigation-provider';
+import { useShowModal } from '@renderer/lib/modal/modal-provider';
 
 /**
  * The agent's grants, under the key its Service access row reads, so the two
@@ -53,6 +55,23 @@ export function AgentConnectionsTab({
     queryFn: () => rpc.workspaces.getServiceConnections(workspaceId),
     retry: false,
   });
+  const connect = useConnectService(serverId, workspaceId);
+  const showFix = useShowModal('fixGitHubAccessModal');
+  const githubEntry = services.data?.find((entry) => entry.slug === 'github') ?? null;
+  // Fixing a GitHub grant short of its repositories opens the same dialog as
+  // the connector's page, on the grant as Console read it.
+  const fixAccess = (service: string) => {
+    const reach = grants.data?.grants.find((grant) => grant.service === service)?.reach;
+    if (!reach) return;
+    showFix({
+      workspaceId,
+      agentId,
+      agentName,
+      reach,
+      onReconnect: () => githubEntry && connect(githubEntry, 'reconnect', () => {}),
+      onClose: () => void reread(),
+    });
+  };
   const reread = () =>
     queryClient.invalidateQueries({ queryKey: ['agent-service-grants', workspaceId, agentId] });
   const afterReread = async (warning: string | null) => {
@@ -87,6 +106,7 @@ export function AgentConnectionsTab({
       renderGitHubForm={(form) => (
         <GitHubGrantForm github={github} agentName={agentName} {...form} />
       )}
+      fixAccess={(grant) => fixAccess(grant.service)}
     />
   );
 }

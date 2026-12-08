@@ -1379,6 +1379,7 @@ class CollaborationBridgeLifecycleService:
             adapter.set_max_attachment_bytes(self._config.agent_media_max_bytes)
             adapter.set_third_party_avatars(self._config.third_party_avatars_enabled)
             adapter.set_gateway_public_url(self._config.gateway_public_url)
+            adapter.set_dashboard_base_url(self._config.dashboard_base_url)
 
             callback_endpoint = self._callback_ingress.endpoint_for(
                 bridge.type, bridge_id

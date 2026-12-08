@@ -61,9 +61,12 @@ async def set_agent_service(
     grant the agent already has on that service. It hands their access to
     another agent, so this call grants nothing itself: the request is posted
     in the room you are connected to (connect to one first) and waits for
-    your owner to send `!agent-change <agent_name> confirm` there within two
-    minutes; otherwise it lapses. Only the owner can confirm it, never you or
-    another agent. Tell them what it grants and what to send.
+    your owner to press Approve on Switch's notice or send `!agent-change
+    <agent_name> confirm` there within ten minutes; otherwise it expires, and
+    your owner can reopen it for another ten minutes with the notice's Ask
+    again button or `!agent-change <agent_name> again`. Only the owner can
+    confirm it, never you or another agent. Tell them what it grants and how
+    to approve it.
 
     Requires the "can manage agents" capability. Only your owner's own agents,
     never yourself, and only services your owner has connected

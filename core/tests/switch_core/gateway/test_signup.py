@@ -82,6 +82,7 @@ async def signup_app(session_factory):
         gateway_signup_refused_header=None,
         gateway_password_login_enabled=True,
         gateway_sso_enabled=False,
+        gateway_workos_sign_in=False,
         gateway_oidc_provider_label=None,
         gateway_oidc_login_options=[],
         hosted_launch_capacity=2,
@@ -91,7 +92,6 @@ async def signup_app(session_factory):
         hosted_provisions_per_minute=5,
         hosted_box_ceiling=50,
         hosted_agents_enabled=True,
-        gateway_onboarding_enabled=False,
         deployment_kind="switch_cloud",
         keyring=TEST_KEYRING,
         gateway_cookie_secure=False,
@@ -262,10 +262,11 @@ async def test_a_session_carries_the_persons_telemetry_id(signup_app, reported):
     assert me.json()["telemetry_user_id"] == expected
 
 
-async def test_auth_config_offers_signup_on_the_web_behind_its_flag(signup_app):
+async def test_auth_config_offers_signup_on_the_web_with_cloud_machines(signup_app):
     app = signup_app
+    app.config.hosted_agents_enabled = False
     assert (await app.client.get("/auth/config")).json()["web_signup_enabled"] is False
-    app.config.gateway_onboarding_enabled = True
+    app.config.hosted_agents_enabled = True
     assert (await app.client.get("/auth/config")).json()["web_signup_enabled"] is True
     app.config.gateway_signup_open = False
     assert (await app.client.get("/auth/config")).json()["web_signup_enabled"] is False
@@ -275,7 +276,6 @@ async def test_open_signup_is_offered_on_the_web_alone(signup_app):
     app = signup_app
     app.config.gateway_signup_mode = "open"
     app.config.gateway_signup_joins_tenant_zero = False
-    app.config.gateway_onboarding_enabled = True
     body = (await app.client.get("/auth/config")).json()
     assert (body["signup_enabled"], body["web_signup_enabled"]) == (False, True)
 
@@ -1034,12 +1034,13 @@ async def test_a_sign_in_warms_the_machine_where_getting_started_on_the_web_is_o
     user = await _plain_user(app, "sso@example.com")
     settings = app.app.state.hosted_controller_settings
 
+    app.config.hosted_agents_enabled = False
     await hosted_machines.warm_after_sign_in(
         app.factory, user.id, TENANT_ZERO_ID, app.config, settings
     )
     assert await _machines(app) == []
 
-    app.config.gateway_onboarding_enabled = True
+    app.config.hosted_agents_enabled = True
     await hosted_machines.warm_after_sign_in(
         app.factory, user.id, None, app.config, settings
     )
@@ -1053,11 +1054,9 @@ async def test_a_sign_in_warms_the_machine_where_getting_started_on_the_web_is_o
 
 
 async def test_with_a_warm_pool_a_sign_in_takes_no_box(signup_app) -> None:
-    """With a box cluster and a warm pool, a sign-in where getting
-    started on the web is on starts nothing, as a sign-up doesn't: pool boxes
-    go to people when they first start."""
+    """With a box cluster and a warm pool, a sign-in starts nothing, as a
+    sign-up doesn't: pool boxes go to people when they first start."""
     app = signup_app
-    app.config.gateway_onboarding_enabled = True
     app.config.hosted_box_provisioning = True
     app.config.hosted_pool_size = 1
     user = await _plain_user(app, "pool@example.com")
@@ -1073,7 +1072,6 @@ async def test_with_a_warm_pool_a_sign_in_takes_no_box(signup_app) -> None:
 
 async def test_a_sign_in_that_cannot_have_a_machine_still_signs_in(signup_app):
     app = signup_app
-    app.config.gateway_onboarding_enabled = True
     app.config.hosted_launch_capacity = 0
     user = await _plain_user(app, "sso@example.com")
     await hosted_machines.warm_after_sign_in(

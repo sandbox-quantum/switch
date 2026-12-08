@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import cast
@@ -18,17 +19,20 @@ import bcrypt
 import httpx
 import pytest
 from fastapi import BackgroundTasks, FastAPI
-from sqlalchemy import select, update
+from sqlalchemy import select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+import switch_core.gateway.auth_routes as auth_routes
 import switch_core.gateway.oidc_routes as oidc_routes
 from switch_core.accounts_admin import unlock
 from switch_core.clients.client_lifecycle_service import ClientLifecycleService
+from switch_core.config import SwitchConfig
 from switch_core.db.audit import PLATFORM_OPERATOR_COMMAND
 from switch_core.db.models import TENANT_ZERO_ID, AuthAttempt, ServerAuditEvent, User
 from switch_core.db.stores.user_store import UserStore
 from switch_core.gateway import login_limits
 from switch_core.gateway.auth import (
+    PasswordCheckSlot,
     decode_jwt,
     get_current_user,
     hash_password,
@@ -672,24 +676,93 @@ class TestPasswordCheckSlots:
         ] == [0]
 
     async def test_a_sign_in_cancelled_while_waiting_for_a_slot_is_not_counted(
-        self, world: World
+        self, world: World, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """Its password was never checked, so closing connections queued for
         a slot cannot count against an email or an address."""
         world.config.gateway_password_checks_at_once = 1
         world.config.gateway_password_check_wait_seconds = 30.0
+        # Cancelled only once it waits for the slot: the count's commit shows
+        # in the database before the request goes on to that wait.
+        queued = asyncio.Event()
+
+        @asynccontextmanager
+        async def noting_the_wait(
+            config: SwitchConfig,
+        ) -> AsyncIterator[PasswordCheckSlot]:
+            queued.set()
+            async with password_check_slot(config) as slot:
+                yield slot
+
+        monkeypatch.setattr(auth_routes, "password_check_slot", noting_the_wait)
         async with password_check_slot(world.config):
             waiting = asyncio.create_task(world.sign_in(ADA, "a wrong guess"))
-            for _ in range(500):
-                counted = await world.rows(login_limits.LOGIN_EMAIL)
-                if counted and counted[0].attempts == 1:
-                    break
-                await asyncio.sleep(0.01)
-            else:
-                raise AssertionError("the sign-in never reached the wait for a slot")
+            await asyncio.wait_for(queued.wait(), timeout=5)
+            counted = await world.rows(login_limits.LOGIN_EMAIL)
+            assert [row.attempts for row in counted] == [1]
             waiting.cancel()
             with pytest.raises(asyncio.CancelledError):
                 await waiting
+        assert [row.attempts for row in await world.rows(login_limits.LOGIN_EMAIL)] == [
+            0
+        ]
+        assert [
+            row.attempts for row in await world.rows(login_limits.LOGIN_ADDRESS)
+        ] == [0]
+
+    async def test_a_sign_in_cancelled_while_reading_the_account_is_not_counted(
+        self, world: World, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The count is committed before the account is read, and the client
+        can go away in between: no password was checked, so nothing counts."""
+        reading = asyncio.Event()
+        read = UserStore.get_by_email
+
+        async def stalled_read(
+            store: UserStore, session: AsyncSession, email: str
+        ) -> User | None:
+            found = await read(store, session, email)
+            reading.set()
+            await asyncio.Event().wait()
+            return found
+
+        monkeypatch.setattr(UserStore, "get_by_email", stalled_read)
+        waiting = asyncio.create_task(world.sign_in(ADA, "a wrong guess"))
+        await asyncio.wait_for(reading.wait(), timeout=5)
+        counted = await world.rows(login_limits.LOGIN_EMAIL)
+        assert [row.attempts for row in counted] == [1]
+        waiting.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await waiting
+        assert [row.attempts for row in await world.rows(login_limits.LOGIN_EMAIL)] == [
+            0
+        ]
+        assert [
+            row.attempts for row in await world.rows(login_limits.LOGIN_ADDRESS)
+        ] == [0]
+
+    async def test_a_sign_in_cancelled_mid_query_is_not_counted(
+        self, world: World, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Cancelled while its read of the account is still running on the
+        database, which can leave the request's connection unusable: the
+        attempt is still taken back."""
+        reading = asyncio.Event()
+
+        async def slow_read(
+            store: UserStore, session: AsyncSession, email: str
+        ) -> User | None:
+            reading.set()
+            await session.execute(text("SELECT pg_sleep(30)"))
+            return None
+
+        monkeypatch.setattr(UserStore, "get_by_email", slow_read)
+        waiting = asyncio.create_task(world.sign_in(ADA, "a wrong guess"))
+        await asyncio.wait_for(reading.wait(), timeout=5)
+        await asyncio.sleep(0.2)
+        waiting.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await waiting
         assert [row.attempts for row in await world.rows(login_limits.LOGIN_EMAIL)] == [
             0
         ]

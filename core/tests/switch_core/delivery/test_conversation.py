@@ -13,6 +13,7 @@ import pytest
 from switch_core.clients.admin_messages import (
     ADMIN_MARKER,
     AUTO_REPLY_FLAG,
+    CARD_ANSWER_MARKER,
     PLATFORM_MARKER,
     SENDER_IS_APP_MARKER,
 )
@@ -20,7 +21,6 @@ from switch_core.db.stores.room_store import RoomStore
 from switch_core.decision.routing import RoutingMode
 from switch_core.delivery.conversation import (
     ConversationMessage,
-    ConversationSettings,
     is_small_talk,
     may_follow,
 )
@@ -49,12 +49,6 @@ def _msg(body: str = "what next?", **content: object) -> ConversationMessage:
 
 
 class TestMayFollow:
-    def test_off_unless_the_flag_is_on(self) -> None:
-        off = ConversationSettings(
-            enabled=False, window_seconds=300, default_routing=RoutingMode.FOLLOW_UPS
-        )
-        assert not may_follow(off, channel_type=None, message=_msg())
-
     def test_a_mention_always_wins(self) -> None:
         assert not may_follow(
             _settings(), channel_type=None, message=_msg("@bob what next?")
@@ -69,6 +63,13 @@ class TestMayFollow:
     def test_never_for_switch_agents_or_apps(self, marker: str) -> None:
         assert not may_follow(
             _settings(), channel_type=None, message=_msg(**{marker: True})
+        )
+
+    def test_never_for_an_answer_a_card_took(self) -> None:
+        assert not may_follow(
+            _settings(),
+            channel_type=None,
+            message=_msg(**{CARD_ANSWER_MARKER: True}),
         )
 
 

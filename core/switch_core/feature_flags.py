@@ -35,35 +35,22 @@ AGENT_MANAGEMENT = "agent_management"
 
 # Service connections: people connect outside services (GitHub's grants,
 # Atlassian, Google Workspace, Airtable and the rest of the catalog) and grant
-# them to their agents. With it off, the routes for connections, sign-ins,
-# keys and grants (`/gateway/service-connections`, `/gateway/agents/{id}/
-# service-grants`, `/agents/{id}/service-grants` and `service-tokens`), the
-# workspace's switches and the connector apps are not mounted: agent hosts
-# read that as no grants, and neither Console nor the dashboard offers any
-# service to connect or grant. GitHub's own connect routes and the older
-# catalog (`/gateway/provider-connections`) stay, for a Console from before
-# connections; a GitHub connection made through them cannot be granted until
-# the flag is on.
+# them to their agents. Always on: see ALWAYS_ON_FEATURE_FLAGS.
 SERVICE_CONNECTIONS = "service_connections"
 
 # Follow the conversation: a person's message that mentions nobody reaches an
 # agent when it is a reply in a thread the agent is taking part in, the next
 # message in an exchange the agent has just answered, or a message in a room
-# whose main agent it is (`delivery/conversation.py`). With it off such
-# messages reach nobody, as before.
+# whose main agent it is (`delivery/conversation.py`). Always on: see
+# ALWAYS_ON_FEATURE_FLAGS.
 FOLLOW_THE_CONVERSATION = "follow_the_conversation"
 
 # Decision routing: in a room whose routing mode is Auto-route (`!routing
-# auto`, or a workspace or server default), a person's
-# message that no rule delivered to any agent is sent, once it is saved, to
-# the decision service its workspace uses (`decision/settings.py`: the
-# workspace's choice, else `DECISION_ENDPOINT_URL`), which picks the one agent
-# that should answer it, or nobody (`delivery/decision.py`). It builds on the
-# follow-the-conversation filters, so the server refuses it without that flag.
-# With it off nothing of auto-route is offered: the decision settings and room
-# auto-route routes are not mounted, rooms carry no `auto_route`, Auto-route
-# rooms act as Follow-ups, and `!auto-route` is not a command
-# (`bridges/agent/commands.py`).
+# auto`, or a workspace or server default), a person's message that no rule
+# delivered to any agent is sent, once it is saved, to the decision service its
+# workspace uses (`decision/settings.py`), which picks the one agent that
+# should answer it, or nobody (`delivery/decision.py`). Always on: see
+# ALWAYS_ON_FEATURE_FLAGS.
 DECISION_ROUTING = "decision_routing"
 
 # Agent chats in Switch Console: an agent's page opens on its chats, and an
@@ -72,10 +59,8 @@ DECISION_ROUTING = "decision_routing"
 AGENT_CHATS = "agent_chats"
 
 # switch-buddy: each person's own assistant, which Switch Console creates on
-# their computer at the end of its first run. Core serves the built-in
-# switch-buddy template only with it on (and agent management, which the
-# buddy runs as), and Console offers the buddy only on a server that turns it
-# on, so a server without the template is never asked to make one.
+# their computer at the end of its first run, from the built-in switch-buddy
+# template core serves. Always on: see ALWAYS_ON_FEATURE_FLAGS.
 SWITCH_BUDDY = "switch_buddy"
 
 # Group chats in Switch Console: chats with people and with no or several
@@ -93,30 +78,25 @@ HOSTED_AWAKE_BUDGETS = "hosted_awake_budgets"
 
 # switch-buddy's chat on a bridge: Console offers to move the buddy's welcome
 # to a private channel with the person on their team's chat app (a chat
-# created with `bridgeId`, resumed with `resumeOnly`). Like group chats, turn
-# it on only after every switch-core process runs a release that has it: an
-# upgraded process refuses those requests while it is off, but an older one
-# ignores the fields and makes an internal chat instead.
+# created with `bridgeId`, resumed with `resumeOnly`). Always on: see
+# ALWAYS_ON_FEATURE_FLAGS.
 BUDDY_SLACK_HANDOFF = "buddy_slack_handoff"
 
 # Connector apps per organization: a workspace signs in to GitHub and the
 # static OAuth services through the app its organization registered, where
 # it registered one, and through the server's otherwise
-# (`connections/organization_apps.py`). With it off every workspace uses the
-# server's apps, as before organizations.
+# (`connections/organization_apps.py`). Always on: see ALWAYS_ON_FEATURE_FLAGS.
 ORGANIZATION_CONNECTOR_APPS = "organization_connector_apps"
 
 # Chats in the dashboard: a Chats page listing the person's chats and the
 # rooms they are in with agents, opened and answered on the web as in Switch
-# Console. Core has nothing of its own behind it; the dashboard reads it and
-# uses the `/chats` routes Console already uses.
+# Console. Always on: see ALWAYS_ON_FEATURE_FLAGS.
 GATEWAY_CHATS = "gateway_chats"
 
 # Getting started in the dashboard: on a server with cloud machines, a person
 # who signs in gets their cloud machine started, connects an AI provider to it
-# and meets switch-buddy there, all on the web. Core warms the person's cloud
-# machine on sign-in; the dashboard reads the flag and uses the routes Console
-# uses.
+# and meets switch-buddy there, all on the web. It follows HOSTED_AGENTS: see
+# FOLLOWING_FEATURE_FLAGS.
 GATEWAY_ONBOARDING = "gateway_onboarding"
 
 # Messaging platforms beyond Slack, Mattermost, Teams, Discord and Telegram:
@@ -136,12 +116,7 @@ ADDITIONAL_AGENT_PROVIDERS = "additional_agent_providers"
 # Flags that need another flag on: the server refuses a configuration with
 # the key on and any of its values off, and tools that turn flags off one at a
 # time (scripts/e2e_surface.py) turn the dependants off with it.
-FLAG_REQUIRES: dict[str, frozenset[str]] = {
-    DECISION_ROUTING: frozenset({FOLLOW_THE_CONVERSATION}),
-    # Getting started opens the welcome chat in the dashboard's Chats, with
-    # switch-buddy, on the person's cloud machine.
-    GATEWAY_ONBOARDING: frozenset({GATEWAY_CHATS, SWITCH_BUDDY, HOSTED_AGENTS}),
-}
+FLAG_REQUIRES: dict[str, frozenset[str]] = {}
 
 
 def without_flag(flags: frozenset[str], flag: str) -> frozenset[str]:
@@ -162,8 +137,24 @@ def without_flag(flags: frozenset[str], flag: str) -> frozenset[str]:
 # always reported on, so a client that still reads it sees what the server
 # does.
 ALWAYS_ON_FEATURE_FLAGS: frozenset[str] = frozenset(
-    {AGENT_MANAGEMENT, AGENT_CHATS, GROUP_CHATS}
+    {
+        AGENT_MANAGEMENT,
+        AGENT_CHATS,
+        GROUP_CHATS,
+        SERVICE_CONNECTIONS,
+        FOLLOW_THE_CONVERSATION,
+        DECISION_ROUTING,
+        SWITCH_BUDDY,
+        BUDDY_SLACK_HANDOFF,
+        ORGANIZATION_CONNECTOR_APPS,
+        GATEWAY_CHATS,
+    }
 )
+
+# Flags that are on exactly when another flag is: each key is reported as its
+# value, whatever FEATURE_FLAGS_ENABLED says about the key itself. The key is
+# still accepted there, so a deployment that names one keeps starting.
+FOLLOWING_FEATURE_FLAGS: dict[str, str] = {GATEWAY_ONBOARDING: HOSTED_AGENTS}
 
 # Flags only a server with a box cluster has: a list of flags leaves them out
 # without one, so it is exactly as before boxes.

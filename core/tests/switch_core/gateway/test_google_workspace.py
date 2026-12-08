@@ -95,6 +95,7 @@ def _world(
     disabled: dict[str, str] | None = None,
     catalog: dict[str, Connection] = CATALOG,
     workspace_gate: bool = False,
+    apps_in_review: frozenset[str] = frozenset(),
 ) -> World:
     google = FakeGoogle()
     adapters = build_adapters(
@@ -118,7 +119,6 @@ def _world(
             keyring=TEST_KEYRING,
             public_url=PUBLIC,
             server_name="switch.example.com",
-            redirects={},
         ),
     )
     broker = ServiceBroker(
@@ -138,7 +138,11 @@ def _world(
     harness = build_harness(session_factory)
     harness.gateway_app.state.service_broker = broker
     harness.gateway_app.state.service_flows = ServiceFlows(
-        PUBLIC, {}, SignInFlows(harness.session_factory, TEST_KEYRING)
+        PUBLIC,
+        {},
+        SignInFlows(harness.session_factory, TEST_KEYRING),
+        "auto",
+        apps_in_review,
     )
     harness.gateway_app.include_router(service_connections_router)
     harness.gateway_app.include_router(service_flows_router)
@@ -219,7 +223,6 @@ def _another_client(world: World, session_factory) -> OAuthAdapter:
             keyring=TEST_KEYRING,
             public_url=PUBLIC,
             server_name="switch.example.com",
-            redirects={},
         ),
     )[SERVICE]
     assert isinstance(adapter, OAuthAdapter)
@@ -290,6 +293,47 @@ class TestFromTheWeb:
             )
         [google] = [c for c in listed.json()["connections"] if c["slug"] == SERVICE]
         assert (google["connectable"], google["web_sign_in"]) == (True, True)
+
+    async def test_says_it_signs_in_through_the_servers_app(
+        self, session_factory
+    ) -> None:
+        world = _world(session_factory)
+        ada = await add_member(session_factory, "ada")
+        async with world.harness.client() as client:
+            listed = await client.get(
+                "/gateway/service-connections", cookies=cookies_for(ada)
+            )
+        [google] = [c for c in listed.json()["connections"] if c["slug"] == SERVICE]
+        assert (google["sign_in_app"], google["app_in_review"]) == ("server", False)
+
+    async def test_says_when_the_servers_app_awaits_googles_review(
+        self, session_factory
+    ) -> None:
+        world = _world(session_factory, apps_in_review=frozenset({SERVICE}))
+        ada = await add_member(session_factory, "ada")
+        async with world.harness.client() as client:
+            listed = await client.get(
+                "/gateway/service-connections", cookies=cookies_for(ada)
+            )
+        by_slug = {c["slug"]: c for c in listed.json()["connections"]}
+        assert by_slug[SERVICE]["app_in_review"] is True
+        # Only the services named, and none without a registered app.
+        assert by_slug["github"]["sign_in_app"] is None
+
+    async def test_says_nothing_of_an_app_in_review_that_is_not_set_up(
+        self, session_factory
+    ) -> None:
+        world = _world(session_factory, apps_in_review=frozenset({"bigquery"}))
+        ada = await add_member(session_factory, "ada")
+        async with world.harness.client() as client:
+            listed = await client.get(
+                "/gateway/service-connections", cookies=cookies_for(ada)
+            )
+        [bigquery] = [
+            c for c in listed.json()["connections"] if c["slug"] == "bigquery"
+        ]
+        assert bigquery["unavailable_code"] == "app_not_set_up"
+        assert (bigquery["sign_in_app"], bigquery["app_in_review"]) == (None, False)
 
     async def test_connects_from_the_browser_with_offline_access(
         self, session_factory
@@ -420,6 +464,7 @@ class TestTheDriveFileProfile:
                 tool_mode="deny",
                 tools=[],
                 resources={},
+                chosen_resources={},
                 account_id=connection.account_id,
                 created_by=ada.id,
             )
@@ -480,6 +525,7 @@ class TestTheProfileChanging:
                 tool_mode="deny",
                 tools=[],
                 resources={},
+                chosen_resources={},
                 account_id=connection.account_id,
                 created_by=ada.id,
             )
@@ -588,6 +634,7 @@ class TestAgents:
                 tool_mode="deny",
                 tools=[],
                 resources={},
+                chosen_resources={},
                 account_id=connection.account_id,
                 created_by=ada.id,
             )

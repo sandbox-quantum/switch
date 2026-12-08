@@ -1,8 +1,10 @@
+import type { OnboardingTelemetry } from "@switch-console/chat-ui/model/first-run";
 import { useEffect, useRef } from "react";
 import type {
   BuddyAction,
   BuddyFailure,
   BuddyProvider,
+  BuddySource,
   DevicePath,
   FailureReason,
   LoginKindReported,
@@ -35,6 +37,15 @@ export function reportFailed(action: OnboardingAction, reason: FailureReason): v
   report("onboarding_action", { action, outcome: "failure", failure_reason: reason });
 }
 
+/** Where the shared first-run steps report what happens on them: as the
+ * `onboarding_page` and `onboarding_action` events above. */
+export const ONBOARDING_TELEMETRY: OnboardingTelemetry = {
+  pageShown: (page) => report("onboarding_page", { page, path: "none" }),
+  done: reportDone,
+  failed: (action, error) => reportFailed(action, failureReason(error)),
+  refused: (action) => reportFailed(action, "invalid_input"),
+};
+
 /** A provider id as `buddy_step` names it, or `none` for one it has no name
  * for (or no provider yet). */
 export function providerOf(provider: string | null | undefined): BuddyProvider {
@@ -56,12 +67,15 @@ export function givenLoginKind(login: { kind: string } | "browser" | null): Logi
   return loginKindOf(login.kind);
 }
 
-/** A step on the way to switch-buddy. */
+/** A step on the way to switch-buddy. `source` says where Get started was
+ * opened from: `pending_entry` when a pending switch-buddy entry asked it to
+ * start with a provider (`?start=<provider>`), else `get_started`. */
 export function reportBuddyStep(
   action: BuddyAction,
   details: {
     provider?: string | null;
     path: DevicePath;
+    source: BuddySource;
     loginKind?: LoginKindReported;
     failure?: BuddyFailure;
   },
@@ -71,6 +85,7 @@ export function reportBuddyStep(
     provider: providerOf(details.provider),
     path: details.path,
     login_kind: details.loginKind ?? "none",
+    source: details.source,
     failure_reason: details.failure ?? "none",
   });
 }

@@ -27,6 +27,7 @@ import logging
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from typing import Any
 
 from switch_core.config import SwitchConfig
@@ -46,6 +47,13 @@ from switch_core.connections.adapters import (
     ServiceUnavailableError,
 )
 from switch_core.connections.adapters.api_key import checked_fields
+from switch_core.connections.adapters.github_placement import (
+    Placement,
+    chosen_repositories,
+    initial_chosen,
+    missing_repositories,
+    place,
+)
 from switch_core.connections.loader import (
     AccessLevel,
     ConnectionDefinition,
@@ -57,6 +65,7 @@ from switch_core.providers.github import (
     GitHubAuthorizationError,
     GitHubConnections,
     GitHubError,
+    GitHubLocated,
     GitHubUnavailableError,
     repository_writable,
     token_owner,
@@ -174,6 +183,17 @@ def _reach(resources: dict[str, Any]) -> tuple[int, list[int]]:
     return installation_id, sorted(repository_ids)
 
 
+# How long a grant with repositories missing goes before a token request
+# looks for them again.
+RECHECK_MISSING_AFTER = timedelta(minutes=2)
+
+
+class PlacementStale(ServiceAdapterError):
+    """The grant's placement no longer holds: the owner no longer reaches
+    its installation or one of its repositories, or can't push to one. The
+    broker places it again, rather than refusing at once."""
+
+
 def _vendor_error(error: GitHubError) -> ServiceAdapterError:
     if isinstance(error, GitHubAuthorizationError):
         return ReauthorizationRequiredError(str(error))
@@ -225,6 +245,11 @@ class GitHubAdapter:
 
     def current_client_id(self, choices: Mapping[str, str]) -> str | None:
         return None if self._connections is None else self._connections.client_id
+
+    @property
+    def app_slug(self) -> str | None:
+        """The App's name as its GitHub URL has it, or None with no App."""
+        return None if self._connections is None else self._connections.slug
 
     # ── A personal access token pasted in place of the sign-in ───────────────
 
@@ -434,13 +459,28 @@ class GitHubAdapter:
     async def check_grant(
         self, access_token: str, request: IssueRequest
     ) -> dict[str, Any]:
+        resources, _ = await self.check_grant_placement(access_token, request)
+        return resources
+
+    async def check_grant_placement(
+        self, access_token: str, request: IssueRequest
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        """`check_grant`, and what the grant chose (`chosen_resources`): the
+        repositories just checked, every one reached."""
         if request.pasted:
             if request.resources:
-                raise ServiceAdapterError(
+                raise PlacementStale(
                     "A grant on a pasted GitHub token reaches what the token does; "
-                    "it names no repositories. Grant GitHub to the agent again."
+                    "it names no repositories. Grant GitHub to the agent again, "
+                    "or sign in through the GitHub App again."
                 )
-            return {}
+            return {}, {}
+        if request.resources.get("installation_id") is None and isinstance(
+            request.resources.get("repository_ids"), list
+        ):
+            raise PlacementStale(
+                "The GitHub App in use reaches none of this grant's repositories."
+            )
         installation_id, repository_ids = _reach(request.resources)
         try:
             reached = await self._app().installation_repositories(
@@ -449,14 +489,14 @@ class GitHubAdapter:
         except GitHubError as error:
             raise _vendor_error(error) from None
         if reached is None:
-            raise ServiceAdapterError(
+            raise PlacementStale(
                 "Your GitHub account no longer reaches the chosen installation of "
                 "the GitHub App."
             )
         visible = {repo["id"]: repo for repo in reached}
         unseen = [i for i in repository_ids if i not in visible]
         if unseen:
-            raise ServiceAdapterError(
+            raise PlacementStale(
                 "Your GitHub account no longer has access to "
                 f"{len(unseen)} of the chosen repositories."
             )
@@ -467,11 +507,55 @@ class GitHubAdapter:
                 if not repository_writable(visible[i])
             )
             if read_only:
-                raise ServiceAdapterError(
+                raise PlacementStale(
                     "Your GitHub account cannot push to "
                     f"{', '.join(read_only)}, so it cannot be granted for writing."
                 )
-        return {"installation_id": installation_id, "repository_ids": repository_ids}
+        return {
+            "installation_id": installation_id,
+            "repository_ids": repository_ids,
+            # By name, for the agent and its owner to read; never checked.
+            "repository_names": sorted(visible[i]["name"] for i in repository_ids),
+        }, initial_chosen([visible[i] for i in repository_ids])
+
+    async def locate(self, access_token: str, wanted: set[int]) -> GitHubLocated:
+        """Where the owner reaches `wanted` through this App now."""
+        try:
+            return await self._app().locate(access_token, wanted)
+        except GitHubError as error:
+            raise _vendor_error(error) from None
+
+    def placement(
+        self,
+        resources: dict[str, Any],
+        chosen: dict[str, Any],
+        access: AccessLevel,
+        located: GitHubLocated,
+    ) -> Placement:
+        """A grant placed again on what `locate` found."""
+        previous = resources.get("installation_id")
+        return place(
+            chosen_repositories(resources, chosen),
+            previous_installation=previous if type(previous) is int else None,
+            write=access == "write",
+            located=located,
+            app_slug=self.app_slug,
+        )
+
+    @staticmethod
+    def wanted(resources: dict[str, Any], chosen: dict[str, Any]) -> set[int]:
+        return {repo["id"] for repo in chosen_repositories(resources, chosen)}
+
+    @staticmethod
+    def due_for_check(
+        chosen: dict[str, Any], checked_at: datetime | None, now: datetime
+    ) -> bool:
+        """Whether a grant with repositories missing was last checked long
+        enough ago to look again before a token is issued, so one added back
+        on GitHub comes back without anyone asking."""
+        return bool(missing_repositories(chosen)) and (
+            checked_at is None or now - checked_at > RECHECK_MISSING_AFTER
+        )
 
     async def issue(self, access: AccessToken, request: IssueRequest) -> IssuedToken:
         resources = await self.check_grant(access.token, request)
@@ -534,7 +618,12 @@ class GitHubAdapter:
                 f"{agent_name} can use GitHub with your personal access token, "
                 "as far as it allows, acting as you."
             )
+        verb = "read and push to" if access == "write" else "read"
+        names = resources.get("repository_names")
+        if isinstance(names, list) and names:
+            return (
+                f"{agent_name} can {verb} {', '.join(names)}, acting as the GitHub App."
+            )
         count = len(resources.get("repository_ids", []))
         noun = "repository" if count == 1 else "repositories"
-        verb = "read and push to" if access == "write" else "read"
         return f"{agent_name} can {verb} {count} {noun}, acting as the GitHub App."

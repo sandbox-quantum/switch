@@ -48,6 +48,8 @@ function entry(slug: string, overrides: Partial<ConnectionCatalogEntry>): Connec
     name: slug[0].toUpperCase() + slug.slice(1),
     category: 'Tools',
     description: `What ${slug} is.`,
+    publisher: null,
+    links: null,
     enabled: true,
     auth_type: 'oauth',
     connectable: true,
@@ -159,6 +161,33 @@ it('offers to change a GitHub grant nothing stops', async () => {
   await vi.waitFor(() => expect(button(drawer, 'Change')).toBeDefined());
   await act(async () => button(drawer, 'Change')!.click());
   expect(drawer.textContent).toContain('Change which repositories helper reaches');
+});
+
+it('marks a GitHub grant short of its repositories, and offers to fix it', async () => {
+  const short: ServiceGrant = {
+    ...GITHUB_GRANT,
+    resources: { installation_id: 7, repository_ids: [70, 72] },
+    reach: {
+      state: 'partial',
+      checked_at: '2026-12-01T09:00:00Z',
+      repositories: [
+        { id: 70, name: 'example-org/project', state: 'ok', reason: null, fix_url: null },
+        {
+          id: 72,
+          name: 'example-org/gone',
+          state: 'missing',
+          reason: 'not_in_installation',
+          fix_url: null,
+        },
+      ],
+    },
+  };
+  const el = await render([github({})], [short]);
+  await vi.waitFor(() => expect(card(el, 'GitHub')!.textContent).toContain('Partial access'));
+  const drawer = await openDrawer(el, 'GitHub');
+  expect(drawer.textContent).toContain('It reaches 1 of its 2 repositories.');
+  expect(drawer.textContent).not.toContain('web dashboard');
+  expect(button(drawer, 'Fix access')).toBeDefined();
 });
 
 it('says why a GitHub the workspace switched off does nothing, as its card does, and offers only Remove', async () => {

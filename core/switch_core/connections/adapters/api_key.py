@@ -9,10 +9,11 @@ headers, a CLI run's environment) and redacts every secret one.
 
 A key is the owner's own and does not expire, so nothing is refreshed and
 nothing can be revoked: disconnecting forgets it, and only the vendor can
-revoke it. For the same reason it is never handed to an agent: whatever ran
-beside the agent could keep it for good, and neither a removed grant nor a
-disconnect would end it. The catalog says so (`token.max_lifetime: null`),
-and the broker refuses before it gets here.
+revoke it. For the same reason it is handed to an agent's session host only
+where the entry gives it a lifetime and the server allows keys that never
+expire (`ALLOW_NON_EXPIRING_KEYS`): whatever ran beside the agent could keep
+it for good, and neither a removed grant nor a disconnect would end it. The
+broker refuses before it gets here otherwise.
 """
 
 from __future__ import annotations
@@ -136,7 +137,8 @@ def _path_value(document: Any, path: str) -> Any:
 
 
 class ApiKeyAdapter:
-    can_issue = False
+    # The broker hands a key out only where the entry and the server allow it.
+    can_issue = True
     read_only = False
 
     def __init__(self, definition: ConnectionDefinition, http: httpx.AsyncClient):
@@ -182,6 +184,9 @@ class ApiKeyAdapter:
                 "Accept": "application/json",
             },
             json=identity.body,
+            data=None
+            if identity.form is None
+            else {name: render(value, values) for name, value in identity.form.items()},
         )
         try:
             response = await self._http.send(request, follow_redirects=False)
@@ -264,9 +269,9 @@ class ApiKeyAdapter:
         return {}
 
     async def issue(self, access: AccessToken, request: IssueRequest) -> IssuedToken:
-        raise ServiceAdapterError(
-            f"A {self._name} key does not expire, so it is never handed to an agent."
-        )
+        """The key itself, for the session host to put in each request and
+        hide from the agent. Only the vendor ends it, so it carries no expiry."""
+        return IssuedToken(access.token, access.expires_at, {}, revocable=False)
 
     async def revoke_issued(self, token: str) -> None:
         raise ServiceAdapterError(
@@ -274,6 +279,10 @@ class ApiKeyAdapter:
         )
 
     async def revoke_connection(self, secret: ConnectionSecret, method: str) -> bool:
+        if self._sign_in.revoke is not None:
+            raise ConnectionNotRevocable(
+                f"Switch removed the stored credentials. {self._sign_in.revoke}"
+            )
         raise ConnectionNotRevocable(
             f"Switch has forgotten the {self._name} key but cannot revoke it. "
             f"Revoke it in {self._name} if it should stop working."

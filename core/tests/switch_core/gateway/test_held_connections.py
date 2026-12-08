@@ -287,7 +287,6 @@ def _config() -> SimpleNamespace:
         gateway_signup_max_per_hour=100,
         gateway_signup_refused_header=None,
         gateway_admin_email="admin@example.invalid",
-        decision_routing_enabled=False,
         decision_endpoint_url=None,
         decision_api_key=None,
         feature_flags={"switch_cloud": False},

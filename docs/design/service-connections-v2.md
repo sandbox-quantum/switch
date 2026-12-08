@@ -76,6 +76,19 @@ endpoints are discovered from the first MCP server: the metadata its 401 names
 metadata (RFC 8414), which must offer PKCE with S256. A dynamically registered
 client always discovers. Placeholder entries keep their short form.
 
+An `oauth` entry's MCP server may name a `read_url`: the same server in the
+vendor's own read-only mode, differing from `url` only in its query (Supabase's
+`?read_only=true`). A read grant is given it in place of `url`. It is for a
+vendor whose tools both read and write, such as a SQL tool, where no list of
+tools by level could hold a grant to reading, and only for an entry that also
+has a write level. A pass-through grant takes its connection's level, so a
+read-level connection's grants call the read-only server.
+
+An identity path may index a list with `0`, for a vendor that answers with the
+one account a sign-in reaches inside a list (Supabase's organizations, since
+its sign-in picks one). The list must hold exactly that entry: an answer with
+none or several fails the sign-in rather than picking one.
+
 The adapter is named for how it signs in, `oauth`, not for how its tools are
 reached. Its entry delivers its tools one of two ways, never both: the vendor's
 MCP servers (`mcp`), or the vendor's command-line tool (`cli`), which the
@@ -350,8 +363,11 @@ only the sign-in's own token.
   one is refused (403 `forbidden`), and a connection made with one while it
   was on reads as `needs_reauthorization` (`method_not_offered`), is left out
   of a session's grants, and is refused at issue and grant time. A
-  never-expiring key can only be revoked at the vendor. An `api_key` entry
-  stays refused either way (`key_never_expires`).
+  never-expiring key can only be revoked at the vendor. The setting also
+  takes a comma-separated list of connectors (`marketo`), which allows such
+  keys for those alone. An `api_key` entry's key is handed to agents only
+  where the setting allows its connector and its entry gives it a
+  `max_lifetime`; otherwise it is refused (`key_never_expires`).
 - **Disconnecting** forgets the credential and says that only the vendor
   can revoke it.
 - **Switch Console** offers each method under the sign-in ("Use a token
@@ -415,6 +431,10 @@ catalog allows that it can:
   flow's code once; a page is shown only when the return cannot be verified
   or the consent was cancelled.
 
+A sign-in the gateway starts (`POST …/flows/web`) always comes back to Core's
+callback, so an entry signs in on the web wherever it lists `core` and the
+server has `GATEWAY_PUBLIC_URL`. The way back below is Console's.
+
 A deployment names the way back per service in `SERVICE_SIGN_IN_REDIRECT`, JSON
 such as `{"atlassian":"core"}`; a service it does not name comes back the first
 way its entry lists, which for an entry listing both is loopback. A slug not in
@@ -435,10 +455,15 @@ the MCP OAuth redirect URLs in Organization Settings), so that comes first; unti
 own error page, which never reaches Switch, and the start answers the callback
 (`callback_url`) for Console's Connect dialog to show under its spinner with
 the line "If <Service> shows an error, an admin must allow-list this URL at
-<Service>." Core's callback is registered only where sign-ins use it, so naming
-`core` for a service whose client Core registers, or no longer naming it,
+<Service>." Core's callback is registered wherever the entry lists it and the
+server has a public URL, beside Console's listener where the entry lists
+loopback, whichever way the server names: every vendor measured registers
+both (Atlassian, Bitbucket, Trello, Pendo, Datadog, Cloudflare, Notion, Sentry
+and Supabase, 2026-12-07), and those with an allow-list check it at sign-in,
+not at registration. Setting or removing `GATEWAY_PUBLIC_URL` therefore
 registers a new client at the next connect, and every connection to that
-service on the server reads as needing to reconnect, once. For a client the
+service on the server reads as needing to reconnect, once; naming a way back
+no longer does. For a client the
 operator registers, Connector apps lists the same addresses.
 
 Console's listener brings Console to the front as the code arrives, and
@@ -563,16 +588,11 @@ your agents" can be safe for an agent with grants, is a later follow-up.
 
 ## Switching connections on
 
-The whole feature is behind the `service_connections` feature flag
-(`FEATURE_FLAGS_ENABLED`), off by default. Off, the routes for connections,
-sign-ins, keys, grants, the workspace's switches and connector apps are not
-mounted, on either the gateway or the agent API: an agent host reads the
-missing `service-grants` route as no grants, and Switch Console and the
-dashboard, which show connectors and an agent's grants only with the flag on,
-offer no service at all. GitHub's own connect routes and the older catalog
-(`/gateway/provider-connections`, for a Console from before connections), the
-boot-time GitHub move and the token upkeep run either way; a GitHub
-connection made through those routes cannot be granted until the flag is on.
+Connections are always on. The `service_connections` feature flag that once
+held the whole feature back is still accepted in `FEATURE_FLAGS_ENABLED`, so a
+deployment that lists it keeps starting, and is always reported on. GitHub's
+own connect routes and the older catalog (`/gateway/provider-connections`, for
+a Console from before connections) stay for older Consoles.
 
 ## Switching a service off
 
@@ -586,13 +606,11 @@ disconnecting still works. A slug outside the catalog stops the server.
 A workspace admin switches each catalog service on or off for the workspace
 (`GET` and `PUT /gateway/workspace/services[/{service}]`, admins only,
 and the operator in a workspace they belong to). A service with no setting
-takes the workspace's default, `tenants.services_on_by_default`: off for every
-workspace made since services started off, so a new workspace has none until
-an admin switches each on, and on for the workspaces that already had members
-then, so nothing they used stopped working. A row is written only when an
+takes the workspace's default, `tenants.services_on_by_default`, which is on:
+a new workspace starts with every catalog service on until an admin switches
+one off. A row is written only when an
 admin touches the switch, and each change is audited
-(`workspace_service.enabled` / `.disabled`). The switch applies only with the
-`service_connections` flag on; with it off, GitHub works as it always has.
+(`workspace_service.enabled` / `.disabled`).
 The list carries `connected_members` and `granted_agents`, what Console shows
 before an admin confirms switching off.
 
@@ -659,13 +677,13 @@ auth:
       # or a value held to a pattern (an account, a subdomain), in place of
       # choices: `pattern: "[a-z0-9][a-z0-9-]{0,62}"`, matched in full
     identity:                   # checks the key, before anything is stored
-      method: GET               # or POST, with a JSON body
+      method: GET               # or POST, with a JSON body or a form
       url: "https://api.{site}/me"          # a URL names choices and patterns
       headers: { X-Api-Key: "{api_key}" }
       account_id: user.id       # optional: without it, the key's SHA-256
       label: user.email         # optional: without it, the name and choices
     help_url: https://docs.example.com/keys
-token: { kind: pass_through, max_lifetime: null }   # never handed to an agent
+token: { kind: pass_through, max_lifetime: null }   # null: never handed to an agent
 mcp:
   servers:
     - name: example
@@ -677,7 +695,8 @@ tools: { mode: pass_through }
 
 The loader refuses a template naming an unknown field, a URL naming a secret
 one, a server without headers, an entry naming `access` (a key reaches
-whatever its vendor let it), and a `max_lifetime` other than null.
+whatever its vendor let it), and a `max_lifetime` other than null or at most
+an hour.
 
 **A field held to a pattern** is typed freely, so a URL may hold it only where
 it can pick an account and never another host: as a whole host label followed
@@ -689,13 +708,16 @@ match an empty value. When someone connects, Core holds the value to the
 pattern in full and, whatever the pattern allows, to one DNS label where it is
 a host label and one unreserved path segment where it is a segment.
 
-**A key is never handed to an agent.** It does not expire and only its vendor
-can revoke it, so whatever ran beside the agent could keep it for good, past a
-removed grant or a disconnect. The broker refuses to issue one (403
-`forbidden`), the services list marks it `key_never_expires`, and it can be
-neither connected nor granted; one already connected can be disconnected.
-What follows describes the connection as it was built, which stays in place
-for a later server-side use of the key.
+**A key is handed to an agent only where the server allows it.** It does not
+expire and only its vendor can revoke it, so whatever ran beside the agent
+could keep it for good, past a removed grant or a disconnect. An entry whose
+`max_lifetime` is null never hands its key out. One whose `max_lifetime` is
+at most an hour (Marketo) hands it to the agent's session host where
+`ALLOW_NON_EXPIRING_KEYS` is `true` or names the connector; the host asks
+again within that hour, so a removed grant or a disconnect stops it there.
+Anywhere else the broker refuses to issue one (403 `forbidden`), the services
+list marks it `key_never_expires`, and it can be neither connected nor
+granted; one already connected can be disconnected.
 
 - **Connecting.** Switch Console shows the entry's fields (the services list
   carries them as `key`) and sends them to
@@ -720,9 +742,11 @@ for a later server-side use of the key.
 Datadog was the first entry built this way. Its remote MCP server takes an
 API key and an application key in headers named with underscores
 (`DD_API_KEY`, `DD_APPLICATION_KEY`), unlike its REST API's hyphens. Refused
-with every key, it now signs in instead (see [Datadog](#datadog)), and no
-shipped entry is connected with a key; the key tests run against an entry of
-their own.
+with every key, it now signs in instead (see [Datadog](#datadog)). Marketo is
+the shipped entry connected with a key: Adobe's MCP server takes the client
+ID, client secret and Munchkin ID in three headers, and the identity call
+POSTs a form to the instance's `identity/oauth/token`, so the secret stays
+out of URLs.
 
 ## Adding a connector
 
@@ -741,8 +765,9 @@ one of three shapes. Pick the first that fits:
 2. **A command-line tool with OAuth** (Google Workspace): `adapter: oauth` with
    `cli`, a pinned release per platform with its SHA-256, and the allow and
    deny lists that keep it to the vendor's own commands.
-3. **A key**: `adapter: api_key`, above, with `mcp` or `cli`. Such an entry
-   is refused today, since a key is never handed to an agent.
+3. **A key**: `adapter: api_key`, above, with `mcp` or `cli`. Its key reaches
+   agents only where `ALLOW_NON_EXPIRING_KEYS` allows the connector and the
+   entry gives it a `max_lifetime` of at most an hour.
 
 Then:
 
@@ -1675,6 +1700,47 @@ long-lived key.
   and `username` in the token response.
 - Not offered: legacy locator hosts with a region, PrivateLink hosts,
   `snowflakecomputing.cn`, External OAuth, and tokens.
+## Supabase
+
+Built from sign-in runs against a free Supabase organization through
+Supabase's hosted MCP server, with dynamically registered clients:
+
+- Supabase offers dynamic registration. Asked for a public client, it answers
+  with a secret that never expires and names no authentication method, so the
+  secret goes as HTTP Basic. It matches a loopback redirect exactly, port
+  included (one without the registered port is refused), so Supabase connects
+  through Switch Console on the same five fixed ports as Atlassian.
+- Its consent screen picks one organization and grants every scope asked for,
+  with nothing to untick. Supabase's `/v1/profile` refuses OAuth tokens, so the
+  account is the organization, read as `0.id` from `/v1/organizations`, which
+  must list exactly one.
+- Access tokens live 24 hours, and each refresh returns a new refresh token;
+  a spent one is answered 404, and the access token it replaced answers 401. Supabase advertises no revocation endpoint, so
+  disconnecting says where to remove Switch: the organization's settings,
+  OAuth Apps, Authorized apps.
+- Scopes: read covers organizations, projects, databases, logs and edge
+  functions; write adds database and edge function writes. Not asked for:
+  `projects:write` (creating, pausing and restoring projects, which can add to
+  the bill), `secrets:read` (the projects' keys), `environment` (development
+  branches, billed by the hour) and `storage` (off by default on the server).
+- The server lists 37 tools, 23 with `?read_only=true` (measured 4 Dec; 31
+  and 19 on 7 Nov, before the notebook tools), which also runs SQL in
+  a read-only transaction. With only the read scopes, the normal server refuses
+  `execute_sql` outright for want of `database:write`, so a read grant is
+  given the read-only server (`read_url`). Supabase grants every scope asked
+  for and Switch Console asks for the write level, so connections today are
+  read and write.
+- Supabase asks for confirmation through MCP elicitation forms (destructive
+  SQL, notebooks, a new project's cost). Switch's session hosts do not show
+  them: destructive SQL runs without one, and `delete_notebook` is refused
+  (measured 4 Dec). The skill's own confirmation is the only check, so it
+  asks before any drop or delete, and the person deletes notebooks in the
+  dashboard.
+
+To connect: Connectors in Switch Console, then Supabase. Nothing needs
+configuring on the server. To roll back, add `supabase` to
+`DISABLED_SERVICES`, or set the entry's `enabled: false`.
+
 
 ## Not yet
 

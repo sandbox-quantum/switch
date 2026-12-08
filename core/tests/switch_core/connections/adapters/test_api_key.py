@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest
@@ -12,7 +11,6 @@ from switch_core.connections.adapters import (
     AccessToken,
     ConnectionNotRevocable,
     IssueRequest,
-    ServiceAdapterError,
 )
 from switch_core.connections.adapters.api_key import (
     ApiKeyAdapter,
@@ -206,19 +204,20 @@ async def test_disconnecting_says_only_the_vendor_can_revoke_a_key() -> None:
         await adapter.revoke_connection(adapter.secret(FIELDS), "keys")
 
 
-async def test_a_key_is_never_issued_to_an_agent() -> None:
+async def test_a_key_is_issued_as_it_is() -> None:
+    # Whether it may be handed out at all is the broker's to decide.
     adapter = _adapter(lambda request: httpx.Response(200))
-    assert adapter.can_issue is False
+    assert adapter.can_issue is True
     key = adapter.secret(FIELDS).access_token
     assert key is not None
-    with pytest.raises(ServiceAdapterError, match="never handed to an agent"):
-        await adapter.issue(
-            AccessToken(key, datetime.now(UTC) + timedelta(hours=1)),
-            IssueRequest(
-                service="example",
-                access="write",
-                reach={},
-                resources={},
-                pasted=True,
-            ),
-        )
+    issued = await adapter.issue(
+        AccessToken(key, None),
+        IssueRequest(
+            service="example",
+            access="write",
+            reach={},
+            resources={},
+            pasted=True,
+        ),
+    )
+    assert (issued.token, issued.expires_at, issued.revocable) == (key, None, False)

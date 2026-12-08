@@ -514,6 +514,26 @@ class OrganizationPurge:
         _, _, outside = await self._machines(set(), {user_id}, tenant_ids, account=True)
         return outside
 
+    async def tear_down_boxes_in(self, user_id: str, tenant_ids: set[str]) -> list[str]:
+        """Set the account's live boxes serving `tenant_ids` to be deleted,
+        disk included, as `run` does for a workspace it purges: for an
+        organization admin removing them from those workspaces with
+        everything of theirs. Does not wait: the box side takes each down
+        from its row, which stays. Returns the boxes, by id."""
+        async with self.session_factory() as session:
+            boxes = sorted(
+                await session.scalars(
+                    select(CloudMachine.id).where(
+                        CloudMachine.owner_id == user_id,
+                        CloudMachine.backend == "box",
+                        CloudMachine.state != "deleted",
+                        CloudMachine.tenant_id.in_(tenant_ids),
+                    )
+                )
+            )
+        await self._tear_down_machines(boxes, PurgeOutcome(finished=False))
+        return boxes
+
     async def _boxes_being_removed(self, user_id: str, outcome: PurgeOutcome) -> None:
         """A wait for each of the account's deleted boxes whose disk the
         removal step hasn't confirmed gone. A deleted box never named for
@@ -619,9 +639,10 @@ class OrganizationPurge:
         account: bool,
     ) -> tuple[list[str], list[str], list[str]]:
         """The live machines to tear down, those to take off the
-        organization's workspaces, and refusals for any to tear down that
-        still serve a workspace outside it: for the operator, or with
-        `account` for the person whose account it is, naming no workspace."""
+        organization's workspaces, and refusals for any shared machine to
+        tear down that still serves a workspace outside it: for the operator,
+        or with `account` for the person whose account it is, naming no
+        workspace."""
         async with self.session_factory() as session:
             rows = (
                 await session.execute(
@@ -639,30 +660,34 @@ class OrganizationPurge:
             ).all()
             live = {machine_id: owner_id for machine_id, owner_id, _, _ in rows}
             # A box serves its one workspace; any other workspace row it still
-            # has is a leftover from before a box per workspace, torn down
-            # with it rather than counted as a workspace it serves.
+            # has is a leftover from before a box per workspace.
             box_workspace = {
                 machine_id: tenant_id
                 for machine_id, _, backend, tenant_id in rows
-                if backend == "box" and tenant_id is not None
+                if backend == "box"
             }
-        torn_down = sorted(m for m, owner in live.items() if owner in deleted_accounts)
-        detached = sorted(
-            m for m, owner in live.items() if owner not in deleted_accounts
+        # A box whose workspace goes has nothing left to serve, so it is torn
+        # down with it even when its owner's account is kept.
+        torn_down = sorted(
+            m
+            for m, owner in live.items()
+            if owner in deleted_accounts or box_workspace.get(m) in tenant_ids
         )
+        detached = sorted(m for m in live if m not in torn_down)
         refusals = []
         for machine_id in torn_down:
-            served = (
-                {box_workspace[machine_id]}
-                if machine_id in box_workspace
-                else set(
-                    await tenants_of_cloud_machine(self.session_factory, machine_id)
-                )
+            # A box is its owner's alone and runs only their agents, so it
+            # goes with the account wherever it is: in a workspace they have
+            # left, or one already deleted, too.
+            if machine_id in box_workspace:
+                continue
+            served = set(
+                await tenants_of_cloud_machine(self.session_factory, machine_id)
             )
             outside = served - tenant_ids
             if outside and account:
                 refusals.append(
-                    "Your cloud box also serves a workspace you're not in, so "
+                    "Your cloud machine also serves a workspace you're not in, so "
                     "it can't be removed from here. Contact support to close "
                     "it down for that workspace first. Nothing has been "
                     "deleted yet."

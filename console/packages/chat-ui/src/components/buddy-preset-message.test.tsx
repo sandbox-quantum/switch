@@ -214,6 +214,8 @@ describe('BuddyPresetMessage', () => {
       namedUserIds: [],
       mentions: [],
       kickoff: null,
+      agentChange: null,
+      agentChangeSettled: null,
     });
 
     const host = stubChatHost({
@@ -241,6 +243,7 @@ describe('BuddyPresetMessage', () => {
           activities={[]}
           onReply={() => {}}
           entrance={NO_ENTRANCE}
+          direct={false}
         />
       </ChatHostProvider>
     );
