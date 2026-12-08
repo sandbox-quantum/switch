@@ -184,10 +184,17 @@ export function BuddySetupCards<B extends RemoteBridge>({
   services,
   agentId,
   agentName,
+  openOnBridgeId,
 }: {
   services: BuddySetupServices<B>;
   agentId: string;
   agentName: string;
+  /**
+   * A connection the person just linked their account on elsewhere and came
+   * back from: in `dialog` mode the walk-through opens on it once the link
+   * shows, as it would have had they linked in place. Null for none.
+   */
+  openOnBridgeId: string | null;
 }) {
   const queryClient = useQueryClient();
   const [picked, setPicked] = useState<BuddyPlatform | null>(null);
@@ -322,6 +329,19 @@ export function BuddySetupCards<B extends RemoteBridge>({
   };
 
   const walk = (app: BuddyPlatform) => setWalking(app);
+  const openedOn = useRef<string | null>(null);
+  useEffect(() => {
+    if (openOnBridgeId === null || openedOn.current === openOnBridgeId) return;
+    if (services.steps.kind !== 'dialog') return;
+    const bridge = bridgesQuery.data?.find((each) => each.id === openOnBridgeId);
+    if (!bridge || !BUDDY_PLATFORMS.includes(bridge.type as BuddyPlatform)) return;
+    if (!ids.identities?.some((identity) => identity.bridgeId === bridge.id)) return;
+    openedOn.current = openOnBridgeId;
+    const app = bridge.type as BuddyPlatform;
+    setPicked(app);
+    setChosenBridgeId(bridge.id);
+    setWalking(app);
+  }, [openOnBridgeId, services.steps.kind, bridgesQuery.data, ids.identities]);
   const openLink = (bridge: B) => {
     if (services.steps.kind === 'dialog') walk(bridge.type as BuddyPlatform);
     else services.steps.linkAccount(bridge);
@@ -343,6 +363,7 @@ export function BuddySetupCards<B extends RemoteBridge>({
     }
   };
 
+  // First in each of the layouts below, so it stays mounted as they change.
   const walkThrough =
     services.steps.kind === 'dialog' && walking !== null && walking === platform ? (
       <Dialog
@@ -390,16 +411,38 @@ export function BuddySetupCards<B extends RemoteBridge>({
   const pressed = (app: BuddyPlatform) =>
     platform === app && (picked !== null || (step.kind !== 'loading' && step.kind !== 'unknown'));
 
-  if (settled)
+  // Before anything is picked, the picker waits for the reads, so a channel
+  // already made never shows it on the way.
+  if (picked === null && !connectAnother && (step.kind === 'loading' || step.kind === 'resuming'))
     return (
       <div className="mt-4 flex flex-col gap-3" data-testid="buddy-setup-cards">
+        {walkThrough}
+        <StatusRow>
+          <Spinner size="sm" />
+          {step.kind === 'resuming' ? 'Finishing setup…' : 'Checking your messaging apps…'}
+        </StatusRow>
+      </div>
+    );
+
+  // The channel made, or talking to the buddy there: the picker and cards
+  // fold into one line, and open again for connecting another app.
+  if (settled || (doneRoomId !== null && !connectAnother))
+    return (
+      <div className="mt-4 flex flex-col gap-3" data-testid="buddy-setup-cards">
+        {walkThrough}
         <StatusRow>
           <CheckCircle2 className="size-4 shrink-0 text-foreground-success" />
-          <span className="min-w-0 flex-1">
-            <span className="font-semibold">{label} is set up.</span> You’re talking to {agentName}{' '}
-            there.
-          </span>
-          {doneRoomId && channelUrl && (
+          {settled ? (
+            <span className="min-w-0 flex-1">
+              <span className="font-semibold">{label} is set up.</span> You’re talking to{' '}
+              {agentName} there.
+            </span>
+          ) : (
+            <span className="min-w-0 flex-1 truncate text-foreground-success">
+              {roomQuery.data?.channelName ?? `Private ${label} channel`} ready
+            </span>
+          )}
+          {doneRoomId && channelUrl ? (
             <OpenChannel
               size="sm"
               label={label}
@@ -410,7 +453,13 @@ export function BuddySetupCards<B extends RemoteBridge>({
               }}
               onOpenInBrowser={() => told('opened_app')}
             />
-          )}
+          ) : doneRoomId && !settled ? (
+            <span className="text-foreground-muted">
+              {roomQuery.isPending
+                ? `Looking up the ${label} channel…`
+                : `Couldn’t get a link to the ${label} channel. Find it in ${label}.`}
+            </span>
+          ) : null}
           {(services.canConnect || anotherConnected) && (
             <Button
               size="sm"
@@ -425,8 +474,13 @@ export function BuddySetupCards<B extends RemoteBridge>({
             </Button>
           )}
         </StatusRow>
+        {doneRoomId && !settled && (
+          <div className="self-start rounded-full border bg-background-1 px-3 py-1 text-sm text-foreground-muted">
+            💡 <span className="font-semibold text-foreground">Private channel</span> — only you and{' '}
+            {agentName} can see it. Just reply, no @ needed.
+          </div>
+        )}
         {doneRoomId && roomQuery.data?.createdAt && services.createdSince(roomQuery.data.createdAt)}
-        {walkThrough}
       </div>
     );
 
@@ -460,6 +514,7 @@ export function BuddySetupCards<B extends RemoteBridge>({
 
   return (
     <div className="@container mt-4 flex flex-col gap-3" data-testid="buddy-setup-cards">
+      {walkThrough}
       <div className="flex items-center gap-2 font-semibold">
         Where does your team chat?
         {services.info}
@@ -772,7 +827,6 @@ export function BuddySetupCards<B extends RemoteBridge>({
           {roomQuery.data?.createdAt && services.createdSince(roomQuery.data.createdAt)}
         </>
       )}
-      {walkThrough}
     </div>
   );
 }

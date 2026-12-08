@@ -84,13 +84,13 @@ describe("YourAccountsSection", () => {
   it("goes back to where linking started, coming back from the app's link", () => {
     localStorage.setItem(
       "switch.link-started-from.b1",
-      JSON.stringify({ path: "/chats/agents/a1?chat=r1", at: Date.now() }),
+      JSON.stringify({ path: "/chats/agents/a1?chat=r1#end", at: Date.now() }),
     );
     const replace = vi.fn();
     vi.stubGlobal("location", { ...window.location, pathname: "/settings/messaging-apps", search: "?linked=b1", replace });
     try {
       section([slack], accounts([linkedIdentity({ id: "a1", external_username: "ada" })], []));
-      expect(replace).toHaveBeenCalledWith("/chats/agents/a1?chat=r1");
+      expect(replace).toHaveBeenCalledWith("/chats/agents/a1?chat=r1&linked=b1#end");
       expect(screen.queryByRole("dialog")).toBeNull();
     } finally {
       vi.unstubAllGlobals();

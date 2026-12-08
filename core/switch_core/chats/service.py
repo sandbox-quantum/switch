@@ -57,6 +57,7 @@ from switch_core.authz import (
 from switch_core.bridges.agent.protocol.agent_connections import AgentConnectionRegistry
 from switch_core.bridges.agent.registration_bootstrap import is_bootstrap_owner
 from switch_core.bridges.collaboration.models import BridgeOperationError
+from switch_core.channel_links import channel_web_url
 from switch_core.chats import MEMBER_CLIENT_TYPE, is_console_chat
 from switch_core.chats.stream_reads import StreamReads
 from switch_core.chats.views import (
@@ -97,7 +98,7 @@ from switch_core.db.stores.external_user_store import ExternalUserStore
 from switch_core.db.stores.media_store import MediaStore
 from switch_core.db.stores.message_store import MessageStore
 from switch_core.db.stores.room_role_store import RoomRoleStore
-from switch_core.db.stores.room_store import RoomStore
+from switch_core.db.stores.room_store import LINKED_CHANNEL_NAME_KEY, RoomStore
 from switch_core.db.stores.session_activity_store import (
     RETRYABLE_TURN_STATUSES,
     AgentSessionActivityStore,
@@ -147,6 +148,9 @@ from switch_core.trust.client import (
 if TYPE_CHECKING:
     from sqlalchemy.engine import CursorResult
 
+    from switch_core.bridges.collaboration.lifecycle_service import (
+        CollaborationBridgeLifecycleService,
+    )
     from switch_core.chats.signals import ChatSignals
     from switch_core.delivery.router import MessageRouter, Routed
 
@@ -251,6 +255,7 @@ class ChatService:
         user_store: UserStore,
         message_store: MessageStore,
         router: MessageRouter,
+        collab_lifecycle: CollaborationBridgeLifecycleService,
         media_store: MediaStore,
         usage_store: UsageStore,
         id_server_name: str,
@@ -289,6 +294,7 @@ class ChatService:
         self._user_store = user_store
         self._message_store = message_store
         self._router = router
+        self._collab_lifecycle = collab_lifecycle
         self._media_store = media_store
         self._usage_store = usage_store
         self._id_server_name = id_server_name
@@ -1768,6 +1774,7 @@ class ChatService:
         kind: Literal["group"] | None,
         bridge_id: str | None,
         resume_only: bool,
+        announce_room_id: str | None,
         description: str | None = None,
         instructions: str | None = None,
         group_id: str | None = None,
@@ -1797,6 +1804,10 @@ class ChatService:
         `resume_only` only finishes a create this request id already started;
         when it started none, nothing is made and the chat is 404.
 
+        `announce_room_id`, with a `bridge_id`, is the caller's direct chat
+        with the agent in Switch (switch-buddy's Welcome chat): once the
+        channel is made, the agent posts a link to it there.
+
         `description` and `instructions` are the room's own, as a room made
         on a messaging app takes them; none leaves the description naming who
         is in the chat. `group_id` files the room in a room group, which only
@@ -1825,6 +1836,12 @@ class ChatService:
                 422,
                 "BRIDGED_CHAT_NEEDS_ONE_AGENT",
                 "A chat on a bridge is a direct chat with one agent and nobody else.",
+            )
+        if announce_room_id is not None and bridge_id is None:
+            raise ChatError(
+                422,
+                "ANNOUNCE_NEEDS_BRIDGE",
+                "Only a chat on a bridge is announced in another chat.",
             )
         if greeting is not None:
             if len(agent_ids) != 1 or kind == "group":
@@ -1913,6 +1930,10 @@ class ChatService:
                     await self._require_tenant_member(session, tenant_id, member_id)
                     for member_id in member_user_ids
                 ]
+                if announce_room_id is not None:
+                    await self._require_announce_room(
+                        session, tenant_id, user, announce_room_id, agents[0].id
+                    )
                 if greeting is not None and agents[0].owner_id != user.id:
                     raise ChatError(
                         403,
@@ -2055,9 +2076,94 @@ class ChatService:
             emit_safely(
                 self._telemetry, "room_users_added", {"user_count": len(members)}
             )
+        if (
+            announce_room_id is not None
+            and cast("CursorResult[Any]", finished).rowcount == 1
+        ):
+            await self._announce_channel(
+                tenant_id, agents[0].id, announce_room_id, room, operation_id
+            )
         if len(agents) == 1:
             self._start_session(agents[0].id, room.id)
         return room
+
+    async def _require_announce_room(
+        self,
+        session: AsyncSession,
+        tenant_id: str,
+        user: User,
+        room_id: str,
+        agent_id: str,
+    ) -> None:
+        """The caller's own direct chat in Switch with the agent, or a refusal."""
+        room, _ = await self.require_member(session, tenant_id, user, room_id)
+        if (
+            room.channel_type != "direct"
+            or room.bridge_id is not None
+            or await self._room_store.get_agent_ids(session, room.id) != [agent_id]
+        ):
+            raise ChatError(
+                422,
+                "ANNOUNCE_ROOM_NOT_DIRECT",
+                "A new channel is announced only in your direct chat with its agent.",
+            )
+
+    async def _announce_channel(
+        self,
+        tenant_id: str,
+        agent_id: str,
+        announce_room_id: str,
+        room: Room,
+        operation_id: str,
+    ) -> None:
+        """The agent posts a link to the channel just made in `announce_room_id`.
+
+        The channel is made by then, so a failure here is logged rather than
+        failing the chat; keyed by the operation, so it is said once."""
+        assert room.bridge_id is not None  # only a bridged chat is announced
+        async with tenant_session(self.session_factory, tenant_id) as session:
+            channel = await session.get(Room, room.id)
+            bridge = await session.get(CollaborationBridge, room.bridge_id)
+        assert channel is not None and bridge is not None
+        platform = messaging_platforms.lookup(bridge.type)
+        label = platform.display_name if platform else bridge.display_name
+        name = (channel.metadata_ or {}).get(LINKED_CHANNEL_NAME_KEY)
+        url = await channel_web_url(self._collab_lifecycle, channel)
+        if url is None:
+            logger.warning(
+                "No web link to channel of room %s; announcing it without one",
+                channel.id,
+            )
+            body = (
+                f"Your private {label} channel is ready — find it in {label}, "
+                f"and let’s continue there."
+            )
+        else:
+            text = f"#{name}" if name else f"your private {label} channel"
+            body = f"Your private {label} channel is ready: [{text}]({url}) — let’s continue there."
+        try:
+            posted = await self._router.post_as_agent(
+                tenant_id,
+                agent_id,
+                announce_room_id,
+                body,
+                thread_root_id=None,
+                client_txn_id=f"handoff-announce:{operation_id}",
+            )
+        except Exception:
+            logger.exception(
+                "Could not announce channel of room %s in room %s",
+                channel.id,
+                announce_room_id,
+            )
+            return
+        if posted is None:
+            logger.warning(
+                "Agent %s is not in room %s; channel of room %s not announced there",
+                agent_id,
+                announce_room_id,
+                channel.id,
+            )
 
     @asynccontextmanager
     async def _provisioning_one_at_a_time(
