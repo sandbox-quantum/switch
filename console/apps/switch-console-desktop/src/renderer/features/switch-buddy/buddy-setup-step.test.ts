@@ -2,6 +2,7 @@ import type { ChatSummary } from '@switch-console/chat-ui/contracts/chats';
 import {
   buddyBridge,
   buddyHandedOffPlatform,
+  buddyHandoffSpace,
   buddyPlatform,
   buddyResumeBridges,
   buddySetupCardsEnabled,
@@ -13,13 +14,24 @@ import type { LinkedIdentity, RemoteBridge } from '@shared/core/switch-servers/s
 import { RpcError } from '@shared/lib/ipc/rpc-error';
 import { buddyHandoffRefusal } from './buddy-setup-step';
 
-const slack = { id: 'b-1', type: 'slack', status: 'active' } as RemoteBridge;
-const slack2 = { id: 'b-2', type: 'slack', status: 'active' } as RemoteBridge;
+const slack = {
+  id: 'b-1',
+  type: 'slack',
+  status: 'active',
+  channelCreationBlocker: null,
+} as RemoteBridge;
+const slack2 = { ...slack, id: 'b-2' } as RemoteBridge;
 const teams = {
   id: 'b-3',
   type: 'teams',
   status: 'active',
   directorySearchSupported: true,
+  channelCreationBlocker: null,
+} as RemoteBridge;
+// Switch is in no team on it yet, so it has no default team.
+const teamlessTeams = {
+  ...teams,
+  channelCreationBlocker: 'No default team is set for this Teams messaging app.',
 } as RemoteBridge;
 const telegram = {
   id: 'b-4',
@@ -27,7 +39,12 @@ const telegram = {
   status: 'active',
   directorySearchSupported: false,
 } as RemoteBridge;
-const discord = { id: 'b-5', type: 'discord', status: 'active' } as RemoteBridge;
+const discord = {
+  id: 'b-5',
+  type: 'discord',
+  status: 'active',
+  channelCreationBlocker: null,
+} as RemoteBridge;
 const linked = { bridgeId: 'b-1' } as LinkedIdentity;
 const linked2 = { bridgeId: 'b-2' } as LinkedIdentity;
 const handedOff = { roomId: 'r-2', channelType: 'direct', bridgeType: 'slack' } as ChatSummary;
@@ -128,20 +145,46 @@ describe('buddySetupStep', () => {
     expect(buddySetupStep({ ...member, bridges: null, failed: true })).toEqual({ kind: 'unknown' });
   });
 
-  it('walks Teams through connect and link to guidance, never a Slack hand-off', () => {
+  it('walks Teams through connect and link to opening its chat with the Switch app, on its own connection only', () => {
     const teamsBase = { ...base, platform: 'teams' as const, bridges: [slack] };
+    const linkedTeams = { bridgeId: 'b-3' } as LinkedIdentity;
     expect(buddySetupStep(teamsBase)).toEqual({ kind: 'connect', platform: 'teams' });
     expect(buddySetupStep({ ...teamsBase, bridges: [slack, teams] })).toEqual({
       kind: 'link',
       bridge: teams,
     });
     expect(
+      buddySetupStep({ ...teamsBase, bridges: [slack, teams], identities: [linkedTeams] })
+    ).toEqual({ kind: 'resuming' });
+    expect(
       buddySetupStep({
         ...teamsBase,
         bridges: [slack, teams],
-        identities: [{ bridgeId: 'b-3' } as LinkedIdentity],
+        identities: [linked, linkedTeams],
+        resumes: { 'b-1': handedOff, 'b-3': null },
       })
-    ).toEqual({ kind: 'guide', bridge: teams });
+    ).toEqual({ kind: 'create', bridge: teams });
+  });
+
+  it('guides Teams by invite while it has no default team, yet finds a hand-off already made', () => {
+    const teamless = {
+      ...base,
+      platform: 'teams' as const,
+      bridges: [teamlessTeams],
+      identities: [{ bridgeId: 'b-3' } as LinkedIdentity],
+    };
+    expect(buddySetupStep({ ...teamless, resumes: { 'b-3': null } })).toEqual({
+      kind: 'guide',
+      bridge: teamlessTeams,
+    });
+    const chat = { roomId: 'r-3', channelType: 'direct', bridgeType: 'teams' } as ChatSummary;
+    expect(buddySetupStep({ ...teamless, resumes: { 'b-3': chat } })).toEqual({
+      kind: 'done',
+      chat,
+    });
+    expect(buddySetupStep({ ...teamless, resumes: { 'b-3': 'failed' } })).toEqual({
+      kind: 'unknown',
+    });
   });
 
   it('walks Telegram through one checklist, linked or not, since it has no directory', () => {
@@ -217,15 +260,16 @@ describe('a platform with one connection linked and another not', () => {
     });
   });
 
-  it('guides Teams on the connection chosen, linked or not', () => {
+  it('follows the Teams connection chosen, linked or not', () => {
     const teams2 = { ...teams, id: 'b-6' } as RemoteBridge;
     const teamsMixed = {
       ...base,
       platform: 'teams' as const,
       bridges: [teams2, teams],
       identities: [{ bridgeId: 'b-3' } as LinkedIdentity],
+      resumes: { 'b-3': null },
     };
-    expect(buddySetupStep(teamsMixed)).toEqual({ kind: 'guide', bridge: teams });
+    expect(buddySetupStep(teamsMixed)).toEqual({ kind: 'create', bridge: teams });
     expect(buddySetupStep({ ...teamsMixed, chosenBridgeId: 'b-6' })).toEqual({
       kind: 'link',
       bridge: teams2,
@@ -250,7 +294,7 @@ describe('buddyBridge', () => {
 });
 
 describe('buddyResumeBridges', () => {
-  it('is the linked, active Slack and Discord connections', () => {
+  it('is the linked, active Slack, Discord and Teams connections, whether Teams has a default team or not', () => {
     expect(
       buddyResumeBridges(
         [slack, teams, discord, { ...slack2, status: 'error' }],
@@ -261,7 +305,21 @@ describe('buddyResumeBridges', () => {
           { bridgeId: 'b-5' } as LinkedIdentity,
         ]
       )
-    ).toEqual([slack, discord]);
+    ).toEqual([slack, teams, discord]);
+    expect(
+      buddyResumeBridges([teamlessTeams, telegram], [
+        { bridgeId: 'b-3' } as LinkedIdentity,
+        { bridgeId: 'b-4' } as LinkedIdentity,
+      ])
+    ).toEqual([teamlessTeams]);
+  });
+});
+
+describe('buddyHandoffSpace', () => {
+  it('is a chat with the Switch app on Teams, a private channel elsewhere', () => {
+    expect(buddyHandoffSpace('teams')).toBe('chat');
+    expect(buddyHandoffSpace('slack')).toBe('channel');
+    expect(buddyHandoffSpace('discord')).toBe('channel');
   });
 });
 

@@ -24,8 +24,29 @@ export type LinkedIdentity = { bridgeId: string; externalUserId: string };
 export const BUDDY_PLATFORMS = ['slack', 'teams', 'discord', 'telegram'] as const;
 export type BuddyPlatform = (typeof BUDDY_PLATFORMS)[number];
 
-/** The apps where the buddy makes the person a private channel; elsewhere they invite it themselves. */
-const CHANNEL_PLATFORMS: readonly string[] = ['slack', 'discord'];
+/**
+ * The apps where Switch opens the person a space with the buddy: a private
+ * channel on Slack and Discord, their chat with the Switch app on Teams (a bot
+ * cannot post in a Teams private channel until someone adds the app to it by
+ * hand). Elsewhere they invite the buddy themselves.
+ */
+const HANDOFF_PLATFORMS: readonly string[] = ['slack', 'discord', 'teams'];
+
+/**
+ * Whether Switch can open the person a space with the buddy on `bridge` now:
+ * an app it hands off on, on a connection that can make one (a Teams
+ * connection with no default team cannot yet).
+ */
+export function buddyHandsOffOn(bridge: RemoteBridge): boolean {
+  return HANDOFF_PLATFORMS.includes(bridge.type) && bridge.channelCreationBlocker === null;
+}
+
+/** What the hand-off opens on a platform: a private channel, or a chat with the Switch app (Teams). */
+export type BuddyHandoffSpace = 'channel' | 'chat';
+
+export function buddyHandoffSpace(bridgeType: string): BuddyHandoffSpace {
+  return bridgeType === 'teams' ? 'chat' : 'channel';
+}
 
 export type BuddySetupStep<B extends RemoteBridge = RemoteBridge> =
   | { kind: 'loading' }
@@ -63,14 +84,14 @@ export const REFUSAL_CODES: readonly string[] = ['ACCOUNTS_AMBIGUOUS', 'LINKED_A
 /** A hand-off resumed on one connection: its chat, null for none started, refused, or failed. */
 export type BuddyResume = ChatSummary | null | BuddyRefusal | 'failed';
 
-/** The active Slack and Discord connections the person has linked, where a hand-off could have been made. */
+/** The active Slack, Discord and Teams connections the person has linked, where a hand-off could have been made. */
 export function buddyResumeBridges<B extends RemoteBridge>(
   bridges: B[] | null,
   identities: LinkedIdentity[] | null
 ): B[] {
   return (bridges ?? []).filter(
     (bridge) =>
-      CHANNEL_PLATFORMS.includes(bridge.type) &&
+      HANDOFF_PLATFORMS.includes(bridge.type) &&
       bridge.status === 'active' &&
       identities?.some((identity) => identity.bridgeId === bridge.id)
   );
@@ -181,8 +202,11 @@ function isChat(resume: BuddyResume | undefined): resume is ChatSummary {
  * `resumes` is by bridge id, a bridge missing still being resumed. With no
  * connection chosen, every resume is waited for, so one already handed off wins.
  *
- * Only Slack and Discord get a channel made for them: elsewhere, once linked, they are
- * told how to bring the buddy into a chat themselves. A platform with no
+ * Slack and Discord get a channel made for them, and Teams their chat with the
+ * Switch app, once the connection can make one (no `channelCreationBlocker`,
+ * such as a Teams connection with no default team). Elsewhere, and until
+ * then, once linked, they are told how to bring the buddy into a chat
+ * themselves; a hand-off already made is still found. A platform with no
  * directory (Telegram) gets one checklist from saying hello to the bot to
  * talking to the buddy, linking included. Every platform waits for
  * the link, since the buddy answers only its owner; on one with no directory
@@ -219,7 +243,7 @@ export function buddySetupStep<B extends RemoteBridge>({
   if (bridge.directorySearchSupported === false) return { kind: 'checklist', bridge };
   if (!identities.some((identity) => identity.bridgeId === bridge.id))
     return { kind: 'link', bridge };
-  if (!CHANNEL_PLATFORMS.includes(platform)) return { kind: 'guide', bridge };
+  if (!HANDOFF_PLATFORMS.includes(platform)) return { kind: 'guide', bridge };
   if (bridge.id !== chosenBridgeId && !isChat(resumes[bridge.id])) {
     const results = buddyResumeBridges(bridges, identities)
       .filter((linked) => linked.type === platform)
@@ -230,7 +254,8 @@ export function buddySetupStep<B extends RemoteBridge>({
   const resume = resumes[bridge.id];
   if (resume === 'failed') return { kind: 'unknown' };
   if (resume === undefined) return { kind: 'resuming' };
-  if (resume === null) return { kind: 'create', bridge };
+  if (resume === null)
+    return buddyHandsOffOn(bridge) ? { kind: 'create', bridge } : { kind: 'guide', bridge };
   return isChat(resume)
     ? { kind: 'done', chat: resume }
     : { kind: 'refused', bridge, refusal: resume };
