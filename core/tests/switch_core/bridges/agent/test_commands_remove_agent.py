@@ -65,7 +65,13 @@ class _Harness:
         self.removed: list[tuple[str, list[str]]] = []
         users = {
             uid: SimpleNamespace(
-                id=uid, metadata_={}, role="admin" if uid in operators else "member"
+                id=uid,
+                # `user-alice` is "alice", alice@example.invalid: who a
+                # `!remove-user` in a room on no messaging app is matched to.
+                name=uid.removeprefix("user-"),
+                email=f"{uid.removeprefix('user-')}@example.invalid",
+                metadata_={},
+                role="admin" if uid in operators else "member",
             )
             for uid in (_ALICE, _BOB, _CAROL)
         }
