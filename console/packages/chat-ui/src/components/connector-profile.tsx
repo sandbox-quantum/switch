@@ -119,10 +119,8 @@ export function AppInReviewNotice({ vendor }: { vendor: string }) {
   return (
     <Alert variant="warning" data-testid="app-in-review">
       <TriangleAlert aria-hidden />
-      <AlertTitle className="font-medium">
-        {vendor} will warn that this app isn&apos;t verified
-      </AlertTitle>
-      <AlertDescription className="text-sm text-foreground">
+      <AlertTitle>{vendor} will warn that this app isn&apos;t verified</AlertTitle>
+      <AlertDescription>
         <div>{vendor} is still reviewing Switch&apos;s app. You can continue past the warning:</div>
         <ol className="mt-1.5 list-decimal space-y-0.5 pl-5">
           <li>
