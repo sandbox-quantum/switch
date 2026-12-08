@@ -26,6 +26,7 @@ import {
   GatewayError,
   giveMachineLogin,
   issueMachineEnrollment,
+  managementErrorCode,
   recheckMachineProvider,
   type ManagementController,
   managementErrorMessage,
@@ -156,6 +157,16 @@ function machinesOn(serverId: string): Promise<OwnedMachine[] | null> {
 }
 
 /** Runs a management call, giving a refusal Switch explains (a 4xx) in Switch's own words. */
+/** Why an agent can't start when its machine has no working login for its provider, and what to do. */
+export function notSignedInToStart(
+  code: 'provider_login_missing' | 'provider_login_expired',
+  names: { provider: string; machine: string }
+): string {
+  return code === 'provider_login_expired'
+    ? `${names.provider}'s sign-in on ${names.machine} has expired. Sign in again from ${names.machine}'s page, then start the agent.`
+    : `${names.provider} isn't signed in on ${names.machine}. Sign in from ${names.machine}'s page, then start the agent.`;
+}
+
 async function inSwitchsWords<T>(call: () => Promise<T>): Promise<T> {
   try {
     return await call();
@@ -511,10 +522,22 @@ export const managedAgentsController = createRPCController({
     serverId: string;
     agentId: string;
     desiredState: 'running' | 'stopped';
+    /** How to name its provider and machine when starting it is refused for want of a login. */
+    names?: { provider: string; machine: string };
   }): Promise<void> =>
-    withReachableServerWorkspaceSession(params.serverId, (server) =>
-      setManagedAgentDesiredState(server, params.agentId, params.desiredState)
-    ),
+    withReachableServerWorkspaceSession(params.serverId, async (server) => {
+      try {
+        await setManagedAgentDesiredState(server, params.agentId, params.desiredState);
+      } catch (error) {
+        const code = managementErrorCode(error);
+        if (
+          params.names &&
+          (code === 'provider_login_missing' || code === 'provider_login_expired')
+        )
+          throw new Error(notSignedInToStart(code, params.names));
+        throw error;
+      }
+    }),
 
   /** Deletes the agent: its machine stops it, and it is gone from Switch.
    * One call: Switch stops managing an agent it deletes, while stopping
