@@ -36,7 +36,8 @@ type EditedProposal = { from: RuleSuggestion; policy: AddressingPolicy | null };
 
 /**
  * "Who can talk to your agent" as a settings row: the agent's saved policy,
- * changed with {@link AddressingPolicyControl}.
+ * changed with {@link AddressingPolicyControl}. Someone who does not own the
+ * agent reads "Who can talk to this agent", in words about its owner.
  *
  * A rule an `agent-rule` link suggested (`suggestion`) is shown as a draft:
  * the saved policy with the rule added, written only when the person presses
@@ -48,12 +49,15 @@ export function AddressingPolicySetting({
   saved,
   host,
   readOnly,
+  ownedByViewer,
   suggestion,
   onSuggestionDone,
 }: {
   saved: AddressingPolicy | null;
   host: AddressingPolicyHost;
   readOnly: boolean;
+  /** The signed-in person owns the agent. */
+  ownedByViewer: boolean;
   suggestion: RuleSuggestionResult | null;
   onSuggestionDone: () => void;
 }) {
@@ -148,12 +152,13 @@ export function AddressingPolicySetting({
       <AddressingPolicyControl
         value={value}
         onChange={change}
+        ownedByViewer={ownedByViewer}
         inlineLabel={
           <span className="flex items-center gap-1.5 text-sm leading-snug font-medium">
-            Who can talk to your agent
+            {ownedByViewer ? 'Who can talk to your agent' : 'Who can talk to this agent'}
             <InfoTooltip
               label="More info about addressing"
-              content="Talking to an agent means an @mention or a targeted message. Only you, anyone in the agent's rooms, or whoever a rule admits."
+              content={`Talking to an agent means an @mention or a targeted message. Only ${ownedByViewer ? 'you' : 'its owner'}, anyone in the agent's rooms, or whoever a rule admits.`}
             />
           </span>
         }

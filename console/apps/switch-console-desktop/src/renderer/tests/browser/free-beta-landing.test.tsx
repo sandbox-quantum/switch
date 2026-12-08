@@ -65,7 +65,7 @@ vi.mock('@renderer/features/switch-servers/switch-servers-store', () => ({
 }));
 vi.mock('@renderer/features/workspaces/workspaces-store', async (importOriginal) => ({
   ...(await importOriginal<object>()),
-  workspacesStore: { idOnServerInScope: () => 'ws' },
+  workspacesStore: { idOnServerInScope: () => 'ws', onServer: () => [] },
 }));
 /** Where the window was sent: the buddy's chat unless the flow sent it Home. */
 const landing = vi.hoisted(() => ({ navigate: (_view: string): void => {} }));

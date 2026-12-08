@@ -12,7 +12,6 @@ import {
   login as apiLogin,
   logout as apiLogout,
   signUp as apiSignUp,
-  signOutEverywhere,
   switchTenant,
 } from "./api";
 import { type Capabilities, capabilitiesOf } from "./capabilities";
@@ -68,7 +67,6 @@ interface AuthState {
   login: (email: string, password: string) => Promise<void>;
   signUp: (input: { email: string; password: string; name: string | null }) => Promise<void>;
   logout: () => Promise<void>;
-  logoutEverywhere: () => Promise<void>;
   // Finishes a sign-out the server already made, such as deleting the
   // account: leaves for WorkOS when it says to, else shows sign-in.
   finishSignOut: (signedOut: SignedOut) => void;
@@ -363,7 +361,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [finishSignOut],
   );
   const logout = useCallback(() => signOutWith(apiLogout), [signOutWith]);
-  const logoutEverywhere = useCallback(() => signOutWith(signOutEverywhere), [signOutWith]);
 
   // A full reload rather than a state update: every page holds data fetched
   // for the workspace it was opened in, and none of it is valid in the next.
@@ -390,7 +387,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     login,
     signUp,
     logout,
-    logoutEverywhere,
     finishSignOut,
     switchTo,
   };

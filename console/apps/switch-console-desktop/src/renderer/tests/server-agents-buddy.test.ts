@@ -5,18 +5,41 @@ import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import { serverAgentsView } from '@renderer/features/switch-servers/server-agents-view';
+import { agentProviders } from '@shared/core/providers/agent-provider-registry';
+
+/** This computer's providers as its controller reports them: Claude Code ready or not. */
+const here = (claude: boolean) => [
+  {
+    id: 'm-here',
+    local: { kind: 'this-computer' },
+    providers: agentProviders().map(({ id }) => ({
+      provider: id,
+      ready: id === 'claude' && claude,
+      problem: id === 'claude' && claude ? null : 'not installed',
+      detail: null,
+      loginHelps: true,
+    })),
+  },
+];
 
 const state = vi.hoisted(() => ({
   offered: true,
   agents: [] as unknown[] | null | undefined,
+  machines: [] as unknown[],
   navigate: vi.fn(),
 }));
-vi.mock('@renderer/lib/ipc', () => ({ events: { on: () => () => {} }, rpc: {} }));
+vi.mock('@renderer/lib/ipc', () => ({
+  events: { on: () => () => {} },
+  rpc: {
+    embeddedController: { precheckProviders: () => {}, precheckedProviders: async () => null },
+  },
+}));
 vi.mock('@renderer/lib/hooks/useFeatureFlags', () => ({
   useFeatureFlags: () => ({ switch_buddy: state.offered, agent_management: true }),
 }));
 vi.mock('@renderer/features/managed-agents/use-managed-agents', () => ({
   useManagedAgents: () => ({ data: state.agents }),
+  useOwnedMachines: () => ({ data: state.machines }),
   withoutManaged: () => [],
   useMachineLabel: () => null,
 }));
@@ -51,11 +74,21 @@ describe('buddy setup on Your Agents', () => {
   it('shows the setup entry after the buddy is deleted', () => {
     state.offered = true;
     state.agents = [];
+    state.machines = here(false);
     const html = render();
     expect(html).toContain('Set up switch-buddy-viewer');
     expect(html).toContain('Not set up');
     expect(html).toContain('Connect an AI provider');
     expect(html).not.toContain('Running');
+  });
+
+  it('names the provider signed in on this computer instead of asking to connect one', () => {
+    state.offered = true;
+    state.agents = [];
+    state.machines = here(true);
+    const html = render();
+    expect(html).toContain('Claude Code is ready');
+    expect(html).not.toContain('Connect an AI provider');
   });
 
   it('opens buddy setup from the Set up button', async () => {

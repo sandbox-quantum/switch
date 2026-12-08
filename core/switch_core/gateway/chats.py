@@ -319,16 +319,11 @@ async def _summaries(
     """The rooms' summaries, read in a fixed number of queries."""
     if not rooms:
         return []
-    administers = await service.administers(session, tenant_id, user)
     return await chat_summaries(
         session,
         rooms,
         viewer_id=user.id,
-        can_manage={
-            room.id: administers
-            or (room.owner_id is not None and room.owner_id == user.id)
-            for room in rooms
-        },
+        can_manage={room.id: service.can_manage(user, room) for room in rooms},
     )
 
 

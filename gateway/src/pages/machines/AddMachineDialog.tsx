@@ -132,7 +132,7 @@ export default function AddMachineDialog({
           {step === "name" ? (
             <>
               <DialogContentText>
-                Add a computer, server or VM to run your agents on. Your devices connect to
+                Add a computer or VM to run your agents on. Your devices connect to
                 Switch via the agent controller CLI.
               </DialogContentText>
               <TextField

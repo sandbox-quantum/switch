@@ -6,10 +6,12 @@ import type { AgentSummary, Member, RoomSummary, Session } from "../../data/api"
 import { useAuth } from "../../data/AuthContext";
 import { capabilitiesOf } from "../../data/capabilities";
 import { AGENT_MANAGEMENT, ALL_OFF, type FeatureFlags, HOSTED_AGENTS } from "../../data/featureFlags";
+import { report } from "../../telemetry/report";
 import WebChatHost from "../chats/WebChatHost";
 import OverviewPage from "./OverviewPage";
 
 vi.mock("../../data/AuthContext", () => ({ useAuth: vi.fn() }));
+vi.mock("../../telemetry/report");
 
 const chatsClient = vi.hoisted(() => ({
   listChats: vi.fn(async () => []),
@@ -242,6 +244,13 @@ describe("OverviewPage where the dashboard has chats", () => {
   const buddy = { agent_id: "buddy1", name: "switch-buddy-ada", template: null };
   let fetched: string[] = [];
 
+  /** An answer that never comes. */
+  const HANG = Symbol("hang");
+  /** A refusal with this status. */
+  class Refused {
+    constructor(readonly status: number) {}
+  }
+
   /** The workspace's lists as `routes` answers them; the live chat feeds stay open. */
   function serve(routes: Record<string, unknown>) {
     fetched = [];
@@ -252,7 +261,10 @@ describe("OverviewPage where the dashboard has chats", () => {
         fetched.push(path);
         if (path.endsWith("/events")) return new Promise<Response>(() => {});
         if (!(path in routes)) return new Response(JSON.stringify({ detail: `unmocked ${path}` }), { status: 404 });
-        return new Response(JSON.stringify(routes[path]), { status: 200 });
+        const body = routes[path];
+        if (body === HANG) return new Promise<Response>(() => {});
+        if (body instanceof Refused) return new Response(JSON.stringify({ detail: "Switch is down." }), { status: body.status });
+        return new Response(JSON.stringify(body), { status: 200 });
       }),
     );
   }
@@ -333,7 +345,7 @@ describe("OverviewPage where the dashboard has chats", () => {
 
     fireEvent.click(await screen.findByRole("button", { name: "Connect to AI" }));
 
-    expect(screen.getByTestId("where").textContent).toBe("/get-started");
+    expect(screen.getByTestId("where").textContent).toBe("/get-started?from=pending");
   });
 
   it("offers no way to set one up where the server has no cloud machines", async () => {
@@ -343,5 +355,175 @@ describe("OverviewPage where the dashboard has chats", () => {
 
     const connect = (await screen.findByRole("button", { name: "Connect to AI" })) as HTMLButtonElement;
     expect(connect.disabled).toBe(true);
+  });
+
+  describe("with no switch-buddy yet, and what their Switch Cloud device reports", () => {
+    const providers = { providers: [{ id: "codex", label: "Codex" }, { id: "claude", label: "Claude Code" }] };
+    const machines = { available: true, machines: [{ id: "m1", controller_id: "c1" }] };
+    const signedInTo = (...ids: string[]) => [
+      {
+        id: "c1",
+        name: "Switch Cloud",
+        state: "online",
+        status: {
+          providers: ["codex", "claude"].map((provider) => ({
+            provider,
+            installed: true,
+            version: "1.0.0",
+            auth: ids.includes(provider) ? "ok" : "missing",
+            auth_source: "sealed",
+            checked_at: "2026-12-01T00:00:00Z",
+          })),
+        },
+      },
+    ];
+    const reported = () => vi.mocked(report).mock.calls.filter(([name]) => name === "home_action").map(([, p]) => p);
+
+    /** Lets every read in flight answer, so a later answer cannot change what is shown. */
+    async function settle(path: string) {
+      await waitFor(() => expect(fetched).toContain(path));
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+
+    afterEach(() => vi.useRealTimers());
+
+    /** Lets refused reads run out of react-query's retries (three, 1 s, 2 s and 4 s apart).
+     * The clock is to be faked before the page is rendered (`fakeRetryClock`). */
+    async function afterRetries() {
+      for (let step = 0; step < 20; step++) await vi.advanceTimersByTimeAsync(500);
+    }
+
+    /** Fakes only the timers react-query retries on; the animations keep their own clock. */
+    const fakeRetryClock = () => vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["setTimeout", "clearTimeout"] });
+
+    /** Home offers to connect an AI provider, leading to Get started without one. */
+    async function offersToConnect() {
+      expect(screen.getByText("Connect to an AI provider to get started")).toBeTruthy();
+      expect(screen.queryByText(/Start switch-buddy with/)).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Connect to AI" }));
+      expect(screen.getByTestId("where").textContent).toBe("/get-started?from=pending");
+      expect(reported()).toEqual([{ action: "connect_ai", chip: "none" }]);
+    }
+
+    it("offers to start it with the provider signed in there, in one click", async () => {
+      signedInAs("member", withChats);
+      serve({
+        "/management/agents": [],
+        "/hosted-machines": machines,
+        "/management/controllers": signedInTo("claude"),
+        "/management/providers": providers,
+      });
+      renderHome();
+
+      expect(await screen.findByText("Start switch-buddy with Claude Code")).toBeTruthy();
+      expect(screen.queryByText("Connect to an AI provider to get started")).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Start" }));
+
+      expect(screen.getByTestId("where").textContent).toBe("/get-started?from=pending&start=claude");
+      expect(reported()).toEqual([{ action: "start_buddy", chip: "none" }]);
+    });
+
+    it("offers to connect one when none is signed in there", async () => {
+      signedInAs("member", withChats);
+      serve({
+        "/management/agents": [],
+        "/hosted-machines": machines,
+        "/management/controllers": signedInTo(),
+        "/management/providers": providers,
+      });
+      renderHome();
+      await screen.findByRole("button", { name: "Connect to AI" });
+      await settle("/management/providers");
+
+      await offersToConnect();
+    });
+
+    it("offers to connect one when they have no Switch Cloud device", async () => {
+      signedInAs("member", withChats);
+      serve({ "/management/agents": [], "/hosted-machines": { available: true, machines: [] } });
+      renderHome();
+      await screen.findByRole("button", { name: "Connect to AI" });
+      await settle("/hosted-machines");
+
+      await offersToConnect();
+    });
+
+    it("offers to connect one, never guessing a provider, when the device cannot be read", async () => {
+      signedInAs("member", withChats);
+      serve({
+        "/management/agents": [],
+        "/hosted-machines": new Refused(503),
+        "/management/controllers": signedInTo("claude"),
+        "/management/providers": providers,
+      });
+      fakeRetryClock();
+      renderHome();
+      await screen.findByRole("button", { name: "Connect to AI" });
+      await afterRetries();
+      expect(fetched.filter((each) => each === "/hosted-machines")).toHaveLength(4);
+
+      await offersToConnect();
+    });
+
+    it("offers to connect one when the device has not reported yet", async () => {
+      signedInAs("member", withChats);
+      serve({
+        "/management/agents": [],
+        "/hosted-machines": machines,
+        "/management/controllers": [{ id: "c1", name: "Switch Cloud", state: "offline", status: null }],
+        "/management/providers": providers,
+      });
+      renderHome();
+      await screen.findByRole("button", { name: "Connect to AI" });
+      await settle("/management/providers");
+
+      await offersToConnect();
+    });
+
+    it("offers to connect one while the device is still being read", async () => {
+      signedInAs("member", withChats);
+      serve({ "/management/agents": [], "/hosted-machines": HANG });
+      renderHome();
+      await screen.findByRole("button", { name: "Connect to AI" });
+      await settle("/hosted-machines");
+
+      await offersToConnect();
+    });
+
+    it("offers no start, and says why, when their agents cannot be read", async () => {
+      signedInAs("member", withChats);
+      serve({
+        "/management/agents": new Refused(503),
+        "/hosted-machines": machines,
+        "/management/controllers": signedInTo("claude"),
+        "/management/providers": providers,
+      });
+      fakeRetryClock();
+      renderHome();
+
+      await afterRetries();
+      expect(await screen.findByText(/Couldn't look for your switch-buddy/)).toBeTruthy();
+      await settle("/management/providers");
+      expect(screen.queryByText(/Start switch-buddy with/)).toBeNull();
+      expect(screen.getByRole("button", { name: "Connect to AI" })).toBeTruthy();
+    });
+
+    it("asks switch-buddy once it exists, even with a provider signed in", async () => {
+      signedInAs("member", withChats);
+      serve({
+        "/management/agents": [buddy],
+        "/agents": [],
+        "/rooms": [],
+        "/collaborations": [],
+        "/hosted-machines": machines,
+        "/management/controllers": signedInTo("claude"),
+        "/management/providers": providers,
+      });
+      renderHome();
+
+      expect(await screen.findByRole("textbox", { name: "Ask switch-buddy anything" })).toBeTruthy();
+      expect(screen.queryByText(/Start switch-buddy with/)).toBeNull();
+      expect(screen.queryByRole("button", { name: "Connect to AI" })).toBeNull();
+    });
   });
 });

@@ -170,7 +170,7 @@ export type RendererTelemetryEvents = {
    * message.
    */
   home_action: {
-    action: 'chip' | 'connect_ai' | 'message';
+    action: 'chip' | 'connect_ai' | 'start_buddy' | 'message';
     chip:
       | 'connect_chat_app'
       | 'first_agent'

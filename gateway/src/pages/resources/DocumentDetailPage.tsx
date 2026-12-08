@@ -77,7 +77,7 @@ export default function DocumentDetailPage() {
           whose={
             doc.scope === "room"
               ? "This is a room's own document, so it is changed in its room, not here."
-              : ownerCanChange("document", doc.owner_id, doc.owner_name)
+              : ownerCanChange("document", doc.owner_id, doc.owner_name, doc.owner_in_workspace)
           }
         />
       )}

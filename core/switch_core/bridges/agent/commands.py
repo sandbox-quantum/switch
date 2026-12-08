@@ -596,8 +596,9 @@ async def _manages_room(
     sender: str,
     command: str,
 ) -> bool:
-    """Whether the Switch user behind `sender` owns the room or administers
-    the tenant. `command` names the chat command in the admin audit record."""
+    """Whether the Switch user behind `sender` owns the room or is the
+    operator; administering the workspace is not enough. `command` names the
+    chat command in the operator's audit record."""
     principal = await client._addressing.resolve_sender(session, sender)
     if principal is None or principal.kind != "user":
         return False
@@ -607,14 +608,18 @@ async def _manages_room(
         if room is not None and room.owner_id == user_id:
             return True
         user = await session.get(User, user_id)
-        if user is not None and await administers_on_record(
-            session,
-            client.session_factory,
-            users,
-            user,
-            target_type="room",
-            target_id=room_id,
-            details={"event": "chat_command", "command": command},
+        if (
+            user is not None
+            and user.role == "admin"
+            and await administers_on_record(
+                session,
+                client.session_factory,
+                users,
+                user,
+                target_type="room",
+                target_id=room_id,
+                details={"event": "chat_command", "command": command},
+            )
         ):
             return True
     return False
@@ -1643,8 +1648,8 @@ async def _cmd_add_room_admin(
     event: CommandEvent,
     _is_direct: bool,
 ) -> None:
-    """Make someone in the room a room admin: the room's owner or a workspace
-    admin (`room_admins`)."""
+    """Make someone in the room a room admin: the room's owner
+    (`room_admins`)."""
     await _change_room_admins(client, room, event, add=True)
 
 
@@ -1654,8 +1659,8 @@ async def _cmd_remove_room_admin(
     event: CommandEvent,
     _is_direct: bool,
 ) -> None:
-    """Take someone off the room's room admins: the room's owner or a
-    workspace admin, or a room admin stepping down."""
+    """Take someone off the room's room admins: the room's owner, or a room
+    admin stepping down."""
     await _change_room_admins(client, room, event, add=False)
 
 
@@ -1773,7 +1778,7 @@ async def _cmd_list_room_admins(
     lines = [
         f"**Owner:** {owner}"
         if owner
-        else "**Owner:** nobody (only workspace admins can change this room)"
+        else "**Owner:** nobody (only the server's operator can change this room)"
     ]
     if admins:
         lines.append("**Room admins:**")
@@ -1925,7 +1930,7 @@ async def _cmd_remove_user(
     _is_direct: bool,
 ) -> None:
     """Take people out of the room and its channel: the room's owner or a
-    workspace admin, as for removing anyone (`room_policy`). Never in a direct
+    room admin, as for removing anyone (`room_policy`). Never in a direct
     or group conversation, whose platform fixes who is in it."""
     meta = await client._resolve_room_meta(room.room_id)
     if meta is None:
@@ -2030,8 +2035,9 @@ async def _room_decision(
     agent's owner. `target` is the agent the command acts on, if any: a
     person owning it may always; an agent whose owner owns it may only if it is
     that agent, takes requests from it, or the agent can manage agents, since its
-    owner's "only me" was a choice. Being a workspace admin is asked last,
-    and recorded, only when nothing else lets them.
+    owner's "only me" was a choice. Being the operator is asked last, and
+    recorded, only when nothing else lets them; administering the workspace
+    is not asked at all.
     """
     row = await session.get(Room, room_id)
     if row is None:
@@ -2093,28 +2099,36 @@ async def _room_decision(
         )
 
     for user_id in user_ids:
-        decision = decide(Principal(user_id, False))
+        decision = decide(Principal(user_id, is_admin=False, is_operator=False))
         if decision.allowed:
             return decision
         # Whether they are a room admin is asked only when it would let them.
-        as_admin = decide(Principal(user_id, False), room_admin=True)
+        as_admin = decide(
+            Principal(user_id, is_admin=False, is_operator=False), room_admin=True
+        )
         if as_admin.allowed and await room_admins.is_room_admin(
             session, host._room_store, room_id, user_id
         ):
             return as_admin
     for user_id in user_ids if owner_rights else []:
         user = await session.get(User, user_id)
-        if user is not None and await administers_on_record(
-            session,
-            host.session_factory,
-            UserStore(),
-            user,
-            target_type="room",
-            target_id=room_id,
-            details={"event": "chat_command", "command": command},
+        if (
+            user is not None
+            and user.role == "admin"
+            and await administers_on_record(
+                session,
+                host.session_factory,
+                UserStore(),
+                user,
+                target_type="room",
+                target_id=room_id,
+                details={"event": "chat_command", "command": command},
+            )
         ):
-            return decide(Principal(user_id, True))
-    decision = decide(Principal(user_ids[0] if user_ids else None, False))
+            return decide(Principal(user_id, is_admin=True, is_operator=True))
+    decision = decide(
+        Principal(user_ids[0] if user_ids else None, is_admin=False, is_operator=False)
+    )
     if decision.allowed or user_ids or (sender is not None and sender.kind != "user"):
         return decision
     return RoomDecision(False, f"{decision.reason} {LINK_YOUR_ACCOUNT}")
@@ -2184,13 +2198,20 @@ async def _sender_account(
 
 
 async def _manage_authority(
-    host: CommandConsumer, session: AsyncSession, event: CommandEvent, agent: Agent
+    host: CommandConsumer,
+    session: AsyncSession,
+    event: CommandEvent,
+    agent: Agent,
+    *,
+    deleting: bool,
 ) -> _Authority:
-    """Whether this command's sender may rename or delete `agent`.
+    """Whether this command's sender may rename `agent`, or delete it when
+    `deleting`.
 
-    The same rule as the gateway: the agent's owner, or an admin of the
-    workspace. The sender is a person — from a chat account they linked, or
-    signed in to Switch Console — resolved the same way `!agent-change` does.
+    The same rule as the gateway: renaming is the agent's owner's or the
+    operator's; deleting is also a workspace admin's (`authz.can_oversee`).
+    The sender is a person — from a chat account they linked, or signed in to
+    Switch Console — resolved the same way `!agent-change` does.
     An unlinked chat account cannot be told apart from anyone else, so it is
     refused with what to do about it; an agent or system sender is always
     refused.
@@ -2214,7 +2235,9 @@ async def _manage_authority(
         user = await host._user_store.get(session, user_id)
         if user is None:
             continue
-        if user.id == agent.owner_id or await administers_on_record(
+        if user.id == agent.owner_id:
+            return _Authority(user.id, None)
+        if (deleting or user.role == "admin") and await administers_on_record(
             session,
             host.session_factory,
             host._user_store,
@@ -2224,9 +2247,11 @@ async def _manage_authority(
             details={"event": "chat_command", "command": "manage_agent"},
         ):
             return _Authority(user.id, None)
-    return _Authority(
-        None, "Only the agent's owner or a workspace admin can rename or delete it."
-    )
+    if deleting:
+        return _Authority(
+            None, "Only the agent's owner or a workspace admin can delete it."
+        )
+    return _Authority(None, "Only the agent's owner can rename it.")
 
 
 async def _cmd_link_account(
@@ -2326,7 +2351,9 @@ async def _cmd_rename_agent(
                 f"No agent named `{old}`. Run `!list-switch-agents` to see registered agents.",
             )
             return
-        refusal = (await _manage_authority(host, session, event, agent)).refusal
+        refusal = (
+            await _manage_authority(host, session, event, agent, deleting=False)
+        ).refusal
         agent_id, old_name, old_label = agent.id, agent.name, agent.display_name
         # Not held across the rename, which opens its own sessions and calls
         # every bridge.
@@ -2404,7 +2431,7 @@ async def _cmd_delete_agent(
                 f"No agent named `{name}`. Run `!list-switch-agents` to see registered agents.",
             )
             return
-        authority = await _manage_authority(host, session, event, agent)
+        authority = await _manage_authority(host, session, event, agent, deleting=True)
         agent_id, agent_name = agent.id, agent.name
         label = agent_label_with_identifier(agent.display_name, agent.name)
         other_rooms = [
@@ -3322,8 +3349,8 @@ COMMANDS: list[Command] = [
         "(a reply in an agent's thread, or the next message after its answer, "
         "reaches it), `mentions` (only messages that tag an agent), "
         "`one-agent @agent` (every message goes to that agent) or `default` "
-        "(the workspace's default). Changing it is for the room's owner or an "
-        "admin. Usage: `!routing`, or `!routing auto|follow-ups|mentions|"
+        "(the workspace's default). Changing it is for the room's owner or a "
+        "room admin. Usage: `!routing`, or `!routing auto|follow-ups|mentions|"
         "one-agent @agent|default`.",
         _cmd_routing,
         args_spec=(
@@ -3339,7 +3366,7 @@ COMMANDS: list[Command] = [
     Command(
         "follow-ups",
         "Set this room's routing to Follow-ups (`on`) or Mentions only (`off`). "
-        "Changing it is for the room's owner or an admin. Usage: `!follow-ups on`, "
+        "Changing it is for the room's owner or a room admin. Usage: `!follow-ups on`, "
         "`!follow-ups off`, or `!follow-ups`.",
         _cmd_follow_ups,
         args_spec=(CommandArg("state", "on or off", required=False),),
@@ -3352,7 +3379,7 @@ COMMANDS: list[Command] = [
         "to Follow-ups (`off`). Usage: `!auto-route on`, `!auto-route off`, "
         "`!auto-route`, or `!auto-route fallback @agent|off` for the agent that "
         "gets them while the decision service is failing. Changing it is for "
-        "the room's owner or an admin.",
+        "the room's owner or a room admin.",
         _cmd_auto_route,
         args_spec=(
             CommandArg("state", "on, off, or fallback @agent|off", required=False),
@@ -3362,7 +3389,7 @@ COMMANDS: list[Command] = [
     Command(
         "assign-agent",
         "Set this room's routing to One agent: every message goes to that "
-        "agent unless it mentions someone else. Room owner or admin only. "
+        "agent unless it mentions someone else. Room owner or room admin only. "
         "Usage: `!assign-agent @agent-name`, "
         "or `!assign-agent` to see the room's routing.",
         _cmd_assign_agent,
@@ -3377,7 +3404,7 @@ COMMANDS: list[Command] = [
     Command(
         "unassign-agent",
         "Return a One agent room to the workspace's default routing. Room owner "
-        "or admin only. Usage: `!unassign-agent`.",
+        "or room admin only. Usage: `!unassign-agent`.",
         _cmd_unassign_agent,
         admin_owned=True,
         managers_only=True,
@@ -3385,7 +3412,7 @@ COMMANDS: list[Command] = [
     Command(
         "add-room-admin",
         "Make someone in this room a room admin, who can change it as its owner "
-        "does: the room's owner or a workspace admin. "
+        "does: the room's owner. "
         "Usage: `!add-room-admin @person`.",
         _cmd_add_room_admin,
         args_spec=(
@@ -3396,8 +3423,8 @@ COMMANDS: list[Command] = [
     ),
     Command(
         "remove-room-admin",
-        "Take someone off this room's room admins: the room's owner or a "
-        "workspace admin, or a room admin stepping down. "
+        "Take someone off this room's room admins: the room's owner, or a "
+        "room admin stepping down. "
         "Usage: `!remove-room-admin @person`.",
         _cmd_remove_room_admin,
         args_spec=(CommandArg("person", "The room admin to take off", required=True),),
@@ -3413,7 +3440,7 @@ COMMANDS: list[Command] = [
     ),
     Command(
         "set-alias",
-        "Give an agent a room alias: the room's owner or an admin, or the "
+        "Give an agent a room alias: the room's owner or a room admin, or the "
         "agent's own owner. Usage: `!set-alias @agent-name @alias`.",
         _cmd_set_alias,
         args_spec=(
@@ -3429,7 +3456,7 @@ COMMANDS: list[Command] = [
     ),
     Command(
         "remove-alias",
-        "Remove a room alias: the room's owner or an admin, or the agent's own "
+        "Remove a room alias: the room's owner or a room admin, or the agent's own "
         "owner. Usage: `!remove-alias @alias` (or `@agent-name`).",
         _cmd_remove_alias,
         args_spec=(
@@ -3455,7 +3482,7 @@ COMMANDS: list[Command] = [
     ),
     Command(
         "remove-agent",
-        "Remove an agent from this room: the room's owner or an admin, or the "
+        "Remove an agent from this room: the room's owner or a room admin, or the "
         "agent's own owner. Usage: `!remove-agent @agent-name`.",
         _cmd_remove_agent,
         args_spec=(
@@ -3471,7 +3498,7 @@ COMMANDS: list[Command] = [
     Command(
         "remove-user",
         "Remove a person from this room and its channel: the room's owner or "
-        "an admin. Usage: `!remove-user @username`.",
+        "a room admin. Usage: `!remove-user @username`.",
         _cmd_remove_user,
         args_spec=(
             CommandArg(
@@ -3515,7 +3542,7 @@ COMMANDS: list[Command] = [
     ),
     Command(
         "rename-agent",
-        "Rename an agent, and its display name with it. Owner or admin only. "
+        "Rename an agent, and its display name with it. Its owner only. "
         "Usage: `!rename-agent @agent new-name [Display Name]`.",
         _cmd_rename_agent,
         args_spec=(
@@ -3534,7 +3561,8 @@ COMMANDS: list[Command] = [
     ),
     Command(
         "delete-agent",
-        "Delete an agent everywhere, after a confirmation. Owner or admin only. "
+        "Delete an agent everywhere, after a confirmation. Its owner or a "
+        "workspace admin only. "
         "Usage: `!delete-agent @agent`, then `!delete-agent @agent confirm`.",
         _cmd_delete_agent,
         args_spec=(

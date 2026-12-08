@@ -10,6 +10,7 @@ import asyncio
 import hashlib
 import secrets
 from collections.abc import AsyncIterator, Iterator
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
@@ -19,14 +20,22 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.bridges.agent.operations import context as op_context
+from switch_core.bridges.agent.operations.callctx import (
+    CallContext,
+    CallerSession,
+    call_context,
+)
+from switch_core.bridges.agent.operations.workspace_invites import invite_to_workspace
 from switch_core.bridges.agent.protocol.agent_detail import addressing_policy_for
 from switch_core.db.models import (
     TENANT_ZERO_ID,
     Agent,
+    AgentSessionActivityItem,
     ApiKey,
     AuditEvent,
     Client,
     Invitation,
+    Message,
     Organization,
     OrganizationMember,
     Tenant,
@@ -35,7 +44,10 @@ from switch_core.db.models import (
 )
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.invitation_store import InvitationStore
+from switch_core.db.stores.message_store import MessageStore
 from switch_core.gateway.invite_mail import InviteEmail, InviteEmailFailed
+from switch_core.tenant_context import tenant_scope
+from tests.routing import make_room
 from tests.switch_core.management.harness import (
     Harness,
     add_member,
@@ -685,3 +697,214 @@ async def test_a_workspace_link_cant_be_kept_to_domains(
     assert response.status_code == 400, response.text
     assert "can't be limited to e-mail domains" in response.text
     assert await _invitations(harness) == []
+
+
+# ── Who asked: the turn the call is made from ────────────────────────────────
+
+
+async def _member_client(harness: Harness, user: User) -> str:
+    """`user` speaking in person in Switch: their member client's mxid."""
+    mxid = f"@member-{user.name}-{secrets.token_hex(3)}:test"
+    async with harness.session_factory() as session:
+        session.add(
+            Client(
+                type="member",
+                transport_user_id=mxid,
+                display_name=user.name,
+                user_id=user.id,
+            )
+        )
+        await session.commit()
+    return mxid
+
+
+async def _said(harness: Harness, room_id: str, sender: str) -> str:
+    event_id = f"$evt-{secrets.token_hex(6)}"
+    async with tenant_session(harness.session_factory, TENANT_ZERO_ID) as session:
+        await MessageStore().create(
+            session,
+            Message(
+                room_id=room_id,
+                transport_event_id=event_id,
+                sender_id=sender,
+                event_type="m.room.message",
+                msgtype="m.text",
+                body="invite them",
+                content={"msgtype": "m.text", "body": "invite them"},
+            ),
+            [],
+        )
+        await session.commit()
+    return event_id
+
+
+async def _turn_under_way(
+    harness: Harness,
+    agent_id: str,
+    session_id: str,
+    room_id: str,
+    asked: str,
+    *steered: str,
+    status: str = "running",
+) -> None:
+    now = datetime.now(UTC)
+    async with tenant_session(harness.session_factory, TENANT_ZERO_ID) as session:
+        for item_id, kind, message_id in [
+            ("turn", "turn", asked),
+            *[(f"user-{i}", "user-message", m) for i, m in enumerate(steered)],
+        ]:
+            session.add(
+                AgentSessionActivityItem(
+                    tenant_id=TENANT_ZERO_ID,
+                    agent_id=agent_id,
+                    session_id=session_id,
+                    turn_id="turn-1",
+                    item_id=item_id,
+                    kind=kind,
+                    revision=1,
+                    status=status if kind == "turn" else "completed",
+                    title="",
+                    text="",
+                    room_id=room_id,
+                    message_id=message_id,
+                    delivery="steered" if kind == "user-message" else None,
+                    occurred_at=now,
+                )
+            )
+        await session.commit()
+
+
+async def _invite_from(
+    agent_id: str, caller: CallerSession | None, **args: Any
+) -> dict[str, Any]:
+    with (
+        tenant_scope(TENANT_ZERO_ID),
+        call_context(CallContext(agent_id=agent_id, session_key=None, session=caller)),
+    ):
+        return await invite_to_workspace(**args)
+
+
+def _session(session_id: str, room_id: str) -> CallerSession:
+    return CallerSession(
+        id=session_id, host_id="", epoch="", room_id=room_id, placed_by_controller=False
+    )
+
+
+def _controller(room_id: str | None) -> CallerSession:
+    return CallerSession(
+        id="holder-1", host_id="", epoch="", room_id=room_id, placed_by_controller=True
+    )
+
+
+async def test_an_agent_others_may_address_invites_when_its_owner_asked(
+    harness: Harness,
+) -> None:
+    """The request is the owner's own, so who else may address the agent
+    doesn't matter."""
+    agent_id, _key, ada = await _admins_buddy(harness, addressing="anyone")
+    room = await make_room(harness.session_factory)
+    asked = await _said(harness, room.id, await _member_client(harness, ada))
+    await _turn_under_way(harness, agent_id, "s-1", room.id, asked)
+
+    result = await _invite_from(agent_id, _session("s-1", room.id), uses=2)
+
+    assert result["uses_remaining"] == 2
+    assert len(await _invitations(harness)) == 1
+
+
+async def test_someone_elses_request_is_refused_even_where_they_may_address_it(
+    harness: Harness,
+) -> None:
+    agent_id, _key, _ada = await _admins_buddy(harness, addressing="anyone")
+    bob = await _person(harness, "bob", admin=False)
+    room = await make_room(harness.session_factory)
+    asked = await _said(harness, room.id, await _member_client(harness, bob))
+    await _turn_under_way(harness, agent_id, "s-1", room.id, asked)
+
+    with pytest.raises(PermissionError, match="this request isn't only theirs"):
+        await _invite_from(agent_id, _session("s-1", room.id))
+    assert await _invitations(harness) == []
+
+
+async def test_a_message_steered_into_the_owners_turn_by_someone_else_refuses_it(
+    harness: Harness,
+) -> None:
+    """Security: a stranger's message sent into the owner's turn while it
+    runs could be what asked."""
+    agent_id, _key, ada = await _admins_buddy(harness, addressing="anyone")
+    bob = await _person(harness, "bob", admin=False)
+    room = await make_room(harness.session_factory)
+    asked = await _said(harness, room.id, await _member_client(harness, ada))
+    steered = await _said(harness, room.id, await _member_client(harness, bob))
+    await _turn_under_way(harness, agent_id, "s-1", room.id, asked, steered)
+
+    with pytest.raises(PermissionError, match="isn't only theirs"):
+        await _invite_from(agent_id, _session("s-1", room.id))
+
+
+async def test_someone_elses_request_is_refused_even_for_an_owner_only_agent(
+    harness: Harness,
+) -> None:
+    """A message that reached an owner-only agent anyway (a policy changed
+    since) still isn't the owner's."""
+    agent_id, _key, _ada = await _admins_buddy(harness, addressing="owner_only")
+    bob = await _person(harness, "bob", admin=False)
+    room = await make_room(harness.session_factory)
+    asked = await _said(harness, room.id, await _member_client(harness, bob))
+    await _turn_under_way(harness, agent_id, "s-1", room.id, asked)
+
+    with pytest.raises(PermissionError, match="isn't only theirs"):
+        await _invite_from(agent_id, _session("s-1", room.id))
+
+
+async def test_a_controller_run_agent_is_judged_by_every_turn_in_its_room(
+    harness: Harness,
+) -> None:
+    """The controller keeps its sessions to itself: every turn under way in
+    the calling room has to be the owner's, and a turn in another room
+    doesn't count."""
+    agent_id, _key, ada = await _admins_buddy(harness, addressing="anyone")
+    bob = await _person(harness, "bob", admin=False)
+    room, elsewhere = (
+        await make_room(harness.session_factory, "here"),
+        await make_room(harness.session_factory, "elsewhere"),
+    )
+    ada_mxid = await _member_client(harness, ada)
+    await _turn_under_way(
+        harness, agent_id, "s-1", room.id, await _said(harness, room.id, ada_mxid)
+    )
+    await _turn_under_way(
+        harness,
+        agent_id,
+        "s-2",
+        elsewhere.id,
+        await _said(harness, elsewhere.id, await _member_client(harness, bob)),
+    )
+
+    assert (await _invite_from(agent_id, _controller(room.id)))["link"]
+    with pytest.raises(PermissionError, match="isn't only theirs"):
+        await _invite_from(agent_id, _controller(elsewhere.id))
+
+
+async def test_without_a_turn_to_tell_an_open_agent_is_refused_as_before(
+    harness: Harness,
+) -> None:
+    """No session named, no turn reported, or one long stale: Switch can't
+    tell who asked, so the narrower rule decides."""
+    agent_id, _key, ada = await _admins_buddy(harness, addressing="anyone")
+    room = await make_room(harness.session_factory)
+    asked = await _said(harness, room.id, await _member_client(harness, ada))
+    await _turn_under_way(harness, agent_id, "s-old", room.id, asked)
+    async with tenant_session(harness.session_factory, TENANT_ZERO_ID) as session:
+        await session.execute(
+            update(AgentSessionActivityItem)
+            .where(AgentSessionActivityItem.session_id == "s-old")
+            .values(updated_at=datetime.now(UTC) - timedelta(hours=1))
+        )
+        await session.commit()
+
+    for caller in (None, _session("s-none", room.id), _session("s-old", room.id)):
+        with pytest.raises(PermissionError, match="couldn't confirm"):
+            await _invite_from(agent_id, caller)
+    with pytest.raises(PermissionError, match="couldn't confirm"):
+        await _invite_from(agent_id, _controller(None))

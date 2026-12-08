@@ -32,7 +32,7 @@ vi.mock("../../data/useManagedAgent", () => ({ agentsClient }));
 
 const features = vi.hoisted(() => ({ value: { agent_management: true } as Record<string, boolean> }));
 vi.mock("../../data/AuthContext", () => ({
-  useAuth: () => ({ capabilities: { features: features.value } }),
+  useAuth: () => ({ user: { id: "me" }, capabilities: { features: features.value } }),
 }));
 
 vi.mock("../agents/AgentAddressingSetting", () => ({
@@ -52,6 +52,8 @@ function detail(overrides: Partial<AgentDetail> = {}): AgentDetail {
     display_name: null,
     icon_url: null,
     description: "Writes PRDs",
+    owner_id: "me",
+    owner_name: "Me",
     can_manage: true,
     can_widen_addressing: true,
     can_change_manage_agents: true,
@@ -189,6 +191,7 @@ describe("AgentSettingsView", () => {
     for (const row of ["Auto mode", "Bypass permissions", "Can manage agents", "Who can talk to your agent", "Directory", "Run in its own process"])
       expect(screen.getAllByText(row).length).toBeGreaterThan(0);
     expect(screen.getByText("Runs on laptop.")).toBeTruthy();
+    expect(screen.getByText("Let this agent create agents on your devices.")).toBeTruthy();
     expect(await screen.findByText("Claude Code")).toBeTruthy();
     expect((screen.getByRole("button", { name: /^Advanced configuration/ })).textContent).toContain("opus · high");
     expect(screen.getByRole("heading", { level: 2, name: "Danger zone" })).toBeTruthy();
@@ -348,7 +351,7 @@ describe("AgentSettingsView", () => {
 
   it("is read-only for someone who cannot change the agent", async () => {
     renderSettings(detail({ can_manage: false, can_change_manage_agents: false }), null);
-    expect(await screen.findByText(/only its owner and this workspace's admins can change it/)).toBeTruthy();
+    expect(await screen.findByText(/only its owner can change it/)).toBeTruthy();
     expect(screen.queryByText(/Only its owner can see and change how it runs/)).toBeNull();
     expect(screen.queryByRole("button", { name: "Edit description" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Edit display name" })).toBeNull();
@@ -357,7 +360,7 @@ describe("AgentSettingsView", () => {
   });
 });
 
-describe("AgentSettingsView for a workspace admin and someone else's agent", () => {
+describe("AgentSettingsView for the platform operator and someone else's agent", () => {
   const theirs = { can_manage: true, can_change_manage_agents: false, owner_id: "u2", owner_name: "Bob" };
   const runForBob: WorkspaceManagedAgent = {
     agent_id: "agent-1",
@@ -379,7 +382,7 @@ describe("AgentSettingsView for a workspace admin and someone else's agent", () 
     can_delete: true,
   };
 
-  it("says how a managed agent runs is its owner's, and offers only what an admin may do", async () => {
+  it("says how a managed agent runs is its owner's, and offers only what the operator may do", async () => {
     const user = userEvent.setup();
     renderSettings(detail(theirs), null, null, runForBob);
     expect(
@@ -398,6 +401,20 @@ describe("AgentSettingsView for a workspace admin and someone else's agent", () 
     expect(agentsClient.getManagedAgent).not.toHaveBeenCalled();
   });
 
+  it("offers a workspace admin deleting someone else's managed agent, read-only otherwise", async () => {
+    const user = userEvent.setup();
+    renderSettings(detail({ ...theirs, can_manage: false, can_delete: true }), null, null, runForBob);
+    expect(await screen.findByText(/only its owner can change it/)).toBeTruthy();
+    expect(screen.getByText("Let this agent create agents on its owner's devices.")).toBeTruthy();
+    expect(screen.queryByText(/your devices/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Edit description" })).toBeNull();
+    expect(screen.queryByRole("textbox", { name: /Agent instructions/ })).toBeNull();
+    expect(screen.queryByText("Directory")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Delete agent…" }));
+    await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Delete" }));
+    await waitFor(() => expect(api.deleteAgent).toHaveBeenCalledWith("agent-1"));
+  });
+
   it("names Switch rather than a device for a managed agent placed on none", async () => {
     renderSettings(detail(theirs), null, null, { ...runForBob, controller_id: null, controller_name: null });
     expect(
@@ -409,7 +426,7 @@ describe("AgentSettingsView for a workspace admin and someone else's agent", () 
     renderSettings(detail(theirs), null, null, null);
     expect(await screen.findByRole("button", { name: "Edit description" })).toBeTruthy();
     expect(screen.queryByText(/Only its owner can see and change how it runs/)).toBeNull();
-    expect(screen.queryByText(/only its owner and this workspace's admins can change it/)).toBeNull();
+    expect(screen.queryByText(/only its owner can change it/)).toBeNull();
     expect(screen.queryByText("Danger zone")).toBeNull();
   });
 });

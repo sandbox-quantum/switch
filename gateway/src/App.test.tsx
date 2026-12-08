@@ -346,20 +346,6 @@ describe("AppRoutes", () => {
     expect(await screen.findByText("Not turned on")).toBeTruthy();
     expect(screen.queryByText(/FEATURE_FLAGS_ENABLED/)).toBeNull();
   });
-
-  it("stays signed in, saying so, when signing out of every device from the menu fails", async () => {
-    mockFetch({
-      ...signedInAs("member"),
-      "/auth/sessions/revoke": [500, { detail: "Internal Server Error" }],
-    });
-    renderAt("/agents");
-    fireEvent.click(await screen.findByRole("button", { name: "Account menu" }));
-    fireEvent.click(await screen.findByRole("menuitem", { name: "Sign out of all devices" }));
-    expect(
-      await screen.findByText("Couldn't sign out of every device: Internal Server Error"),
-    ).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Account menu" })).toBeTruthy();
-  });
 });
 
 describe("signing up", () => {
@@ -2032,23 +2018,6 @@ describe("signing in", () => {
     expect(screen.getByRole("button", { name: /Beta Holdings/ })).toBeTruthy();
     expect(screen.queryByText("Acme", { exact: true })).toBeNull();
   });
-
-  it("signs out, and says what could not be ended, when some sign-ins elsewhere stay", async () => {
-    mockFetch({
-      ...signedInAs("member"),
-      "/auth/sessions/revoke": [
-        502,
-        { detail: "1 sign-in at WorkOS could not be ended.", end_session_url: null },
-      ],
-      "/auth/config": [200, authConfig],
-    });
-    renderAt("/rooms");
-    fireEvent.click(await screen.findByRole("button", { name: "Account menu" }));
-    fireEvent.click(await screen.findByRole("menuitem", { name: "Sign out of all devices" }));
-    expect(await screen.findByRole("heading", { name: "Sign in to Switch Rooms" })).toBeTruthy();
-    expect(await screen.findByText("1 sign-in at WorkOS could not be ended.")).toBeTruthy();
-    expect(signedOutOnPurpose()).toBe(true);
-  });
 });
 
 describe("signing out of a sign-in at WorkOS", () => {
@@ -2085,23 +2054,5 @@ describe("signing out of a sign-in at WorkOS", () => {
     await waitFor(() => expect(assign).toHaveBeenCalledWith("https://auth.example.test/logout"));
     expect(signedOutOnPurpose()).toBe(false);
     expect(window.sessionStorage.getItem("switch.pendingInvite")).toBeNull();
-  });
-
-  it("keeps what signing out of every device could not end for the page it comes back to", async () => {
-    mockFetch({
-      ...signedInAs("member"),
-      "/auth/sessions/revoke": [
-        502,
-        {
-          detail: "1 sign-in at WorkOS could not be ended.",
-          end_session_url: "https://auth.example.test/logout",
-        },
-      ],
-    });
-    renderAt("/rooms");
-    fireEvent.click(await screen.findByRole("button", { name: "Account menu" }));
-    fireEvent.click(await screen.findByRole("menuitem", { name: "Sign out of all devices" }));
-    await waitFor(() => expect(assign).toHaveBeenCalledWith("https://auth.example.test/logout"));
-    expect(readSignOutNotice()).toBe("1 sign-in at WorkOS could not be ended.");
   });
 });

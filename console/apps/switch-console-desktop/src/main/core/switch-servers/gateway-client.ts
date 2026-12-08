@@ -98,6 +98,9 @@ import {
 } from '@shared/core/switch-servers/github-connection';
 import { isHttpsOrLoopback } from '@shared/core/switch-servers/loopback';
 import type {
+  LeaveOrganizationPreviewResult,
+  LeftOrganization,
+  MyOrganizations,
   OnboardingLicense,
   OrganizationsWithoutWorkspace,
   OrganizationWithoutWorkspace,
@@ -120,7 +123,9 @@ import {
   servicePasteConnectedSchema,
 } from '@shared/core/switch-servers/service-connection';
 import {
+  type ServiceGrant,
   type ServiceGrants,
+  serviceGrantSchema,
   serviceGrantWarningSchema,
   serviceGrantsSchema,
 } from '@shared/core/switch-servers/service-grants';
@@ -1149,20 +1154,146 @@ export async function fetchOrganizationsWithoutWorkspace(
   };
 }
 
+const organizationListSchema = z.array(z.object({ id: z.string(), name: z.string() }));
+
 /**
- * Leave an organization the signed-in account is in none of the workspaces
- * of. The server refuses with its reason, 409, while the account is in any of
- * its workspaces, is its `org_admin`, or a directory keeps its members; and
- * with 404 when the account is not its member.
+ * The organizations the signed-in account belongs to on `server`, as Settings
+ * → Account lists them: those of the workspaces it may enter, then those it is
+ * in none of the workspaces of, each once. Like `GET /organizations` it needs
+ * no workspace selected. A server older than organizations answers
+ * `unsupported`; one older than the second list contributes only the first.
+ */
+export async function fetchMyOrganizations(server: SwitchServer): Promise<MyOrganizations> {
+  let res: Response;
+  try {
+    res = await gatewayFetch(server, '/organizations', { authenticated: true });
+  } catch (cause) {
+    if (isNotFound(cause)) return { kind: 'unsupported' };
+    throw cause;
+  }
+  const entered = organizationListSchema.safeParse(await res.json());
+  if (!entered.success) {
+    throw new GatewayError(
+      'http',
+      `${server.name} sent a list of organizations Switch Console can't read.`
+    );
+  }
+  const withoutWorkspace = await fetchOrganizationsWithoutWorkspace(server);
+  const organizations = entered.data.map(({ id, name }) => ({ id, name, inWorkspace: true }));
+  const listed = new Set(organizations.map((organization) => organization.id));
+  if (withoutWorkspace.kind === 'listed') {
+    for (const { id, name } of withoutWorkspace.organizations) {
+      if (listed.has(id)) continue;
+      listed.add(id);
+      organizations.push({ id, name, inWorkspace: false });
+    }
+  }
+  return { kind: 'listed', organizations };
+}
+
+const leavePreviewSchema = z.object({
+  organization: z.object({ id: z.string(), name: z.string() }),
+  linked: z.boolean(),
+  workspaces: z.array(
+    z.object({
+      id: z.string(),
+      name: z.string(),
+      handed_over_to: z.object({ id: z.string(), name: z.string(), email: z.string() }).nullable(),
+    })
+  ),
+  belongings: z.object({
+    agents: z.array(z.string()),
+    machines: z.number(),
+    cloud_boxes: z.number(),
+    service_connections: z.number(),
+    rooms_kept: z.number(),
+    handed_over: z.record(z.string(), z.number()),
+  }),
+  refusal: z.string().nullable(),
+});
+
+/**
+ * What leaving `organizationId` would do, before anything changes
+ * (`GET /organizations/{id}/leave`): the workspaces left and who receives what
+ * the account owns in each, what would be deleted, whether it is left in
+ * Switch Trust too, and the refusal that would stop it now.
+ *
+ * A server older than the preview has only the `POST` on that path and
+ * answers 405, read as `unsupported`. A 404 is the server saying the account
+ * is not a member, and is raised like every other refusal.
+ */
+export async function fetchLeavePreview(
+  server: SwitchServer,
+  organizationId: string
+): Promise<LeaveOrganizationPreviewResult> {
+  let res: Response;
+  try {
+    res = await gatewayFetch(server, `/organizations/${encodeURIComponent(organizationId)}/leave`, {
+      authenticated: true,
+    });
+  } catch (cause) {
+    if (cause instanceof GatewayError && cause.status === 405) return { kind: 'unsupported' };
+    throw cause;
+  }
+  const parsed = leavePreviewSchema.safeParse(await res.json());
+  if (!parsed.success) {
+    throw new GatewayError(
+      'http',
+      `${server.name} sent an answer about leaving the organization that Switch Console can't read.`
+    );
+  }
+  const json = parsed.data;
+  return {
+    kind: 'preview',
+    preview: {
+      organization: json.organization,
+      linked: json.linked,
+      workspaces: json.workspaces.map((workspace) => ({
+        id: workspace.id,
+        name: workspace.name,
+        handedOverTo: workspace.handed_over_to,
+      })),
+      belongings: {
+        agents: json.belongings.agents,
+        machines: json.belongings.machines,
+        cloudBoxes: json.belongings.cloud_boxes,
+        serviceConnections: json.belongings.service_connections,
+        roomsKept: json.belongings.rooms_kept,
+        handedOver: json.belongings.handed_over,
+      },
+      refusal: json.refusal,
+    },
+  };
+}
+
+/**
+ * Leave an organization. `deleteOwned` confirms deleting the agents, devices
+ * and Cloud machine the account has in its workspaces, as the preview listed
+ * them; without it the server refuses, 409 `owns_agents`, while there are any.
+ * It also refuses, 409, with its reason (the last Org Admin, the last admin of
+ * a workspace with other people); 503 when it couldn't reach the account
+ * every Switch product shares, nothing changed; and 404 when the account is
+ * not a member. Leaving can tear down a Cloud machine, so it waits as long as
+ * the dashboard does.
+ *
+ * When the session's workspace was one of the organization's, the server
+ * re-mints the session onto another workspace or none, which is kept here so
+ * the next call is not made for a workspace the account has left.
  */
 export async function leaveOrganization(
   server: SwitchServer,
-  organizationId: string
-): Promise<void> {
-  await gatewayFetch(server, `/organizations/${encodeURIComponent(organizationId)}/leave`, {
-    authenticated: true,
-    method: 'POST',
-  });
+  organizationId: string,
+  deleteOwned: boolean
+): Promise<LeftOrganization> {
+  const res = await gatewayFetch(
+    server,
+    `/organizations/${encodeURIComponent(organizationId)}/leave?delete_owned=${deleteOwned}`,
+    { authenticated: true, method: 'POST', long: true }
+  );
+  const cookie = extractAuthCookie(res.headers.getSetCookie());
+  if (cookie) await setSessionCookie(server.id, cookie);
+  const json = (await res.json().catch(() => null)) as { warning?: unknown } | null;
+  return { warning: typeof json?.warning === 'string' ? json.warning : null };
 }
 
 /**
@@ -2231,7 +2362,7 @@ export async function ownsOwnerAddressedAgent(server: SwitchServer): Promise<boo
 
 /**
  * Set (or clear, with `policy = null`) an agent's addressing policy
- * (`PUT /agents/{id}/addressing-policy`). Only the agent's owner (or an admin)
+ * (`PUT /agents/{id}/addressing-policy`). Only the agent's owner (or the platform operator)
  * may change it; a non-owner request surfaces as a `GatewayError`.
  */
 export async function updateAddressingPolicy(
@@ -2367,7 +2498,7 @@ export async function fetchAgentIconChoices(
 
 /**
  * Set (or clear, with `iconUrl = null`) an agent's icon (`PUT /agents/{id}/icon`).
- * Only the agent's owner (or an admin) may change it; a non-owner request
+ * Only the agent's owner (or the platform operator) may change it; a non-owner request
  * surfaces as a `GatewayError`, as does a URL the gateway rejects — it accepts
  * public `https` only, so a link to a private address comes back as a 400.
  *
@@ -2420,7 +2551,7 @@ export async function updateAgentDescription(
 
 /**
  * Set (or clear, with `displayName = null`) an agent's display name
- * (`PUT /agents/{id}/display-name`). Only the agent's owner (or an admin) may
+ * (`PUT /agents/{id}/display-name`). Only the agent's owner (or the platform operator) may
  * change it; a refusal surfaces as a `GatewayError`.
  */
 export async function updateAgentDisplayName(
@@ -2439,7 +2570,7 @@ export async function updateAgentDisplayName(
 /**
  * Rename an agent and set its display name in one step
  * (`PUT /agents/{id}/name`). The display name is always sent: the current one
- * keeps it, null clears it. Only the agent's owner (or an admin) may; a
+ * keeps it, null clears it. Only the agent's owner (or the platform operator) may; a
  * refusal (a name in use, a clash in a room or on a chat platform) surfaces as
  * a `GatewayError` carrying the server's reason.
  */
@@ -3898,11 +4029,14 @@ export type StoredTemplateSummary = {
   creator: string;
   /** The owner's user id, so the Console can mark the signed-in user's own templates. Null for one that comes with Switch. */
   ownerId: string | null;
+  /** False once the owner has left the workspace, when only the platform
+   * operator can change it. A server that does not say is read as true. */
+  ownerInWorkspace: boolean;
   /** Comes with Switch: served by the server itself, and nobody can change or delete it. */
   official: boolean;
   /** Starts at 1 and goes up by one each time the document is changed. */
   version: number;
-  /** `private` is seen by its owner and admins only. */
+  /** `private` is seen by its owner only (or the platform operator). */
   readVisibility: TemplateVisibility;
   /** `public` lets anyone who can read it change it. */
   writeVisibility: TemplateVisibility;
@@ -3910,7 +4044,7 @@ export type StoredTemplateSummary = {
    * it. Null when the server does not say. */
   canEdit: boolean | null;
   /** Whether the signed-in user may remove it or change who uses it: the
-   * owner, or an admin of the workspace. Null when the server does not say. */
+   * owner, or the platform operator. Null when the server does not say. */
   canManage: boolean | null;
 };
 
@@ -3924,6 +4058,7 @@ type RegistryTemplateSummary = {
   id: string;
   owner_id: string | null;
   owner_name: string | null;
+  owner_in_workspace?: boolean;
   name: string;
   description: string;
   kind: string;
@@ -3943,11 +4078,12 @@ function toSummary(t: RegistryTemplateSummary): StoredTemplateSummary {
     kind: t.kind,
     creator: t.owner_name ?? t.owner_id ?? 'Switch',
     ownerId: t.owner_id,
+    ownerInWorkspace: t.owner_in_workspace ?? true,
     official: t.official ?? false,
     // A server that does not report versions is read as being on the first.
     version: t.version ?? 1,
-    // A server without visibility fields shares every template and lets its
-    // owner or an admin change it, which is what these defaults say.
+    // A server without visibility fields shares every template and lets only
+    // its owner change it, which is what these defaults say.
     readVisibility: t.read_visibility ?? 'public',
     writeVisibility: t.write_visibility ?? 'private',
     canEdit: t.can_edit ?? null,
@@ -4513,7 +4649,7 @@ export async function setRoomArchived(
 /**
  * Make a person in the room one of its room admins, or take them off
  * (`PUT|DELETE /rooms/{id}/admins/{userId}`). Choosing them takes the room's
- * owner or a workspace admin; a room admin may take themselves off. The
+ * owner or the platform operator; a room admin may take themselves off. The
  * server refuses someone who cannot be one (an agent, or someone not in the
  * room) in its own words.
  */
@@ -4793,9 +4929,10 @@ export async function deleteRoomSchedule(
  * needs removing by hand. Null when the room had no channel, the channel was
  * kept, or the server predates the report.
  *
- * The gateway decides who may: its owner, or an admin. Switch Console hides the
- * action from anyone else, but that is a courtesy — a refusal here is the
- * authoritative answer and is surfaced rather than swallowed.
+ * The gateway decides who may: its owner, or the platform operator. Switch
+ * Console hides the action from anyone else, but that is a courtesy — a
+ * refusal here is the authoritative answer and is surfaced rather than
+ * swallowed.
  */
 export async function deleteRoom(
   server: SwitchServer,
@@ -5070,6 +5207,8 @@ export async function getConnectionCatalog(
     server_setup_needed: entry.enabled && entry.server_setup_needed,
     app_source: entry.app_source,
     github_app_slug: entry.github_app_slug,
+    sign_in_app: entry.sign_in_app,
+    app_in_review: entry.enabled && entry.app_in_review,
     read_only_reason: entry.enabled ? entry.read_only_reason : null,
     pass_through: entry.pass_through,
     token_lifetime: entry.token_lifetime,
@@ -5109,6 +5248,8 @@ async function getOlderCatalog(server: SwitchServer): Promise<ConnectionCatalogE
         server_setup_needed: false,
         app_source: null,
         github_app_slug: null,
+        sign_in_app: null,
+        app_in_review: false,
         read_only_reason: null,
         pass_through: false,
         token_lifetime: null,
@@ -5379,6 +5520,37 @@ export async function removeServiceGrant(
     { authenticated: true, method: 'DELETE' }
   );
   return serviceGrantWarningSchema.parse(await response.json()).warning;
+}
+/**
+ * Check an agent's GitHub grant with GitHub again: which of the repositories
+ * it chose the App reaches now. Switch asks GitHub at most every 30 seconds.
+ */
+export async function checkServiceGrant(
+  server: SwitchServer,
+  agentId: string,
+  service: string
+): Promise<ServiceGrant> {
+  const response = await gatewayFetch(
+    server,
+    `/agents/${encodeURIComponent(agentId)}/service-grants/${encodeURIComponent(service)}/check`,
+    { authenticated: true, method: 'POST' }
+  );
+  return z.object({ grant: serviceGrantSchema }).parse(await response.json()).grant;
+}
+
+/** Drop repositories a GitHub grant no longer reaches from it, and answer the grant as it is then. */
+export async function dropServiceGrantRepositories(
+  server: SwitchServer,
+  agentId: string,
+  service: string,
+  repositoryIds: number[]
+): Promise<ServiceGrant> {
+  const response = await gatewayFetch(
+    server,
+    `/agents/${encodeURIComponent(agentId)}/service-grants/${encodeURIComponent(service)}/drop`,
+    { authenticated: true, method: 'POST', body: { repository_ids: repositoryIds } }
+  );
+  return z.object({ grant: serviceGrantSchema }).parse(await response.json()).grant;
 }
 export async function getGitHubConnection(server: SwitchServer) {
   return gitHubConnectionSchema.parse(
@@ -6033,6 +6205,24 @@ export async function giveMachineLogin(
   );
   const body = (await res.json()) as { login: { revision: number }; operation: { id: string } };
   return { operationId: body.operation.id, revision: body.login.revision };
+}
+
+/**
+ * The providers a machine holds a login for that Switch gave it
+ * (`GET /controllers/{id}/provider-logins`): which ones only, never what the
+ * logins hold.
+ */
+export async function fetchMachineGivenLogins(
+  server: SwitchServer,
+  controllerId: string
+): Promise<string[]> {
+  const res = await managementFetch(
+    server,
+    `/controllers/${encodeURIComponent(controllerId)}/provider-logins`,
+    { authenticated: true }
+  );
+  const body = (await res.json()) as { provider: string }[];
+  return body.map((login) => login.provider);
 }
 
 /** Takes back the provider login given to a machine. */

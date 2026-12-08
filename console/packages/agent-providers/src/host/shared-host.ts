@@ -1195,6 +1195,7 @@ export async function runSharedHost(
         return busyNow();
       });
       host.onPublished((event) => parent.push(event));
+      host.onSignInRefused(() => parent.signInRefused());
       announceBusy();
       parent.ready();
     }

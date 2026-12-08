@@ -10,6 +10,8 @@ import type {
 import { useAuth } from "../../data/AuthContext";
 import { pastedConnector, serviceConnection } from "../../test/serviceConnection";
 import ConnectorPage from "./ConnectorPage";
+import { accountChangedIntro } from "./GrantReach";
+import { SWITCH_TO_TOKEN_NOTE } from "./PasteDialog";
 
 vi.mock("../../data/AuthContext", () => ({ useAuth: vi.fn() }));
 
@@ -38,6 +40,7 @@ const grant = (overrides: Partial<ServiceGrant> = {}): ServiceGrant => ({
   tool_mode: "deny",
   tools: [],
   effective_tools: [],
+  account_changed: false,
   resources: {},
   reach: null,
   summary: "builder can read and write Example.",
@@ -162,6 +165,48 @@ describe("a connector's page", () => {
     expect(within(general).getByText("https://mcp.example.test/mcp")).toBeTruthy();
   });
 
+  it("warns before signing in through Switch's app while the vendor still verifies it", async () => {
+    signedIn();
+    server(
+      serviceConnection({
+        slug: "google-workspace",
+        name: "Google Workspace",
+        publisher: "Google",
+        web_sign_in: true,
+        sign_in_app: "server",
+        app_in_review: true,
+      }),
+    );
+    renderPage("google-workspace");
+
+    expect(await screen.findByRole("button", { name: "Connect Google Workspace" })).toBeTruthy();
+    expect(screen.getByTestId("app-in-review").textContent).toContain(
+      "Google will warn that this app isn't verified",
+    );
+    const general = screen.getByRole("heading", { name: "General" }).closest("section") as HTMLElement;
+    expect(within(general).getByText("Sign in at Google, through Switch's app")).toBeTruthy();
+  });
+
+  it("says nothing of a review once connected, or through the organization's app", async () => {
+    signedIn();
+    server(
+      serviceConnection({
+        slug: "google-workspace",
+        name: "Google Workspace",
+        publisher: "Google",
+        web_sign_in: true,
+        status: "active",
+        sign_in_app: "organization",
+        app_in_review: false,
+      }),
+    );
+    renderPage("google-workspace");
+
+    const general = (await screen.findByRole("heading", { name: "General" })).closest("section") as HTMLElement;
+    expect(within(general).getByText("Sign in at Google, through your organization's app")).toBeTruthy();
+    expect(screen.queryByTestId("app-in-review")).toBeNull();
+  });
+
   it("sends a sign-in to Switch Console, where it can finish", async () => {
     signedIn();
     server(serviceConnection());
@@ -284,6 +329,24 @@ describe("a connector's page", () => {
     expect(keys.parentElement?.getAttribute("title")).toBe("Example can't be connected here.");
   });
 
+  it("says a key that never expires is disabled by policy, with nothing to press", async () => {
+    signedIn({ admin: true });
+    server(
+      serviceConnection({
+        auth_type: "api_key",
+        connectable: false,
+        unavailable_code: "key_never_expires",
+        unavailable_reason: "Example only issues keys that never expire, and this Switch server doesn't allow those.",
+      }),
+    );
+    renderPage();
+
+    expect(await screen.findByText("Disabled by policy")).toBeTruthy();
+    expect(screen.getByText(/this Switch server doesn't allow those/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Add keys" })).toBeNull();
+    expect(screen.queryByText("Agent access lasts")).toBeNull();
+  });
+
   it("says a connector not built yet is coming, not off, and claims nothing of how it signs in", async () => {
     signedIn({ admin: true });
     server(serviceConnection({ enabled: false, workspace_enabled: false, decided_by: "workspace" }));
@@ -387,6 +450,9 @@ describe("a connector's page", () => {
     expect(within(card).getByText("Codex CLI · On").getAttribute("title")).toContain(
       "builder can read and write Example.",
     );
+    // A card with nothing to fix keeps its Remove button, with no menu.
+    expect(within(card).getByRole("button", { name: "Remove" })).toBeTruthy();
+    expect(within(card).queryByRole("button", { name: "builder actions" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Add agent" }));
     const dialog = await screen.findByRole("dialog");
     fireEvent.mouseDown(within(dialog).getByLabelText("Your agent"));
@@ -454,6 +520,9 @@ describe("a connector's page", () => {
 
     const card = await screen.findByTestId("connector-agent-a1");
     expect(await within(card).findByText("1 repository · Read")).toBeTruthy();
+    expect(within(card).getByRole("button", { name: "Manage" })).toBeTruthy();
+    expect(within(card).getByRole("button", { name: "Remove" })).toBeTruthy();
+    expect(within(card).queryByRole("button", { name: "builder actions" })).toBeNull();
     expect(await screen.findByText("2 repositories on example-org")).toBeTruthy();
     expect(screen.getByRole("link", { name: /Manage on GitHub/ }).getAttribute("href")).toBe(
       "https://github.com/apps/example/installations/new",
@@ -640,6 +709,9 @@ describe("a connector's page", () => {
       state: "partial" as const,
       checked_at: "2026-12-01T09:00:00Z",
       repositories: [
+        { id: 70, name: "example-org/project", state: "ok" as const, reason: null, fix_url: null },
+        { id: 71, name: "example-org/third-one", state: "ok" as const, reason: null, fix_url: null },
+        { id: 73, name: "example-org/fourth", state: "ok" as const, reason: null, fix_url: null },
         {
           id: 72,
           name: "example-org/gone",
@@ -647,8 +719,6 @@ describe("a connector's page", () => {
           reason: "not_in_installation" as const,
           fix_url: "https://github.com/organizations/example-org/settings/installations/7",
         },
-        { id: 70, name: "example-org/project", state: "ok" as const, reason: null, fix_url: null },
-        { id: 71, name: "example-org/third-one", state: "ok" as const, reason: null, fix_url: null },
       ],
     };
     const short = grant({
@@ -656,7 +726,10 @@ describe("a connector's page", () => {
       resources: { installation_id: 7, repository_ids: [70, 71], repository_names: ["example-org/project", "example-org/third-one"] },
       reach,
     });
-    const dropped = { ...short, reach: { ...reach, state: "ok" as const, repositories: reach.repositories.slice(1) } };
+    const dropped = {
+      ...short,
+      reach: { ...reach, state: "ok" as const, repositories: reach.repositories.filter((r) => r.state === "ok") },
+    };
     const calls = server(
       serviceConnection({ slug: "github", name: "GitHub", pass_through: false, status: "active", consent: "write" }),
       [agent({ agent_id: "a1", name: "builder", granted: true, grant: short })],
@@ -677,24 +750,42 @@ describe("a connector's page", () => {
     renderPage("github");
 
     const card = await screen.findByTestId("connector-agent-a1");
-    // Two repositories, then the rest behind "+1 more".
-    expect(within(card).getByText("example-org/gone")).toBeTruthy();
-    expect(within(card).getByText("example-org/project")).toBeTruthy();
-    expect(within(card).queryByText("example-org/third-one")).toBeNull();
-    expect(within(card).getByText("+1 more")).toBeTruthy();
-    expect(within(card).getByText("Partial access")).toBeTruthy();
-    expect((await screen.findByTestId("grants-short-banner")).textContent).toContain(
-      "builder no longer reaches every repository granted.",
+    // Two repositories, the one not reached first, then the rest behind "+2 more".
+    // Each by its own name, the full name its title; the rest are named on hover.
+    const chips = within(card).getByTestId("connector-agent-repos-a1");
+    expect(chips.textContent).toBe("goneproject+2 more");
+    expect(within(card).getByTitle("example-org/project")).toBeTruthy();
+    expect(within(card).getByTitle("example-org/third-one, example-org/fourth")).toBeTruthy();
+    expect(within(card).getByTestId("connector-agent-warning-a1").textContent).toBe("Partial access · 3 of 4 repositories");
+    // Only a card with something to fix changes: Fix access, with Manage and Remove in its menu.
+    expect(within(card).queryByRole("button", { name: "Manage" })).toBeNull();
+    expect(within(card).queryByRole("button", { name: "Remove" })).toBeNull();
+    fireEvent.click(within(card).getByRole("button", { name: "builder actions" }));
+    expect(await screen.findByRole("menuitem", { name: "Manage" })).toBeTruthy();
+    expect(screen.getByRole("menuitem", { name: "Remove" })).toBeTruthy();
+    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    expect((await screen.findByTestId("grants-fix-banner")).textContent).toBe(
+      "builder can't reach everything it was granted on GitHub.Use Fix access on each one.",
     );
 
+    // Checked with GitHub once as the page opens.
+    await waitFor(() => expect(calls.some((c) => c.path === "/agents/a1/service-grants/github/check")).toBe(true));
     fireEvent.click(within(card).getByRole("button", { name: "Fix access" }));
     const dialog = await screen.findByRole("dialog");
-    await waitFor(() => expect(calls.some((c) => c.path === "/agents/a1/service-grants/github/check")).toBe(true));
+    await waitFor(() =>
+      expect(calls.filter((c) => c.path === "/agents/a1/service-grants/github/check")).toHaveLength(2),
+    );
     const missing = within(dialog).getByTestId("missing-repository-72");
     expect(missing.textContent).toContain("The App is installed on example-org, but not given this repository.");
     expect(within(missing).getByRole("link", { name: "Add on GitHub" }).getAttribute("href")).toBe(
       "https://github.com/organizations/example-org/settings/installations/7",
     );
+    fireEvent.click(within(missing).getByRole("button", { name: "Drop" }));
+    // Asked first, in the row, naming how to get it back.
+    expect(missing.textContent).toContain("Drop it from builder's grant? You can grant it again later.");
+    expect(calls.some((c) => c.path === "/agents/a1/service-grants/github/drop")).toBe(false);
+    expect(within(missing).getByRole("button", { name: "Cancel" })).toBeTruthy();
     fireEvent.click(within(missing).getByRole("button", { name: "Drop" }));
     await waitFor(() =>
       expect(calls.find((c) => c.path === "/agents/a1/service-grants/github/drop")?.body).toEqual({
@@ -732,11 +823,10 @@ describe("a connector's page", () => {
     renderPage("github");
 
     const card = await screen.findByTestId("connector-agent-b1");
-    expect(within(card).getByText("No access")).toBeTruthy();
-    expect(within(card).getByText("Only Bob can fix this.")).toBeTruthy();
+    expect(within(card).getByTestId("connector-agent-warning-b1").textContent).toBe("No access · Bob can fix this");
     expect(within(card).queryByRole("button", { name: "Fix access" })).toBeNull();
     // The banner is for the viewer's own agents.
-    expect(screen.queryByTestId("grants-short-banner")).toBeNull();
+    expect(screen.queryByTestId("grants-fix-banner")).toBeNull();
   });
 
   it("counts the repositories of someone else's GitHub grant rather than listing their numbers", async () => {
@@ -802,6 +892,189 @@ describe("a connector's page", () => {
     await waitFor(() =>
       expect(calls.map((c) => `${c.method} ${c.path}`)).toContain("DELETE /service-connections/example"),
     );
+  });
+
+  it("moves GitHub between its App and a token in place, keeping App grants", async () => {
+    signedIn();
+    const token = pastedConnector().paste[0]!;
+    const github = (overrides: Partial<ServiceConnection>) =>
+      serviceConnection({
+        slug: "github",
+        name: "GitHub",
+        web_sign_in: true,
+        status: "active",
+        consent: "write",
+        can_revoke: true,
+        paste: [token],
+        ...overrides,
+      });
+    const appGrant = grant({
+      service: "github",
+      resources: { installation_id: 7, repository_ids: [70], repository_names: ["example-org/project"] },
+      reach: {
+        state: "ok",
+        checked_at: null,
+        repositories: [{ id: 70, name: "example-org/project", state: "ok", reason: null, fix_url: null }],
+      },
+    });
+
+    // Through the App: a token can be used instead, and the dialog says what happens to grants.
+    server(github({ method: "oauth", pass_through: false }), [], null, {
+      "GET /provider-connections/github": { status: "not_connected" },
+    });
+    const { unmount } = renderPage("github");
+    fireEvent.click(await screen.findByRole("button", { name: "Use a token instead" }));
+    expect((await screen.findByRole("dialog")).textContent).toContain(SWITCH_TO_TOKEN_NOTE);
+    unmount();
+
+    // On a token: back to the App, and an App grant says it gives no access meanwhile.
+    server(github({ method: "token", pass_through: true }), [agent({ agent_id: "a1", granted: true, grant: appGrant })]);
+    renderPage("github");
+    expect(await screen.findByRole("button", { name: "Sign in with the GitHub App instead" })).toBeTruthy();
+    const dormant = await screen.findByTestId("connector-agent-warning-a1");
+    expect(dormant.textContent).toBe("Paused while GitHub is on a token");
+    // The page says why once, without a button of its own: the way back is in the header.
+    const paused = screen.getByTestId("grants-paused-notice");
+    expect(paused.textContent).toContain("Repository grants are paused while GitHub is on a token");
+    expect(within(paused).queryByRole("button")).toBeNull();
+    expect(screen.queryByTestId("grants-fix-banner")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Fix access" })).toBeNull();
+  });
+
+  it("says nothing is paused where every grant was made on the token", async () => {
+    signedIn();
+    server(
+      serviceConnection({
+        slug: "github",
+        name: "GitHub",
+        status: "active",
+        consent: "write",
+        method: "token",
+        pass_through: true,
+        web_sign_in: true,
+      }),
+      [agent({ agent_id: "a1", name: "builder", granted: true, grant: grant({ service: "github", name: "GitHub" }) })],
+    );
+    renderPage("github");
+    await screen.findByTestId("connector-agent-a1");
+    expect(screen.queryByTestId("grants-paused-notice")).toBeNull();
+    expect(screen.queryByTestId("connector-agent-warning-a1")).toBeNull();
+  });
+
+  it("marks a grant made for another account as giving no access, and fixes it from one dialog", async () => {
+    signedIn();
+    const calls = server(
+      serviceConnection({ status: "active", consent: "write", can_revoke: true, external_identity: "ada-example" }),
+      [
+        agent({ agent_id: "a1", name: "builder", granted: true, grant: grant({ account_changed: true }) }),
+        agent({ agent_id: "a2", name: "planner", granted: true, grant: grant() }),
+      ],
+      null,
+      { "PUT /agents/a1/service-grants/example": { grant: grant(), warning: null } },
+    );
+    renderPage();
+
+    // A status line on its card; the reasons are in the dialog.
+    const card = await screen.findByTestId("connector-agent-a1");
+    expect(within(card).getByTestId("connector-agent-warning-a1").textContent).toBe(
+      "No access · granted as another Example account",
+    );
+    expect(screen.queryByTestId("connector-agent-warning-a2")).toBeNull();
+    // One banner over the cards, with nothing to close: it stands until the grant is fixed.
+    const banner = screen.getByTestId("grants-fix-banner");
+    expect(banner.textContent).toBe("builder can't reach everything it was granted on Example.Use Fix access on each one.");
+    expect(within(banner).queryByRole("button")).toBeNull();
+
+    fireEvent.click(within(card).getByRole("button", { name: "Fix access" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByTestId("account-changed-intro").textContent).toBe(
+      accountChangedIntro("builder", "Example", "ada-example"),
+    );
+    expect(within(dialog).getByText("Keep ada-example")).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Grant again" }));
+    await waitFor(() =>
+      expect(calls).toContainEqual({
+        method: "PUT",
+        path: "/agents/a1/service-grants/example",
+        body: { resources: {} },
+      }),
+    );
+  });
+
+  it("names the GitHub App in the sign-in line, and not while GitHub is on a token", async () => {
+    signedIn();
+    const github = (overrides: Partial<ServiceConnection>) =>
+      serviceConnection({
+        slug: "github",
+        name: "GitHub",
+        status: "active",
+        consent: "write",
+        can_revoke: true,
+        app_source: "organization",
+        github_app_slug: "acme-switch",
+        ...overrides,
+      });
+    const provider = {
+      "GET /provider-connections/github": {
+        status: "connected",
+        method: "oauth",
+        login: "ada-gh",
+        install_url: null,
+        sso_hidden_organizations: [],
+        installations: [],
+        app: { slug: "acme-switch", url: "https://github.com/apps/acme-switch", source: "organization" },
+      },
+    };
+
+    server(github({ method: "oauth", pass_through: false }), [], null, provider);
+    const { unmount } = renderPage("github");
+    const app = await screen.findByTestId("github-app-in-use");
+    expect(app.textContent).toBe("acme-switch");
+    expect(app.getAttribute("href")).toBe("https://github.com/apps/acme-switch");
+    expect(app.parentElement?.textContent).toBe("Sign in with GitHub, through your organization's app (acme-switch)");
+    expect(screen.queryByText("GitHub App")).toBeNull();
+    unmount();
+
+    server(github({ method: "token", pass_through: true }), [], null, provider);
+    renderPage("github");
+    expect(await screen.findByText("A token you pasted")).toBeTruthy();
+    expect(screen.queryByTestId("github-app-in-use")).toBeNull();
+  });
+
+  it("stops saying what GitHub reaches once it is disconnected", async () => {
+    signedIn();
+    const connected = serviceConnection({
+      slug: "github",
+      name: "GitHub",
+      pass_through: false,
+      status: "active",
+      consent: "write",
+      can_revoke: true,
+    });
+    let gone = false;
+    server(connected, [], null, {
+      "GET /service-connections": () => ({
+        connections: [gone ? { ...connected, status: "not_connected", can_revoke: false } : connected],
+      }),
+      "GET /provider-connections/github": {
+        status: "connected",
+        method: "oauth",
+        login: "ada-gh",
+        install_url: null,
+        sso_hidden_organizations: [],
+        installations: [{ id: 7, account: "example-org", repositories: [{ id: 70, name: "example-org/project" }] }],
+      },
+      "DELETE /service-connections/github": () => {
+        gone = true;
+        return { warning: null };
+      },
+    });
+    renderPage("github");
+
+    expect(await screen.findByText(/example-org/)).toBeTruthy();
+    fireEvent.click(await screen.findByRole("button", { name: "Disconnect" }));
+    fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Disconnect" }));
+    await waitFor(() => expect(screen.queryByText(/example-org/)).toBeNull());
   });
 
   it("says a pasted token keeps working after disconnecting, and shows why it was not revoked", async () => {

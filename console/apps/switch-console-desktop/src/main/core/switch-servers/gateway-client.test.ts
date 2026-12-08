@@ -60,6 +60,8 @@ const {
   fetchConnectorAppImpact,
   removeConnectorApp,
   removeServiceGrant,
+  checkServiceGrant,
+  dropServiceGrantRepositories,
   setServiceGrant,
   getGitHubConnection,
   startGitHubConnection,
@@ -1632,6 +1634,8 @@ describe('GitHub connection transport', () => {
         // A server without the workspace switch: no workspace layer.
         workspace_enabled: null,
         organization_locked: false,
+        sign_in_app: null,
+        app_in_review: false,
       },
       expect.objectContaining({ slug: 'jira', status: 'coming_soon', unavailable_reason: null }),
       expect.objectContaining({
@@ -1841,6 +1845,8 @@ describe('GitHub connection transport', () => {
         consent: null,
         workspace_enabled: null,
         organization_locked: false,
+        sign_in_app: null,
+        app_in_review: false,
       },
     ]);
     const [url] = fetchMock.mock.calls.at(-1) as unknown as [string];
@@ -2195,6 +2201,32 @@ describe('GitHub connection transport', () => {
     expect((fetchMock.mock.calls.at(-1) as unknown as [string, RequestInit])[1].method).toBe(
       'DELETE'
     );
+
+    // Checking a GitHub grant with GitHub again, and dropping what it no longer reaches.
+    const reach = {
+      state: 'ok',
+      checked_at: '2026-12-01T09:00:00Z',
+      repositories: [{ id: 70, name: 'example/app', state: 'ok', reason: null, fix_url: null }],
+    };
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ grant: { ...listed.grants[0], reach } }))
+    );
+    expect((await checkServiceGrant(SERVER, 'agent 1', 'github')).reach?.state).toBe('ok');
+    const [checkUrl, checkInit] = fetchMock.mock.calls.at(-1) as unknown as [string, RequestInit];
+    expect(checkUrl).toBe(
+      'https://switch.example.com/gateway/agents/agent%201/service-grants/github/check'
+    );
+    expect(checkInit.method).toBe('POST');
+
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ grant: { ...listed.grants[0], reach } }))
+    );
+    await dropServiceGrantRepositories(SERVER, 'agent 1', 'github', [72]);
+    const [dropUrl, dropInit] = fetchMock.mock.calls.at(-1) as unknown as [string, RequestInit];
+    expect(dropUrl).toBe(
+      'https://switch.example.com/gateway/agents/agent%201/service-grants/github/drop'
+    );
+    expect(JSON.parse(String(dropInit.body))).toEqual({ repository_ids: [72] });
   });
 });
 

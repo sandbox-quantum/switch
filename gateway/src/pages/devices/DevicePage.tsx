@@ -178,6 +178,7 @@ export function reportedRows(device: DeviceDetail, label: (provider: string) => 
         : null,
       canGive: false,
       canRecheck: false,
+      canRemove: false,
     };
   });
 }

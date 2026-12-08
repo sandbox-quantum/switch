@@ -100,6 +100,9 @@ async def service_token(
     compare `expires_at` with a clock of its own. Both are null for a
     credential the owner pasted, which its vendor ends on a date Switch is
     not told: it is used until `use_until`, and asked for again.
+
+    `missing_repositories` names, with why, each repository the grant chose
+    that the token does not reach now (GitHub's, where the App doesn't).
     """
     response.headers.update(NO_STORE)
     _require_path_agent(agent, agent_id)
@@ -116,4 +119,5 @@ async def service_token(
         "use_until": token.use_until.isoformat(),
         "resources": token.resources,
         "grant_revision": token.grant_revision,
+        "missing_repositories": token.missing_repositories,
     }

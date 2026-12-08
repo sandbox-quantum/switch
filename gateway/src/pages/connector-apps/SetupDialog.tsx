@@ -1,14 +1,14 @@
-import { Copy } from "lucide-react";
+import { Copy, ExternalLink } from "lucide-react";
 import {
   Alert,
   Box,
   Button,
   Checkbox,
   CircularProgress,
-  Dialog,
   DialogActions,
   DialogContent,
   DialogTitle,
+  Drawer,
   FormControlLabel,
   IconButton,
   Link,
@@ -19,7 +19,7 @@ import {
   Tooltip,
   Typography,
 } from "@mui/material";
-import { useEffect, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import {
   type ConnectorApp,
   type ConnectorAppField,
@@ -41,13 +41,16 @@ import {
   setupInstructions,
   offersOneClick,
   switchWarning,
+  createStepTitle,
   installFirst,
-  vendorName,
 } from "./connectorApps";
 import { GitHubOneClick } from "./GitHubManifest";
+import { StageBar, StepCard, StepCards } from "./StepCards";
 import { useConnectorAppScope } from "./scope";
 
 export type SetupMode = "set_up" | "switch" | "enter_again";
+
+const STAGES = ["Create the app", "Paste its values", "Check and save"];
 
 function errorText(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
@@ -55,9 +58,14 @@ function errorText(err: unknown): string {
 
 function Copyable({ value }: { value: string }) {
   return (
-    <Stack direction="row" alignItems="center" spacing={0.5}>
+    <Stack
+      direction="row"
+      alignItems="center"
+      spacing={0.5}
+      sx={{ px: 1.25, py: 0.5, bgcolor: "action.hover", borderRadius: 1.5 }}
+    >
       <Typography
-        variant="body1"
+        variant="body2"
         sx={{ fontFamily: "monospace", wordBreak: "break-all", flexGrow: 1 }}
       >
         {value}
@@ -87,9 +95,7 @@ function SetupFields({ fields }: { fields: SetupField[] }) {
           key={field.label}
           sx={{
             display: "grid",
-            gridTemplateColumns: "minmax(0, 11rem) minmax(0, 1fr)",
-            columnGap: 1.5,
-            alignItems: "center",
+            rowGap: 0.5,
             px: 1.5,
             py: 1,
             "& + &": { borderTop: 1, borderColor: "divider" },
@@ -179,6 +185,31 @@ export function SecretInputs({
   );
 }
 
+/** The same width and white background as an app's own side panel, so both read as one. */
+export const SIDE_PANEL_PAPER = {
+  width: { xs: "100%", sm: 480 },
+  backgroundColor: "var(--sw-card)",
+} as const;
+
+/** The setup's side panel, beside the list it was opened from. */
+function Surface({
+  open,
+  onClose,
+  children,
+}: {
+  open: boolean;
+  onClose: (() => void) | undefined;
+  children: ReactNode;
+}) {
+  return (
+    <Drawer anchor="right" open={open} onClose={onClose} slotProps={{ paper: { sx: SIDE_PANEL_PAPER } }}>
+      <Box role="region" aria-label="App setup" sx={{ display: "flex", flexDirection: "column", minHeight: "100%" }}>
+        {children}
+      </Box>
+    </Drawer>
+  );
+}
+
 /**
  * Setting up an app, entering it again, or switching to a different one:
  * create it at the vendor, paste its values, and check and save in one
@@ -191,6 +222,7 @@ export default function SetupDialog({
   open,
   onClose,
   onSaved,
+  notice,
 }: {
   app: ConnectorApp;
   publicUrl: string | null;
@@ -198,6 +230,8 @@ export default function SetupDialog({
   open: boolean;
   onClose: () => void;
   onSaved: (saved: SavedConnectorApp) => void;
+  /** What just happened to the app, above the steps. */
+  notice: ReactNode;
 }) {
   const scope = useConnectorAppScope();
   const first = mode === "switch" ? 0 : 1;
@@ -235,6 +269,8 @@ export default function SetupDialog({
   // An organization taking its own app over from the server's moves everyone
   // connected through that, as switching does.
   const movesPeople = mode === "switch" || (mode === "set_up" && app.server_app === true);
+  // On the last stage once nothing is left to check but saving.
+  const saving = impact !== null || (busy && !movesPeople);
 
   const save = async () => {
     setBusy(true);
@@ -270,8 +306,9 @@ export default function SetupDialog({
 
   if (offersOneClick(app, mode) && publicUrl !== null && !byHand)
     return (
-      <Dialog open={open} onClose={onClose} fullWidth maxWidth="sm">
+      <Surface open={open} onClose={onClose}>
         <DialogTitle>{title}</DialogTitle>
+        {notice && <Box sx={{ px: 3 }}>{notice}</Box>}
         <GitHubOneClick
           service={app.slug}
           scope={scope}
@@ -280,14 +317,20 @@ export default function SetupDialog({
           onByHand={() => setByHand(true)}
           onCancel={onClose}
         />
-      </Dialog>
+      </Surface>
     );
 
   return (
-    <Dialog open={open} onClose={busy ? undefined : onClose} fullWidth maxWidth="sm">
+    <Surface open={open} onClose={busy ? undefined : onClose}>
       <DialogTitle>{title}</DialogTitle>
+      {step > 0 && (
+        <Box sx={{ px: 3, pb: 2, borderBottom: "1px solid var(--sw-border)" }}>
+          <StageBar stages={STAGES} current={saving ? 3 : step} />
+        </Box>
+      )}
       <DialogContent>
         <Stack spacing={2} sx={{ pt: 1 }}>
+          {notice}
           {step === 0 && (
             <Alert severity="warning">
               {switchWarning(app, app).map((line) => (
@@ -300,13 +343,13 @@ export default function SetupDialog({
 
           {step === 1 && (
             <>
-              <Typography variant="subtitle1">
-                Step 1 of 3 · Create the app at {vendorName(app)}
+              <Typography variant="subtitle1" sx={{ fontWeight: 600 }}>
+                Step 1 of 3 · {createStepTitle(app)}
               </Typography>
               {asksWhoConnects(app) && (
                 <Box>
                   <Typography variant="body1" fontWeight={600}>
-                    Who will connect?
+                    Who can connect?
                   </Typography>
                   <RadioGroup
                     value={audience}
@@ -315,7 +358,7 @@ export default function SetupDialog({
                     <FormControlLabel
                       value="internal"
                       control={<Radio size="small" />}
-                      label="Only people in your Google organization (recommended)"
+                      label="Your Google organization (recommended)"
                     />
                     <FormControlLabel
                       value="external"
@@ -335,22 +378,35 @@ export default function SetupDialog({
                   onChange={(event) => setOrgAddress(event.target.value)}
                 />
               )}
-              <Box component="ol" sx={{ pl: 2.5, m: 0 }}>
-                {setupInstructions(app, audience, publicUrl, orgAddress).map((instruction) => (
-                  <Box component="li" key={instruction.text} sx={{ mb: 1.5 }}>
-                    <Typography variant="body1">
+              <StepCards>
+                {setupInstructions(app, audience, publicUrl, orgAddress).map((instruction, index) => (
+                  <StepCard
+                    key={instruction.text}
+                    number={index + 1}
+                    title={instruction.title ?? null}
+                    state="todo"
+                    tag={null}
+                  >
+                    <Typography
+                      variant="body2"
+                      color={instruction.title ? "text.secondary" : "text.primary"}
+                    >
                       {instruction.text}
-                      {instruction.link && (
-                        <>
-                          {" "}
-                          <Link href={instruction.link.href} target="_blank" rel="noreferrer">
-                            {instruction.link.label}
-                          </Link>
-                        </>
-                      )}
                     </Typography>
+                    {instruction.link && (
+                      <Link
+                        href={instruction.link.href}
+                        target="_blank"
+                        rel="noreferrer"
+                        variant="body2"
+                        sx={{ display: "inline-flex", alignItems: "center", gap: 0.5, alignSelf: "flex-start" }}
+                      >
+                        {instruction.link.label}
+                        <ExternalLink size="0.9em" aria-hidden="true" />
+                      </Link>
+                    )}
                     {instruction.items.length > 0 && (
-                      <Box component="ul" sx={{ pl: 2.5, my: 0.5 }}>
+                      <Box component="ul" sx={{ pl: 2.5, my: 0 }}>
                         {instruction.items.map((item) => (
                           <Typography
                             component="li"
@@ -367,15 +423,22 @@ export default function SetupDialog({
                       <Copyable key={value} value={value} />
                     ))}
                     {instruction.fields.length > 0 && <SetupFields fields={instruction.fields} />}
-                  </Box>
+                    {instruction.after && (
+                      <Typography variant="body2" color="text.secondary">
+                        {instruction.after}
+                      </Typography>
+                    )}
+                  </StepCard>
                 ))}
-              </Box>
+              </StepCards>
             </>
           )}
 
           {step === 2 && (
             <>
-              <Typography variant="subtitle1">Step 2 of 3 · Paste its values</Typography>
+              <Typography variant="subtitle1" sx={{ fontWeight: 600 }}>
+                {saving ? "Step 3 of 3 · Check and save" : "Step 2 of 3 · Paste its values"}
+              </Typography>
               <TextField
                 label="Client ID"
                 value={clientId}
@@ -427,7 +490,7 @@ export default function SetupDialog({
                 </Alert>
               )}
               {impact && (
-                <Alert severity="warning">
+                <Alert severity={impact.connected_members === 0 ? "info" : "warning"}>
                   {impact.connected_members === 0
                     ? "Nobody is connected through the current app."
                     : `${peopleIn(impact)} will need to reconnect.`}
@@ -438,7 +501,7 @@ export default function SetupDialog({
           )}
         </Stack>
       </DialogContent>
-      <DialogActions>
+      <DialogActions sx={{ borderTop: "1px solid var(--sw-border)" }}>
         <Button onClick={onClose} disabled={busy}>
           Cancel
         </Button>
@@ -471,6 +534,6 @@ export default function SetupDialog({
           </Button>
         )}
       </DialogActions>
-    </Dialog>
+    </Surface>
   );
 }

@@ -572,7 +572,7 @@ async def test_losing_a_race_while_binding_an_existing_room_is_a_conflict(
             "channel_public",
             external_channel_id="C-RACED",
             acting_user_id=None,
-            acting_is_admin=True,
+            acting_is_operator=True,
         )
 
     async with session_factory() as session:
@@ -607,7 +607,12 @@ class _PrivateAdapter(_Adapter):
 
 
 def _bind(
-    bridge_id: str, channel_id: str, *, user_id: str | None, is_admin: bool
+    bridge_id: str,
+    channel_id: str,
+    *,
+    user_id: str | None,
+    is_admin: bool,
+    is_operator: bool,
 ) -> RoomCreateConfig:
     return RoomCreateConfig(
         name="Reuse",
@@ -618,10 +623,29 @@ def _bind(
         owner_id=user_id,
         acting_user_id=user_id,
         acting_is_admin=is_admin,
+        acting_is_operator=is_operator,
     )
 
 
-async def test_a_workspace_admin_binds_a_private_channel_without_being_in_it(
+async def test_a_workspace_admin_shows_they_are_in_a_private_channel_like_anyone(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    user_id, bridge_id = await _setup(session_factory, linked=[])
+    adapter = _PrivateAdapter()
+
+    with pytest.raises(PrivateChannelBindRefused, match="Only a member of the channel"):
+        await _service(session_factory, bridge_id, adapter).create_room(
+            _bind(
+                bridge_id,
+                "C-PRIVATE",
+                user_id=user_id,
+                is_admin=True,
+                is_operator=False,
+            )
+        )
+
+
+async def test_the_operator_binds_a_private_channel_without_being_in_it(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     user_id, bridge_id = await _setup(session_factory, linked=[])
@@ -629,7 +653,9 @@ async def test_a_workspace_admin_binds_a_private_channel_without_being_in_it(
 
     with pytest.raises(_Reached):
         await _service(session_factory, bridge_id, adapter).create_room(
-            _bind(bridge_id, "C-PRIVATE", user_id=user_id, is_admin=True)
+            _bind(
+                bridge_id, "C-PRIVATE", user_id=user_id, is_admin=True, is_operator=True
+            )
         )
 
     assert adapter.asked == []
@@ -643,7 +669,13 @@ async def test_a_member_of_a_private_channel_binds_it(
 
     with pytest.raises(_Reached):
         await _service(session_factory, bridge_id, adapter).create_room(
-            _bind(bridge_id, "C-PRIVATE", user_id=user_id, is_admin=False)
+            _bind(
+                bridge_id,
+                "C-PRIVATE",
+                user_id=user_id,
+                is_admin=False,
+                is_operator=False,
+            )
         )
 
     assert adapter.asked == [("C-PRIVATE", DIRECTORY_ID)]
@@ -659,7 +691,13 @@ async def test_someone_not_in_a_private_channel_cannot_bind_it(
         PrivateChannelBindRefused, match="the Teams account linked to you is not in it"
     ):
         await _service(session_factory, bridge_id, adapter).create_room(
-            _bind(bridge_id, "C-PRIVATE", user_id=user_id, is_admin=False)
+            _bind(
+                bridge_id,
+                "C-PRIVATE",
+                user_id=user_id,
+                is_admin=False,
+                is_operator=False,
+            )
         )
 
     async with session_factory() as session:
@@ -674,7 +712,13 @@ async def test_an_unconfirmed_account_does_not_show_membership(
 
     with pytest.raises(PrivateChannelBindRefused, match="no Teams account linked"):
         await _service(session_factory, bridge_id, adapter).create_room(
-            _bind(bridge_id, "C-PRIVATE", user_id=user_id, is_admin=False)
+            _bind(
+                bridge_id,
+                "C-PRIVATE",
+                user_id=user_id,
+                is_admin=False,
+                is_operator=False,
+            )
         )
 
     assert adapter.asked == []
@@ -690,28 +734,39 @@ async def test_nobody_to_act_for_cannot_bind_a_private_channel(
 
     with pytest.raises(PrivateChannelBindRefused):
         await _service(session_factory, bridge_id, adapter).create_room(
-            _bind(bridge_id, "C-PRIVATE", user_id=None, is_admin=False)
+            _bind(
+                bridge_id, "C-PRIVATE", user_id=None, is_admin=False, is_operator=False
+            )
         )
 
 
-async def test_where_membership_cannot_be_read_only_an_admin_binds_a_private_channel(
+async def test_where_membership_cannot_be_read_only_the_operator_binds_a_private_channel(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     user_id, bridge_id = await _setup(session_factory, linked=[(DIRECTORY_ID, True)])
     adapter = _PrivateAdapter(members=[DIRECTORY_ID], checks_membership=False)
 
-    with pytest.raises(
-        PrivateChannelBindRefused,
-        match="Only a workspace admin can connect a private Teams channel",
-    ):
-        await _service(session_factory, bridge_id, adapter).create_room(
-            _bind(bridge_id, "C-PRIVATE", user_id=user_id, is_admin=False)
-        )
+    for is_admin in (False, True):
+        with pytest.raises(
+            PrivateChannelBindRefused,
+            match="only the server's operator can connect one",
+        ):
+            await _service(session_factory, bridge_id, adapter).create_room(
+                _bind(
+                    bridge_id,
+                    "C-PRIVATE",
+                    user_id=user_id,
+                    is_admin=is_admin,
+                    is_operator=False,
+                )
+            )
     assert adapter.asked == []
 
     with pytest.raises(_Reached):
         await _service(session_factory, bridge_id, adapter).create_room(
-            _bind(bridge_id, "C-PRIVATE", user_id=user_id, is_admin=True)
+            _bind(
+                bridge_id, "C-PRIVATE", user_id=user_id, is_admin=True, is_operator=True
+            )
         )
 
 
@@ -723,7 +778,13 @@ async def test_anyone_still_binds_a_public_channel(
 
     with pytest.raises(_Reached):
         await _service(session_factory, bridge_id, adapter).create_room(
-            _bind(bridge_id, "C-PUBLIC", user_id=user_id, is_admin=False)
+            _bind(
+                bridge_id,
+                "C-PUBLIC",
+                user_id=user_id,
+                is_admin=False,
+                is_operator=False,
+            )
         )
 
     assert adapter.asked == []
@@ -738,7 +799,13 @@ async def test_a_failed_membership_lookup_refuses_the_bind(
 
     with pytest.raises(BridgeOperationError, match="ratelimited"):
         await _service(session_factory, bridge_id, adapter).create_room(
-            _bind(bridge_id, "C-PRIVATE", user_id=user_id, is_admin=False)
+            _bind(
+                bridge_id,
+                "C-PRIVATE",
+                user_id=user_id,
+                is_admin=False,
+                is_operator=False,
+            )
         )
 
     async with session_factory() as session:
@@ -753,7 +820,9 @@ async def test_a_private_channel_cannot_be_bound_as_a_public_room(
     refused."""
     user_id, bridge_id = await _setup(session_factory, linked=[(DIRECTORY_ID, True)])
     adapter = _PrivateAdapter(members=[DIRECTORY_ID])
-    config = _bind(bridge_id, "C-PRIVATE", user_id=user_id, is_admin=False)
+    config = _bind(
+        bridge_id, "C-PRIVATE", user_id=user_id, is_admin=False, is_operator=False
+    )
     config.channel_type = "channel_public"
     config.read_visibility = "public"
 
@@ -790,7 +859,7 @@ async def test_a_member_binding_a_public_room_to_a_private_channel_makes_it_priv
             "channel_public",
             external_channel_id="C-PRIVATE",
             acting_user_id=user_id,
-            acting_is_admin=False,
+            acting_is_operator=False,
         )
 
     async with session_factory() as session:
@@ -820,7 +889,7 @@ async def test_binding_an_existing_room_to_a_private_channel_asks_too(
             "channel_private",
             external_channel_id="C-PRIVATE",
             acting_user_id=user_id,
-            acting_is_admin=False,
+            acting_is_operator=False,
         )
 
     async with session_factory() as session:
@@ -1339,6 +1408,7 @@ async def test_an_agents_room_from_a_template_leaves_its_owner_out_too(
         spec,
         user_id=user_id,
         is_admin=False,
+        is_operator=False,
         origin=AgentOrigin(
             agent_id=runner.id,
             agent_name=runner.name,

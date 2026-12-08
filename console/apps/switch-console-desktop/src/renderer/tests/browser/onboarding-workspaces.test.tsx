@@ -27,6 +27,8 @@ const acceptInvitation = vi.hoisted(() => vi.fn());
 const oidcLogin = vi.hoisted(() => vi.fn());
 const listManagedAgents = vi.hoisted(() => vi.fn());
 const navigate = vi.hoisted(() => vi.fn());
+/** The rows this install holds on the server, as the workspaces store has them. */
+const held = vi.hoisted(() => ({ rows: [] as Array<Record<string, unknown>> }));
 
 vi.hoisted(() => {
   window.electronAPI ??= {
@@ -77,6 +79,7 @@ vi.mock('@renderer/features/workspaces/workspaces-store', () => ({
     acceptInvitation,
     joinByDomain,
     idOnServerInScope: () => 'ws-1',
+    onServer: () => held.rows,
   },
 }));
 
@@ -189,9 +192,10 @@ beforeEach(() => {
   listOrganizationsWithoutWorkspace
     .mockReset()
     .mockResolvedValue({ kind: 'listed', organizations: [] });
-  leaveOrganization.mockReset().mockResolvedValue(undefined);
+  leaveOrganization.mockReset().mockResolvedValue({ warning: null });
   acceptInvitation.mockReset();
   oidcLogin.mockReset().mockResolvedValue(true);
+  held.rows = [];
   onboardingStore.reset();
 });
 
@@ -723,12 +727,58 @@ describe('picking a workspace after signing in', () => {
     await act(async () => confirm!.click());
     await settle();
 
+    // In none of its workspaces, there is nothing of the person's to delete.
     expect(leaveOrganization).toHaveBeenCalledWith({
       serverId: 'srv-1',
       organizationId: 'org-old',
+      deleteOwned: false,
     });
     expect(el.textContent).toContain('You left Old Co.');
     expect(el.textContent).not.toContain('You’re still in Old Co');
+  });
+
+  /**
+   * Leaving the only organization the account had a workspace in opens this
+   * picker as a first run. Opened as from the app, it offered Back to the app,
+   * which landed on the workspace just left and was refused on every read.
+   */
+  /**
+   * Leaving the only organization the account had a workspace in leaves only
+   * that workspace's row, which can no longer be opened, and opens this
+   * picker as a first run. Back to the app, or Finish later, landed on that
+   * row: refused on every read, with no way back out.
+   */
+  it('offers no way back out to the workspace just left when opened as a first run after leaving', async () => {
+    resolveWorkspaces.mockResolvedValue([]);
+    held.rows = [{ ...workspace('ws-left', 'Acme'), role: null }];
+    onboardingStore.reset();
+    onboardingStore.connected(SERVER as never, 'external', true);
+
+    const el = await renderFlow();
+
+    // In no workspace, the picker goes straight on to setting one up.
+    expect(onboardingStore.page).toBe('createWorkspace');
+    expect(el.textContent).not.toContain('Back to the app');
+    expect(el.textContent).not.toContain('Finish later');
+
+    // Opened from the app with a workspace elsewhere to return to, it does.
+    onboardingStore.startFromApp(SERVER as never, 'external', true, 'ws-elsewhere');
+    const fromApp = await renderFlow();
+    expect(fromApp.textContent).toContain('Back to the app');
+  });
+
+  // The server's own first row, not yet matched to a workspace, can be opened:
+  // a first sign-up there may still finish later, as before.
+  it('still offers Finish later to a first sign-up with no workspace yet', async () => {
+    resolveWorkspaces.mockResolvedValue([]);
+    held.rows = [{ ...workspace('ws-first', 'switch.example.com'), tenantId: null, role: null }];
+    onboardingStore.reset();
+    onboardingStore.connected(SERVER as never, 'external', true);
+
+    const el = await renderFlow();
+
+    expect(onboardingStore.page).toBe('createWorkspace');
+    expect(el.textContent).toContain('Finish later');
   });
 
   it('leaves the organizations section out on a server too old to list them', async () => {

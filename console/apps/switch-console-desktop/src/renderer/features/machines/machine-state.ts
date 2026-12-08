@@ -6,7 +6,11 @@ import {
 import { deviceState, type MachineCategory } from '@switch-console/chat-ui/model/device-state';
 import { agoLabel } from '@switch-console/chat-ui/model/server-times';
 import type { Tone } from '@switch-console/chat-ui/primitives/tone-pill';
-import type { OwnedMachine } from '@shared/core/managed-agents/managed-agents';
+import {
+  isCloudMachine,
+  type MachineDetail,
+  type OwnedMachine,
+} from '@shared/core/managed-agents/managed-agents';
 import { providerDisplayName } from '@shared/core/providers/agent-provider-registry';
 import { isLoopbackUrl } from '@shared/core/switch-servers/loopback';
 import { runsOnThisComputer, type SwitchServer } from '@shared/core/switch-servers/switch-servers';
@@ -133,4 +137,23 @@ export function namesakeLabel(
   ).length;
   if (namesakes < 2) return null;
   return machine.lastSeenAt ? `Last seen ${agoLabel(machine.lastSeenAt, now)}` : 'Never seen';
+}
+
+/** Which of the person's devices a list shows: Switch Cloud, or every other one. */
+export type DeviceGroup = 'cloud' | 'others';
+
+/**
+ * The machines of `group`, by name: never this computer, which the page shows
+ * with install and update, nor removed ones. Switch Cloud goes above this
+ * computer and the others below it, the order the web dashboard uses.
+ */
+export function devicesIn(machines: readonly MachineDetail[], group: DeviceGroup): MachineDetail[] {
+  return machines
+    .filter(
+      (machine) =>
+        machine.state !== 'revoked' &&
+        machine.local?.kind !== 'this-computer' &&
+        isCloudMachine(machine) === (group === 'cloud')
+    )
+    .sort((a, b) => a.name.localeCompare(b.name));
 }

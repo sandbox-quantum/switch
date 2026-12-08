@@ -17,7 +17,6 @@ vi.mock("../data/AuthContext", () => ({
     isOperator: false,
     capabilities: { features: {} },
     logout: vi.fn(),
-    logoutEverywhere: vi.fn(),
     canAdminTenant: false,
     staleError: null,
     workspaceMismatch: null,

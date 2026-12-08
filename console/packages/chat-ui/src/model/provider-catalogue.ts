@@ -93,6 +93,15 @@ const BROWSER_SIGN_IN = new Set(['claude', 'codex', 'cursor', 'antigravity', 'op
  */
 const CLOUD_BROWSER_SIGN_IN = new Set(['claude', 'codex', 'cursor', 'antigravity']);
 
+/**
+ * Whether a Switch Cloud device keeps the provider's sign-in itself (Cursor's
+ * and Antigravity's, in its agents' home) rather than being given it through
+ * Switch: removing it signs the provider out on the device.
+ */
+export function keptOnCloudDevice(provider: string): boolean {
+  return provider === 'cursor' || provider === 'antigravity';
+}
+
 /** What a browser sign-in asks of the person, by provider, once the machine shows its page. */
 const BROWSER_HINTS: Record<string, string> = {
   claude:

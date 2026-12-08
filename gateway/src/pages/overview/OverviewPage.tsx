@@ -13,7 +13,8 @@ import { Link as RouterLink } from "react-router";
 import PageHeader from "../../components/PageHeader";
 import { useAuth } from "../../data/AuthContext";
 import { fetchMembers, loadAgents, loadRooms } from "../../data/api";
-import { AGENT_MANAGEMENT, HOSTED_AGENTS } from "../../data/featureFlags";
+import { buddySetupOffered } from "../../data/capabilities";
+import { AGENT_MANAGEMENT } from "../../data/featureFlags";
 import { type ListScope, agentsInScope, listScopeOf, roomsInScope } from "../../data/listScope";
 import { GET_STARTED } from "../get-started/paths";
 import { EM_DASH } from "../../theme/format";
@@ -167,7 +168,7 @@ export default function OverviewPage() {
   const tenant = session?.tenant;
   if (!session || !tenant) return <CircularProgress />;
   const managementOffered = capabilities.features[AGENT_MANAGEMENT] === true;
-  const setupOffered = capabilities.features[HOSTED_AGENTS] === true && managementOffered;
+  const setupOffered = buddySetupOffered(capabilities);
   if (web) return <BuddyHome web={web} managementOffered={managementOffered} setupOffered={setupOffered} />;
   // A role can change while the page is open (the session is read again when
   // the tab comes back), and the server lists an admin rooms it hides from a

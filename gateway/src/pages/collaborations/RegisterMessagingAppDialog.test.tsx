@@ -136,6 +136,27 @@ describe("RegisterMessagingAppDialog", () => {
     );
   });
 
+  it("starts again with a new install link, since the first one is spent once Slack has answered it", async () => {
+    const tabs = [
+      { location: { href: "" }, close: vi.fn() },
+      { location: { href: "" }, close: vi.fn() },
+    ];
+    vi.spyOn(window, "open")
+      .mockReturnValueOnce(tabs[0] as unknown as Window)
+      .mockReturnValueOnce(tabs[1] as unknown as Window);
+    api.beginAppInstall
+      .mockResolvedValueOnce("https://slack.example/authorize?state=first")
+      .mockResolvedValueOnce("https://slack.example/authorize?state=second");
+    renderDialog("slack");
+    fireEvent.click(await screen.findByRole("button", { name: "Connect Slack" }));
+    expect(await screen.findByText("Waiting for Slack…")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Start again" }));
+    await waitFor(() => expect(api.beginAppInstall).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(tabs[1].location.href).toBe("https://slack.example/authorize?state=second"));
+    expect(await screen.findByText("Waiting for Slack…")).toBeTruthy();
+  });
+
   it("walks Slack's own-app setup: the app comes filled in, and the workspace is read from the pasted tokens", async () => {
     api.fetchInstallablePlatforms.mockResolvedValue(offered([]));
     api.checkSlackTokens.mockResolvedValue({ workspace_id: "T123", workspace_name: "Acme", bot_name: "switch" });

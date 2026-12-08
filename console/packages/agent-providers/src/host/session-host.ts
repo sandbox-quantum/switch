@@ -220,6 +220,7 @@ export class HostedSession {
   private readonly queue: Command[] = [];
   private readonly questions = new Map<string, PendingQuestion>();
   private readonly listeners = new Set<(event: ServerEvent) => void>();
+  private readonly refusedListeners = new Set<() => void>();
   /** Recent reasoning, in memory only: never published, journaled or replayed. */
   private readonly reasoningBuffer = new ReasoningBuffer();
   /** Recent tool input and output, in memory only, under the same rules as reasoning. */
@@ -889,6 +890,21 @@ export class HostedSession {
     return () => this.listeners.delete(listener);
   }
 
+  /**
+   * Hear each turn that failed because the provider refused its sign-in
+   * (`auth`): what the machine's check said may no longer hold. Returns the
+   * unsubscribe.
+   */
+  onSignInRefused(listener: () => void): () => void {
+    this.refusedListeners.add(listener);
+    return () => this.refusedListeners.delete(listener);
+  }
+
+  private noteErrorKind(turnId: string, kind: TurnErrorKind): void {
+    this.errorKinds.set(turnId, kind);
+    if (kind === 'auth') for (const listener of this.refusedListeners) listener();
+  }
+
   /** What `turnId` spent, as its provider reported when it ended. */
   usageOf(turnId: string): TokenUsage[] {
     return this.usage.get(turnId) ?? [];
@@ -1540,7 +1556,7 @@ export class HostedSession {
       });
     } catch (error) {
       // Before the error is published, so its report to Switch can say why.
-      this.errorKinds.set(command.commandId, turnErrorKind(String(error), null));
+      this.noteErrorKind(command.commandId, turnErrorKind(String(error), null));
       await this.publish({
         type: 'turn.upsert',
         turnId: command.commandId,
@@ -1871,7 +1887,7 @@ export class HostedSession {
       });
       this.finished.add(event.turnId);
       if (event.usage.length > 0) this.usage.set(event.turnId, event.usage);
-      if (errorKind !== null) this.errorKinds.set(event.turnId, errorKind);
+      if (errorKind !== null) this.noteErrorKind(event.turnId, errorKind);
     }
     await this.publishAll(this.projector.ingest(event, Date.now()));
     if (event.type === 'turn.completed') {

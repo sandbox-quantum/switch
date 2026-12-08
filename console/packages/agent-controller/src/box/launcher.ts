@@ -96,11 +96,18 @@ export type LauncherDeps = {
     host: { pid: number; key: Buffer }
   ) => Promise<PushOutcome>;
   /** Runs a provider's sign-in check here, with the gateway's probe environment; its readiness. */
-  probe: (provider: string, binaryPath: string, env: Record<string, string>) => Promise<unknown>;
+  probe: (
+    provider: string,
+    binaryPath: string,
+    env: Record<string, string>,
+    options: { verify: boolean }
+  ) => Promise<unknown>;
   /** Asks a host to start a room's session early, over its control port (`warmOverControlPort`). */
   warm: (agentId: string, roomId: string) => Promise<void>;
   /** Puts a Cursor or Antigravity login's files in the agents' home (`writeKeptLogin`). */
   keepLogin: (provider: 'cursor' | 'antigravity', files: Record<string, string>) => Promise<void>;
+  /** Removes a Cursor or Antigravity login's files from the agents' home (`forgetKeptLogin`). */
+  forgetLogin: (provider: 'cursor' | 'antigravity') => Promise<void>;
   /** The workspaces folder: a launch's `directory` is made only inside it. */
   workspacesRoot?: string;
   /** The agents' data folder: a launch's `directory` may also be an existing one inside it. */
@@ -378,7 +385,9 @@ export class Launcher {
           });
         }
         case 'probe': {
-          const readiness = await this.deps.probe(order.provider, order.binaryPath, order.env);
+          const readiness = await this.deps.probe(order.provider, order.binaryPath, order.env, {
+            verify: order.verify === true,
+          });
           return this.report({
             kind: 'reply',
             id: order.id,
@@ -391,6 +400,9 @@ export class Launcher {
           return this.reply(order.id, true);
         case 'keep-login':
           await this.deps.keepLogin(order.provider, order.files);
+          return this.reply(order.id, true);
+        case 'forget-login':
+          await this.deps.forgetLogin(order.provider);
           return this.reply(order.id, true);
         case 'disk': {
           // The agents' volume, where their workspaces live: the figure Switch

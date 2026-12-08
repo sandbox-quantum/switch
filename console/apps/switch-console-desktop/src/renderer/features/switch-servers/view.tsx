@@ -8,8 +8,11 @@ import { useEffect } from 'react';
 import { type GuardResult, type ViewDefinition } from '@renderer/app/view-registry';
 import { hostReachabilityStore } from '@renderer/features/remote-hosts/host-reachability-store';
 import { HostUnreachablePanel } from '@renderer/features/remote-hosts/host-unreachable-panel';
+import { buddyOffered } from '@renderer/features/switch-buddy/buddy-identity';
+import { useBuddyStartHere } from '@renderer/features/switch-buddy/use-buddy-start-here';
 import { workspacesStore } from '@renderer/features/workspaces/workspaces-store';
 import { Titlebar } from '@renderer/lib/components/titlebar/Titlebar';
+import { useFeatureFlags } from '@renderer/lib/hooks/useFeatureFlags';
 import { useNavigate, useParams } from '@renderer/lib/layout/navigation-provider';
 import { type SwitchServer, urlHost } from '@shared/core/switch-servers/switch-servers';
 import { homeRedirect } from './home-target';
@@ -148,12 +151,20 @@ const HomeBody = observer(function HomeBody({
 
   const ai = useAiConnected(serverId, workspaceId, active);
   const chips = useHomeChips(serverId, workspaceId, ai.buddy);
+  // A buddy that exists but cannot chat has nothing to start: only with none
+  // at all is a provider signed in here offered to start one with.
+  const offered = buddyOffered(useFeatureFlags(serverId));
+  const start = useBuddyStartHere(
+    serverId,
+    active && offered && workspaceId !== null && ai.connected === false && ai.buddy === null
+  );
   const state = homeState({
     hostBlocked,
     stopped,
     unreachable,
     signedIn,
     aiConnected: ai.connected,
+    startKnown: start.kind !== 'checking',
     suggestionsReady: chips !== null,
   });
 
@@ -174,7 +185,13 @@ const HomeBody = observer(function HomeBody({
       case 'loading':
         return <Spinner className="size-6 text-foreground-muted" />;
       case 'connectAi':
-        return <ConnectAiPanel serverId={serverId} workspaceId={workspaceId} />;
+        return (
+          <ConnectAiPanel
+            serverId={serverId}
+            workspaceId={workspaceId}
+            startWith={start.kind === 'ready' ? start.provider : null}
+          />
+        );
       case 'askBuddy':
         return (
           ai.buddy && <AskBuddyPanel serverId={serverId} buddy={ai.buddy} chips={chips ?? []} />

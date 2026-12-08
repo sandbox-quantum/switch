@@ -16,6 +16,7 @@ import type {
 } from '@shared/core/managed-agents/managed-agents';
 import {
   addDeviceRefusal,
+  devicesIn,
   controllerRelease,
   emptyCategoryText,
   machineConnection,
@@ -464,5 +465,20 @@ describe('namesakeLabel', () => {
     const alone = device('alone');
     expect(namesakeLabel(own, [own, alone], NOW)).toBeNull();
     expect(namesakeLabel(alone, [alone, device('gone', { state: 'revoked' })], NOW)).toBeNull();
+  });
+});
+
+describe('devicesIn', () => {
+  const machines = [
+    machine({ id: 'zeta' }),
+    machine({ id: 'here', local: { kind: 'this-computer' } }),
+    machine({ id: 'gone', state: 'revoked' }),
+    machine({ id: 'cloud', kind: 'ec2', cloud: true, state: 'offline' }),
+    machine({ id: 'alpha', state: 'offline' }),
+  ];
+
+  it('puts Switch Cloud apart from the other devices, never this computer or a removed one', () => {
+    expect(devicesIn(machines, 'cloud').map((m) => m.id)).toEqual(['cloud']);
+    expect(devicesIn(machines, 'others').map((m) => m.id)).toEqual(['alpha', 'zeta']);
   });
 });

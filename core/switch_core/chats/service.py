@@ -4,7 +4,8 @@ Membership is the only read authority. A person sees a room when their
 `member` client has a `client_rooms` row for it and they still hold a role in
 the tenant; a room's visibility and any claimed platform account do not count.
 Membership is granted by creating a chat, by a room manager (the room's owner
-or a tenant admin) adding a tenant member, or by a manager adding themselves.
+or the operator; administering the workspace is not enough) adding a tenant
+member, or by a manager adding themselves.
 It is also granted to a person in each chat they started that holds an agent
 they own, for as long as it does:
 `sync_owned_rooms` puts them in and takes back what was held only for that.
@@ -51,6 +52,7 @@ from switch_core import messaging_platforms
 from switch_core.addressing import allows_on_behalf_of, parse_policy
 from switch_core.authz import (
     ORGANIZATION_ADMIN_ROLE,
+    Principal,
     administers_tenant,
     validate_visibility_pair,
 )
@@ -98,7 +100,11 @@ from switch_core.db.stores.external_user_store import ExternalUserStore
 from switch_core.db.stores.media_store import MediaStore
 from switch_core.db.stores.message_store import MessageStore
 from switch_core.db.stores.room_role_store import RoomRoleStore
-from switch_core.db.stores.room_store import LINKED_CHANNEL_NAME_KEY, RoomStore
+from switch_core.db.stores.room_store import (
+    LINKED_CHANNEL_NAME_KEY,
+    RoomStore,
+    readable_by,
+)
 from switch_core.db.stores.session_activity_store import (
     RETRYABLE_TURN_STATUSES,
     AgentSessionActivityStore,
@@ -465,6 +471,28 @@ class ChatService:
             raise ChatError(404, "ROOM_NOT_FOUND", "Room not found.")
         return room
 
+    async def _visible_room(
+        self, session: AsyncSession, tenant_id: str, user: User, room_id: str
+    ) -> Room:
+        """The room, when `user` may see it: the operator sees every room, and
+        anyone else who stands in the tenant sees one open to the workspace or
+        one they take part in (`readable_by`). Any other room is not found,
+        exactly as an unknown id is, so a refusal never confirms that a
+        private room exists. A caller who may see the room but not do what
+        they asked is refused after this, naming why."""
+        room = await self._room(session, tenant_id, room_id)
+        if user.role == "admin":
+            return room
+        # Administering the workspace adds nothing to what a person may read.
+        reader = Principal(user.id, is_admin=False, is_operator=False)
+        if await self.has_tenant_role(
+            session, tenant_id, user.id
+        ) and await self._room_store.visible_room_ids(
+            session, [room.id], readable_by(reader)
+        ):
+            return room
+        raise ChatError(404, "ROOM_NOT_FOUND", "Room not found.")
+
     async def _is_in_room(
         self, session: AsyncSession, client_id: str, room_id: str
     ) -> bool:
@@ -486,7 +514,7 @@ class ChatService:
         Checked on every read and write, and again when a retried request
         resumes, so removal from the room or the tenant takes effect at once.
         """
-        room = await self._room(session, tenant_id, room_id)
+        room = await self._visible_room(session, tenant_id, user, room_id)
         refusal = ChatError(403, "NOT_A_MEMBER", "You are not a member of this chat.")
         if not await self.has_tenant_role(session, tenant_id, user.id):
             raise refusal
@@ -504,17 +532,19 @@ class ChatService:
                 return room, client
         raise refusal
 
-    async def can_manage(
-        self, session: AsyncSession, tenant_id: str, user: User, room: Room
-    ) -> bool:
-        if room.owner_id is not None and room.owner_id == user.id:
-            return True
-        return await self.administers(session, tenant_id, user)
+    @staticmethod
+    def can_manage(user: User, room: Room) -> bool:
+        """Whether `user` may manage the chat: its owner, or the operator.
+        Administering the workspace is not enough: a chat is its people's."""
+        return user.role == "admin" or (
+            room.owner_id is not None and room.owner_id == user.id
+        )
 
     async def administers(
         self, session: AsyncSession, tenant_id: str, user: User
     ) -> bool:
-        """Whether the user manages every room in the tenant (`can_manage`)."""
+        """Whether the user administers the tenant, which filing a chat in a
+        room group takes. It reaches nobody's chat (`can_manage`)."""
         return administers_tenant(
             is_operator=user.role == "admin",
             tenant_role=await self._user_store.tenant_role(session, tenant_id, user.id),
@@ -528,14 +558,12 @@ class ChatService:
     ) -> dict[str, int]:
         return await self._message_store.head_seqs(session, room_ids)
 
-    async def _require_manager(
-        self, session: AsyncSession, tenant_id: str, user: User, room: Room
-    ) -> None:
-        if not await self.can_manage(session, tenant_id, user, room):
+    def _require_manager(self, user: User, room: Room) -> None:
+        if not self.can_manage(user, room):
             raise ChatError(
                 403,
                 "NOT_A_MANAGER",
-                "Only the room's owner or a workspace admin can do that.",
+                "Only the room's owner can do that.",
             )
 
     # ── Agent owners ─────────────────────────────────────────────────────────
@@ -1295,8 +1323,8 @@ class ChatService:
         self, tenant_id: str, actor: User, room_id: str, target_user_id: str
     ) -> tuple[Room, bool]:
         async with tenant_session(self.session_factory, tenant_id) as session:
-            room = await self._room(session, tenant_id, room_id)
-            await self._require_manager(session, tenant_id, actor, room)
+            room = await self._visible_room(session, tenant_id, actor, room_id)
+            self._require_manager(actor, room)
             target = await self._require_tenant_member(
                 session, tenant_id, target_user_id
             )
@@ -1437,8 +1465,8 @@ class ChatService:
                     session, tenant_id, actor, room_id
                 )
             else:
-                room = await self._room(session, tenant_id, room_id)
-                await self._require_manager(session, tenant_id, actor, room)
+                room = await self._visible_room(session, tenant_id, actor, room_id)
+                self._require_manager(actor, room)
                 found = await self.member_client(session, target_user_id)
                 if found is None or not await self._is_in_room(
                     session, found.id, room.id
@@ -1490,8 +1518,8 @@ class ChatService:
         """Manager only, and only an agent the manager may use in this room.
         Already in is success. A second agent makes a direct chat a group."""
         async with tenant_session(self.session_factory, tenant_id) as session:
-            room = await self._room(session, tenant_id, room_id)
-            await self._require_manager(session, tenant_id, actor, room)
+            room = await self._visible_room(session, tenant_id, actor, room_id)
+            self._require_manager(actor, room)
             await self._require_may_use_agent(
                 session,
                 tenant_id,
@@ -1546,8 +1574,8 @@ class ChatService:
         """Manager only, with no check on using the agent, so an unwanted
         agent can always be taken out. Already gone is success."""
         async with tenant_session(self.session_factory, tenant_id) as session:
-            room = await self._room(session, tenant_id, room_id)
-            await self._require_manager(session, tenant_id, actor, room)
+            room = await self._visible_room(session, tenant_id, actor, room_id)
+            self._require_manager(actor, room)
             if agent_id not in await self._room_store.get_agent_ids(session, room.id):
                 return
         with tenant_scope(tenant_id):
@@ -1565,7 +1593,7 @@ class ChatService:
     async def archive(self, tenant_id: str, user: User, room_id: str) -> None:
         async with tenant_session(self.session_factory, tenant_id) as session:
             room, _ = await self.require_member(session, tenant_id, user, room_id)
-            await self._require_manager(session, tenant_id, user, room)
+            self._require_manager(user, room)
             member_ids = [member.id for member, _ in await self.members(session, room)]
         with tenant_scope(tenant_id):
             await self._room_service.set_room_archived(
@@ -1576,7 +1604,7 @@ class ChatService:
     async def unarchive(self, tenant_id: str, user: User, room_id: str) -> None:
         async with tenant_session(self.session_factory, tenant_id) as session:
             room, _ = await self.require_member(session, tenant_id, user, room_id)
-            await self._require_manager(session, tenant_id, user, room)
+            self._require_manager(user, room)
             member_ids = [member.id for member, _ in await self.members(session, room)]
         try:
             with tenant_scope(tenant_id):
@@ -1787,8 +1815,8 @@ class ChatService:
         target_room_id, present = "", set[str]()
         group_id = new_group_id if room_id is None else None
         if room_id is not None:
-            room = await self._room(session, tenant_id, room_id)
-            await self._require_manager(session, tenant_id, user, room)
+            room = await self._visible_room(session, tenant_id, user, room_id)
+            self._require_manager(user, room)
             target_room_id, group_id = room.id, room.group_id
             present = set(await self._room_store.get_agent_ids(session, room.id))
         agents = (
@@ -2437,12 +2465,12 @@ class ChatService:
             if room.frozen_at is not None:
                 raise ChatError(409, "ROOM_FROZEN", refusal_text(room.name, "frozen"))
             unarchive = room.archived_at is not None
-            if unarchive and not await self.can_manage(session, tenant_id, user, room):
+            if unarchive and not self.can_manage(user, room):
                 raise ChatError(
                     403,
                     "NOT_A_MANAGER",
-                    "This chat is archived. Only its owner or a workspace admin "
-                    "can bring it back by writing in it.",
+                    "This chat is archived. Only its owner can bring it back by "
+                    "writing in it.",
                 )
             if not body.strip() and not upload_ids:
                 raise ChatError(422, "EMPTY_MESSAGE", "There is nothing to send.")
@@ -2792,9 +2820,7 @@ class ChatService:
             raise ChatError(
                 404, "MESSAGE_NOT_FOUND", "That message is not in this chat."
             )
-        if message.sender_client_id != client.id and not await self.can_manage(
-            session, tenant_id, user, room
-        ):
+        if message.sender_client_id != client.id and not self.can_manage(user, room):
             raise ChatError(
                 403,
                 "NOT_YOUR_MESSAGE",

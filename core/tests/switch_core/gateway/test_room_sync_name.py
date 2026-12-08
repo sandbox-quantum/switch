@@ -78,9 +78,10 @@ async def test_the_owner_takes_the_channel_name_and_others_may_not(
         session.add_all([linked, unseen])
         await session.commit()
 
+    # Its channel decides who sees it, and Bob is not in the channel.
     with pytest.raises(HTTPException) as refused:
         await _sync(chats, linked.id, chats.bob)
-    assert refused.value.status_code == 403
+    assert refused.value.status_code == 404
     with pytest.raises(HTTPException) as unknown:
         await _sync(chats, unseen.id, chats.alice)
     assert unknown.value.status_code == 409

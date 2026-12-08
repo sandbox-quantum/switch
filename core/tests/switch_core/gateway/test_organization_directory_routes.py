@@ -151,6 +151,14 @@ class _Directory:
     ) -> None:
         self._answer("remove", organization.id, user_id)
 
+    async def other_admins(
+        self, organization: Organization, subject: str | None
+    ) -> int | None:
+        return None
+
+    async def leave(self, organization: Organization, subject: str | None) -> None:
+        self._answer("leave", organization.id, subject)
+
 
 class _SignInWhileRemoving(_Directory):
     """When asked to remove someone, checks whether a sign-in at that moment
