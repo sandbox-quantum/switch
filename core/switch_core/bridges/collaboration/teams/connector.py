@@ -8,7 +8,11 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from switch_core.bridges.collaboration.teams.identity import TeamsTokens
+from switch_core.bridges.collaboration.inbound_files import read_capped
+from switch_core.bridges.collaboration.teams.identity import (
+    BOT_CONNECTOR_HOSTS,
+    TeamsTokens,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -116,6 +120,25 @@ def _failure(operation: str, resp: httpx.Response) -> BotConnectorError:
     if 400 <= status < 500:
         return BotConnectorRefused(detail, status=status, retry_after=None)
     return BotConnectorUnavailable(detail, status=status, retry_after=None)
+
+
+def is_bot_connector_url(url: str) -> bool:
+    """Whether `url` is on Microsoft's Bot Connector, where an image a person
+    pasted into a chat is read from with the bot's token."""
+    if "\\" in url or any(ch.isspace() or ord(ch) < 0x20 for ch in url):
+        return False
+    try:
+        parts = urlsplit(url)
+        port = parts.port
+    except ValueError:
+        return False
+    return (
+        parts.scheme == "https"
+        and (parts.hostname or "") in BOT_CONNECTOR_HOSTS
+        and port in (None, 443)
+        and not parts.username
+        and not parts.password
+    )
 
 
 def checked_payload(operation: str, body: dict[str, Any]) -> bytes:
@@ -351,3 +374,39 @@ class BotConnectorClient:
             ),
             body=None,
         )
+
+    async def read_attachment(
+        self, url: str, *, limit: int
+    ) -> tuple[bytes, str | None]:
+        """The bytes of an image a person pasted into a Teams chat, read from
+        the address its activity gave, and the content type Teams gave them,
+        reading no more than `limit` of it (`FileTooLarge` past that, as soon
+        as it is passed).
+
+        Only Microsoft's Bot Connector is sent the token (`BOT_CONNECTOR_HOSTS`),
+        whichever app this bridge serves: unlike a service URL, the address is
+        read out of a message, and a bring-your-own bridge's token is no more
+        anybody else's to have."""
+        operation = "Reading an image from Teams"
+        if not is_bot_connector_url(url):
+            raise BotConnectorRefused(
+                f"{operation} was not attempted: {url!r} is not on a Bot "
+                "Connector host, and this app's token is only ever sent to "
+                "Microsoft.",
+                status=None,
+                retry_after=None,
+            )
+        headers = await self._headers()
+        try:
+            async with self._http.stream("GET", url, headers=headers) as resp:
+                if resp.status_code >= 300:
+                    await resp.aread()
+                    raise _failure(operation, resp)
+                data = await read_capped(resp.aiter_bytes(), limit)
+                return data, resp.headers.get("content-type")
+        except httpx.HTTPError as error:
+            raise BotConnectorUnavailable(
+                f"{operation} did not complete: {error}",
+                status=None,
+                retry_after=None,
+            ) from error

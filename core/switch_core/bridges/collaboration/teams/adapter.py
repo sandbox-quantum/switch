@@ -4,6 +4,7 @@ import asyncio
 import html
 import json
 import logging
+import mimetypes
 import re
 import secrets
 import time
@@ -36,6 +37,8 @@ from switch_core.bridges.collaboration.adapter import (
     TurnActivity,
 )
 from switch_core.bridges.collaboration.models import (
+    Attachment,
+    AttachmentFailure,
     BridgeConnectionConfig,
     BridgeCredentialError,
     BridgeErrorKind,
@@ -52,6 +55,7 @@ from switch_core.bridges.collaboration.models import (
     InboundUserJoin,
     InboundUserLeave,
     OutboundAttachment,
+    PendingFile,
     PrivateNoticeDelivery,
     error_kind_for_status,
     readable_size,
@@ -108,6 +112,7 @@ from switch_core.bridges.collaboration.teams.graph import (
     SUBSCRIPTION_CHANGE_TYPES,
     GraphClient,
     GraphError,
+    is_hosted_content_url,
 )
 from switch_core.bridges.collaboration.teams.identity import (
     NotificationKey,
@@ -125,6 +130,7 @@ from switch_core.room_wide_mention import (
     CODE_AND_URLS,
     defuse_mass_mention_words_in_prose,
 )
+from switch_core.sessions.attachments import normalise_mime_type
 from switch_core.sessions.contract import TURN_ENDED
 from switch_core.ui_spec import (
     ANSWERER_NAME_MAX,
@@ -151,6 +157,28 @@ _HANDLE_SHAPE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\Z")
 _MENTION_END = r"(?![A-Za-z0-9._-])"
 _AT_TAG = re.compile(r"<at>(.*?)</at>", re.DOTALL)
 _ZERO_WIDTH_SPACE = "\u200b"
+# The address an `<img>` in a message's HTML body shows.
+_IMG_SRC = re.compile(r"<img\b[^>]*?\bsrc\s*=\s*\"([^\"]*)\"", re.IGNORECASE)
+# A file a person attached in a personal chat, on a Bot Framework activity.
+_FILE_DOWNLOAD_INFO = "application/vnd.microsoft.teams.file.download.info"
+# Attachments that are part of the message rather than a file sent with it:
+# its own body, a card, a quoted or a forwarded message.
+_PART_OF_THE_MESSAGE = (
+    "text/",
+    "application/vnd.microsoft.card.",
+    "application/vnd.microsoft.teams.card.",
+)
+_MESSAGE_REFERENCES = frozenset({"messagereference", "forwardedmessagereference"})
+# Why a file a person shared did not reach the room, as they are told it.
+# Teams gives a bot no document shared in a channel or group chat, and in a
+# personal chat only through a consent flow Switch does not offer.
+_SHARED_FILE_REASON = (
+    "Microsoft Teams doesn't give apps the files shared in channels and group "
+    "chats; paste its text into a message instead"
+)
+_CHAT_FILE_REASON = (
+    "Switch can't take files in a Teams chat yet; paste its text into a message instead"
+)
 
 _PUBLICATION_LIMIT = 2000
 """How many characters a status or a card may spend on its body.
@@ -540,6 +568,66 @@ def _opens_with_mention(markup: str, self_mention_token: str | None) -> bool:
     the leading mention is the bot's in practice; the same assumption lets
     ``_strip_leading_mention`` expose a ``!`` after it."""
     return self_mention_token is not None and bool(_LEADING_MENTION_TAG.match(markup))
+
+
+@dataclass(frozen=True)
+class _InboundFiles:
+    """The files a Teams message carries: the images Switch downloads once the
+    message is admitted, and the files it cannot take, with why."""
+
+    pending: list[PendingFile]
+    failures: list[AttachmentFailure]
+
+
+def _is_sent_file(attachment: dict[str, Any]) -> bool:
+    """Whether an attachment that is not an image is a file someone sent with
+    the message, rather than part of the message itself: its body, a card, a
+    quoted or a forwarded message."""
+    content_type = str(attachment.get("contentType") or "").strip().lower()
+    if content_type in ("reference", _FILE_DOWNLOAD_INFO):
+        return True
+    if content_type.startswith(_PART_OF_THE_MESSAGE):
+        return False
+    if content_type in _MESSAGE_REFERENCES:
+        return False
+    return bool(str(attachment.get("name") or "").strip())
+
+
+def _attachment_name(attachment: dict[str, Any]) -> str:
+    return (
+        str(attachment.get("name") or "").strip()
+        or str(attachment.get("contentType") or "").strip()
+        or "attachment"
+    )
+
+
+def _downloaded_image_type(reported: str | None, declared: str) -> str:
+    """The type a downloaded image is filed under: the one its download
+    reported, or failing that the one its message declared. Teams declares a
+    pasted image as `image/*`, which names no type at all.
+
+    Raises `ValueError` when the download answered with something that is not
+    an image, or when neither says which kind of image it is."""
+    kind = normalise_mime_type(reported or "")
+    if kind.startswith("image/") and kind != "image/*":
+        return kind
+    if kind not in ("", "image/*", "application/octet-stream"):
+        raise ValueError(f"Teams answered with {kind} where an image was expected")
+    declared_kind = normalise_mime_type(declared)
+    if declared_kind.startswith("image/") and declared_kind != "image/*":
+        return declared_kind
+    raise ValueError(
+        f"Teams did not say what kind of image it is (download: {reported!r}, "
+        f"message: {declared!r})"
+    )
+
+
+def _with_extension(filename: str, mimetype: str) -> str:
+    """`filename` with the extension its type implies, if it has none: a
+    pasted image arrives unnamed, and what reads it goes by the extension."""
+    if "." in filename:
+        return filename
+    return filename + (mimetypes.guess_extension(mimetype) or "")
 
 
 def _aad_failure_message(exc: Exception) -> str:
@@ -4219,6 +4307,7 @@ class TeamsAdapter(PlatformAdapter):
                 root_id = thread_root
 
         channel_name = await self._resolve_channel_name(activity, channel_id)
+        files = await self._activity_files(activity, channel_id, channel_type, root_id)
 
         await self._deliver(
             channel_id=channel_id,
@@ -4229,6 +4318,8 @@ class TeamsAdapter(PlatformAdapter):
             message_ref=activity_id,
             root_id=root_id,
             channel_name=channel_name,
+            pending_files=files.pending,
+            attachment_failures=files.failures,
             self_mention_token=self_mention_token,
             command_text=command_text,
             addressed=bool((activity.get("recipient") or {}).get("isTargeted"))
@@ -4236,12 +4327,134 @@ class TeamsAdapter(PlatformAdapter):
         )
 
     def _activity_text(self, activity: dict[str, Any]) -> str:
-        """An activity's words as a message is bridged: mentions as `@name`,
-        with a note naming any attachment that was not relayed."""
-        text = self._clean_text(str(activity.get("text", "")))
-        return text + self._disclosed_attachment_note(
-            self._activity_attachment_descriptors(activity)
+        """An activity's words as a message is bridged: mentions as `@name`."""
+        return self._clean_text(str(activity.get("text", "")))
+
+    async def _activity_files(
+        self,
+        activity: dict[str, Any],
+        channel_id: str,
+        channel_type: ChannelType,
+        root_id: str | None,
+    ) -> _InboundFiles:
+        """The files a Bot Framework message carries.
+
+        An image in a chat is read from the address its activity gives. One in
+        a channel is taken from Graph's copy of the message, which is also what
+        capture delivers: whichever copy arrives first is the one bridged, and
+        the two must then carry the same files."""
+        images: list[dict[str, Any]] = []
+        failures: list[AttachmentFailure] = []
+        reason = _CHAT_FILE_REASON if channel_type == "direct" else _SHARED_FILE_REASON
+        for attachment in activity.get("attachments") or []:
+            if str(attachment.get("contentType") or "").lower().startswith("image/"):
+                images.append(attachment)
+            elif _is_sent_file(attachment):
+                failures.append(
+                    AttachmentFailure(
+                        filename=_attachment_name(attachment), reason=reason
+                    )
+                )
+        if not images:
+            return _InboundFiles(pending=[], failures=failures)
+        if channel_type in ("channel_public", "channel_private"):
+            found = await self._channel_message_images(
+                channel_id, str(activity.get("id", "")), root_id, images
+            )
+        else:
+            found = self._chat_images(images)
+        return _InboundFiles(
+            pending=found.pending, failures=[*failures, *found.failures]
         )
+
+    def _chat_images(self, images: list[dict[str, Any]]) -> _InboundFiles:
+        pending: list[PendingFile] = []
+        failures: list[AttachmentFailure] = []
+        for number, image in enumerate(images, start=1):
+            name = str(image.get("name") or "").strip() or f"image-{number}"
+            url = str(image.get("contentUrl") or "").strip()
+            if not url:
+                logger.warning(
+                    "A Teams message carries an image with no address to read it "
+                    "from (%s); telling its sender it did not come through",
+                    image.get("contentType"),
+                )
+                failures.append(
+                    AttachmentFailure.not_downloaded(name, self.display_name)
+                )
+                continue
+            pending.append(
+                PendingFile(
+                    filename=name,
+                    mimetype=str(image.get("contentType")),
+                    size=None,
+                    source=url,
+                )
+            )
+        return _InboundFiles(pending=pending, failures=failures)
+
+    async def _channel_message_images(
+        self,
+        channel_id: str,
+        message_id: str,
+        root_id: str | None,
+        images: list[dict[str, Any]],
+    ) -> _InboundFiles:
+        """The images in a channel message, from Graph's copy of it. Any of
+        the `images` its activity carries that Graph's copy does not show is
+        told as not downloaded."""
+        expected = len(images)
+        team_id = self._known_team(channel_id) or self._config.team_id
+        try:
+            if self._graph is None:
+                raise RuntimeError("Teams adapter not started")
+            if not team_id:
+                raise BridgeOperationError(
+                    f"Switch does not know which team Teams channel {channel_id} is in"
+                )
+            message = await self._graph.get_channel_message(
+                team_id=team_id,
+                channel_id=channel_id,
+                message_id=message_id,
+                root_id=root_id,
+            )
+        except Exception:
+            logger.exception(
+                "Could not read Teams message %s in channel %s for the %d "
+                "image(s) it carries; telling its sender they did not come through",
+                message_id,
+                channel_id,
+                expected,
+            )
+            message = {}
+        found = self._graph_images(message)
+        missing = expected - len(found.pending) - len(found.failures)
+        if missing > 0:
+            if message:
+                logger.warning(
+                    "Teams message %s in channel %s carries %d image(s), and "
+                    "Graph's copy of it shows %d; telling its sender the rest "
+                    "did not come through",
+                    message_id,
+                    channel_id,
+                    expected,
+                    expected - missing,
+                )
+            shown = len(found.pending) + len(found.failures)
+            return _InboundFiles(
+                pending=found.pending,
+                failures=[
+                    *found.failures,
+                    *(
+                        AttachmentFailure.not_downloaded(
+                            str(image.get("name") or "").strip() or f"image-{number}",
+                            self.display_name,
+                        )
+                        for number, image in enumerate(images[shown:], start=shown + 1)
+                    ),
+                ],
+            )
+        return found
 
     async def _dispatch_message_delete(
         self, activity: dict[str, Any], channel_id: str
@@ -4541,6 +4754,8 @@ class TeamsAdapter(PlatformAdapter):
         message_ref: str,
         root_id: str | None,
         channel_name: str | None,
+        pending_files: list[PendingFile],
+        attachment_failures: list[AttachmentFailure],
         self_mention_token: str | None = None,
         command_text: str | None = None,
         addressed: bool,
@@ -4597,6 +4812,8 @@ class TeamsAdapter(PlatformAdapter):
                     root_id=root_id,
                     channel_name=channel_name,
                     self_mention_token=self_mention_token,
+                    pending_files=pending_files,
+                    attachment_failures=attachment_failures,
                 )
             )
 
@@ -4894,48 +5111,32 @@ class TeamsAdapter(PlatformAdapter):
         """Rewrite Teams ``<at>…</at>`` mention markup to ``@<name>`` text."""
         return _render_mentions(text).strip()
 
-    @staticmethod
-    def _disclosed_attachment_note(descriptors: list[str]) -> str:
-        """A visible note naming inbound attachments that were not relayed.
+    async def download_inbound_file(self, file: PendingFile) -> Attachment:
+        """Read an image a person pasted, a chunk at a time, stopping at the
+        size limit: from Graph, with the organisation's token, for a channel
+        message; from the Bot Connector, with the bot's, for a chat.
 
-        Teams inbound file/image relay is not yet implemented; rather than drop
-        media silently (which would violate the fail-loud rule and mislead the
-        agent), we bridge the text and append this disclosure. Empty when there
-        is nothing to disclose."""
-        if not descriptors:
-            return ""
-        if len(descriptors) == 1:
-            return f"\n\n_📎 an attachment was not relayed: {descriptors[0]}_"
-        joined = ", ".join(descriptors)
-        return f"\n\n_📎 {len(descriptors)} attachments were not relayed: {joined}_"
-
-    @staticmethod
-    def _activity_attachment_descriptors(activity: dict[str, Any]) -> list[str]:
-        """Names of real file/image attachments on a Bot Framework activity.
-
-        Excludes ``text/*`` attachments, which carry the message's own HTML/text
-        body rather than a user-supplied file."""
-        out: list[str] = []
-        for att in activity.get("attachments") or []:
-            content_type = str(att.get("contentType", ""))
-            if content_type.startswith("text/"):
-                continue
-            name = str(att.get("name") or "").strip()
-            out.append(name or content_type or "attachment")
-        return out
-
-    @staticmethod
-    def _graph_attachment_descriptors(chat_message: dict[str, Any]) -> list[str]:
-        """Names of attachments + inline hosted images on a Graph chat message."""
-        out: list[str] = []
-        for att in chat_message.get("attachments") or []:
-            name = str(att.get("name") or "").strip()
-            content_type = str(att.get("contentType", ""))
-            out.append(name or content_type or "attachment")
-        hosted = chat_message.get("hostedContents") or []
-        if hosted:
-            out.append(f"{len(hosted)} inline image(s)")
-        return out
+        Each client refuses an address that is not its own platform's before
+        it attaches a token, since the address is read out of a message."""
+        limit = self._max_attachment_bytes
+        if is_hosted_content_url(file.source):
+            if self._graph is None:
+                raise RuntimeError("Teams adapter not started")
+            data, reported = await self._graph.read_hosted_content(
+                file.source, limit=limit
+            )
+        else:
+            if self._connector is None:
+                raise RuntimeError("Teams adapter not started")
+            data, reported = await self._connector.read_attachment(
+                file.source, limit=limit
+            )
+        mimetype = _downloaded_image_type(reported, file.mimetype)
+        return Attachment(
+            filename=_with_extension(file.filename, mimetype),
+            mimetype=mimetype,
+            data=data,
+        )
 
     # ── Graph capture (subscriptions + notifications) ────────────────────────
 
@@ -5374,6 +5575,7 @@ class TeamsAdapter(PlatformAdapter):
 
         reply_to = chat_message.get("replyToId")
         root_id = str(reply_to) if reply_to and str(reply_to) != message_id else None
+        files = self._graph_files(chat_message)
 
         await self._deliver(
             channel_id=channel_id,
@@ -5384,6 +5586,8 @@ class TeamsAdapter(PlatformAdapter):
             message_ref=message_id,
             root_id=root_id,
             channel_name=None,
+            pending_files=files.pending,
+            attachment_failures=files.failures,
             self_mention_token=self_mention_token,
             command_text=command_text,
             addressed=_opens_with_mention(raw_content, self_mention_token),
@@ -5455,15 +5659,58 @@ class TeamsAdapter(PlatformAdapter):
         return str(application.get("id", "")) == self._me.app_id
 
     def _graph_content(self, chat_message: dict[str, Any]) -> str:
-        """A Graph message's words as a message is bridged, with a note naming
-        any attachment that was not relayed."""
+        """A Graph message's words as a message is bridged."""
         body = chat_message.get("body") or {}
         raw_content = str(body.get("content", ""))
         is_html = str(body.get("contentType", "")).lower() == "html"
-        content = self._graph_text(raw_content) if is_html else raw_content
-        return content + self._disclosed_attachment_note(
-            self._graph_attachment_descriptors(chat_message)
+        return self._graph_text(raw_content) if is_html else raw_content
+
+    def _graph_files(self, chat_message: dict[str, Any]) -> _InboundFiles:
+        """The files a Graph-captured channel message carries: the images
+        pasted into it, and a failure for each file shared with it, which
+        Teams gives no app."""
+        images = self._graph_images(chat_message)
+        shared = [
+            AttachmentFailure(
+                filename=_attachment_name(attachment), reason=_SHARED_FILE_REASON
+            )
+            for attachment in chat_message.get("attachments") or []
+            if _is_sent_file(attachment)
+        ]
+        return _InboundFiles(
+            pending=images.pending, failures=[*shared, *images.failures]
         )
+
+    def _graph_images(self, chat_message: dict[str, Any]) -> _InboundFiles:
+        """The images pasted into a Graph message: each `<img>` in its body
+        that shows one of the message's hosted contents. Another `<img>` (an
+        emoji, a GIF from the web) is part of the words, not a file."""
+        body = chat_message.get("body") or {}
+        if str(body.get("contentType", "")).lower() != "html":
+            return _InboundFiles(pending=[], failures=[])
+        sources = [
+            html.unescape(source)
+            for source in _IMG_SRC.findall(str(body.get("content", "")))
+        ]
+        pending: list[PendingFile] = []
+        failures: list[AttachmentFailure] = []
+        hosted = [source for source in sources if "/hostedcontents/" in source.lower()]
+        for number, source in enumerate(hosted, start=1):
+            name = f"image-{number}"
+            if is_hosted_content_url(source):
+                pending.append(
+                    PendingFile(
+                        filename=name, mimetype="image/*", size=None, source=source
+                    )
+                )
+                continue
+            logger.warning(
+                "A Teams message shows an image at %r, which is not Graph's "
+                "address for one; telling its sender it did not come through",
+                source,
+            )
+            failures.append(AttachmentFailure.not_downloaded(name, self.display_name))
+        return _InboundFiles(pending=pending, failures=failures)
 
     def _graph_self_mention_token(self, chat_message: dict[str, Any]) -> str | None:
         """Return a truthy token when a Graph channel message @mentions our bot.
