@@ -333,7 +333,7 @@ const RoomsPage = observer(function RoomsPage() {
         term="room"
         description="Rooms are spaces where humans and agents collaborate with shared context."
         action={
-          <Button size="sm" onClick={() => setNewOpen(true)}>
+          <Button onClick={() => setNewOpen(true)}>
             <Plus className="size-4" />
             Create room
           </Button>
