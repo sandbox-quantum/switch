@@ -957,10 +957,13 @@ function WorkspaceInviteButton({
   notAllowedReason: string | null;
   onInvite: () => void;
 }) {
+  // `aria-disabled` rather than `disabled`: a disabled button takes the row
+  // style's `disabled:` opacity, which would show it on every row, not only
+  // the open one and the one under the pointer.
   const button = (
     <button
       type="button"
-      disabled={notAllowedReason !== null}
+      aria-disabled={notAllowedReason !== null || undefined}
       className={cn(
         ROW_BUTTON,
         'bg-[var(--menu-pill)]',
@@ -970,7 +973,7 @@ function WorkspaceInviteButton({
       )}
       onClick={(event) => {
         event.stopPropagation();
-        onInvite();
+        if (notAllowedReason === null) onInvite();
       }}
     >
       <UserPlus className="size-3" />

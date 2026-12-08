@@ -129,22 +129,25 @@ const InvitePeopleButton = observer(function InvitePeopleButton() {
   const { access, invite } = useWorkspaceInvite(workspacesStore.active);
   if (access.kind === 'hidden') return null;
   const allowed = access.kind === 'allowed';
+  // `aria-disabled` rather than `disabled`, so the button keeps the pointer
+  // and its tooltip can say why it does nothing.
   return (
     <Tooltip>
       <TooltipTrigger
         render={
-          <span className="inline-flex [-webkit-app-region:no-drag]">
-            <Button
-              variant="ghost"
-              size="sm"
-              className="size-7 p-0"
-              aria-label="Invite people"
-              disabled={!allowed}
-              onClick={invite}
-            >
-              <UserPlus className="h-4 w-4" />
-            </Button>
-          </span>
+          <Button
+            variant="ghost"
+            size="sm"
+            className={cn(
+              'size-7 p-0 [-webkit-app-region:no-drag]',
+              !allowed && 'cursor-not-allowed opacity-50 hover:bg-transparent'
+            )}
+            aria-label="Invite people"
+            aria-disabled={!allowed || undefined}
+            onClick={allowed ? invite : undefined}
+          >
+            <UserPlus className="h-4 w-4" />
+          </Button>
         }
       />
       <TooltipContent>{allowed ? 'Invite people' : access.reason}</TooltipContent>
