@@ -53,6 +53,17 @@ version of their own to them without also giving them a release of their own.
 ### [Unreleased]
 
 #### Added
+- **An agent asks its owner, in the room, to let more people or agents talk
+  to it.** A new tool, `request_agent_rule`, posts the rule (named people or
+  agents, or anyone, in the rooms or room groups given) as a notice the
+  agent's owner approves there, like a service grant: Approve, or
+  `!agent-change <name> confirm`, within ten minutes. Approved, the rule is
+  added to the agent's rules; none is replaced, and one it already has is not
+  added twice. An agent may ask for itself; for another of its owner's agents
+  it needs "can manage agents". Usernames are checked before anything is
+  posted: one that is nobody's, or several people's with none of them alone in
+  the room, is refused. `suggest_agent_rule` stays for an owner who is not in
+  the room.
 - **Agents build the link that suggests who may talk to an agent, and it can
   say anyone in a room or a room group.** A new tool, `suggest_agent_rule`,
   takes the agent's name, who to let in (people, agents, or anyone) and where

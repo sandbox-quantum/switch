@@ -56,6 +56,7 @@
     "remove_agent_service",
     "remove_users_from_room",
     "request_agent_deletion",
+    "request_agent_rule",
     "run_template",
     "save_template",
     "send_targeted_message",
