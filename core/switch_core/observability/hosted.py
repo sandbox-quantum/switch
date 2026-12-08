@@ -193,7 +193,10 @@ MACHINE_EVENTS: dict[str, frozenset[str]] = {
         }
     ),
     # `returned`: its owner came back to an app (`POST /hosted-machines/wake`).
-    "woken": frozenset({"message", "agent_placed", "owner", "returned"}),
+    # `provider_setup`: its owner signed a provider in or checked one.
+    "woken": frozenset(
+        {"message", "agent_placed", "owner", "returned", "provider_setup"}
+    ),
     # `admin`: an operator holds it stopped (`switch-cloud-machine stop`).
     "stopped": frozenset({"idle", "owner", "retained", "admin", "gave_up"}),
 }
