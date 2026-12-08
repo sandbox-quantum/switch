@@ -14,6 +14,8 @@ import { managedCodexSandbox, prepareCodexSessionHome } from './home';
 const servers: FakeAppServer[] = [];
 let account: Record<string, unknown> | null = { type: 'apiKey' };
 let requiresOpenaiAuth = true;
+/** The models `model/list` offers this sign-in; none says nothing, and nothing is replaced. */
+let offered: { model: string; isDefault?: boolean }[] = [];
 
 vi.mock('node:child_process', () => ({
   spawn: (_command: string, args: string[]) => {
@@ -25,6 +27,7 @@ vi.mock('node:child_process', () => ({
       requiresOpenaiAuth,
     }));
     server.replyAlways('thread/start', () => ({ thread: { id: 'thread-1' } }));
+    server.replyAlways('model/list', () => ({ data: offered, nextCursor: null }));
     servers.push(server);
     return server;
   },
@@ -69,6 +72,7 @@ describe('CodexAdapter', () => {
     servers.length = 0;
     account = { type: 'apiKey' };
     requiresOpenaiAuth = true;
+    offered = [];
   });
 
   it('checks authentication on the session process before opening a thread', async () => {
@@ -200,13 +204,10 @@ describe('CodexAdapter', () => {
         connectorMcpServers: [],
       });
       const server = servers.at(-1)!;
-      server.replyAlways('model/list', () => ({
-        data: [
-          { model: 'gpt-6-astra', isDefault: true },
-          { model: 'gpt-6-sol', isDefault: false },
-        ],
-        nextCursor: null,
-      }));
+      offered = [
+        { model: 'gpt-6-astra', isDefault: true },
+        { model: 'gpt-6-sol', isDefault: false },
+      ];
       await pending;
       const opened = server.received.find((message) => message.method === 'thread/start');
       expect(opened?.params).toMatchObject({ model: 'gpt-6-astra' });
@@ -250,20 +251,56 @@ describe('CodexAdapter', () => {
           ...(model ? { model } : {}),
         });
         const server = servers.at(-1)!;
-        server.replyAlways('model/list', () => ({
-          data: [{ model: 'gpt-6-sol', isDefault: false }],
-          nextCursor: null,
-        }));
+        offered = [
+          { model: 'gpt-6-sol', isDefault: false },
+          { model: 'gpt-6-luna', isDefault: false },
+        ];
         await pending;
         const opened = server.received.find((message) => message.method === 'thread/start');
         if (model) expect(opened?.params).toMatchObject({ model: 'gpt-6-luna' });
         else expect(opened?.params).not.toHaveProperty('model');
-        if (model) expect(server.received.some((m) => m.method === 'model/list')).toBe(false);
         await adapter.stopAll();
       }
     } finally {
       await rm(home, { recursive: true, force: true });
     }
+  });
+
+  // A model chosen for the agent that its ChatGPT plan doesn't cover failed
+  // every turn, while sign-in said all was well.
+  it('runs the sign-in’s default in place of a chosen model it cannot use, saying so, on every turn', async () => {
+    const adapter = createCodexAdapter();
+    const events: ProviderRuntimeEvent[] = [];
+    adapter.subscribe((event) => events.push(event));
+    const pending = adapter.startSession({
+      sessionId: 'chosen',
+      cwd: '/work',
+      runtimeMode: 'full-access',
+      env: { PATH: '/usr/bin' },
+      mcpServers: {},
+      connectorMcpServers: [],
+      model: { id: 'gpt-6.1-sol', options: {} },
+    });
+    const server = servers.at(-1)!;
+    offered = [{ model: 'gpt-6-astra', isDefault: true }];
+    await pending;
+    expect(
+      server.received.find((message) => message.method === 'thread/start')?.params
+    ).toMatchObject({ model: 'gpt-6-astra' });
+    expect(eventsOf(events, 'runtime.warning').map((event) => event.message)).toEqual([
+      expect.stringContaining('cannot use gpt-6.1-sol, the model chosen for this agent'),
+    ]);
+    server.reply('turn/start', { turn: { id: 'native-1', status: 'inProgress' } });
+    await adapter.sendTurn({
+      sessionId: 'chosen',
+      turnId: 'first',
+      text: 'hi',
+      model: { id: 'gpt-6.1-sol', options: {} },
+    });
+    expect(
+      server.received.find((message) => message.method === 'turn/start')?.params
+    ).toMatchObject({ model: 'gpt-6-astra' });
+    await adapter.stopAll();
   });
 
   it('fails resume without silently opening a fresh thread', async () => {
