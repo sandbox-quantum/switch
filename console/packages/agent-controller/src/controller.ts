@@ -35,6 +35,7 @@ import {
   definitionProblem,
   reconcile,
   type ReconcileDeps,
+  restartAgentsOn,
   startAgent,
 } from './reconcile';
 import { LocalRelay } from './relay';
@@ -808,6 +809,8 @@ export async function runController(
                   // The CLI has no login now: checked for real, and agents move off it.
                   const status = await providers.check(provider, { verify: true });
                   await reporter?.sendNow();
+                  // Its CLI keeps no login now, but a running host has one loaded.
+                  await restartAgentsOn(provider, assignment, reconcileDeps);
                   void reconcileLocally();
                   return { status };
                 },

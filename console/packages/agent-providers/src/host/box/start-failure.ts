@@ -1,4 +1,4 @@
-import { readFile } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { z } from 'zod';
 import { AI_PROVIDERS_PAGE, providerName } from '../../sign-in-guidance';
@@ -18,6 +18,28 @@ export class NotSignedInError extends Error {
     super(message);
     this.name = 'NotSignedInError';
   }
+}
+
+/**
+ * Throws `NotSignedInError` when an OpenCode session on a box would start
+ * with no login from Switch: neither one the provider gateway fronts
+ * (\`OPENCODE_AUTH_CONTENT\`) nor one written to the agent's OpenCode data
+ * folder (\`XDG_DATA_HOME\`). OpenCode itself starts without one, and its
+ * first turn then fails on a model it can't find, saying nothing of a login.
+ */
+export async function requireOpenCodeLogin(env: Record<string, string | undefined>): Promise<void> {
+  if (env.OPENCODE_AUTH_CONTENT) return;
+  const data = env.XDG_DATA_HOME;
+  if (data) {
+    try {
+      if ((await stat(join(data, 'opencode', 'auth.json'))).isFile()) return;
+    } catch {
+      // No login written there.
+    }
+  }
+  throw new NotSignedInError(
+    'OpenCode is not signed in: Switch holds no OpenCode login for this agent.'
+  );
 }
 
 /** The kind a session host records beside its failure message in `failure.json`. */
