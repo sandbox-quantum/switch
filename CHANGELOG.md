@@ -919,6 +919,18 @@ version of their own to them without also giving them a release of their own.
 #### Fixed
 - **The dashboard's Create room button is the same size as Create template.**
   It was drawn smaller than the other pages' header buttons.
+- **GitHub can move between its App and a token without losing grants.**
+  A working GitHub connector page offers "Use a token instead", or "Sign in
+  with the GitHub App instead" when it is on a token. Agents' App grants are
+  kept either way, and an App grant on a token says it gives no access until
+  the App sign-in is back. Before, the only way was Disconnect, which
+  removed every grant.
+- **A GitHub token says which granted repositories it can't reach.** Its
+  answer names each one with why, and the session tells the agent that a
+  repository git or gh reached for is in its grant but can't be reached
+  now, and that its owner fixes it in Switch, rather than calling it
+  ungranted. Dropping a repository from a grant asks first, and the
+  GitHub page stops saying what GitHub reaches once it is disconnected.
 - **A GitHub grant follows its owner to another GitHub App, repository by
   repository.** A grant now keeps every repository its owner chose, apart
   from where it is placed: the installation of the App in use that reaches

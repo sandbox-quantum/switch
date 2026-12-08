@@ -81,6 +81,10 @@ function short(grant: ServiceGrant): boolean {
   return grant.reach !== null && grant.reach !== undefined && grant.reach.state !== "ok";
 }
 
+/** On a grant made through the GitHub App while GitHub is on a pasted token. */
+export const DORMANT_NOTE =
+  "Granted through the GitHub App, so it gives no access while GitHub is connected with a token. Sign in with the GitHub App again and it works again.";
+
 /** The banner over the cards, for the viewer's own agents short of repositories. */
 export function shortBanner(names: string[]): string | null {
   if (names.length === 0) return null;
@@ -159,7 +163,8 @@ function AgentCard({
   const own = entry.ownerName === null;
   const repositories = githubThroughApp(connection) ? cardRepositories(github, entry.grant, own) : null;
   const count = repositoryCount(entry.grant);
-  const shortOf = short(entry.grant);
+  // Only through the App: on a pasted token the grant gives no access at all.
+  const shortOf = short(entry.grant) && githubThroughApp(connection);
   const detail = [
     agentType,
     entry.ownerName,
@@ -194,6 +199,11 @@ function AgentCard({
           <Box data-testid={`connector-agent-repos-${entry.agentId}`}>
             <RepositoryChips names={repositories.names} missing={repositories.missing} />
           </Box>
+        )}
+        {!githubThroughApp(connection) && connection.slug === "github" && entry.grant.reach && (
+          <Alert severity="warning" sx={{ mt: 1 }} data-testid={`connector-agent-dormant-${entry.agentId}`}>
+            {DORMANT_NOTE}
+          </Alert>
         )}
         {shortOf && (
           <Stack direction="row" spacing={1} sx={{ mt: 1, alignItems: "center", flexWrap: "wrap" }} useFlexGap>

@@ -461,6 +461,16 @@ export default function ConnectorPage() {
     : connection.reconnect_code === "sign_in_unavailable"
       ? (connection.paste[0] ?? null)
       : null;
+  // GitHub, working, may move between its App and a pasted token in place:
+  // its agents' App grants are kept either way, giving no access while it
+  // is on a token. Every other service's grants go with such a switch, so
+  // it is not offered there.
+  const switchesWay =
+    connected &&
+    broken === null &&
+    connection.slug === "github" &&
+    way === "web" &&
+    connection.paste.some((offered) => offered.method === "token");
   const setUpAt = setUpPath(connection.slug, viewer);
   const dismissable = (variant: "destructive" | "info", text: ReactNode, onClose: () => void) => (
     <Alert variant={variant}>
@@ -512,6 +522,17 @@ export default function ConnectorPage() {
                 {connection.paste.some((offered) => offered.method === "token")
                   ? "Use a token instead"
                   : "Use keys instead"}
+              </Button>
+            )}
+            {switchesWay && !isPasted(connection) && (
+              <Button variant="ghost" onClick={() => setPasteDialog("add")} disabled={leaving !== null}>
+                Use a token instead
+              </Button>
+            )}
+            {switchesWay && isPasted(connection) && (
+              <Button variant="ghost" onClick={connect} disabled={leaving !== null}>
+                {leaving !== null && <Spinner />}
+                Sign in with the GitHub App instead
               </Button>
             )}
             {!connected && way === "paste" && !choosing && (

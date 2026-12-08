@@ -10,6 +10,8 @@ import type {
 import { useAuth } from "../../data/AuthContext";
 import { pastedConnector, serviceConnection } from "../../test/serviceConnection";
 import ConnectorPage from "./ConnectorPage";
+import { DORMANT_NOTE } from "./ConnectorAgents";
+import { SWITCH_TO_TOKEN_NOTE } from "./PasteDialog";
 
 vi.mock("../../data/AuthContext", () => ({ useAuth: vi.fn() }));
 
@@ -813,6 +815,47 @@ describe("a connector's page", () => {
     await waitFor(() =>
       expect(calls.map((c) => `${c.method} ${c.path}`)).toContain("DELETE /service-connections/example"),
     );
+  });
+
+  it("moves GitHub between its App and a token in place, keeping App grants", async () => {
+    signedIn();
+    const token = pastedConnector().paste[0]!;
+    const github = (overrides: Partial<ServiceConnection>) =>
+      serviceConnection({
+        slug: "github",
+        name: "GitHub",
+        web_sign_in: true,
+        status: "active",
+        consent: "write",
+        can_revoke: true,
+        paste: [token],
+        ...overrides,
+      });
+    const appGrant = grant({
+      service: "github",
+      resources: { installation_id: 7, repository_ids: [70], repository_names: ["example-org/project"] },
+      reach: {
+        state: "ok",
+        checked_at: null,
+        repositories: [{ id: 70, name: "example-org/project", state: "ok", reason: null, fix_url: null }],
+      },
+    });
+
+    // Through the App: a token can be used instead, and the dialog says what happens to grants.
+    server(github({ method: "oauth", pass_through: false }), [], null, {
+      "GET /provider-connections/github": { status: "not_connected" },
+    });
+    const { unmount } = renderPage("github");
+    fireEvent.click(await screen.findByRole("button", { name: "Use a token instead" }));
+    expect((await screen.findByRole("dialog")).textContent).toContain(SWITCH_TO_TOKEN_NOTE);
+    unmount();
+
+    // On a token: back to the App, and an App grant says it gives no access meanwhile.
+    server(github({ method: "token", pass_through: true }), [agent({ agent_id: "a1", granted: true, grant: appGrant })]);
+    renderPage("github");
+    expect(await screen.findByRole("button", { name: "Sign in with the GitHub App instead" })).toBeTruthy();
+    expect((await screen.findByTestId("connector-agent-dormant-a1")).textContent).toBe(DORMANT_NOTE);
+    expect(screen.queryByRole("button", { name: "Fix access" })).toBeNull();
   });
 
   it("stops saying what GitHub reaches once it is disconnected", async () => {

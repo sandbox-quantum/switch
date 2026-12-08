@@ -19,7 +19,7 @@ import {
 } from "@mui/material";
 import { useState } from "react";
 import { type ServiceConnection, type ServicePasteMethod, connectServiceWithPaste } from "../../data/api";
-import { CONSOLE_SIGN_IN_NOTE, initialChoices, pastedLasts, prefilledAccess } from "./connectorProfile";
+import { CONSOLE_SIGN_IN_NOTE, initialChoices, isPasted, pastedLasts, prefilledAccess } from "./connectorProfile";
 
 function blank(method: ServicePasteMethod): Record<string, string> {
   return Object.fromEntries(method.fields.map((field) => [field.name, ""]));
@@ -32,6 +32,10 @@ function blank(method: ServicePasteMethod): Record<string, string> {
  * The vendor checks it before Switch stores anything, a refusal shows here,
  * and it is never shown back. Pasting again replaces what was pasted.
  */
+/** Said when GitHub, signed in through its App, is connected with a token instead. */
+export const SWITCH_TO_TOKEN_NOTE =
+  "This replaces your GitHub App sign-in. Your agents keep their grants, but a token can't be limited to their repositories, so those grants give no access until you sign in with the GitHub App again.";
+
 export default function PasteDialog({
   connection,
   replacing,
@@ -190,6 +194,9 @@ export default function PasteDialog({
               ? method.access_note
               : `${pastedLasts(connection.name, method.expires)} ${method.access_note}`}
           </Typography>
+          {!replacing && connection.slug === "github" && connection.status === "active" && !isPasted(connection) && (
+            <Alert severity="info">{SWITCH_TO_TOKEN_NOTE}</Alert>
+          )}
           {!replacing &&
             !connection.web_sign_in &&
             !connection.manual_sign_in &&
