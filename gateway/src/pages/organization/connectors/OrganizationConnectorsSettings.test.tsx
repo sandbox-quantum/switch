@@ -241,8 +241,8 @@ describe("Organization settings › Connectors", () => {
     answer(lists([], [app()]));
     renderAt("/settings/org/connectors?tab=apps");
 
-    const row = await screen.findByTestId("org-app-google-workspace");
-    expect(within(row).getByText("Set up")).toBeTruthy();
+    const group = await screen.findByRole("region", { name: "Your organization's apps" });
+    const row = within(group).getByTestId("org-app-google-workspace");
     expect(within(row).getByText("Set up 2026-10-01 · changed by Ada, 2026-10-15")).toBeTruthy();
     fireEvent.click(within(row).getByRole("button", { name: "Manage Google Workspace" }));
 
@@ -251,25 +251,37 @@ describe("Organization settings › Connectors", () => {
     expect(screen.getByTestId("where").textContent).toContain("app=google-workspace");
   });
 
-  it("offers Switch's app and the organization's own as two buttons, both in a side panel", async () => {
+  it("groups an app on Switch's app, offers the organization's own, and opens either in a side panel", async () => {
     answer(
       lists([], [app({ source: "none", saved_client_id: null, server_app: true, created_at: null })]),
     );
     renderAt("/settings/org/connectors?tab=apps");
 
-    const row = await screen.findByTestId("org-app-google-workspace");
-    // The row itself opens nothing: only its buttons do.
-    fireEvent.click(within(row).getByText("Google Workspace"));
-    expect(screen.queryByRole("region", { name: "Google Workspace app" })).toBeNull();
+    const group = await screen.findByRole("region", { name: "Using Switch's app" });
+    const row = within(group).getByTestId("org-app-google-workspace");
+    expect(screen.queryByRole("region", { name: "Not set up" })).toBeNull();
 
-    fireEvent.click(within(row).getByRole("button", { name: "Set up your own" }));
+    fireEvent.click(within(row).getByRole("button", { name: "Use your own app" }));
     const setup = await screen.findByRole("region", { name: "App setup" });
     expect(within(setup).getByText("Set up Google Workspace")).toBeTruthy();
-    expect(screen.queryByRole("dialog", { name: "Set up Google Workspace" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Google Workspace app" })).toBeNull();
     fireEvent.click(within(setup).getByRole("button", { name: "Cancel" }));
     await waitFor(() => expect(screen.queryByRole("region", { name: "App setup" })).toBeNull());
 
-    fireEvent.click(within(row).getByRole("button", { name: "View Switch's app for Google Workspace" }));
+    fireEvent.click(within(row).getByText("Google Workspace"));
+    expect(await screen.findByRole("region", { name: "Google Workspace app" })).toBeTruthy();
+  });
+
+  it("lists an app nobody set up under Not set up, with Set up", async () => {
+    answer(
+      lists([], [app({ source: "none", saved_client_id: null, server_app: false, created_at: null })]),
+    );
+    renderAt("/settings/org/connectors?tab=apps");
+
+    const group = await screen.findByRole("region", { name: "Not set up" });
+    const row = within(group).getByTestId("org-app-google-workspace");
+    expect(within(row).getByRole("button", { name: "Set up" })).toBeTruthy();
+    fireEvent.click(within(row).getByRole("button", { name: "Open Google Workspace" }));
     expect(await screen.findByRole("region", { name: "Google Workspace app" })).toBeTruthy();
   });
 

@@ -1,4 +1,4 @@
-import { X } from "lucide-react";
+import { ChevronRight, X } from "lucide-react";
 import {
   Alert,
   Box,
@@ -20,32 +20,40 @@ import {
   cardState,
   changeBlocked,
   missingPublicUrl,
-  notSetUpSentence,
   sentBackTo,
   setUpLine,
 } from "../../connector-apps/connectorApps";
 import { ConnectorAppScopeContext } from "../../connector-apps/scope";
 import SetupDialog, { SIDE_PANEL_PAPER } from "../../connector-apps/SetupDialog";
-import { appRowStatus } from "./orgConnectors";
 
-const CHIP_COLOR = {
-  ready: "success",
-  not_set_up: "default",
-  configured: "success",
-  attention: "warning",
-} as const;
+type Group = "attention" | "own" | "switchs" | "none";
 
-/** The one line under an app's name: who set it up and when, or why it
- * needs someone, or what not having one means. */
-function rowLine(app: ConnectorApp, checkFailure: string | null): string {
+const GROUPS: { group: Group; title: string; hint: string | null }[] = [
+  { group: "attention", title: "Needs attention", hint: null },
+  { group: "own", title: "Your organization's apps", hint: null },
+  { group: "switchs", title: "Using Switch's app", hint: "works now, set up your own any time" },
+  { group: "none", title: "Not set up", hint: "people can't connect these yet" },
+];
+
+function groupOf(app: ConnectorApp, checkFailure: string | null): Group {
+  const state = cardState(app, checkFailure);
+  if (state === "attention") return "attention";
+  if (state !== "not_set_up") return "own";
+  return app.server_app === true ? "switchs" : "none";
+}
+
+/** The line under an app's name where the heading doesn't already say it:
+ * what needs someone, or who set it up and when. */
+function rowLine(app: ConnectorApp, checkFailure: string | null): string | null {
   const needs = attention(app, checkFailure);
   if (needs !== null) return needs.sentence;
-  if (app.source === "none") return notSetUpSentence(app);
-  return setUpLine(app, formatDate) ?? "";
+  if (app.source === "none") return null;
+  return setUpLine(app, formatDate);
 }
 
 function AppRow({
   app,
+  group,
   checkFailure,
   selected,
   publicUrl,
@@ -53,58 +61,87 @@ function AppRow({
   onSetUp,
 }: {
   app: ConnectorApp;
+  group: Group;
   checkFailure: string | null;
   selected: boolean;
   publicUrl: string | null;
   onOpen: () => void;
   onSetUp: () => void;
 }) {
-  const state = cardState(app, checkFailure);
   // Held back for the same reasons as the panel's own button.
-  const offerSetUp = state === "not_set_up" && !changeBlocked(app, publicUrl);
-  const usingSwitchs = state === "not_set_up" && app.server_app === true;
+  const setUp =
+    (group === "switchs" || group === "none") && !changeBlocked(app, publicUrl)
+      ? group === "switchs"
+        ? "Use your own app"
+        : "Set up"
+      : null;
+  const line = rowLine(app, checkFailure);
   return (
     <Stack
       direction="row"
       spacing={1.5}
+      onClick={onOpen}
       sx={{
         alignItems: "center",
-        p: 1.5,
-        border: "1px solid var(--sw-border)",
-        borderRadius: "10px",
-        backgroundColor: "var(--sw-card)",
-        ...(selected && { outline: "2px solid var(--mui-palette-primary-main)" }),
+        px: 2,
+        py: 1.25,
+        cursor: "pointer",
+        "&:not(:first-of-type)": { borderTop: "1px solid var(--sw-border)" },
+        "&:hover": { backgroundColor: "action.hover" },
+        ...(selected && { backgroundColor: "action.selected" }),
       }}
       data-testid={`org-app-${app.slug}`}
     >
-      <BrandTile slug={app.slug} name={app.name} size={40} />
+      <BrandTile slug={app.slug} name={app.name} size={32} />
       <Box sx={{ flex: 1, minWidth: 0 }}>
-        <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
-          <Typography variant="body2" sx={{ fontWeight: 600 }} noWrap>
-            {app.name}
-          </Typography>
-          <Chip size="small" color={CHIP_COLOR[state]} label={appRowStatus(app, state)} />
-        </Stack>
-        <Typography variant="body2" color="text.secondary" noWrap sx={{ mt: 0.25 }}>
-          {rowLine(app, checkFailure)}
+        <Typography variant="body2" sx={{ fontWeight: 600 }} noWrap>
+          {app.name}
         </Typography>
+        {line !== null && (
+          <Typography variant="body2" color="text.secondary" noWrap sx={{ mt: 0.25 }}>
+            {line}
+          </Typography>
+        )}
       </Box>
-      {/* Each choice is a button of its own, and both open in the side panel. */}
-      <Stack direction="row" spacing={1} sx={{ flexShrink: 0 }}>
+      {setUp !== null ? (
         <Button
           variant="outlined"
           size="small"
-          onClick={onOpen}
-          aria-label={`${usingSwitchs ? "View Switch's app for" : offerSetUp ? "Details of" : "Manage"} ${app.name}`}
+          sx={{ flexShrink: 0 }}
+          onClick={(event) => {
+            event.stopPropagation();
+            onSetUp();
+          }}
         >
-          {usingSwitchs ? "View Switch's app" : offerSetUp ? "Details" : "Manage"}
+          {setUp}
         </Button>
-        {offerSetUp && (
-          <Button variant="outlined" size="small" onClick={onSetUp}>
-            {app.server_app === true ? "Set up your own" : "Set up"}
+      ) : (
+        group !== "switchs" &&
+        group !== "none" && (
+          <Button
+            variant="outlined"
+            size="small"
+            sx={{ flexShrink: 0 }}
+            aria-label={`Manage ${app.name}`}
+            onClick={(event) => {
+              event.stopPropagation();
+              onOpen();
+            }}
+          >
+            Manage
           </Button>
-        )}
-      </Stack>
+        )
+      )}
+      <IconButton
+        size="small"
+        aria-label={`Open ${app.name}`}
+        onClick={(event) => {
+          event.stopPropagation();
+          onOpen();
+        }}
+      >
+        <ChevronRight size={16} />
+      </IconButton>
     </Stack>
   );
 }
@@ -156,20 +193,48 @@ export default function AppsTab({
           {apps.public_url !== null && ` ${sentBackTo(apps.public_url)}`}
         </Typography>
         {missingUrl && <Alert severity="warning">{PUBLIC_URL_BANNER}</Alert>}
-        {apps.apps.map((app) => (
-          <AppRow
-            key={app.slug}
-            app={app}
-            checkFailure={checkFailures[app.slug] ?? null}
-            selected={app.slug === openApp}
-            publicUrl={apps.public_url}
-            onOpen={() => onOpenApp(app.slug === openApp ? null : app.slug)}
-            onSetUp={() => {
-              onOpenApp(null);
-              setSettingUp(app);
-            }}
-          />
-        ))}
+        {GROUPS.map(({ group, title, hint }) => {
+          const members = apps.apps.filter(
+            (app) => groupOf(app, checkFailures[app.slug] ?? null) === group,
+          );
+          if (members.length === 0) return null;
+          return (
+            <Box key={group} component="section" aria-label={title}>
+              <Typography variant="overline" color="text.secondary" component="h3" sx={{ lineHeight: 2 }}>
+                {title}
+                {hint !== null && (
+                  <Box component="span" sx={{ textTransform: "none", letterSpacing: 0 }}>
+                    {` · ${hint}`}
+                  </Box>
+                )}
+              </Typography>
+              <Box
+                sx={{
+                  border: "1px solid var(--sw-border)",
+                  borderRadius: "10px",
+                  backgroundColor: "var(--sw-card)",
+                  overflow: "hidden",
+                }}
+              >
+                {members.map((app) => (
+                  <AppRow
+                    key={app.slug}
+                    app={app}
+                    group={group}
+                    checkFailure={checkFailures[app.slug] ?? null}
+                    selected={app.slug === openApp}
+                    publicUrl={apps.public_url}
+                    onOpen={() => onOpenApp(app.slug === openApp ? null : app.slug)}
+                    onSetUp={() => {
+                      onOpenApp(null);
+                      setSettingUp(app);
+                    }}
+                  />
+                ))}
+              </Box>
+            </Box>
+          );
+        })}
       </Stack>
       <Drawer
         anchor="right"
