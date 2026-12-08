@@ -921,15 +921,15 @@ ROUTES: dict[str, Case] = {
     ),
     "POST /gateway/rooms/{room_id}/users": post(
         f"{G}/rooms/{{room}}/users",
-        owner_or_operator(ok=400, refused=404),
+        owner_or_operator(refused=404),
         json={"user_names": []},
-        why="Let through, then refused: people join through the room's platform channel, and it has none.",
+        why="Adding people is the owner's or the operator's; a room on no messaging app takes them by Switch name.",
     ),
     "POST /gateway/rooms/{room_id}/users/remove": post(
         f"{G}/rooms/{{room}}/users/remove",
-        owner_or_operator(ok=400, refused=404),
+        owner_or_operator(refused=404),
         json={"user_names": ["nobody"]},
-        why="Removing a person is the owner's or the operator's; let through, then refused, as the room has no platform channel to take them out of.",
+        why="Removing a person is the owner's or the operator's; a room on no messaging app takes them out by Switch name.",
     ),
     "PUT /gateway/rooms/{room_id}/group": put(
         f"{G}/rooms/{{room}}/group",
