@@ -74,6 +74,62 @@ export function grantNeedsRegrant(github: GitHubConnection | null, grant: Servic
   return installationOf(github, grant.resources) === null;
 }
 
+/** The repositories the viewer's own GitHub grant names that its
+ * installation no longer includes, by full name where Switch kept it: the
+ * App is still installed, but someone took them out of its repositories on
+ * GitHub, so no token is issued until they are put back. Empty when the
+ * installation reaches them all, or is not reached at all
+ * (`grantNeedsRegrant`). */
+export function unreachedRepositories(github: GitHubConnection | null, grant: ServiceGrant): string[] {
+  if (github?.status !== "connected" || github.method !== "oauth") return [];
+  const installation = installationOf(github, grant.resources);
+  if (installation === null) return [];
+  const reached = new Map(installation.repositories.map((r) => [r.id, r.name]));
+  const missing = repositoryIds(grant.resources).filter((id) => !reached.has(id));
+  if (missing.length === 0) return [];
+  const stored = storedRepositoryNames(grant);
+  if (stored === null) return missing.map((id) => `repository ${id}`);
+  const reachedNames = new Set(
+    repositoryIds(grant.resources)
+      .map((id) => reached.get(id))
+      .filter((name): name is string => name !== undefined),
+  );
+  const names = stored.filter((name) => !reachedNames.has(name));
+  // Switch's stored names can disagree with the ids (a repository renamed
+  // since): fall back to counting rather than naming the wrong ones.
+  return names.length === missing.length ? names : missing.map((id) => `repository ${id}`);
+}
+
+export function unreachedNote(repositories: string[]): string {
+  const list = repositories.join(", ");
+  const them = repositories.length === 1 ? "it" : "them";
+  return `The GitHub App no longer has access to ${list}, so the agent gets no token. Add ${them} back to the App's repositories on GitHub and the agent gets access again, or grant it again without ${them}.`;
+}
+
+/** `unreachedNote`, with a link to where the repositories are put back. */
+export function UnreachedAlert({
+  github,
+  repositories,
+}: {
+  github: GitHubConnection | null;
+  repositories: string[];
+}) {
+  const manage = github?.status === "connected" ? github.install_url : null;
+  return (
+    <Alert severity="warning" sx={{ mt: 1 }} data-testid="github-unreached-repositories">
+      {unreachedNote(repositories)}
+      {manage && (
+        <>
+          {" "}
+          <Link href={manage} target="_blank" rel="noopener noreferrer">
+            Manage on GitHub
+          </Link>
+        </>
+      )}
+    </Alert>
+  );
+}
+
 export const REGRANT_NOTE =
   "This grant was made through a GitHub App installation your GitHub account no longer reaches, so the agent gets no token. Once the App reaches its repositories, connect GitHub again to move it there, or grant it again.";
 
@@ -273,6 +329,9 @@ export default function ServiceAccessSection({
               <Alert severity="warning" sx={{ mt: 1 }}>
                 {REGRANT_NOTE}
               </Alert>
+            )}
+            {grant.service === "github" && unreachedRepositories(github, grant).length > 0 && (
+              <UnreachedAlert github={github} repositories={unreachedRepositories(github, grant)} />
             )}
           </Paper>
         ))}

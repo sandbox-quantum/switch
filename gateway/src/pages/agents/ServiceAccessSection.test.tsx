@@ -17,6 +17,7 @@ import ServiceAccessSection, {
   grantNeedsRegrant,
   repositoryNames,
   setUpByOrganizationAdmin,
+  unreachedRepositories,
 } from "./ServiceAccessSection";
 import { serviceConnection } from "../../test/serviceConnection";
 
@@ -152,6 +153,31 @@ describe("a GitHub grant's repositories", () => {
     expect(
       grantNeedsRegrant({ ...connected, method: "token" } as GitHubConnection, grant({ installation_id: 99 })),
     ).toBe(false);
+  });
+
+  it("name the repositories the installation no longer includes", () => {
+    // Taken out of the App's repositories on GitHub; the installation is still reached.
+    expect(
+      unreachedRepositories(
+        connected,
+        grant({
+          installation_id: 7,
+          repository_ids: [70, 72],
+          repository_names: ["example-org/gone", "example-org/project"],
+        }),
+      ),
+    ).toEqual(["example-org/gone"]);
+    // Every repository still included: nothing to say.
+    expect(unreachedRepositories(connected, grant({ installation_id: 7, repository_ids: [70, 71] }))).toEqual([]);
+    // No names kept with the grant: counted by id.
+    expect(unreachedRepositories(connected, grant({ installation_id: 7, repository_ids: [72] }))).toEqual([
+      "repository 72",
+    ]);
+    // An installation no longer reached is the regrant note's, not this one's.
+    expect(unreachedRepositories(connected, grant({ installation_id: 99, repository_ids: [72] }))).toEqual([]);
+    expect(
+      unreachedRepositories({ ...connected, method: "token" } as GitHubConnection, grant({ installation_id: 7, repository_ids: [72] })),
+    ).toEqual([]);
   });
 });
 

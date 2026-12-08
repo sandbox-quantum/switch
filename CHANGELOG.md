@@ -848,7 +848,9 @@ version of their own to them without also giving them a release of their own.
   grants under `you.grants` (service, access, account, state and repositories), and
   the GitHub skill says where to find them. The dashboard shows the names on
   the connector's agent rows, and warns about a grant whose installation the
-  owner's connection no longer reaches.
+  owner's connection no longer reaches, or whose repositories someone took
+  out of the App's installation on GitHub: it names them and links to put
+  them back, after which the agent gets access again without a reconnect.
 - **Each organization's GitHub App gets a name of its own.** The App an
   organization creates from Connector apps starts as "Switch for <name>
   (<id>)": GitHub keeps App names unique across all of GitHub, so the shared

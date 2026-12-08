@@ -30,6 +30,8 @@ import {
   REMOVED_NOTE,
   repositoryNames,
   storedRepositoryNames,
+  UnreachedAlert,
+  unreachedRepositories,
 } from "../agents/ServiceAccessSection";
 import { grantLabel, openAgentNote } from "./connectorProfile";
 
@@ -119,6 +121,7 @@ function AgentCard({
     ? repositoryNamesIfKnown(github, entry.grant, own)
     : null;
   const regrant = own && githubThroughApp(connection) && grantNeedsRegrant(github, entry.grant);
+  const unreached = own && githubThroughApp(connection) ? unreachedRepositories(github, entry.grant) : [];
   const count = repositoryCount(entry.grant);
   const detail = [
     agentType,
@@ -179,6 +182,7 @@ function AgentCard({
             {REGRANT_NOTE}
           </Alert>
         )}
+        {unreached.length > 0 && <UnreachedAlert github={github} repositories={unreached} />}
         {entry.addressingOpen && (
           <Typography variant="caption" color="text.secondary">
             {openAgentNote(entry.ownerName)}

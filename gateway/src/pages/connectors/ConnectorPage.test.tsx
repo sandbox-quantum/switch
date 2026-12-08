@@ -592,6 +592,49 @@ describe("a connector's page", () => {
     expect(within(bob).getByText("Suspended")).toBeTruthy();
   });
 
+  it("says which granted repositories the App's installation no longer includes, and where to add them", async () => {
+    signedIn();
+    server(
+      serviceConnection({ slug: "github", name: "GitHub", pass_through: false, status: "active", consent: "write" }),
+      [
+        agent({
+          agent_id: "a1",
+          name: "builder",
+          granted: true,
+          grant: grant({
+            service: "github",
+            resources: {
+              installation_id: 7,
+              repository_ids: [70, 72],
+              repository_names: ["example-org/gone", "example-org/project"],
+            },
+          }),
+        }),
+      ],
+      null,
+      {
+        "GET /provider-connections/github": {
+          status: "connected",
+          method: "oauth",
+          login: "ada-gh",
+          install_url: "https://github.com/apps/example/installations/new",
+          sso_hidden_organizations: [],
+          installations: [{ id: 7, account: "example-org", repositories: [{ id: 70, name: "example-org/project" }] }],
+        },
+      },
+    );
+    renderPage("github");
+
+    const card = await screen.findByTestId("connector-agent-a1");
+    const note = await within(card).findByTestId("github-unreached-repositories");
+    expect(note.textContent).toContain(
+      "The GitHub App no longer has access to example-org/gone, so the agent gets no token.",
+    );
+    expect(within(note).getByRole("link", { name: "Manage on GitHub" }).getAttribute("href")).toBe(
+      "https://github.com/apps/example/installations/new",
+    );
+  });
+
   it("counts the repositories of someone else's GitHub grant rather than listing their numbers", async () => {
     signedIn({ admin: true });
     server(

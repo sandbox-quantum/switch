@@ -259,7 +259,7 @@ describe("Organization settings › Connectors", () => {
     fireEvent.click(within(panel).getByRole("button", { name: "More for Google Workspace" }));
     fireEvent.click(await screen.findByRole("menuitem", { name: "Remove" }));
 
-    const dialog = await screen.findByRole("dialog", { name: /Remove Google Workspace/ });
+    const dialog = await screen.findByRole("dialog", { name: /Remove the Google Workspace app/ });
     expect(within(dialog).getByText("Your workspaces go back to Switch's Google Workspace app.")).toBeTruthy();
     expect(within(dialog).getByText("3 workspaces move to Switch's app.")).toBeTruthy();
     expect(within(dialog).getByText("12 connected accounts must reconnect before they work again.")).toBeTruthy();
