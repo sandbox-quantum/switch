@@ -257,6 +257,27 @@ async def test_delete_queries_scoped_to_bound_tenant() -> None:
 
 
 @pytest.mark.asyncio
+async def test_delete_does_not_delete_when_user_belongs_to_other_tenant() -> None:
+    store = ExternalUserStore()
+    mock_session = AsyncMock()
+    mock_result = MagicMock()
+    mock_result.scalar_one_or_none.return_value = None
+    mock_session.execute.return_value = mock_result
+
+    with tenant_scope("tenant-abc"):
+        await store.delete(mock_session, "ext-user-other-tenant")
+
+    mock_session.get.assert_not_called()
+    assert mock_session.execute.call_count == 1
+    stmt = mock_session.execute.call_args[0][0]
+    compiled = str(stmt.compile(compile_kwargs={"literal_binds": True}))
+    assert "external_users.id = 'ext-user-other-tenant'" in compiled
+    assert "external_users.tenant_id = 'tenant-abc'" in compiled
+    mock_session.delete.assert_not_called()
+    mock_session.flush.assert_not_called()
+
+
+@pytest.mark.asyncio
 async def test_delete_by_bridge_queries_scoped_to_bound_tenant() -> None:
     store = ExternalUserStore()
     mock_session = AsyncMock()
