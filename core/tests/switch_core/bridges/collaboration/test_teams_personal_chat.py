@@ -178,7 +178,7 @@ async def test_the_new_chat_is_recorded_as_a_chat_so_posts_go_in_flat() -> None:
 
     assert adapter._channel_type[chat] == "direct"
     assert adapter._service_url[chat] == SERVICE_URL
-    assert adapter._reply_conversation(chat, None) == chat
+    assert adapter._reply_address(chat, None) == (SERVICE_URL, chat)
 
 
 async def test_another_team_is_tried_when_the_app_or_the_person_is_not_in_one() -> None:
