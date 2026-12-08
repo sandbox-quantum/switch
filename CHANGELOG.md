@@ -53,6 +53,14 @@ version of their own to them without also giving them a release of their own.
 ### [Unreleased]
 
 #### Added
+- **Agents build the link that suggests who may talk to an agent.** A new
+  tool, `suggest_agent_rule`, takes the agent's name and the people, agents and
+  rooms to let in, and returns the link that opens the agent's settings with
+  that rule as a draft for its owner to save. It refuses a rule that names
+  nobody, or an agent or room that does not exist, with the reason, where a
+  link written by hand opened nothing. Every agent's Switch skill and
+  switch-buddy's guide use it, and say the link opens in the web dashboard as
+  well as Switch Console.
 - **Marketo connector.** Connect Marketo with a LaunchPoint custom service's
   client ID and secret and the instance's Munchkin ID. Switch checks them with
   Marketo, stores them encrypted, and hands them to each granted agent's session

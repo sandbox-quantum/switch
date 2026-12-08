@@ -13,6 +13,7 @@ from switch_core.deeplinks import (
     _RULE_USERNAME_MAX,
     CONSOLE_PAGES,
     DEEPLINK_REDIRECT_PATH,
+    agent_rule_link,
     deeplink_for_platform,
     gateway_query_to_switchdash,
     gateway_url_is_loopback,
@@ -315,6 +316,33 @@ class TestParseConsoleLink:
         self, query: str
     ) -> None:
         assert parse_console_link(f"switchdash://open/agent-rule/a-1?{query}") is None
+
+    def test_a_built_rule_link_is_one_the_parser_reads(self) -> None:
+        link = agent_rule_link(
+            "a-1", users=["x-1"], usernames=["sam lee)"], agents=["b-2"], rooms=["r-1"]
+        )
+        assert link.switchdash_url == (
+            "switchdash://open/agent-rule/a-1"
+            "?allow_user=x-1&allow_username=sam%20lee%29&allow_agent=b-2&in_room=r-1"
+        )
+        assert parse_console_link(link.switchdash_url) == link
+
+    @pytest.mark.parametrize(
+        ("kwargs", "problem"),
+        [
+            ({}, "names nobody"),
+            ({"rooms": ["r-1"]}, "names nobody"),
+            ({"usernames": ["x" * 201]}, "not a chat username"),
+            ({"agents": ["<x>"]}, "not an id"),
+            ({"agents": ["a"] * 21}, "more than 20"),
+        ],
+    )
+    def test_a_rule_the_parser_would_refuse_is_not_built(
+        self, kwargs: dict[str, list[str]], problem: str
+    ) -> None:
+        rule = {"users": [], "usernames": [], "agents": [], "rooms": [], **kwargs}
+        with pytest.raises(ValueError, match=problem):
+            agent_rule_link("a-1", **rule)
 
     def test_reads_a_page_whose_name_has_a_slash(self) -> None:
         link = parse_console_link("switchdash://open/messaging-apps/connect")

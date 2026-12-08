@@ -3,10 +3,10 @@ from __future__ import annotations
 import logging
 import re
 import socket
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from ipaddress import IPv4Address, IPv6Address, ip_address
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, quote, urlencode, urlsplit
 
 logger = logging.getLogger(__name__)
 
@@ -316,21 +316,57 @@ class ConsoleLink:
         return f"{base}{CONSOLE_LINK_REDIRECT_PATH}/{self.path}{suffix}"
 
 
-def _rule_suggestion_ok(params: Mapping[str, list[str]]) -> bool:
-    """Whether an `agent-rule` query suggests someone, in well-formed terms."""
+def rule_suggestion_problem(params: Mapping[str, list[str]]) -> str | None:
+    """Why an `agent-rule` query is not a rule Switch reads, in a sentence a
+    person can act on; None when it suggests someone, in well-formed terms."""
     if not any(params.get(key) for key in _RULE_SUBJECTS):
-        return False
+        return "The rule names nobody: name at least one person or agent to let in."
     for key in (*_RULE_SUBJECTS, _RULE_ROOM):
         values = params.get(key, [])
         if len(values) > _RULE_MAX_PER_KEY:
-            return False
+            return f"The rule names more than {_RULE_MAX_PER_KEY} under {key}."
         for value in values:
             if key == "allow_username":
                 if not value.strip() or len(value) > _RULE_USERNAME_MAX:
-                    return False
+                    return f"{value!r} is not a chat username."
             elif not _CONSOLE_LINK_ID.fullmatch(value):
-                return False
-    return True
+                return f"{value!r} is not an id Switch gives out."
+    return None
+
+
+def agent_rule_link(
+    agent_id: str,
+    *,
+    users: Sequence[str],
+    usernames: Sequence[str],
+    agents: Sequence[str],
+    rooms: Sequence[str],
+) -> ConsoleLink:
+    """The `agent-rule` link suggesting that these people and agents may talk
+    to `agent_id`, in `rooms` (none for every room).
+
+    Raises ValueError, with the reason, for a rule Switch would not read.
+    """
+    if not _CONSOLE_LINK_ID.fullmatch(agent_id):
+        raise ValueError(f"{agent_id!r} is not an agent's id.")
+    pairs = [
+        *(("allow_user", value) for value in users),
+        *(("allow_username", value) for value in usernames),
+        *(("allow_agent", value) for value in agents),
+        *((_RULE_ROOM, value) for value in rooms),
+    ]
+    params: dict[str, list[str]] = {}
+    for key, value in pairs:
+        params.setdefault(key, []).append(value)
+    problem = rule_suggestion_problem(params)
+    if problem is not None:
+        raise ValueError(problem)
+    return ConsoleLink(
+        page="agent-rule",
+        id=agent_id,
+        tab=None,
+        query=urlencode(pairs, quote_via=quote),
+    )
 
 
 def parse_console_link_path(path: str, query: str) -> ConsoleLink | None:
@@ -358,7 +394,7 @@ def parse_console_link_path(path: str, query: str) -> ConsoleLink | None:
     spec = CONSOLE_PAGES[page]
     if tab is not None and tab not in spec.tabs and tab not in spec.former_tabs:
         return None
-    if spec.suggests_rule and not _rule_suggestion_ok(params):
+    if spec.suggests_rule and rule_suggestion_problem(params) is not None:
         return None
     return ConsoleLink(page=page, id=page_id, tab=tab, query=query)
 

@@ -60,6 +60,7 @@
     "save_template",
     "send_targeted_message",
     "set_agent_service",
+    "suggest_agent_rule",
     "unarchive_room",
     "unlink_rooms",
     "update_agent_detail",
@@ -1262,6 +1263,16 @@
     },
     {
       "route": "POST /gateway/agents/{agent_id}/key/rotate",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "POST /gateway/agents/{agent_id}/service-grants/{service}/check",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "POST /gateway/agents/{agent_id}/service-grants/{service}/drop",
       "auth": "session",
       "flags": []
     },

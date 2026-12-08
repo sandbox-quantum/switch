@@ -1,0 +1,95 @@
+"""`suggest_agent_rule` builds a rule link Switch itself reads, from names."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+
+from switch_core.bridges.agent.operations.callctx import (
+    CallContext,
+    reset_call_context,
+    set_call_context,
+)
+from switch_core.bridges.agent.operations.rule_links import suggest_agent_rule
+from switch_core.db.models import Room
+from switch_core.deeplinks import parse_console_link
+
+
+async def _suggest(env: dict[str, Any], **kwargs: Any) -> dict[str, Any]:
+    token = set_call_context(
+        CallContext(agent_id=env["agent_id"], session_key=None, session=None)
+    )
+    try:
+        return await suggest_agent_rule(**kwargs)
+    finally:
+        reset_call_context(token)
+
+
+async def _agent_id(env: dict[str, Any], name: str) -> str:
+    protocol = env["protocol"]
+    async with env["session_factory"]() as session:
+        (agent,) = await protocol.agent_store.get_by_names(session, [name])
+        return agent.id
+
+
+async def _room(env: dict[str, Any]) -> str:
+    async with env["session_factory"]() as session:
+        room = Room(
+            transport_room_id="!rule:test.local",
+            name="rule-room",
+            description="",
+            channel_type="channel_public",
+        )
+        session.add(room)
+        await session.commit()
+        return room.id
+
+
+async def test_the_link_names_the_agent_the_people_the_agents_and_the_rooms(
+    env: dict[str, Any],
+) -> None:
+    bob = await _agent_id(env, "claude-code.bob")
+    room = await _room(env)
+
+    out = await _suggest(
+        env,
+        agent_name="claude-code.alice",
+        user_names=["sam lee"],
+        agent_names=["claude-code.bob"],
+        room_ids=[room],
+    )
+
+    assert out == {
+        "agent_id": env["agent_id"],
+        "link": (
+            f"switchdash://open/agent-rule/{env['agent_id']}"
+            f"?allow_username=sam%20lee&allow_agent={bob}&in_room={room}"
+        ),
+    }
+    link = parse_console_link(out["link"])
+    assert link is not None
+    assert link.page == "agent-rule"
+
+
+async def test_a_rule_that_names_nobody_has_no_link(env: dict[str, Any]) -> None:
+    room = await _room(env)
+    with pytest.raises(ValueError, match="names nobody"):
+        await _suggest(env, agent_name="claude-code.alice", room_ids=[room])
+
+
+async def test_an_agent_nobody_has_is_refused_by_name(env: dict[str, Any]) -> None:
+    with pytest.raises(ValueError, match="No agent is called ghost"):
+        await _suggest(env, agent_name="claude-code.alice", agent_names=["ghost"])
+    with pytest.raises(ValueError, match="No agent is called ghost"):
+        await _suggest(env, agent_name="ghost", user_names=["sam"])
+
+
+async def test_a_room_that_does_not_exist_is_refused(env: dict[str, Any]) -> None:
+    with pytest.raises(ValueError, match="No room has the id nope"):
+        await _suggest(
+            env,
+            agent_name="claude-code.alice",
+            user_names=["sam"],
+            room_ids=["nope"],
+        )
