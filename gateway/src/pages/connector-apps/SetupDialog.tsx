@@ -5,7 +5,6 @@ import {
   Button,
   Checkbox,
   CircularProgress,
-  Dialog,
   DialogActions,
   DialogContent,
   DialogTitle,
@@ -179,32 +178,22 @@ export function SecretInputs({
   );
 }
 
-/** Where the setup shows: a dialog over the page, or a panel at its side. */
-export type SetupSurface = "dialog" | "panel";
-
 /** The same width and white background as an app's own side panel, so both read as one. */
 export const SIDE_PANEL_PAPER = {
   width: { xs: "100%", sm: 480 },
   backgroundColor: "var(--sw-card)",
 } as const;
 
+/** The setup's side panel, beside the list it was opened from. */
 function Surface({
-  surface,
   open,
   onClose,
   children,
 }: {
-  surface: SetupSurface;
   open: boolean;
   onClose: (() => void) | undefined;
   children: ReactNode;
 }) {
-  if (surface === "dialog")
-    return (
-      <Dialog open={open} onClose={onClose} fullWidth maxWidth="sm">
-        {children}
-      </Dialog>
-    );
   return (
     <Drawer anchor="right" open={open} onClose={onClose} slotProps={{ paper: { sx: SIDE_PANEL_PAPER } }}>
       <Box role="region" aria-label="App setup" sx={{ display: "flex", flexDirection: "column", minHeight: "100%" }}>
@@ -223,7 +212,6 @@ export default function SetupDialog({
   app,
   publicUrl,
   mode,
-  surface,
   open,
   onClose,
   onSaved,
@@ -231,7 +219,6 @@ export default function SetupDialog({
   app: ConnectorApp;
   publicUrl: string | null;
   mode: SetupMode;
-  surface: SetupSurface;
   open: boolean;
   onClose: () => void;
   onSaved: (saved: SavedConnectorApp) => void;
@@ -307,7 +294,7 @@ export default function SetupDialog({
 
   if (offersOneClick(app, mode) && publicUrl !== null && !byHand)
     return (
-      <Surface surface={surface} open={open} onClose={onClose}>
+      <Surface open={open} onClose={onClose}>
         <DialogTitle>{title}</DialogTitle>
         <GitHubOneClick
           service={app.slug}
@@ -321,7 +308,7 @@ export default function SetupDialog({
     );
 
   return (
-    <Surface surface={surface} open={open} onClose={busy ? undefined : onClose}>
+    <Surface open={open} onClose={busy ? undefined : onClose}>
       <DialogTitle>{title}</DialogTitle>
       <DialogContent>
         <Stack spacing={2} sx={{ pt: 1 }}>

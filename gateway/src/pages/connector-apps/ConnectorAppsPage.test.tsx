@@ -60,7 +60,10 @@ function listOf(...apps: ConnectorApp[]): ConnectorApps {
   };
 }
 
+/** The app's details, opening its side panel from its row first. */
 function card(slug: string) {
+  if (screen.queryByTestId(`connector-app-${slug}`) === null)
+    fireEvent.click(screen.getByTestId(`app-row-${slug}`));
   return within(screen.getByTestId(`connector-app-${slug}`));
 }
 
@@ -74,15 +77,13 @@ describe("ConnectorAppsPage", () => {
     serve(listOf(GITHUB, NONE_GOOGLE));
     render(<ConnectorAppsPage />);
     expect(await screen.findByText("Not set up")).toBeTruthy();
-    const cards = screen.getAllByTestId(/connector-app-/);
-    expect(cards.map((c) => c.dataset.testid)).toEqual([
-      "connector-app-google-workspace",
-      "connector-app-github",
-    ]);
+    const notSetUp = screen.getByRole("region", { name: "Not set up" });
+    expect(within(notSetUp).getByRole("button", { name: "Set up Google Workspace" })).toBeTruthy();
+    const ready = screen.getByRole("region", { name: "Ready" });
+    expect(within(ready).getAllByTestId(/app-row-/).map((row) => row.dataset.testid)).toEqual(["app-row-github"]);
     expect(card("github").getByText("Ready")).toBeTruthy();
     expect(card("github").getByText(/Secret ends in cd34 · Key SHA256:example/)).toBeTruthy();
     expect(card("github").getByText("Used by 12 people in 3 workspaces")).toBeTruthy();
-    expect(card("google-workspace").getByRole("button", { name: "Set up Google Workspace" })).toBeTruthy();
     expect(screen.queryByText(PUBLIC_URL_BANNER)).toBeNull();
     expect(screen.getByText(/People are sent back to https:\/\/switch\.example\.test\./)).toBeTruthy();
   });
@@ -126,7 +127,7 @@ describe("ConnectorAppsPage", () => {
       },
     });
     render(<ConnectorAppsPage />);
-    await screen.findByTestId("connector-app-github");
+    await screen.findByTestId("app-row-github");
     const line =
       "Agents can read only: the App lacks Contents and Pull requests write. Write grants are refused.";
     expect(card("github").getByText(line)).toBeTruthy();
@@ -273,7 +274,7 @@ describe("ConnectorAppsPage", () => {
       ],
     });
     render(<ConnectorAppsPage />);
-    await screen.findByTestId("connector-app-google-workspace");
+    await screen.findByTestId("app-row-google-workspace");
     fireEvent.click(card("google-workspace").getByRole("button", { name: "Check it works" }));
     expect(await card("google-workspace").findByText("Google knows the client.")).toBeTruthy();
     expect(card("google-workspace").getByText("Note:").tagName).toBe("STRONG");
@@ -411,7 +412,8 @@ describe("ConnectorAppsPage", () => {
       "PUT /gateway/connector-apps/google-workspace": [200, app()],
     });
     render(<ConnectorAppsPage />);
-    fireEvent.click(await screen.findByRole("button", { name: "More for Google Workspace" }));
+    await screen.findByTestId("app-row-google-workspace");
+    fireEvent.click(card("google-workspace").getByRole("button", { name: "More for Google Workspace" }));
     fireEvent.click(screen.getByRole("menuitem", { name: "Update secret" }));
     expect(screen.getByText("Nobody is disconnected.")).toBeTruthy();
     fireEvent.change(screen.getByLabelText("Client secret"), { target: { value: "example-new-secret" } });
@@ -431,7 +433,8 @@ describe("ConnectorAppsPage", () => {
       "PUT /gateway/connector-apps/google-workspace": [200, app({ client_id: "another-client-id" })],
     });
     render(<ConnectorAppsPage />);
-    fireEvent.click(await screen.findByRole("button", { name: "More for Google Workspace" }));
+    await screen.findByTestId("app-row-google-workspace");
+    fireEvent.click(card("google-workspace").getByRole("button", { name: "More for Google Workspace" }));
     fireEvent.click(screen.getByRole("menuitem", { name: "Use a different app" }));
     expect(screen.getByText(/Everyone connected through the current app \(12 people in 3 workspaces\)/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Continue" }));
@@ -471,7 +474,8 @@ describe("ConnectorAppsPage", () => {
   it("goes back from creating the app to the warning when switching", async () => {
     serve(listOf(app()));
     render(<ConnectorAppsPage />);
-    fireEvent.click(await screen.findByRole("button", { name: "More for Google Workspace" }));
+    await screen.findByTestId("app-row-google-workspace");
+    fireEvent.click(card("google-workspace").getByRole("button", { name: "More for Google Workspace" }));
     fireEvent.click(screen.getByRole("menuitem", { name: "Use a different app" }));
     expect(screen.queryByRole("button", { name: "Back" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Continue" }));
@@ -494,7 +498,8 @@ describe("ConnectorAppsPage", () => {
       },
     });
     render(<ConnectorAppsPage />);
-    const chip = (await screen.findByText("Set in configuration")).closest(".MuiChip-root")!;
+    await screen.findByTestId("app-row-google-workspace");
+    const chip = card("google-workspace").getByText("Set in configuration").closest(".MuiChip-root")!;
     expect(chip.className).toContain("MuiChip-colorSuccess");
     expect(chip.className).toContain("MuiChip-filled");
     expect(

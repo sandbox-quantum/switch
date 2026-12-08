@@ -151,8 +151,8 @@ function ManageHereDialog({
 export default function ConnectorAppCard({
   app,
   publicUrl,
-  openSetup,
   checkFailure,
+  savedChecks,
   onCheckFailure,
   onChecked,
   onChanged,
@@ -160,9 +160,9 @@ export default function ConnectorAppCard({
   app: ConnectorApp;
   /** GATEWAY_PUBLIC_URL; while it is unset the vendor has nowhere to send people back. */
   publicUrl: string | null;
-  /** Open the setup dialog on mount, where setting it up is what the card offers. */
-  openSetup: boolean;
   checkFailure: string | null;
+  /** What the checks said when the app was just saved from outside the card. */
+  savedChecks: ConnectorAppCheck[] | null;
   onCheckFailure: (message: string | null) => void;
   /** After a check: the server keeps what the vendor said of the app, so the apps are read again. */
   onChecked: () => void;
@@ -170,13 +170,11 @@ export default function ConnectorAppCard({
 }) {
   const scope = useConnectorAppScope();
   const [menu, setMenu] = useState<HTMLElement | null>(null);
-  const [setup, setSetup] = useState<SetupMode | null>(() =>
-    openSetup && primaryAction(app, checkFailure) === "set_up" && !changeBlocked(app, publicUrl) ? "set_up" : null,
-  );
+  const [setup, setSetup] = useState<SetupMode | null>(null);
   const [updating, setUpdating] = useState(false);
   const [removing, setRemoving] = useState(false);
   const [managing, setManaging] = useState(false);
-  const [checks, setChecks] = useState<ConnectorAppCheck[] | null>(null);
+  const [checks, setChecks] = useState<ConnectorAppCheck[] | null>(savedChecks);
   const [checking, setChecking] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -331,8 +329,6 @@ export default function ConnectorAppCard({
           app={app}
           publicUrl={publicUrl}
           mode={setup}
-          // An organization's card is itself in a side panel; its setup opens as one too.
-          surface={scope === "organization" ? "panel" : "dialog"}
           open
           onClose={() => setSetup(null)}
           onSaved={(result) => saved(`${app.name} is ready.`, result)}
