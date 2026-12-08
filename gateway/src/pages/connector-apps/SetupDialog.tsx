@@ -376,7 +376,7 @@ export default function SetupDialog({
                     key={instruction.text}
                     number={index + 1}
                     title={instruction.title ?? null}
-                    state={index === 0 ? "current" : "todo"}
+                    state="todo"
                     tag={null}
                   >
                     <Typography

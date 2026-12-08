@@ -389,7 +389,7 @@ export function ConnectorAppSetupDialog({
                   key={instruction.text}
                   number={i + 1}
                   title={instruction.title ?? null}
-                  state={i === 0 ? 'current' : 'todo'}
+                  state="todo"
                   tag={null}
                 >
                   <p className={instruction.title ? 'text-foreground-muted' : undefined}>
