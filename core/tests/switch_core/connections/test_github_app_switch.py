@@ -203,11 +203,17 @@ async def test_a_grant_moves_back_when_the_organization_removes_its_app(
     broker.replace_adapter(
         "github", _adapter(_app(tmp_path, "switch", {456: [PROJECT]}))
     )
-    await _connect(broker, session_factory, owner, "switch", "ghu_2")
+    warning = await _connect(broker, session_factory, owner, "switch", "ghu_2")
 
     (grant,) = await _grants(session_factory, agent)
     assert grant.resources["installation_id"] == 456
     assert await _issue(broker, session_factory, agent.id)
+    # The removed App can't revoke its own sign-in: the person is told why.
+    assert warning is not None
+    assert (
+        "Switch no longer uses the GitHub app this sign-in was made through"
+    ) in warning
+    assert "could not revoke the old sign-in" not in warning
 
 
 async def test_a_grant_the_new_app_does_not_reach_is_kept_and_the_owner_is_told(

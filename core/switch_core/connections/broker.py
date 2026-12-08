@@ -2750,32 +2750,41 @@ class ServiceBroker:
                 (replaced.oauth_client_id, replaced_account, replaced.choices),
             )
         ):
+            revoker: ServiceAdapter | None
             try:
-                adapter = await self._revoker(
+                revoker = await self._revoker(
                     service, replaced.oauth_client_id, replaced.choices
                 )
-                async with asyncio.timeout(VENDOR_CALL_SECONDS):
-                    revoked = await adapter.revoke_connection(
-                        replaced.secret, replaced.method
-                    )
-                if (
-                    revoked
-                    and self._revocation_ends_tokens(service)
-                    and _holds_token(replaced.secret)
-                ):
-                    ended = frozenset({service})
-            except ConnectionNotRevocable as error:
+            except ServiceUnavailableError as error:
+                # The app the old sign-in went through is gone (an
+                # organization removed its own), so only the person can end it.
+                logger.warning("%s old sign-in not revoked: no app for it", service)
                 to_do.append(str(error))
-            except Exception as error:
-                logger.error(
-                    "%s old sign-in revocation failed: error_type=%s",
-                    service,
-                    type(error).__name__,
-                )
-                warnings.append(
-                    f"{name} could not revoke the old sign-in. Revoke it in your "
-                    f"{name} settings."
-                )
+                revoker = None
+            if revoker is not None:
+                try:
+                    async with asyncio.timeout(VENDOR_CALL_SECONDS):
+                        revoked = await revoker.revoke_connection(
+                            replaced.secret, replaced.method
+                        )
+                    if (
+                        revoked
+                        and self._revocation_ends_tokens(service)
+                        and _holds_token(replaced.secret)
+                    ):
+                        ended = frozenset({service})
+                except ConnectionNotRevocable as error:
+                    to_do.append(str(error))
+                except Exception as error:
+                    logger.error(
+                        "%s old sign-in revocation failed: error_type=%s",
+                        service,
+                        type(error).__name__,
+                    )
+                    warnings.append(
+                        f"{name} could not revoke the old sign-in. Revoke it in "
+                        f"your {name} settings."
+                    )
         withdrawn = await self.revoke_withdrawn(session, issued_on_it, ended=ended)
         if withdrawn is not None:
             warnings.append(withdrawn)

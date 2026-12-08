@@ -23,9 +23,12 @@ import {
   type ConnectorAppScope,
   type CreatedGitHubApp,
   convertGitHubAppManifest,
+  type CurrentOrganization,
+  fetchCurrentOrganization,
   startGitHubAppManifest,
 } from "../../data/api";
 import {
+  githubAppName,
   isGitHubLogin,
   manifestSummary,
   onlyOwnerName,
@@ -126,7 +129,21 @@ export function GitHubOneClick({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const orgName = organization.trim();
-  const ready = owner === "account" || isGitHubLogin(orgName);
+  // An organization's App is named for the Switch organization it is for.
+  const [switchOrganization, setSwitchOrganization] = useState<CurrentOrganization | null>(null);
+  useEffect(() => {
+    if (scope !== "organization") return;
+    fetchCurrentOrganization()
+      .then(setSwitchOrganization)
+      .catch((err) => setError(err instanceof Error ? err.message : String(err)));
+  }, [scope]);
+  const appName =
+    scope === "server"
+      ? githubAppName(publicUrl, null)
+      : switchOrganization === null
+        ? "…"
+        : githubAppName(publicUrl, switchOrganization);
+  const ready = (owner === "account" || isGitHubLogin(orgName)) && (scope === "server" || switchOrganization !== null);
 
   const create = async () => {
     setBusy(true);
@@ -224,7 +241,7 @@ export function GitHubOneClick({
             component="dl"
             sx={{ m: 0, border: 1, borderColor: "divider", borderRadius: 1.5, px: 1.5 }}
           >
-            {manifestSummary(publicUrl, onlyOwner ? onlyOwnerName(owner, orgName) : "Any account").map((row) => (
+            {manifestSummary(appName, onlyOwner ? onlyOwnerName(owner, orgName) : "Any account").map((row) => (
               <Box
                 key={row.label}
                 sx={{

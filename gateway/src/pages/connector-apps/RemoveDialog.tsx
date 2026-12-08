@@ -47,7 +47,7 @@ export default function RemoveDialog({
 
   return (
     <Dialog open={open} onClose={busy ? undefined : onClose}>
-      <DialogTitle>Remove {app.name}&apos;s app?</DialogTitle>
+      <DialogTitle>Remove the {app.name} app?</DialogTitle>
       <DialogContent>
         <DialogContentText>{impact.lead}</DialogContentText>
         <Typography variant="overline" component="p" color="text.secondary" sx={{ mt: 2 }}>

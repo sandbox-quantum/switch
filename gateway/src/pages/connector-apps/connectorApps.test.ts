@@ -632,11 +632,19 @@ describe("Asana", () => {
 
 describe("one-click GitHub setup", () => {
   it("names the App after the server it belongs to, within GitHub's limit", () => {
-    expect(githubAppName("https://switch.example.com")).toBe("Switch (switch.example.com)");
-    expect(githubAppName("http://localhost:8000/")).toBe("Switch (localhost:8000)");
-    const long = githubAppName("https://a-very-long-switch-host.example.com");
+    expect(githubAppName("https://switch.example.com", null)).toBe("Switch (switch.example.com)");
+    expect(githubAppName("http://localhost:8000/", null)).toBe("Switch (localhost:8000)");
+    const long = githubAppName("https://a-very-long-switch-host.example.com", null);
     expect(long).toHaveLength(34);
     expect(long.endsWith("…")).toBe(true);
+  });
+
+  it("names an organization's App for the organization, as the server does", () => {
+    const acme = { id: "1a2b3c4d-0000-0000-0000-000000000000", name: "Acme" };
+    expect(githubAppName("http://localhost:8000/", acme)).toBe("Switch for Acme (1a2b3c)");
+    const long = githubAppName("http://localhost:8000/", { ...acme, name: "A very long organization name indeed" });
+    expect(long).toHaveLength(34);
+    expect(long).toBe("Switch for A very long o… (1a2b3c)");
   });
 
   it("takes only an organization name GitHub could have", () => {

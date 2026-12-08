@@ -722,12 +722,23 @@ export const PUBLIC_URL_BANNER =
 // GitHub's limit on an App's name; the person can change it on GitHub's form.
 const GITHUB_APP_NAME_LIMIT = 34;
 
-/** The name Switch asks GitHub for, as the server builds it: the server it
- * belongs to, so two Switch servers' Apps on one account can be told apart. */
-export function githubAppName(publicUrl: string): string {
-  const host = publicUrl.replace(/^[a-z]+:\/\//i, "").replace(/\/.*$/, "");
-  const name = `Switch (${host})`;
-  return name.length <= GITHUB_APP_NAME_LIMIT ? name : `${name.slice(0, GITHUB_APP_NAME_LIMIT - 1)}…`;
+function fitName(name: string, limit: number): string {
+  return name.length <= limit ? name : `${name.slice(0, limit - 1)}…`;
+}
+
+/** The name Switch asks GitHub for, as the server builds it
+ * (`github_manifest.app_name`): an organization's App is named for the
+ * organization, with a piece of its id, as GitHub keeps App names unique
+ * across all of GitHub; the server's own is named for the server, so two
+ * Switch servers' Apps on one account can be told apart. */
+export function githubAppName(publicUrl: string, organization: { id: string; name: string } | null): string {
+  if (organization === null) {
+    const host = publicUrl.replace(/^[a-z]+:\/\//i, "").replace(/\/.*$/, "");
+    return fitName(`Switch (${host})`, GITHUB_APP_NAME_LIMIT);
+  }
+  const prefix = "Switch for ";
+  const suffix = ` (${organization.id.replace(/-/g, "").slice(0, 6)})`;
+  return `${prefix}${fitName(organization.name.trim(), GITHUB_APP_NAME_LIMIT - prefix.length - suffix.length)}${suffix}`;
 }
 
 /** What one-click setup asks GitHub for, listed before the person leaves for GitHub. */
@@ -737,12 +748,9 @@ export function onlyOwnerName(owner: "account" | "organization", organization: s
   return isGitHubLogin(organization) ? `Only ${organization}` : "Only this organization";
 }
 
-export function manifestSummary(
-  publicUrl: string,
-  installableBy: string,
-): { label: string; value: string }[] {
+export function manifestSummary(name: string, installableBy: string): { label: string; value: string }[] {
   return [
-    { label: "Name", value: githubAppName(publicUrl) },
+    { label: "Name", value: name },
     { label: "Permissions", value: "Contents, Pull requests: read and write" },
     { label: "Who can install it", value: installableBy },
     { label: "Webhook", value: "Off" },
