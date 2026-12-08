@@ -432,11 +432,15 @@ class _Accounts:
 
 
 def _commanding_bridge(
-    card: Any, *, claims: dict[str, list[str]] | None = None
+    card: Any,
+    *,
+    claims: dict[str, list[str]] | None = None,
+    channel: str = "C1",
+    card_ref: str = CARD_REF,
 ) -> SimpleNamespace:
     """`_bridge` whose commands go into the room as `com.switch.command`;
     the presser, U1, is the notice's owner unless `claims` says otherwise."""
-    bridge = _bridge(card, channel="C1", card_ref=CARD_REF)
+    bridge = _bridge(card, channel=channel, card_ref=card_ref)
     bridge._bridge_tenant_id = "tenant-1"
     bridge._external_user_store = _Accounts(
         {"U1": ["user-raul"]} if claims is None else claims
@@ -487,6 +491,41 @@ def test_a_press_on_an_agent_change_notice_runs_the_command_as_the_presser(
     assert bridge.actor.sent == []
     assert bridge._adapter.settled == []
     assert bridge._bridge_message_map_store.answers == {}
+    assert bridge._adapter.told == []
+
+
+async def test_a_press_on_a_teams_notice_runs_the_command_as_the_presser() -> None:
+    """End to end on Teams: the notice drawn as a card, its Approve pressed,
+    and the press found by the message it was on and run as the command."""
+    adapter, _, seen = teams_cards._handled()
+    ref = await adapter.admin_card(
+        teams_cards.CHANNEL,
+        "asks",
+        parse_ui_spec(notice_card("n-1")),
+        None,
+        fallback="type it",
+        expires_at=None,
+    )
+    assert ref is not None
+    press = teams_cards._press("switch.ui:confirm", "n-1")
+    press["replyToId"] = ref
+    press["id"] = "invoke-1"
+
+    assert await adapter.receive_activity(press) == teams_cards.PRESS_TAKEN
+
+    [interaction] = seen
+    assert interaction.interaction_id == "invoke-1"
+    bridge = _commanding_bridge(
+        _notice(),
+        claims={interaction.sender_id: ["user-raul"]},
+        channel=interaction.channel_id,
+        card_ref=ref,
+    )
+    await _deliver(bridge, interaction)
+
+    [(_room, _type, command)] = bridge.events
+    assert command["args"] == "builder confirm n-1"
+    assert command["user_name"] == interaction.sender_name
     assert bridge._adapter.told == []
 
 
@@ -817,7 +856,10 @@ async def _teams_press() -> InboundInteraction:
     adapter, _, seen = teams_cards._handled()
     action, value = button_action(card_buttons(INJECTED_SPEC)[0])
 
-    assert await adapter.receive_activity(teams_cards._press(action, value)) is None
+    assert (
+        await adapter.receive_activity(teams_cards._press(action, value))
+        == teams_cards.PRESS_TAKEN
+    )
 
     [press] = seen
     return press

@@ -25,6 +25,7 @@ from pydantic.json_schema import SkipJsonSchema
 from switch_core.bridges.agent.commands import COMMANDS_BY_NAME
 from switch_core.bridges.collaboration.adapter import (
     AgentIdentity,
+    CardRefused,
     CardRejectedError,
     ChannelNotBindable,
     ConfigEditRefused,
@@ -91,10 +92,14 @@ from switch_core.bridges.collaboration.teams.cards import (
     agent_message_card,
     answer_actions,
     card_attachment,
+    fit_card,
     interrupt_action,
+    notice_card,
+    preview,
     read_press,
     settle_card,
     ui_spec_elements,
+    utf16_size,
 )
 from switch_core.bridges.collaboration.teams.connector import (
     ACTIVITY_SIZE_LIMIT,
@@ -283,6 +288,13 @@ _MESSAGE_RESPONSE = "application/vnd.microsoft.activity.message"
 _ERROR_RESPONSE = "application/vnd.microsoft.error"
 """The invoke response for a press this bridge could not finish reading."""
 
+_PRESS_TAKEN = "Got it."
+"""What a press is answered with when nothing more was said about it.
+
+Teams wants a body for a press its handler took: a bare 200 can show the
+presser an error of the client's own. The redraw that follows a press, or the
+command it ran, is what says what came of it, so this only says it arrived."""
+
 _PRESS_NOTICE: ContextVar[list[str] | None] = ContextVar(
     "switch_teams_press_notice", default=None
 )
@@ -311,6 +323,21 @@ def _settled(activity: dict[str, Any], line: str) -> dict[str, Any]:
             card_attachment(settle_card(activity["attachments"][0]["content"], line))
         ],
     }
+
+
+def _card_refused(error: BotConnectorRefused) -> CardRejectedError:
+    """What the caller is told when a card was refused, in words the room
+    can be given: by Teams, with the status it answered and Microsoft's own
+    code for why where its error body names one, or by the size check before
+    it was sent."""
+    if isinstance(error, ActivityTooLarge):
+        reason = "the card is too large for a Teams message."
+    else:
+        detail = _refusal_detail(error)
+        reason = f"Teams refused the card ({detail})." if detail else str(error)
+    if error.status is None:
+        return CardRejectedError(reason)
+    return CardRefused(reason, status=error.status, code=error.code)
 
 
 def _invoke_error(status: int, code: str, message: str) -> dict[str, Any]:
@@ -2355,24 +2382,16 @@ class TeamsAdapter(PlatformAdapter):
         if self._connector is None:
             raise RuntimeError("Cannot send card: Teams adapter not started")
         activity = await self._ui_activity(sender_name, spec, fallback_text)
-        labels = [b.label for b in card_buttons(spec)]
-        if labels:
+        widest = self._widest_settled_line(spec)
+        if widest is not None:
             # Refused now, as an over-size card is, if the redraw naming who
-            # answered could not be sent.
+            # answered could not be sent. `_ui_activity` fits the card so this
+            # does not happen; it is the guard on that.
             try:
-                checked_payload(
-                    "A card",
-                    _settled(
-                        activity,
-                        self._settled_line(
-                            "@" * ANSWERER_NAME_MAX,
-                            max(labels, key=lambda label: len(self._card_text(label))),
-                        ),
-                    ),
-                )
+                checked_payload("A card", _settled(activity, widest))
             except BotConnectorRefused as error:
                 logger.warning("A card for %s was not sent: %s", channel_id, error)
-                raise CardRejectedError(self._card_refusal_reason(error)) from error
+                raise _card_refused(error) from error
         thread_root_id = await self._post_to_answer_in(channel_id, thread_root_id)
         try:
             msg_id = await self._relay_waiting(
@@ -2388,7 +2407,7 @@ class TeamsAdapter(PlatformAdapter):
                 _refusal_detail(error) or "refused before sending",
                 error,
             )
-            raise CardRejectedError(self._card_refusal_reason(error)) from error
+            raise _card_refused(error) from error
         except BotConnectorError:
             logger.error(
                 "Teams did not confirm the card in %s; it may have been posted, so "
@@ -2402,16 +2421,36 @@ class TeamsAdapter(PlatformAdapter):
     async def _ui_activity(
         self, sender_name: str, spec: UISpec, body: str
     ) -> dict[str, Any]:
+        """The card's activity, fitted (`fit_card`) so that neither it nor the
+        redraw naming who answered is over what the connector accepts."""
         agent = await self.agent_rendering(sender_name)
-        return {
-            "type": "message",
-            "summary": _summary(agent.field_label, body),
-            "attachments": [
-                card_attachment(
-                    agent_card(agent, body, [], ui_spec_elements(spec, self._card_text))
-                )
-            ],
-        }
+        widest = self._widest_settled_line(spec)
+
+        def activity(content: list[dict[str, Any]]) -> dict[str, Any]:
+            return {
+                "type": "message",
+                "summary": _summary(agent.field_label, body),
+                "attachments": [card_attachment(agent_card(agent, body, [], content))],
+            }
+
+        def size(content: list[dict[str, Any]]) -> int:
+            posted = activity(content)
+            if widest is None:
+                return utf16_size(posted)
+            return max(utf16_size(posted), utf16_size(_settled(posted, widest)))
+
+        return activity(fit_card(ui_spec_elements(spec, self._card_text), size))
+
+    def _widest_settled_line(self, spec: UISpec) -> str | None:
+        """The longest line a redraw of this card can name who answered it
+        with, or None for a card with nothing to answer."""
+        labels = [b.label for b in card_buttons(spec)]
+        if not labels:
+            return None
+        return self._settled_line(
+            "@" * ANSWERER_NAME_MAX,
+            max(labels, key=lambda label: len(self._card_text(label))),
+        )
 
     def _settled_line(self, name: str, label: str) -> str:
         return f"✅ {self.escape_label_for_body(name)} chose {self._card_text(label)}"
@@ -2882,12 +2921,118 @@ class TeamsAdapter(PlatformAdapter):
             "and add Switch; otherwise add Switch to the channel's team."
         )
 
-    @staticmethod
-    def _card_refusal_reason(error: BotConnectorRefused) -> str:
-        if isinstance(error, ActivityTooLarge):
-            return "the card is too large for a Teams message."
-        detail = _refusal_detail(error)
-        return f"Teams refused the card ({detail})." if detail else str(error)
+    def _notice_activity(
+        self,
+        body: str,
+        fallback_text: str,
+        spec: UISpec | None,
+        expires_at: datetime | None,
+    ) -> dict[str, Any]:
+        """A rendered notice as a card in the bot's own voice, with the
+        buttons of `spec` (none when None) under it."""
+        return {
+            "type": "message",
+            "summary": preview(body),
+            "attachments": [
+                card_attachment(
+                    notice_card(
+                        body,
+                        fallback_text,
+                        self._mention_entities(body),
+                        expires_at,
+                        ui_spec_elements(spec, self._card_text)
+                        if spec is not None
+                        else [],
+                    )
+                )
+            ],
+        }
+
+    async def admin_card(
+        self,
+        channel_id: str,
+        content: str,
+        spec: UISpec,
+        thread_root_id: str | None,
+        *,
+        fallback: str,
+        expires_at: datetime | None,
+    ) -> str | None:
+        """The notice as a card in the bot's own voice with the card's buttons
+        under it, worded as `admin_message` words it, and when it expires in
+        each reader's own time. Where the bridge takes no presses, or Teams
+        refuses the card, it goes as `fallback`, which says what to type
+        instead. A throttle or a conversation that is gone is raised as
+        `admin_message` raises it: the text would meet the same answer.
+
+        The reference is the bare message id, which is what a press on one of
+        its buttons names (`replyToId`)."""
+        if self._connector is None:
+            raise RuntimeError("Cannot post admin card: Teams adapter not started")
+        if self._on_interaction is None:
+            return await self.admin_message(channel_id, fallback, thread_root_id)
+        activity = self._notice_activity(
+            self.translate_outbound(content),
+            self.translate_outbound(fallback),
+            spec,
+            expires_at,
+        )
+        answer_in = await self._post_to_answer_in(channel_id, thread_root_id)
+        try:
+            return await self._relay(self._connector, channel_id, answer_in, activity)
+        except (BotConnectorThrottled, BotConnectorGone):
+            raise
+        except BotConnectorRefused as error:
+            logger.warning(
+                "Teams refused the buttons on a notice in %s (%s); posting its text",
+                channel_id,
+                error,
+            )
+            return await self.admin_message(channel_id, fallback, thread_root_id)
+
+    def draws_admin_cards(self) -> bool:
+        return self._on_interaction is not None
+
+    async def update_admin_card(
+        self,
+        channel_id: str,
+        message_ref: str,
+        content: str,
+        spec: UISpec | None,
+        expires_at: datetime | None,
+    ) -> None:
+        """Rewrite the bot's notice as `content`, with the buttons of `spec`
+        or none.
+
+        Found as an edit finds any relayed message (`_locate`), so after a
+        restart a notice posted inside a post cannot be found, and stays as
+        it was; a press on it is still checked by the command it runs."""
+        if self._connector is None:
+            logger.warning(
+                "Cannot update the notice %s in %s: the Teams adapter is not "
+                "started, so it stays as it was",
+                message_ref,
+                channel_id,
+            )
+            return
+        body = self.translate_outbound(content)
+        service_url, conversation_id = self._locate(channel_id, message_ref)
+        try:
+            async with self._writes_to(conversation_id):
+                await self._connector.update_activity(
+                    service_url=service_url,
+                    conversation_id=conversation_id,
+                    activity_id=message_ref,
+                    activity=self._notice_activity(body, body, spec, expires_at),
+                )
+        except BotConnectorError as error:
+            logger.warning(
+                "Teams refused to update the notice %s in %s (%s), so it stays "
+                "as it was",
+                message_ref,
+                channel_id,
+                error,
+            )
 
     def _locate(self, channel_id: str, message_ref: str) -> tuple[str, str]:
         """Resolve ``(service_url, conversation_id)`` for a previously sent
@@ -5174,7 +5319,7 @@ class TeamsAdapter(PlatformAdapter):
 
     async def _dispatch_card_action(
         self, activity: dict[str, Any], channel_id: str
-    ) -> dict[str, Any] | None:
+    ) -> dict[str, Any]:
         """Someone pressed a button on a card this bridge posted.
 
         Two buttons arrive here — an option on a request card, and the stop
@@ -5205,9 +5350,9 @@ class TeamsAdapter(PlatformAdapter):
         through `tell_actor` — a refusal, or a stop's acceptance saying Switch
         has asked the agent to stop — seen by them alone, which is the one thing
         this platform can do that Telegram's alert and Slack's ephemeral also
-        do. An answer that landed leaves nothing, and is answered with nothing:
-        the card's own redraw is what says it was taken, and saying so here
-        would be saying it before the redraw that proves it.
+        do. A press that left nothing is answered with `_PRESS_TAKEN`: Teams
+        expects a press it was told succeeded to be answered with a body, and
+        by then the card's own redraw, where there is one, has been sent.
 
         Nothing here dedupes. Teams retries an invoke it got no answer for, and
         the same press twice is the same option — or the same turn to stop — by
@@ -5276,6 +5421,7 @@ class TeamsAdapter(PlatformAdapter):
                     action_id=action_id,
                     value=value,
                     message_ref=card,
+                    interaction_id=str(activity.get("id") or "") or None,
                 )
             )
         except Exception:
@@ -5286,9 +5432,11 @@ class TeamsAdapter(PlatformAdapter):
         finally:
             _PRESS_NOTICE.reset(held)
             _PRESS_CONVERSATION.reset(located)
-        if notices:
-            return {"statusCode": 200, "type": _MESSAGE_RESPONSE, "value": notices[0]}
-        return None
+        return {
+            "statusCode": 200,
+            "type": _MESSAGE_RESPONSE,
+            "value": notices[0] if notices else _PRESS_TAKEN,
+        }
 
     def _pressed_card(self, activity: dict[str, Any]) -> str | None:
         """The publication reference of the message a press was on.

@@ -1,18 +1,25 @@
 from __future__ import annotations
 
+import json
+import logging
 import re
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any
 
 from switch_core.bridges.collaboration.adapter import AgentRendering
+from switch_core.bridges.collaboration.chunking import FencedCode, split_fenced_code
 from switch_core.bridges.collaboration.session.renderers import (
     INTERRUPT_ACTION,
     INTERRUPT_LABEL,
     Control,
     position_action,
 )
+from switch_core.bridges.collaboration.teams.connector import ACTIVITY_SIZE_LIMIT
 from switch_core.ui_spec import (
     UI_ACTION_PREFIX,
+    UI_POSITION_PREFIX,
     ActionsProps,
     ButtonProps,
     CardProps,
@@ -27,7 +34,10 @@ from switch_core.ui_spec import (
     TextProps,
     UISpec,
     button_action,
+    card_buttons,
 )
+
+logger = logging.getLogger(__name__)
 
 ADAPTIVE_CARD_CONTENT_TYPE = "application/vnd.microsoft.card.adaptive"
 
@@ -101,9 +111,99 @@ _BLOCK_OVERHEAD = 140
 # the shape it was drawn in.
 _BLOCK_BUDGET = 8 * 1024
 
+# The languages a Teams `CodeBlock` highlights, by the names a fence's info
+# string gives them. Any other name, or none, is drawn as plain text.
+_CODE_LANGUAGES = {
+    **dict.fromkeys(
+        ("bash", "sh", "shell", "zsh", "ksh", "console", "shellsession"), "Bash"
+    ),
+    **dict.fromkeys(("c", "h"), "C"),
+    **dict.fromkeys(("cpp", "c++", "cc", "cxx", "hpp", "hxx"), "C++"),
+    **dict.fromkeys(("cs", "csharp", "c#"), "C#"),
+    "css": "CSS",
+    **dict.fromkeys(("bat", "batch", "cmd", "dos"), "DOS"),
+    **dict.fromkeys(("go", "golang"), "Go"),
+    **dict.fromkeys(("graphql", "gql"), "GraphQL"),
+    **dict.fromkeys(("html", "htm", "xhtml"), "HTML"),
+    "java": "Java",
+    **dict.fromkeys(("javascript", "js", "jsx", "mjs", "cjs", "node"), "JavaScript"),
+    **dict.fromkeys(("json", "jsonc"), "JSON"),
+    **dict.fromkeys(("perl", "pl"), "Perl"),
+    "php": "PHP",
+    **dict.fromkeys(("powershell", "pwsh", "ps1", "ps"), "PowerShell"),
+    **dict.fromkeys(("python", "py", "python3", "py3"), "Python"),
+    **dict.fromkeys(
+        ("sql", "postgresql", "postgres", "psql", "mysql", "sqlite", "tsql", "plsql"),
+        "SQL",
+    ),
+    **dict.fromkeys(("typescript", "ts", "tsx"), "TypeScript"),
+    **dict.fromkeys(("vb", "vbnet", "vb.net", "visualbasic"), "Visual Basic"),
+    **dict.fromkeys(("verilog", "systemverilog", "sv"), "Verilog"),
+    "vhdl": "VHDL",
+    **dict.fromkeys(("xml", "xsd", "xsl", "xslt", "svg"), "XML"),
+}
 
-def body_blocks(body: str) -> list[dict[str, Any]]:
-    """A message body as consecutive TextBlocks, a line to a block.
+# What drawing code and tables may add to a card beyond their own text: a
+# table spends about 170 bytes of structure on every cell, and a code block
+# carries its code a second time for mobile, which draws no `CodeBlock`. Room
+# for a table of about ninety cells, or four thousand characters of code.
+_RICH_BUDGET = 16 * 1024
+
+# What a card spends outside its body — the agent's header, mention entities,
+# the activity around it — allowed for when working out what is left.
+_CARD_SHELL = 2 * 1024
+
+# How much of a message Teams is given beside its card, as the notification
+# preview (`summary`) and as what a surface that cannot draw the card shows
+# (`fallbackText`). Both count toward the activity's size limit.
+PREVIEW_MAX = 1000
+
+# How long a card button's value may be and still travel in the press. A
+# longer one is named by its position on the card instead, which core
+# resolves against the room's copy of the card just the same
+# (`pressed_button`), so the value is not paid for in the card's size.
+_VALUE_IN_PRESS_MAX = 100
+
+# What a card is fitted to: the connector's limit, less what wraps the
+# activity when it opens a thread of its own.
+_FIT_LIMIT = ACTIVITY_SIZE_LIMIT - 1024
+
+# The shortest a long text is cut to while fitting a card, before parts of
+# the card are left off instead.
+_SHORTEST_CUT = 80
+
+# Where a table row's cells divide: a pipe not escaped by a backslash.
+_CELL_DIVIDER = re.compile(r"(?<!\\)\|")
+# One cell of the row under a table's header: hyphens, with a colon at either
+# end saying how the column aligns.
+_DELIMITER_CELL = re.compile(r":?-+:?")
+
+
+def _as_written(text: str) -> str:
+    return text
+
+
+def preview(text: str) -> str:
+    """`text` as a card's notification preview or `fallbackText`: whole up to
+    `PREVIEW_MAX` characters, cut short with "…" past that.
+
+    Teams carries both beside the card on every activity and counts them
+    toward its size limit, so a message only the card has room for is not
+    repeated whole twice more."""
+    return _shortened(text, PREVIEW_MAX)
+
+
+def _shortened(text: str, longest: int) -> str:
+    return text if len(text) <= longest else text[: longest - 1].rstrip() + "…"
+
+
+def body_blocks(body: str, text: Callable[[str], str]) -> list[dict[str, Any]]:
+    """A message body as card elements: prose a line to a TextBlock, fenced
+    code as a `CodeBlock`, and a Markdown table as a `Table`.
+
+    `text` renders the prose — table cells included — for a TextBlock, which
+    Teams reads as markdown. Code goes as written, since no element it is
+    drawn in reads markup.
 
     One TextBlock renders markdown, where a lone newline is whitespace: a
     heading and the line under it arrive as one run-on sentence. Doubling the
@@ -117,46 +217,214 @@ def body_blocks(body: str) -> list[dict[str, Any]]:
     its numbering intact rather than as several lists of one item each.
     Markdown already keeps those on their own lines.
 
-    A body with more lines than `_BLOCK_BUDGET` pays for is set as a single
-    block with its breaks doubled instead. Every line survives, in order; what
-    changes is that each gets a paragraph's gap rather than a line's. That is
-    worth it against the alternative, which is the whole message refused for
-    being made of too many short lines.
+    A TextBlock has no code and no tables, so a fence or a table set as lines
+    arrives as its markup. A fence left open runs to the end of the body, as
+    CommonMark reads it; a table inside a fence is code; and pipes without
+    the row of hyphens under them are prose.
+
+    A body with more lines than `_BLOCK_BUDGET` pays for has its prose set as
+    one block between its code and tables instead, its breaks doubled. Every
+    line survives, in order; what changes is that each gets a paragraph's gap
+    rather than a line's. That is worth it against the alternative, which is
+    the whole message refused for being made of too many short lines. Code or
+    a table the card cannot afford as its own element (`_RICH_BUDGET`) is set
+    as monospace text instead, which every client draws, with a warning.
     """
+    pieces: list[list[str] | _Drawn] = []
+    for part in split_fenced_code(body):
+        if isinstance(part, FencedCode):
+            # An empty block draws nothing, but still parts the prose around it.
+            pieces.append(_code_block(part) if part.code.strip() else [""])
+        else:
+            pieces.extend(_prose_pieces(text(part)))
     runs: list[tuple[str, list[str]]] = []
     # The first block sits against the card header, which is a gap of its own.
     gap = True
-    for line in body.split("\n"):
-        if not line.strip():
+    groups: list[list[tuple[str, list[str]]] | _Drawn] = []
+    for piece in pieces:
+        if isinstance(piece, _Drawn):
+            if runs:
+                groups.append(runs)
+                runs = []
+            groups.append(piece)
             gap = True
             continue
-        if (
-            not gap
-            and runs
-            and _LIST_ITEM.match(line)
-            and _LIST_ITEM.match(runs[-1][1][-1])
-        ):
-            runs[-1][1].append(line)
-            continue
-        runs.append(("Small" if gap else "None", [line]))
-        gap = False
-    if len(runs) * _BLOCK_OVERHEAD > _BLOCK_BUDGET:
-        return [
-            {
-                "type": "TextBlock",
-                "text": "\n\n".join("\n".join(lines) for _, lines in runs),
-                "wrap": True,
-                "spacing": "None",
-            }
-        ]
-    return [
+        for line in piece:
+            if not line.strip():
+                gap = True
+                continue
+            if (
+                not gap
+                and runs
+                and _LIST_ITEM.match(line)
+                and _LIST_ITEM.match(runs[-1][1][-1])
+            ):
+                runs[-1][1].append(line)
+                continue
+            runs.append(("Small" if gap else "None", [line]))
+            gap = False
+    if runs:
+        groups.append(runs)
+    prose = [group for group in groups if isinstance(group, list)]
+    lines = sum(map(len, prose))
+    collapse = lines * _BLOCK_OVERHEAD > _BLOCK_BUDGET
+    # Teams carries the body twice more outside the card, in `summary` and
+    # `fallbackText`, and refuses the whole activity past its limit.
+    room = min(
+        _RICH_BUDGET,
+        ACTIVITY_SIZE_LIMIT
+        - _CARD_SHELL
+        - 3 * utf16_size(body)
+        - (len(prose) if collapse else lines) * _BLOCK_OVERHEAD,
+    )
+    out: list[dict[str, Any]] = []
+    for group in groups:
+        if isinstance(group, _Drawn):
+            cost = utf16_size(group.element) - utf16_size(group.plain)
+            if cost <= room:
+                room -= cost
+                out.append(group.element)
+                continue
+            logger.warning(
+                "A %s in a Teams card is set as monospace text: the card has no "
+                "room left to draw it as one",
+                "table" if group.element["type"] == "Table" else "code block",
+            )
+            out.append({**_monospace(group.plain), "spacing": "Small"})
+        elif collapse:
+            out.append(
+                {
+                    "type": "TextBlock",
+                    "text": "\n\n".join("\n".join(lines) for _, lines in group),
+                    "wrap": True,
+                    "spacing": group[0][0],
+                }
+            )
+        else:
+            out.extend(
+                {
+                    "type": "TextBlock",
+                    "text": "\n".join(lines),
+                    "wrap": True,
+                    "spacing": spacing,
+                }
+                for spacing, lines in group
+            )
+    return out
+
+
+@dataclass(frozen=True)
+class _Drawn:
+    """A code block or a table as its own element, and as the text it is set
+    as instead where the card cannot afford the element."""
+
+    element: dict[str, Any]
+    plain: str
+
+
+def utf16_size(value: object) -> int:
+    """What `value` adds to an activity, by the metric the connector applies
+    (`checked_payload`)."""
+    return len(json.dumps(value, ensure_ascii=False).encode("utf-16-le"))
+
+
+def _monospace(text: str) -> dict[str, Any]:
+    """`text` exactly as written, in a fixed-width font: a TextRun reads no
+    markdown, so nothing in it is taken for emphasis or a link."""
+    return {
+        "type": "RichTextBlock",
+        "inlines": [{"type": "TextRun", "text": text, "fontType": "Monospace"}],
+    }
+
+
+def _code_block(fence: FencedCode) -> _Drawn:
+    """A fenced block as a `CodeBlock`, highlighted where Teams knows the
+    language. Teams draws a `CodeBlock` on desktop and the web only, so it
+    falls back to the same code in a fixed-width font for mobile."""
+    words = fence.info.split()
+    return _Drawn(
         {
-            "type": "TextBlock",
-            "text": "\n".join(lines),
-            "wrap": True,
-            "spacing": spacing,
-        }
-        for spacing, lines in runs
+            "type": "CodeBlock",
+            "codeSnippet": fence.code,
+            "language": _CODE_LANGUAGES.get(words[0].casefold(), "PlainText")
+            if words
+            else "PlainText",
+            "spacing": "Small",
+            "fallback": _monospace(fence.code),
+        },
+        fence.code,
+    )
+
+
+def _prose_pieces(prose: str) -> list[list[str] | _Drawn]:
+    """`prose` as runs of lines, with each Markdown table in it as a `Table`.
+
+    A table is a header row, the row of hyphens under it with as many cells,
+    and the rows beneath up to the first line that is blank or has no pipe.
+    Rows are padded or cut to the header's width, as GitHub draws them.
+
+    A `Table` gets no fallback: it is part of the schema version the card
+    then declares, and a client too old for that draws `fallbackText` for the
+    whole card instead."""
+    lines = prose.split("\n")
+    pieces: list[list[str] | _Drawn] = []
+    run: list[str] = []
+    at = 0
+    while at < len(lines):
+        headers = _cells(lines[at]) if "|" in lines[at] else None
+        align = _alignment(lines[at + 1]) if at + 1 < len(lines) else None
+        if headers is None or align is None or len(align) != len(headers):
+            run.append(lines[at])
+            at += 1
+            continue
+        end = at + 2
+        while end < len(lines) and lines[end].strip() and "|" in lines[end]:
+            end += 1
+        rows = [
+            (cells + [""] * len(headers))[: len(headers)]
+            for cells in map(_cells, lines[at + 2 : end])
+        ]
+        if run:
+            pieces.append(run)
+            run = []
+        pieces.append(
+            _Drawn(
+                {**_table(headers, rows, align, _as_written), "spacing": "Small"},
+                "\n".join(lines[at:end]),
+            )
+        )
+        at = end
+    if run:
+        pieces.append(run)
+    return pieces
+
+
+def _cells(row: str) -> list[str]:
+    """A table row's cells, without the pipes at either end of the row."""
+    row = row.strip()
+    if row.startswith("|"):
+        row = row[1:]
+    if row.endswith("|") and not row.endswith("\\|"):
+        row = row[:-1]
+    return [cell.strip().replace("\\|", "|") for cell in _CELL_DIVIDER.split(row)]
+
+
+def _alignment(line: str) -> list[str] | None:
+    """How each column aligns, if `line` is the row of hyphens under a
+    table's header, and None if it is not one. It needs a pipe, so a line of
+    hyphens under a heading stays the heading's underline."""
+    if "|" not in line:
+        return None
+    cells = _cells(line)
+    if not all(_DELIMITER_CELL.fullmatch(cell) for cell in cells):
+        return None
+    return [
+        "center"
+        if cell.startswith(":") and cell.endswith(":")
+        else "right"
+        if cell.endswith(":")
+        else "left"
+        for cell in cells
     ]
 
 
@@ -289,7 +557,7 @@ def activity_detail(log: str) -> list[dict[str, Any]]:
             "isVisible": False,
             "spacing": "Small",
             "style": "emphasis",
-            "items": body_blocks(log),
+            "items": body_blocks(log, _as_written),
         },
         {
             "type": "ActionSet",
@@ -404,18 +672,19 @@ def _schema_version(below: list[dict[str, Any]]) -> str:
 
     Worth working out rather than assuming, because a client too old for the
     version a card names drops the whole card and shows `fallbackText`.
-    `Action.Execute` is the only thing built here that needs the newer schema,
+    `Action.Execute`, tables, charts and code are what need the newer schema,
     so a card that merely folds its log away asks for no more than a plain
-    message does.
+    message does — unless the log it folds away has code or a table in it.
     """
     for element in below:
-        if element.get("type") == "Table" or element.get("type", "").startswith(
-            "Chart."
-        ):
+        kind = element.get("type", "")
+        if kind in ("Table", "CodeBlock") or kind.startswith("Chart."):
             return _ACTION_VERSION
         for action in element.get("actions", ()):
             if action.get("type") == "Action.Execute":
                 return _ACTION_VERSION
+        if _schema_version(element.get("items", [])) == _ACTION_VERSION:
+            return _ACTION_VERSION
     return _BASE_VERSION
 
 
@@ -472,7 +741,7 @@ def agent_message_card(
     card's option buttons, or an ended turn's folded-away log, and an empty list
     for everything else. They set the schema version between them, because what
     a card needs to be drawn is decided by what is in it."""
-    return agent_card(agent, body, mentions, [*body_blocks(body), *below])
+    return agent_card(agent, body, mentions, [*body_blocks(body, _as_written), *below])
 
 
 def agent_card(
@@ -483,37 +752,79 @@ def agent_card(
 ) -> dict[str, Any]:
     """The agent's header with `content` under it, and `body` as the text a
     surface that cannot draw the card shows instead."""
+    header = {
+        "type": "ColumnSet",
+        "columns": [
+            *_avatar_column(agent),
+            {
+                "type": "Column",
+                "width": "stretch",
+                "verticalContentAlignment": "Center",
+                "items": [
+                    {
+                        "type": "TextBlock",
+                        "text": agent.body_label,
+                        "weight": "Bolder",
+                        "wrap": True,
+                        "spacing": "None",
+                    }
+                ],
+            },
+        ],
+    }
+    return _card(f"{agent.body_label}: {body}", mentions, [header, *content])
+
+
+def notice_card(
+    body: str,
+    fallback_text: str,
+    mentions: list[dict[str, Any]],
+    expires_at: datetime | None,
+    buttons: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """A notice in the bridge's own voice, with `buttons` under it: no agent
+    header, since the bot's own name and picture already head the message.
+
+    `body` is already rendered. When it `expires_at` is written for Teams to
+    show in each reader's own time zone; nothing outside the card reads that
+    form, so it is not in `fallback_text`, which is what a surface that cannot
+    draw the card shows instead."""
+    expiry = (
+        []
+        if expires_at is None
+        else [
+            {
+                "type": "TextBlock",
+                "text": "Expires at {{TIME("
+                + expires_at.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+                + ")}}",
+                "isSubtle": True,
+                "wrap": True,
+                "spacing": "Small",
+            }
+        ]
+    )
+    return _card(
+        fallback_text,
+        mentions,
+        [*body_blocks(body, _as_written), *expiry, *buttons],
+    )
+
+
+def _card(
+    fallback_text: str,
+    mentions: list[dict[str, Any]],
+    body: list[dict[str, Any]],
+) -> dict[str, Any]:
     card: dict[str, Any] = {
         "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
         "type": "AdaptiveCard",
-        "version": _schema_version(content),
+        "version": _schema_version(body),
         # Plain-text representation for surfaces that can't render the card
         # inline (mobile, notification toasts, copy-link/search previews); its
         # absence is what makes Teams show the "cards.unsupported" placeholder.
-        "fallbackText": f"{agent.body_label}: {body}",
-        "body": [
-            {
-                "type": "ColumnSet",
-                "columns": [
-                    *_avatar_column(agent),
-                    {
-                        "type": "Column",
-                        "width": "stretch",
-                        "verticalContentAlignment": "Center",
-                        "items": [
-                            {
-                                "type": "TextBlock",
-                                "text": agent.body_label,
-                                "weight": "Bolder",
-                                "wrap": True,
-                                "spacing": "None",
-                            }
-                        ],
-                    },
-                ],
-            },
-            *content,
-        ],
+        "fallbackText": preview(fallback_text),
+        "body": body,
     }
     if mentions:
         card["msteams"] = {"entities": mentions}
@@ -598,10 +909,18 @@ def _chart(props: ChartProps, text: Callable[[str], str]) -> dict[str, Any]:
     return element
 
 
-def _card_action(props: ButtonProps | LinkButtonProps) -> dict[str, Any]:
+def _card_action(
+    props: ButtonProps | LinkButtonProps, positions: dict[str, int]
+) -> dict[str, Any]:
+    """A card's button. `positions` say where `card_buttons` puts each
+    button, which names it in its press when its value is too long to
+    carry."""
     if isinstance(props, LinkButtonProps):
         return {"type": "Action.OpenUrl", "title": props.label, "url": props.url}
     action_id, value = button_action(props)
+    if len(value) > _VALUE_IN_PRESS_MAX:
+        position = positions[props.id]
+        action_id, value = f"{UI_POSITION_PREFIX}{position}", str(position)
     action: dict[str, Any] = {
         "type": "Action.Execute",
         "title": props.label,
@@ -626,6 +945,7 @@ def ui_spec_elements(spec: UISpec, text: Callable[[str], str]) -> list[dict[str,
     written. A Divider draws as a separator above the element after it."""
     out: list[dict[str, Any]] = []
     separate = False
+    positions = {b.id: n for n, b in enumerate(card_buttons(spec), 1)}
 
     def add(*elements: dict[str, Any]) -> None:
         nonlocal separate
@@ -670,7 +990,12 @@ def ui_spec_elements(spec: UISpec, text: Callable[[str], str]) -> list[dict[str,
                 if p.style == "bold"
                 else {}
             )
-            add(*({**b, **style} for b in body_blocks(text(p.content))))
+            add(
+                *(
+                    {**b, **style} if b["type"] == "TextBlock" else b
+                    for b in body_blocks(p.content, text)
+                )
+            )
             return
         elif isinstance(p, FieldsProps):
             add(
@@ -711,7 +1036,7 @@ def ui_spec_elements(spec: UISpec, text: Callable[[str], str]) -> list[dict[str,
                 {
                     "type": "ActionSet",
                     "actions": [
-                        _card_action(b)
+                        _card_action(b, positions)
                         for c in element.children
                         if isinstance(
                             b := spec.elements[c].props, ButtonProps | LinkButtonProps
@@ -725,6 +1050,201 @@ def ui_spec_elements(spec: UISpec, text: Callable[[str], str]) -> list[dict[str,
 
     walk(spec.root)
     return out
+
+
+def fit_card(
+    content: list[dict[str, Any]], size: Callable[[list[dict[str, Any]]], int]
+) -> list[dict[str, Any]]:
+    """`content` cut down until the activity `size` measures it in fits what
+    the connector accepts, each cut shown to the reader and named in a
+    warning, so a card is never refused for its size.
+
+    In order, stopping as soon as it fits: a chart's fallback table becomes a
+    line naming the chart; the table keeps the rows that fit, with a line
+    under it saying how many more there are; long text is cut short with
+    "…"; and last, the parts of the card that still do not fit are left off
+    its end, with a line saying how many.
+
+    `size` measures the whole activity the content goes in — the settled
+    redraw too, for a card that has one — by the connector's own metric."""
+    if size(content) <= _FIT_LIMIT:
+        return content
+    charts = [_without_chart_table(element) for element in content]
+    if charts != content:
+        logger.warning(
+            "A Teams card is over the size limit: the table behind each chart, "
+            "for clients that draw no charts, is left off"
+        )
+        content = charts
+        if size(content) <= _FIT_LIMIT:
+            return content
+    table = next(
+        (at for at, element in enumerate(content) if element["type"] == "Table"),
+        None,
+    )
+    if table is not None and len(content[table]["rows"]) > 1:
+        rows = len(content[table]["rows"]) - 1
+        kept = _most(rows, lambda n: size(_table_rows(content, table, n)))
+        content = _table_rows(content, table, kept)
+        logger.warning(
+            "A Teams card is over the size limit: its table shows %d of %d rows",
+            kept,
+            rows,
+        )
+        if size(content) <= _FIT_LIMIT:
+            return content
+    longest = max(map(_longest_text, content), default=0)
+    if longest > _SHORTEST_CUT:
+        cut = _SHORTEST_CUT + _most(
+            longest - _SHORTEST_CUT,
+            lambda n: size([_cut(e, _SHORTEST_CUT + n) for e in content]),
+        )
+        content = [_cut(element, cut) for element in content]
+        logger.warning(
+            "A Teams card is over the size limit: its text is cut to %d "
+            "characters a block",
+            cut,
+        )
+        if size(content) <= _FIT_LIMIT:
+            return content
+    # Buttons are what make the card worth posting as a card, so they are the
+    # last thing left off.
+    for spared in ({"ActionSet"}, set()):
+        parts = sum(element["type"] not in spared for element in content)
+        kept = _most(parts, lambda n: size(_first_parts(content, n, spared)))
+        if size(_first_parts(content, kept, spared)) <= _FIT_LIMIT:
+            break
+    logger.warning(
+        "A Teams card is over the size limit: %d of its %d parts are left off",
+        parts - kept,
+        parts,
+    )
+    return _first_parts(content, kept, spared)
+
+
+def _most(top: int, size: Callable[[int], int]) -> int:
+    """The largest n from 0 to `top` whose `size(n)` fits, `size` growing
+    with n; 0 when none does."""
+    low, high = 0, top
+    while low < high:
+        middle = (low + high + 1) // 2
+        if size(middle) <= _FIT_LIMIT:
+            low = middle
+        else:
+            high = middle - 1
+    return low
+
+
+def _note(text: str) -> dict[str, Any]:
+    return {
+        "type": "TextBlock",
+        "text": text,
+        "isSubtle": True,
+        "wrap": True,
+        "spacing": "Small",
+    }
+
+
+def _without_chart_table(element: dict[str, Any]) -> dict[str, Any]:
+    if not element["type"].startswith("Chart.") or not isinstance(
+        element.get("fallback"), dict
+    ):
+        return element
+    return {
+        **element,
+        "fallback": _note(f"{element['title']} (a chart this client cannot draw)"),
+    }
+
+
+def _table_rows(
+    content: list[dict[str, Any]], at: int, kept: int
+) -> list[dict[str, Any]]:
+    """`content` with the table at `at` showing its first `kept` rows below
+    its header, and saying how many more there are."""
+    table = content[at]
+    more = len(table["rows"]) - 1 - kept
+    if more == 0:
+        return content
+    return [
+        *content[:at],
+        {**table, "rows": table["rows"][: kept + 1]},
+        _note(f"… {more} more row{'s' if more != 1 else ''} in Switch"),
+        *content[at + 1 :],
+    ]
+
+
+def _first_parts(
+    content: list[dict[str, Any]], kept: int, spared: set[str]
+) -> list[dict[str, Any]]:
+    """`content` with only its first `kept` parts, besides those of the
+    `spared` types, which all stay; a line where the first part left off
+    was says how many are."""
+    more = sum(element["type"] not in spared for element in content) - kept
+    if more == 0:
+        return content
+    note: dict[str, Any] | None = _note(
+        f"… {more} more part{'s' if more != 1 else ''} of this card "
+        f"{'are' if more != 1 else 'is'} in Switch"
+    )
+    out: list[dict[str, Any]] = []
+    for element in content:
+        if element["type"] in spared:
+            out.append(element)
+        elif kept:
+            out.append(element)
+            kept -= 1
+        elif note is not None:
+            out.append(note)
+            note = None
+    return out
+
+
+def _longest_text(element: dict[str, Any]) -> int:
+    """The longest of the texts `_cut` would shorten in `element`."""
+    kind = element["type"]
+    if kind == "TextBlock":
+        return len(element["text"])
+    if kind == "CodeBlock":
+        return len(element["codeSnippet"])
+    if kind == "RichTextBlock":
+        return max((len(run["text"]) for run in element["inlines"]), default=0)
+    if kind == "FactSet":
+        return max(
+            (len(fact[key]) for fact in element["facts"] for key in ("title", "value")),
+            default=0,
+        )
+    if kind == "Image":
+        return len(element.get("altText", ""))
+    return 0
+
+
+def _cut(element: dict[str, Any], longest: int) -> dict[str, Any]:
+    """`element` with each text in it longer than `longest` cut short."""
+    kind = element["type"]
+    if kind == "TextBlock":
+        return {**element, "text": _shortened(element["text"], longest)}
+    if kind == "CodeBlock":
+        code = _shortened(element["codeSnippet"], longest)
+        return {**element, "codeSnippet": code, "fallback": _monospace(code)}
+    if kind == "RichTextBlock":
+        return {
+            **element,
+            "inlines": [
+                {**run, "text": _shortened(run["text"], longest)}
+                for run in element["inlines"]
+            ],
+        }
+    if kind == "FactSet":
+        return {
+            **element,
+            "facts": [
+                {key: _shortened(value, longest) for key, value in fact.items()}
+                for fact in element["facts"]
+            ],
+        }
+    if kind == "Image" and "altText" in element:
+        return {**element, "altText": _shortened(element["altText"], longest)}
+    return element
 
 
 def settle_card(card: dict[str, Any], line: str) -> dict[str, Any]:

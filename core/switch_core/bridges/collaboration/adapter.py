@@ -375,6 +375,17 @@ class CardRejectedError(Exception):
     failure leaves it unknown whether the card landed."""
 
 
+class CardRefused(CardRejectedError):
+    """The platform answered a card with a refusal: `status` is the HTTP
+    status it answered with, and `code` its own name for why where it gave
+    one, so the caller can say what went wrong."""
+
+    def __init__(self, message: str, *, status: int, code: str | None) -> None:
+        super().__init__(message)
+        self.status = status
+        self.code = code
+
+
 class ChannelNotBindable(ValueError):
     """A room was asked to bind to a channel that is not this bridge's to bind.
 

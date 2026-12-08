@@ -4,11 +4,15 @@ settled."""
 
 from __future__ import annotations
 
+import logging
+from datetime import UTC, datetime
 from typing import Any
 
+import httpx
 import pytest
 
-from switch_core.bridges.collaboration.adapter import CardRejectedError
+from switch_core.bridges.agent.agent_change_requests import again_card, notice_card
+from switch_core.bridges.collaboration.adapter import CardRefused, CardRejectedError
 from switch_core.bridges.collaboration.models import InboundInteraction
 from switch_core.bridges.collaboration.teams.adapter import TeamsAdapter
 from switch_core.bridges.collaboration.teams.cards import (
@@ -16,12 +20,16 @@ from switch_core.bridges.collaboration.teams.cards import (
     ui_spec_elements,
 )
 from switch_core.bridges.collaboration.teams.connector import (
+    BotConnectorClient,
     BotConnectorRefused,
+    BotConnectorThrottled,
     BotConnectorUnavailable,
     checked_payload,
 )
 from switch_core.ui_spec import UISpec, answerer_name, parse_ui_spec
 
+from .test_teams_card_buttons import PRESS_TAKEN
+from .test_teams_clients import _FakeTokens
 from .test_teams_sdk_only import AGENT, CHANNEL, ROOT, SERVICE_URL, _Connector, _teams
 
 CONVERSATION = f"{CHANNEL};messageid={ROOT}"
@@ -198,6 +206,24 @@ def test_line_and_area_charts_draw_as_line_charts() -> None:
         assert _elements(spec)[0]["type"] == "Chart.Line"
 
 
+def test_code_in_a_card_text_is_drawn_as_written() -> None:
+    """Card text is broken where it could mention anyone; code is drawn by
+    elements that read no markup, so it goes as the author wrote it, and a
+    Text's style is the prose's alone."""
+    spec = _spec(
+        {"t": _el("Text", content="Run <b>:\n```html\n<at>x</at>\n```", style="muted")},
+        ["t"],
+    )
+
+    prose, code = _elements(spec)
+
+    assert prose["text"] == "Run <\u200bb>:" and prose["isSubtle"] is True
+    assert code["type"] == "CodeBlock"
+    assert code["codeSnippet"] == "<at>x</at>"
+    assert code["language"] == "HTML"
+    assert "isSubtle" not in code
+
+
 async def test_card_text_cannot_mention_anybody() -> None:
     adapter, connector = _teams()
     adapter.prime_mention_targets({"alice": "aad-alice"})
@@ -247,6 +273,54 @@ async def test_a_refused_card_raises_so_the_body_is_posted_instead() -> None:
         await adapter.send_ui_message(
             CHANNEL, AGENT, FULL, "body", ROOT, room_wide_mention=False
         )
+
+
+@pytest.mark.parametrize(
+    ("status", "body", "code"),
+    [
+        # The Bot Framework's ErrorResponse: {"error": {"code", "message"}}.
+        (
+            400,
+            {"error": {"code": "BadArgument", "message": "Unknown element type"}},
+            "BadArgument",
+        ),
+        (
+            413,
+            {"error": {"code": "MessageSizeTooBig", "message": "Too large"}},
+            "MessageSizeTooBig",
+        ),
+        (400, "Bad Request", None),
+    ],
+)
+async def test_a_card_teams_refuses_says_with_what_status_and_code(
+    status: int, body: Any, code: str | None
+) -> None:
+    """From the connector's own answer, so the caller can say why the card
+    was not shown."""
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        if isinstance(body, dict):
+            return httpx.Response(status, json=body)
+        return httpx.Response(status, text=body)
+
+    adapter, _ = _teams()
+    adapter._connector = BotConnectorClient(
+        tokens=_FakeTokens(),  # type: ignore[arg-type]
+        http=httpx.AsyncClient(transport=httpx.MockTransport(answer)),
+        allowed_hosts=None,
+        on_bot_disabled=lambda: None,
+    )
+
+    with pytest.raises(CardRefused) as refused:
+        await adapter.send_ui_message(
+            CHANNEL, AGENT, FULL, "body", ROOT, room_wide_mention=False
+        )
+
+    assert isinstance(refused.value, CardRejectedError)
+    assert (refused.value.status, refused.value.code) == (status, code)
+    assert str(refused.value).startswith(
+        f"Teams refused the card ({status}{f' {code}' if code else ''}): "
+    )
 
 
 async def test_an_unknown_outcome_is_not_raised_so_nothing_posts_twice() -> None:
@@ -300,7 +374,7 @@ async def test_a_press_names_the_card_by_the_ref_it_was_posted_under() -> None:
         CHANNEL, AGENT, BUTTONS, "pick", ROOT, room_wide_mention=False
     )
 
-    assert await adapter.receive_activity(_press()) is None
+    assert await adapter.receive_activity(_press()) == PRESS_TAKEN
 
     [press] = seen
     assert press.action_id == "switch.ui:go"
@@ -358,7 +432,7 @@ async def test_a_settled_card_is_redrawn_with_who_chose_and_only_its_links(
     press = _press()
     press["conversation"]["id"] = conversation
 
-    assert await adapter.receive_activity(press) is None
+    assert await adapter.receive_activity(press) == PRESS_TAKEN
 
     [update] = connector.updates
     assert update["activity_id"] == "MSG1"
@@ -371,41 +445,28 @@ async def test_a_settled_card_is_redrawn_with_who_chose_and_only_its_links(
     assert body[3]["text"] == "✅ @​kim chose Go"
 
 
-async def test_a_card_at_the_size_limit_still_fits_once_answered() -> None:
+@pytest.mark.parametrize("n", [20000, 30000, 60000])
+async def test_a_card_at_the_size_limit_still_fits_once_answered(n: int) -> None:
+    """Fitted with room for the longest line naming who answered, so the
+    redraw is never the activity Teams refuses."""
     label = "<" * 75
-
-    def card(n: int) -> UISpec:
-        texts = {
-            f"t{i}": _el("Text", content="x" * min(3000, n - i))
-            for i in range(0, n, 3000)
-        }
-        return _spec(
-            {
-                **texts,
-                "a": _el("Actions", ["go"]),
-                "go": _el("Button", id="go", label=label, value="g"),
-            },
-            [*texts, "a"],
-            title="Pick",
-        )
-
-    async def fits(n: int) -> bool:
-        adapter, _ = _teams()
-        try:
-            await adapter.send_ui_message(
-                CHANNEL, AGENT, card(n), "pick", ROOT, room_wide_mention=False
-            )
-        except CardRejectedError:
-            return False
-        return True
-
-    low, high = 1, 60000
-    while low < high:
-        middle = (low + high + 1) // 2
-        low, high = (middle, high) if await fits(middle) else (low, middle - 1)
-    assert 1 < low < 60000
+    texts = {
+        f"t{i}": _el("Text", content="x" * min(3000, n - i)) for i in range(0, n, 3000)
+    }
+    spec = _spec(
+        {
+            **texts,
+            "a": _el("Actions", ["go"]),
+            "go": _el("Button", id="go", label=label, value="g"),
+        },
+        [*texts, "a"],
+        title="Pick",
+    )
     adapter, connector = _teams()
 
+    await adapter.send_ui_message(
+        CHANNEL, AGENT, spec, "pick", ROOT, room_wide_mention=False
+    )
     await adapter.settle_card_press(
         InboundInteraction(
             channel_id=CHANNEL,
@@ -418,9 +479,177 @@ async def test_a_card_at_the_size_limit_still_fits_once_answered() -> None:
         ),
         label,
         author=AGENT,
-        spec=card(low),
+        spec=spec,
         body="pick",
     )
 
+    [sent] = connector.sends
     [update] = connector.updates
+    checked_payload("send", sent["activity"])
     checked_payload("update", update["activity"])
+
+
+# ── Notices with buttons ─────────────────────────────────────────────────────
+
+NOTICE = parse_ui_spec(notice_card("n-1"))
+NOTICE_TEXT = "**helper** wants to change **builder**\n\nOnly @ada can approve"
+TYPED = "ada can reply `!agent-change builder confirm` or `… drop` within 10 minutes."
+EXPIRES = datetime(2027, 1, 15, 8, 0, tzinfo=UTC)
+
+
+async def _notice(adapter: TeamsAdapter) -> str | None:
+    return await adapter.admin_card(
+        CHANNEL, NOTICE_TEXT, NOTICE, ROOT, fallback=TYPED, expires_at=EXPIRES
+    )
+
+
+async def test_a_notice_with_buttons_is_a_card_in_the_bots_own_voice() -> None:
+    """No agent header, its buttons pressable, the owner really mentioned,
+    and when it expires in each reader's own time. A client that cannot draw
+    the card shows what to type instead."""
+    adapter, connector, _ = _handled()
+    adapter.prime_mention_targets({"ada": "aad-ada"})
+
+    ref = await _notice(adapter)
+
+    assert ref == "MSG1"
+    [sent] = connector.sends
+    assert sent["conversation_id"] == CONVERSATION
+    activity = sent["activity"]
+    assert activity["summary"] == adapter.translate_outbound(NOTICE_TEXT)
+    card = _card(activity)
+    assert card["version"] == "1.5"
+    assert card["fallbackText"] == adapter.translate_outbound(TYPED)
+    heading, owner, expiry, buttons = card["body"]
+    assert heading["text"] == "**helper** wants to change **builder**"
+    assert owner["text"] == "Only <at>ada</at> can approve"
+    assert expiry["text"] == "Expires at {{TIME(2027-01-15T08:00:00Z)}}"
+    assert expiry["isSubtle"] is True
+    assert [
+        (a["type"], a["title"], a["verb"], a["data"]) for a in buttons["actions"]
+    ] == [
+        (
+            "Action.Execute",
+            "Approve",
+            CARD_BUTTON_VERB,
+            {"switchCard": {"action": "switch.ui:confirm", "value": "n-1"}},
+        ),
+        (
+            "Action.Execute",
+            "Drop",
+            CARD_BUTTON_VERB,
+            {"switchCard": {"action": "switch.ui:drop", "value": "n-1"}},
+        ),
+    ]
+    assert card["msteams"]["entities"] == [
+        {
+            "type": "mention",
+            "text": "<at>ada</at>",
+            "mentioned": {"id": "aad-ada", "name": "ada"},
+        }
+    ]
+
+
+async def test_a_notice_where_presses_go_nowhere_is_its_typed_text() -> None:
+    adapter, connector = _teams()
+
+    await _notice(adapter)
+
+    [sent] = connector.sends
+    assert sent["activity"] == {"type": "message", "text": TYPED}
+
+
+class _RefusesCards(_Connector):
+    async def send_to_conversation(
+        self, *, service_url: str, conversation_id: str, activity: dict[str, Any]
+    ) -> str:
+        if "attachments" in activity:
+            raise BotConnectorRefused("bad card", status=400, retry_after=None)
+        return await super().send_to_conversation(
+            service_url=service_url,
+            conversation_id=conversation_id,
+            activity=activity,
+        )
+
+
+async def test_a_notice_whose_card_teams_refuses_is_its_typed_text(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    adapter, _, _ = _handled()
+    connector = _RefusesCards()
+    adapter._connector = connector  # type: ignore[assignment]
+
+    with caplog.at_level(logging.WARNING):
+        await _notice(adapter)
+
+    [sent] = connector.sends
+    assert sent["activity"]["text"] == TYPED
+    assert sent["conversation_id"] == CONVERSATION
+    assert "Teams refused the buttons on a notice" in caplog.text
+
+
+async def test_a_throttled_notice_is_raised_rather_than_posted_as_text() -> None:
+    """The text would be throttled too; the relay retries it as a whole."""
+    adapter, connector, _ = _handled()
+    connector.fail_send = BotConnectorThrottled("slow", status=429, retry_after=1.0)
+
+    with pytest.raises(BotConnectorThrottled):
+        await _notice(adapter)
+
+
+async def test_updating_a_notice_to_how_it_ended_takes_its_buttons_off() -> None:
+    adapter, connector, _ = _handled()
+    ref = await _notice(adapter)
+    assert ref is not None
+
+    await adapter.update_admin_card(
+        CHANNEL, ref, "asks\n\n✅ Approved by ada", None, None
+    )
+
+    [update] = connector.updates
+    assert (update["activity_id"], update["conversation_id"]) == (ref, CONVERSATION)
+    card = _card(update["activity"])
+    assert [e["text"] for e in card["body"]] == ["asks", "✅ Approved by ada"]
+    assert all(e["type"] == "TextBlock" for e in card["body"])
+    assert card["version"] == "1.4"
+
+
+async def test_updating_a_notice_draws_the_buttons_of_its_new_state() -> None:
+    adapter, connector, _ = _handled()
+    ref = await _notice(adapter)
+    assert ref is not None
+
+    await adapter.update_admin_card(
+        CHANNEL, ref, "Expired", parse_ui_spec(again_card("n-1")), None
+    )
+    await adapter.update_admin_card(CHANNEL, ref, "Waiting", NOTICE, EXPIRES)
+
+    expired, waiting = (_card(u["activity"])["body"] for u in connector.updates)
+    assert [a["title"] for a in expired[-1]["actions"]] == ["Ask again"]
+    assert [e["type"] for e in waiting] == ["TextBlock", "TextBlock", "ActionSet"]
+    assert waiting[1]["text"] == "Expires at {{TIME(2027-01-15T08:00:00Z)}}"
+    assert [a["title"] for a in waiting[2]["actions"]] == ["Approve", "Drop"]
+
+
+async def test_a_notice_teams_will_not_update_stays_as_it_was(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The room has already been answered, so the update never raises."""
+    adapter, connector, _ = _handled()
+    ref = await _notice(adapter)
+    assert ref is not None
+    connector.fail_update = BotConnectorRefused("no", status=400, retry_after=None)
+
+    with caplog.at_level(logging.WARNING):
+        await adapter.update_admin_card(CHANNEL, ref, "done", None, None)
+
+    assert connector.updates == []
+    assert "so it stays as it was" in caplog.text
+
+
+def test_notices_draw_buttons_only_where_presses_go_somewhere() -> None:
+    adapter, _ = _teams()
+    assert adapter.draws_admin_cards() is False
+
+    adapter, _, _ = _handled()
+    assert adapter.draws_admin_cards() is True
