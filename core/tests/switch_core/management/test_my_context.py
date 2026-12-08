@@ -645,6 +645,7 @@ async def test_it_tells_an_agent_what_it_was_granted(
                 "repository_ids": [789],
                 "repository_names": ["example-org/app"],
             },
+            chosen_resources={},
             account_id="1001",
             created_by=ada_id,
         )
@@ -659,6 +660,7 @@ async def test_it_tells_an_agent_what_it_was_granted(
             "account": "example-user",
             "state": "ok",
             "repositories": ["example-org/app"],
+            "missing_repositories": [],
         }
     ]
 
@@ -675,6 +677,7 @@ async def _grant_github(harness: Harness, buddy_id: str, ada_id: str, account: s
             tool_mode="deny",
             tools=[],
             resources={"installation_id": 456, "repository_ids": [789]},
+            chosen_resources={},
             account_id=account,
             created_by=ada_id,
         )

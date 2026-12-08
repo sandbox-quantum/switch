@@ -1,0 +1,292 @@
+import {
+  Alert,
+  Box,
+  Button,
+  Chip,
+  CircularProgress,
+  Dialog,
+  DialogActions,
+  DialogContent,
+  DialogTitle,
+  Link,
+  Stack,
+  Typography,
+} from "@mui/material";
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  checkServiceGrant,
+  dropServiceGrantRepositories,
+  type GrantReach,
+  type GrantRepository,
+  type MissingReason,
+  type ServiceGrant,
+} from "../../data/api";
+
+/** The repositories shown on a card before "+N more". */
+export const CHIPS_SHOWN = 2;
+
+function repositoryLabel(repository: Pick<GrantRepository, "id" | "name">): string {
+  return repository.name ?? `repository ${repository.id}`;
+}
+
+function ownerOf(repository: GrantRepository): string {
+  return repository.name?.split("/")[0] ?? "its account";
+}
+
+/** The state chip's words; null for a grant that reaches all it chose. */
+export function reachLabel(state: GrantReach["state"]): string | null {
+  if (state === "partial") return "Partial access";
+  if (state === "no_access") return "No access";
+  return null;
+}
+
+/** Why a repository is missing, in a line its owner can act on. */
+export function missingReasonLine(reason: MissingReason | null, owner: string): string {
+  switch (reason) {
+    case "not_in_installation":
+      return `The App is installed on ${owner}, but not given this repository.`;
+    case "app_not_installed":
+      return `The App isn't installed on ${owner}.`;
+    case "sso_hidden":
+      return `${owner} uses single sign-on, and your GitHub sign-in isn't authorized for it.`;
+    case "suspended":
+      return `The App's installation on ${owner} is suspended.`;
+    case "other_account":
+      return "The App reaches it, but through another account's installation than the rest of this grant's repositories.";
+    case "not_writable":
+      return "You can no longer push to it, and this grant is for read and write.";
+    case "unreachable":
+      return "GitHub no longer shows it to you: it may have been deleted, renamed or made private, or your access removed.";
+    default:
+      return "The App doesn't reach it now.";
+  }
+}
+
+/** What to do about a missing repository on GitHub, where there is a page for it. */
+export function fixLabel(reason: MissingReason | null): string | null {
+  if (reason === "app_not_installed") return "Install on GitHub";
+  if (reason === "not_in_installation") return "Add on GitHub";
+  if (reason === "suspended") return "Open on GitHub";
+  return null;
+}
+
+/** A grant's repositories as chips: the first few, then "+N more", which
+ * lists them all. A missing one is marked, and its full name is its title. */
+export function RepositoryChips({ names, missing }: { names: string[]; missing: ReadonlySet<string> }) {
+  const [all, setAll] = useState(false);
+  const chip = (name: string) => (
+    <Chip
+      key={name}
+      size="small"
+      variant="outlined"
+      color={missing.has(name) ? "warning" : "default"}
+      label={name}
+      title={missing.has(name) ? `${name} (not reached now)` : name}
+      sx={{ maxWidth: 220 }}
+    />
+  );
+  const more = names.length - CHIPS_SHOWN;
+  return (
+    <>
+      <Stack direction="row" spacing={0.5} useFlexGap sx={{ flexWrap: "wrap", mt: 0.5 }}>
+        {names.slice(0, CHIPS_SHOWN).map(chip)}
+        {more > 0 && (
+          <Chip size="small" label={`+${more} more`} onClick={() => setAll(true)} clickable />
+        )}
+      </Stack>
+      {all && (
+        <Dialog open onClose={() => setAll(false)} maxWidth="xs" fullWidth>
+          <DialogTitle>{names.length} repositories</DialogTitle>
+          <DialogContent>
+            <Stack spacing={0.5}>
+              {names.map((name) => (
+                <Typography key={name} variant="body2" sx={{ wordBreak: "break-word" }}>
+                  {name}
+                  {missing.has(name) && (
+                    <Typography component="span" variant="body2" color="warning.main">
+                      {" "}
+                      (not reached now)
+                    </Typography>
+                  )}
+                </Typography>
+              ))}
+            </Stack>
+          </DialogContent>
+          <DialogActions>
+            <Button onClick={() => setAll(false)}>Close</Button>
+          </DialogActions>
+        </Dialog>
+      )}
+    </>
+  );
+}
+
+/** Partial access or No access; nothing for a grant that reaches all it chose. */
+export function ReachChip({ reach }: { reach: GrantReach | null }) {
+  const label = reach ? reachLabel(reach.state) : null;
+  if (!reach || !label) return null;
+  return (
+    <Chip
+      size="small"
+      color={reach.state === "no_access" ? "error" : "warning"}
+      label={label}
+      data-testid="grant-reach-state"
+    />
+  );
+}
+
+/** The repository names a grant's card shows, and which of them are missing. */
+export function reachNames(reach: GrantReach): { names: string[]; missing: Set<string> } {
+  const names = reach.repositories.map(repositoryLabel);
+  const missing = new Set(reach.repositories.filter((r) => r.state === "missing").map(repositoryLabel));
+  return { names, missing };
+}
+
+/**
+ * Fixing a grant that no longer reaches every repository its owner chose:
+ * each missing one with why, where on GitHub it is fixed, and Drop. It is
+ * checked again on opening and whenever the window comes back into focus, as
+ * the owner returns from GitHub; Switch asks GitHub at most every 30 seconds.
+ */
+export function FixAccessDialog({
+  agentId,
+  agentName,
+  grant,
+  onReconnect,
+  onClose,
+  onChanged,
+}: {
+  agentId: string;
+  agentName: string;
+  grant: ServiceGrant;
+  /** Sign in to GitHub again, for single sign-on; null where it can't be done from here. */
+  onReconnect: (() => void) | null;
+  onClose: () => void;
+  onChanged: (grant: ServiceGrant) => void;
+}) {
+  const [current, setCurrent] = useState(grant);
+  const [busy, setBusy] = useState(false);
+  const [checking, setChecking] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  // The page reads itself again on a change, handing a new callback: the
+  // latest one is called, and checking doesn't start over for it.
+  const changed = useRef(onChanged);
+  useEffect(() => {
+    changed.current = onChanged;
+  }, [onChanged]);
+
+  const check = useCallback(async () => {
+    setChecking(true);
+    setError(null);
+    try {
+      const { grant: checked } = await checkServiceGrant(agentId, grant.service);
+      setCurrent(checked);
+      changed.current(checked);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setChecking(false);
+    }
+  }, [agentId, grant.service]);
+
+  useEffect(() => {
+    void check();
+    const onFocus = () => void check();
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, [check]);
+
+  const drop = async (repository: GrantRepository) => {
+    setBusy(true);
+    setError(null);
+    try {
+      const { grant: dropped } = await dropServiceGrantRepositories(agentId, grant.service, [repository.id]);
+      setCurrent(dropped);
+      changed.current(dropped);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const reach = current.reach;
+  const missing = reach?.repositories.filter((r) => r.state === "missing") ?? [];
+  const total = reach?.repositories.length ?? 0;
+  return (
+    <Dialog open onClose={busy ? undefined : onClose} maxWidth="sm" fullWidth>
+      <DialogTitle>Fix {agentName}&apos;s GitHub access</DialogTitle>
+      <DialogContent>
+        <Stack spacing={1.5} sx={{ pt: 1 }}>
+          {missing.length === 0 ? (
+            <Alert severity="success">{agentName} reaches every repository it was granted.</Alert>
+          ) : (
+            <Typography variant="body2" color="text.secondary">
+              {agentName} reaches {total - missing.length} of the {total} repositories it was granted. Fix
+              each one on GitHub, and Switch picks it up when you come back here, or drop it from the grant.
+            </Typography>
+          )}
+          {missing.map((repository) => {
+            const fix = fixLabel(repository.reason);
+            const reconnect = repository.reason === "sso_hidden" ? onReconnect : null;
+            return (
+              <Box
+                key={repository.id}
+                sx={{ p: 1.25, border: "1px solid var(--sw-border)", borderRadius: "8px" }}
+                data-testid={`missing-repository-${repository.id}`}
+              >
+                <Typography variant="body2" sx={{ fontWeight: 600, wordBreak: "break-word" }}>
+                  {repositoryLabel(repository)}
+                </Typography>
+                <Typography variant="body2" color="text.secondary">
+                  {missingReasonLine(repository.reason, ownerOf(repository))}
+                </Typography>
+                <Stack direction="row" spacing={1} sx={{ mt: 0.75 }}>
+                  {fix && repository.fix_url && (
+                    <Button
+                      size="small"
+                      variant="outlined"
+                      component={Link}
+                      href={repository.fix_url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      {fix}
+                    </Button>
+                  )}
+                  {reconnect && (
+                    <Button size="small" variant="outlined" onClick={reconnect}>
+                      Reconnect and authorize
+                    </Button>
+                  )}
+                  <Button
+                    size="small"
+                    color="error"
+                    disabled={busy || total <= 1}
+                    title={total <= 1 ? "A grant keeps at least one repository: remove the grant instead." : undefined}
+                    onClick={() => void drop(repository)}
+                  >
+                    Drop
+                  </Button>
+                </Stack>
+              </Box>
+            );
+          })}
+          {error && <Alert severity="error">{error}</Alert>}
+        </Stack>
+      </DialogContent>
+      <DialogActions>
+        <Button
+          onClick={() => void check()}
+          disabled={checking || busy}
+          startIcon={checking ? <CircularProgress size={14} /> : undefined}
+        >
+          Check again
+        </Button>
+        <Button variant="contained" onClick={onClose} disabled={busy}>
+          Done
+        </Button>
+      </DialogActions>
+    </Dialog>
+  );
+}

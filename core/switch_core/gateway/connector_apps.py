@@ -24,7 +24,8 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Awaitable, Callable
+import secrets
+from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Annotated, Any, cast
@@ -36,6 +37,7 @@ from sqlalchemy import and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.connections.adapters.github import permission_name
+from switch_core.connections.adapters.github_placement import chosen_repositories
 from switch_core.connections.app_checks import (
     CheckResult,
     VendorUnreachableError,
@@ -116,31 +118,52 @@ class Connected:
     status: str
     client_id: str | None
     grants: int
+    # For GitHub: each account whose repositories its grants chose, with
+    # those repositories' ids and how many grants chose one.
+    accounts: tuple[tuple[str, frozenset[int], int], ...]
 
 
 @dataclass(frozen=True)
 class Reach:
     """Live connections a change touches: the people they belong to (a
     person connected in two workspaces is one person), the workspaces those
-    are in, and the agents' grants that rely on them."""
+    are in, the agents' grants that rely on them, and for GitHub the
+    accounts those grants' repositories belong to, which an app taking over
+    must be installed on for them to move to it."""
 
     people: int
     workspaces: int
     agent_grants: int
+    accounts: tuple[tuple[str, int, int], ...]
 
     @classmethod
     def of(cls, connections: list[Connected]) -> Reach:
+        repositories: dict[str, set[int]] = {}
+        grants: dict[str, int] = {}
+        for connection in connections:
+            for account, ids, count in connection.accounts:
+                repositories.setdefault(account, set()).update(ids)
+                grants[account] = grants.get(account, 0) + count
         return cls(
             people=len({connection.user_id for connection in connections}),
             workspaces=len({connection.tenant_id for connection in connections}),
             agent_grants=sum(connection.grants for connection in connections),
+            accounts=tuple(
+                (account, len(repositories[account]), grants[account])
+                for account in sorted(repositories, key=str.lower)
+            ),
         )
 
-    def body(self) -> dict[str, int]:
+    def body(self) -> dict[str, Any]:
         return {
             "connected_members": self.people,
             "workspaces": self.workspaces,
             "agent_grants": self.agent_grants,
+            # Counts only: which repositories stays in each workspace.
+            "grant_accounts": [
+                {"account": account, "repositories": count, "grants": grants}
+                for account, count, grants in self.accounts
+            ],
         }
 
 
@@ -250,12 +273,65 @@ async def usages_in(
                     ServiceConnection.service,
                 )
             )
+            accounts = _grant_accounts(
+                (
+                    await session.execute(
+                        select(
+                            ServiceGrant.service,
+                            ServiceGrant.owner_id,
+                            ServiceGrant.resources,
+                            ServiceGrant.chosen_resources,
+                        ).where(ServiceGrant.tenant_id == tenant_id)
+                    )
+                ).tuples()
+            )
             for service, person, status, client, grants in result:
                 if service not in own:
                     rows.setdefault(service, []).append(
-                        Connected(tenant_id, person, status, client, grants)
+                        Connected(
+                            tenant_id,
+                            person,
+                            status,
+                            client,
+                            grants,
+                            accounts.get((service, person), ()),
+                        )
                     )
     return Usages(rows, own_apps)
+
+
+def _grant_accounts(
+    grants: Iterable[tuple[str, str, dict[str, Any], dict[str, Any]]],
+) -> dict[tuple[str, str], tuple[tuple[str, frozenset[int], int], ...]]:
+    """For each (service, owner), the accounts its grants' repositories
+    belong to (the `owner` of each "owner/name"), with those repositories'
+    ids and how many grants chose one there."""
+    found: dict[tuple[str, str], dict[str, tuple[set[int], int]]] = {}
+    for service, owner, resources, chosen in grants:
+        repositories = chosen_repositories(dict(resources), dict(chosen))
+        names = resources.get("repository_names")
+        fallback = (
+            names[0].split("/", 1)[0]
+            if isinstance(names, list) and names and isinstance(names[0], str)
+            else None
+        )
+        by_account: dict[str, set[int]] = {}
+        for repo in repositories:
+            name = repo.get("name")
+            account = name.split("/", 1)[0] if isinstance(name, str) else fallback
+            if account:
+                by_account.setdefault(account, set()).add(repo["id"])
+        accounts = found.setdefault((service, owner), {})
+        for account, ids in by_account.items():
+            seen, count = accounts.get(account, (set(), 0))
+            accounts[account] = (seen | ids, count + 1)
+    return {
+        key: tuple(
+            (account, frozenset(ids), count)
+            for account, (ids, count) in sorted(accounts.items())
+        )
+        for key, accounts in found.items()
+    }
 
 
 def organization_apps_on(request: Request) -> bool:
@@ -428,7 +504,7 @@ def entry_body(
     client in use, if any; `shown` the values whose secrets are described;
     `lacks_write` the write level's permissions a GitHub App in use is short
     of."""
-    reach = usage.through(current) if current is not None else Reach(0, 0, 0)
+    reach = usage.through(current) if current is not None else Reach(0, 0, 0, ())
     settings = (
         shown.settings
         if shown is not None
@@ -863,6 +939,11 @@ class StartManifest(BaseModel):
         default=None, min_length=1, max_length=39, pattern=r"^[A-Za-z0-9-]+$"
     )
     only_owner: bool
+    # What tells an organization App's name apart from any made before. The
+    # page picks it, so the name it shows is the one GitHub is sent; a caller
+    # that names none (Switch Console, which makes only the server's App)
+    # gets a random one.
+    name_tag: str | None = Field(default=None, pattern=r"^[0-9a-f]{6}$")
 
 
 class ConvertManifest(BaseModel):
@@ -908,6 +989,7 @@ def manifest_body(
             body.redirect_url,
             body.only_owner,
             organization,
+            body.name_tag or secrets.token_hex(3),
         ),
     }
 
@@ -1161,7 +1243,7 @@ async def connector_app_impact(
     apps: Annotated[ConnectorApps, Depends(get_connector_apps)],
     organization_apps: Annotated[bool, Depends(organization_apps_on)],
     _manager: Annotated[DeploymentManager, Depends(require_deployment_manager)],
-) -> dict[str, int]:
+) -> dict[str, Any]:
     """Who would have to reconnect if `client_id` replaced the app in use."""
     app_spec(apps, service)
     values = apps.effective(service).values
@@ -1181,7 +1263,7 @@ async def remove_connector_app(
     broker: Annotated[ServiceBroker, Depends(get_service_broker)],
     organization_apps: Annotated[bool, Depends(organization_apps_on)],
     manager: Annotated[DeploymentManager, Depends(require_deployment_manager)],
-) -> dict[str, int]:
+) -> dict[str, Any]:
     """Remove the saved app. The connections made through it are kept, and
     unusable until an app is set up again; they can still be disconnected."""
     spec = app_spec(apps, service)

@@ -10,14 +10,22 @@ import time
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock
 
+import pytest
+from sqlalchemy import update
+
 from switch_core.connections.adapters import ConnectionSecret
 from switch_core.connections.adapters.github import GitHubAdapter
-from switch_core.connections.broker import Principal, ServiceBroker
+from switch_core.connections.broker import Principal, ServiceBroker, ServiceError
 from switch_core.connections.loader import CATALOG
-from switch_core.db.models import Agent
+from switch_core.db.models import Agent, ServiceGrant
 from switch_core.db.stores.service_connection_store import ServiceConnectionStore
 from switch_core.db.stores.workspace_service_store import WorkspaceServiceStore
-from switch_core.providers.github import GitHubConnections, GitHubError, GitHubReach
+from switch_core.providers.github import (
+    GitHubConnections,
+    GitHubError,
+    GitHubInstallationReach,
+    GitHubLocated,
+)
 from tests.conftest import TEST_KEYRING
 from tests.switch_core.connections.test_broker import _issue, _user
 from tests.switch_core.gateway.agent_route_harness import add_agent
@@ -48,23 +56,29 @@ def _app(
         repos = installations.get(installation_id)
         return None if repos is None else [r for r in repos if r["id"] in wanted]
 
-    async def reached(token, wanted):
+    async def locate(token, wanted):
         if fails:
             raise GitHubError("GitHub is down.")
-        return GitHubReach(
+        return GitHubLocated(
             installations=[
-                {
-                    "id": i,
-                    "account": "acme",
-                    "repositories": [r for r in repos if r["id"] in wanted],
-                }
+                GitHubInstallationReach(
+                    id=i,
+                    account="acme",
+                    account_id=None,
+                    all_repositories=False,
+                    suspended=False,
+                    html_url=f"https://github.com/organizations/acme/settings/installations/{i}",
+                    repositories=[
+                        {**r, "owner_id": None} for r in repos if r["id"] in wanted
+                    ],
+                )
                 for i, repos in installations.items()
             ],
             sso_hidden=[],
         )
 
     app.installation_repositories = installation_repositories
-    app.reached = reached
+    app.locate = locate
     return app
 
 
@@ -216,27 +230,63 @@ async def test_a_grant_moves_back_when_the_organization_removes_its_app(
     assert "could not revoke the old sign-in" not in warning
 
 
-async def test_a_grant_the_new_app_does_not_reach_is_kept_and_the_owner_is_told(
+async def test_a_grant_the_new_app_reaches_in_part_keeps_the_rest_missing(
     session_factory, tmp_path
 ):
     broker, owner, agent = await _world(
         session_factory, _adapter(_app(tmp_path, "switch", {456: [PROJECT, OTHER]}))
     )
     await _connect(broker, session_factory, owner, "switch", "ghu_1")
-    before = await _grant(broker, session_factory, owner, agent, 456, [789, 790])
+    await _grant(broker, session_factory, owner, agent, 456, [789, 790])
 
     # The organization's App is installed on only one of the two.
     broker.replace_adapter("github", _adapter(_app(tmp_path, "org", {999: [PROJECT]})))
     warning = await _connect(broker, session_factory, owner, "org", "ghu_2")
 
     (grant,) = await _grants(session_factory, agent)
-    assert grant.resources == before.resources
+    assert grant.resources == {
+        "installation_id": 999,
+        "repository_ids": [789],
+        "repository_names": ["acme/project"],
+    }
+    other = next(
+        repo for repo in grant.chosen_resources["repositories"] if repo["id"] == 790
+    )
+    assert (other["state"], other["reason"]) == ("missing", "not_in_installation")
+    assert other["fix_url"].endswith("/installations/999")
     assert warning is not None
     assert (
-        "These agents get no GitHub access until the app you connected through "
-        "reaches all their repositories: builder. Their grants are kept."
+        "These agents no longer reach every GitHub repository they were granted: "
+        "builder (1 of 2). Their grants are kept"
     ) in warning
-    assert "Grant GitHub again to these agents" not in warning
+    # A token reaches what is placed.
+    assert (await _issue(broker, session_factory, agent.id)).resources[
+        "repository_ids"
+    ] == [789]
+
+
+async def test_a_grant_the_new_app_reaches_none_of_is_kept_without_access(
+    session_factory, tmp_path
+):
+    broker, owner, agent = await _world(
+        session_factory, _adapter(_app(tmp_path, "switch", {456: [PROJECT]}))
+    )
+    await _connect(broker, session_factory, owner, "switch", "ghu_1")
+    await _grant(broker, session_factory, owner, agent, 456, [789])
+
+    broker.replace_adapter("github", _adapter(_app(tmp_path, "org", {})))
+    warning = await _connect(broker, session_factory, owner, "org", "ghu_2")
+
+    (grant,) = await _grants(session_factory, agent)
+    assert grant.resources["installation_id"] is None
+    (repo,) = grant.chosen_resources["repositories"]
+    assert (repo["name"], repo["reason"]) == ("acme/project", "app_not_installed")
+    assert repo["fix_url"] == "https://github.com/apps/org/installations/new"
+    assert warning is not None and "builder (0 of 1)" in warning
+    with pytest.raises(ServiceError) as refused:
+        await _issue(broker, session_factory, agent.id)
+    assert refused.value.code == "grant_no_access"
+    assert "acme/project" in refused.value.message
 
 
 async def test_a_kept_grant_moves_once_the_app_reaches_its_repositories(
@@ -259,8 +309,82 @@ async def test_a_kept_grant_moves_once_the_app_reaches_its_repositories(
     (grant,) = await _grants(session_factory, agent)
     assert grant.resources["installation_id"] == 999
     assert grant.resources["repository_ids"] == [789, 790]
-    assert warning is None or "no GitHub access" not in warning
+    assert warning is None or "no longer reach" not in warning
     assert await _issue(broker, session_factory, agent.id)
+
+
+async def test_a_repository_added_back_comes_back_when_a_token_is_asked_for(
+    session_factory, tmp_path
+):
+    broker, owner, agent = await _world(
+        session_factory, _adapter(_app(tmp_path, "switch", {456: [PROJECT, OTHER]}))
+    )
+    await _connect(broker, session_factory, owner, "switch", "ghu_1")
+    await _grant(broker, session_factory, owner, agent, 456, [789, 790])
+    broker.replace_adapter("github", _adapter(_app(tmp_path, "org", {999: [PROJECT]})))
+    await _connect(broker, session_factory, owner, "org", "ghu_2")
+    broker.replace_adapter(
+        "github", _adapter(_app(tmp_path, "org", {999: [PROJECT, OTHER]}))
+    )
+    # Long enough since the last look.
+    async with session_factory() as session:
+        await session.execute(
+            update(ServiceGrant).values(
+                reach_checked_at=datetime.now(UTC) - timedelta(minutes=5)
+            )
+        )
+        await session.commit()
+
+    issued = await _issue(broker, session_factory, agent.id)
+
+    assert issued.resources["repository_ids"] == [789, 790]
+    (grant,) = await _grants(session_factory, agent)
+    assert all(repo["state"] == "ok" for repo in grant.chosen_resources["repositories"])
+
+
+async def test_a_repository_taken_off_the_app_is_marked_when_a_token_is_asked_for(
+    session_factory, tmp_path
+):
+    broker, owner, agent = await _world(
+        session_factory, _adapter(_app(tmp_path, "switch", {456: [PROJECT, OTHER]}))
+    )
+    await _connect(broker, session_factory, owner, "switch", "ghu_1")
+    await _grant(broker, session_factory, owner, agent, 456, [789, 790])
+
+    broker.replace_adapter(
+        "github", _adapter(_app(tmp_path, "switch", {456: [PROJECT]}))
+    )
+    issued = await _issue(broker, session_factory, agent.id)
+
+    assert issued.resources["repository_ids"] == [789]
+    (grant,) = await _grants(session_factory, agent)
+    assert grant.resources["repository_ids"] == [789]
+    missing = [
+        repo["name"]
+        for repo in grant.chosen_resources["repositories"]
+        if repo["state"] == "missing"
+    ]
+    assert missing == ["acme/other"]
+
+
+async def test_dropping_a_missing_repository_forgets_it(session_factory, tmp_path):
+    broker, owner, agent = await _world(
+        session_factory, _adapter(_app(tmp_path, "switch", {456: [PROJECT, OTHER]}))
+    )
+    await _connect(broker, session_factory, owner, "switch", "ghu_1")
+    await _grant(broker, session_factory, owner, agent, 456, [789, 790])
+    broker.replace_adapter("github", _adapter(_app(tmp_path, "org", {999: [PROJECT]})))
+    await _connect(broker, session_factory, owner, "org", "ghu_2")
+    (before,) = await _grants(session_factory, agent)
+
+    async with session_factory() as session:
+        with pytest.raises(ServiceError):
+            await broker.drop_repositories(session, before, {789}, owner.id)
+    async with session_factory() as session:
+        dropped = await broker.drop_repositories(session, before, {790}, owner.id)
+
+    assert [repo["id"] for repo in dropped.chosen_resources["repositories"]] == [789]
+    assert dropped.revision == before.revision
 
 
 async def test_a_kept_grant_moves_back_when_the_old_app_returns(
@@ -339,3 +463,88 @@ async def test_signing_in_again_through_the_same_app_leaves_grants_alone(
     (grant,) = await _grants(session_factory, agent)
     assert grant.resources["installation_id"] == 456
     assert grant.revision == before.revision
+
+
+async def test_checking_again_brings_back_a_repository_added_on_github(
+    session_factory, tmp_path
+):
+    broker, owner, agent = await _world(
+        session_factory, _adapter(_app(tmp_path, "switch", {456: [PROJECT, OTHER]}))
+    )
+    await _connect(broker, session_factory, owner, "switch", "ghu_1")
+    await _grant(broker, session_factory, owner, agent, 456, [789, 790])
+    broker.replace_adapter(
+        "github", _adapter(_app(tmp_path, "switch", {456: [PROJECT]}))
+    )
+    await _issue(broker, session_factory, agent.id)
+    (short,) = await _grants(session_factory, agent)
+    broker.replace_adapter(
+        "github", _adapter(_app(tmp_path, "switch", {456: [PROJECT, OTHER]}))
+    )
+
+    async with session_factory() as session:
+        checked = await broker.place_grant(
+            session, short.id, actor_id=owner.id, trigger="check"
+        )
+
+    assert checked.resources["repository_ids"] == [789, 790]
+    assert all(r["state"] == "ok" for r in checked.chosen_resources["repositories"])
+    assert checked.revision != short.revision
+
+
+async def test_the_sweep_checks_only_grants_short_of_repositories_and_not_lately(
+    session_factory, tmp_path
+):
+    broker, owner, agent = await _world(
+        session_factory, _adapter(_app(tmp_path, "switch", {456: [PROJECT, OTHER]}))
+    )
+    await _connect(broker, session_factory, owner, "switch", "ghu_1")
+    await _grant(broker, session_factory, owner, agent, 456, [789, 790])
+    broker.replace_adapter(
+        "github", _adapter(_app(tmp_path, "switch", {456: [PROJECT]}))
+    )
+    await _issue(broker, session_factory, agent.id)
+    broker.replace_adapter(
+        "github", _adapter(_app(tmp_path, "switch", {456: [PROJECT, OTHER]}))
+    )
+
+    # Checked just now: left for later.
+    async with session_factory() as session:
+        assert (
+            await broker.sweep_short_grants(
+                session, older_than=timedelta(hours=6), limit=50
+            )
+            == 0
+        )
+    async with session_factory() as session:
+        await session.execute(
+            update(ServiceGrant).values(
+                reach_checked_at=datetime.now(UTC) - timedelta(hours=7)
+            )
+        )
+        await session.commit()
+    async with session_factory() as session:
+        assert (
+            await broker.sweep_short_grants(
+                session, older_than=timedelta(hours=6), limit=50
+            )
+            == 1
+        )
+
+    (grant,) = await _grants(session_factory, agent)
+    assert grant.resources["repository_ids"] == [789, 790]
+    # Nothing missing now: the next sweep passes it by.
+    async with session_factory() as session:
+        await session.execute(
+            update(ServiceGrant).values(
+                reach_checked_at=datetime.now(UTC) - timedelta(hours=7)
+            )
+        )
+        await session.commit()
+    async with session_factory() as session:
+        assert (
+            await broker.sweep_short_grants(
+                session, older_than=timedelta(hours=6), limit=50
+            )
+            == 0
+        )

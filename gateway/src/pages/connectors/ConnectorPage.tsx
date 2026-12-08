@@ -673,6 +673,8 @@ export default function ConnectorPage() {
           workspaceName={workspaceName}
           github={github}
           githubError={githubError}
+          onReconnect={way === "web" ? connect : null}
+          onRefresh={() => void load()}
           onChanged={(warning) => changed(null, warning)}
         />
       )}

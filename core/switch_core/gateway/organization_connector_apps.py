@@ -535,7 +535,7 @@ async def organization_connector_app_impact(
     user_store: Annotated[UserStore, Depends(get_user_store)],
     organization_store: Annotated[OrganizationStore, Depends(get_organization_store)],
     user: Annotated[User, Depends(get_current_user)],
-) -> dict[str, int]:
+) -> dict[str, Any]:
     """Who in the organization would have to reconnect if `client_id`
     became the app its workspaces use."""
     organization_id = await _admin_of(session, user_store, organization_store, user)
@@ -564,7 +564,7 @@ async def remove_organization_connector_app(
     user_store: Annotated[UserStore, Depends(get_user_store)],
     organization_store: Annotated[OrganizationStore, Depends(get_organization_store)],
     user: Annotated[User, Depends(get_current_user)],
-) -> dict[str, int]:
+) -> dict[str, Any]:
     """Remove the organization's app. Its workspaces go back to the server's
     app, where the server has one; the connections made through the
     organization's are kept, and must reconnect before they are used."""

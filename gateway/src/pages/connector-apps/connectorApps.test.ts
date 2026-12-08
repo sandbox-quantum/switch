@@ -8,6 +8,7 @@ import {
   changeBlocked,
   configuredSentence,
   githubAppName,
+  githubAppNameTag,
   isGitHubLogin,
   organizationHint,
   ownerMismatch,
@@ -222,7 +223,20 @@ describe("wording", () => {
       "If the old app's secret leaked, also delete it at Google: tokens already handed to agents stay valid until they expire.",
     ]);
     expect(switchWarning(GITHUB, { connected_members: 2, workspaces: 1, agent_grants: 0 })).toContain(
-      "They will also need to choose their repositories again.",
+      "Their agents keep their grants, which move to the new App as each person reconnects, for the repositories it is installed on.",
+    );
+    expect(
+      switchWarning(GITHUB, {
+        connected_members: 2,
+        workspaces: 1,
+        agent_grants: 3,
+        grant_accounts: [
+          { account: "acme", repositories: 12, grants: 2 },
+          { account: "ada", repositories: 1, grants: 1 },
+        ],
+      }),
+    ).toContain(
+      "Agents' grants name repositories on acme (12 repositories in 2 grants), ada (1 repository in 1 grant). Install the new App on each of these, with those repositories, before people reconnect, and no agent loses one.",
     );
   });
 
@@ -632,17 +646,19 @@ describe("Asana", () => {
 
 describe("one-click GitHub setup", () => {
   it("names the App after the server it belongs to, within GitHub's limit", () => {
-    expect(githubAppName("https://switch.example.com", null)).toBe("Switch (switch.example.com)");
-    expect(githubAppName("http://localhost:8000/", null)).toBe("Switch (localhost:8000)");
-    const long = githubAppName("https://a-very-long-switch-host.example.com", null);
+    expect(githubAppName("https://switch.example.com", null, "a1b2c3")).toBe("Switch (switch.example.com)");
+    expect(githubAppName("http://localhost:8000/", null, "a1b2c3")).toBe("Switch (localhost:8000)");
+    const long = githubAppName("https://a-very-long-switch-host.example.com", null, "a1b2c3");
     expect(long).toHaveLength(34);
     expect(long.endsWith("…")).toBe(true);
   });
 
-  it("names an organization's App for the organization, as the server does", () => {
-    const acme = { id: "1a2b3c4d-0000-0000-0000-000000000000", name: "Acme" };
-    expect(githubAppName("http://localhost:8000/", acme)).toBe("Switch for Acme (1a2b3c)");
-    const long = githubAppName("http://localhost:8000/", { ...acme, name: "A very long organization name indeed" });
+  it("names an organization's App for the organization and its tag, as the server does", () => {
+    const acme = { name: "Acme" };
+    expect(githubAppName("http://localhost:8000/", acme, "1a2b3c")).toBe("Switch for Acme (1a2b3c)");
+    expect(githubAppNameTag()).toMatch(/^[0-9a-f]{6}$/);
+    expect(githubAppNameTag()).not.toBe(githubAppNameTag());
+    const long = githubAppName("http://localhost:8000/", { name: "A very long organization name indeed" }, "1a2b3c");
     expect(long).toHaveLength(34);
     expect(long).toBe("Switch for A very long o… (1a2b3c)");
   });

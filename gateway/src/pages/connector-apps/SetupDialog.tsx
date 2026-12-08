@@ -41,6 +41,7 @@ import {
   setupInstructions,
   offersOneClick,
   switchWarning,
+  installFirst,
   vendorName,
 } from "./connectorApps";
 import { GitHubOneClick } from "./GitHubManifest";
@@ -430,6 +431,7 @@ export default function SetupDialog({
                   {impact.connected_members === 0
                     ? "Nobody is connected through the current app."
                     : `${peopleIn(impact)} will need to reconnect.`}
+                  {app.kind === "github_app" && installFirst(impact) && ` ${installFirst(impact)}`}
                 </Alert>
               )}
             </>

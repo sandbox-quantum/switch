@@ -14,10 +14,8 @@ import ServiceAccessSection, {
   BY_COMMAND,
   BY_ORGANIZATION_ADMIN,
   GitHubGrantForm,
-  grantNeedsRegrant,
   repositoryNames,
   setUpByOrganizationAdmin,
-  unreachedRepositories,
 } from "./ServiceAccessSection";
 import { serviceConnection } from "../../test/serviceConnection";
 
@@ -126,6 +124,7 @@ const GRANTED: ServiceGrants = {
       tools: [],
       effective_tools: [],
       resources: { installation_id: 7, repository_ids: [70] },
+      reach: null,
       summary: "helper can read and push to 1 repository, acting as the GitHub App.",
     },
   ],
@@ -143,41 +142,6 @@ describe("a GitHub grant's repositories", () => {
     expect(repositoryNames(connected, grant({ installation_id: 7, repository_ids: [70] }))).toEqual([
       "example-org/project",
     ]);
-  });
-
-  it("are flagged for granting again when the connection no longer reaches the installation", () => {
-    // Made through another GitHub App (an organization saved or removed its own).
-    expect(grantNeedsRegrant(connected, grant({ installation_id: 99, repository_ids: [70] }))).toBe(true);
-    expect(grantNeedsRegrant(connected, grant({ installation_id: 7, repository_ids: [70] }))).toBe(false);
-    // A pasted token names no installations: nothing to compare.
-    expect(
-      grantNeedsRegrant({ ...connected, method: "token" } as GitHubConnection, grant({ installation_id: 99 })),
-    ).toBe(false);
-  });
-
-  it("name the repositories the installation no longer includes", () => {
-    // Taken out of the App's repositories on GitHub; the installation is still reached.
-    expect(
-      unreachedRepositories(
-        connected,
-        grant({
-          installation_id: 7,
-          repository_ids: [70, 72],
-          repository_names: ["example-org/gone", "example-org/project"],
-        }),
-      ),
-    ).toEqual(["example-org/gone"]);
-    // Every repository still included: nothing to say.
-    expect(unreachedRepositories(connected, grant({ installation_id: 7, repository_ids: [70, 71] }))).toEqual([]);
-    // No names kept with the grant: counted by id.
-    expect(unreachedRepositories(connected, grant({ installation_id: 7, repository_ids: [72] }))).toEqual([
-      "repository 72",
-    ]);
-    // An installation no longer reached is the regrant note's, not this one's.
-    expect(unreachedRepositories(connected, grant({ installation_id: 99, repository_ids: [72] }))).toEqual([]);
-    expect(
-      unreachedRepositories({ ...connected, method: "token" } as GitHubConnection, grant({ installation_id: 7, repository_ids: [72] })),
-    ).toEqual([]);
   });
 });
 
@@ -303,6 +267,7 @@ describe("ServiceAccessSection", () => {
             tools: [],
             effective_tools: [],
             resources: {},
+            reach: null,
             summary: "helper reads and writes Example as you.",
           },
         ],
@@ -427,6 +392,7 @@ describe("ServiceAccessSection", () => {
             tools: [],
             effective_tools: [],
             resources: {},
+            reach: null,
             summary: "helper reads Example as you.",
           },
         ],

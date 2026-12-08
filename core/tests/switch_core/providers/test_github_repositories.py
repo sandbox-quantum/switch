@@ -162,13 +162,14 @@ async def test_placing_grants_finds_them_past_the_pickers_limit_and_stops_early(
     asked = _serve(monkeypatch, {1: 2_500, 2: 3})
     wanted = {1 * 100_000 + 1_500}
 
-    reach = await github.reached("gho_user", wanted)
+    located = await github.locate("gho_user", wanted)
 
     assert {
-        i["id"]: [repo["id"] for repo in i["repositories"]] for i in reach.installations
+        i.id: [repo["id"] for repo in i.repositories] for i in located.installations
     } == {1: [100_000 + 1_500], 2: []}
-    # Installation 1 is paged to its 16th page of 25, installation 2's one.
-    assert len(asked) == 16 + 1
+    # Installation 1 is paged to its 16th page of 25, and, every repository
+    # found, installation 2 not at all.
+    assert len(asked) == 16
 
 
 async def test_placing_grants_passes_over_a_suspended_installation(
@@ -176,9 +177,12 @@ async def test_placing_grants_passes_over_a_suspended_installation(
 ) -> None:
     asked = _serve(monkeypatch, {1: 3, 2: 3}, suspended=frozenset({1}))
 
-    reach = await github.reached("gho_user", {100_000, 200_000})
+    located = await github.locate("gho_user", {100_000, 200_000})
 
-    assert [i["id"] for i in reach.installations] == [2]
+    assert [(i.id, i.suspended) for i in located.installations] == [
+        (1, True),
+        (2, False),
+    ]
     assert all("/user/installations/2/" in url for url in asked)
 
 

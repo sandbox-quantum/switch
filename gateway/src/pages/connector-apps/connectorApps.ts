@@ -581,13 +581,40 @@ export function setupInstructions(
 
 export const UPDATE_SECRET_NOTE = "Nobody is disconnected.";
 
+/** "acme (12 repositories in 3 grants)", each GitHub account agents'
+ * grants name repositories on; null where they name none. */
+export function grantCoverage(usage: Pick<ConnectorAppImpact, "grant_accounts">): string | null {
+  const accounts = usage.grant_accounts ?? [];
+  if (accounts.length === 0) return null;
+  return accounts
+    .map(
+      (a) =>
+        `${a.account} (${counted(a.repositories, "repository", "repositories")} in ${counted(a.grants, "grant", "grants")})`,
+    )
+    .join(", ");
+}
+
+/** Where a new GitHub App must be installed before people reconnect, so
+ * their agents' grants move to it without losing a repository. */
+export function installFirst(usage: Pick<ConnectorAppImpact, "grant_accounts">): string | null {
+  const coverage = grantCoverage(usage);
+  if (coverage === null) return null;
+  const one = (usage.grant_accounts ?? []).length === 1;
+  return `Agents' grants name repositories on ${coverage}. Install the new App on ${one ? "that account" : "each of these"}, with those repositories, before people reconnect, and no agent loses one.`;
+}
+
 /** The warning before switching to another app. */
 export function switchWarning(app: ConnectorApp, impact: ConnectorAppImpact): string[] {
   const lines = [
     `Everyone connected through the current app (${peopleIn(impact)}) will need to reconnect, and their agents lose ${app.name} until they do.`,
   ];
-  if (app.kind === "github_app")
-    lines.push("They will also need to choose their repositories again.");
+  if (app.kind === "github_app") {
+    lines.push(
+      "Their agents keep their grants, which move to the new App as each person reconnects, for the repositories it is installed on.",
+    );
+    const install = installFirst(impact);
+    if (install) lines.push(install);
+  }
   lines.push(
     `If the old app's secret leaked, also delete it at ${vendorName(app)}: tokens already handed to agents stay valid until they expire.`,
   );
@@ -728,17 +755,25 @@ function fitName(name: string, limit: number): string {
 
 /** The name Switch asks GitHub for, as the server builds it
  * (`github_manifest.app_name`): an organization's App is named for the
- * organization, with a piece of its id, as GitHub keeps App names unique
- * across all of GitHub; the server's own is named for the server, so two
+ * organization, with `tag` (`githubAppNameTag`), as GitHub keeps App names
+ * unique across all of GitHub; the server's own is named for the server, so two
  * Switch servers' Apps on one account can be told apart. */
-export function githubAppName(publicUrl: string, organization: { id: string; name: string } | null): string {
+export function githubAppName(publicUrl: string, organization: { name: string } | null, tag: string): string {
   if (organization === null) {
     const host = publicUrl.replace(/^[a-z]+:\/\//i, "").replace(/\/.*$/, "");
     return fitName(`Switch (${host})`, GITHUB_APP_NAME_LIMIT);
   }
   const prefix = "Switch for ";
-  const suffix = ` (${organization.id.replace(/-/g, "").slice(0, 6)})`;
+  const suffix = ` (${tag})`;
   return `${prefix}${fitName(organization.name.trim(), GITHUB_APP_NAME_LIMIT - prefix.length - suffix.length)}${suffix}`;
+}
+
+/** Six random hex digits, new each time an App is made, that tell an
+ * organization's App name apart from any made before: GitHub keeps a deleted
+ * App's name for a while. */
+export function githubAppNameTag(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(3));
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
 /** What one-click setup asks GitHub for, listed before the person leaves for GitHub. */

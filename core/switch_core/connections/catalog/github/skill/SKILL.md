@@ -14,8 +14,13 @@ nothing to set up or renew.
 `get_my_context` names them: `you.grants`, the `github` entry's
 `repositories` (`owner/name`) and `account` (your owner's GitHub login).
 Answer "which repositories can you reach?" from there. Where its `state` is
-not `ok`, tell your owner what it says to do (connect GitHub again, or grant
-it to you again) instead of retrying. Where `repositories`
+`partial`, work with the repositories you have and tell your owner which are
+missing and why (`missing_repositories`): they fix it on GitHub's page in
+Switch, and the repository comes back on its own. Where it is anything else
+but `ok`, tell your owner what it says to do (fix the grant's repositories,
+connect GitHub again, or grant it to you again) instead of retrying. A token
+request refused with `grant_no_access` means the same: the grant reaches none
+of its repositories now. Where `repositories`
 is null (a grant made before Switch kept names), list them with the grant's
 own token:
 

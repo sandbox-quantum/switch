@@ -43,9 +43,14 @@ def _repository(repo: object) -> dict:
     ):
         raise GitHubError("GitHub returned an invalid repository.")
     permissions = repo.get("permissions", {})
+    owner = repo.get("owner")
+    owner_id = owner.get("id") if isinstance(owner, dict) else None
     return {
         "id": repo["id"],
         "name": repo["full_name"],
+        # The account it belongs to, to match an organization whose single
+        # sign-on hides its installation (`GitHubReach.sso_hidden`).
+        "owner_id": owner_id if type(owner_id) is int else None,
         "permissions": {
             key: isinstance(permissions, dict) and permissions.get(key) is True
             for key in ("push", "maintain", "admin")
@@ -142,6 +147,30 @@ async def token_owner(headers: dict[str, str]) -> TokenOwner:
     return TokenOwner(
         user["id"], user["login"], bool(expiration and expiration.strip())
     )
+
+
+@dataclass(frozen=True)
+class GitHubInstallationReach:
+    """One installation of the App a person reaches, and those of the
+    repositories asked about that they reach through it."""
+
+    id: int
+    account: str
+    account_id: int | None
+    # Installed on every repository of the account, not on selected ones.
+    all_repositories: bool
+    suspended: bool
+    html_url: str | None
+    repositories: list[dict]
+
+
+@dataclass(frozen=True)
+class GitHubLocated:
+    """Where a person reaches some repositories through the App
+    (`GitHubConnections.locate`)."""
+
+    installations: list[GitHubInstallationReach]
+    sso_hidden: list[int]
 
 
 @dataclass(frozen=True)
@@ -449,17 +478,17 @@ class GitHubConnections:
             )
         return await self._find(token, installation_id, wanted)
 
-    async def reached(self, token: str, wanted: set[int]) -> GitHubReach:
-        """Those of `wanted` the person reaches through each installation of
-        the App they see that isn't suspended, paging each installation only
-        until every one of `wanted` is found."""
+    async def locate(self, token: str, wanted: set[int]) -> GitHubLocated:
+        """Where the person reaches each of `wanted` through the App: every
+        installation they see (suspended ones too, marked, and not paged),
+        with those of `wanted` it reaches. A repository is in at most one
+        installation of an App, so paging stops once every one is found."""
         installations, sso_hidden = await self._installations(token)
-        result = []
+        missing = set(wanted)
+        result: list[GitHubInstallationReach] = []
         for installation in installations:
             if not isinstance(installation, dict):
                 raise GitHubError("GitHub returned an invalid installation.")
-            if installation.get("suspended_at"):
-                continue
             account = installation.get("account")
             installation_id = installation.get("id")
             if (
@@ -469,15 +498,27 @@ class GitHubConnections:
                 or not isinstance(account.get("login"), str)
             ):
                 raise GitHubError("GitHub returned an invalid installation.")
-            found = await self._find(token, installation_id, wanted)
-            result.append(
-                {
-                    "id": installation_id,
-                    "account": account["login"],
-                    "repositories": found or [],
-                }
+            suspended = bool(installation.get("suspended_at"))
+            found = (
+                []
+                if suspended or not missing
+                else await self._find(token, installation_id, missing) or []
             )
-        return GitHubReach(installations=result, sso_hidden=sso_hidden)
+            missing -= {repo["id"] for repo in found}
+            account_id = account.get("id")
+            html_url = installation.get("html_url")
+            result.append(
+                GitHubInstallationReach(
+                    id=installation_id,
+                    account=account["login"],
+                    account_id=account_id if type(account_id) is int else None,
+                    all_repositories=installation.get("repository_selection") == "all",
+                    suspended=suspended,
+                    html_url=html_url if isinstance(html_url, str) else None,
+                    repositories=found,
+                )
+            )
+        return GitHubLocated(installations=result, sso_hidden=sso_hidden)
 
     async def _find(
         self, token: str, installation_id: int, wanted: set[int]

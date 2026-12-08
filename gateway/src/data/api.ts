@@ -4078,8 +4078,39 @@ export interface ServiceGrant {
   tools: string[];
   effective_tools: string[];
   resources: Record<string, unknown>;
+  /** For a grant that names repositories (GitHub's), each one its owner
+   * chose and whether it is reached now; null for one that names none, or
+   * was made before Switch kept them. */
+  reach: GrantReach | null;
   /** What the grant lets the agent do, in a sentence. */
   summary: string;
+}
+
+/** Why a repository a grant chose is not reached now, each with its own fix. */
+export type MissingReason =
+  | "not_in_installation"
+  | "app_not_installed"
+  | "sso_hidden"
+  | "suspended"
+  | "other_account"
+  | "not_writable"
+  | "unreachable";
+
+export interface GrantRepository {
+  id: number;
+  /** "owner/name"; null for one Switch has not seen the name of. */
+  name: string | null;
+  state: "ok" | "missing";
+  reason: MissingReason | null;
+  /** Where on GitHub a missing one is fixed, where there is such a place. */
+  fix_url: string | null;
+}
+
+export interface GrantReach {
+  /** ok: every repository is reached; partial: some; no_access: none. */
+  state: "ok" | "partial" | "no_access";
+  repositories: GrantRepository[];
+  checked_at: string | null;
 }
 
 export interface ServiceGrants {
@@ -4105,6 +4136,23 @@ export async function setServiceGrant(
   // An on/off grant names no level: Switch gives it the connection's.
   const body = grant.access === null ? { resources: grant.resources } : grant;
   return jsonRequest(`/agents/${agentId}/service-grants/${service}`, "PUT", body);
+}
+
+/** Check the grant with its service now: a repository added back on GitHub
+ * is reached again. Switch asks the service at most every 30 seconds. */
+export async function checkServiceGrant(agentId: string, service: string): Promise<{ grant: ServiceGrant }> {
+  return jsonRequest(`/agents/${agentId}/service-grants/${service}/check`, "POST");
+}
+
+/** Forget repositories the grant chose and no longer reaches; at least one stays. */
+export async function dropServiceGrantRepositories(
+  agentId: string,
+  service: string,
+  repositoryIds: number[],
+): Promise<{ grant: ServiceGrant }> {
+  return jsonRequest(`/agents/${agentId}/service-grants/${service}/drop`, "POST", {
+    repository_ids: repositoryIds,
+  });
 }
 
 /** A catalog service, with the signed-in person's connection to it. */
@@ -4512,6 +4560,8 @@ export interface ConnectorApp {
   workspaces: number;
   /** Agents' grants on the connections made through the app in use. */
   agent_grants: number;
+  /** A GitHub App's: the GitHub accounts those grants name repositories on. Absent from older servers. */
+  grant_accounts?: GrantAccount[];
   /** Connections made through an app this server no longer uses. */
   stale_connections: number;
   /** The server's page only: organizations that use an app of their own,
@@ -4545,10 +4595,19 @@ export interface SaveConnectorAppInput {
   replace: boolean;
 }
 
+/** A GitHub account agents' grants name repositories on: how many, and in how many grants. */
+export interface GrantAccount {
+  account: string;
+  repositories: number;
+  grants: number;
+}
+
 export interface ConnectorAppImpact {
   connected_members: number;
   workspaces: number;
   agent_grants: number;
+  /** A GitHub App's: where the new App must be installed for grants to move to it. Absent from older servers. */
+  grant_accounts?: GrantAccount[];
 }
 
 /** A save the vendor refused: what it said, and the value to look at again. */
@@ -4625,7 +4684,7 @@ export interface GitHubAppManifestForm {
 export async function startGitHubAppManifest(
   scope: ConnectorAppScope,
   service: string,
-  input: { redirect_url: string; organization: string | null; only_owner: boolean },
+  input: { redirect_url: string; organization: string | null; only_owner: boolean; name_tag: string },
 ): Promise<GitHubAppManifestForm> {
   return jsonRequest<GitHubAppManifestForm>(
     `${CONNECTOR_APPS_PATH[scope]}/${service}/manifest`,

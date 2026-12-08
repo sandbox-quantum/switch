@@ -29,6 +29,7 @@ import {
 } from "../../data/api";
 import {
   githubAppName,
+  githubAppNameTag,
   isGitHubLogin,
   manifestSummary,
   onlyOwnerName,
@@ -137,12 +138,14 @@ export function GitHubOneClick({
       .then(setSwitchOrganization)
       .catch((err) => setError(err instanceof Error ? err.message : String(err)));
   }, [scope]);
+  // New for each App made: GitHub keeps a deleted App's name for a while.
+  const [nameTag] = useState(githubAppNameTag);
   const appName =
     scope === "server"
-      ? githubAppName(publicUrl, null)
+      ? githubAppName(publicUrl, null, nameTag)
       : switchOrganization === null
         ? "…"
-        : githubAppName(publicUrl, switchOrganization);
+        : githubAppName(publicUrl, switchOrganization, nameTag);
   const ready = (owner === "account" || isGitHubLogin(orgName)) && (scope === "server" || switchOrganization !== null);
 
   const create = async () => {
@@ -154,6 +157,7 @@ export function GitHubOneClick({
         redirect_url: returnAddress(),
         organization: owner === "organization" ? orgName : null,
         only_owner: onlyOwner,
+        name_tag: nameTag,
       });
       const pending: Pending = {
         state,

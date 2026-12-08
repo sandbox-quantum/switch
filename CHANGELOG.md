@@ -832,31 +832,46 @@ version of their own to them without also giving them a release of their own.
   already refuse it.
 
 #### Fixed
-- **A GitHub grant follows its owner to another GitHub App.** When someone
-  connects GitHub again as the same account through a different App (their
-  organization saved its own, replaced it or removed it), each agent's grant
-  moves to the new App's installation that reaches the same repositories.
-  Before, the grant kept naming the old App's installation and every token
-  for it was refused with "no longer reaches the chosen installation", while
-  the grant still looked fine. A grant no installation of the new App
-  reaches whole is kept as it was, never removed: the reconnect names those
-  agents, and connecting GitHub again once the App reaches their
-  repositories moves them, as does switching back to the old App. When
-  GitHub can't be asked during the reconnect, every grant is left alone.
-- **An agent can say which GitHub repositories it was granted.** A grant now
-  keeps its repositories' names, `get_my_context` lists the caller's own
-  grants under `you.grants` (service, access, account, state and repositories), and
-  the GitHub skill says where to find them. The dashboard shows the names on
-  the connector's agent rows, and warns about a grant whose installation the
-  owner's connection no longer reaches, or whose repositories someone took
-  out of the App's installation on GitHub: it names them and links to put
-  them back, after which the agent gets access again without a reconnect.
+- **A GitHub grant follows its owner to another GitHub App, repository by
+  repository.** A grant now keeps every repository its owner chose, apart
+  from where it is placed: the installation of the App in use that reaches
+  the most of them. When someone connects GitHub again through a different
+  App (their organization saved its own, replaced it or removed it), when an
+  agent asks for a token, when the owner checks again, and hourly for grants
+  short of repositories, the grant is placed again. Before, it kept naming
+  the old App's installation and every token was refused while the grant
+  still looked fine. A repository the App no longer reaches is kept, marked
+  missing with why (not added to the installation, App not installed on that
+  account, single sign-on, suspended, another account, no push access, or
+  gone), and comes back by itself once it is fixed on GitHub. A grant is
+  never removed for it; one that reaches none is refused with
+  `grant_no_access` until it does. When GitHub can't be asked during a
+  reconnect, every grant is left alone.
+- **GitHub grants survive switching between a pasted token and the App.**
+  Switching how GitHub is connected keeps an agent's App grant rather than
+  deleting it. A pasted token can't be limited to repositories, so such a
+  grant gives no access while GitHub is connected that way, and the switch
+  names those agents; signing in through the App again brings it back.
+- **The dashboard shows what each GitHub grant reaches, and how to fix
+  it.** An agent's card shows its repositories (two, then "+N more"), a
+  Partial access or No access tag, and a Fix access button that lists each
+  missing repository with why, a link to fix it on GitHub, and Drop. It is
+  checked again when the owner comes back from GitHub. The connector page
+  says when the viewer's own agents are short of repositories, and an admin
+  sees who can fix someone else's. `get_my_context` gives each grant its
+  state and its missing repositories with why.
+- **Replacing a GitHub App says where to install the new one first.**
+  Before saving or switching, and on the App's card, Switch counts the
+  repositories agents' grants name on each GitHub account, so the new App
+  can be installed there before anyone reconnects. Someone connected
+  through the old App is told their agents' grants move with them.
 - **Each organization's GitHub App gets a name of its own.** The App an
   organization creates from Connector apps starts as "Switch for <name>
-  (<id>)": GitHub keeps App names unique across all of GitHub, so the shared
-  "Switch (<host>)" was taken for every organization on a server but the
-  first. Removing a GitHub App says it stays on GitHub, and links to it to
-  delete it. The GitHub connector page names the App in use, and whose.
+  (<tag>)", with a tag new each time: GitHub keeps App names unique across
+  all of GitHub, and keeps a deleted App's name for a while, so a shared or
+  fixed name was taken. Removing a GitHub App says it stays on GitHub, and
+  links to it to delete it. The GitHub connector page names the App in use,
+  and whose.
 - **A generic OIDC callback hands Switch Console only its own sign-in.** The
   login keeps its state in the session, and a stale callback (an older tab, a
   second sign-in in the same browser) no longer reaches the Console waiting on
