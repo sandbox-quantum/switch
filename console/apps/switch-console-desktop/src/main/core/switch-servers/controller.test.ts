@@ -1609,10 +1609,11 @@ describe('deleteAccount', () => {
       machineLeftRunning: null,
     };
     stopForDeletedAccount.mockResolvedValue(stopped);
+    deleteMyAccount.mockResolvedValue({ finished: true, waiting: null });
 
     await expect(
       switchServersController.deleteAccount({ serverId: 'srv', email: 'ada@example.test' })
-    ).resolves.toEqual(stopped);
+    ).resolves.toEqual({ finished: true, stopped });
 
     expect(deleteMyAccount).toHaveBeenCalledOnce();
     expect(deleteSessionCookie).toHaveBeenCalledWith('srv');
@@ -1629,6 +1630,17 @@ describe('deleteAccount', () => {
     await expect(
       switchServersController.deleteAccount({ serverId: 'srv', email: 'ada@example.test' })
     ).rejects.toThrow('only admin');
+
+    expect(deleteSessionCookie).not.toHaveBeenCalled();
+    expect(stopForDeletedAccount).not.toHaveBeenCalled();
+  });
+
+  it('keeps the session and stops nothing while the cloud box is still being removed', async () => {
+    deleteMyAccount.mockResolvedValue({ finished: false, waiting: 'Your cloud box is going.' });
+
+    await expect(
+      switchServersController.deleteAccount({ serverId: 'srv', email: 'ada@example.test' })
+    ).resolves.toEqual({ finished: false, waiting: 'Your cloud box is going.' });
 
     expect(deleteSessionCookie).not.toHaveBeenCalled();
     expect(stopForDeletedAccount).not.toHaveBeenCalled();
