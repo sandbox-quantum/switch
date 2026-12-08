@@ -174,12 +174,16 @@ export async function runLauncher(
           ownsPort: (port) => portIsHosts('/proc', host.pid, port),
           taken: (answer) => macEquals(answer, takenMac(host.key, ticket)),
         }),
-      probe: (provider, binaryPath, env) =>
+      probe: (provider, binaryPath, env, { verify }) =>
         mkdir(join(dataDir, 'probe'), { recursive: true, mode: 0o700 }).then(() =>
-          probeProvider(bundlePath, provider as Provider, binaryPath, join(dataDir, 'probe'), {
-            ...process.env,
-            ...env,
-          })
+          probeProvider(
+            bundlePath,
+            provider as Provider,
+            binaryPath,
+            join(dataDir, 'probe'),
+            { ...process.env, ...env },
+            { box: false, verify }
+          )
         ),
       warm: (agentId, roomId) =>
         warmOverControlPort(join(layout.watcherRoot(agentId), CONTROL_FILE), roomId),

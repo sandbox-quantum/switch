@@ -657,6 +657,31 @@ describe('ProviderStatuses with logins given to the machine', () => {
     });
   });
 
+  describe('signing in on Switch Cloud', () => {
+    it('says to sign in from Switch Console, not with a command nobody can run there', async () => {
+      const runtime = new FakeRuntime();
+      runtime.readiness = {
+        status: 'unauthenticated',
+        message: 'Run claude auth login on this device to sign in.',
+        models: [],
+      };
+      expect((await buildBox(runtime).check('claude')).auth_problem).toBe(
+        "Claude Code isn't signed in on Switch Cloud. Sign in from Settings → AI providers in Switch Console."
+      );
+      expect((await build(runtime).check('claude')).auth_problem).not.toContain('Switch Cloud');
+    });
+
+    it('tries a given login with a real request when it is given or rechecked, not on a periodic check', async () => {
+      const runtime = new FakeRuntime();
+      runtime.readiness = { status: 'unauthenticated', message: 'Not signed in.', models: [] };
+      answer = sealedAnswer('sk-ant-given', 1, 'api-key', 'claude');
+      const statuses = buildBox(runtime);
+      await statuses.check('claude', { verify: true });
+      await statuses.check('claude');
+      expect(runtime.loginProbeVerifies).toEqual([true, false]);
+    });
+  });
+
   describe('a login this machine cannot use (the provider gateway cannot front it)', () => {
     // As the box controller wires it with the gateway on: only gateway-backed logins.
     const gatewayOnly = (login: GivenLogin) =>

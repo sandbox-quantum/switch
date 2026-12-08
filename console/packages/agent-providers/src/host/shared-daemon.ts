@@ -132,6 +132,7 @@ async function main(): Promise<void> {
           provider: configPath,
           cwd: mode,
           binaryPath: process.argv[5],
+          verify: process.argv[6] === '--verify',
           env: Object.fromEntries(
             Object.entries(process.env).filter(
               (entry): entry is [string, string] => entry[1] !== undefined

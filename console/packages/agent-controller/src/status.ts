@@ -17,7 +17,7 @@ import type { MeminfoReading } from './box/meminfo';
 import type { RestState } from './box/rest';
 import { bypassWithheldDetail, type DefinitionContext } from './device-policy';
 import { errorMessage, type Logger } from './log';
-import type { AgentObservation, AgentRuntime } from './runtime';
+import type { AgentObservation, AgentRuntime, ProbeOptions } from './runtime';
 import {
   type AgentAssignment,
   type AgentStatus,
@@ -505,7 +505,11 @@ export class ProviderStatuses {
           auth_problem: message,
         };
       } else if (given && 'login' in given) {
-        let signedIn = await this.probe(provider, located.path, given.login);
+        // A login given or rechecked is also tried with a real request
+        // (Claude's test prompt): the CLI's own check only says it is there.
+        let signedIn = await this.probe(provider, located.path, given.login, {
+          verify: options.verify === true,
+        });
         let verdict: LoginVerdict = 'ok';
         if (this.deps.box && signedIn?.status === 'authenticated') {
           verdict = await this.loginVerdict(provider, given.login, options.verify === true);
@@ -762,10 +766,11 @@ export class ProviderStatuses {
   private async probe(
     provider: Provider,
     path: string,
-    login: GivenLogin | null
+    login: GivenLogin | null,
+    options: ProbeOptions = {}
   ): Promise<ProviderReadiness | null> {
     try {
-      return await this.deps.runtime.probe(provider, path, this.deps.probeCwd, login);
+      return await this.deps.runtime.probe(provider, path, this.deps.probeCwd, login, options);
     } catch (error) {
       this.deps.log.warn('Could not check a provider’s login', {
         provider,
