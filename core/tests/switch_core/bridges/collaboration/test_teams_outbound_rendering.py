@@ -22,6 +22,7 @@ from switch_core.bridges.collaboration.teams.adapter import (
 from switch_core.bridges.collaboration.teams.cards import (
     agent_message_card,
     card_attachment,
+    preview,
 )
 from switch_core.bridges.collaboration.teams.connector import checked_payload
 
@@ -434,7 +435,9 @@ def test_a_table_too_big_for_the_card_is_monospace_text(
 ) -> None:
     """Drawn as a table it would push the card over what the connector
     accepts, and the whole message would be refused. As text every row is
-    still there, in columns, and the card stays a card."""
+    still there, in columns, and the card stays a card. A message that is
+    posted has a table this long cut across several first
+    (`test_teams_message_parts`), so this is the last resort."""
     rows = "\n".join(f"| row {n} | {n} |" for n in range(200))
     body = f"| name | n |\n| --- | --- |\n{rows}"
 
@@ -461,10 +464,37 @@ def test_a_table_of_an_ordinary_size_is_drawn_as_one() -> None:
     assert len(table["rows"]) == 21
 
 
+@pytest.mark.parametrize(("rows", "columns"), [(20, 5), (40, 4)])
+def test_a_medium_table_is_drawn_as_one(rows: int, columns: int) -> None:
+    """The card's room is what is left of the activity once its body and
+    the two previews beside it are counted, not a fixed share of it: a
+    table this size makes a card well under half the limit."""
+    header = "| " + " | ".join(f"column {c}" for c in range(columns)) + " |"
+    lines = "\n".join(
+        "| " + " | ".join(f"r{r} c{c}" for c in range(columns)) + " |"
+        for r in range(rows)
+    )
+    body = f"{header}\n|{'---|' * columns}\n{lines}"
+
+    card = agent_message_card(_RENDERING, body, [], [])
+
+    [table] = card["body"][1:]
+    assert table["type"] == "Table"
+    assert len(table["rows"]) == rows + 1
+    checked_payload(
+        "send",
+        {
+            "type": "message",
+            "summary": preview(body),
+            "attachments": [card_attachment(card)],
+        },
+    )
+
+
 def test_code_too_long_to_carry_twice_is_monospace_text_once() -> None:
     """The code goes once more as mobile's fallback, so past what the card
     can afford a `CodeBlock` would get the whole message refused."""
-    code = "\n".join(f"line_{n} = {n}" for n in range(600))
+    code = "\n".join(f"line_{n} = {n}" for n in range(1500))
     body = f"```python\n{code}\n```"
 
     card = agent_message_card(_RENDERING, body, [], [])
@@ -474,7 +504,11 @@ def test_code_too_long_to_carry_twice_is_monospace_text_once() -> None:
     assert plain["inlines"][0]["text"] == code
     checked_payload(
         "send",
-        {"type": "message", "summary": body, "attachments": [card_attachment(card)]},
+        {
+            "type": "message",
+            "summary": preview(body),
+            "attachments": [card_attachment(card)],
+        },
     )
 
 

@@ -94,7 +94,9 @@ from switch_core.bridges.collaboration.teams.cards import (
     answer_actions,
     card_attachment,
     carry_table_headers,
+    cut_long_tables,
     fit_card,
+    has_code_or_table,
     interrupt_action,
     notice_card,
     preview,
@@ -201,8 +203,8 @@ _PUBLICATION_LIMIT = 2000
 
 A readability choice, not a safety one \u2014 the size Teams will actually accept
 is enforced on the serialised activity in `connector.py`, which is where the
-card structure, the mention entities and the two further copies of this text
-in `summary` and `fallbackText` can all be counted. This is the separate
+card structure, the mention entities and the previews of this text in
+`summary` and `fallbackText` can all be counted. This is the separate
 question of how much of a turn belongs in a message somebody has to scroll
 past to reach the next one. 2000 is the same figure the platforms without a
 renderer of their own inherit, kept because it reads well in a Teams post
@@ -239,10 +241,11 @@ _PART_CHARS = 7000
 """How many characters of a message one Teams post carries.
 
 Not Microsoft's figure, which is about the serialised activity
-(`connector.ACTIVITY_SIZE_LIMIT`). A message carries its body twice, in the
-card and in `fallbackText`, and JSON can double what a character costs, so
-this is a first cut that usually fits. Each part is still measured once built,
-and one that is over is split again (`_PART_CHARS_FLOOR`).
+(`connector.ACTIVITY_SIZE_LIMIT`). A card carries a part's code twice (a
+`CodeBlock` and the same code for mobile), and JSON can double what a
+character costs, so this is a first cut that usually fits; a table is cut by
+what its rows cost instead (`cards.cut_long_tables`). Each part is still
+measured once built, and one that is over is split again (`_PART_CHARS_FLOOR`).
 """
 
 _PART_CHARS_FLOOR = 500
@@ -1053,6 +1056,14 @@ class TeamsStillThrottled(BotConnectorThrottled, PlatformThrottled):
         PlatformThrottled.__init__(self, str(error), retry_after=retry_after)
         self.status = error.status
         self.code = error.code
+
+
+def _message_parts(text: str, limit: int) -> list[str]:
+    """`text` as the parts `_send_parts` posts: about `limit` characters each
+    (`split_markdown`), a table carried on from the part before under its
+    header again (`carry_table_headers`), and a table too big for one message
+    cut at its rows (`cut_long_tables`)."""
+    return cut_long_tables(carry_table_headers(split_markdown(text, limit)))
 
 
 def _summary(label: str, body: str) -> str:
@@ -2581,9 +2592,9 @@ class TeamsAdapter(PlatformAdapter):
         message_type: str | None = None,
         drawn: str | None = None,
     ) -> str | None:
-        # Admin/system messages render as the Switch bot itself — a plain text
-        # activity, no per-agent Adaptive Card — so they read as the platform
-        # speaking rather than an agent.
+        # Admin/system messages render as the Switch bot itself, never under an
+        # agent's header, so they read as the platform speaking rather than an
+        # agent (`_admin_activity`).
         if self._connector is None:
             raise RuntimeError("Cannot post admin message: Teams adapter not started")
 
@@ -2621,7 +2632,14 @@ class TeamsAdapter(PlatformAdapter):
         )
 
     async def _admin_activity(self, body: str) -> dict[str, Any]:
-        """A notice from Switch itself: plain text, not an agent's card."""
+        """A notice from Switch itself: plain text, not an agent's card.
+
+        Fenced code or a Markdown table in it is one exception, since a text
+        activity shows their raw markup: the notice is then a card in the
+        bot's own voice (`_notice_activity`), with no buttons, which draws
+        them, and whose `fallbackText` is the notice as plain text."""
+        if has_code_or_table(body):
+            return self._notice_activity(body, _render_mentions(body), None, None)
         activity: dict[str, Any] = {"type": "message", "text": _hard_wrap(body)}
         mentions = self._mention_entities(body)
         if mentions:
@@ -2762,7 +2780,7 @@ class TeamsAdapter(PlatformAdapter):
         told how much of the message it has, and `MessagePartlySent` is raised
         so the parts already there are not posted again.
         """
-        pending = carry_table_headers(split_markdown(text, _PART_CHARS))
+        pending = _message_parts(text, _PART_CHARS)
         first_ref: str | None = None
         rest_root = thread_root_id
         further: list[str] = []
@@ -2819,9 +2837,7 @@ class TeamsAdapter(PlatformAdapter):
 
     @staticmethod
     def _split_smaller(part: str) -> list[str]:
-        return carry_table_headers(
-            split_markdown(part, max(_PART_CHARS_FLOOR, len(part) // 2))
-        )
+        return _message_parts(part, max(_PART_CHARS_FLOOR, len(part) // 2))
 
     async def _say_partly_sent(
         self,

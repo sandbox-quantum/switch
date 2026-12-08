@@ -401,3 +401,52 @@ def test_a_refused_private_answer_with_a_mention_goes_out_once_after_a_throttle(
     assert public["text"].startswith("For Ada Lovelace, who used")
     assert "Ask" in public["text"]
     assert public["entities"]
+
+
+def test_a_private_answer_with_code_is_a_private_card() -> None:
+    """Drawn as a card for the code in it, and still sent to its sender
+    alone: what marks it private sits on the activity, beside the card,
+    whose mention stays in the card."""
+    adapter, connector, _ = _adapter()
+    adapter._mention_targets["grace"] = "aad-2"
+    _run(adapter._dispatch_activity(_channel_activity("540", "help", targeted=True)))
+
+    _run(
+        adapter.admin_message(
+            _CHANNEL,
+            "Ask @grace, or run:\n```\n!help agents\n```",
+            "540",
+            message_type=AdminMessageType.COMMAND_RESULT,
+        )
+    )
+
+    assert connector.new_posts == [] and connector.replies == []
+    [(conversation, activity)] = connector.targeted
+    assert conversation == f"{_CHANNEL};messageid=540"
+    assert activity["recipient"] == {"id": "29:ada", "name": "Ada Lovelace"}
+    assert activity["entities"] == [{"type": "targetedMessageInfo", "messageId": "540"}]
+    card = activity["attachments"][0]["content"]
+    assert [e["type"] for e in card["body"]] == ["TextBlock", "CodeBlock"]
+    assert card["body"][1]["codeSnippet"] == "!help agents"
+    assert [e["mentioned"]["id"] for e in card["msteams"]["entities"]] == ["aad-2"]
+
+
+def test_a_refused_private_card_is_posted_under_a_line_naming_who_asked() -> None:
+    adapter, connector, _ = _adapter(_Connector(refuse_targeted=True))
+    _run(adapter._dispatch_activity(_channel_activity("541", "help", targeted=True)))
+
+    _run(
+        adapter.admin_message(
+            _CHANNEL,
+            "Run:\n```\n!help agents\n```",
+            "541",
+            message_type=AdminMessageType.COMMAND_RESULT,
+        )
+    )
+
+    [(channel, public)] = connector.new_posts
+    assert channel == _CHANNEL
+    assert "recipient" not in public
+    body = public["attachments"][0]["content"]["body"]
+    assert body[0]["text"].startswith("For Ada Lovelace, who used")
+    assert [e["type"] for e in body[1:]] == ["TextBlock", "CodeBlock"]

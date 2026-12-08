@@ -15,6 +15,7 @@ anything whose outcome is unknown is raised as it was.
 from __future__ import annotations
 
 import asyncio
+import logging
 from typing import Any
 
 import pytest
@@ -32,7 +33,10 @@ from switch_core.bridges.collaboration.teams.adapter import (
     TeamsConnectionConfig,
     TeamsStillThrottled,
 )
-from switch_core.bridges.collaboration.teams.cards import carry_table_headers
+from switch_core.bridges.collaboration.teams.cards import (
+    carry_table_headers,
+    cut_long_tables,
+)
 from switch_core.bridges.collaboration.teams.connector import (
     ACTIVITY_SIZE_LIMIT,
     ActivityTooLarge,
@@ -138,6 +142,27 @@ def _adapter() -> tuple[TeamsAdapter, _Connector, _Drawn]:
 
     adapter._message_activity = recording  # type: ignore[method-assign]
     return adapter, connector, parts
+
+
+def _card(post: dict[str, Any]) -> dict[str, Any]:
+    [attachment] = post["activity"]["attachments"]
+    card: dict[str, Any] = attachment["content"]
+    return card
+
+
+def _table(rows: int, columns: int) -> str:
+    header = "| " + " | ".join(f"Column {c}" for c in range(columns)) + " |"
+    lines = "\n".join(
+        "| " + " | ".join(f"r{r}c{c}" for c in range(columns)) + " |"
+        for r in range(rows)
+    )
+    return f"{header}\n|{'---|' * columns}\n{lines}"
+
+
+def _rows(table: dict[str, Any]) -> list[list[str]]:
+    return [
+        [cell["items"][0]["text"] for cell in row["cells"]] for row in table["rows"]
+    ]
 
 
 def _long_body() -> str:
@@ -270,12 +295,18 @@ def test_a_413_splits_the_part_again() -> None:
 
 
 def test_an_admin_notice_is_split_too() -> None:
+    """Each part is drawn for what it holds: a part with code in it as a
+    card, which draws the code, and the rest as text."""
     adapter, connector, _parts = _adapter()
 
     _run(adapter.admin_message(_CHAT, _long_body()))
 
     assert len(connector.posts) > 1
-    assert all("text" in post["activity"] for post in connector.posts)
+    texts = [post["activity"] for post in connector.posts if "text" in post["activity"]]
+    cards = [_card(post) for post in connector.posts if "text" not in post["activity"]]
+    assert texts and cards
+    assert all("```" not in activity["text"] for activity in texts)
+    assert all("CodeBlock" in [e["type"] for e in card["body"]] for card in cards)
 
 
 def test_the_summary_is_a_preview_not_the_body_again() -> None:
@@ -523,3 +554,127 @@ def test_a_table_inside_a_fence_is_not_given_a_header() -> None:
     assert len(parts) > 1
     for part in parts[1:]:
         assert not part.startswith("| A | B |")
+
+
+def test_a_part_with_no_table_too_long_is_left_exactly_as_it_was() -> None:
+    parts = ["Intro", _table(40, 4), "```\n" + _table(300, 5) + "\n```"]
+
+    assert cut_long_tables(parts) == parts
+
+
+# ── Tables too big for one message ───────────────────────────────────────────
+
+
+@pytest.mark.parametrize(("rows", "columns"), [(20, 5), (40, 4)])
+def test_a_table_one_message_can_draw_goes_as_one_table(
+    rows: int, columns: int
+) -> None:
+    adapter, connector, _parts = _adapter()
+
+    _run(adapter.send_message(_CHAT, "james", f"Results:\n{_table(rows, columns)}"))
+
+    [post] = connector.posts
+    [table] = [e for e in _card(post)["body"] if e["type"] == "Table"]
+    assert len(table["rows"]) == rows + 1
+
+
+def test_a_table_too_big_for_one_message_is_a_table_in_each_of_several(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Cut at its rows, each message starting with the header again, rather
+    than set as monospace text: every row is drawn as a table, in order."""
+    adapter, connector, _parts = _adapter()
+    body = f"Results:\n{_table(300, 5)}\nThat is all."
+
+    with caplog.at_level(logging.WARNING):
+        _run(adapter.send_message(_CHAT, "james", body))
+
+    assert len(connector.posts) > 1
+    header = [f"Column {c}" for c in range(5)]
+    drawn: list[list[str]] = []
+    for post in connector.posts:
+        assert activity_size(post["activity"]) <= ACTIVITY_SIZE_LIMIT
+        [table] = [e for e in _card(post)["body"] if e["type"] == "Table"]
+        first, *rows = _rows(table)
+        assert first == header
+        drawn.extend(rows)
+    assert drawn == [[f"r{r}c{c}" for c in range(5)] for r in range(300)]
+    assert _card(connector.posts[0])["body"][1]["text"] == "Results:"
+    assert _card(connector.posts[-1])["body"][-1]["text"] == "That is all."
+    assert "monospace" not in caplog.text
+
+
+def test_a_table_in_a_fence_is_code_however_long() -> None:
+    adapter, connector, _parts = _adapter()
+
+    _run(adapter.send_message(_CHAT, "james", f"```\n{_table(300, 5)}\n```"))
+
+    assert len(connector.posts) > 1
+    for post in connector.posts:
+        kinds = [e["type"] for e in _card(post)["body"]]
+        assert "CodeBlock" in kinds
+        assert "Table" not in kinds
+
+
+# ── Switch's own notices ─────────────────────────────────────────────────────
+
+
+def test_a_notice_with_code_is_a_card_in_the_bots_own_voice() -> None:
+    """A text activity shows a fence as its backticks. As a card the code is
+    a `CodeBlock`, under no agent's header, its mention still a mention, and
+    what a surface that cannot draw the card shows is the notice as text. A
+    code span is its plain content, and an `@name` in one mentions nobody."""
+    adapter, connector, _parts = _adapter()
+    adapter.prime_mention_targets({"alice": "aad-alice"})
+
+    _run(
+        adapter.admin_message(
+            _CHAT, "@alice, run `make up` or `@alice help`:\n```bash\nswitch up\n```"
+        )
+    )
+
+    [post] = connector.posts
+    activity = post["activity"]
+    assert "text" not in activity and "entities" not in activity
+    card = _card(post)
+    prose, code = card["body"]
+    assert prose["text"] == ("<at>alice</at>, run make up or @\u200balice help:")
+    assert (code["type"], code["codeSnippet"]) == ("CodeBlock", "switch up")
+    assert card["msteams"]["entities"] == [
+        {
+            "type": "mention",
+            "text": "<at>alice</at>",
+            "mentioned": {"id": "aad-alice", "name": "alice"},
+        }
+    ]
+    assert card["fallbackText"] == (
+        "@alice, run `make up` or `@alice help`:\n```bash\nswitch up\n```"
+    )
+
+
+def test_a_notice_with_a_table_draws_the_table() -> None:
+    adapter, connector, _parts = _adapter()
+
+    _run(
+        adapter.admin_message(
+            _CHAT, "Rooms:\n| room | agents |\n|---|--:|\n| ops | 3 |"
+        )
+    )
+
+    [post] = connector.posts
+    text, table = _card(post)["body"]
+    assert text["text"] == "Rooms:"
+    assert table["type"] == "Table"
+    assert _rows(table) == [["room", "agents"], ["ops", "3"]]
+
+
+def test_a_plain_notice_stays_a_text_activity() -> None:
+    adapter, connector, _parts = _adapter()
+
+    _run(adapter.admin_message(_CHAT, "Room renamed to `ops`\nby ada | 2 rooms"))
+
+    [post] = connector.posts
+    assert post["activity"] == {
+        "type": "message",
+        "text": "Room renamed to `ops`\n\nby ada | 2 rooms",
+    }

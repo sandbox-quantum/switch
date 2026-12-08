@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
+from switch_core.agent_display_name import defuse_label_markup
 from switch_core.bridges.collaboration.adapter import AgentRendering
 from switch_core.bridges.collaboration.chunking import FencedCode, split_fenced_code
 from switch_core.bridges.collaboration.session.renderers import (
@@ -143,15 +144,18 @@ _CODE_LANGUAGES = {
     **dict.fromkeys(("xml", "xsd", "xsl", "xslt", "svg"), "XML"),
 }
 
-# What drawing code and tables may add to a card beyond their own text: a
-# table spends about 170 bytes of structure on every cell, and a code block
-# carries its code a second time for mobile, which draws no `CodeBlock`. Room
-# for a table of about ninety cells, or four thousand characters of code.
-_RICH_BUDGET = 16 * 1024
-
 # What a card spends outside its body — the agent's header, mention entities,
 # the activity around it — allowed for when working out what is left.
 _CARD_SHELL = 2 * 1024
+
+# What the tables and code of one Teams message may add beyond their own text:
+# a table spends about 180 bytes of structure on every cell, and a code block
+# carries its code a second time for mobile, which draws no `CodeBlock`. Half
+# the activity's size limit, which leaves the other half for a message's text
+# (`_PART_CHARS` in the adapter), its two previews and its prose blocks with
+# room to spare. A table with more rows than one message can afford goes out
+# over several (`cut_long_tables`).
+_DRAWN_PART_BUDGET = ACTIVITY_SIZE_LIMIT // 2
 
 # How much of a message Teams is given beside its card, as the notification
 # preview (`summary`) and as what a surface that cannot draw the card shows
@@ -177,10 +181,24 @@ _CELL_DIVIDER = re.compile(r"(?<!\\)\|")
 # One cell of the row under a table's header: hyphens, with a colon at either
 # end saying how the column aligns.
 _DELIMITER_CELL = re.compile(r":?-+:?")
+# A single-backtick code span on one line, as `clients.mentions` reads one.
+_CODE_SPAN = re.compile(r"(?<!`)`([^`\n]+)`(?!`)")
 
 
 def _as_written(text: str) -> str:
     return text
+
+
+def _code_spans_as_text(text: str) -> str:
+    """`text` with each inline code span as its content, without the
+    backticks: a TextBlock has no inline code, and shows them as written.
+
+    A span is how Switch writes a value it does not vouch for, where no
+    platform resolves a mention or a link, so its content is defused
+    (`defuse_label_markup`): an `@name` or `<at>` in it stays text, and a
+    `[text](url)` in it is not made a link. A span with none of those is its
+    plain content."""
+    return _CODE_SPAN.sub(lambda span: defuse_label_markup(span.group(1)), text)
 
 
 def preview(text: str) -> str:
@@ -226,9 +244,15 @@ def body_blocks(body: str, text: Callable[[str], str]) -> list[dict[str, Any]]:
     one block between its code and tables instead, its breaks doubled. Every
     line survives, in order; what changes is that each gets a paragraph's gap
     rather than a line's. That is worth it against the alternative, which is
-    the whole message refused for being made of too many short lines. Code or
-    a table the card cannot afford as its own element (`_RICH_BUDGET`) is set
-    as monospace text instead, which every client draws, with a warning.
+    the whole message refused for being made of too many short lines.
+
+    Code and tables are drawn as their own elements while what they add
+    beyond their text fits what is left of the activity's size limit: the
+    card's shell, the body carried once, its previews in `summary` and
+    `fallbackText` (`preview`), and its prose blocks. One that does not is set
+    as monospace text instead, which every client draws, with a warning. A
+    table is only that big here when it reached the card whole; a message
+    posted in parts has its long tables cut first (`cut_long_tables`).
     """
     pieces: list[list[str] | _Drawn] = []
     for part in split_fenced_code(body):
@@ -268,14 +292,14 @@ def body_blocks(body: str, text: Callable[[str], str]) -> list[dict[str, Any]]:
     prose = [group for group in groups if isinstance(group, list)]
     lines = sum(map(len, prose))
     collapse = lines * _BLOCK_OVERHEAD > _BLOCK_BUDGET
-    # Teams carries the body twice more outside the card, in `summary` and
-    # `fallbackText`, and refuses the whole activity past its limit.
-    room = min(
-        _RICH_BUDGET,
+    # Teams refuses the whole activity past its limit, and carries a preview
+    # of the body beside the card twice, in `summary` and `fallbackText`.
+    room = (
         ACTIVITY_SIZE_LIMIT
         - _CARD_SHELL
-        - 3 * utf16_size(body)
-        - (len(prose) if collapse else lines) * _BLOCK_OVERHEAD,
+        - utf16_size(body)
+        - 2 * utf16_size(preview(body))
+        - (len(prose) if collapse else lines) * _BLOCK_OVERHEAD
     )
     out: list[dict[str, Any]] = []
     for group in groups:
@@ -371,15 +395,13 @@ def _prose_pieces(prose: str) -> list[list[str] | _Drawn]:
     run: list[str] = []
     at = 0
     while at < len(lines):
-        headers = _cells(lines[at]) if "|" in lines[at] else None
-        align = _alignment(lines[at + 1]) if at + 1 < len(lines) else None
-        if headers is None or align is None or len(align) != len(headers):
+        end = _table_end(lines, at)
+        if end is None:
             run.append(lines[at])
             at += 1
             continue
-        end = at + 2
-        while end < len(lines) and lines[end].strip() and "|" in lines[end]:
-            end += 1
+        headers = _cells(lines[at])
+        align = _alignment(lines[at + 1])
         rows = [
             (cells + [""] * len(headers))[: len(headers)]
             for cells in map(_cells, lines[at + 2 : end])
@@ -427,18 +449,118 @@ def _table_open_at_end(part: str) -> tuple[str, str] | None:
     lines = last.split("\n")
     at = 0
     while at + 1 < len(lines):
-        header, under = lines[at], lines[at + 1]
-        widths = _alignment(under) if "|" in header else None
-        if widths is None or len(widths) != len(_cells(header)):
+        end = _table_end(lines, at)
+        if end is None:
             at += 1
             continue
-        end = at + 2
-        while end < len(lines) and "|" in lines[end] and lines[end].strip():
-            end += 1
         if end == len(lines):
-            return header, under
+            return lines[at], lines[at + 1]
         at = end
     return None
+
+
+def cut_long_tables(parts: list[str]) -> list[str]:
+    """`parts` of one message, each table in them that is too big for one
+    Teams message cut at its rows into several parts, each starting with the
+    table's header and its row of hyphens, so every part draws it as a table
+    (`body_blocks`) rather than as monospace text. A part with nothing to cut
+    is left exactly as it was.
+
+    A part's tables and code share `_DRAWN_PART_BUDGET`, at what a row of
+    the table's width is measured to cost, so a part never asks its card for
+    more than it has room to draw. A table inside a fence is code, and is
+    left alone. Where one row is more than a part can afford, it goes alone
+    under its header, and `body_blocks` sets it as monospace text."""
+    return [piece for part in parts for piece in _cut_tables(part)]
+
+
+def _cut_tables(part: str) -> list[str]:
+    pieces: list[str] = []
+    lines: list[str] = []
+    left = _DRAWN_PART_BUDGET
+
+    def flush() -> None:
+        nonlocal lines, left
+        pieces.append("\n".join(lines))
+        lines = []
+        left = _DRAWN_PART_BUDGET
+
+    for segment in split_fenced_code(part):
+        if isinstance(segment, FencedCode):
+            cost = utf16_size(segment.code)
+            if cost > left and any(line.strip() for line in lines):
+                flush()
+            lines.extend(segment.source.split("\n"))
+            left -= cost
+            continue
+        prose = segment.split("\n")
+        at = 0
+        while at < len(prose):
+            end = _table_end(prose, at)
+            if end is None:
+                lines.append(prose[at])
+                at += 1
+                continue
+            header, under = prose[at], prose[at + 1]
+            shell, row = _table_costs(len(_cells(header)))
+            start = at + 2
+            while True:
+                fit = max(0, (left - shell) // row)
+                if not fit and start < end and any(line.strip() for line in lines):
+                    flush()
+                    continue
+                taken = min(end - start, max(fit, 1))
+                lines.extend([header, under, *prose[start : start + taken]])
+                left -= shell + taken * row
+                start += taken
+                if start == end:
+                    break
+                flush()
+            at = end
+    pieces.append("\n".join(lines))
+    return pieces
+
+
+def _table_costs(width: int) -> tuple[int, int]:
+    """What a `Table` `width` columns wide costs with only its header row,
+    and what each row under it adds: measured on a real one with empty
+    cells, since the cells' text is counted with the rest of the body."""
+    cells = [""] * width
+    align = ["center"] * width
+    header = utf16_size({**_table(cells, [], align, _as_written), "spacing": "Small"})
+    with_row = utf16_size(
+        {**_table(cells, [cells], align, _as_written), "spacing": "Small"}
+    )
+    return header, with_row - header
+
+
+def has_code_or_table(body: str) -> bool:
+    """Whether `body` has fenced code or a Markdown table in it: what a
+    plain-text activity shows as its raw markup, and a card draws."""
+    for segment in split_fenced_code(body):
+        if isinstance(segment, FencedCode):
+            return True
+        lines = segment.split("\n")
+        if any(_table_end(lines, at) is not None for at in range(len(lines))):
+            return True
+    return False
+
+
+def _table_end(lines: list[str], at: int) -> int | None:
+    """Where the table whose header is `lines[at]` ends — the index after
+    its last row — or None when no table starts there.
+
+    A table is a header row, the row of hyphens under it with as many cells,
+    and the rows beneath up to the first line that is blank or has no pipe."""
+    if at + 1 >= len(lines) or "|" not in lines[at]:
+        return None
+    align = _alignment(lines[at + 1])
+    if align is None or len(align) != len(_cells(lines[at])):
+        return None
+    end = at + 2
+    while end < len(lines) and lines[end].strip() and "|" in lines[end]:
+        end += 1
+    return end
 
 
 def _cells(row: str) -> list[str]:
@@ -827,10 +949,13 @@ def notice_card(
     """A notice in the bridge's own voice, with `buttons` under it: no agent
     header, since the bot's own name and picture already head the message.
 
-    `body` is already rendered. When it `expires_at` is written for Teams to
-    show in each reader's own time zone; nothing outside the card reads that
-    form, so it is not in `fallback_text`, which is what a surface that cannot
-    draw the card shows instead."""
+    `body` is already rendered. Its inline code spans are drawn as their
+    plain, defused content (`_code_spans_as_text`), since a TextBlock shows
+    their backticks; its fenced code is a `CodeBlock` as anywhere else. When
+    it `expires_at` is written for Teams to show in each reader's own time
+    zone; nothing outside the card reads that form, so it is not in
+    `fallback_text`, which is what a surface that cannot draw the card shows
+    instead, as given."""
     expiry = (
         []
         if expires_at is None
@@ -849,7 +974,7 @@ def notice_card(
     return _card(
         fallback_text,
         mentions,
-        [*body_blocks(body, _as_written), *expiry, *buttons],
+        [*body_blocks(body, _code_spans_as_text), *expiry, *buttons],
     )
 
 

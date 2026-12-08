@@ -429,7 +429,7 @@ async def test_a_message_with_code_tables_lists_and_mentions_is_valid() -> None:
 async def test_code_and_tables_set_as_monospace_text_are_valid() -> None:
     adapter, _ = _teams()
     rows = "\n".join(f"| row {n} | {n} |" for n in range(300))
-    code = "\n".join(f"x_{n} = {n}" for n in range(800))
+    code = "\n".join(f"x_{n} = {n}" for n in range(1500))
     body = f"| a | b |\n|---|---|\n{rows}\n\n```python\n{code}\n```"
 
     activity = await adapter._message_activity(AGENT, body, [])
@@ -437,6 +437,33 @@ async def test_code_and_tables_set_as_monospace_text_are_valid() -> None:
     kinds = [e["type"] for e in activity["attachments"][0]["content"]["body"]]
     assert kinds.count("RichTextBlock") == 2
     _assert_valid(activity)
+
+
+async def test_a_table_cut_across_messages_is_valid_in_every_part() -> None:
+    adapter, connector = _teams()
+    rows = "\n".join(f"| r{n} | {n} | :{n}: | x |" for n in range(400))
+    body = f"| a | b | c | d |\n|:--|--:|:-:|---|\n{rows}"
+
+    await adapter.send_message(CHANNEL, AGENT, body, ROOT)
+
+    assert len(connector.sends) > 1
+    for sent in connector.sends:
+        _assert_valid(sent["activity"])
+
+
+async def test_notices_drawn_as_cards_are_valid() -> None:
+    adapter, connector = _teams()
+    adapter.prime_mention_targets({"ada": "aad-ada"})
+
+    await adapter.admin_message(
+        CHANNEL,
+        "@ada, the rooms (`ops` first):\n| room | agents |\n|---|--:|\n| ops | 3 |"
+        "\n\n```bash\n!rooms\n```",
+        ROOT,
+    )
+
+    [sent] = connector.sends
+    _assert_valid(sent["activity"])
 
 
 SessionCard = Callable[[], Awaitable[Any]]

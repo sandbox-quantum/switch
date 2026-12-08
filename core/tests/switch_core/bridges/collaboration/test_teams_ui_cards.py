@@ -4,6 +4,7 @@ settled."""
 
 from __future__ import annotations
 
+import json
 import logging
 from datetime import UTC, datetime
 from typing import Any
@@ -512,6 +513,37 @@ async def _notice(adapter: TeamsAdapter) -> str | None:
     return await adapter.admin_card(
         CHANNEL, NOTICE_TEXT, NOTICE, ROOT, fallback=TYPED, expires_at=EXPIRES
     )
+
+
+async def test_a_notices_code_spans_are_drawn_without_their_backticks() -> None:
+    """A TextBlock has no inline code, so each value a request shows in one
+    would arrive in backticks. It is drawn as its plain content instead, an
+    `@name` in it defused so it mentions nobody; what a client that cannot
+    draw the card shows is left as typed."""
+    adapter, connector, _ = _handled()
+    adapter.prime_mention_targets({"ada": "aad-ada"})
+
+    await adapter.admin_card(
+        CHANNEL,
+        "**helper** wants to change **builder**\n\n"
+        "- working folder `/srv/builds` (was: `/work/agents/builder`)\n"
+        "- instructions `ask @ada first`",
+        NOTICE,
+        ROOT,
+        fallback=TYPED,
+        expires_at=EXPIRES,
+    )
+
+    [sent] = connector.sends
+    card = _card(sent["activity"])
+    changes = card["body"][1]
+    assert changes["text"] == (
+        "- working folder /srv/builds (was: /work/agents/builder)\n"
+        "- instructions ask @\u200bada first"
+    )
+    assert "`" not in json.dumps(card["body"])
+    assert "msteams" not in card
+    assert card["fallbackText"] == adapter.translate_outbound(TYPED)
 
 
 async def test_a_notice_with_buttons_is_a_card_in_the_bots_own_voice() -> None:
