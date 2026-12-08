@@ -372,7 +372,7 @@ const WebRoomRoster = observer(function WebRoomRoster({
 const ADD_PARTICIPANT_INPUT = "room-add-participant";
 
 function SmallButton(props: ComponentProps<typeof Button>) {
-  return <Button size="sm" {...props} />;
+  return <Button variant="outline" size="sm" {...props} />;
 }
 
 /**
