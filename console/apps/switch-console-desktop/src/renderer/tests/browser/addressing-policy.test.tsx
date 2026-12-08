@@ -71,6 +71,8 @@ async function editing(
       users={USERS}
       agents={AGENTS}
       ownedByViewer={ownedByViewer}
+      canWiden
+      suggestedIndex={null}
     />
   );
   // A rule that arrives already saved opens collapsed; the dimension pickers
@@ -116,6 +118,9 @@ describe('the chooser', () => {
         unlinkedApps={unlinkedApps}
         onOpenMessagingApps={() => {}}
         inlineLabel={null}
+        notice={null}
+        canWiden
+        suggestedIndex={null}
       />
     );
     return { el, emitted: () => last };

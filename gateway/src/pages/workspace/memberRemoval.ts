@@ -18,7 +18,7 @@ function heirLabel(heir: RemovalHeir, selfId: string): string {
   return heir.user_id === selfId ? "you" : `${heir.name} (${heir.email})`;
 }
 
-function handedOverSummary(handed: HandedOver): string {
+export function handedOverSummary(handed: HandedOver): string {
   return (Object.keys(HANDED_OVER_LABELS) as (keyof HandedOver)[])
     .filter((kind) => (handed[kind] ?? 0) > 0)
     .map((kind) => {

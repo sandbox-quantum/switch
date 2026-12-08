@@ -10,6 +10,7 @@ in.
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import Any, Literal
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -17,7 +18,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from switch_core.authz import Principal, can_oversee
 from switch_core.config import ControllerRelease
 from switch_core.db.models import AgentController, AgentDefinition
+from switch_core.db.stores.hosted_machine_store import machines_of_controllers
 from switch_core.db.stores.user_store import UserStore
+from switch_core.gateway.hosted_machines import machine_rest
 from switch_core.management.placement import is_revoked
 from switch_core.management.schemas import (
     agent_status_from,
@@ -109,6 +112,7 @@ def _device(
     viewer: Principal,
     leases: ProcessLeases,
     release: ControllerRelease | None,
+    cloud_rest: dict[str, Any] | None,
 ) -> dict[str, Any]:
     owns = controller.owner_id == viewer.id
     cloud = controller.kind == "ec2"
@@ -149,6 +153,11 @@ def _device(
         "update": _update_report(controller),
         "updated_by_console": updated_by_console(controller),
         "provider_reports": _provider_reports(controller),
+        # For a Switch Cloud device, what of its machine says whether it
+        # rests (`machine_rest`), so anyone who sees it is told it is asleep
+        # rather than offline. Null for any other device, and for a cloud
+        # device on no machine that serves the workspace.
+        "cloud_rest": cloud_rest,
     }
 
 
@@ -227,6 +236,11 @@ async def workspace_devices(
         if row.controller_id is not None:
             placed.setdefault(row.controller_id, []).append(row)
     release = management.settings.controller_release
+    listed = [c for c in controllers if not is_revoked(c)]
+    machines = await machines_of_controllers(
+        session, tenant_id, [c.id for c in listed if device_type(c) == "cloud"]
+    )
+    now = datetime.now(UTC)
     devices = [
         _device(
             c,
@@ -236,9 +250,9 @@ async def workspace_devices(
             viewer,
             leases,
             release,
+            None if c.id not in machines else machine_rest(*machines[c.id], c, now),
         )
-        for c in controllers
-        if not is_revoked(c)
+        for c in listed
     ]
     managed_agents = []
     for row, agent in definitions:

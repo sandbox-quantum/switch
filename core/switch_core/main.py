@@ -1489,6 +1489,7 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
         user_store=user_store,
         message_store=message_store,
         router=router,
+        collab_lifecycle=collab_lifecycle,
         media_store=media_store,
         usage_store=usage_store,
         id_server_name=config.id_server_name,
@@ -1536,6 +1537,13 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
 
     # ── Gateway app ───────────────────────────────────────────────────────────
     organization_directory = _organization_directory(config, service_http)
+    invite_mailer = (
+        SmtpInviteMailer.from_config(config) if config.invite_email_enabled else None
+    )
+    # An agent inviting people (`invite_to_workspace`) makes the same
+    # invitations the gateway does, e-mail included.
+    protocol.invite_mailer = invite_mailer
+    protocol.organization_directory = organization_directory
     gateway_app = create_gateway_app(
         agent_store=agent_store,
         room_store=room_store,
@@ -1559,11 +1567,7 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
         resource_service=resource_service,
         protocol=protocol,
         install_service=install_service,
-        invite_mailer=(
-            SmtpInviteMailer.from_config(config)
-            if config.invite_email_enabled
-            else None
-        ),
+        invite_mailer=invite_mailer,
         user_changes=user_changes,
         chat_service=chat_service,
         connector_apps=connector_apps,

@@ -89,7 +89,8 @@ from switch_core.bridges.collaboration.adapter import (
 from switch_core.bridges.collaboration.models import BridgeOperationError
 from switch_core.bridges.resource.service import ResourceService
 from switch_core.budgets import BudgetGuard
-from switch_core.chats import people_are_members
+from switch_core.channel_links import channel_web_url
+from switch_core.chats import is_console_chat, people_are_members
 from switch_core.chats.service import ChatError
 from switch_core.clients.actor import AgentActor, SystemActor
 from switch_core.clients.admin_messages import PLATFORM_MARKER as _PLATFORM_MARKER
@@ -138,6 +139,7 @@ from switch_core.db.stores.room_store import visible_to_agent
 from switch_core.db.stores.user_store import UserStore
 from switch_core.db.tenant_lookup import tenants_with_active_runtime_states
 from switch_core.deeplinks import deeplink_for_platform
+from switch_core.delivery.addressing import MENTIONS_KEY
 from switch_core.events import (
     LlmCallReport as RoomLlmCallReport,
 )
@@ -164,6 +166,7 @@ from switch_core.room_schedules import (
     report_schedule_removed,
 )
 from switch_core.room_service import (
+    MembershipFixed,
     RemovalMiss,
     names_the_owner,
     require_membership_changeable_from_outside,
@@ -230,7 +233,9 @@ if TYPE_CHECKING:
     )
     from switch_core.db.stores.external_user_store import ExternalUserStore
     from switch_core.db.stores.room_store import RoomStore
+    from switch_core.gateway.invite_mail import InviteMailer
     from switch_core.gateway.schemas import AgentAddressing, AgentDetail
+    from switch_core.organization_directory import OrganizationDirectory
     from switch_core.room_service import RoomCreateResult, RoomService
     from switch_core.rooms_yaml import RoomYamlService
     from switch_core.session_activity.outcomes import ApprovalOutcomes
@@ -457,6 +462,31 @@ def _require_postable(room: RoomDescriptor) -> None:
         raise RoomReadOnly(room.name, "archived")
 
 
+def _member_mentions(
+    body: str, named: dict[str, ParticipantDescriptor]
+) -> dict[str, object]:
+    """What a message records of the workspace members it names, as a Switch
+    chat's own send does (`MENTIONS_KEY`): who they are, their names, which no
+    agent's name then matches, and where each `@name` is written, counted in
+    UTF-16 code units."""
+    spans = []
+    for name, person in named.items():
+        at = body.index(f"@{name}")
+        spans.append(
+            {
+                "kind": "user",
+                "id": person.id,
+                "offset": len(body[:at].encode("utf-16-le")) // 2,
+                "length": len(f"@{name}".encode("utf-16-le")) // 2,
+            }
+        )
+    return {
+        "user_ids": [person.id for person in named.values()],
+        "person_names": sorted(named),
+        "spans": spans,
+    }
+
+
 class AgentCore:
     # Class-level defaults: several tests assemble a minimal instance without
     # `__init__`, and `emit_safely` treats None as "report nothing".
@@ -494,6 +524,12 @@ class AgentCore:
     # The messaging apps this server registered as its own, set by the process
     # wiring; None when it registered none, the ordinary case.
     install_service: MessagingInstallService | None = None
+    # What sends invitation e-mails, set by the process wiring when this
+    # server has a mail relay; None means invitations go out as links only.
+    invite_mailer: InviteMailer | None = None
+    # Where the workspace's organization may keep its members (WorkOS), set
+    # by the process wiring; None is the same as no directory.
+    organization_directory: OrganizationDirectory | None = None
     # Told (tenant_id, room_id) for each room a deleted agent was in, after it
     # is gone, so whatever follows rooms' agents can catch up at once.
     _room_agents_listener: Callable[[str, list[str]], Awaitable[None]] | None = None
@@ -1838,8 +1874,18 @@ class AgentCore:
         return [_describe_room(r) for r in rooms]
 
     async def list_participants(self, room_id: str) -> list[ParticipantDescriptor]:
-        """List all agents and users in a room."""
+        """List all agents and people in a room. Its people are the accounts
+        in its channel on a messaging app, or, in a room on none, the members
+        of the workspace in it, each by their Switch name."""
         async with self.session_factory() as session:
+            room = await self.room_store.get(session, room_id)
+            members = (
+                (await self.room_store.member_users_by_room(session, [room_id])).get(
+                    room_id, []
+                )
+                if room is not None and people_are_members(room)
+                else []
+            )
             agent_ids = await self.room_store.get_agent_ids(session, room_id)
             agents: list[Agent] = []
             for aid in agent_ids:
@@ -1887,6 +1933,10 @@ class AgentCore:
                     type="user",
                 )
             )
+        result.extend(
+            ParticipantDescriptor(id=user_id, name=name, type="user")
+            for user_id, name in members
+        )
         return result
 
     async def _compute_statuses(
@@ -2703,12 +2753,24 @@ class AgentCore:
         mention_tokens += [f"@{name}" for name in target_names]
         mention_tokens += [f"@{role}" for role in roles]
         body = f"{' '.join(mention_tokens)} {content}"
+        extra_content = room_wide_mention_content() if room_wide else None
+        if room_row is not None and people_are_members(room_row):
+            named = {
+                name: participant_by_name[name]
+                for name in target_names
+                if participant_by_name[name].type == "user"
+            }
+            if named:
+                extra_content = {
+                    **(extra_content or {}),
+                    MENTIONS_KEY: _member_mentions(body, named),
+                }
         sent = await self.send_message(
             agent_id,
             room_id,
             body,
             thread_id=thread_id,
-            extra_content=room_wide_mention_content() if room_wide else None,
+            extra_content=extra_content,
             client_txn_id=client_txn_id,
             ui=ui,
         )
@@ -3745,7 +3807,8 @@ class AgentCore:
         """Invite an agent to a room, by the invite rule every path shares
         (`room_invites`): judged as the caller's owner, who must be in the
         room and allowed to address the agent — or the agent itself must be.
-        Never in a direct or group conversation.
+        Never in a direct or group conversation, but for a Switch chat the
+        caller is in (`_becomes_group_by_adding`).
 
         When ``include_subagents`` is set, the invited agent's subagents
         (child agents) are added alongside it.
@@ -3756,7 +3819,7 @@ class AgentCore:
             room = await self.room_store.get(session, room_id)
             if room is None:
                 raise ValueError(f"Room not found: {room_id}")
-            require_membership_changeable_from_outside(room)
+            becomes_group = await self._becomes_group_by_adding(session, agent_id, room)
             target = await self.agent_store.get_by_name(session, agent_name)
             if target is None:
                 raise ValueError(f"Failed to invite agent: unknown agent {agent_name}")
@@ -3782,9 +3845,40 @@ class AgentCore:
                 agent_names=[agent_name],
                 include_subagents_for=include_for,
                 added_by_kind="agent",
+                with_agents=(
+                    (
+                        lambda session: self.room_service.chats.group_if_several_agents(
+                            session, room
+                        )
+                    )
+                    if becomes_group
+                    else None
+                ),
             )
         except ValueError as e:
             raise ValueError(f"Failed to invite agent: {str(e)}") from e
+
+    async def _becomes_group_by_adding(
+        self, session: AsyncSession, agent_id: str, room: Room
+    ) -> bool:
+        """Whether `room` is a one-to-one Switch chat the calling agent is in,
+        which an addition turns into a group, as adding from the chat itself
+        does. Raises `MembershipFixed` for every other direct or group
+        conversation: a messaging app fixes who is in its own, and a Switch
+        chat is added to from inside it."""
+        if (
+            room.channel_type != "direct"
+            or room.bridge_id is not None
+            or not is_console_chat(room)
+        ):
+            require_membership_changeable_from_outside(room)
+            return False
+        if agent_id not in await self.room_store.get_agent_ids(session, room.id):
+            raise MembershipFixed(
+                "This is a direct chat: only the person and the agent in it "
+                "can add to it."
+            )
+        return True
 
     async def add_users_to_room(
         self,
@@ -3792,22 +3886,23 @@ class AgentCore:
         room_id: str,
         user_names: list[str],
     ) -> list[str]:
-        """Add human users to a bridged room. Requires room membership (or
-        being its owner, or the operator).
+        """Add people to a room. Requires room membership (or being its owner,
+        or the operator).
 
-        The room must already be bridged; each name is resolved against the
-        room's bridge, added to its external channel, and joined to the
-        room. Returns the names that could not be resolved on the bridge (these
-        were skipped); an empty list means every requested user was added.
+        In a room on a messaging app each name is resolved against the room's
+        bridge, added to its external channel, and joined to the room; in a
+        room with none, each is a member of the workspace by Switch name or
+        email. Returns the names that could not be resolved (these were
+        skipped); an empty list means everyone named was added.
         """
         async with self.session_factory() as session:
-            require_membership_changeable_from_outside(
-                await self._require_room_roster_change(session, agent_id, room_id)
+            await self._becomes_group_by_adding(
+                session,
+                agent_id,
+                await self._require_room_roster_change(session, agent_id, room_id),
             )
         try:
-            return await self.room_service.add_users_to_room(
-                room_id, user_names, via="agent"
-            )
+            return await self.room_service.add_users_to_room(room_id, user_names)
         except ValueError as e:
             raise ValueError(f"Failed to add users: {str(e)}") from e
 
@@ -5223,30 +5318,8 @@ class AgentCore:
             )
 
     async def channel_web_url(self, room: Room) -> str | None:
-        """An https link to the room's channel on its app, or None.
-
-        Only a web address: a native scheme (`slack://`, `mattermost://`) is
-        not something a chat message can be trusted to open, so adapters that
-        use a native scheme for `channel_deeplink` expose their web address via
-        `channel_web_url`.
-        """
-        if not room.bridge_id or not room.external_channel_id:
-            return None
-        adapter = self.collab_lifecycle.get_adapter(room.bridge_id)
-        if adapter is None:
-            return None
-        web_url_fn = getattr(adapter, "channel_web_url", None)
-        try:
-            if web_url_fn is not None:
-                url = await web_url_fn(room.external_channel_id)
-            else:
-                url = await adapter.channel_deeplink(room.external_channel_id)
-        except Exception:
-            logger.warning(
-                "Could not build a channel link for room %s", room.id, exc_info=True
-            )
-            return None
-        return url if url is not None and url.startswith("https://") else None
+        """An https link to the room's channel on its app, or None."""
+        return await channel_web_url(self.collab_lifecycle, room)
 
     async def get_room_detail(
         self, agent_id: str, room_id: str

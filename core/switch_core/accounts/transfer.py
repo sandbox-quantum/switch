@@ -524,18 +524,53 @@ async def hand_over_everything(
     return handed
 
 
+async def count_handed_over(
+    session: AsyncSession, *, tenant_id: str, owner_id: str
+) -> dict[str, int]:
+    """How many of each kind `hand_over_everything` would hand to the heir
+    from `owner_id` in the workspace bound on `session` now, kinds with none
+    left out. What they kept private is not counted: it never goes to the
+    heir, and the admin removing them is not told it is there. A template
+    whose name the heir already uses is counted too: only trying the
+    hand-over finds those."""
+    counts: dict[str, int] = {}
+    for kind, model in _HANDED_OVER:
+        rows: list[HandedOver] = list(
+            await session.scalars(
+                select(model).where(
+                    model.tenant_id == tenant_id, model.owner_id == owner_id
+                )
+            )
+        )
+        passing = sum(
+            1
+            for row in rows
+            if _passes_to_heir(row)
+            and not (isinstance(row, (Room, Document)) and kind_refusal(row) is not None)
+        )
+        if passing:
+            counts[kind] = passing
+    return counts
+
+
 async def _receiver(
     session: AsyncSession, row: HandedOver, previous_owner_id: str, heir_id: str | None
 ) -> str | None:
     """Who `row` passes to when its owner leaves (`hand_over_everything`), or
     None when it stays theirs."""
-    if isinstance(row, Room):
-        if room_policy.open_to_workspace(row):
-            return heir_id
-        return await _room_successor(session, row, previous_owner_id)
-    if row.read_visibility == "public":
+    if _passes_to_heir(row):
         return heir_id
+    if isinstance(row, Room):
+        return await _room_successor(session, row, previous_owner_id)
     return None
+
+
+def _passes_to_heir(row: HandedOver) -> bool:
+    """Whether `row` is the workspace's to see, and so passes to the heir when
+    its owner leaves: a room open to the workspace, or a public item."""
+    if isinstance(row, Room):
+        return room_policy.open_to_workspace(row)
+    return row.read_visibility == "public"
 
 
 async def _room_successor(

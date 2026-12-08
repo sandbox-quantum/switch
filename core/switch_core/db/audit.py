@@ -92,6 +92,11 @@ class AuditAction(StrEnum):
     SERVICE_CONNECTION_REVOKED = "service.connection_revoked"
     SERVICE_GRANT_SET = "service_grant.set"
     SERVICE_GRANT_REMOVED = "service_grant.removed"
+    # A grant placed again on what its service reaches now: moved to another
+    # installation of a GitHub App, or repositories missing or back.
+    SERVICE_GRANT_PLACED = "service_grant.placed"
+    # Its owner dropped repositories a grant no longer reached.
+    SERVICE_GRANT_REPOSITORIES_DROPPED = "service_grant.repositories_dropped"
     AGENT_DELETION_REQUESTED = "agent.deletion_requested"
     # An agent changed another of its owner's agents, or created one, with
     # nobody confirming (`bridges/agent/agent_change_requests.py`).

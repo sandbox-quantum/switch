@@ -1251,7 +1251,6 @@ How an agent's work goes once it is asked, reported as the agent's owner's
 | `approval_requested` | `kind`: `approval` (a permission request) / `questions` (a question form) · `known_agent_type` · `agent_origin` · `model_family` · `in_room` (boolean): it was shown in a room, not only in Switch Console | an agent's session asked a person for a decision |
 | `approval_answered` | `kind` · `decision`: `accept` / `accept_for_session` / `decline` / `cancel` (an approval) / `answered` (a question form) / `expired` (nobody answered in time) / `closed` (the session took it back) · `answered_via`: `room` / `console_chat` / `web` / `console_session` (Switch Console's session view) / `none` · `known_agent_type` · `model_family` · `seconds_to_answer` (number, left out when unknown) | the request was settled, by a person or not. An answer from a room's card is the chat account's that answered, and its linked person's when one is |
 | `provider_login_changed` | `provider` · `auth`: `ok` / `missing` / `expired` / `unknown` · `placement` | a device reported its login for an AI provider changed state. `missing` and `expired` are a provider failure someone has to fix; reported as the device's owner's |
-| `room_users_add_refused` | `reason`: `not_bridged` · `via`: `person` / `agent` | adding people to a room was refused because no messaging app carries the room, so it can never gain a person |
 
 `outcome` and `error_kind` together are the provider failures: a run of
 `rate_limited` or `overloaded` on one `model_family` is that provider's
@@ -1783,7 +1782,6 @@ and `management/`
   `expired`.
 - `provider_login_changed` — sign a device's provider CLI out, or let its login
   expire, and wait for the device to report.
-- `room_users_add_refused` — add a person to a room with no messaging app.
 
 **Reactions** — `bridges/collaboration/`
 

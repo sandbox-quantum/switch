@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { directChatsFor } from "@switch-console/chat-ui/components/direct-chats";
 import type { ChatSummary } from "@switch-console/chat-ui/contracts/chats";
 import { ChatsStore } from "@switch-console/chat-ui/stores/chats-store";
@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentListEntry } from "../../data/api";
 import { chatsScope, rememberChatsLocation, rememberedChatsLocation } from "../../data/chatsLanding";
 import { clickOutsideDialog } from "../../test/clickOutsideDialog";
+import { platformLabel } from "../../theme/format";
 import ChatsPage from "./ChatsPage";
 import type { WebChats } from "./webChats";
 import { WEB_SERVER_ID } from "./webServer";
@@ -44,11 +45,12 @@ vi.mock("../../data/api", async (importOriginal) => ({
   ApiError: (await importOriginal<typeof import("../../data/api")>()).ApiError,
 }));
 const features = vi.hoisted(() => ({ value: {} as Record<string, boolean> }));
+const auth = vi.hoisted(() => ({ canAdminTenant: false }));
 vi.mock("../../data/AuthContext", () => ({
   useAuth: () => ({
     user: { id: "me" },
     session: { tenant: { id: "t1" } },
-    canAdminTenant: false,
+    canAdminTenant: auth.canAdminTenant,
     capabilities: { features: features.value },
   }),
 }));
@@ -178,7 +180,10 @@ function Where() {
   return <span data-testid="where">{location.pathname + location.search}</span>;
 }
 
+let queryClient: QueryClient;
+
 function renderAt(path: InitialEntry, store: ChatsStore) {
+  queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const directChats = directChatsFor({
     chats: store,
     create,
@@ -196,7 +201,7 @@ function renderAt(path: InitialEntry, store: ChatsStore) {
   } as unknown as WebChats;
   return render(
     withChatHost(
-      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <QueryClientProvider client={queryClient}>
         <MemoryRouter initialEntries={[path]}>
           <Routes>
             <Route path="/chats" element={<ChatsPage />} />
@@ -207,15 +212,34 @@ function renderAt(path: InitialEntry, store: ChatsStore) {
           <Where />
         </MemoryRouter>
       </QueryClientProvider>,
-      { chats: store, unsavedChat: (roomId) => directChats.unsavedChat(roomId) },
+      {
+        chats: store,
+        unsavedChat: (roomId) => directChats.unsavedChat(roomId),
+        bridgePlatformLabel: (type) => (type ? platformLabel(type) : "messaging app"),
+      },
     ),
   );
+}
+
+/** Waits for the workspace's messaging apps to be read, and for what they decide to be drawn. */
+async function bridgesSettled(status: "success" | "error") {
+  await waitFor(() =>
+    expect(queryClient.getQueryState(["workspace-bridges", "t1"])?.status).toBe(status),
+  );
+  await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+}
+
+/** The first button in the Rooms list, by its text. */
+function firstRoomsButton(): string | null {
+  return within(screen.getByLabelText("Your rooms")).getAllByRole("button")[0].textContent;
 }
 
 beforeEach(() => {
   localStorage.clear();
   features.value = {};
   api.fetchRoom.mockResolvedValue(null);
+  auth.canAdminTenant = false;
+  api.fetchBridges.mockResolvedValue([]);
   api.loadAgents.mockResolvedValue([
     agent("a1", "notes-helper", "me"),
     agent("a2", "researcher", "me"),
@@ -353,7 +377,8 @@ describe("ChatsPage", () => {
     expect(screen.getByText("New Room")).toBeTruthy();
   });
 
-  it("leads from a banner above New Room to Messaging apps in settings", async () => {
+  it("leads an admin from a banner above New Room to Messaging apps in settings, to connect one", async () => {
+    auth.canAdminTenant = true;
     renderAt("/chats?tab=rooms", storeWith([]));
     const list = await screen.findByLabelText("Your rooms");
     const buttons = within(list).getAllByRole("button");
@@ -362,6 +387,68 @@ describe("ChatsPage", () => {
     expect(buttons[1].textContent).toBe("New Room");
     fireEvent.click(banner);
     expect(screen.getByTestId("where").textContent).toBe("/settings/messaging-apps");
+  });
+
+  it("shows an admin the banner to connect an app before the workspace's apps are read", async () => {
+    auth.canAdminTenant = true;
+    api.fetchBridges.mockReturnValue(new Promise(() => {}));
+    renderAt("/chats?tab=rooms", storeWith([]));
+    const list = await screen.findByLabelText("Your rooms");
+    expect(within(list).getByRole("button", { name: "Connect a messaging app" })).toBeTruthy();
+  });
+
+  it("leads a member from the same banner to Messaging apps, to link their account", async () => {
+    api.fetchBridges.mockResolvedValue([
+      { bridge_id: "b1", bridge_type: "slack", display_name: "Acme Slack", status: "active" },
+    ] as never);
+    renderAt("/chats?tab=rooms", storeWith([]));
+    const list = await screen.findByLabelText("Your rooms");
+    const banner = await within(list).findByRole("button", {
+      name: "Use your agents in Slack",
+    });
+    expect(within(list).queryByRole("button", { name: "Connect a messaging app" })).toBeNull();
+    expect(banner.getAttribute("aria-describedby")).not.toBeNull();
+    expect(document.getElementById(banner.getAttribute("aria-describedby")!)?.textContent).toBe(
+      "Link your account",
+    );
+    fireEvent.click(banner);
+    expect(screen.getByTestId("where").textContent).toBe("/settings/messaging-apps");
+  });
+
+  it("names for a member the apps connected and working, whichever they are", async () => {
+    api.fetchBridges.mockResolvedValue([
+      { bridge_id: "b1", bridge_type: "teams", display_name: "Acme Teams", status: "active" },
+      { bridge_id: "b2", bridge_type: "slack", display_name: "Acme Slack", status: "error" },
+      { bridge_id: "b3", bridge_type: "telegram", display_name: "example_bot", status: "active" },
+    ] as never);
+    renderAt("/chats?tab=rooms", storeWith([]));
+    const list = await screen.findByLabelText("Your rooms");
+    expect(
+      await within(list).findByRole("button", {
+        name: "Use your agents in Microsoft Teams or Telegram",
+      }),
+    ).toBeTruthy();
+  });
+
+  it("shows a member no banner while no messaging app is connected", async () => {
+    renderAt("/chats?tab=rooms", storeWith([]));
+    await bridgesSettled("success");
+    expect(firstRoomsButton()).toBe("New Room");
+  });
+
+  it("shows a member no banner until the workspace's apps are read", async () => {
+    api.fetchBridges.mockReturnValue(new Promise(() => {}));
+    renderAt("/chats?tab=rooms", storeWith([]));
+    await screen.findByLabelText("Your rooms");
+    expect(api.fetchBridges).toHaveBeenCalled();
+    expect(firstRoomsButton()).toBe("New Room");
+  });
+
+  it("shows a member no banner when the workspace's apps could not be read", async () => {
+    api.fetchBridges.mockRejectedValue(new Error("down"));
+    renderAt("/chats?tab=rooms", storeWith([]));
+    await bridgesSettled("error");
+    expect(firstRoomsButton()).toBe("New Room");
   });
 
   it("opens a room on a messaging app from its link, though the Rooms list leaves it out", async () => {
@@ -770,7 +857,7 @@ describe("the New room dialog", () => {
     const participants = within(dialog).getByRole("combobox", { name: "Add agents or people" });
     fireEvent.focus(participants);
     fireEvent.change(participants, { target: { value: "research" } });
-    fireEvent.click(await within(dialog).findByRole("option", { name: /researcher/ }));
+    fireEvent.click(await screen.findByRole("option", { name: /researcher/ }));
     await createIn(dialog, "design-review");
 
     await waitFor(() =>

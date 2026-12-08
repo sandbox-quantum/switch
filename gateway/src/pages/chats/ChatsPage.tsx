@@ -16,6 +16,12 @@ import { MessagingAppBanner } from "@switch-console/chat-ui/components/messaging
 import { MoveAgentModal, type MoveAgentMachine } from "@switch-console/chat-ui/components/move-agent-modal";
 import { NewRoomRow } from "@switch-console/chat-ui/components/new-room-row";
 import type { ChatSummary } from "@switch-console/chat-ui/contracts/chats";
+import {
+  MACHINE_REST_BADGE,
+  type MachineRest,
+  agentRestState,
+  deviceRest,
+} from "@switch-console/chat-ui/model/cloud-machine-state";
 import { isBuddy } from "@switch-console/chat-ui/model/buddy";
 import { isBuddyWelcomeChatName } from "@switch-console/chat-ui/model/buddy-welcome-message";
 import { webPageChannelLinks } from "@switch-console/chat-ui/model/channel-links";
@@ -69,11 +75,12 @@ import { agentsClient, useManagedAgent, useWorkspaceManagedAgent } from "../../d
 import { mayBeInAnotherWorkspace } from "../../data/workspaceLink";
 import { NewRoomDialog } from "./NewRoomDialog";
 import { RoomChat } from "./RoomChat";
-import { WebBuddySetupCards } from "./WebBuddySetupCards";
+import { useWorkspaceBridges, WebBuddySetupCards } from "./WebBuddySetupCards";
 import { useWebChats } from "./WebChatHost";
 import { webChatsClient, webFailures } from "./webChatClient";
 import { WEB_SERVER_ID } from "./webServer";
 import { devicePath } from "../devices/webDevices";
+import { agentRest, useCloudRests } from "../devices/cloudRests";
 import { fetchHostedMachines } from "../get-started/onboarding";
 import { AgentConnectorsView, AgentSettingsView } from "./AgentSettingsView";
 import type { Machine } from "@switch-console/chat-ui/client/agents-client";
@@ -91,6 +98,7 @@ function adaptMachineForMove(
   machine: Machine,
   provider: string,
   currentMachineId: string | null,
+  rest: MachineRest | null,
 ): MoveAgentMachine | null {
   if (machine.id === currentMachineId || machine.state === 'revoked') return null;
   const online = machine.state === 'online';
@@ -98,7 +106,9 @@ function adaptMachineForMove(
   let selectable = false;
   let tone: 'ok' | 'warning' | 'problem' | 'idle' = 'idle';
   let line = '';
-  if (!online) {
+  if (!online && rest) {
+    line = `${MACHINE_REST_BADGE[rest].label}. It can take agents once it is up.`;
+  } else if (!online) {
     tone = 'idle';
     line = 'Offline. Bring it online to move agents here.';
   } else if (!reported) {
@@ -124,6 +134,7 @@ function adaptMachineForMove(
     name: machine.name,
     kind: machine.kind,
     state: machine.state,
+    rest,
     thisComputer: false,
     selectable,
     selectabilityTone: tone,
@@ -158,6 +169,7 @@ const AgentList = observer(function AgentList({
   const { chats } = useChatHost();
   const navigate = useNavigate();
   const listed = listedAgents(agents, chats, useAuth().user?.id ?? null);
+  const restOf = useCloudRests();
   const unread = (agentId: string) =>
     chats.chatsOfAgent(agentId).reduce((sum, chat) => sum + chats.unread(chat.roomId), 0);
   return (
@@ -167,14 +179,20 @@ const AgentList = observer(function AgentList({
       )}
       {listed.map((agent) => {
         const count = unread(agent.id);
-        const statusDotColor =
-          agent.status === "online"
+        const rest = agentRest(agent, restOf);
+        const resting = rest === null ? null : agentRestState(rest, "device");
+        const statusDotColor = resting
+          ? resting.tone === "warning"
+            ? "bg-foreground-warning"
+            : "bg-[var(--fg-passive)]"
+          : agent.status === "online"
             ? "bg-foreground-success"
             : agent.status === "offline"
               ? "bg-[var(--fg-passive)]"
               : "bg-foreground-muted";
-        const statusLabel =
-          agent.status === "online"
+        const statusLabel = resting
+          ? resting.label
+          : agent.status === "online"
             ? "Online"
             : agent.status === "offline"
               ? "Offline"
@@ -328,6 +346,8 @@ const RoomList = observer(function RoomList({
 }) {
   const { chats } = useChatHost();
   const navigate = useNavigate();
+  const { canAdminTenant } = useAuth();
+  const bridges = useWorkspaceBridges();
   const ordered = byActivity(listed, (room) => ({
     name: room.name,
     activityAt: roomActivityAt(chats.chat(room.id), room),
@@ -348,7 +368,13 @@ const RoomList = observer(function RoomList({
   }, [params, setParams]);
   return (
     <div className="flex flex-col gap-[2px]" aria-label="Your rooms">
-      <MessagingAppBanner onConnect={() => navigate("/settings/messaging-apps")} />
+      <MessagingAppBanner
+        canConnect={canAdminTenant}
+        connections={
+          bridges.data?.map((bridge) => ({ type: bridge.bridge_type, status: bridge.status })) ?? null
+        }
+        onOpen={() => navigate("/settings/messaging-apps")}
+      />
       <NewRoomRow onCreate={() => setCreating(true)} />
       <NewRoomDialog open={creating} onClose={() => setCreating(false)} />
       {rooms.length === 0 && (
@@ -395,9 +421,9 @@ const RoomPane = observer(function RoomPane({ roomId }: { roomId: string }) {
   return <NotYourChat roomId={roomId} />;
 });
 
-/** Where the person's own agent runs, or whose agent it is. */
-function agentLine(agent: AgentListEntry, userId: string | null): AgentLine {
-  const status = agent.status === "offline" ? "Offline" : null;
+/** Where the person's own agent runs, or whose agent it is; `rest` is why its device rests (`agentRest`). */
+function agentLine(agent: AgentListEntry, userId: string | null, rest: MachineRest | null): AgentLine {
+  const status = rest !== null ? agentRestState(rest, "device").label : agent.status === "offline" ? "Offline" : null;
   const own = agent.owner_id === userId;
   const owner = agent.owner_name === null ? "Shared agent" : `Owned by ${agent.owner_name}`;
   if (agent.device)
@@ -592,6 +618,7 @@ const AgentPage = observer(function AgentPage({ agent }: { agent: AgentListEntry
   });
   // As on New agent: where Switch runs agents on Switch Cloud, there is no other device to move one to.
   const hosted = useQuery({ queryKey: ["hosted-machines"], queryFn: fetchHostedMachines });
+  const restOf = useCloudRests();
   const onSwitchCloud = hosted.data !== undefined && (hosted.data.available || hosted.data.machines.length > 0);
   const openMove =
     hosted.isPending || onSwitchCloud
@@ -672,7 +699,7 @@ const AgentPage = observer(function AgentPage({ agent }: { agent: AgentListEntry
           name={agentLabel(agent)}
           iconUrl={agent.icon_url ?? null}
           serverId={serverId}
-          line={agentLine(agent, userId)}
+          line={agentLine(agent, userId, agentRest(agent, restOf))}
           onOpenLine={
             agent.device
               ? () => navigate(devicePath(agent.device!.id))
@@ -859,6 +886,7 @@ const AgentPage = observer(function AgentPage({ agent }: { agent: AgentListEntry
                           m,
                           managedAgent.data!.definition.provider,
                           managedAgent.data!.controller_id,
+                          deviceRest(m, hosted.data?.machines, Date.now()),
                         ),
                       )
                       .filter((m): m is MoveAgentMachine => m !== null)

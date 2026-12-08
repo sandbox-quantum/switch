@@ -210,6 +210,7 @@ export const ChatPanel = observer(function ChatPanel({
                   onReply={setReplyTo}
                   entrance={entrance}
                   disabled={composerDisabled !== null}
+                  direct={chat ? chat.channelType === 'direct' : unsaved !== undefined}
                 />
               </TypedEntranceSaid.Provider>
             )}

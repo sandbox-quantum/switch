@@ -155,6 +155,21 @@ class WorkspaceGitHubApp:
 
     app: GitHubConnections | None
     problem: str | None
+    # Whose App it is: "organization" (the one its organization saved) or
+    # "server" (the server's own).
+    source: str | None
+
+
+def app_body(github: WorkspaceGitHubApp) -> dict | None:
+    """The App a workspace signs in through, for its Connectors page to name:
+    its slug, its page on GitHub, and whose it is."""
+    if github.app is None:
+        return None
+    return {
+        "slug": github.app.slug,
+        "url": f"https://github.com/apps/{github.app.slug}",
+        "source": github.source,
+    }
 
 
 async def workspace_app_if_set_up(
@@ -166,11 +181,15 @@ async def workspace_app_if_set_up(
     becomes of the App, so only a sign-in through it is refused."""
     app = await broker.organization_app(session, "github")
     if app is None and request.app.state.github_connections is None:
-        return WorkspaceGitHubApp(None, None)
+        return WorkspaceGitHubApp(None, None, None)
     try:
-        return WorkspaceGitHubApp(app_for_workspace(request, app), None)
+        return WorkspaceGitHubApp(
+            app_for_workspace(request, app),
+            None,
+            "server" if app is None else "organization",
+        )
     except HTTPException as refused:
-        return WorkspaceGitHubApp(None, str(refused.detail))
+        return WorkspaceGitHubApp(None, str(refused.detail), None)
 
 
 def get_sign_in_flows(request: Request) -> SignInFlows:
@@ -777,6 +796,7 @@ async def connection_status(
         return {
             "status": "not_connected",
             "install_url": install_url,
+            "app": app_body(github),
             "can_revoke": False,
         }
     row = await STORE.get_connection(session, user_id, "github")
@@ -793,6 +813,7 @@ async def connection_status(
             "installations": [],
             "sso_hidden_organizations": [],
             "install_url": install_url,
+            "app": app_body(github),
             "can_revoke": True,
         }
     if github.app is None:
@@ -814,6 +835,7 @@ async def connection_status(
         # this sign-in: connecting again and authorizing them shows those.
         "sso_hidden_organizations": reach.sso_hidden,
         "install_url": install_url,
+        "app": app_body(github),
         # The caller's own connection, theirs to disconnect.
         "can_revoke": True,
     }

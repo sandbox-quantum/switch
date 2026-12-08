@@ -67,6 +67,7 @@ from switch_core.db.audit import (
 from switch_core.db.models import (
     MAX_MESSAGE_RETENTION_DAYS,
     TENANT_ZERO_ID,
+    Agent,
     AuditEvent,
     Invitation,
     Organization,
@@ -1027,7 +1028,14 @@ async def create_invitation(
         session, organization_directory, tenant_id
     )
     return await mint_invitation(
-        session, invitation_store, config, mailer, tenant_id, req, actor=user
+        session,
+        invitation_store,
+        config,
+        mailer,
+        tenant_id,
+        req,
+        actor=user,
+        via_agent=None,
     )
 
 
@@ -1040,16 +1048,27 @@ async def mint_invitation(
     req: InvitationCreateRequest,
     *,
     actor: User,
+    via_agent: Agent | None,
 ) -> InvitationCreateResponse:
     """Mint an invitation to `tenant_id` as `actor`, on a session bound to it,
     commit, and send its e-mail when it names one. Shared by the workspace's
-    own route and its organization's (`gateway/organization_workspaces.py`)."""
+    own route, its organization's (`gateway/organization_workspaces.py`) and
+    the `invite_to_workspace` agent operation, which names the agent that
+    asked (`via_agent`) for the audit log."""
     # Its admins can't be in it to ask, but its organization's can: nobody
     # could accept what they made.
     if await is_archived(session, tenant_id):
         raise HTTPException(status_code=409, detail=WORKSPACE_ARCHIVED)
     role = validated_member_role(req.role)
     if req.email is not None and mailer is not None and actor.role != "admin":
+        # Held until the commit, so invitations minted at once (an agent
+        # asked to invite several people) count one another against the
+        # limit rather than all reading the same count.
+        await session.execute(
+            select(Tenant.id)
+            .where(Tenant.id == tenant_id)
+            .with_for_update(key_share=True)
+        )
         sent_today = await invitation_store.count_addressed_since(
             session, datetime.now(UTC) - timedelta(days=1)
         )
@@ -1085,6 +1104,11 @@ async def mint_invitation(
             "role": invitation.role,
             "email": invitation.email,
             "uses_remaining": invitation.uses_remaining,
+            **(
+                {"via_agent": {"id": via_agent.id, "name": via_agent.name}}
+                if via_agent is not None
+                else {}
+            ),
         },
     )
     tenant = await session.get(Tenant, tenant_id)
@@ -3144,6 +3168,21 @@ async def remove_member(
             request, response, session_factory, user_store, admin, config
         )
     return removed
+
+
+async def check_member_removable(
+    session: AsyncSession, user_store: UserStore, tenant_id: str, user_id: str
+) -> None:
+    """`remove_member_from_workspace`'s refusals besides owning agents, read
+    without its locks on a session bound to `tenant_id`, for a caller that
+    deletes what they own first and must not do so for a removal that would
+    then be refused. The removal checks again under its locks."""
+    membership = await session.get(TenantMember, (tenant_id, user_id))
+    if membership is None:
+        raise HTTPException(status_code=404, detail="Not a member of this workspace")
+    await _refuse_organization_admin(session, user_store, tenant_id, user_id)
+    if membership.role == "admin" and await user_store.count_admins(session) <= 1:
+        raise HTTPException(status_code=409, detail="Cannot remove the last admin")
 
 
 async def remove_member_from_workspace(

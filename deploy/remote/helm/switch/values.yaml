@@ -278,7 +278,7 @@ switchCore:
   # them. The "hosted_agents" flag is what offers them in Switch Console.
   hostedLaunchCapacity: 0
   hostedDiskRetentionDays: 7
-  hostedIdleStopMinutes: 30
+  hostedIdleStopMinutes: 120
   # No longer read: switch-core runs hosted agents (a box per person on a
   # shared cluster) only when the hosted controller config carries the box
   # operator's provisioner_token. Kept so values that set it still render.
@@ -288,6 +288,15 @@ switchCore:
   # and 50).
   hostedProvisionsPerMinute: ""
   hostedBoxCeiling: ""
+  # The box image update rolling out, when it isn't the default: boxes
+  # behind the operator's target take it at their first 5-minute quiet spell,
+  # and are made to within 2 days (`low`). Set for one image only:
+  #   {image: "<registry>/box@sha256:<digest>", urgency: critical|high|low,
+  #    published_at: "<ISO 8601 with a zone>"}
+  # `critical` makes every box take it at once (a running turn is cut off
+  # after 15 minutes), `high` within 4 hours. Ignored once the operator's
+  # target is another image. Empty: the operator's target, as `low`.
+  hostedBoxUpdate: {}
   # Passed only with hostedControllerSecret set. The warm pool: how
   # many boxes wait, made ahead, for the next person's first start (0-50).
   # 0 by default, so a server sets its pool on purpose.
@@ -725,7 +734,9 @@ switchCore:
   # offered, and a connection made with one while this was on must be
   # reconnected another way. A never-expiring key can only be revoked at the
   # vendor: disconnecting it or removing a grant forgets it in Switch but
-  # leaves it working.
+  # leaves it working. It also decides whether connectors that take only such
+  # keys (Marketo's client ID and secret) can be connected at all. true allows
+  # them for every connector; a list of connectors ([marketo]) only for those.
   allowNonExpiringKeys: false
   # Invitation e-mails. When enabled, an invitation addressed to an e-mail is
   # sent there through this SMTP relay (SES SMTP, Postmark, a company relay —

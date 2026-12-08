@@ -586,6 +586,32 @@ class TestTheAgentClientsReplies:
             is None
         )
 
+    async def test_a_sleeping_box_says_it_is_back_within_seconds(self) -> None:
+        registry = AgentConnectionRegistry()
+        _bind(registry, "auto")
+        meta = SimpleNamespace(
+            room_id=ROOM, name="Room", bridge_id=None, agent_greeting=None
+        )
+        agent = _agent("auto", "auto_session")
+        client = _client(
+            registry,
+            "auto",
+            CloudMachineState(
+                state="stopped",
+                revision=4,
+                owner_stopped=False,
+                admin_stopped=False,
+                box=True,
+            ),
+        )
+
+        assert await client._reply_when_unavailable_here(
+            object(), agent, meta, "u"
+        ) == (
+            "My device, **machine**, was asleep and is starting now. I'll pick "
+            "this up as soon as it's back, within a few seconds."
+        )
+
     async def test_a_sleeping_cloud_machine_is_woken_and_says_so_once(self) -> None:
         registry = AgentConnectionRegistry()
         _bind(registry, "auto")

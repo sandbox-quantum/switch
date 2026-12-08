@@ -15,7 +15,7 @@ import {
 } from '@switch-console/chat-ui/primitives/select';
 import { CircleCheck, ExternalLink } from 'lucide-react';
 import { useState } from 'react';
-import { failureText } from '@renderer/lib/errors/describe-failure';
+import { describeFailure, failureText } from '@renderer/lib/errors/describe-failure';
 import { useCloseGuard } from '@renderer/lib/modal/use-close-guard';
 import { openExternalUrl } from '@renderer/lib/open-external';
 import type {
@@ -173,7 +173,11 @@ export function ServiceKeyStep({
       setChangingKey(false);
       onConnected?.(result.warning);
     } catch (cause) {
-      setError(failureText(cause, `Could not connect ${name}.`));
+      // A sentence the server wrote about the keys is the whole answer: its
+      // HTTP status would only add noise.
+      const fallback = `Could not connect ${name}.`;
+      const { headline } = describeFailure(cause, fallback);
+      setError(headline === fallback ? failureText(cause, fallback) : headline);
     } finally {
       setBusy(false);
     }
@@ -234,11 +238,18 @@ export function ServiceKeyStep({
             }}
           />
         )}
-        <p className="text-xs text-foreground-muted">
-          Switch checks the key with {name}, stores it encrypted, and never shows it again. The
-          agent can do whatever this key allows. Keys don't expire; disconnecting removes the key
-          from Switch but can't revoke it at {name} — revoke it there too.
-        </p>
+        {connection.auth_type !== 'api_key' || connection.token_lifetime === null ? (
+          <p className="text-xs text-foreground-muted">
+            Switch checks the key with {name}, stores it encrypted, and never shows it again. The
+            agent can do whatever this key allows. Keys don't expire; disconnecting removes the key
+            from Switch but can't revoke it at {name} — revoke it there too.
+          </p>
+        ) : (
+          <p className="text-xs text-foreground-muted">
+            {name} credentials do not expire. Switch passes them to the device running each granted
+            agent, hidden from the agent. You can revoke them in {name}.
+          </p>
+        )}
         {connection.unavailable_reason && (
           <p className="text-sm text-foreground-muted">{connection.unavailable_reason}</p>
         )}

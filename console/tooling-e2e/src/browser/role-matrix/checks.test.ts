@@ -19,8 +19,8 @@ describe('landingOf', () => {
 
   it('expects New room open, and its parameter gone from the address', () => {
     expect(landingOf('member', '/rooms/new', none)).toEqual({
-      path: '/chats',
-      query: 'tab=rooms',
+      path: '/rooms',
+      query: null,
       state: 'page',
       dialog: { param: 'new', title: 'New room' },
     });

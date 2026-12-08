@@ -300,6 +300,30 @@ async def workspace_on(
     )
 
 
+async def machines_of_controllers(
+    session: AsyncSession, tenant_id: str, controller_ids: list[str]
+) -> dict[str, tuple[CloudMachine, MachineWorkspace]]:
+    """The live machine each of `controller_ids` runs on for the bound
+    workspace `tenant_id`, with the workspace's row on it, in one statement.
+    A controller on no machine that serves the workspace is left out."""
+    if not controller_ids:
+        return {}
+    rows = await session.execute(
+        select(MachineWorkspace, CloudMachine)
+        .join(CloudMachine, CloudMachine.id == MachineWorkspace.machine_id)
+        .where(
+            MachineWorkspace.tenant_id == tenant_id,
+            MachineWorkspace.controller_id.in_(controller_ids),
+            CloudMachine.state != "deleted",
+        )
+    )
+    return {
+        workspace.controller_id: (machine, workspace)
+        for workspace, machine in rows.tuples()
+        if workspace.controller_id is not None and serves_workspace(machine, tenant_id)
+    }
+
+
 async def managed_agent_ids(
     session: AsyncSession, controller_id: str | None
 ) -> list[str]:
