@@ -18,7 +18,9 @@ links:
 # each MCP request and hides the values from the agent.
 #
 # Agents act as the API-only user, not as the person, and reach what that
-# user's role allows: Switch cannot narrow it.
+# user's role allows: Switch cannot narrow it. Adobe's MCP server answers only
+# the Munchkin IDs it has enabled, with a 403 for any other; the identity
+# call cannot tell, so connecting succeeds and the agent's first call fails.
 adapter: api_key
 auth:
   type: api_key
@@ -29,7 +31,7 @@ auth:
         label: Munchkin ID
         secret: false
         pattern: "[0-9]{3}-[A-Z]{3}-[0-9]{3}"
-        help: Find it in Marketo under Admin > Integration > Munchkin (looks like 123-ABC-456).
+        help: Find it in Marketo under Admin > Integration > Munchkin (looks like 123-ABC-456). Agents can use Marketo only once Adobe has turned on MCP for this instance.
       - name: client_id
         label: Client ID
         secret: true

@@ -53,6 +53,21 @@ version of their own to them without also giving them a release of their own.
 ### [Unreleased]
 
 #### Added
+- **Marketo connector.** Connect Marketo with a LaunchPoint custom service's
+  client ID and secret and the instance's Munchkin ID. Switch checks them with
+  Marketo, stores them encrypted, and hands them to each granted agent's session
+  host, which sends them to Adobe's MCP server in headers and hides them from
+  the agent. Agents act as the API-only user, not as the person. The credentials
+  never expire and only Marketo can revoke them, so Marketo is offered only
+  where `ALLOW_NON_EXPIRING_KEYS` allows it. Adobe's MCP server answers only
+  instances Adobe has enabled for it.
+- **`ALLOW_NON_EXPIRING_KEYS` takes a list of connectors.** Besides `true` and
+  `false`, it accepts a comma-separated list of connector slugs (`marketo`),
+  which allows never-expiring keys for those connectors alone; Datadog's API
+  and application keys stay refused unless `datadog` is named. A slug the
+  catalog does not have stops the server at startup. In the Helm chart,
+  `switchCore.allowNonExpiringKeys` takes a list too. A chart from before this
+  release reads any non-empty value as `true`.
 - **Connectors that signed in only through Switch Console connect from the
   dashboard too.** Atlassian, Bitbucket, Cloudflare, Datadog, Notion, Pendo,
   Sentry, Supabase and Trello now connect from Connectors in the browser on a
@@ -6251,6 +6266,13 @@ version of their own to them without also giving them a release of their own.
 
 #### Added
 
+- **Connect Marketo.** Connectors offers Marketo where the server allows it,
+  with a form for the Munchkin ID, client ID and client secret. Connecting says
+  the credentials do not expire and are passed to each granted agent's device,
+  hidden from the agent; adding an agent says agents share an integration
+  identity in Marketo; disconnecting says to reset the client secret in
+  Marketo to invalidate them. A refusal the server explains is shown without
+  its HTTP status.
 - **Sign a machine's provider in with a browser.** Giving a machine (a Switch
   Cloud machine included) a provider login now offers "Sign in with browser"
   first where the machine's controller can run one, so a login no longer needs

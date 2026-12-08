@@ -205,6 +205,30 @@ class TestPaste:
         assert all(not site.paths for site in world.datadog.sites.values())
         assert await _connection(session_factory, ada.id) is None
 
+    async def test_keys_are_refused_where_the_server_allows_only_other_connectors(
+        self, session_factory
+    ) -> None:
+        world = _world(
+            session_factory,
+            public_url=None,
+            named=None,
+            allow_non_expiring_keys=frozenset({"marketo"}),
+        )
+        world.datadog["datadoghq.eu"].keys.add(
+            (KEYS["api_key"], KEYS["application_key"])
+        )
+        ada = await add_member(session_factory, "ada")
+
+        assert [way["method"] for way in (await _entry(world, ada))["paste"]] == [
+            "token"
+        ]
+        response = await _paste(world, ada, "keys", KEYS, "datadoghq.eu")
+
+        assert response.status_code == 403, response.text
+        assert response.json()["detail"] == NEVER_EXPIRES
+        assert all(not site.paths for site in world.datadog.sites.values())
+        assert await _connection(session_factory, ada.id) is None
+
     async def test_keys_connect_where_the_server_allows_them(
         self, session_factory
     ) -> None:

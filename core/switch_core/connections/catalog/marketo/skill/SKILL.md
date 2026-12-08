@@ -21,6 +21,10 @@ its tools rather than assuming a fixed list: Adobe adds and changes them.
 - When a tool is refused, tell the user what you could not do. If Switch says
   the grant was removed or the connection must be reconnected, your owner has
   to do that.
+- **A 403 saying the instance "is not enabled for MCP access"** means Adobe
+  has not turned on its MCP server for this Marketo instance yet: the
+  credentials are fine, and retrying will not help. Tell the user to ask their
+  Marketo admin or Adobe to enable MCP for the instance.
 - Marketo limits how many calls an instance makes each day, shared with every
   other integration. Keep searches narrow and do not poll.
 - Never print, log or store a credential.

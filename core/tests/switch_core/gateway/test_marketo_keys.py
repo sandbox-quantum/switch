@@ -61,7 +61,7 @@ def _broker(
     session_factory: async_sessionmaker[AsyncSession],
     marketo: FakeMarketo,
     *,
-    allow_non_expiring_keys: bool,
+    allow_non_expiring_keys: bool | frozenset[str],
 ) -> ServiceBroker:
     return ServiceBroker(
         session_factory=session_factory,
@@ -98,7 +98,7 @@ def _harness(
     session_factory: async_sessionmaker[AsyncSession],
     marketo: FakeMarketo,
     *,
-    allow_non_expiring_keys: bool,
+    allow_non_expiring_keys: bool | frozenset[str],
 ) -> Harness:
     harness, _ = build_service_harness(
         session_factory, FakeVendor(), workspace_gate=False
@@ -164,6 +164,54 @@ class TestWhereKeysThatNeverExpireAreNotAllowed:
         assert response.status_code == 403, response.text
         assert response.json()["detail"] == NEVER_EXPIRES
         assert marketo.requests == []
+
+
+class TestWhereTheServerNamesTheConnectorsAllowed:
+    async def test_marketo_connects_and_is_issued_where_it_is_named(
+        self, session_factory, marketo: FakeMarketo
+    ) -> None:
+        harness = _harness(
+            session_factory, marketo, allow_non_expiring_keys=frozenset({"marketo"})
+        )
+        ada = await add_member(session_factory, "ada")
+        agent_id, key = await agent_with_key(session_factory, ada, "marketer")
+
+        assert (await _connect(harness, ada, KEYS)).status_code == 200
+        await _grant(harness, ada, agent_id)
+        issued = await _token(harness, agent_id, key)
+
+        assert issued.status_code == 200, issued.text
+        assert json.loads(issued.json()["token"])["public"] == {
+            "munchkin_id": MUNCHKIN_ID
+        }
+
+    async def test_marketo_cannot_be_connected_where_only_others_are_named(
+        self, session_factory, marketo: FakeMarketo
+    ) -> None:
+        harness = _harness(
+            session_factory, marketo, allow_non_expiring_keys=frozenset({"datadog"})
+        )
+        owner = await add_member(session_factory, "ada")
+
+        entry = await _entry(harness, owner)
+        response = await _connect(harness, owner, KEYS)
+
+        assert (entry["connectable"], entry["unavailable_code"]) == (
+            False,
+            "key_never_expires",
+        )
+        assert response.status_code == 403, response.text
+        assert marketo.requests == []
+
+    def test_a_connector_the_catalog_does_not_have_stops_the_server(
+        self, session_factory, marketo: FakeMarketo
+    ) -> None:
+        with pytest.raises(ValueError, match="marketoo"):
+            _broker(
+                session_factory,
+                marketo,
+                allow_non_expiring_keys=frozenset({"marketoo"}),
+            )
 
 
 class TestConnect:
