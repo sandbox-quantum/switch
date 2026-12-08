@@ -1852,20 +1852,22 @@ async def _cmd_invite(
             await _reply(client, room, event, refusal)
             return
 
+    label = agent_label_with_identifier(target.display_name, target.name)
+
+    async def say_added() -> None:
+        await _reply(client, room, event, f"Added **{label}** to this room.")
+
     # `invite-agent` is admin-owned, so only the always-present admin client
     # runs this handler — the `room_service` reference lives on CommandConsumer.
     # Reuse `add_agents_to_room` (the same path as the `invite_agent_to_room`
     # MCP tool) so the agent is invited to the room AND added to any bridged
-    # channel.
-    await cast("CommandConsumer", client)._room_service.add_agents_to_room(
-        meta.room_id, agent_names=[target.name]
+    # channel. "Added" is said once the agent is recorded and before it joins,
+    # so it reads ahead of the agent's greeting.
+    added = await cast("CommandConsumer", client)._room_service.add_agents_to_room(
+        meta.room_id, agent_names=[target.name], once_recorded=say_added
     )
-    await _reply(
-        client,
-        room,
-        event,
-        f"Added **{agent_label_with_identifier(target.display_name, target.name)}** to this room.",
-    )
+    if not added:
+        await _reply(client, room, event, f"**{label}** is already in this room.")
 
 
 async def _cmd_remove_agent(
