@@ -37,6 +37,17 @@ export function buddyAgentName(
 }
 
 /**
+ * The name the person's buddy will have, for showing it before it exists: the
+ * one it is created under unless someone else in the workspace holds it, when
+ * a number is added then.
+ */
+export function expectedBuddyName(
+  user: { name: string | null; email: string | null } | null
+): string {
+  return buddyAgentName({ name: user?.name ?? null, email: user?.email ?? null }, new Set());
+}
+
+/**
  * Whether one of the person's own managed agents is their buddy.
  *
  * The server records which template run created an agent: when it says, that

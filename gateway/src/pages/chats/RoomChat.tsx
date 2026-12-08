@@ -187,7 +187,9 @@ const WebRoomRoster = observer(function WebRoomRoster({
     refetchInterval: 15_000,
   });
   const members = useQuery({
-    queryKey: ["chat-members", roomId],
+    // Keyed by who the pushed summary says is in the room, so a person an
+    // agent adds or removes shows without this page's own refresh.
+    queryKey: ["chat-members", roomId, chat.memberUserIds.join(",")],
     queryFn: () => webChatsClient.listChatMembers(roomId),
     enabled: inSwitch,
   });

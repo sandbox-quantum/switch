@@ -1,5 +1,6 @@
 import {
   appendRuleSuggestion,
+  CONSOLE_LINK_PREFIX,
   type ConsoleLink,
   type ConsolePage,
   parseConsoleLink,
@@ -32,6 +33,7 @@ const WEB_PAGES: Record<
   template: (id) => `/templates/${id}`,
   "messaging-apps/connect": () => "/settings/messaging-apps",
   connections: () => "/connectors",
+  connector: (id) => `/connectors/${id}`,
   invite: () => "/settings/users",
   admin: (_id, tab) => adminPath(tab),
   settings: (_id, tab) => settingsPath(tab),
@@ -87,12 +89,15 @@ export type WebLinkTarget =
   | { kind: "external"; href: string }
   | { kind: "page"; path: string }
   | { kind: "console-only" }
+  | { kind: "unreadable"; reason: string }
   | { kind: "ignored" };
 
 export function webLinkTarget(href: string): WebLinkTarget {
   if (/^https?:\/\//i.test(href)) return { kind: "external", href };
+  if (!href.startsWith(CONSOLE_LINK_PREFIX)) return { kind: "ignored" };
   const parsed = parseConsoleLink(href);
-  if (!parsed.ok) return { kind: "ignored" };
+  // A Console link that cannot be read says why, rather than doing nothing when clicked.
+  if (!parsed.ok) return { kind: "unreadable", reason: parsed.reason };
   // A link meant for another server or workspace stays with Console, which can switch to it.
   if (parsed.link.server !== null || parsed.link.workspace !== null)
     return { kind: "console-only" };

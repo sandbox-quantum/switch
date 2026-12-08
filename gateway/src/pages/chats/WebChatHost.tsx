@@ -273,6 +273,12 @@ export default function WebChatHost({ children }: { children: ReactNode }) {
               title: "That page is in Switch Console",
               description: "It has no page in the web dashboard yet.",
             });
+          else if (target.kind === "unreadable")
+            setToast({
+              title: "Could not open that link",
+              description: target.reason,
+              variant: "destructive",
+            });
         },
         isModalOpen: () => document.querySelector('[role="dialog"][aria-modal="true"]') !== null,
         toast: setToast,

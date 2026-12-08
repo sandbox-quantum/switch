@@ -85,8 +85,11 @@ from switch_core.db.stores.agent_definition_store import AgentDefinitionStore
 from switch_core.db.stores.agent_store import AgentStore
 from switch_core.db.stores.api_key_store import ApiKeyStore
 from switch_core.db.stores.hosted_machine_store import (
+    MACHINE_STOPPED_BY_ADMIN,
     CloudMachineStore,
+    admin_stopped,
     note_onboarding_activity,
+    owner_stopped,
 )
 from switch_core.db.stores.service_connection_store import ServiceConnectionStore
 from switch_core.db.stores.switch_core_process_store import SwitchCoreProcessStore
@@ -183,6 +186,11 @@ CHECK_LOGIN_LIMIT = 10
 CHECK_LOGIN_WINDOW = timedelta(hours=1)
 # The providers a machine's controller can sign in through a browser.
 BROWSER_SIGN_IN = frozenset({"claude", "codex", "cursor", "antigravity", "opencode"})
+# The providers whose browser sign-in a box keeps itself, as files in its
+# agents' home, never given to it through Switch: removing one signs the
+# provider out on the box (`provider.sign_out`).
+KEPT_ON_BOX = frozenset({"cursor", "antigravity"})
+SIGN_OUT_KIND = "provider.sign_out"
 # Those a cloud device can. The provider gateway holds Claude's setup token
 # and Codex's ChatGPT sign-in (`gatewayPlanFor` in the controller's box mode),
 # so its agents' CLIs never do. Cursor and Antigravity read a login only from
@@ -1881,6 +1889,32 @@ class ManagementService:
         if found is not None:
             await note_onboarding_activity(session, *found, self.now())
 
+    async def _wake_for_provider(
+        self, session: AsyncSession, controller: AgentController
+    ) -> None:
+        """Its owner signing a provider in or checking one wakes a cloud box
+        put to sleep when idle, as a message to one of its agents would: the
+        operation waits for it and runs once it is back. A box its owner
+        stopped, or one held stopped, is left as it is and the request is
+        refused, so nothing waits on a machine nobody is starting."""
+        if controller.kind != "ec2":
+            return
+        machine = await wake_controller_machine(
+            session, controller.id, self.now(), "provider_setup"
+        )
+        if machine is None:
+            return
+        if admin_stopped(machine):
+            raise ManagementError(
+                409, reason_codes.MACHINE_STOPPED, MACHINE_STOPPED_BY_ADMIN
+            )
+        if owner_stopped(machine):
+            raise ManagementError(
+                409,
+                reason_codes.MACHINE_STOPPED,
+                "Switch Cloud is stopped. Start it, then try again.",
+            )
+
     async def give_sealed_login(
         self,
         session: AsyncSession,
@@ -1896,6 +1930,7 @@ class ManagementService:
         controller = await self._sealed_to(
             session, tenant_id, owner_id, controller_id, provider, sealed
         )
+        await self._wake_for_provider(session, controller)
         await self._note_setup(session, controller)
         row = await self.controllers.put_sealed_login(
             session,
@@ -1944,7 +1979,7 @@ class ManagementService:
         verdict alone. Nothing is stored as the machine's login, and the
         sealed copy is cut from the operation once it is answered or expires.
         At most `CHECK_LOGIN_LIMIT` checks a machine in `CHECK_LOGIN_WINDOW`."""
-        await self._sealed_to(
+        controller = await self._sealed_to(
             session, tenant_id, owner_id, controller_id, provider, sealed
         )
         recent = await self.operations.count_created_since(
@@ -1962,6 +1997,7 @@ class ManagementService:
                 "again later.",
             )
         await self._scrub_checks(session, tenant_id, controller_id)
+        await self._wake_for_provider(session, controller)
         operation = await self.operations.create(
             session,
             controller_id=controller_id,
@@ -2077,6 +2113,7 @@ class ManagementService:
                 "controller, which registers one when it next runs.",
             )
         params = {"provider": provider, "method": "browser"}
+        await self._wake_for_provider(session, controller)
         replaced = await self.operations.cancel_open_matching(
             session,
             tenant_id,
@@ -2286,32 +2323,45 @@ class ManagementService:
         provider: str,
     ) -> None:
         """Take the provider login back, and have the controller check the
-        provider again, which stops using it."""
-        await self._sealing_target(
+        provider again, which stops using it. On a box, Cursor's and
+        Antigravity's sign-ins are kept by the box itself rather than given:
+        removing one has the box sign the provider out (`provider.sign_out`),
+        which checks it again too."""
+        controller = await self._sealing_target(
             session, tenant_id, owner_id, controller_id, provider
         )
         removed = await self.controllers.delete_sealed_logins(
             session, tenant_id, controller_id, provider
         )
-        if not removed:
+        kept_on_box = provider in KEPT_ON_BOX and await on_box(
+            session, tenant_id, controller.id
+        )
+        if not removed and not kept_on_box:
             raise not_found("Sealed login")
+        kind = SIGN_OUT_KIND if kept_on_box else "provider.recheck"
         operation = await self.operations.create(
             session,
             controller_id=controller_id,
             agent_id=None,
-            kind="provider.recheck",
+            kind=kind,
             params={"provider": provider},
             created_by=owner_id,
         )
         await session.commit()
-        logger.info(
-            "Withdrew agent controller %s's sealed %s login", controller_id, provider
-        )
+        if kept_on_box:
+            logger.info(
+                "Asked agent controller %s to sign %s out on its box",
+                controller_id,
+                provider,
+            )
+        else:
+            logger.info(
+                "Withdrew agent controller %s's sealed %s login",
+                controller_id,
+                provider,
+            )
         self.signals.operation_pending(
-            controller_id,
-            operation_id=operation.id,
-            kind="provider.recheck",
-            agent_id=None,
+            controller_id, operation_id=operation.id, kind=kind, agent_id=None
         )
 
     async def _sealing_target(
@@ -3158,6 +3208,8 @@ class ManagementService:
                     "provider.recheck takes no agent_id and params.provider naming "
                     f"one of {', '.join(sorted(provider_ids()))}.",
                 )
+        if kind == "provider.recheck":
+            await self._wake_for_provider(session, controller)
         await self._note_setup(session, controller)
         operation = await self.operations.create(
             session,

@@ -146,6 +146,7 @@ function ProvidersCard({ device, label }: { device: WebDevice; label: (provider:
           giveLogin: () => null,
           failureText,
         }}
+        access={{ kind: "online" }}
       />
     </Card>
   );
@@ -177,6 +178,7 @@ export function reportedRows(device: DeviceDetail, label: (provider: string) => 
         : null,
       canGive: false,
       canRecheck: false,
+      canRemove: false,
     };
   });
 }
