@@ -157,12 +157,14 @@ WORKOS_IDENTITY_ISSUER = "https://api.workos.com/user_management"
 
 class HostedBoxUpdate(BaseModel):
     """The box image update now rolling out, as `HOSTED_BOX_UPDATE` (JSON):
-    the operator's target `image` (pinned by digest), how urgent it is, and
-    when it was published, which its deadline counts from
-    (`visibility/box_updates.py`). Set beside the operator's own `image`."""
+    the operator's target `image` (pinned by digest), how urgently a box
+    that never goes quiet is made to take it (`critical` at once, `high`
+    within 4 hours, `low` within 2 days), and when it was published, which
+    that counts from (`visibility/box_updates.py`). Set beside the
+    operator's own `image`; it applies to that image only."""
 
     image: str = Field(pattern=r"^[^\s@]+@sha256:[0-9a-f]{64}$")
-    severity: Literal["critical", "high", "medium", "low"]
+    urgency: Literal["critical", "high", "low"]
     published_at: AwareDatetime
 
 
@@ -513,7 +515,7 @@ class SwitchConfig(BaseSettings):
     # `hosted_launch_capacity` and `hosted_box_ceiling`, and Core refuses to
     # start if the pool would leave fewer than 2 of either for people.
     hosted_pool_size: int = Field(default=0, ge=0)
-    hosted_idle_stop_minutes: int = Field(default=30, ge=0, le=1440)
+    hosted_idle_stop_minutes: int = Field(default=120, ge=0, le=1440)
     # How long a message may wait for room on a full box before it's let go and the agent shows
     # `waiting_too_long`. Sent to each box controller in Core's answer to its status report.
     # Separate from the box's 3-minute start timeout.
@@ -528,9 +530,9 @@ class SwitchConfig(BaseSettings):
     # or a slow trickle can't fill the cluster.
     hosted_provisions_per_minute: int = Field(default=5, ge=1, le=60)
     hosted_box_ceiling: int = Field(default=50, ge=1, le=10_000)
-    # The box image update now rolling out (`HostedBoxUpdate`), or none. With
-    # one, boxes still awake on an older image past its deadline are flagged,
-    # and for a critical one stopped at the deadline, their owners told first.
+    # The box image update now rolling out (`HostedBoxUpdate`), or none: its
+    # urgency, for the operator's target image. Without one, the operator's
+    # reported target is rolled out as `low`.
     hosted_box_update: HostedBoxUpdate | None = None
     # How long a record of each service token Core issued is kept: which agent,
     # on whose connection, through which controller, with what reach.

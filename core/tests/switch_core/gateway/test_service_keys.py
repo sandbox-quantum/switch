@@ -177,6 +177,7 @@ async def _connected_before(
             tool_mode="deny",
             tools=[],
             resources={},
+            chosen_resources={},
             account_id="acct-1",
             created_by=owner_id,
         )

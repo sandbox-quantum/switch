@@ -155,6 +155,7 @@ it('shows the question form after the text the turn posted, in reading order', a
             activities={[activity]}
             onReply={() => {}}
             entrance={NO_ENTRANCE}
+            direct={false}
           />
         </ChatHostProvider>
       </QueryClientProvider>

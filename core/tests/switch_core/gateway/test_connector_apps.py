@@ -1271,6 +1271,7 @@ class TestImportAndRemove:
             "connected_members": 0,
             "workspaces": 0,
             "agent_grants": 0,
+            "grant_accounts": [],
         }
         assert gone.status_code == 404
         assert await _rows(session_factory) == []
@@ -1374,6 +1375,7 @@ class TestCheckAndImpact:
                                 tool_mode="deny",
                                 tools=[],
                                 resources={},
+                                chosen_resources={},
                                 account_id="account-ada-default",
                                 created_by=user.id,
                             )
@@ -1396,11 +1398,13 @@ class TestCheckAndImpact:
             "connected_members": 3,
             "workspaces": 2,
             "agent_grants": 2,
+            "grant_accounts": [],
         }
         assert same.json() == {
             "connected_members": 0,
             "workspaces": 0,
             "agent_grants": 0,
+            "grant_accounts": [],
         }
         [google] = [a for a in listed.json()["apps"] if a["slug"] == GOOGLE]
         assert (
@@ -1468,6 +1472,7 @@ class TestGitHubManifest:
                     "redirect_url": "http://127.0.0.1:4100/created",
                     "organization": "example-org",
                     "only_owner": True,
+                    "name_tag": "a1b2c3",
                 },
                 cookies=cookies_for(operator),
             )
@@ -1523,7 +1528,11 @@ class TestGitHubManifest:
             assert saved.status_code == 200, saved.text
             started = await client.post(
                 f"{APPS}/github/manifest",
-                json={"redirect_url": f"{PUBLIC}/connector-apps", "only_owner": False},
+                json={
+                    "redirect_url": f"{PUBLIC}/connector-apps",
+                    "only_owner": False,
+                    "name_tag": "a1b2c3",
+                },
                 cookies=cookies,
             )
             converted = await client.post(
@@ -1564,7 +1573,11 @@ class TestGitHubManifest:
                 (
                     await client.post(
                         f"{APPS}/github/manifest",
-                        json={"redirect_url": url, "only_owner": False},
+                        json={
+                            "redirect_url": url,
+                            "only_owner": False,
+                            "name_tag": "a1b2c3",
+                        },
                         cookies=cookies,
                     )
                 ).status_code
@@ -1585,7 +1598,11 @@ class TestGitHubManifest:
         async with world.harness.client() as client:
             started = await client.post(
                 f"{APPS}/github/manifest",
-                json={"redirect_url": f"{PUBLIC}/connector-apps", "only_owner": False},
+                json={
+                    "redirect_url": f"{PUBLIC}/connector-apps",
+                    "only_owner": False,
+                    "name_tag": "a1b2c3",
+                },
                 cookies=cookies_for(operator),
             )
         assert started.status_code == 200, started.text
@@ -1615,6 +1632,7 @@ class TestGitHubManifest:
                 json={
                     "redirect_url": "http://127.0.0.1:4100/created",
                     "only_owner": False,
+                    "name_tag": "a1b2c3",
                 },
                 cookies=cookies_for(operator),
             )

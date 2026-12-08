@@ -131,10 +131,9 @@ instead (above).
   [Invite people](switchdash://open/invite).
 - **When it's refused, pass the sentence on.** It says what to do instead: a server on their
   own computer can't be reached by anyone else (see
-  `.switch/skills/switch-buddy-hosting/SKILL.md`); an agent that people other than its
-  owner can talk to may not invite, and neither may you while one of their other agents
-  takes requests from other people: the refusal names it, so they can make it (or you)
-  answer only them, or invite from Console.
+  `.switch/skills/switch-buddy-hosting/SKILL.md`); only your owner can have you invite,
+  so a request that includes someone else's message is refused, even from someone they
+  let talk to you: ask your owner to ask you themselves, or to invite from Console.
 
 ## Putting an agent in a channel
 

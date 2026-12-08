@@ -111,6 +111,7 @@ async function render(machine: OwnedMachine, provider: AgentProviderId): Promise
           machine={machine}
           provider={provider}
           onClose={() => {}}
+          ready={async () => {}}
         />
       </QueryClientProvider>
     )

@@ -38,6 +38,7 @@ import {
   githubThroughApp,
 } from "../../data/api";
 import { useAuth } from "../../data/AuthContext";
+import { FixAccessDialog, reachNames, ReachChip, RepositoryChips } from "../connectors/GrantReach";
 
 type Access = "read" | "write";
 
@@ -58,8 +59,18 @@ function installationOf(
   return github.installations.find((i) => i.id === resources.installation_id) ?? null;
 }
 
-/** The repositories a GitHub grant names, by full name where the person can still see them. */
+/** The names a GitHub grant kept when it was made; null for one made before
+ * Switch kept them. */
+export function storedRepositoryNames(grant: ServiceGrant): string[] | null {
+  const names = grant.resources.repository_names;
+  return Array.isArray(names) && names.every((n) => typeof n === "string") ? (names as string[]) : null;
+}
+
+/** The repositories a GitHub grant names, by full name: as kept with the
+ * grant, else where the person can still see them. */
 export function repositoryNames(github: GitHubConnection | null, grant: ServiceGrant): string[] {
+  const stored = storedRepositoryNames(grant);
+  if (stored) return stored;
   const installation = installationOf(github, grant.resources);
   return repositoryIds(grant.resources).map((id) => {
     const repository = installation?.repositories.find((r) => r.id === id);
@@ -95,6 +106,7 @@ export default function ServiceAccessSection({
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
+  const [fixing, setFixing] = useState<ServiceGrant | null>(null);
   const [busy, setBusy] = useState(false);
 
   // Whether the grants could be read: they cannot for someone else's agent,
@@ -243,9 +255,19 @@ export default function ServiceAccessSection({
               </Alert>
             )}
             {grant.service === "github" && (
-              <Typography variant="body2" sx={{ mt: 0.5 }}>
-                {repositoryNames(github, grant).join(", ")}
-              </Typography>
+              <RepositoryChips
+                {...(grant.reach
+                  ? reachNames(grant.reach)
+                  : { names: repositoryNames(github, grant), missing: new Set<string>() })}
+              />
+            )}
+            {grant.service === "github" && grant.reach && grant.reach.state !== "ok" && (
+              <Stack direction="row" spacing={1} sx={{ mt: 1, alignItems: "center" }}>
+                <ReachChip reach={grant.reach} />
+                <Button size="small" variant="outlined" color="warning" disabled={busy} onClick={() => setFixing(grant)}>
+                  Fix access
+                </Button>
+              </Stack>
             )}
           </Paper>
         ))}
@@ -294,6 +316,16 @@ export default function ServiceAccessSection({
 
         {githubApp && <GitHubNotes />}
       </Stack>
+      {fixing && (
+        <FixAccessDialog
+          agentId={agent.id}
+          agentName={agent.name}
+          grant={fixing}
+          onReconnect={null}
+          onClose={() => setFixing(null)}
+          onChanged={() => void load()}
+        />
+      )}
     </>
   );
 }
@@ -523,7 +555,7 @@ export function GitHubGrantForm({
   if (github.installations.length === 0)
     return (
       <Alert severity="info">
-        Install the Switch GitHub App to pick repositories.{" "}
+        Install the GitHub App to pick repositories.{" "}
         {github.install_url && (
           <Link href={github.install_url} target="_blank" rel="noopener noreferrer">
             Install on GitHub

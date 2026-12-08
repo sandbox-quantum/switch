@@ -3,6 +3,7 @@ import { StrictMode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "../../data/api";
 import type { LinkCode } from "../../data/api";
+import { openChannelLink } from "../../data/channelLinks";
 import { bridgeDetail, linkedIdentity, pendingIdentity } from "../collaborations/testFixtures";
 import type { LinkTarget } from "./chatAccounts";
 import LinkConfirmation from "./LinkConfirmation";
@@ -15,6 +16,7 @@ vi.mock("../../data/api", async (importOriginal) => ({
   fetchMyIdentities: vi.fn(),
   fetchMyPendingIdentities: vi.fn(),
 }));
+vi.mock("../../data/channelLinks", () => ({ openChannelLink: vi.fn() }));
 
 const code = (overrides: Partial<LinkCode> = {}): LinkCode => ({
   code: "ABCD-EFGH",
@@ -287,9 +289,27 @@ describe("LinkConfirmation", () => {
       />,
     );
 
-    expect(screen.getByRole("link", { name: "Open in Acme Slack" }).getAttribute("href")).toBe(
-      "https://acme.slack.com",
-    );
+    fireEvent.click(screen.getByRole("button", { name: "Open in Acme Slack" }));
+    expect(openChannelLink).toHaveBeenCalledWith("https://acme.slack.com");
+    expect(screen.queryByRole("link", { name: "or open in browser" })).toBeNull();
+  });
+
+  it("shows the code without a fold when no message went out", () => {
+    show({ initialCode: code() });
+
+    expect(screen.getByTestId("link-code").textContent).toBe("ABCD-EFGH");
+    expect(screen.queryByRole("button", { name: /Use a code instead/ })).toBeNull();
+  });
+
+  it("says why when the app's address is one it cannot open", () => {
+    vi.mocked(openChannelLink).mockImplementationOnce(() => {
+      throw new Error("Switch was given a channel link it does not recognise, so it was not opened.");
+    });
+    show({ initialCode: code(), app: { ...app, home_url: "zulip://acme" } });
+
+    fireEvent.click(screen.getByRole("button", { name: "Open in Acme Slack" }));
+
+    expect(screen.getByText("Switch was given a channel link it does not recognise, so it was not opened.")).toBeTruthy();
   });
 
   it("does not spin when the first code is refused, and Cancel still closes", async () => {
@@ -341,18 +361,59 @@ describe("LinkConfirmation", () => {
     const sent = (overrides: Partial<api.LinkPrompt> = {}) =>
       code({ prompt: { number: 42, sent: true, unavailable_reason: null, link: "https://acme.slack.com/archives/D1", ...overrides } });
 
-    it("leads with the number to tap, and keeps the code as the fallback", () => {
+    it("leads with the number to tap, and folds the code away as the fallback", () => {
       show({ initialCode: sent() });
 
-      expect(screen.getByText("We sent @ada a message in Acme Slack. Tap 42 there to finish linking.")).toBeTruthy();
+      expect(screen.getByText("We sent @ada a direct message on Slack. Tap 42 there to finish linking.")).toBeTruthy();
       expect(screen.getByTestId("link-prompt-number").textContent).toBe("42");
-      expect(screen.getByRole("link", { name: "Open in Acme Slack" }).getAttribute("href")).toBe(
-        "https://acme.slack.com/archives/D1",
-      );
-      expect(screen.getByText("Didn't get it? Post this code from that account instead:")).toBeTruthy();
-      expect(screen.getByTestId("link-code").textContent).toBe("ABCD-EFGH");
+      expect(screen.getByRole("button", { name: "Open Slack" })).toBeTruthy();
+      expect(screen.queryByTestId("link-code")).toBeNull();
+      expect(screen.queryByText(/Post this code/)).toBeNull();
       expect(screen.getByRole("button", { name: "Send again" })).toBeTruthy();
       expect(screen.getByText(/Waiting for confirmation. The code expires at/)).toBeTruthy();
+    });
+
+    it("shows the code when asked, and folds it away again", async () => {
+      show({ initialCode: sent() });
+      const fold = screen.getByRole("button", { name: "Didn't get the message? Use a code instead" });
+      expect(fold.getAttribute("aria-expanded")).toBe("false");
+
+      fireEvent.click(fold);
+
+      expect(fold.getAttribute("aria-expanded")).toBe("true");
+      expect(screen.getByText("Post this code from that account instead:")).toBeTruthy();
+      expect(screen.getByTestId("link-code").textContent).toBe("ABCD-EFGH");
+      expect(screen.getByText(/from that account in any channel Switch is in/)).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Copy command" })).toBeTruthy();
+
+      fireEvent.click(fold);
+
+      expect(fold.getAttribute("aria-expanded")).toBe("false");
+      await waitFor(() => expect(screen.queryByTestId("link-code")).toBeNull());
+    });
+
+    it("opens the message in the platform's app", () => {
+      show({ initialCode: sent() });
+
+      fireEvent.click(screen.getByRole("button", { name: "Open Slack" }));
+
+      expect(openChannelLink).toHaveBeenCalledWith("https://acme.slack.com/archives/D1");
+    });
+
+    it("opens a Discord direct message in the app, with the browser one click away", () => {
+      const dm = "https://discord.com/channels/@me/111/222";
+      show({
+        app: bridgeDetail({ bridge_id: "b1", display_name: "Louis212's server", bridge_type: "discord" }),
+        initialCode: sent({ link: dm }),
+      });
+
+      expect(screen.getByText("We sent @ada a direct message on Discord. Tap 42 there to finish linking.")).toBeTruthy();
+      expect(screen.queryByText(/Louis212's server/)).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Open Discord" }));
+      expect(openChannelLink).toHaveBeenCalledWith(dm);
+      const browser = screen.getByRole("link", { name: "or open in browser" });
+      expect(browser.getAttribute("href")).toBe(dm);
+      expect(browser.getAttribute("target")).toBe("_blank");
     });
 
     it("asks the confirmation of an older link the same way", () => {
@@ -379,7 +440,7 @@ describe("LinkConfirmation", () => {
 
       expect(
         await screen.findByText(
-          "The link to @ada was cancelled, perhaps from the message in Acme Slack, so its code no longer works.",
+          "The link to @ada was cancelled, perhaps from the direct message on Slack, so its code no longer works.",
           SHOWN,
         ),
       ).toBeTruthy();
@@ -399,7 +460,7 @@ describe("LinkConfirmation", () => {
 
       expect(
         await screen.findByText(
-          "The link to @ada was removed, perhaps from the message in Acme Slack, so it no longer counts.",
+          "The link to @ada was removed, perhaps from the direct message on Slack, so it no longer counts.",
           SHOWN,
         ),
       ).toBeTruthy();
@@ -423,7 +484,7 @@ describe("LinkConfirmation", () => {
 
       expect(
         await screen.findByText(
-          /The confirmation was cancelled, perhaps by tapping a different number in the message in Acme Slack/,
+          /The confirmation was cancelled, perhaps by tapping a different number in the direct message on Slack/,
           SHOWN,
         ),
       ).toBeTruthy();
@@ -454,6 +515,7 @@ describe("LinkConfirmation", () => {
 
     it("replaces the number and the code with Send again", async () => {
       show({ initialCode: sent() });
+      fireEvent.click(screen.getByRole("button", { name: /Use a code instead/ }));
 
       vi.mocked(api.issueLinkCode).mockResolvedValue({ ...sent({ number: 77 }), code: "NEWC-0DE1" });
       await act(async () => fireEvent.click(screen.getByRole("button", { name: "Send again" })));
@@ -487,17 +549,18 @@ describe("LinkConfirmation", () => {
 
       expect(screen.getByText(/This code has expired. Send again to finish linking./)).toBeTruthy();
       expect(screen.getByRole("button", { name: "Send again" }).className).toMatch(/contained/i);
-      expect(screen.getByRole("link", { name: "Open in Acme Slack" }).className).toMatch(/outlined/i);
+      expect(screen.getByRole("button", { name: "Open Slack" }).className).toMatch(/outlined/i);
     });
 
     it("opens the app itself where the message has no link of its own", () => {
       show({ initialCode: sent({ link: null }), app: { ...app, home_url: "https://acme.slack.com" } });
-      expect(screen.getByRole("link", { name: "Open in Acme Slack" }).getAttribute("href")).toBe("https://acme.slack.com");
+      fireEvent.click(screen.getByRole("button", { name: "Open Slack" }));
+      expect(openChannelLink).toHaveBeenCalledWith("https://acme.slack.com");
     });
 
     it("tells a screen reader which number to tap", () => {
       const { onAnnounce } = show({ initialCode: sent() });
-      expect(onAnnounce).toHaveBeenLastCalledWith("We sent @ada a message in Acme Slack. Tap 42 there.");
+      expect(onAnnounce).toHaveBeenLastCalledWith("We sent @ada a direct message on Slack. Tap 42 there.");
     });
   });
 });

@@ -33,6 +33,7 @@ import {
   type CardState,
   changeBlocked,
   configuredSentence,
+  grantCoverage,
   type MenuAction,
   menuActions,
   menuLabel,
@@ -285,6 +286,12 @@ export default function ConnectorAppCard({
         {app.source !== "none" && (
           <Typography variant="body2" color="text.secondary">
             {usedBy(app)}
+          </Typography>
+        )}
+        {app.kind === "github_app" && grantCoverage(app) && (
+          <Typography variant="body2" color="text.secondary" data-testid="github-grant-coverage">
+            Agents&apos; grants name repositories on {grantCoverage(app)}. Wherever this App is
+            installed with them, they work.
           </Typography>
         )}
         {ownAppsSentence(app) && (

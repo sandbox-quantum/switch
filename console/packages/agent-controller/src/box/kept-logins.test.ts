@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { isKeptLoginProvider, writeKeptLogin } from './kept-logins';
+import { forgetKeptLogin, isKeptLoginProvider, writeKeptLogin } from './kept-logins';
 
 let home: string;
 
@@ -15,6 +15,24 @@ afterEach(async () => {
 });
 
 describe('a login kept on the box', () => {
+  it('is signed out by removing its files, gone or not, and nothing else', async () => {
+    await writeKeptLogin(home, 'antigravity', {
+      '.gemini/antigravity-cli/antigravity-oauth-token': 't',
+      '.config/antigravity/credential-user-scope': 's',
+    });
+    await writeKeptLogin(home, 'cursor', { '.config/cursor/auth.json': '{}' });
+    await forgetKeptLogin(home, 'antigravity');
+    await expect(
+      stat(join(home, '.gemini/antigravity-cli/antigravity-oauth-token'))
+    ).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(
+      stat(join(home, '.config/antigravity/credential-user-scope'))
+    ).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(await readFile(join(home, '.config/cursor/auth.json'), 'utf8')).toBe('{}');
+    // Already signed out: nothing to remove, and no error.
+    await forgetKeptLogin(home, 'antigravity');
+  });
+
   it('is only Cursor’s or Antigravity’s', () => {
     expect(['cursor', 'antigravity'].every(isKeptLoginProvider)).toBe(true);
     expect(['claude', 'codex', 'opencode', 'toString'].some(isKeptLoginProvider)).toBe(false);

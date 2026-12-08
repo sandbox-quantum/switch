@@ -42,6 +42,7 @@ import {
   offersOneClick,
   switchWarning,
   createStepTitle,
+  installFirst,
 } from "./connectorApps";
 import { GitHubOneClick } from "./GitHubManifest";
 import { StageBar, StepCard, StepCards } from "./StepCards";
@@ -493,6 +494,7 @@ export default function SetupDialog({
                   {impact.connected_members === 0
                     ? "Nobody is connected through the current app."
                     : `${peopleIn(impact)} will need to reconnect.`}
+                  {app.kind === "github_app" && installFirst(impact) && ` ${installFirst(impact)}`}
                 </Alert>
               )}
             </>

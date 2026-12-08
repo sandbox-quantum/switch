@@ -1,9 +1,10 @@
-import { Check, Copy } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, Copy } from "lucide-react";
 import {
   Alert,
   Box,
   Button,
   CircularProgress,
+  Collapse,
   Dialog,
   DialogActions,
   DialogContent,
@@ -52,19 +53,21 @@ function CopyBlock({ text, label }: { text: string; label: string }) {
   );
 }
 
+const START_COMMAND = "switch-agent-controller install-service";
+
 /** Said when Switch refuses other devices without giving its reason. */
 const NO_REMOTE_DEVICES = "Other devices can't reach this Switch, so none can be added here.";
 
 /**
- * Issues a one-time enrollment code and shows the commands that install a
- * machine's agent controller and enroll it with that code. The code is shown
- * once: closing the dialog discards it, and a new open issues a new one. The
- * optional name and description go into the commands, so the machine enrolls
- * with them.
+ * Adds a device in two steps: name it, then run the one command that installs
+ * its agent controller and enrolls it. The one-time enrollment code is issued
+ * when the dialog opens and shown once: closing discards it, and a new open
+ * issues a new one. The name and description go into the commands, so the
+ * device enrolls with them.
  *
  * Where Switch says no other device could reach it (Switch Console runs it,
- * or its public address is a loopback one), the dialog says why and shows no
- * command or code, since none of them could work.
+ * or its public address is a loopback one), the dialog says why above both
+ * steps.
  */
 export default function AddMachineDialog({
   open,
@@ -75,6 +78,8 @@ export default function AddMachineDialog({
 }) {
   const [enrollment, setEnrollment] = useState<EnrollmentCode | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [step, setStep] = useState<"name" | "install">("name");
+  const [otherWays, setOtherWays] = useState(false);
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
 
@@ -88,13 +93,14 @@ export default function AddMachineDialog({
   // A server from before `remote_devices` says nothing, and gets the commands.
   const refusal =
     enrollment?.remote_devices?.supported === false ? enrollment.remote_devices : null;
-  const refused = refusal !== null;
 
   useEffect(() => {
     if (!open) return;
     let cancelled = false;
     setEnrollment(null);
     setError(null);
+    setStep("name");
+    setOtherWays(false);
     setName("");
     setDescription("");
     createEnrollmentCode()
@@ -109,25 +115,26 @@ export default function AddMachineDialog({
     };
   }, [open]);
 
+  const machine = { name, description };
+
   return (
-    <Dialog open={open} onClose={onClose} maxWidth="md" fullWidth>
-      <DialogTitle>Add a device</DialogTitle>
+    <Dialog open={open} onClose={onClose} maxWidth="sm" fullWidth>
+      <DialogTitle>
+        Add a device
+        <Typography variant="body2" color="text.secondary">
+          {step === "name" ? "Step 1 of 2 · Name it" : "Step 2 of 2 · Install it"}
+        </Typography>
+      </DialogTitle>
       <DialogContent>
-        {!refused && (
-          <DialogContentText sx={{ mb: 2 }}>
-            Run the agent controller on the device that should run your agents (a laptop, a
-            desktop or your own VM). Enroll it once with the code below; it then runs whatever
-            agents you place on it here. It needs Linux or macOS with Node 22.13 or later, and the
-            CLI of each provider your agents use (such as <code>claude</code> or <code>codex</code>),
-            signed in as the user the controller runs as.
-          </DialogContentText>
-        )}
-        {error && <Alert severity="error">Could not issue an enrollment code: {error}</Alert>}
-        {!error && !enrollment && <CircularProgress size={24} />}
-        {refusal && <Alert severity="warning">{refusal.reason ?? NO_REMOTE_DEVICES}</Alert>}
-        {enrollment && (
-          <Stack spacing={2}>
-            <Stack spacing={2}>
+        <Stack spacing={2}>
+          {error && <Alert severity="error">Could not issue an enrollment code: {error}</Alert>}
+          {refusal && <Alert severity="warning">{refusal.reason ?? NO_REMOTE_DEVICES}</Alert>}
+          {step === "name" ? (
+            <>
+              <DialogContentText>
+                Add a computer, server or VM to run your agents on. Your devices connect to
+                Switch via the agent controller CLI.
+              </DialogContentText>
               <TextField
                 label="Name (optional)"
                 value={name}
@@ -136,6 +143,7 @@ export default function AddMachineDialog({
                 helperText={nameError ?? "Defaults to the device's host name."}
                 size="small"
                 fullWidth
+                autoFocus
               />
               <TextField
                 label="Description (optional)"
@@ -146,66 +154,106 @@ export default function AddMachineDialog({
                 size="small"
                 fullWidth
               />
-            </Stack>
-            <Box>
-              {enrollment.server_url && (nameError || descriptionError) ? (
-                <Alert severity="warning">Shorten the name or description to see the commands.</Alert>
-              ) : enrollment.server_url ? (
-                <Stack spacing={2}>
-                  <Box>
-                    <Typography variant="subtitle2" gutterBottom>
-                      Install, enroll and start
-                    </Typography>
-                    <CopyBlock
-                      text={installCommand(enrollment.server_url, enrollment.code, { name, description })}
-                      label="Copy install command"
-                    />
-                    <Typography variant="caption" color="text.secondary">
-                      Installs the newest controller with npm, enrolls this device, and runs the
-                      controller as a service of your user. <code>--server</code> is this Switch's
-                      API address. If the device reaches Switch at a different address, change it
-                      to that one.
-                    </Typography>
-                  </Box>
-                  <Box>
-                    <Typography variant="subtitle2" gutterBottom>
-                      Already installed
-                    </Typography>
-                    <CopyBlock
-                      text={enrollCommand(enrollment.server_url, enrollment.code, { name, description })}
-                      label="Copy enroll command"
-                    />
-                    <Typography variant="caption" color="text.secondary">
-                      Then start it with <code>switch-agent-controller install-service</code>.
-                    </Typography>
-                  </Box>
-                </Stack>
+            </>
+          ) : !enrollment ? (
+            !error && <CircularProgress size={24} />
+          ) : (
+            <>
+              {enrollment.server_url ? (
+                <Box>
+                  <DialogContentText sx={{ mb: 1.5 }}>
+                    Paste this in a terminal on the device you&apos;re adding.
+                  </DialogContentText>
+                  <Typography variant="subtitle2" gutterBottom>
+                    Install CLI, enroll and start
+                  </Typography>
+                  <CopyBlock
+                    text={installCommand(enrollment.server_url, enrollment.code, machine)}
+                    label="Copy install command"
+                  />
+                  <Typography variant="caption" color="text.secondary">
+                    Installs the controller and runs it as a background service. Needs Linux or
+                    macOS and Node 22.13+.
+                  </Typography>
+                </Box>
               ) : (
                 <Alert severity="warning">
                   Switch does not say where its API is, so no enrollment command can be
                   shown. Set <code>GATEWAY_PUBLIC_URL</code> in Switch&apos;s configuration to its
                   API address, or enroll with{" "}
                   <code>switch-agent-controller enroll --server &lt;Switch API URL&gt; --code</code>{" "}
-                  and the code below. This page's address is not it.
+                  and the code below. This page&apos;s address is not it.
                 </Alert>
               )}
-            </Box>
-            <Box>
-              <Typography variant="subtitle2" gutterBottom>
-                Code only
+              <Box>
+                {enrollment.server_url && (
+                  <Button
+                    size="small"
+                    onClick={() => setOtherWays((shown) => !shown)}
+                    aria-expanded={otherWays}
+                    startIcon={otherWays ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
+                  >
+                    Other ways to enroll
+                  </Button>
+                )}
+                <Collapse in={otherWays || !enrollment.server_url} unmountOnExit>
+                  <Stack spacing={2} sx={{ mt: 1 }}>
+                    {enrollment.server_url && (
+                      <Box>
+                        <Typography variant="subtitle2" gutterBottom>
+                          CLI already installed
+                        </Typography>
+                        <CopyBlock
+                          text={enrollCommand(enrollment.server_url, enrollment.code, machine)}
+                          label="Copy enroll command"
+                        />
+                        <Typography variant="caption" color="text.secondary" component="p" sx={{ my: 0.5 }}>
+                          Then start it:
+                        </Typography>
+                        <CopyBlock text={START_COMMAND} label="Copy start command" />
+                        <Typography variant="caption" color="text.secondary">
+                          If the device reaches Switch at another address, change{" "}
+                          <code>--server</code>.
+                        </Typography>
+                      </Box>
+                    )}
+                    <Box>
+                      <Typography variant="subtitle2" gutterBottom>
+                        Code only
+                      </Typography>
+                      <CopyBlock text={enrollment.code} label="Copy code" />
+                    </Box>
+                  </Stack>
+                </Collapse>
+              </Box>
+              <Typography variant="caption" color="text.secondary">
+                The code works once, until {formatDate(enrollment.expires_at)}. Device not showing
+                up? Run <code>switch-agent-controller doctor</code> on it.
               </Typography>
-              <CopyBlock text={enrollment.code} label="Copy code" />
-            </Box>
-            <Alert severity="info">
-              Single use, valid until {formatDate(enrollment.expires_at)}. The device appears in
-              the list once its controller reports. If it does not, run{" "}
-              <code>switch-agent-controller doctor</code> on it to see what is missing.
-            </Alert>
-          </Stack>
-        )}
+            </>
+          )}
+        </Stack>
       </DialogContent>
       <DialogActions>
-        <Button onClick={onClose}>Done</Button>
+        {step === "name" ? (
+          <>
+            <Button onClick={onClose}>Cancel</Button>
+            <Button
+              variant="contained"
+              disabled={nameError !== null || descriptionError !== null}
+              onClick={() => setStep("install")}
+            >
+              Continue
+            </Button>
+          </>
+        ) : (
+          <>
+            <Button onClick={() => setStep("name")}>Back</Button>
+            <Button variant="contained" onClick={onClose}>
+              Done
+            </Button>
+          </>
+        )}
       </DialogActions>
     </Dialog>
   );

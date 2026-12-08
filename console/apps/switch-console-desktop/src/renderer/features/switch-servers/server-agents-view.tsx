@@ -4,6 +4,7 @@ import {
   AgentCardGrid,
 } from '@switch-console/chat-ui/components/agent-cards';
 import { ServerPage } from '@switch-console/chat-ui/components/server-page';
+import { expectedBuddyName } from '@switch-console/chat-ui/model/buddy';
 import { BUDDY_ICON_URL } from '@switch-console/chat-ui/model/switch-buddy';
 import { Badge } from '@switch-console/chat-ui/primitives/badge';
 import { Button } from '@switch-console/chat-ui/primitives/button';
@@ -22,13 +23,13 @@ import {
   managedAgentLabel,
   managedAgentState,
 } from '@renderer/features/managed-agents/managed-agent-state';
+import { useMachineRest } from '@renderer/features/managed-agents/use-machine-rest';
 import {
   useMachineLabel,
   useManagedAgents,
   withoutManaged,
 } from '@renderer/features/managed-agents/use-managed-agents';
 import { refreshSidebarRoomState } from '@renderer/features/sidebar/sidebar-tree-data';
-import { expectedBuddyName } from '@renderer/features/switch-buddy/buddy-identity';
 import { useBuddyPending } from '@renderer/features/switch-buddy/buddy-pending';
 import { buddyPerson } from '@renderer/features/switch-buddy/buddy-person';
 import { AgentConnectionIndicator } from '@renderer/features/switch-rooms/connection-health';
@@ -160,7 +161,7 @@ function PendingBuddyCard({ serverId, name }: { serverId: string; name: string }
 function ManagedAgentCard({ agent }: { agent: ManagedAgentView }) {
   const { navigate } = useNavigate();
   const label = managedAgentLabel(agent);
-  const state = managedAgentState(agent);
+  const state = managedAgentState(agent, useMachineRest(agent));
   const provider = providerDisplayName(agent.definition.provider) ?? agent.definition.provider;
   const machine = useMachineLabel(agent);
   return (
@@ -181,7 +182,7 @@ function ManagedAgentCard({ agent }: { agent: ManagedAgentView }) {
         <div
           className={`pointer-events-none px-3.5 pb-3 text-xs ${state.tone === 'problem' ? 'text-destructive' : 'text-foreground-muted'}`}
         >
-          {state.label}
+          {state.tone === 'idle' && state.detail ? `${state.label} — ${state.detail}` : state.label}
         </div>
       }
       actions={null}

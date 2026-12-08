@@ -1,10 +1,16 @@
-import { render as renderInDom } from '@testing-library/react';
+import { act, render as renderInDom } from '@testing-library/react';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { type ChatEntrance, EntranceHeld, NO_ENTRANCE } from '../components/chat-entrance';
 import { ChatTimelineView } from '../components/chat-timeline';
-import type { ChatAgent, ChatMessage } from '../contracts/chats';
+import {
+  type ChatAgent,
+  type ChatMessage,
+  SESSION_START_WAIT_MS,
+  SESSION_STARTING_MESSAGE,
+} from '../contracts/chats';
+import type { AgentActivity } from '../stores/chat-activity-store';
 import { ChatTimeline, type TimelineApi } from '../stores/chat-timeline-store';
 import { withChatHost } from '../testing';
 
@@ -49,6 +55,7 @@ describe('ChatTimelineView', () => {
           activities: [],
           onReply: () => {},
           entrance: NO_ENTRANCE,
+          direct: false,
         })
       )
     );
@@ -80,6 +87,7 @@ describe('ChatTimelineView thread replies', () => {
           activities: [],
           onReply: () => {},
           entrance: NO_ENTRANCE,
+          direct: false,
         })
       )
     );
@@ -120,6 +128,7 @@ describe('ChatTimelineView mentions', () => {
           activities: [],
           onReply: () => {},
           entrance: NO_ENTRANCE,
+          direct: false,
         })
       )
     );
@@ -152,6 +161,7 @@ describe('ChatTimelineView mentions of people no longer in the chat', () => {
           activities: [],
           onReply: () => {},
           entrance: NO_ENTRANCE,
+          direct: false,
         })
       )
     );
@@ -192,6 +202,7 @@ describe('ChatTimelineView mentions from the server’s spans', () => {
           activities: [],
           onReply: () => {},
           entrance: NO_ENTRANCE,
+          direct: false,
         })
       )
     );
@@ -236,6 +247,7 @@ describe('ChatTimelineView agent names', () => {
           agents,
           people: [],
           entrance: NO_ENTRANCE,
+          direct: false,
           activities: [],
           onReply: () => {},
         }),
@@ -288,6 +300,7 @@ describe('ChatTimelineView kickoffs', () => {
           activities: [],
           onReply: () => {},
           entrance: NO_ENTRANCE,
+          direct: false,
         }),
         { isOwnBuddy: (_serverId, agentId) => agentId === ownBuddy }
       )
@@ -384,6 +397,7 @@ describe('ChatTimelineView first messages on a hand-off', () => {
           activities: [],
           onReply: () => {},
           entrance,
+          direct: false,
         })
       )
     );
@@ -446,6 +460,7 @@ describe('ChatTimelineView first messages on a hand-off', () => {
           activities: [],
           onReply: () => {},
           entrance,
+          direct: false,
         })
       )
     );
@@ -531,6 +546,7 @@ describe('ChatTimelineView buddy preset chats', () => {
           activities: [],
           onReply: () => {},
           entrance: NO_ENTRANCE,
+          direct: false,
         }),
         { chats, isOwnBuddy: (_s, id) => id === 'buddy-1' }
       )
@@ -564,6 +580,7 @@ describe('ChatTimelineView buddy preset chats', () => {
           activities: [],
           onReply: () => {},
           entrance: NO_ENTRANCE,
+          direct: false,
         }),
         { chats, isOwnBuddy: () => false }
       )
@@ -622,6 +639,7 @@ describe('ChatTimelineView buddy preset chats', () => {
             activities: [],
             onReply: () => {},
             entrance: NO_ENTRANCE,
+            direct: false,
           }),
           {
             chats: { chat: () => c.chat } as never,
@@ -631,5 +649,89 @@ describe('ChatTimelineView buddy preset chats', () => {
       );
       expect(html, c.label).not.toContain('data-testid="buddy-preset-set-up-rooms"');
     }
+  });
+});
+
+describe('ChatTimelineView while the agent of a direct chat starts', () => {
+  afterEach(() => vi.useRealTimers());
+  const helper: ChatAgent = {
+    id: 'helper',
+    name: 'helper',
+    displayName: null,
+    iconUrl: null,
+    provider: null,
+    alias: null,
+    ownerName: null,
+    ownedByViewer: false,
+  };
+  const ask = (msAgo = 1000): ChatMessage => ({
+    ...message(1, 'me', 'Alice'),
+    sentAt: new Date(Date.now() - msAgo).toISOString(),
+  });
+  const fromHelper = (seq: number, body: string): ChatMessage => ({
+    ...message(seq, 'helper-user', 'helper'),
+    sender: { clientId: 'h', name: 'helper', kind: 'agent', agentId: 'helper', userId: null },
+    body,
+  });
+  const view = (timeline: ChatTimeline, activities: AgentActivity[] = []) =>
+    withChatHost(
+      createElement(ChatTimelineView, {
+        serverId: 's',
+        timeline,
+        agents: [helper],
+        people: [],
+        activities,
+        onReply: () => {},
+        entrance: NO_ENTRANCE,
+        direct: true,
+      })
+    );
+  const starting = (html: string) => html.match(/Starting a session…/g)?.length ?? 0;
+
+  it('shows the agent starting under a message it has not answered', () => {
+    const timeline = new ChatTimeline('room-1', api);
+    timeline.apply(ask());
+    expect(starting(renderToStaticMarkup(view(timeline)))).toBe(1);
+  });
+
+  it('stops once the agent answers, an offline auto-reply included', () => {
+    const timeline = new ChatTimeline('room-1', api);
+    timeline.apply(ask());
+    timeline.apply(fromHelper(2, "@Alice I'm offline right now, so I can't answer yet."));
+    expect(starting(renderToStaticMarkup(view(timeline)))).toBe(0);
+  });
+
+  it('shows Switch’s own @-addressed notice once, in place of its own row', () => {
+    const timeline = new ChatTimeline('room-1', api);
+    timeline.apply(ask());
+    timeline.apply(fromHelper(2, `@Alice ${SESSION_STARTING_MESSAGE}`));
+    const html = renderToStaticMarkup(view(timeline));
+    expect(starting(html)).toBe(1);
+    expect(html).not.toContain('one moment');
+  });
+
+  it('leaves it to the turn once the agent is working', () => {
+    const timeline = new ChatTimeline('room-1', api);
+    timeline.apply(ask());
+    const working = {
+      agentId: 'helper',
+      working: true,
+      turns: () => new Map(),
+      approvals: new Map(),
+    } as unknown as AgentActivity;
+    expect(starting(renderToStaticMarkup(view(timeline, [working])))).toBe(0);
+  });
+
+  it('stops by itself once the wait is over', () => {
+    vi.useFakeTimers();
+    const timeline = new ChatTimeline('room-1', api);
+    timeline.apply(ask(SESSION_START_WAIT_MS - 1000));
+    const shown = renderInDom(view(timeline));
+    expect(starting(shown.container.innerHTML)).toBe(1);
+    act(() => {
+      vi.advanceTimersByTime(1001);
+    });
+    expect(starting(shown.container.innerHTML)).toBe(0);
+    shown.unmount();
   });
 });

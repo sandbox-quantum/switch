@@ -2188,6 +2188,7 @@ async def _grant_agent(
             tool_mode="deny",
             tools=[],
             resources={},
+            chosen_resources={},
             account_id=connection.account_id,
             created_by=owner.id,
         )
@@ -2838,6 +2839,7 @@ class TestChoices:
                 tool_mode="deny",
                 tools=[],
                 resources={},
+                chosen_resources={},
                 account_id="acct-eu",
                 created_by=ada.id,
             )

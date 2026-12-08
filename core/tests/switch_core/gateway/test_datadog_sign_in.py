@@ -210,6 +210,7 @@ async def _grant(session: AsyncSession, owner: User, account_id: str) -> Agent:
         tool_mode="deny",
         tools=[],
         resources={},
+        chosen_resources={},
         account_id=account_id,
         created_by=owner.id,
     )

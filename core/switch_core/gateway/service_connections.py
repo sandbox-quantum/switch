@@ -12,6 +12,7 @@ turns its refusals into the gateway's `{"detail": ...}`.
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -22,6 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from switch_core.addressing import parse_policy
 from switch_core.connections.adapters.github import GitHubAdapter
+from switch_core.connections.adapters.github_placement import grant_state
 from switch_core.connections.broker import (
     KEY_CONSENT,
     CheckedKey,
@@ -109,9 +111,38 @@ async def _grant_view(
             else effective_tools(entry, access, grant.tool_mode, list(grant.tools))
         ),
         "resources": dict(grant.resources),
+        "reach": _reach_view(grant),
         "summary": await broker.summary(
             session, agent.display_name or agent.name, grant, connection
         ),
+    }
+
+
+def _reach_view(grant: ServiceGrant) -> dict[str, Any] | None:
+    """For a grant that keeps what its owner chose (GitHub's), how much of
+    it is reached now: `state` ok, partial or no_access, each repository
+    chosen with its state, and for one missing why and where to fix it, and
+    when that was last checked. None for one that keeps nothing."""
+    chosen = dict(grant.chosen_resources)
+    repositories = chosen.get("repositories")
+    if not isinstance(repositories, list) or not repositories:
+        return None
+    return {
+        "state": grant_state(chosen),
+        "repositories": [
+            {
+                "id": repo.get("id"),
+                "name": repo.get("name"),
+                "state": repo.get("state"),
+                "reason": repo.get("reason"),
+                "fix_url": repo.get("fix_url"),
+            }
+            for repo in repositories
+            if isinstance(repo, dict)
+        ],
+        "checked_at": None
+        if grant.reach_checked_at is None
+        else grant.reach_checked_at.isoformat(),
     }
 
 
@@ -799,6 +830,65 @@ async def set_service_grant(
         "grant": await _grant_view(session, broker, agent, grant),
         "warning": warning,
     }
+
+
+# How soon a page may ask GitHub again about the same grant.
+CHECK_AGAIN_AFTER = timedelta(seconds=30)
+
+
+@router.post("/agents/{agent_id}/service-grants/{service}/check", response_model=None)
+async def check_service_grant(
+    agent_id: str,
+    service: str,
+    user: Annotated[User, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_session)],
+    broker: Annotated[ServiceBroker, Depends(get_service_broker)],
+) -> dict[str, Any] | JSONResponse:
+    """Check the grant with its service now, and place it again on what it
+    reaches: a repository added back on GitHub comes back. Asked of the
+    service at most once every 30 seconds per grant."""
+    agent = await _owned_agent(session, agent_id, user)
+    grant = await STORE.get_grant(session, agent.id, service)
+    if grant is None:
+        raise HTTPException(status_code=404, detail="No such grant.")
+    if grant.reach_checked_at is None or (
+        datetime.now(UTC) - grant.reach_checked_at > CHECK_AGAIN_AFTER
+    ):
+        try:
+            grant = await broker.place_grant(
+                session, grant.id, actor_id=user.id, trigger="check"
+            )
+        except ServiceError as error:
+            return service_refusal(error)
+    return {"grant": await _grant_view(session, broker, agent, grant)}
+
+
+class DropBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    repository_ids: list[int]
+
+
+@router.post("/agents/{agent_id}/service-grants/{service}/drop", response_model=None)
+async def drop_service_grant_repositories(
+    agent_id: str,
+    service: str,
+    body: DropBody,
+    user: Annotated[User, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_session)],
+    broker: Annotated[ServiceBroker, Depends(get_service_broker)],
+) -> dict[str, Any] | JSONResponse:
+    """Forget repositories the grant chose and no longer reaches."""
+    agent = await _owned_agent(session, agent_id, user)
+    grant = await STORE.get_grant(session, agent.id, service)
+    if grant is None:
+        raise HTTPException(status_code=404, detail="No such grant.")
+    try:
+        grant = await broker.drop_repositories(
+            session, grant, set(body.repository_ids), user.id
+        )
+    except ServiceError as error:
+        return service_refusal(error)
+    return {"grant": await _grant_view(session, broker, agent, grant)}
 
 
 @router.delete("/agents/{agent_id}/service-grants/{service}", response_model=None)

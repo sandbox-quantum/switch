@@ -1,4 +1,4 @@
-import { Bot, FileText, House, Library, type LucideIcon, MessageCircle, Plug, Settings } from "lucide-react";
+import { Bot, DoorOpen, FileText, House, Library, type LucideIcon, MessageCircle, Plug, Settings } from "lucide-react";
 import { type ReactNode, Suspense, lazy } from "react";
 import { matchPath } from "react-router";
 import {
@@ -8,9 +8,9 @@ import {
   agentManagement,
   allOf,
   anyOf,
+  buddySetup,
   connectorAppManagers,
   everyone,
-  gatewayOnboarding,
   organizationAdmins,
   organizationAdminsOnly,
   workspaceAdmins,
@@ -46,6 +46,7 @@ import DevicesPage from "../pages/devices/DevicesPage";
 import WorkspaceGuardrailsPage from "../pages/guardrails/WorkspaceGuardrailsPage";
 import GroupsPage from "../pages/rooms/GroupsPage";
 import RoomDetailPage from "../pages/rooms/RoomDetailPage";
+import RoomsPage from "../pages/rooms/RoomsPage";
 import RoomScopedDocumentView from "../pages/rooms/RoomScopedDocumentView";
 import TemplatesPage from "../pages/templates/TemplatesPage";
 import PrivateChannelRoomsPage from "../pages/workspace/PrivateChannelRoomsPage";
@@ -182,15 +183,13 @@ export const ROUTES: readonly AppRoute[] = [
   page("/overview", everyone, <OverviewPage />),
 
   page("/ecosystem", everyone, <EcosystemGraphPage />),
-  page("/get-started", allOf(gatewayOnboarding, agentManagement), getStarted),
+  page("/get-started", buddySetup, getStarted),
   page("/chats", everyone, chats),
   page("/chats/agents/:agentId", everyone, chats),
   page("/chats/rooms/:roomId", everyone, chats),
   page("/chats/:roomId", everyone, chats),
-  // Rooms are listed and opened in Chats and a new one is made in its New
-  // room dialog, and an agent is opened there too.
-  redirect("/rooms", "/chats?tab=rooms"),
-  redirect("/rooms/new", "/chats?tab=rooms&new=room"),
+  page("/rooms", everyone, <RoomsPage />),
+  redirect("/rooms/new", "/rooms?new=room"),
   redirect("/rooms/groups", "/settings/room-groups"),
   redirect("/rooms/graph", "/settings"),
   page("/rooms/:roomId/manage", everyone, <RoomDetailPage />),
@@ -430,16 +429,16 @@ function railItem(
 
 /** The rail, in order. An item shows only to someone who may open the page
  * it leads to (`accessTo`). The ecosystem graph is opened from Home, which
- * shows as current there; rooms are listed and opened in Chats, which shows
- * as current on their pages; Get started opens on a first visit, and from Home. Each
+ * shows as current there; Get started opens on a first visit, and from Home. Each
  * glyph is the outline of the thing the page holds. The Settings cog needs no
  * label, like the account button below it. */
 export const RAIL: readonly RailItem[] = [
   railItem("Home", "/overview", House, {
     activeFor: ["/overview", "/ecosystem"],
   }),
-  railItem("Chats", "/chats", MessageCircle, { activeFor: ["/chats", "/rooms"] }),
+  railItem("Chats", "/chats", MessageCircle),
   railItem("Agents", "/agents", Bot),
+  railItem("Rooms", "/rooms", DoorOpen),
   railItem("Templates", "/templates", FileText),
   railItem("Connectors", "/connectors", Plug),
   railItem("Resources", "/resources", Library),

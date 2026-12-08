@@ -35,6 +35,8 @@ export function OpenCodeKeySteps() {
           </a>
         </li>
         <li>
+          <b>Settings</b>
+          {sep}
           <b>Account</b>
           {sep}
           <b>Personal API keys</b>

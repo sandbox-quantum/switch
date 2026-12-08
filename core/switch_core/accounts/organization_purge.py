@@ -514,6 +514,26 @@ class OrganizationPurge:
         _, _, outside = await self._machines(set(), {user_id}, tenant_ids, account=True)
         return outside
 
+    async def tear_down_boxes_in(self, user_id: str, tenant_ids: set[str]) -> list[str]:
+        """Set the account's live boxes serving `tenant_ids` to be deleted,
+        disk included, as `run` does for a workspace it purges: for an
+        organization admin removing them from those workspaces with
+        everything of theirs. Does not wait: the box side takes each down
+        from its row, which stays. Returns the boxes, by id."""
+        async with self.session_factory() as session:
+            boxes = sorted(
+                await session.scalars(
+                    select(CloudMachine.id).where(
+                        CloudMachine.owner_id == user_id,
+                        CloudMachine.backend == "box",
+                        CloudMachine.state != "deleted",
+                        CloudMachine.tenant_id.in_(tenant_ids),
+                    )
+                )
+            )
+        await self._tear_down_machines(boxes, PurgeOutcome(finished=False))
+        return boxes
+
     async def _boxes_being_removed(self, user_id: str, outcome: PurgeOutcome) -> None:
         """A wait for each of the account's deleted boxes whose disk the
         removal step hasn't confirmed gone. A deleted box never named for

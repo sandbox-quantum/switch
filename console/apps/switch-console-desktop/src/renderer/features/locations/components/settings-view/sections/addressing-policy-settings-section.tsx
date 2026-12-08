@@ -4,11 +4,13 @@ import {
   AddressingPolicySetting,
 } from '@switch-console/chat-ui/components/addressing-policy-setting';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useSuggestedRule } from '@renderer/features/managed-agents/rule-suggestions';
 import { useMyIdentities } from '@renderer/features/switch-servers/use-my-identities';
 import { failureText } from '@renderer/lib/errors/describe-failure';
 import { rpc } from '@renderer/lib/ipc';
 import { useNavigate } from '@renderer/lib/layout/navigation-provider';
 import { log } from '@renderer/utils/logger';
+import type { AgentAddressing } from '@shared/core/switch-servers/switch-servers';
 
 /**
  * Per-Switch-agent scoped addressing policy (CHOO-1585) — who may address the
@@ -68,8 +70,10 @@ export function AddressingPolicyRow({
   const { navigate } = useNavigate();
   const { identities } = useMyIdentities(workspaceId);
 
+  const { suggestion, done: suggestionDone } = useSuggestedRule(serverId, agentId);
+
   const policyKey = ['agent-addressing-policy', workspaceId, agentId];
-  const { data: saved } = useQuery({
+  const savedPolicy = useQuery({
     queryKey: policyKey,
     queryFn: () => rpc.workspaces.getAddressingPolicy({ workspaceId, agentId }),
   });
@@ -110,11 +114,28 @@ export function AddressingPolicyRow({
   // Prefer the registered Switch agent name over the local directory basename.
   const displayName = agentOptions.find((o) => o.id === agentId)?.label ?? agentName;
 
+  const loadErrors = (
+    [
+      ['the rooms', rooms.error],
+      ['the room groups', groups.error],
+      ['the agents', remoteAgents.error],
+      ['the people on messaging apps', users.error],
+    ] as const
+  ).flatMap(([what, error]) =>
+    error === null ? [] : [failureText(error, `Couldn't load ${what} to choose from.`)]
+  );
+
   const host: AddressingPolicyHost = {
     rooms: (rooms.data ?? []).map((r) => ({ id: r.id, label: r.name })),
     roomGroups: (groups.data ?? []).map((g) => ({ id: g.id, label: g.name })),
     users: (users.data ?? []).map((u) => ({ id: u.id, label: u.username })),
     agents: agentOptions,
+    choicesLoaded:
+      savedPolicy.isSuccess && rooms.isSuccess && users.isSuccess && remoteAgents.isSuccess,
+    // Not every agent here is the viewer's own: one loaded from another
+    // person's credentials on disk, or handed to someone else since, has this
+    // row too.
+    canWiden: savedPolicy.data?.canWiden ?? false,
     unlinkedApps,
     onOpenMessagingApps: () => navigate('server', { serverId }),
     save: async (policy) => {
@@ -124,14 +145,34 @@ export function AddressingPolicyRow({
         log.error('Failed to update addressing policy', { agentId, error: err });
         throw new Error(failureText(err, 'Could not save the addressing policy.'));
       }
-      queryClient.setQueryData(policyKey, policy);
+      const written = queryClient.setQueryData<AgentAddressing>(
+        policyKey,
+        (current) => current && { ...current, policy }
+      );
+      if (written === undefined) await queryClient.invalidateQueries({ queryKey: policyKey });
     },
   };
 
   return (
     <div className="flex flex-col gap-2">
       {showName && <span className="text-sm font-medium">{displayName}</span>}
-      <AddressingPolicySetting saved={saved ?? null} host={host} readOnly={false} />
+      <AddressingPolicySetting
+        saved={savedPolicy.data?.policy ?? null}
+        host={host}
+        readOnly={false}
+        suggestion={suggestion === null ? null : { ok: true, rule: suggestion }}
+        onSuggestionDone={suggestionDone}
+      />
+      {savedPolicy.error && (
+        <span role="alert" className="text-xs text-destructive">
+          {failureText(savedPolicy.error, "Couldn't load who can talk to this agent.")}
+        </span>
+      )}
+      {loadErrors.map((message) => (
+        <span key={message} role="alert" className="text-xs text-destructive">
+          {message}
+        </span>
+      ))}
     </div>
   );
 }

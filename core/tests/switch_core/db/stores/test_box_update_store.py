@@ -1,6 +1,6 @@
 """What Core did about a box's pending image update (`box_update_records`):
-read back, the owner told once however many processes try, the stop
-recorded once, and the record gone with its machine. Against Postgres, on
+read back, the owner told once however many processes try, each stop
+recorded with its wake owed, and the record gone with its machine. Against Postgres, on
 sessions bound to no workspace, as the update sweep runs."""
 
 from __future__ import annotations
@@ -14,8 +14,10 @@ from sqlalchemy import delete, select
 from switch_core.db.models import BoxUpdateRecord as Row
 from switch_core.db.models import CloudMachine, User
 from switch_core.db.stores.box_update_store import (
+    owed_wakes,
     record_notified,
     record_stopped,
+    record_woken,
     update_record,
 )
 from switch_core.tenant_context import no_tenant
@@ -114,19 +116,54 @@ async def test_each_new_image_is_its_own_update(session_factory, machine_id) -> 
             assert (await update_record(session, machine_id, NEXT)).severity == "high"  # type: ignore[union-attr]
 
 
-async def test_the_first_stop_stands(session_factory, machine_id) -> None:  # type: ignore[no-untyped-def]
+async def test_the_latest_stop_owes_a_wake_until_it_is_woken(
+    session_factory, machine_id
+) -> None:  # type: ignore[no-untyped-def]
     later = NOW + timedelta(hours=2)
     with no_tenant():
         async with session_factory() as session:
-            # Not recorded as told: nothing to mark.
-            await record_stopped(session, machine_id, IMAGE, later)
-            assert await update_record(session, machine_id, IMAGE) is None
-            await record_notified(session, machine_id, IMAGE, "critical", NOW, NOW)
-            await record_stopped(session, machine_id, IMAGE, later)
-            await record_stopped(session, machine_id, IMAGE, later + timedelta(hours=1))
+            await record_stopped(session, machine_id, IMAGE, "low", NOW)
             await session.commit()
             record = await update_record(session, machine_id, IMAGE)
-    assert record is not None and record.stopped_at == later
+            assert record is not None
+            assert (record.notified_at, record.stopped_at, record.woken_at) == (
+                None,
+                NOW,
+                None,
+            )
+            assert await owed_wakes(session, IMAGE) == [machine_id]
+            assert await owed_wakes(session, NEXT) == []
+            await record_woken(session, machine_id, IMAGE, NOW + timedelta(minutes=3))
+            await session.commit()
+            assert await owed_wakes(session, IMAGE) == []
+            # Stopped again (a message woke it on the old image): owed again.
+            await record_stopped(session, machine_id, IMAGE, "low", later)
+            await session.commit()
+            record = await update_record(session, machine_id, IMAGE)
+    assert record is not None
+    assert (record.stopped_at, record.woken_at) == (later, None)
+
+
+async def test_a_box_stopped_while_quiet_can_still_be_told_of_the_deadline(
+    session_factory, machine_id
+) -> None:  # type: ignore[no-untyped-def]
+    with no_tenant():
+        async with session_factory() as session:
+            await record_stopped(session, machine_id, IMAGE, "high", NOW)
+            assert await record_notified(
+                session, machine_id, IMAGE, "high", NOW + timedelta(hours=4), NOW
+            )
+            assert not await record_notified(
+                session, machine_id, IMAGE, "high", NOW + timedelta(hours=4), NOW
+            )
+            await session.commit()
+            record = await update_record(session, machine_id, IMAGE)
+    assert record is not None
+    assert (record.notified_at, record.stop_at, record.stopped_at) == (
+        NOW,
+        NOW + timedelta(hours=4),
+        NOW,
+    )
 
 
 async def test_an_unknown_severity_is_refused(session_factory, machine_id) -> None:  # type: ignore[no-untyped-def]
@@ -134,6 +171,8 @@ async def test_an_unknown_severity_is_refused(session_factory, machine_id) -> No
         async with session_factory() as session:
             with pytest.raises(ValueError):
                 await record_notified(session, machine_id, IMAGE, "urgent", NOW, NOW)
+            with pytest.raises(ValueError):
+                await record_stopped(session, machine_id, IMAGE, "medium", NOW)
 
 
 async def test_the_record_goes_with_its_machine(session_factory, machine_id) -> None:  # type: ignore[no-untyped-def]

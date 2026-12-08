@@ -229,6 +229,20 @@ describe('NavigationStore leave guard', () => {
     expect(store.currentViewId).toBe('noServer');
   });
 
+  it('answers whether a navigation went through', async () => {
+    const store = buildStore();
+    await expect(store.tryNavigate('location', { locationId: 'p1' })).resolves.toBe(true);
+    expect(store.currentViewId).toBe('location');
+
+    store.setLeaveGuard(() => Promise.resolve(false));
+    await expect(store.tryNavigate('settings')).resolves.toBe(false);
+    expect(store.currentViewId).toBe('location');
+
+    store.setLeaveGuard(() => Promise.resolve(true));
+    await expect(store.tryNavigate('settings')).resolves.toBe(true);
+    expect(store.currentViewId).toBe('settings');
+  });
+
   it("guards a change to the current view's params, and not to another view's", async () => {
     const store = buildStore();
     store.navigate('location', { locationId: 'p1' });

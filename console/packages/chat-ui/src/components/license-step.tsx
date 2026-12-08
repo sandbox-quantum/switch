@@ -29,14 +29,15 @@ export function useLicenseText(readLicense: () => Promise<LicenseText>): {
 }
 
 /** The license's text, reflowed to the panel's width, in a scrolling panel
- * short enough to keep the accept button in view, fading out at its foot. */
+ * short enough to keep the accept button in view, fading out at its foot.
+ * Drawn in a wide frame (`BuddyFrame`'s `wide`). */
 export function LicensePanel({ text }: { text: string }) {
   return (
     <div className="relative">
       <pre
         tabIndex={0}
         aria-label="License text"
-        className="max-h-[min(290px,40vh)] overflow-y-auto rounded-xl border border-black/10 bg-white px-6 pt-5 pb-12 font-mono text-xs leading-relaxed whitespace-pre-wrap text-neutral-800 emdark:border-white/10 emdark:bg-black/30 emdark:pb-5 emdark:text-neutral-200"
+        className="max-h-[min(560px,58vh)] overflow-y-auto rounded-xl border border-black/10 bg-white px-7 pt-6 pb-12 font-sans text-[13px] leading-relaxed whitespace-pre-wrap text-neutral-800 emdark:border-white/10 emdark:bg-black/30 emdark:pb-5 emdark:text-neutral-200"
       >
         {reflowLicense(text)}
       </pre>

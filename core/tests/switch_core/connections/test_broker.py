@@ -184,6 +184,7 @@ async def _world(
             tool_mode="deny",
             tools=[],
             resources=RESOURCES,
+            chosen_resources={},
             account_id="1001",
             created_by=owner.id,
         )
@@ -555,6 +556,7 @@ class TestChecks:
                 tool_mode="allow",
                 tools=[],
                 resources=RESOURCES,
+                chosen_resources={},
                 account_id="2002",
                 created_by=other.id,
             )
@@ -831,7 +833,7 @@ class TestConnectOnly:
         assert unavailable is not None and unavailable.code == "not_fully_set_up"
         assert (await standing(broker, "github")).server_setup_needed is False
         assert await connectable(broker, "github") is True
-        assert await connectable(broker, "monday") is False
+        assert await connectable(broker, "clickup") is False
         refused = await _refused(broker, session_factory, world.agent.id)
         assert (refused.status_code, refused.code, refused.retryable) == (
             503,
@@ -1163,6 +1165,7 @@ async def _pass_through(
             tool_mode="deny",
             tools=[],
             resources={},
+            chosen_resources={},
             account_id="acct-1",
             created_by=owner.id,
         )
@@ -1244,6 +1247,7 @@ async def _two_pass_through(
                 tool_mode="deny",
                 tools=[],
                 resources={},
+                chosen_resources={},
                 account_id="acct-1",
                 created_by=owner.id,
             )
@@ -2083,6 +2087,7 @@ async def _gated(
             tool_mode="deny",
             tools=[],
             resources={},
+            chosen_resources={},
             account_id="acct-1",
             created_by=world.owner.id,
         )

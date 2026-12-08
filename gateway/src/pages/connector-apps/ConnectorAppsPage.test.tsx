@@ -336,6 +336,7 @@ describe("ConnectorAppsPage", () => {
       redirect_url: `${window.location.origin}/settings/org/connector-apps`,
       organization: "example-org",
       only_owner: true,
+      name_tag: expect.stringMatching(/^[0-9a-f]{6}$/),
     });
     const form = submit.mock.contexts[0] as HTMLFormElement;
     const state = new URL(form.action).searchParams.get("state");

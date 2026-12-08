@@ -1,6 +1,7 @@
 import { RoomRow } from '@switch-console/chat-ui/components/chat-row';
 import { MessagingAppBanner } from '@switch-console/chat-ui/components/messaging-app-banner';
 import { NewRoomRow } from '@switch-console/chat-ui/components/new-room-row';
+import { expectedBuddyName } from '@switch-console/chat-ui/model/buddy';
 import { inAppRooms } from '@switch-console/chat-ui/model/room-apps';
 import {
   byActivity,
@@ -10,6 +11,7 @@ import {
 import { Badge } from '@switch-console/chat-ui/primitives/badge';
 import { SegmentedControl } from '@switch-console/chat-ui/primitives/segmented-control';
 import { SidebarMenuRow } from '@switch-console/chat-ui/primitives/sidebar';
+import { useQuery } from '@tanstack/react-query';
 import { MessageCircle, X } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
 import { useRef, useState } from 'react';
@@ -17,12 +19,14 @@ import { chatsStore } from '@renderer/features/chats/stores/chats';
 import { ManagedAgentList } from '@renderer/features/managed-agents/managed-agent-list';
 import { useManagedAgents } from '@renderer/features/managed-agents/use-managed-agents';
 import { BuddyAvatar } from '@renderer/features/switch-buddy/buddy-avatar';
-import { expectedBuddyName } from '@renderer/features/switch-buddy/buddy-identity';
 import { useBuddyPending } from '@renderer/features/switch-buddy/buddy-pending';
 import { buddyPerson } from '@renderer/features/switch-buddy/buddy-person';
 import { switchServersStore } from '@renderer/features/switch-servers/switch-servers-store';
 import { useListedRoomsInActiveScope } from '@renderer/features/switch-servers/use-listed-rooms';
+import { mayConnectMessagingApp } from '@renderer/features/switch-servers/workspace-admin';
+import { workspacesStore } from '@renderer/features/workspaces/workspaces-store';
 import { useFeatureFlags } from '@renderer/lib/hooks/useFeatureFlags';
+import { rpc } from '@renderer/lib/ipc';
 import { useCurrentViewId } from '@renderer/lib/layout/navigation-provider';
 import { useShowModal } from '@renderer/lib/modal/modal-provider';
 import { appState } from '@renderer/lib/stores/app-state';
@@ -170,6 +174,12 @@ function useHeldPlace(openId: string | null): {
  */
 const RoomList = observer(function RoomList({ rooms: listed }: { rooms: RemoteRoomSummary[] }) {
   const showCreateRoomModal = useShowModal('createRoomModal');
+  const workspaceId = workspacesStore.idOnServerInScope(switchServersStore.activeServerId);
+  const bridges = useQuery({
+    queryKey: ['remote-bridges', workspaceId],
+    queryFn: () => rpc.workspaces.listBridges(workspaceId as string),
+    enabled: workspaceId !== null,
+  });
   const ordered = sidebarOrder(listed);
   const openId = ordered.find((room) => isRoomViewActive(room.id))?.id ?? null;
   const { place, remember } = useHeldPlace(openId);
@@ -178,7 +188,9 @@ const RoomList = observer(function RoomList({ rooms: listed }: { rooms: RemoteRo
   return (
     <div className="flex flex-col gap-[2px]" aria-label="Rooms">
       <MessagingAppBanner
-        onConnect={() => appState.navigation.navigate('settings', { tab: 'messaging-apps' })}
+        canConnect={workspaceId !== null && mayConnectMessagingApp(workspaceId)}
+        connections={bridges.data ?? null}
+        onOpen={() => appState.navigation.navigate('settings', { tab: 'messaging-apps' })}
       />
       <NewRoomRow onCreate={() => showCreateRoomModal({})} />
       {rooms.length === 0 && (

@@ -1,5 +1,6 @@
 import type { DeviceDetail, DeviceNotice, DeviceWords, PlacedAgents } from '../contracts/devices';
 import type { Tone } from '../primitives/tone-pill';
+import { MACHINE_REST_BADGE } from './cloud-machine-state';
 
 /** A short label with its tone, and the sentence behind it for its hover title. */
 export type DeviceBadge = { label: string; tone: Tone; title: string };
@@ -24,7 +25,10 @@ export function deviceState(words: DeviceWords) {
     revoked: 'it was removed',
   };
 
-  /** Whether the machine is connected, with when it connected or when and why it stopped. */
+  /**
+   * Whether the machine is connected, with when it connected or when and why
+   * it stopped. A resting Switch Cloud device says why it rests instead.
+   */
   function machineConnection(machine: DeviceDetail): DeviceBadge {
     const connection = machine.connection;
     if (machine.state === 'revoked')
@@ -42,6 +46,7 @@ export function deviceState(words: DeviceWords) {
         tone: 'ok',
         title: connection ? `Connected since ${when(connection.connectedAt)}.` : 'Connected.',
       };
+    if (machine.rest) return MACHINE_REST_BADGE[machine.rest];
     if (machine.state === 'unknown' || connection === null)
       return {
         label: 'Never connected',
@@ -120,8 +125,8 @@ export function deviceState(words: DeviceWords) {
   }
 
   /**
-   * What needs saying before the details: that it is offline, removed or never
-   * connected, that its controller is behind the release Switch names, and
+   * What needs saying before the details: that it is offline, resting, removed
+   * or never connected, that its controller is behind the release Switch names, and
    * which installed providers cannot run an agent. None for a healthy machine.
    */
   function machineNotices(machine: DeviceDetail): DeviceNotice[] {
@@ -136,7 +141,14 @@ export function deviceState(words: DeviceWords) {
         },
       ];
     const notices: DeviceNotice[] = [];
-    if (machine.state === 'offline')
+    if (machine.state !== 'online' && machine.rest)
+      notices.push({
+        key: 'connection',
+        tone: connection.tone,
+        title: connection.label,
+        body: connection.title,
+      });
+    else if (machine.state === 'offline')
       notices.push({
         key: 'connection',
         tone: 'problem',
@@ -215,15 +227,21 @@ export function platformLabel(platform: DeviceDetail['platform']): string | null
 const KIND_ORDER: Record<string, number> = { 'this-computer': 0, 'ssh-host': 1 };
 const STATE_ORDER: Record<DeviceDetail['state'], number> = {
   online: 0,
-  offline: 1,
-  unknown: 2,
-  revoked: 3,
+  offline: 2,
+  unknown: 3,
+  revoked: 4,
 };
+
+/** Connected first, then resting (it comes back on its own), then offline, never connected, removed. */
+function connectionRank(machine: DeviceDetail): number {
+  return machine.state !== 'online' && machine.rest ? 1 : STATE_ORDER[machine.state];
+}
 
 /**
  * The machines in the order the page lists them, the removed ones apart: this
  * computer first, then its SSH hosts, then the rest, each by whether it is
- * connected and then by name.
+ * connected (a resting Switch Cloud device just after the connected ones)
+ * and then by name.
  */
 export function arrangeMachines<M extends DeviceDetail>(
   machines: M[]
@@ -234,9 +252,7 @@ export function arrangeMachines<M extends DeviceDetail>(
   const rank = (machine: M) => KIND_ORDER[machine.local?.kind ?? ''] ?? 2;
   const sorted = [...machines].sort(
     (a, b) =>
-      rank(a) - rank(b) ||
-      STATE_ORDER[a.state] - STATE_ORDER[b.state] ||
-      a.name.localeCompare(b.name)
+      rank(a) - rank(b) || connectionRank(a) - connectionRank(b) || a.name.localeCompare(b.name)
   );
   return {
     live: sorted.filter((machine) => machine.state !== 'revoked'),
