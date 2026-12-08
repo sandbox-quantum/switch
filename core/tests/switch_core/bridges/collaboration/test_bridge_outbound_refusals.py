@@ -15,7 +15,8 @@ import asyncio
 from types import SimpleNamespace
 from typing import Any
 
-from switch_core.bridges.collaboration.adapter import PlatformRefused
+from switch_core.attachments import ATTACHMENT_GROUP_KEY
+from switch_core.bridges.collaboration.adapter import CardRejectedError, PlatformRefused
 from switch_core.bridges.collaboration.collaboration_core import CollaborationCore
 from switch_core.clients.actor import SystemActor
 from switch_core.clients.admin_messages import (
@@ -29,6 +30,7 @@ from switch_core.clients.admin_messages import (
 )
 from switch_core.transport import InboundMedia, InboundMessage, RoomRef
 from switch_core.transport.types import DownloadResult
+from switch_core.ui_spec import UI_CONTENT_KEY
 from tests.switch_core.bridges.collaboration.outbound_fakes import (
     posting_without_a_database,
 )
@@ -485,3 +487,103 @@ async def test_a_notice_the_room_did_not_get_is_tried_again_next_time() -> None:
     await _relay(core, _event("$2"))
 
     assert len(told) == 1
+
+
+class _GroupAdapter(_Adapter):
+    async def send_attachments(
+        self, channel_id: str, sender_name: str, files: list[Any], **_kw: Any
+    ) -> str | None:
+        self.sent.append(",".join(f.filename for f in files))
+        return await self._next(f"post-{len(self.sent)}")
+
+
+def _group_file(index: int) -> InboundMedia:
+    return InboundMedia(
+        room_id=_ROOM,
+        event_id=f"$f{index}",
+        sender=_AGENT,
+        timestamp=1700000000000 + index,
+        content={
+            "filename": f"f{index}.md",
+            "info": {"mimetype": "text/markdown"},
+            ATTACHMENT_GROUP_KEY: {"id": "g1", "index": index, "total": 2},
+        },
+        body=f"f{index}.md",
+        sender_name="scout",
+        uri=f"mxc://x/{index}",
+    )
+
+
+async def _relay_group(
+    refusal: PlatformRefused,
+) -> tuple[_GroupAdapter, list[tuple[str, str | None]], list[dict[str, Any]]]:
+    adapter = _GroupAdapter()
+    adapter.outcomes = [refusal]
+    core, _recorded, settled, told = _bridge(adapter)
+    core._outbound_groups = {}  # type: ignore[assignment]
+    core._outbound_group_timers = {}  # type: ignore[assignment]
+
+    async def downloaded(uri: str) -> DownloadResult:
+        return DownloadResult(body=b"x")
+
+    client = SimpleNamespace(
+        running=True,
+        transport=SimpleNamespace(
+            download_media=downloaded, held_back_released=lambda room_id: None
+        ),
+    )
+    for index in (0, 1):
+        await core.handle_outbound_media(RoomRef(_ROOM), _group_file(index), client)  # type: ignore[arg-type]
+    return adapter, settled, told
+
+
+async def test_a_refused_multi_file_post_is_told_under_its_first_file() -> None:
+    adapter, settled, told = await _relay_group(_PRIVATE)
+
+    assert adapter.sent == ["f0.md,f1.md"]
+    assert settled == [("$f0", None)]
+    [notice] = told
+    assert notice["thread_root_id"] == "$f0"
+    assert notice["extra_content"][RELAY_FAILED_ABOUT_KEY] == "agent-scout"
+
+
+async def test_a_refused_multi_file_post_in_a_channel_that_takes_posts_gets_a_stand_in() -> (
+    None
+):
+    _adapter, settled, told = await _relay_group(_TOO_LARGE)
+
+    assert settled == [("$f0", "stand-in-1")]
+    assert len(told) == 1
+
+
+class _CardAdapter(_Adapter):
+    def __init__(self) -> None:
+        super().__init__()
+        self.card_outcomes: list[Exception | None] = []
+
+    async def send_ui_message(self, *_args: Any, **_kw: Any) -> str | None:
+        outcome = self.card_outcomes.pop(0) if self.card_outcomes else None
+        if outcome is not None:
+            raise outcome
+        return "card-ref"
+
+
+_CARD = {
+    "root": "c",
+    "elements": {"c": {"type": "Card", "props": {"title": "Status"}, "children": []}},
+}
+
+
+async def test_a_card_refused_again_after_one_got_through_is_told_again() -> None:
+    adapter = _CardAdapter()
+    adapter.card_outcomes = [
+        CardRejectedError("bad card"),
+        None,
+        CardRejectedError("bad card"),
+    ]
+    core, _recorded, _settled, told = _bridge(adapter)
+
+    for event_id in ("$c1", "$c2", "$c3"):
+        await _relay(core, _event(event_id, content={UI_CONTENT_KEY: _CARD}))
+
+    assert [t["thread_root_id"] for t in told] == ["$c1", "$c3"]

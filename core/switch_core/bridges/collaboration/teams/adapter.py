@@ -1386,6 +1386,10 @@ class TeamsAdapter(PlatformAdapter):
         # answer sent after a restart is addressed as a reply to it, which
         # Teams does not take.
         self._targeted: OrderedDict[str, _TargetedRequest] = OrderedDict()
+        # Targeted messages whose answer Teams would not take privately, so it
+        # went to everyone under a line naming who asked: that public answer
+        # already tells the room what a command changed.
+        self._answered_in_public: set[str] = set()
         # Teams message id -> the words last reported as its edit, so an edit
         # heard on both paths, or a reaction to an edited message, is reported
         # once.
@@ -2548,7 +2552,7 @@ class TeamsAdapter(PlatformAdapter):
         targeted = self._targeted.get(thread_root_id) if thread_root_id else None
         if thread_root_id is not None and targeted is not None:
             return await self._answer_privately(
-                connector, thread_root_id, targeted, activity, tell_room=None
+                connector, thread_root_id, targeted, activity
             )
         service_url, addressed = self._reply_address(channel_id, thread_root_id)
         try:
@@ -2623,7 +2627,11 @@ class TeamsAdapter(PlatformAdapter):
             answered = await self._send_parts(
                 self._connector, channel_id, thread_root_id, body, self._admin_activity
             )
-            if tell_room is not None:
+            # Answered for everyone already, where Teams refused the private
+            # answer: telling the room again would say it twice.
+            public = thread_root_id in self._answered_in_public
+            self._answered_in_public.discard(thread_root_id)
+            if tell_room is not None and not public:
                 await self._tell_room(self._connector, targeted, tell_room)
             return answered
         thread_root_id = await self._post_to_answer_in(channel_id, thread_root_id)
@@ -2654,18 +2662,17 @@ class TeamsAdapter(PlatformAdapter):
         targeted_id: str,
         request: _TargetedRequest,
         activity: dict[str, Any],
-        *,
-        tell_room: dict[str, Any] | None,
     ) -> str:
         """Answer a targeted message with one only its sender sees.
 
         Teams takes no reply to a targeted message, so the answer goes to the
         conversation it came in, marked as answering it (`targetedMessageInfo`,
-        which shows their request above the answer), and `tell_room`, where
-        given, to everyone in the post it sat in, or in a post of its own.
+        which shows their request above the answer).
 
         Where Teams refuses the private answer it is posted for everyone,
-        under a line naming who asked, so it is not lost. Microsoft's guide
+        under a line naming who asked, so it is not lost, and noted
+        (`_answered_in_public`) so the room is not told what changed a second
+        time. Microsoft's guide
         suggests a one-to-one chat instead; this keeps the answer in the
         conversation the command was picked in, where the person is looking.
         """
@@ -2704,15 +2711,15 @@ class TeamsAdapter(PlatformAdapter):
             line = f"For {request.sender_name}, who{asked}:"
             # One post, so a retry of it (a 429 waited out by the caller)
             # never repeats a line that already went.
-            return await self._relay(
+            posted = await self._relay(
                 connector,
                 request.channel_id,
                 request.root_id,
                 self._with_preamble(activity, line),
             )
+            self._answered_in_public.add(targeted_id)
+            return posted
         self._sent[msg_id] = (request.service_url, request.conversation_id)
-        if tell_room is not None:
-            await self._tell_room(connector, request, tell_room)
         return msg_id
 
     def _with_preamble(self, activity: dict[str, Any], line: str) -> dict[str, Any]:

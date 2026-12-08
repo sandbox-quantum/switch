@@ -450,3 +450,29 @@ def test_a_refused_private_card_is_posted_under_a_line_naming_who_asked() -> Non
     body = public["attachments"][0]["content"]["body"]
     assert body[0]["text"].startswith("For Ada Lovelace, who used")
     assert [e["type"] for e in body[1:]] == ["TextBlock", "CodeBlock"]
+
+
+def test_a_room_change_whose_private_answer_is_refused_is_said_in_public_once() -> None:
+    """The public answer already names who ran the command; the room is not
+    told what changed a second time."""
+    adapter, connector, _ = _adapter(_Connector(refuse_targeted=True))
+    _run(
+        adapter._dispatch_activity(
+            _channel_activity("601", "invite-agent @helper", targeted=True)
+        )
+    )
+
+    _run(
+        adapter.admin_message(
+            _CHANNEL,
+            "Added **helper** to this room.",
+            "601",
+            message_type=AdminMessageType.ROOM_CHANGE,
+        )
+    )
+
+    public = [a["text"] for _, a in connector.new_posts] + [
+        a["text"] for _, a in connector.replies
+    ]
+    assert len(public) == 1, public
+    assert public[0].startswith("For Ada Lovelace, who used")
