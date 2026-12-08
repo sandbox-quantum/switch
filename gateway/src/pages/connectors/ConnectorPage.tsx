@@ -288,7 +288,10 @@ export default function ConnectorPage() {
         new Map(listed.map((entry) => [entry.id, { type: entry.connector_type, iconUrl: entry.icon_url ?? null }])),
       );
       setListsLoaded(true);
+      // What GitHub reaches is read only while connected: after a disconnect
+      // the last reading is dropped rather than shown as still true.
       if (connectorId === "github" && found.status === "active") readGitHub();
+      else setGitHub(null);
       setError(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -632,7 +635,7 @@ export default function ConnectorPage() {
         note={null}
         more={
           <>
-            {githubThroughApp(connection) && github?.status === "connected" && (
+            {githubThroughApp(connection) && connection.status === "active" && github?.status === "connected" && (
               <ConnectorReach
                 summary={reachSummary(github.installations)}
                 note={

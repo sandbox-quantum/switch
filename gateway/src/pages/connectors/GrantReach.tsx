@@ -62,6 +62,11 @@ export function missingReasonLine(reason: MissingReason | null, owner: string): 
   }
 }
 
+/** What dropping a repository from a grant means, asked before it is done. */
+export function dropNote(agentName: string, repository: string): string {
+  return `Drop ${repository} from ${agentName}'s grant? Switch stops looking for it. To give it back, grant it to ${agentName} again.`;
+}
+
 /** What to do about a missing repository on GitHub, where there is a page for it. */
 export function fixLabel(reason: MissingReason | null): string | null {
   if (reason === "app_not_installed") return "Install on GitHub";
@@ -176,6 +181,8 @@ export function FixAccessDialog({
   const [busy, setBusy] = useState(false);
   const [checking, setChecking] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // The repository whose Drop waits on a second press.
+  const [dropping, setDropping] = useState<number | null>(null);
   // The page reads itself again on a change, handing a new callback: the
   // latest one is called, and checking doesn't start over for it.
   const changed = useRef(onChanged);
@@ -209,6 +216,7 @@ export function FixAccessDialog({
     setError(null);
     try {
       const { grant: dropped } = await dropServiceGrantRepositories(agentId, grant.service, [repository.id]);
+      setDropping(null);
       setCurrent(dropped);
       changed.current(dropped);
     } catch (err) {
@@ -267,16 +275,36 @@ export function FixAccessDialog({
                       Reconnect and authorize
                     </Button>
                   )}
-                  <Button
-                    size="small"
-                    color="error"
-                    disabled={busy || total <= 1}
-                    title={total <= 1 ? "A grant keeps at least one repository: remove the grant instead." : undefined}
-                    onClick={() => void drop(repository)}
-                  >
-                    Drop
-                  </Button>
+                  {dropping !== repository.id && (
+                    <Button
+                      size="small"
+                      color="error"
+                      disabled={busy || total <= 1}
+                      title={total <= 1 ? "A grant keeps at least one repository: remove the grant instead." : undefined}
+                      onClick={() => setDropping(repository.id)}
+                    >
+                      Drop
+                    </Button>
+                  )}
                 </Stack>
+                {dropping === repository.id && (
+                  <Alert
+                    severity="warning"
+                    sx={{ mt: 1 }}
+                    action={
+                      <Stack direction="row" spacing={0.5}>
+                        <Button size="small" color="inherit" disabled={busy} onClick={() => setDropping(null)}>
+                          Keep
+                        </Button>
+                        <Button size="small" color="error" disabled={busy} onClick={() => void drop(repository)}>
+                          Drop it
+                        </Button>
+                      </Stack>
+                    }
+                  >
+                    {dropNote(agentName, repositoryLabel(repository))}
+                  </Alert>
+                )}
               </Box>
             );
           })}

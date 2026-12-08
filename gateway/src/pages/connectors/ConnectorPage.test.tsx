@@ -701,6 +701,12 @@ describe("a connector's page", () => {
       "https://github.com/organizations/example-org/settings/installations/7",
     );
     fireEvent.click(within(missing).getByRole("button", { name: "Drop" }));
+    // Asked first, naming how to get it back.
+    expect(missing.textContent).toContain(
+      "Drop example-org/gone from builder's grant? Switch stops looking for it. To give it back, grant it to builder again.",
+    );
+    expect(calls.some((c) => c.path === "/agents/a1/service-grants/github/drop")).toBe(false);
+    fireEvent.click(within(missing).getByRole("button", { name: "Drop it" }));
     await waitFor(() =>
       expect(calls.find((c) => c.path === "/agents/a1/service-grants/github/drop")?.body).toEqual({
         repository_ids: [72],
@@ -807,6 +813,42 @@ describe("a connector's page", () => {
     await waitFor(() =>
       expect(calls.map((c) => `${c.method} ${c.path}`)).toContain("DELETE /service-connections/example"),
     );
+  });
+
+  it("stops saying what GitHub reaches once it is disconnected", async () => {
+    signedIn();
+    const connected = serviceConnection({
+      slug: "github",
+      name: "GitHub",
+      pass_through: false,
+      status: "active",
+      consent: "write",
+      can_revoke: true,
+    });
+    let gone = false;
+    server(connected, [], null, {
+      "GET /service-connections": () => ({
+        connections: [gone ? { ...connected, status: "not_connected", can_revoke: false } : connected],
+      }),
+      "GET /provider-connections/github": {
+        status: "connected",
+        method: "oauth",
+        login: "ada-gh",
+        install_url: null,
+        sso_hidden_organizations: [],
+        installations: [{ id: 7, account: "example-org", repositories: [{ id: 70, name: "example-org/project" }] }],
+      },
+      "DELETE /service-connections/github": () => {
+        gone = true;
+        return { warning: null };
+      },
+    });
+    renderPage("github");
+
+    expect(await screen.findByText(/example-org/)).toBeTruthy();
+    fireEvent.click(await screen.findByRole("button", { name: "Disconnect" }));
+    fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Disconnect" }));
+    await waitFor(() => expect(screen.queryByText(/example-org/)).toBeNull());
   });
 
   it("says a pasted token keeps working after disconnecting, and shows why it was not revoked", async () => {
