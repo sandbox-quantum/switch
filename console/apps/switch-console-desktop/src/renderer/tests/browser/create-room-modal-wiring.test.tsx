@@ -192,7 +192,7 @@ const channelIdInput = (host: HTMLElement) =>
   host.querySelector<HTMLInputElement>('input[aria-label="Channel id"]');
 const participants = (host: HTMLElement) =>
   host.querySelector<HTMLInputElement>('#new-room-participants')!;
-const options = (host: HTMLElement) =>
+const options = (_host: HTMLElement) =>
   [...document.querySelectorAll('[role="option"]')].map((each) => each.textContent ?? '');
 
 async function pick(host: HTMLElement, query: string) {
