@@ -199,7 +199,9 @@ describe('a rule a link suggests', () => {
     users: [],
     usernames: ['alice'],
     agents: ['agent-a'],
+    anyone: false,
     rooms: ['r1'],
+    roomGroups: [],
   };
   const RULE = {
     rooms: ['r1'],
@@ -302,7 +304,14 @@ describe('a rule a link suggests', () => {
     const done = suggesting(save, {
       suggestion: {
         ok: true,
-        rule: { users: ['ext-9'], usernames: ['bob'], agents: [], rooms: [] },
+        rule: {
+          users: ['ext-9'],
+          usernames: ['bob'],
+          agents: [],
+          rooms: [],
+          anyone: false,
+          roomGroups: [],
+        },
       },
     });
     const alert = screen.getByRole('alert');

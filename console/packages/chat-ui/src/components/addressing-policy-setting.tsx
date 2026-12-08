@@ -197,7 +197,13 @@ function SuggestionDraft({
   onSave: () => void;
   onDiscard: () => void;
 }) {
-  const where = suggestion.rooms.length > 0 ? `in ${listWords(suggestion.rooms)}` : 'in any room';
+  const where =
+    suggestion.rooms.length > 0
+      ? `in ${listWords(suggestion.rooms)}`
+      : suggestion.roomGroups.length > 0
+        ? `in the rooms of ${listWords(suggestion.roomGroups)}`
+        : 'in any room';
+  const who = suggestion.subjects.length > 0 ? listWords(suggestion.subjects) : 'anyone';
   return (
     <div
       role="region"
@@ -207,7 +213,7 @@ function SuggestionDraft({
       <span>
         {edited
           ? 'You changed the suggested rules below. Nothing changes until you save.'
-          : `This link suggests letting ${listWords(suggestion.subjects)} talk to it ${where}. Nothing changes until you save.`}
+          : `This link suggests letting ${who} talk to it ${where}. Nothing changes until you save.`}
       </span>
       <div className="flex gap-2">
         <Button size="sm" disabled={saving || !canSave} onClick={onSave}>

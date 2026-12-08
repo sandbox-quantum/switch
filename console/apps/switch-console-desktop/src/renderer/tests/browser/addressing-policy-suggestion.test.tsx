@@ -53,7 +53,14 @@ import { suggestRule, takeSuggestedRule } from '@renderer/features/managed-agent
 import { appState } from '@renderer/lib/stores/app-state';
 
 const SAVED = ownerOnlyPolicy();
-const SUGGESTION = { users: [], usernames: ['alice'], agents: [], rooms: [] };
+const SUGGESTION = {
+  users: [],
+  usernames: ['alice'],
+  agents: [],
+  rooms: [],
+  anyone: false,
+  roomGroups: [],
+};
 
 let host: HTMLDivElement;
 let root: Root;

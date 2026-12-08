@@ -281,7 +281,14 @@ describe('openConsoleLink', () => {
     expect(suggestRule).toHaveBeenCalledWith(
       'srv-1',
       'a-1',
-      { users: [], usernames: ['sam'], agents: ['b-2'], rooms: ['r-1'] },
+      {
+        users: [],
+        usernames: ['sam'],
+        agents: ['b-2'],
+        rooms: ['r-1'],
+        anyone: false,
+        roomGroups: [],
+      },
       navigation
     );
     expect(navigate).toHaveBeenCalledWith('managedAgent', {

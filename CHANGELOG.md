@@ -53,6 +53,17 @@ version of their own to them without also giving them a release of their own.
 ### [Unreleased]
 
 #### Added
+- **Agents build the link that suggests who may talk to an agent, and it can
+  say anyone in a room or a room group.** A new tool, `suggest_agent_rule`,
+  takes the agent's name, who to let in (people, agents, or anyone) and where
+  (rooms or room groups), and returns the link that opens the agent's settings
+  with that rule as a draft for its owner to save. It refuses, with the reason,
+  a rule that says nobody, anyone in every room, or an agent, room or group
+  that does not exist, where a link written by hand opened nothing. The link
+  gains `allow_anyone=1` and `in_group`; a Switch Console from before this
+  refuses a link that uses them rather than opening a different rule. Every
+  agent's Switch skill and switch-buddy's guide use the tool, and say the link
+  opens in the web dashboard as well as Switch Console.
 - **Marketo connector.** Connect Marketo with a LaunchPoint custom service's
   client ID and secret and the instance's Munchkin ID. Switch checks them with
   Marketo, stores them encrypted, and hands them to each granted agent's session
@@ -879,6 +890,8 @@ version of their own to them without also giving them a release of their own.
   already refuse it.
 
 #### Fixed
+- **The dashboard's Create room button is the same size as Create template.**
+  It was drawn smaller than the other pages' header buttons.
 - **A GitHub grant follows its owner to another GitHub App, repository by
   repository.** A grant now keeps every repository its owner chose, apart
   from where it is placed: the installation of the App in use that reaches

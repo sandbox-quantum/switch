@@ -16,7 +16,7 @@ const navigation = makeAutoObservable({
 });
 
 function rule(...agents: string[]): RuleSuggestion {
-  return { users: [], usernames: [], agents, rooms: [] };
+  return { users: [], usernames: [], agents, rooms: [], anyone: false, roomGroups: [] };
 }
 
 function openSettings(agentId: string): void {

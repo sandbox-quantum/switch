@@ -515,14 +515,6 @@ def test_switch_buddy_links_console_pages_rather_than_web_dashboard_addresses():
     assert "services[].url` from `get_my_context`" not in text
 
 
-def test_switch_buddy_never_suggests_a_rule_that_names_nobody():
-    """A suggested-rule link that names no person or agent opens nothing, so
-    "anyone in this room" goes through the "Anyone" setting instead."""
-    text = _buddy_and_playbook_words()
-    assert "A suggested rule must name at least one person or agent" in text
-    assert 'point them to "Anyone" in "Who can talk to your agent"' in text
-
-
 def test_switch_buddy_carries_on_without_its_playbook():
     """The playbook may be unreachable or lack a section: that must pause only
     what needs the detail, never basic onboarding."""
