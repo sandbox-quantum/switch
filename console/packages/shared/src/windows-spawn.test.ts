@@ -167,14 +167,26 @@ describe('resolveWindowsCommandPath', () => {
     ).toBe('C:\\repo\\scripts\\build.CMD');
   });
 
-  it('returns null when the command already has an extension', () => {
+  it('resolves a bare command that already has an extension on PATH without searching cwd', () => {
+    const repoOnly = existsIn(['C:\\repo\\npm.cmd']);
     expect(
       resolveWindowsCommandPath({
         command: 'npm.cmd',
+        cwd: 'C:\\repo',
         env: WINDOWS_ENV,
-        fileExists: () => true,
+        fileExists: repoOnly,
       })
     ).toBeNull();
+
+    const repoAndPath = existsIn(['C:\\repo\\npm.cmd', 'C:\\Program Files\\nodejs\\npm.cmd']);
+    expect(
+      resolveWindowsCommandPath({
+        command: 'npm.cmd',
+        cwd: 'C:\\repo',
+        env: WINDOWS_ENV,
+        fileExists: repoAndPath,
+      })
+    ).toBe('C:\\Program Files\\nodejs\\npm.cmd');
   });
 });
 
@@ -211,6 +223,40 @@ describe('resolveExecFileSpawn', () => {
       '"C:\\Program^ Files\\nodejs\\npm.CMD ^^^"root^^^" ^^^"-g^^^""',
     ]);
     expect(spawn.windowsVerbatimArguments).toBe(true);
+  });
+
+  it('resolves a bare .cmd command on PATH instead of letting cmd.exe search cwd', () => {
+    const spawn = resolveExecFileSpawn({
+      command: 'npm.cmd',
+      args: ['root', '-g'],
+      platform: 'win32',
+      cwd: 'C:\\repo',
+      env: WINDOWS_ENV,
+      fileExists: existsIn(['C:\\repo\\npm.cmd', 'C:\\Program Files\\nodejs\\npm.cmd']),
+    });
+
+    expect(spawn.command).toBe('C:\\Windows\\System32\\cmd.exe');
+    expect(spawn.args).toEqual([
+      '/d',
+      '/s',
+      '/c',
+      '"C:\\Program^ Files\\nodejs\\npm.cmd ^^^"root^^^" ^^^"-g^^^""',
+    ]);
+    expect(spawn.windowsVerbatimArguments).toBe(true);
+
+    const unresolvedRepoOnly = resolveExecFileSpawn({
+      command: 'npm.cmd',
+      args: ['root', '-g'],
+      platform: 'win32',
+      cwd: 'C:\\repo',
+      env: WINDOWS_ENV,
+      fileExists: existsIn(['C:\\repo\\npm.cmd']),
+    });
+    expect(unresolvedRepoOnly).toEqual({
+      command: 'npm.cmd',
+      args: ['root', '-g'],
+      windowsVerbatimArguments: false,
+    });
   });
 
   it('spawns a resolved .exe directly', () => {
