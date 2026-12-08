@@ -215,3 +215,33 @@ def test_backing_up_into_deep_unclosed_tags_degrades_within_cap() -> None:
     assert all(_tags_balanced(c) for c in chunks)
     assert _visible("".join(chunks)) == _visible(body)
 
+
+def test_a_cut_never_lands_on_a_newline_inside_a_tag() -> None:
+    body = "a" * 3000 + '<a\nhref="https://example.com">' + "b" * 2000 + "</a>"
+
+    cut = safe_split(body, MAX_MESSAGE)
+    chunks = chunk_message(body)
+
+    assert cut == MAX_MESSAGE
+    assert len(chunks) == 2
+    assert all(len(c) <= MAX_MESSAGE for c in chunks)
+    assert all(_tags_balanced(c) for c in chunks)
+    assert not any(c.endswith("<a") for c in chunks)
+    assert _visible("".join(chunks)) == _visible(body)
+
+
+def test_safe_split_skips_tag_newline_to_earlier_line_break() -> None:
+    body = (
+        "a" * 2500
+        + "\n"
+        + "a" * 500
+        + '<a\nhref="https://example.com">'
+        + "b" * 2000
+        + "</a>"
+    )
+
+    cut = safe_split(body, MAX_MESSAGE)
+
+    assert cut == 2500
+
+

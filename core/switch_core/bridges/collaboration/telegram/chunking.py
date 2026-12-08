@@ -63,8 +63,12 @@ def safe_split(text: str, limit: int) -> int:
         if entity is not None and entity.end() > cut:
             cut = amp
     newline = text.rfind("\n", 0, cut)
-    if newline > cut // 2:
-        cut = newline
+    while newline > cut // 2:
+        tag_open = text.rfind("<", 0, newline)
+        if tag_open <= text.rfind(">", 0, newline):
+            cut = newline
+            break
+        newline = text.rfind("\n", 0, tag_open)
     return max(cut, 1)
 
 
