@@ -3,16 +3,20 @@ from __future__ import annotations
 import re
 import time
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from switch_core.deeplinks import (
+    _RULE_ANYONE,
+    _RULE_GROUP,
     _RULE_MAX_PER_KEY,
     _RULE_ROOM,
     _RULE_SUBJECTS,
     _RULE_USERNAME_MAX,
     CONSOLE_PAGES,
     DEEPLINK_REDIRECT_PATH,
+    agent_rule_link,
     deeplink_for_platform,
     gateway_query_to_switchdash,
     gateway_url_is_loopback,
@@ -259,10 +263,20 @@ class TestConsoleCatalogue:
         params = re.search(r"export const RULE_SUGGESTION_PARAMS = \{([^}]*)\}", source)
         assert params is not None
         assert sorted(re.findall(r"'([a-z_]+)'", params.group(1))) == sorted(
-            [*_RULE_SUBJECTS, _RULE_ROOM]
+            [*_RULE_SUBJECTS, _RULE_ROOM, _RULE_GROUP, _RULE_ANYONE]
         )
         assert _console_number(source, "RULE_MAX_PER_KEY") == _RULE_MAX_PER_KEY
         assert _console_number(source, "USERNAME_MAX") == _RULE_USERNAME_MAX
+
+
+_NOBODY: dict[str, Any] = {
+    "users": [],
+    "usernames": [],
+    "agents": [],
+    "anyone": False,
+    "rooms": [],
+    "room_groups": [],
+}
 
 
 class TestParseConsoleLink:
@@ -315,6 +329,81 @@ class TestParseConsoleLink:
         self, query: str
     ) -> None:
         assert parse_console_link(f"switchdash://open/agent-rule/a-1?{query}") is None
+
+    @pytest.mark.parametrize(
+        "query",
+        ["allow_anyone=1&in_room=r-1", "allow_anyone=1&in_group=g-1&in_group=g-2"],
+    )
+    def test_reads_a_rule_for_anyone_in_some_rooms_or_room_groups(
+        self, query: str
+    ) -> None:
+        link = parse_console_link(f"switchdash://open/agent-rule/a-1?{query}")
+        assert link is not None
+        assert link.page == "agent-rule"
+
+    @pytest.mark.parametrize(
+        "query",
+        [
+            "allow_anyone=1",
+            "allow_anyone=yes&in_room=r-1",
+            "allow_anyone=1&allow_anyone=1&in_room=r-1",
+            "allow_anyone=1&allow_agent=b&in_room=r-1",
+            "allow_agent=b&in_room=r-1&in_group=g-1",
+            "in_group=g-1",
+            "allow_agent=b&in_group=%3Cg%3E",
+        ],
+    )
+    def test_refuses_anyone_everywhere_and_rooms_mixed_with_groups(
+        self, query: str
+    ) -> None:
+        assert parse_console_link(f"switchdash://open/agent-rule/a-1?{query}") is None
+
+    def test_a_built_rule_link_is_one_the_parser_reads(self) -> None:
+        link = agent_rule_link(
+            "a-1",
+            **{
+                **_NOBODY,
+                "users": ["x-1"],
+                "usernames": ["sam lee)"],
+                "agents": ["b-2"],
+                "rooms": ["r-1"],
+            },
+        )
+        assert link.switchdash_url == (
+            "switchdash://open/agent-rule/a-1"
+            "?allow_user=x-1&allow_username=sam%20lee%29&allow_agent=b-2&in_room=r-1"
+        )
+        assert parse_console_link(link.switchdash_url) == link
+
+    def test_a_built_rule_for_anyone_in_room_groups_is_one_the_parser_reads(
+        self,
+    ) -> None:
+        link = agent_rule_link(
+            "a-1", **{**_NOBODY, "anyone": True, "room_groups": ["g-1"]}
+        )
+        assert link.switchdash_url == (
+            "switchdash://open/agent-rule/a-1?allow_anyone=1&in_group=g-1"
+        )
+        assert parse_console_link(link.switchdash_url) == link
+
+    @pytest.mark.parametrize(
+        ("kwargs", "problem"),
+        [
+            ({}, "names nobody"),
+            ({"rooms": ["r-1"]}, "names nobody"),
+            ({"anyone": True}, "needs the rooms or room groups"),
+            ({"anyone": True, "agents": ["b"], "rooms": ["r"]}, "cannot also name"),
+            ({"agents": ["b"], "rooms": ["r"], "room_groups": ["g"]}, "not both"),
+            ({"usernames": ["x" * 201]}, "not a chat username"),
+            ({"agents": ["<x>"]}, "not an id"),
+            ({"agents": ["a"] * 21}, "more than 20"),
+        ],
+    )
+    def test_a_rule_the_parser_would_refuse_is_not_built(
+        self, kwargs: dict[str, Any], problem: str
+    ) -> None:
+        with pytest.raises(ValueError, match=problem):
+            agent_rule_link("a-1", **{**_NOBODY, **kwargs})
 
     def test_reads_a_page_whose_name_has_a_slash(self) -> None:
         link = parse_console_link("switchdash://open/messaging-apps/connect")

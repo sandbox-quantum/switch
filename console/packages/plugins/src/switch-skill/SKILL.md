@@ -411,6 +411,15 @@ you get back from `send_targeted_message` is `not_permitted` in that agent's
 than sending again. Commands are covered too, so `!reset` on a restricted
 agent is declined the same way.
 
+**Letting more people or agents in.** Only an agent's owner can widen who may
+address it. When someone asks, call `suggest_agent_rule` with the agent's name
+and who to let in: `user_names` (chat usernames) and `agent_names`, or
+`anyone=true`. Say where with `room_ids` or `room_groups`, not both; neither
+means every room, which `anyone` cannot have. Post the `link` it returns as a
+Markdown link: it opens the agent's settings, in Switch Console or the web
+dashboard, with the rule as a draft its owner saves. Never write such a link
+by hand.
+
 ## Switch Trust guardrails
 
 An organization may run every message in its workspaces through **Switch
@@ -1597,6 +1606,7 @@ Every Switch tool you call in normal operation, one line each.
   address it.
 - `update_agent_detail` — change an agent you own; turning bypass or auto mode on, a new folder, machine or provider, wider addressing, or new instructions for an agent with bypass waits for your owner to confirm.
 - `request_agent_deletion` — ask for an agent to be deleted; a person confirms.
+- `suggest_agent_rule` — a link for an agent's owner to let named people or agents, or anyone in some rooms, talk to it.
 - `list_machines` — your owner's machines, where agent management runs.
 - `get_advanced_config` — the advanced settings an agent of a provider can carry.
 - `create_agent` — create an agent for your owner on one of their machines. Confirm with the user first; bypass or a folder of its own waits for your owner to confirm.
