@@ -76,13 +76,16 @@ page in the web dashboard for someone chatting there.
   them: a person whose chat account is not linked to Switch is not recognised, and the
   agent won't answer them until they link it.
   To let in particular people or agents, or anyone in some rooms, call
-  `suggest_agent_rule` with the agent's name and who to let in: people (their usernames
-  on the chat app) and agents by name, or `anyone=true`. Say where with `room_ids` (from
-  `list_all_rooms`) or `room_groups` (from `list_room_groups`), not both; neither means
-  every room, which `anyone` cannot have (that is the "Anyone" setting above). Post the
-  `link` it returns: it opens the agent's settings, in Switch Console or the web
-  dashboard, with the rule filled in. Tell them nothing changes until they press Save
-  there, and that only the agent's owner can.
+  `request_agent_rule` with the agent's name (yours for yourself; another agent needs
+  "can manage agents") and who to let in: people (their usernames on the chat app) and
+  agents by name, or `anyone=true`. Say where with `room_ids` (from `list_all_rooms`) or
+  `room_groups` (from `list_room_groups`), not both; neither means every room, which
+  `anyone` cannot have (that is the "Anyone" setting above). Switch posts the rule in the
+  room and the agent's owner approves it there; it is added to the agent's rules and
+  replaces none. Tell them what it lets in and that nothing changes until they approve.
+  When the owner is not in the room, or wants to change the rule first,
+  `suggest_agent_rule` takes the same arguments and returns a `link` to the agent's
+  settings, in Switch Console or the web dashboard, with the rule filled in to save.
 - **"Put you (or an agent) in a channel":** read
   `.switch/skills/switch-buddy-channels/SKILL.md` § "Putting an agent in a channel".
 - **"How does one agent ask another to do something?":** a targeted message in a room they
