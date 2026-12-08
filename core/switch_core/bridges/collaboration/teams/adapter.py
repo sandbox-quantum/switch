@@ -2151,7 +2151,10 @@ class TeamsAdapter(PlatformAdapter):
         return f"✅ {self.escape_label_for_body(name)} chose {self._card_text(label)}"
 
     def _card_text(self, text: str) -> str:
-        """Card text with any `<at>` tag broken, so it renders as text."""
+        """Card text with its links to Switch Console pages made openable,
+        since Teams strips a link on any other scheme, and any `<at>` tag
+        broken, so it renders as text."""
+        text = self.with_openable_console_links(text)
         return self.defuse_mass_mentions(text.replace("<", "<" + _ZERO_WIDTH_SPACE))
 
     async def settle_card_press(

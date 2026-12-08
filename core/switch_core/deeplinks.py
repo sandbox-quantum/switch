@@ -166,6 +166,12 @@ def gateway_query_to_switchdash(query: str) -> str:
 # the https form a chat platform can make clickable.
 CONSOLE_LINK_REDIRECT_PATH = "/deeplink/open"
 
+# The web dashboard's page for a Console link, `/open/<page>?…`, which opens
+# the page on the web that does the same job (`gateway/src/routes/
+# OpenConsoleLink.tsx`). `CONSOLE_LINK_REDIRECT_PATH` sends a browser there on
+# a server with a dashboard.
+DASHBOARD_CONSOLE_LINK_PATH = "/open"
+
 # Where someone without Switch Console is sent to get it.
 GET_SWITCH_CONSOLE_URL = (
     "https://docs.switchagents.ai/flintai/switch/getting-started/install-switch-console"
@@ -319,6 +325,11 @@ class ConsoleLink:
         base = gateway_public_url.rstrip("/")
         return f"{base}{CONSOLE_LINK_REDIRECT_PATH}/{self.path}{suffix}"
 
+    def dashboard_url(self, dashboard_base_url: str) -> str:
+        suffix = f"?{self.query}" if self.query else ""
+        base = dashboard_base_url.rstrip("/")
+        return f"{base}{DASHBOARD_CONSOLE_LINK_PATH}/{self.path}{suffix}"
+
 
 def rule_suggestion_problem(params: Mapping[str, list[str]]) -> str | None:
     """Why an `agent-rule` query is not a rule Switch reads, in a sentence a
@@ -435,42 +446,73 @@ def parse_console_link(url: str) -> ConsoleLink | None:
     return parse_console_link_path(parts.path, parts.query)
 
 
-# A Markdown link to a Console page, and the code spans no link is read inside.
-_CONSOLE_MARKDOWN_LINK = re.compile(
+# A link to a Console page, and the code spans no link is read inside: a
+# Markdown link, an autolink (`<switchdash://open/…>`) or a bare URL. A bare
+# URL is not read inside another URL (`?next=switchdash://…`), and stops at
+# whitespace and at the brackets and quotes text puts around a link.
+_CONSOLE_LINK_IN_TEXT = re.compile(
     r"```.*?```|~~~.*?~~~|`[^`\n]*`"
-    r"|\[(?P<label>[^\[\]\n]*)\]\((?P<url>switchdash://open/[^)\s]*)\)",
+    r"|\[(?P<label>[^\[\]\n]*)\]\((?P<url>switchdash://open/[^)\s]*)\)"
+    r"|<(?P<auto>switchdash://open/[^>\s]*)>"
+    r"|(?<![\w/=?&%.:#+-])(?P<bare>switchdash://open/[^\s<>()\[\]{}`'\"]*)",
     re.DOTALL,
 )
+
+# What ends a sentence after a bare URL rather than belonging to it, as GFM
+# reads an autolink's end.
+_TRAILING_PUNCTUATION = ".,:;!?*_~"
+
+# How a link is named in words when it is to a page this server's Console
+# catalogue lacks.
+_UNKNOWN_PAGE = "a Switch Console page"
+_NOT_AVAILABLE = "(link not available here)"
 
 
 _CONSOLE_LINK_MARKER = f"{_DEEPLINK_SCHEME}://{_CONSOLE_LINK_HOST}/"
 
 
 def rewrite_console_links(text: str, gateway_public_url: str | None) -> str:
-    """Rewrite Markdown links to Console pages for a platform that cannot open
-    the `switchdash://` scheme.
+    """Rewrite links to Console pages for a platform that cannot open the
+    `switchdash://` scheme: Markdown links, autolinks and bare URLs alike,
+    outside code.
 
-    With a public address each becomes the https handoff route for the same
-    page, keeping its label. Without one there is nothing to link to, so the
-    link becomes its label followed by the page's name in words: a reader can
-    still find it, and no link that goes nowhere is posted. A link to a page
-    Switch Console does not have is left as written, and logged.
+    With a public address each becomes a Markdown link to the https handoff
+    route for the same page: a Markdown link keeps its label, and a bare one
+    is labelled with the page's name. Without one there is nothing to link
+    to, so the page is named in words: a reader can still find it, and no
+    link that goes nowhere is posted. A link to a page this server's Switch
+    Console does not have (an agent's instructions newer than the server, or
+    a mistake) is never posted raw, where it would read as a dead link: its
+    label, or "a Switch Console page", is followed by "(link not available
+    here)", and the link is logged.
     """
 
     def _replace(match: re.Match[str]) -> str:
-        url = match.group("url")
-        if url is None:
+        if match.group("url") is not None:
+            label: str | None = match.group("label")
+            url = match.group("url")
+            trailing = ""
+        elif match.group("auto") is not None:
+            label, url, trailing = None, match.group("auto"), ""
+        elif match.group("bare") is not None:
+            label = None
+            whole = match.group("bare")
+            url = whole.rstrip(_TRAILING_PUNCTUATION)
+            trailing = whole[len(url) :]
+        else:
             return match.group(0)
-        label = match.group("label")
         link = parse_console_link(url)
         if link is None:
-            logger.warning("Not rewriting a link to an unknown Console page: %s", url)
-            return match.group(0)
+            logger.warning("Naming a link to an unknown Console page in words: %s", url)
+            return f"{label or _UNKNOWN_PAGE} {_NOT_AVAILABLE}{trailing}"
         if gateway_public_url:
-            return f"[{label}]({link.gateway_url(gateway_public_url)})"
+            shown = label if label is not None else link.page_name
+            return f"[{shown}]({link.gateway_url(gateway_public_url)}){trailing}"
+        if label is None:
+            return f"{link.page_name} in Switch Console{trailing}"
         where = f"in Switch Console: {link.page_name}"
         return f"{label} ({where})" if label else f"({where})"
 
     if _CONSOLE_LINK_MARKER not in text:
         return text
-    return _CONSOLE_MARKDOWN_LINK.sub(_replace, text)
+    return _CONSOLE_LINK_IN_TEXT.sub(_replace, text)

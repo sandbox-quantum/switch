@@ -2496,13 +2496,23 @@ class PlatformAdapter(ABC):
         Only `render_room_wide_mention` does that, for a message the server
         marked.
 
-        A Markdown link to a Switch Console page is rewritten first, on a
-        platform that cannot open `switchdash://` (`rewrite_console_links`),
-        so the platform renders an https link like any other.
+        A link to a Switch Console page is rewritten first, on a platform
+        that cannot open `switchdash://` (`with_openable_console_links`), so
+        the platform renders an https link like any other.
         """
-        if not self.renders_custom_url_schemes:
-            content = rewrite_console_links(content, self._gateway_public_url)
-        return self.defuse_mass_mentions(self._render_outbound(content))
+        return self.defuse_mass_mentions(
+            self._render_outbound(self.with_openable_console_links(content))
+        )
+
+    def with_openable_console_links(self, content: str) -> str:
+        """`content` with its links to Switch Console pages made openable
+        here: as written on a platform that opens `switchdash://`, rewritten
+        elsewhere (`rewrite_console_links`). The one part of
+        `translate_outbound` that renders no markup, for text a platform
+        draws itself (a Teams card's)."""
+        if self.renders_custom_url_schemes:
+            return content
+        return rewrite_console_links(content, self.gateway_public_url)
 
     @abstractmethod
     def _render_outbound(self, content: str) -> str:
