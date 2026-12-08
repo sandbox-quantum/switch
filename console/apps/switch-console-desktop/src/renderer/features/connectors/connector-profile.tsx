@@ -5,9 +5,10 @@ import {
   Fact,
 } from '@switch-console/chat-ui/components/connector-profile';
 import { FIX_LABEL } from '@switch-console/chat-ui/contracts/connectors';
+import { Alert, AlertDescription, AlertTitle } from '@switch-console/chat-ui/primitives/alert';
 import { Button } from '@switch-console/chat-ui/primitives/button';
 import { Spinner } from '@switch-console/chat-ui/primitives/spinner';
-import { ExternalLink } from 'lucide-react';
+import { CirclePause, ExternalLink, TriangleAlert } from 'lucide-react';
 import { useState } from 'react';
 import { ConnectionIcon } from '@renderer/features/switch-servers/connection-icon';
 import { failureText } from '@renderer/lib/errors/describe-failure';
@@ -31,9 +32,10 @@ import {
   tokenLifetimeLabel,
   workspaceOffNotice,
 } from './connectors-catalog';
-import { useReloadConnectors } from './connectors-queries';
+import { useConnectionAgents, useReloadConnectors } from './connectors-queries';
 import { GitHubReach } from './github-access-section';
 import { offersAddAgent } from './grant-agents';
+import { replacedAppNotice } from './grant-trouble';
 import { useConnectService } from './use-connect-service';
 
 const ACTION_LABEL = {
@@ -89,6 +91,24 @@ export function ConnectorProfile({
   const connectedAs = connectedAsLine(connection);
   const pasted = pastedConnection(connection);
   const action = profileConnectAction(connection);
+  const github = connection.slug === 'github';
+  const agents = useConnectionAgents(workspaceId, connection.slug);
+  const granted = agents.data?.filter((agent) => agent.granted) ?? [];
+  const replaced = replacedAppNotice(connection, granted.length);
+  // GitHub, working, may move between its App and a pasted token in place:
+  // its agents' App grants are kept either way, giving no access while it is
+  // on a token. Every other service's grants go with such a switch, so it is
+  // not offered there.
+  const switchesWay =
+    github &&
+    connection.status === 'connected' &&
+    connection.connectable &&
+    connection.paste.some((offered) => offered.method === 'token');
+  const onToken = github && connection.method === 'token';
+  const paused =
+    onToken &&
+    connection.status === 'connected' &&
+    granted.some((agent) => agent.grant?.reach !== null && agent.grant?.reach !== undefined);
 
   const enable = async () => {
     setEnabling(true);
@@ -142,6 +162,16 @@ export function ConnectorProfile({
                 {action === 'connect' ? `Connect ${connection.name}` : ACTION_LABEL[action]}
               </Button>
             )}
+            {switchesWay && !onToken && (
+              <Button variant="ghost" onClick={() => connect(connection, 'paste_again', () => {})}>
+                Use a token instead
+              </Button>
+            )}
+            {switchesWay && onToken && connection.sign_in_unavailable_reason === null && (
+              <Button variant="ghost" onClick={() => connect(connection, 'reconnect', () => {})}>
+                Sign in with the GitHub App instead
+              </Button>
+            )}
             {hasConnection && (
               <Button variant="outline" onClick={() => showDisconnect({ workspaceId, connection })}>
                 Disconnect
@@ -162,6 +192,28 @@ export function ConnectorProfile({
         )}
       </ConnectorProfileHeader>
 
+      {replaced && (
+        <Alert
+          className="border-border *:[svg]:text-foreground-warning"
+          data-testid="replaced-app-notice"
+        >
+          <TriangleAlert aria-hidden />
+          <AlertTitle>{replaced.title}</AlertTitle>
+          <AlertDescription>{replaced.description}</AlertDescription>
+        </Alert>
+      )}
+      {paused && (
+        <Alert
+          className="border-border *:[svg]:text-foreground-muted"
+          data-testid="grants-paused-notice"
+        >
+          <CirclePause aria-hidden />
+          <AlertTitle>Repository grants are paused while GitHub is on a token</AlertTitle>
+          <AlertDescription>
+            Sign in with the GitHub App to resume them. Nothing needs granting again.
+          </AlertDescription>
+        </Alert>
+      )}
       {offNotice && (
         <ConnectorNotice
           action={

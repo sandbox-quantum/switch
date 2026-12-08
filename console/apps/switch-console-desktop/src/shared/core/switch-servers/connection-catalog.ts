@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { grantReachSchema } from './service-grants';
 
 /** One value a person pastes (a key: secret) or picks (a site, among `choices`) to connect. */
 export const serviceKeyFieldSchema = z.object({
@@ -337,6 +338,8 @@ export const connectionAgentsSchema = z.array(
       .object({
         access: z.enum(['read', 'write']),
         resources: z.record(z.string(), z.unknown()),
+        /** What a GitHub grant's App reaches, as Switch last checked; null where it has not. */
+        reach: grantReachSchema.nullable().optional(),
       })
       .nullable()
       .default(null),

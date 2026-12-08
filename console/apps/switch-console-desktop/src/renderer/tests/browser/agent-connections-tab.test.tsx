@@ -169,9 +169,16 @@ it('marks a GitHub grant short of its repositories, and says where it is fixed',
     resources: { installation_id: 7, repository_ids: [70, 72] },
     reach: {
       state: 'partial',
+      checked_at: '2026-12-01T09:00:00Z',
       repositories: [
-        { id: 70, state: 'ok' },
-        { id: 72, state: 'missing' },
+        { id: 70, name: 'example-org/project', state: 'ok', reason: null, fix_url: null },
+        {
+          id: 72,
+          name: 'example-org/gone',
+          state: 'missing',
+          reason: 'not_in_installation',
+          fix_url: null,
+        },
       ],
     },
   };

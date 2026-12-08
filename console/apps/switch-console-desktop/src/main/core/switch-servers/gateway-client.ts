@@ -120,7 +120,9 @@ import {
   servicePasteConnectedSchema,
 } from '@shared/core/switch-servers/service-connection';
 import {
+  type ServiceGrant,
   type ServiceGrants,
+  serviceGrantSchema,
   serviceGrantWarningSchema,
   serviceGrantsSchema,
 } from '@shared/core/switch-servers/service-grants';
@@ -5379,6 +5381,37 @@ export async function removeServiceGrant(
     { authenticated: true, method: 'DELETE' }
   );
   return serviceGrantWarningSchema.parse(await response.json()).warning;
+}
+/**
+ * Check an agent's GitHub grant with GitHub again: which of the repositories
+ * it chose the App reaches now. Switch asks GitHub at most every 30 seconds.
+ */
+export async function checkServiceGrant(
+  server: SwitchServer,
+  agentId: string,
+  service: string
+): Promise<ServiceGrant> {
+  const response = await gatewayFetch(
+    server,
+    `/agents/${encodeURIComponent(agentId)}/service-grants/${encodeURIComponent(service)}/check`,
+    { authenticated: true, method: 'POST' }
+  );
+  return z.object({ grant: serviceGrantSchema }).parse(await response.json()).grant;
+}
+
+/** Drop repositories a GitHub grant no longer reaches from it, and answer the grant as it is then. */
+export async function dropServiceGrantRepositories(
+  server: SwitchServer,
+  agentId: string,
+  service: string,
+  repositoryIds: number[]
+): Promise<ServiceGrant> {
+  const response = await gatewayFetch(
+    server,
+    `/agents/${encodeURIComponent(agentId)}/service-grants/${encodeURIComponent(service)}/drop`,
+    { authenticated: true, method: 'POST', body: { repository_ids: repositoryIds } }
+  );
+  return z.object({ grant: serviceGrantSchema }).parse(await response.json()).grant;
 }
 export async function getGitHubConnection(server: SwitchServer) {
   return gitHubConnectionSchema.parse(

@@ -10,7 +10,7 @@ const grant = {
 };
 
 describe('serviceGrantsSchema', () => {
-  it("keeps what a GitHub grant's App reaches, as the agent's GitHub card shows it", () => {
+  it("keeps what a GitHub grant's App reaches, and why each missing repository is missing", () => {
     const parsed = serviceGrantsSchema.parse({
       addressing_open: false,
       grants: [
@@ -33,12 +33,13 @@ describe('serviceGrantsSchema', () => {
         },
       ],
     });
-    expect(parsed.grants[0].reach).toEqual({
-      state: 'partial',
-      repositories: [
-        { id: 70, state: 'ok' },
-        { id: 72, state: 'missing' },
-      ],
+    expect(parsed.grants[0].reach?.state).toBe('partial');
+    expect(parsed.grants[0].reach?.repositories[1]).toEqual({
+      id: 72,
+      name: 'example-org/gone',
+      state: 'missing',
+      reason: 'not_in_installation',
+      fix_url: null,
     });
   });
 
