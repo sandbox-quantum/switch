@@ -3,6 +3,7 @@ import { createServer, type ServerResponse } from 'node:http';
 import { signInErrorMessage } from '@switch-console/chat-ui/model/sign-in-options';
 import { err, ok, type Result } from '@switch-console/shared';
 import { BrowserWindow, session as electronSession, shell } from 'electron';
+import { getDomain } from 'tldts';
 import { z } from 'zod';
 import { appReturnUrl, bringToFront } from '@main/app/deeplinks';
 import { DEVTOOLS_ENABLED } from '@main/app/devtools';
@@ -30,6 +31,7 @@ import { getSessionCookie, setSessionCookie } from './servers-store';
 const SWITCH_AUTH_COOKIE = 'switch_auth';
 /** Where switch-core's identity provider returns a browser sign-in. */
 const OIDC_CALLBACK_PATH = '/auth/oidc/callback';
+const GATEWAY_OIDC_CALLBACK_PATH = `/gateway${OIDC_CALLBACK_PATH}`;
 const OIDC_LOGIN_TIMEOUT_MS = 300_000;
 /**
  * How long a sign-in in the system browser is waited for: long enough for a
@@ -86,10 +88,22 @@ function webGatewayUrl(server: SwitchServer, path: string): string {
  * Switch sign-in callback counts: a proxy with a sign-in of its own in front of
  * the dashboard returns somewhere else, and is left to run.
  */
+function registrableDomain(hostname: string): string | null {
+  return getDomain(hostname, { allowPrivateDomains: true });
+}
+
+function onTheSameDomain(a: string, b: string): boolean {
+  const [hostA, hostB] = [new URL(a).hostname, new URL(b).hostname];
+  if (hostA === hostB) return true;
+  const domain = registrableDomain(hostA);
+  return domain !== null && domain === registrableDomain(hostB);
+}
+
 export function callbackHostHop(startUrl: string, redirectUrl: string): string | null {
-  const start = new URL(startUrl);
+  let start: URL;
   let callback: URL;
   try {
+    start = new URL(startUrl);
     const redirectUri = new URL(redirectUrl).searchParams.get('redirect_uri');
     if (redirectUri === null) return null;
     callback = new URL(redirectUri);
@@ -97,8 +111,14 @@ export function callbackHostHop(startUrl: string, redirectUrl: string): string |
     return null;
   }
   if (callback.protocol !== 'https:' && callback.protocol !== 'http:') return null;
-  if (!callback.pathname.endsWith(OIDC_CALLBACK_PATH)) return null;
-  return callback.hostname === start.hostname ? null : callback.origin;
+  if (
+    callback.pathname !== GATEWAY_OIDC_CALLBACK_PATH &&
+    callback.pathname !== OIDC_CALLBACK_PATH
+  )
+    return null;
+  if (callback.hostname === start.hostname || !onTheSameDomain(start.origin, callback.origin))
+    return null;
+  return callback.origin;
 }
 
 /** Pull the `switch_auth` value out of the response's Set-Cookie headers. */
