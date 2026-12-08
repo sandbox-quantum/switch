@@ -53,7 +53,7 @@ def safe_split(text: str, limit: int) -> int:
     an entity, since a cut `&lt;` is a bare `&` Telegram refuses and a stray
     `lt;` on the next piece; and on a line break when there is one late
     enough to be worth using."""
-    cut = min(limit, len(text))
+    cut = min(max(limit, 0), len(text))
     last_open = text.rfind("<", 0, cut)
     if last_open > text.rfind(">", 0, cut):
         cut = last_open
@@ -92,7 +92,11 @@ def chunk_message(body: str) -> list[str]:
 
         cut = safe_split(candidate, MAX_MESSAGE)
         closers = closing_tags(candidate[:cut])
-        if cut + len(closers) > MAX_MESSAGE:
+        while (
+            cut + len(closers) > MAX_MESSAGE
+            and cut > len(reopen)
+            and cut >= MAX_MESSAGE // 4
+        ):
             # Closing the open tags would overflow; cut earlier to fit them.
             cut = safe_split(candidate, MAX_MESSAGE - len(closers))
             closers = closing_tags(candidate[:cut])

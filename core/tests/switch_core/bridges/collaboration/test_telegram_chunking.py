@@ -183,3 +183,35 @@ def test_entities_in_markup_too_deep_to_keep_are_not_split() -> None:
     assert all(len(c) <= MAX_MESSAGE for c in chunks)
     for chunk in chunks:
         assert not _ENTITY_FRAGMENT.search(chunk), chunk[-12:]
+
+
+def test_backing_up_across_closing_tags_still_respects_cap() -> None:
+    # Backing up to fit the open-tag closers can cross `</b>` tags that were
+    # previously before the cut, leaving more tags open at the earlier cut.
+    body = (
+        "<b>" * 100
+        + "a" * 3400
+        + "</b>" * 50
+        + "<i>"
+        + "b" * 1000
+        + "</i>"
+        + "</b>" * 50
+    )
+
+    chunks = chunk_message(body)
+
+    assert len(chunks) > 1
+    assert all(len(c) <= MAX_MESSAGE for c in chunks)
+    assert all(_tags_balanced(c) for c in chunks)
+    assert _visible("".join(chunks)) == _visible(body)
+
+
+def test_backing_up_into_deep_unclosed_tags_degrades_within_cap() -> None:
+    body = "<b>" * 800 + "a" * 100 + "</b>" * 400 + "a" * 1000
+
+    chunks = chunk_message(body)
+
+    assert all(len(c) <= MAX_MESSAGE for c in chunks)
+    assert all(_tags_balanced(c) for c in chunks)
+    assert _visible("".join(chunks)) == _visible(body)
+
