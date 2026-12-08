@@ -2076,10 +2076,15 @@ class RoomService:
         join_event_listeners: list[str] | None = None,
         added_by_kind: Literal["user", "agent", "system"] = "user",
         with_agents: Callable[[AsyncSession], Awaitable[None]] | None = None,
+        once_recorded: Callable[[], Awaitable[None]] | None = None,
     ) -> int:
         """`with_agents` runs in the transaction that records the agents, so
-        what it writes commits with them or not at all. Returns how many this
-        call put in: of two concurrent adds of one agent, one adds it."""
+        what it writes commits with them or not at all. `once_recorded` runs
+        after that commit and before any agent's membership row is written,
+        and only when this call put an agent in: what it posts lands ahead of
+        the agents' greetings, which their membership rows set off. Returns
+        how many this call put in: of two concurrent adds of one agent, one
+        adds it."""
         by_name = agent_ids is None and agent_names is not None
         if by_name:
             assert agent_names is not None
@@ -2136,6 +2141,8 @@ class RoomService:
                     await with_agents(session)
                 await session.commit()
 
+            if inserted and once_recorded is not None:
+                await once_recorded()
             await self._invite_clients(room.transport_room_id, agent_clients)
 
             async with self._session_factory() as session:

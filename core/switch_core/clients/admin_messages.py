@@ -94,10 +94,14 @@ class OnBehalfOf(NamedTuple):
 
     @property
     def label(self) -> str:
-        """How a message names whom it speaks for. A person is written as a
-        mention. An agent is not: the mention would address it, and it would
-        wake on the kickoff of the room it has just created."""
-        return self.name if self.agent_id is not None else f"@{self.name}"
+        """How a message names whom it speaks for: by name, never as a
+        mention. A person's Switch name is not their handle on any platform,
+        so `@` before it would mention nobody (or, read back by Switch, an
+        agent of that name); the bridge that relays the message mentions
+        them by the account they claimed there. An agent's mention would
+        address it, and it would wake on the kickoff of the room it has just
+        created."""
+        return self.name
 
 
 def platform_replies_in_channel(content: Mapping[str, object]) -> bool:

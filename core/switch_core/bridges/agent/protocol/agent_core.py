@@ -141,6 +141,11 @@ from switch_core.db.tenant_lookup import tenants_with_active_runtime_states
 from switch_core.deeplinks import deeplink_for_platform
 from switch_core.delivery.addressing import MENTIONS_KEY
 from switch_core.events import (
+    COMMAND_EVENT_TYPE,
+    CommandEvent,
+    typed_command,
+)
+from switch_core.events import (
     LlmCallReport as RoomLlmCallReport,
 )
 from switch_core.events import (
@@ -3229,7 +3234,8 @@ class AgentCore:
 
         An arrival is stored with no body — how it reads is this function's to
         decide, not the writer's — so the sentence is composed here and can be
-        changed without rewriting history.
+        changed without rewriting history. A command is stored with no body
+        too, and reads as what was typed.
 
         ``sender_kinds`` is an optional pre-resolved map of sender mxid to
         kind ("user", "agent", "platform"). When absent, ``sender_kind`` is
@@ -3284,6 +3290,9 @@ class AgentCore:
                 for attachment in attachments
             ],
         }
+        if message.event_type == COMMAND_EVENT_TYPE:
+            command = CommandEvent.model_validate(message.content)
+            entry["body"] = typed_command(command.command, command.args)
         if sender_kind is not None:
             entry["sender_kind"] = sender_kind
         person = platform_on_behalf_of(message.content or {})

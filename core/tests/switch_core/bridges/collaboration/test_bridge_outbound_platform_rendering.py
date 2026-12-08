@@ -8,6 +8,8 @@ a message pretending to be the person.
 
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
+from types import SimpleNamespace
 from typing import Any
 
 from switch_core.bridges.collaboration.collaboration_core import CollaborationCore
@@ -58,9 +60,29 @@ async def _tenant(*_args: Any, **_kwargs: Any) -> str:
     return "tenant-1"
 
 
-def _bridge(adapter: _RecordingAdapter) -> CollaborationCore:
+def _claimed(bridge_id: str, username: str) -> SimpleNamespace:
+    """An `ExternalUser` row, with only the fields the bridge reads."""
+    return SimpleNamespace(bridge_id=bridge_id, external_username=username)
+
+
+def _bridge(
+    adapter: _RecordingAdapter, claimed: list[SimpleNamespace] | None = None
+) -> CollaborationCore:
+    """`claimed` is every account the person behind a message has claimed."""
+
+    @asynccontextmanager
+    async def _session_factory():  # type: ignore[no-untyped-def]
+        yield SimpleNamespace()
+
+    async def _get_by_user(_session, user_id):  # type: ignore[no-untyped-def]
+        assert user_id == "user-9"
+        return list(claimed or [])
+
     core = object.__new__(CollaborationCore)
     core._bridge_type = "slack"  # type: ignore[attr-defined]
+    core._bridge_id = "slack-1"  # type: ignore[attr-defined]
+    core._session_factory = _session_factory  # type: ignore[assignment]
+    core._external_user_store = SimpleNamespace(get_by_user=_get_by_user)  # type: ignore[assignment]
     core._adapter = adapter  # type: ignore[assignment]
     core._human_user_ids = set()  # type: ignore[assignment]
     core._workspace_consumer_transport_user_id = "@bridge:switch.local"  # type: ignore[assignment]
@@ -99,25 +121,74 @@ async def test_a_bare_platform_message_renders_as_the_app() -> None:
     assert adapter.message_calls == []
 
 
-async def test_a_message_on_someones_behalf_says_so() -> None:
+async def test_a_message_on_someones_behalf_mentions_their_account_here() -> None:
+    """The account they claimed on this bridge is the one a mention reaches,
+    and the one an agent's notices mention them by; the other platform's
+    account is nobody here."""
     adapter = _RecordingAdapter()
-    marker = {"on_behalf_of": {"user_id": "user-9", "name": "Abel"}}
-    await _bridge(adapter).handle_outbound_message(
-        RoomRef("!r:switch.local"), _event(marker)
-    )
-    assert adapter.admin_calls == [f"On behalf of @Abel:\n\n{BODY}"]
+    marker = {"on_behalf_of": {"user_id": "user-9", "name": "Abel Smith"}}
+    await _bridge(
+        adapter,
+        claimed=[_claimed("slack-1", "abel.smith"), _claimed("teams-1", "asmith")],
+    ).handle_outbound_message(RoomRef("!r:switch.local"), _event(marker))
+    assert adapter.admin_calls == [f"On behalf of @abel.smith:\n\n{BODY}"]
     assert adapter.message_calls == []
+
+
+async def test_the_same_account_every_time_when_they_hold_several_here() -> None:
+    adapter = _RecordingAdapter()
+    marker = {"on_behalf_of": {"user_id": "user-9", "name": "Abel Smith"}}
+    await _bridge(
+        adapter,
+        claimed=[_claimed("slack-1", "zed"), _claimed("slack-1", "abel")],
+    ).handle_outbound_message(RoomRef("!r:switch.local"), _event(marker))
+    assert adapter.admin_calls == [f"On behalf of @abel:\n\n{BODY}"]
+
+
+async def test_someone_with_no_account_here_is_named_without_a_mention() -> None:
+    """A Switch name is nobody's handle on the platform: written as `@Abel
+    Smith` it looks like a mention and reaches nobody."""
+    adapter = _RecordingAdapter()
+    marker = {"on_behalf_of": {"user_id": "user-9", "name": "Abel Smith"}}
+    await _bridge(
+        adapter, claimed=[_claimed("teams-1", "asmith")]
+    ).handle_outbound_message(RoomRef("!r:switch.local"), _event(marker))
+    assert adapter.admin_calls == [f"On behalf of Abel Smith:\n\n{BODY}"]
+
+
+async def test_an_agent_is_named_without_a_mention() -> None:
+    adapter = _RecordingAdapter()
+    marker = {"on_behalf_of": {"user_id": "user-9", "name": "scout", "agent_id": "a-1"}}
+    await _bridge(
+        adapter, claimed=[_claimed("slack-1", "abel.smith")]
+    ).handle_outbound_message(
+        RoomRef("!r:switch.local"), _event(marker, body="Please look at it.")
+    )
+    assert adapter.admin_calls == ["On behalf of scout:\n\nPlease look at it."]
 
 
 async def test_a_body_that_already_names_the_person_is_left_alone() -> None:
     # The kickoff headline is that body: one line, no second attribution.
     adapter = _RecordingAdapter()
     marker = {"on_behalf_of": {"user_id": "user-9", "name": "Abel"}}
-    await _bridge(adapter).handle_outbound_message(
+    await _bridge(
+        adapter, claimed=[_claimed("slack-1", "abel")]
+    ).handle_outbound_message(
         RoomRef("!r:switch.local"),
-        _event(marker, body="Template kickoff on behalf of @Abel"),
+        _event(marker, body="Template kickoff on behalf of Abel"),
     )
-    assert adapter.admin_calls == ["Template kickoff on behalf of @Abel"]
+    assert adapter.admin_calls == ["Template kickoff on behalf of Abel"]
+
+
+async def test_a_body_that_mentions_their_account_here_is_left_alone() -> None:
+    adapter = _RecordingAdapter()
+    marker = {"on_behalf_of": {"user_id": "user-9", "name": "Abel Smith"}}
+    await _bridge(
+        adapter, claimed=[_claimed("slack-1", "abel.smith")]
+    ).handle_outbound_message(
+        RoomRef("!r:switch.local"), _event(marker, body="Started by @abel.smith.")
+    )
+    assert adapter.admin_calls == ["Started by @abel.smith."]
 
 
 async def test_a_thread_reply_is_not_prefixed() -> None:

@@ -101,6 +101,7 @@ from switch_core.clients.admin_messages import (
     SAID_FOR_AGENT_FLAG,
     SENDER_IS_APP_MARKER,
     AdminMessageType,
+    OnBehalfOf,
     platform_on_behalf_of,
 )
 from switch_core.clients.mentions import mention_regex, mentionable_text
@@ -120,7 +121,10 @@ from switch_core.db.stores.channel_connection_notice_store import (
     ChannelConnectionNoticeStore,
 )
 from switch_core.db.stores.client_store import ClientStore
-from switch_core.db.stores.external_user_store import ExternalUserStore
+from switch_core.db.stores.external_user_store import (
+    ExternalUserStore,
+    claimed_handle,
+)
 from switch_core.db.stores.message_store import MessageStore
 from switch_core.db.stores.messaging_event_store import MessagingEventReceiptStore
 from switch_core.db.stores.room_store import (
@@ -130,6 +134,7 @@ from switch_core.db.stores.room_store import (
 from switch_core.db.stores.user_store import UserStore
 from switch_core.db.tenant_lookup import tenant_of_room
 from switch_core.delivery.send_limits import MessageRefused, SendRateLimited
+from switch_core.events import typed_command
 from switch_core.logging_context import log_context
 from switch_core.observability.catalogue import (
     BRIDGE_CALL_DURATION,
@@ -505,9 +510,10 @@ def _no_agents_notice(slash_hint: str | None, replies_and_commands: str | None) 
 
     `replies_and_commands` is set for a chat that hands the bot nothing else
     (a Telegram group with Group Privacy on, a Discord server whose app may
-    not read messages): there a typed `!invite-agent` and an @-mention of an
-    agent never arrive, so only the slash command is offered, and the
-    adapter's sentence says what does reach an agent.
+    not read messages, a Teams group chat): there a typed `!invite-agent` and
+    an @-mention of an agent never arrive, so only the slash command is
+    offered, and the adapter's sentence says what does reach an agent. With
+    no slash command, that sentence says how to add one too.
     """
     if replies_and_commands is not None and slash_hint:
         return (
@@ -515,6 +521,12 @@ def _no_agents_notice(slash_hint: str | None, replies_and_commands: str | None) 
             "agents in it yet — so no one is here to respond to messages.\n\n"
             "**To add an agent**, send the command from the menu (swap in the "
             f"agent you want):\n• {slash_hint}.\n\n"
+            f"{replies_and_commands}"
+        )
+    if replies_and_commands is not None:
+        return (
+            "👋 I've linked this channel to a new Switch room, but there are no "
+            "agents in it yet — so no one is here to respond to messages.\n\n"
             f"{replies_and_commands}"
         )
     typed = "• `!invite-agent @agent-name` — type it here in the channel"
@@ -5407,6 +5419,21 @@ class CollaborationCore:
                 with self._counted_outbound("message"):
                     await self._relay_outbound_message(channel_id, event)
 
+    async def _named_here(self, person: OnBehalfOf) -> str:
+        """How a platform message names whom it speaks for on this bridge: a
+        person by a mention of the account they have claimed here, the same
+        account an agent's notice mentions them by (`owner_handle_in`), else
+        by name with no `@`, since a Switch name is nobody's handle here; an
+        agent by name."""
+        if person.agent_id is not None:
+            return person.label
+        async with self._session_factory() as session:
+            claimed = await self._external_user_store.get_by_user(
+                session, person.user_id
+            )
+        handle = claimed_handle(claimed, self._bridge_id)
+        return person.label if handle is None else f"@{handle}"
+
     async def handle_outbound_command(self, room: RoomRef, event: CommandEvent) -> None:
         """Post a room command as the text that types it, so the reply threaded
         under the command has a platform post to sit under.
@@ -5433,7 +5460,7 @@ class CollaborationCore:
                     if threaded
                     else {}
                 ),
-                body=f"!{event.command} {event.args}".strip(),
+                body=typed_command(event.command, event.args),
                 sender_name=event.user_name,
                 thread_root_id=event.thread_id if threaded else None,
             ),
@@ -5592,7 +5619,9 @@ class CollaborationCore:
                 and not _is_thread_reply(event_content)
                 and person.label not in body
             ):
-                body = f"On behalf of {person.label}:\n\n{body}"
+                named = await self._named_here(person)
+                if named not in body:
+                    body = f"On behalf of {named}:\n\n{body}"
             change = event_content.get(AGENT_CHANGE_KEY)
             settled = event_content.get(AGENT_CHANGE_SETTLED_KEY)
             if (

@@ -20,7 +20,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import random
 import re
 import time
 from collections.abc import Awaitable, Callable, Mapping
@@ -35,10 +34,10 @@ from switch_core.authz import ORGANIZATION_ADMIN_TENANT_ROLE, TENANT_ADMIN_ROLES
 from switch_core.box_cluster import box_cluster_on
 from switch_core.bridges.agent.commands import (
     AGENT_GREETING_KEY,
-    AGENT_GREETINGS,
     COMMANDS_BY_NAME,
     _addressed_by_name_or_role,
     _dashboard_url,
+    agent_greeting,
     dispatch_command,
 )
 from switch_core.bridges.agent.protocol.message_events import (
@@ -86,6 +85,7 @@ from switch_core.db.models import (
 )
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.standing import organization_admin_of
+from switch_core.db.stores.external_user_store import claimed_handle
 from switch_core.db.stores.hosted_machine_store import admin_stopped, owner_stopped
 from switch_core.delivery.addressing import (
     ADDRESSING_DENIED_MESSAGE,
@@ -96,7 +96,11 @@ from switch_core.delivery.addressing import (
     IncomingMessage,
     ask_owner_to_let_in,
 )
-from switch_core.delivery.conversation import ConversationRoute
+from switch_core.delivery.conversation import (
+    ConversationRoute,
+    UntaggedReach,
+    untagged_reach,
+)
 from switch_core.events import (
     CommandEvent,
 )
@@ -138,6 +142,7 @@ if TYPE_CHECKING:
     from switch_core.db.stores.reference_store import ReferenceStore
     from switch_core.db.stores.room_role_store import RoomRoleStore
     from switch_core.db.stores.room_store import RoomStore
+    from switch_core.decision.routing import ResolvedRouting
     from switch_core.delivery.conversation import ConversationDecision
     from switch_core.telemetry import TelemetryService
     from switch_core.telemetry.messages import MessageTelemetry
@@ -655,6 +660,7 @@ class AgentRecipient:
         member: RoomMember,
         tenant_id: str,
         meta: RoomMeta,
+        routing: ResolvedRouting,
         transport_room_id: str,
         actor: AgentActor,
         addressing: AddressingResolver,
@@ -670,6 +676,8 @@ class AgentRecipient:
         self.session_factory = services.session_factory
         self._member = member
         self._meta = meta
+        # The room's routing mode as resolved for this row (`router.routing_of`).
+        self._routing = routing
         self._room = RoomRef(room_id=transport_room_id)
         self._event_buffer = services.event_buffer
         self._agent_store = services.agent_store
@@ -1334,11 +1342,24 @@ class AgentRecipient:
         )
         return fallback
 
-    async def greet(self) -> None:
+    async def untagged_reach(self, session: AsyncSession) -> UntaggedReach:
+        """How a message that tags nobody reaches the agent in this shared
+        room now (`delivery/conversation.py`)."""
+        return await untagged_reach(
+            session,
+            self._room_store,
+            room_id=self._meta.room_id,
+            routing=self._routing,
+            agent_id=self.agent.id,
+        )
+
+    async def greet(self, reach: UntaggedReach) -> None:
         """Say hello in a room the agent has just arrived in: in the words the
         room was given for it when there are some (a Switch Console chat's
         opening message), else its usual line, except in a Switch Console
-        chat, which says nothing more.
+        chat, which says nothing more. `reach` is how a message that tags
+        nobody reaches it here, read as it arrived, so a shared room's line
+        says whether people need to tag it.
 
         The per-agent greeting can be switched off per bridge: on Mattermost,
         for one, whose native "X joined the channel" notice makes it
@@ -1363,7 +1384,7 @@ class AgentRecipient:
         elif meta.channel_type == "direct":
             greeting = f"Hi! I'm {name} — how can I help?"
         else:
-            greeting = random.choice(AGENT_GREETINGS).format(name=name)
+            greeting = agent_greeting(name, reach)
             extra_content[AGENT_GREETING_KEY] = True
         await self.actor.send_message(
             self._room.room_id,
@@ -1554,16 +1575,18 @@ class AgentRecipient:
         *,
         format: Literal["text", "markdown"] = "markdown",
         thread_root_id: str | None = None,
+        extra_content: dict[str, object] | None = None,
     ) -> None:
         """Post a command result as this agent (an agent-owned command like
-        `!reset` answers in the agent's own voice, not as a system message)."""
+        `!reset` answers in the agent's own voice, not as a system message),
+        with `extra_content` beside its marker."""
         await self.actor.send_message(
             room_id,
             body,
             format=format,
             thread_root_id=thread_root_id,
             metered=False,
-            extra_content={SAID_FOR_AGENT_FLAG: True},
+            extra_content={**(extra_content or {}), SAID_FOR_AGENT_FLAG: True},
         )
 
     async def _resolve_room_meta(self, transport_room_id: str) -> RoomMeta | None:
@@ -1867,11 +1890,7 @@ class AgentRecipient:
         if agent.owner_id is None or bridge_id is None:
             return None
         claimed = await self._external_user_store.get_by_user(session, agent.owner_id)
-        # Claiming is not exclusive and one person may hold several accounts on
-        # a bridge. Sorted so a second account cannot change who gets mentioned
-        # between one message and the next.
-        here = sorted(u.external_username for u in claimed if u.bridge_id == bridge_id)
-        return here[0] if here else None
+        return claimed_handle(claimed, bridge_id)
 
     async def _unavailable_reply(
         self,
