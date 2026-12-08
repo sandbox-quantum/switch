@@ -6555,6 +6555,11 @@ version of their own to them without also giving them a release of their own.
 
 #### Changed
 
+- **Sign-in steps with white buttons.** The card that walks a person through a
+  provider's browser sign-in, in buddy setup and wherever a machine is signed
+  in, no longer has a black button: opening the sign-in page and sending the
+  code are white like the rest, and the buttons that copy the code and open the
+  page are larger.
 - **switch-buddy's setup cards offer someone who is not a workspace admin
   only the messaging apps already connected.** In the Welcome chat they see
   those apps beside staying in Console, and never a Connect step the server
