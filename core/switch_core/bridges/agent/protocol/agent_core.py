@@ -2397,10 +2397,12 @@ class AgentCore:
         one post, one sender's bytes or the workspace's stored total
         (`media_limits.py`). Raises GuardrailBlockedError if
         Switch Trust blocks the caption or any file's text; a notice is
-        posted to the room and nothing is sent. A
-        file Switch Trust cannot read is sent with a notice saying so. When it
-        redacted the caption or noted anything, the result also carries
-        `trust` (`TrustFeedback.to_result`).
+        posted to the room and nothing is sent. What Switch Trust notes about
+        a file (one it could not read, say) rides in the first file's caption,
+        which people and agents both receive, and nowhere else; a notice under
+        the files is posted only for the caption's own verdict, as for any
+        message. When it redacted the caption or noted anything, the result
+        also carries `trust` (`TrustFeedback.to_result`).
 
         When the room's platform takes no files from Switch, the result also
         carries `not_delivered`, one `{platform, reason}` per platform that
@@ -2439,6 +2441,7 @@ class AgentCore:
         # anything is uploaded, so a refusal leaves nothing in the room.
         caption_text = caption if caption and caption.strip() else None
         caption_verdict: TrustOutcome | None = None
+        caption_alert: tuple[str, TrustOutcome] | None = None
         trust_notes: list[str] = []
         file_notes: tuple[str, ...] = ()
         flagged = False
@@ -2472,6 +2475,7 @@ class AgentCore:
                     room, caption_text, caption_check, thread_root_id, client
                 )
                 if pending_alert is not None:
+                    caption_alert = pending_alert
                     annotation, outcome = pending_alert
                     trust_notes.append(annotation)
                     flagged = outcome == "alerted"
@@ -2486,7 +2490,9 @@ class AgentCore:
             trust_notes.extend(file_notes)
             flagged = flagged or files_check.flagged
         # What Switch Trust says about the files rides in the first file's
-        # caption, so every agent that receives them receives it too.
+        # caption, so every agent that receives them receives it too. Every
+        # platform relays the caption, so a notice repeating it would tell the
+        # people there twice.
         first_caption = (
             "\n\n".join(p for p in (caption_text, "\n".join(file_notes)) if p) or None
         )
@@ -2540,11 +2546,11 @@ class AgentCore:
                     {"event_id": event_id, "mxc": media_uri, "filename": filename}
                 )
         finally:
-            # Also told as a notice to the room's people, even when a later
-            # file failed to send after the first was posted.
-            if media_alert is not None and posted:
+            # Told even when a later file failed to send after the first was
+            # posted.
+            if caption_alert is not None and posted:
                 notice_error = await self._post_trust_alert_notice(
-                    room, posted[0]["event_id"], *media_alert
+                    room, posted[0]["event_id"], *caption_alert
                 )
         try:
             await self._set_typing(agent_id, room, False)
