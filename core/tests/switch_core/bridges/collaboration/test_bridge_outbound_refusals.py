@@ -336,6 +336,23 @@ async def test_a_relay_failure_notice_stays_in_the_room() -> None:
     assert recorded == []
 
 
+async def test_a_notice_about_one_agent_leaves_another_to_be_told() -> None:
+    # Switch's greeting for the agent went nowhere first; the agent's own
+    # message after it still reaches the agent as a notice.
+    adapter = _Adapter()
+    adapter.outcomes = [_PRIVATE, _PRIVATE, _PRIVATE]
+    core, _recorded, _settled, told = _bridge(adapter)
+
+    await _relay(core, _event("$greeting", content={SAID_FOR_AGENT_FLAG: True}))
+    await _relay(core, _event("$own"))
+    await _relay(core, _event("$again"))
+
+    assert [
+        (t["thread_root_id"], t["extra_content"].get(RELAY_FAILED_ABOUT_KEY))
+        for t in told
+    ] == [("$greeting", None), ("$own", "agent-scout")]
+
+
 async def test_what_switch_said_for_an_agent_is_told_but_addresses_nobody() -> None:
     adapter = _Adapter()
     adapter.outcomes = [_PRIVATE]

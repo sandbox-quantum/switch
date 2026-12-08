@@ -627,11 +627,11 @@ class CollaborationCore:
     # Whose Switch account each chat account that spoke is linked to
     # (`_linked_person`): until when, and who.
     _linked_people: dict[str, tuple[float, str | None]] = {}
-    # (channel id, "post" or "card") for each channel whose room has been told
-    # that something failed to reach it, until something of that kind gets
-    # through again (`_tell_room_relay_failed`). Replaced rather than mutated,
-    # so this default is never shared.
-    _relay_failures_told: frozenset[tuple[str, str]] = frozenset()
+    # (channel id, "post" or "card", agent id or None) for each failure to
+    # reach a channel its room has been told about, until something of that
+    # kind gets through there again (`_tell_room_relay_failed`). Replaced
+    # rather than mutated, so this default is never shared.
+    _relay_failures_told: frozenset[tuple[str, str, str | None]] = frozenset()
 
     def __init__(
         self,
@@ -6352,13 +6352,15 @@ class CollaborationCore:
         """Tell the room, under the message, that it did not reach the
         platform as sent; addressed to the agent that wrote it.
 
-        At most once per channel for each `what` until one of that kind gets
-        through (`_relay_got_through`): a channel that takes nothing would
-        otherwise collect a notice for every message after the first, and an
-        agent answering each notice would add another. Never about Switch's own
-        messages, so a notice cannot be about a notice. Switch speaking for an
-        agent (its greeting, an auto-reply) is told but addresses nobody,
-        since the agent did not write it.
+        At most once per channel, for each `what` and each agent, until one of
+        that kind gets through (`_relay_got_through`): a channel that takes
+        nothing would otherwise collect a notice for every message after the
+        first, and an agent answering each notice would add another. Per agent,
+        so one agent's notice, or one about its greeting, does not keep
+        another from hearing that its own message went nowhere. Never about
+        Switch's own messages, so a notice cannot be about a notice. Switch
+        speaking for an agent (its greeting, an auto-reply) is told but
+        addresses nobody, since the agent did not write it.
 
         The notice carries `AUTO_REPLY_FLAG` as well, so the agent it reaches
         answers nothing on its behalf: no refusal, no "no session" reply, no
@@ -6366,15 +6368,6 @@ class CollaborationCore:
         this runs in the delivery loop."""
         content = event.content
         if ADMIN_MARKER in content or PLATFORM_MARKER in content:
-            return
-        key = (channel_id, what)
-        if key in self._relay_failures_told:
-            logger.info(
-                "[BRIDGE-OUT] %s did not reach channel %s as sent either; its "
-                "room was told about the first and is not told again",
-                about_event_id,
-                channel_id,
-            )
             return
         rooms = self._channel_to_room.get(channel_id)
         if rooms is None:
@@ -6387,6 +6380,20 @@ class CollaborationCore:
             return
         room_id, transport_room_id = rooms
         tenant_id = await self._room_tenant(room_id)
+        agent_id = (
+            None
+            if _said_by_switch(content)
+            else await self._agent_id_of(tenant_id, event.sender)
+        )
+        key = (channel_id, what, agent_id)
+        if key in self._relay_failures_told:
+            logger.info(
+                "[BRIDGE-OUT] %s did not reach channel %s as sent either; its "
+                "room was told about the first and is not told again",
+                about_event_id,
+                channel_id,
+            )
+            return
         admin = next(
             (
                 client
@@ -6405,10 +6412,8 @@ class CollaborationCore:
             )
             return
         extra: dict[str, object] = {AUTO_REPLY_FLAG: True}
-        if not _said_by_switch(content):
-            agent_id = await self._agent_id_of(tenant_id, event.sender)
-            if agent_id is not None:
-                extra[RELAY_FAILED_ABOUT_KEY] = agent_id
+        if agent_id is not None:
+            extra[RELAY_FAILED_ABOUT_KEY] = agent_id
         try:
             posted = await admin.send_admin(
                 transport_room_id,
@@ -6435,9 +6440,11 @@ class CollaborationCore:
         """Something of `what` reached the channel as `ref`: the next failure
         there is a new one, and the room is told about it. A send that
         returned no ref may have posted nothing, so it ends nothing."""
-        key = (channel_id, what)
-        if ref is not None and key in self._relay_failures_told:
-            self._relay_failures_told = self._relay_failures_told - {key}
+        if ref is None or not self._relay_failures_told:
+            return
+        self._relay_failures_told = frozenset(
+            told for told in self._relay_failures_told if told[:2] != (channel_id, what)
+        )
 
     async def _agent_id_of(self, tenant_id: str, transport_user_id: str) -> str | None:
         """The agent a room participant is, or None for anyone else."""
