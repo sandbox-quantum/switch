@@ -2665,8 +2665,9 @@ class TeamsAdapter(PlatformAdapter):
         given, to everyone in the post it sat in, or in a post of its own.
 
         Where Teams refuses the private answer it is posted for everyone,
-        under a line naming who asked, so it is not lost; Microsoft's guide
-        suggests a one-to-one chat, which a bot cannot start with a person.
+        under a line naming who asked, so it is not lost. Microsoft's guide
+        suggests a one-to-one chat instead; this keeps the answer in the
+        conversation the command was picked in, where the person is looking.
         """
         private = {
             **activity,
