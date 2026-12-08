@@ -5840,20 +5840,25 @@ class CollaborationCore:
         message_ref: str | None
         try:
             if data is None or len(data) > self._max_attachment_bytes:
+                size: int | None
                 if data is not None:
+                    size = len(data)
                     logger.warning(
                         "[BRIDGE-OUT] attachment %s is %d bytes, over the "
                         "%d-byte relay cap",
                         filename,
-                        len(data),
+                        size,
                         self._max_attachment_bytes,
                     )
-                note = f"_sent an attachment that couldn't be relayed: {filename}_"
-                body = f"{caption}\n{note}" if caption else note
-                message_ref = await self._adapter.send_message(
+                else:
+                    declared = info.get("size") if isinstance(info, dict) else None
+                    size = declared if isinstance(declared, int) else None
+                message_ref = await self._adapter.send_unrelayed_attachment(
                     channel_id,
                     sender_name,
-                    self._adapter.translate_outbound(body),
+                    filename,
+                    size,
+                    caption=caption,
                     thread_root_id=thread_root_ref,
                 )
             else:

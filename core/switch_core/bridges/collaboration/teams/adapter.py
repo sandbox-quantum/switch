@@ -51,8 +51,10 @@ from switch_core.bridges.collaboration.models import (
     InboundMessage,
     InboundUserJoin,
     InboundUserLeave,
+    OutboundAttachment,
     PrivateNoticeDelivery,
     error_kind_for_status,
+    readable_size,
 )
 from switch_core.bridges.collaboration.session.renderers import (
     INTERRUPT_QUEUED_NOTE,
@@ -2344,6 +2346,96 @@ class TeamsAdapter(PlatformAdapter):
             )
         except Exception:
             logger.warning("Failed to send typing indicator to %s", channel_id)
+
+    # ── Files an agent sends ─────────────────────────────────────────────────
+
+    async def send_attachment(
+        self,
+        channel_id: str,
+        sender_name: str,
+        filename: str,
+        mimetype: str,
+        data: bytes,
+        caption: str | None = None,
+        thread_root_id: str | None = None,
+    ) -> str | None:
+        return await self._send_files_notice(
+            channel_id,
+            sender_name,
+            [(filename, len(data))],
+            caption=caption,
+            thread_root_id=thread_root_id,
+        )
+
+    async def send_attachments(
+        self,
+        channel_id: str,
+        sender_name: str,
+        files: list[OutboundAttachment],
+        caption: str | None = None,
+        thread_root_id: str | None = None,
+    ) -> str | None:
+        return await self._send_files_notice(
+            channel_id,
+            sender_name,
+            [(file.filename, len(file.data)) for file in files],
+            caption=caption,
+            thread_root_id=thread_root_id,
+        )
+
+    async def send_unrelayed_attachment(
+        self,
+        channel_id: str,
+        sender_name: str,
+        filename: str,
+        size: int | None,
+        *,
+        caption: str | None,
+        thread_root_id: str | None,
+    ) -> str | None:
+        return await self._send_files_notice(
+            channel_id,
+            sender_name,
+            [(filename, size)],
+            caption=caption,
+            thread_root_id=thread_root_id,
+        )
+
+    async def _send_files_notice(
+        self,
+        channel_id: str,
+        sender_name: str,
+        files: list[tuple[str, int | None]],
+        *,
+        caption: str | None,
+        thread_root_id: str | None,
+    ) -> str | None:
+        """One post, as the agent, for every file of one send, saying Teams
+        did not get them (`relays_files`): the caption, then a line naming each
+        file with its size (`None` where nothing says how big it is).
+
+        The line is plain text. The body is also what the activity's `summary`
+        and the card's fallback text carry, where emphasis shows as typed, and
+        a `_` in a filename would unbalance emphasis around it anyway."""
+        escape = self.escape_label_for_body
+        named = [
+            escape(name) if size is None else f"{escape(name)} ({readable_size(size)})"
+            for name, size in files
+        ]
+        if len(named) == 1:
+            line = (
+                f"📎 {named[0]} wasn't sent to {self.display_name}. It's in the "
+                "Switch room."
+            )
+        else:
+            line = (
+                f"📎 {len(named)} files weren't sent to {self.display_name}: "
+                f"{', '.join(named)}. They're in the Switch room."
+            )
+        body = f"{caption}\n\n{line}" if caption else line
+        return await self.send_message(
+            channel_id, sender_name, self.translate_outbound(body), thread_root_id
+        )
 
     # ── SDK session publication ──────────────────────────────────────────────
 

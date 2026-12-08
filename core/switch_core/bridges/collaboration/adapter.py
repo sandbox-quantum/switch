@@ -1769,7 +1769,36 @@ class PlatformAdapter(ABC):
         without native support: a text message that names the attachment instead
         of silently dropping it.
         """
-        note = f"_sent an attachment that couldn't be relayed: {filename}_"
+        return await self.send_unrelayed_attachment(
+            channel_id,
+            sender_name,
+            filename,
+            len(data),
+            caption=caption,
+            thread_root_id=thread_root_id,
+        )
+
+    async def send_unrelayed_attachment(
+        self,
+        channel_id: str,
+        sender_name: str,
+        filename: str,
+        size: int | None,
+        *,
+        caption: str | None,
+        thread_root_id: str | None,
+    ) -> str | None:
+        """Post, as `sender_name`, a message naming a file that is not being
+        relayed, with its caption, returning the platform message ref.
+
+        The bridge calls this for a file whose bytes it could not fetch or that
+        is over the relay cap; `size` is None when nothing says how big it is.
+        The filename is the sender's, so its markup is defused like a label's.
+        """
+        note = (
+            "_sent an attachment that couldn't be relayed: "
+            f"{self.escape_label_for_body(filename)}_"
+        )
         body = f"{caption}\n{note}" if caption else note
         return await self.send_message(
             channel_id, sender_name, self.translate_outbound(body), thread_root_id

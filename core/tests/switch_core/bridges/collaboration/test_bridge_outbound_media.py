@@ -73,6 +73,22 @@ class _FakeAdapter:
         self.attachments: list[dict[str, Any]] = []
         self.batches: list[dict[str, Any]] = []
         self.messages: list[dict[str, Any]] = []
+        self.unrelayed: list[dict[str, Any]] = []
+
+    async def send_unrelayed_attachment(
+        self, channel_id, sender_name, filename, size, *, caption, thread_root_id
+    ):  # noqa: ANN001, ANN201
+        self.unrelayed.append(
+            {
+                "channel_id": channel_id,
+                "sender_name": sender_name,
+                "filename": filename,
+                "size": size,
+                "caption": caption,
+                "thread_root_id": thread_root_id,
+            }
+        )
+        return "ext-ref-4"
 
     async def send_attachment(
         self,
@@ -296,6 +312,7 @@ async def test_non_image_file_relays_natively() -> None:
 
 
 async def test_download_failure_posts_disclosed_fallback() -> None:
+    """The bytes are gone, so the size is the one the event declared."""
     bridge = _fake_bridge(download=TransportError("boom"))
 
     await CollaborationCore.handle_outbound_media(
@@ -303,19 +320,36 @@ async def test_download_failure_posts_disclosed_fallback() -> None:
     )
 
     assert bridge._adapter.attachments == []
-    assert len(bridge._adapter.messages) == 1
-    assert "couldn't be relayed" in bridge._adapter.messages[0]["content"]
+    assert bridge._adapter.unrelayed == [
+        {
+            "channel_id": "chan-1",
+            "sender_name": "agent-a",
+            "filename": "cat.png",
+            "size": 5,
+            "caption": None,
+            "thread_root_id": None,
+        }
+    ]
+    assert bridge.recorded[0]["external_post_id"] == "ext-ref-4"
 
 
 async def test_oversize_media_posts_disclosed_fallback() -> None:
     bridge = _fake_bridge(download=DownloadResult(body=b"too big"), max_bytes=3)
 
     await CollaborationCore.handle_outbound_media(
-        bridge, _room(), _media_event(), bridge.client
+        bridge,
+        _room(),
+        _media_event(body="look", filename="cat.png"),
+        bridge.client,
     )
 
     assert bridge._adapter.attachments == []
-    assert "couldn't be relayed" in bridge._adapter.messages[0]["content"]
+    [unrelayed] = bridge._adapter.unrelayed
+    assert (unrelayed["filename"], unrelayed["size"], unrelayed["caption"]) == (
+        "cat.png",
+        len(b"too big"),
+        "look",
+    )
 
 
 async def test_grouped_attachments_relay_as_one_platform_post() -> None:
