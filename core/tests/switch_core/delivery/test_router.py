@@ -53,7 +53,6 @@ from switch_core.db.raw import RawStatement
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.room_store import RoomStore
 from switch_core.delivery import router as router_module
-from switch_core.delivery.addressing import ADDRESSING_DENIED_MESSAGE
 from switch_core.delivery.router import MessageRouter
 from switch_core.observability.metrics import MetricsRegistry, install, uninstall
 from switch_core.transport.postgres import new_event_id
@@ -149,7 +148,11 @@ class TestTwoProcesses:
         refusals = await said_by(session_factory, room, strict_client)
         assert len(notices) == 1, [n.body for n in notices]
         assert len(refusals) == 1, [r.body for r in refusals]
-        assert ADDRESSING_DENIED_MESSAGE in (refusals[0].body or "")
+        # In a room no messaging app carries, the owner is asked by name.
+        assert "You can't talk to me in this room: my owner, @owner-" in (
+            refusals[0].body or ""
+        )
+        assert "do you want to let @" in (refusals[0].body or "")
         # The other process was asked nothing.
         assert asked_there == []
 

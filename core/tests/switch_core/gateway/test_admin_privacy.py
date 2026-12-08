@@ -312,7 +312,7 @@ class TestSomeoneElsesAgent:
 
 
 class TestDevices:
-    async def test_admins_see_and_remove_devices_and_managed_agents(
+    async def test_admins_see_managed_agents_not_devices_and_remove_both(
         self, asker: Asker
     ) -> None:
         controller = await asker.world.controller()
@@ -321,7 +321,7 @@ class TestDevices:
             listed = await asker.ask(persona, "GET", "/management/workspace")
             assert listed.status_code == 200, listed.text
             body = listed.json()
-            assert controller in {d["id"] for d in body["devices"]}
+            assert controller not in {d["id"] for d in body["devices"]}
             assert managed in {a["agent_id"] for a in body["managed_agents"]}
         removed = await asker.ask(
             Persona.WORKSPACE_ADMIN, "DELETE", f"/management/agents/{managed}"

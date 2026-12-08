@@ -1,6 +1,7 @@
-"""A workspace's admins see every device and managed agent in it, and remove
-any of them; everyone else sees and acts on their own. Removing a device
-takes its agents off it. A cloud device is Switch's to name and remove.
+"""Everyone sees their own devices in a workspace, admins included. Its
+admins see every managed agent in it, and remove any device or agent;
+everyone else sees and acts on their own. Removing a device takes its agents
+off it. A cloud device is Switch's to name and remove.
 """
 
 from __future__ import annotations
@@ -97,7 +98,7 @@ def _flags(row: dict, *names: str) -> tuple[bool, ...]:
 
 
 class TestTheWorkspaceList:
-    async def test_an_admin_sees_every_device_and_agent_with_its_owner(
+    async def test_an_admin_sees_their_own_devices_and_every_agent_with_its_owner(
         self, harness: Harness
     ) -> None:
         ada = await add_member(harness.session_factory, "ada")
@@ -108,21 +109,16 @@ class TestTheWorkspaceList:
                 harness, client, ada, "scout"
             )
             await enroll_console(harness, client, bob, name="bob-laptop")
+            await enroll_console(harness, client, carol, name="carol-laptop")
             as_admin = await client.get(WORKSPACE, cookies=cookies_for(carol))
             as_ada = await client.get(WORKSPACE, cookies=cookies_for(ada))
 
         assert as_admin.status_code == 200, as_admin.text
-        devices = {row["name"]: row for row in as_admin.json()["devices"]}
-        assert set(devices) == {"scout-laptop", "bob-laptop"}
-        scout = devices["scout-laptop"]
-        assert (scout["owner_id"], scout["owner_name"]) == (ada.id, "ada")
-        assert (scout["agents_total"], scout["agents_running"]) == (1, 1)
-        assert scout["type"] == "computer"
-        assert scout["providers"] == ["claude"]
-        assert _flags(scout, "can_edit", "can_recheck", "can_remove") == (
-            False,
-            False,
-            True,
+        [admins_own] = as_admin.json()["devices"]
+        assert admins_own["name"] == "carol-laptop"
+        assert (admins_own["owner_id"], admins_own["owner_name"]) == (
+            carol.id,
+            "carol",
         )
         [agent] = as_admin.json()["managed_agents"]
         assert (agent["agent_id"], agent["owner_name"]) == (ada_agent, "ada")
@@ -133,6 +129,10 @@ class TestTheWorkspaceList:
         assert as_ada.status_code == 200, as_ada.text
         [own] = as_ada.json()["devices"]
         assert own["name"] == "scout-laptop"
+        assert (own["owner_id"], own["owner_name"]) == (ada.id, "ada")
+        assert (own["agents_total"], own["agents_running"]) == (1, 1)
+        assert own["type"] == "computer"
+        assert own["providers"] == ["claude"]
         assert _flags(own, "can_edit", "can_recheck", "can_remove") == (
             True,
             True,
@@ -163,12 +163,11 @@ class TestTheWorkspaceList:
     async def test_each_device_says_how_it_is_doing(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
-        # What an admin needs to tell a device that is fine from one that is
+        # What its owner needs to tell a device that is fine from one that is
         # not: its connection, its release, each provider's install and
         # sign-in, and an agent's reason and whether it is still updating.
         harness = build_harness(session_factory, controller_release=_RELEASE)
         ada = await add_member(harness.session_factory, "ada")
-        carol = await add_admin(harness.session_factory, "carol")
         async with harness.client() as client:
             controller, agent_id = await _device_with_agent(
                 harness, client, ada, "scout"
@@ -198,7 +197,7 @@ class TestTheWorkspaceList:
                     }
                 ],
             )
-            listed = await client.get(WORKSPACE, cookies=cookies_for(carol))
+            listed = await client.get(WORKSPACE, cookies=cookies_for(ada))
 
         [device] = listed.json()["devices"]
         assert device["connection"]["connected_at"] is not None
@@ -229,7 +228,6 @@ class TestTheWorkspaceList:
         # nor more than a short run of its own words, reaches whoever sees it.
         harness = build_harness(session_factory, controller_release=_RELEASE)
         ada = await add_member(harness.session_factory, "ada")
-        carol = await add_admin(harness.session_factory, "carol")
         async with harness.client() as client:
             controller, _agent = await _device_with_agent(harness, client, ada, "scout")
             report = status_report(
@@ -255,7 +253,7 @@ class TestTheWorkspaceList:
                 headers=controller.headers,
             )
             assert reported.status_code < 300, reported.text
-            listed = await client.get(WORKSPACE, cookies=cookies_for(carol))
+            listed = await client.get(WORKSPACE, cookies=cookies_for(ada))
 
         [device] = listed.json()["devices"]
         [report] = device["provider_reports"]
@@ -510,7 +508,7 @@ _REST_FIELDS = {
 
 
 class TestACloudDeviceRests:
-    async def test_an_admin_is_told_how_each_persons_cloud_device_rests(
+    async def test_each_person_is_told_how_their_cloud_device_rests(
         self, harness: Harness
     ) -> None:
         ada = await add_member(harness.session_factory, "ada")
@@ -548,10 +546,13 @@ class TestACloudDeviceRests:
             )
             await ensure_connected(client, awake)
             await enroll_console(harness, client, carol, name="carol-laptop")
-            listed = await client.get(WORKSPACE, cookies=cookies_for(carol))
+            devices = {}
+            for person in (ada, bob, dan, carol):
+                listed = await client.get(WORKSPACE, cookies=cookies_for(person))
+                assert listed.status_code == 200, listed.text
+                [row] = listed.json()["devices"]
+                devices[row["name"]] = row
 
-        assert listed.status_code == 200, listed.text
-        devices = {row["name"]: row for row in listed.json()["devices"]}
         asleep = devices["ada-cloud"]
         assert asleep["state"] == "unknown"
         assert asleep["cloud_rest"] == {
