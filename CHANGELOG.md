@@ -53,6 +53,21 @@ version of their own to them without also giving them a release of their own.
 ### [Unreleased]
 
 #### Added
+- **Marketo connector.** Connect Marketo with a LaunchPoint custom service's
+  client ID and secret and the instance's Munchkin ID. Switch checks them with
+  Marketo, stores them encrypted, and hands them to each granted agent's session
+  host, which sends them to Adobe's MCP server in headers and hides them from
+  the agent. Agents act as the API-only user, not as the person. The credentials
+  never expire and only Marketo can revoke them, so Marketo is offered only
+  where `ALLOW_NON_EXPIRING_KEYS` allows it. Adobe's MCP server answers only
+  instances Adobe has enabled for it.
+- **`ALLOW_NON_EXPIRING_KEYS` takes a list of connectors.** Besides `true` and
+  `false`, it accepts a comma-separated list of connector slugs (`marketo`),
+  which allows never-expiring keys for those connectors alone; Datadog's API
+  and application keys stay refused unless `datadog` is named. A slug the
+  catalog does not have stops the server at startup. In the Helm chart,
+  `switchCore.allowNonExpiringKeys` takes a list too. A chart from before this
+  release reads any non-empty value as `true`.
 - **A sleeping cloud box wakes when its owner comes back.** Opening the
   dashboard, coming back to its tab, or clicking or typing in it wakes the
   person's Switch Cloud box in that workspace if it slept after its idle
@@ -832,6 +847,11 @@ version of their own to them without also giving them a release of their own.
   already refuse it.
 
 #### Fixed
+- **Removing access to Datadog's API and application keys no longer gives
+  them an end date.** Removing a grant, or switching Datadog off, said the
+  Datadog token "remains valid until" an hour later; keys never expire, so it
+  now says they stay valid in Datadog. Disconnecting them, or replacing them
+  with a token or a sign-in, says only to revoke them in Datadog.
 - **A generic OIDC callback hands Switch Console only its own sign-in.** The
   login keeps its state in the session, and a stale callback (an older tab, a
   second sign-in in the same browser) no longer reaches the Console waiting on
@@ -6268,6 +6288,13 @@ version of their own to them without also giving them a release of their own.
 
 #### Added
 
+- **Connect Marketo.** Connectors offers Marketo where the server allows it,
+  with a form for the Munchkin ID, client ID and client secret. Connecting says
+  the credentials do not expire and are passed to each granted agent's device,
+  hidden from the agent; adding an agent says agents share an integration
+  identity in Marketo; disconnecting says to reset the client secret in
+  Marketo to invalidate them. A refusal the server explains is shown without
+  its HTTP status.
 - **Switch Cloud wakes when you come back, and says when it sleeps.**
   Opening Switch Console, bringing its window back, or clicking or typing in
   it wakes your sleeping Switch Cloud box (at most once a minute), whichever

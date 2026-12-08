@@ -501,10 +501,35 @@ def _passes_through(entry: Connection) -> bool:
     return token is not None and token.kind == "pass_through"
 
 
-def _issued_to_agents(entry: Connection) -> bool:
-    """Whether `entry`'s credential expires, so it may be handed to an agent."""
+def _hands_out_keys(entry: Connection) -> bool:
+    """Whether `entry` hands agents' session hosts its owner's key, which
+    never expires (Marketo's)."""
     token = entry.definition.token
-    return token is not None and token.issued_to_agents
+    return (
+        entry.definition.adapter == "api_key"
+        and token is not None
+        and token.issued_to_agents
+    )
+
+
+def _handed_out_for_good(entry: Connection, method: str | None) -> bool:
+    """Whether what `entry`'s agents were handed, connected by `method`,
+    never expires: a key handed out (Marketo's), or a credential pasted a way
+    that never expires (Datadog's API and application keys)."""
+    if _hands_out_keys(entry):
+        return True
+    paste = None if method is None else entry.definition.auth.paste_method(method)
+    return paste is not None and paste.expires == "never"
+
+
+def _issued_to_agents(entry: Connection, allow_non_expiring_keys: bool) -> bool:
+    """Whether `entry`'s credential may be handed to an agent: one that
+    expires, or an api_key entry's key, which never does, where its entry
+    gives it a lifetime and the server allows such keys."""
+    token = entry.definition.token
+    if token is None or not token.issued_to_agents:
+        return False
+    return entry.definition.adapter != "api_key" or allow_non_expiring_keys
 
 
 def _server_url(
@@ -683,7 +708,7 @@ class ServiceBroker:
         workspace_services: WorkspaceServiceStore,
         workspace_gate: bool,
         public_url: str | None,
-        allow_non_expiring_keys: bool,
+        allow_non_expiring_keys: bool | frozenset[str],
     ) -> None:
         unknown = sorted(set(adapters) - set(catalog))
         if unknown:
@@ -722,8 +747,17 @@ class ServiceBroker:
         self._workspace_gate = workspace_gate
         # `GATEWAY_PUBLIC_URL`, which decides whether GitHub's App can work here.
         self._public_url = public_url
-        # `ALLOW_NON_EXPIRING_KEYS`: whether a credential pasted in place of
-        # a sign-in that never expires (`expires: never`) is taken here.
+        # `ALLOW_NON_EXPIRING_KEYS`: whether a credential that never expires
+        # (pasted in place of a sign-in with `expires: never`, or an api_key
+        # entry's key handed to agents) is taken here: for every connector, or
+        # only for those named.
+        if isinstance(allow_non_expiring_keys, frozenset):
+            unknown = sorted(allow_non_expiring_keys - set(catalog))
+            if unknown:
+                raise ValueError(
+                    "ALLOW_NON_EXPIRING_KEYS names connectors the catalog does "
+                    f"not have: {', '.join(unknown)}"
+                )
         self._allow_non_expiring_keys = allow_non_expiring_keys
         # The access token being fetched for each connection, by (tenant,
         # owner, service), for callers that ask while it is.
@@ -883,6 +917,11 @@ class ServiceBroker:
             )
         return choice.adapter
 
+    def _keys_allowed(self, service: str) -> bool:
+        """Whether `service`'s credentials that never expire are taken here."""
+        allowed = self._allow_non_expiring_keys
+        return allowed if isinstance(allowed, bool) else service in allowed
+
     def paste_methods(self, service: str) -> list[PasteMethod]:
         """The credentials `service` takes pasted in place of a sign-in on
         this server: every one its entry lists, but one that never expires
@@ -893,7 +932,7 @@ class ServiceBroker:
         return [
             method
             for method in entry.definition.auth.paste
-            if method.expires == "vendor" or self._allow_non_expiring_keys
+            if method.expires == "vendor" or self._keys_allowed(service)
         ]
 
     def _method_refusal(
@@ -911,7 +950,7 @@ class ServiceBroker:
         if (
             paste is not None
             and paste.expires == "never"
-            and not self._allow_non_expiring_keys
+            and not self._keys_allowed(definition.slug)
         ):
             return _pasted_never_expires(definition.name, paste.name)
         return None
@@ -942,7 +981,7 @@ class ServiceBroker:
         entry = self._entry(service)
         await self.require_workspace_enabled(session, service)
         name = entry.definition.name
-        if not _issued_to_agents(entry):
+        if not _issued_to_agents(entry, self._keys_allowed(entry.definition.slug)):
             raise ServiceError(403, FORBIDDEN, _never_expires(name), retryable=False)
         tenant_id = require_tenant_id()
         agent = await session.scalar(
@@ -1517,6 +1556,9 @@ class ServiceBroker:
                         retryable=False,
                     )
                 await session.commit()
+                # A pasted key has no expiry: only its vendor ends it.
+                if definition.adapter == "api_key":
+                    return AccessToken(token, None)
                 return AccessToken(token, _expiry(secret))
             try:
                 renewed = await adapter.refresh(secret)
@@ -1612,7 +1654,7 @@ class ServiceBroker:
             raise _MustReconnect(str(error)) from None
         except ServiceAdapterError as error:
             raise ServiceError(503, INTERNAL, str(error), retryable=False) from None
-        if ends == "never" and not self._allow_non_expiring_keys:
+        if ends == "never" and not self._keys_allowed(service):
             # Pasted while the server allowed such tokens: its owner must
             # paste one with an expiration date.
             await self._store.mark_needs_reauthorization(
@@ -1879,7 +1921,7 @@ class ServiceBroker:
             connectable=(
                 entry is not None
                 and entry.definition.enabled
-                and _issued_to_agents(entry)
+                and _issued_to_agents(entry, self._keys_allowed(entry.definition.slug))
                 and service not in self._disabled
                 and choice.adapter is not None
             ),
@@ -2045,7 +2087,7 @@ class ServiceBroker:
         reason = self._disabled.get(service)
         if reason is not None:
             return Unavailable("switched_off", reason)
-        if not _issued_to_agents(entry):
+        if not _issued_to_agents(entry, self._keys_allowed(entry.definition.slug)):
             return Unavailable("key_never_expires", _never_expires(name))
         oauth = entry.definition.auth.oauth
         if (
@@ -2527,7 +2569,7 @@ class ServiceBroker:
         name = entry.definition.name
         try:
             self._require_switched_on(service)
-            if not _issued_to_agents(entry):
+            if not _issued_to_agents(entry, self._keys_allowed(entry.definition.slug)):
                 raise ServiceError(
                     403, FORBIDDEN, _never_expires(name), retryable=False
                 )
@@ -2636,7 +2678,16 @@ class ServiceBroker:
         # Where to end a sign-in Switch cannot revoke: said last.
         to_do: list[str] = []
         # Whether revoking the old sign-in also ended the tokens agents hold.
-        ended: frozenset[str] = frozenset()
+        # Keys handed out (Marketo's) are left out: they stay valid at the
+        # vendor whatever Switch does, which the old keys' note or the last
+        # disconnect already said.
+        ended: frozenset[str] = (
+            frozenset({service})
+            if _handed_out_for_good(
+                self._entry(service), None if replaced is None else replaced.method
+            )
+            else frozenset()
+        )
         if (
             replaced is not None
             and replaced.secret.access_token != secret.access_token
@@ -2796,7 +2847,7 @@ class ServiceBroker:
                 f"{definition.name} is not connected with a key.",
                 retryable=False,
             )
-        if not _issued_to_agents(entry):
+        if not _issued_to_agents(entry, self._keys_allowed(entry.definition.slug)):
             raise ServiceError(
                 403, FORBIDDEN, _never_expires(definition.name), retryable=False
             )
@@ -2910,7 +2961,7 @@ class ServiceBroker:
             raise ServiceError(
                 422, VALIDATION_ERROR, str(error), retryable=False
             ) from None
-        if ends == "never" and not self._allow_non_expiring_keys:
+        if ends == "never" and not self._keys_allowed(service):
             logger.warning(
                 "%s paste refused: method=%s reason=never_expires", service, method
             )
@@ -3144,6 +3195,9 @@ class ServiceBroker:
                     ended.add(service)
             except ConnectionNotRevocable as error:
                 to_do.append(str(error))
+                if _handed_out_for_good(self._entry(service), signed_in.method):
+                    # Its note already says the keys stay valid at the vendor.
+                    ended.add(service)
             except Exception as error:
                 logger.error(
                     "%s sign-in revocation failed: error_type=%s",
@@ -3214,15 +3268,31 @@ class ServiceBroker:
             )
             warnings.append(UNREVOCABLE_UNKNOWN)
             return " ".join(warnings)
-        if withdrawn:
+        keys = {
+            slug
+            for slug, method in withdrawn
+            if _handed_out_for_good(self._catalog[slug], method)
+        }
+        tokens: dict[str, datetime] = {}
+        for (slug, method), until in withdrawn.items():
+            if not _handed_out_for_good(self._catalog[slug], method):
+                tokens[slug] = max(until, tokens.get(slug, until))
+        if tokens:
             names = " and ".join(
-                self._catalog[slug].definition.name for slug in sorted(withdrawn)
+                self._catalog[slug].definition.name for slug in sorted(tokens)
             )
-            until = max(withdrawn.values()).astimezone(UTC)
+            until = max(tokens.values()).astimezone(UTC)
             warnings.append(
                 f"Agents no longer have access. Your {names} token remains valid "
                 f"until {until:%b} {until.day}, {until:%H:%M} UTC, but Switch "
                 "will no longer use it."
+            )
+        for slug in sorted(keys):
+            # A key that never expires: no date would be true.
+            name = self._catalog[slug].definition.name
+            warnings.append(
+                f"Agents no longer have access. Your {name} credentials stay "
+                f"valid in {name}, but Switch will no longer use them."
             )
         return " ".join(warnings) or None
 

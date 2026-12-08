@@ -12,9 +12,11 @@ from switch_core.connections.loader import (
     MAX_SKILL_BYTES,
     CatalogError,
     ChoicesError,
+    ConnectionDefinition,
     apps_in_review,
     choice_key,
     load_catalog,
+    url_placements,
     with_access_profiles,
 )
 
@@ -29,7 +31,6 @@ PLACEHOLDERS = {
     "hubspot",
     "intercom",
     "launchdarkly",
-    "marketo",
     "microsoft-365",
     "miro",
     "monday",
@@ -63,6 +64,7 @@ def test_shipped_catalog_enables_its_live_connectors():
         "pendo",
         "sentry",
         "linear",
+        "marketo",
         "salesforce",
         "supabase",
         "trello",
@@ -80,6 +82,7 @@ def test_shipped_catalog_enables_its_live_connectors():
         "gitlab",
         "google-workspace",
         "linear",
+        "marketo",
         "notion",
         "pendo",
         "salesforce",
@@ -1980,7 +1983,7 @@ def test_rejects_an_identity_that_is_not_one_clear_source(
             CHOICES_ENTRY,
             "        choices: [example.test, eu.example.test]\n",
             "",
-            "one of the two",
+            "exactly one of those",
         ),
         (
             CHOICES_ENTRY,
@@ -2842,13 +2845,19 @@ def test_loads_an_api_key_entry_whose_tool_is_a_cli(catalog_copy):
         (
             "        secret: false\n",
             "        secret: true\n",
-            "one of the two",
+            "exactly one of those",
+        ),
+        (
+            "        choices: [us.example.test, eu.example.test]\n",
+            "        choices: [us.example.test, eu.example.test]\n"
+            '        pattern: "[a-z]+"\n',
+            "exactly one of those",
         ),
         ("  refresh: none\n", "  refresh: rotating\n", "refresh is none"),
         (
             "token: { kind: pass_through, max_lifetime: null }",
-            "token: { kind: pass_through, max_lifetime: 3600 }",
-            "never handed to an agent",
+            "token: { kind: pass_through, max_lifetime: 7200 }",
+            "a key is handed out as it is",
         ),
         (
             "tools: { mode: pass_through }",
@@ -2867,6 +2876,67 @@ def test_rejects_an_inconsistent_api_key_entry(catalog_copy, old, new, message):
     _write_example(catalog_copy, API_KEY_ENTRY.replace(old, new))
     with pytest.raises(CatalogError, match=message):
         load_catalog(catalog_copy)
+
+
+PATTERN_ENTRY = API_KEY_ENTRY.replace(
+    "        choices: [us.example.test, eu.example.test]\n",
+    '        pattern: "[a-z0-9][a-z0-9-]{0,62}"\n',
+).replace("https://api.{region}/me", "https://{region}.example.test/api/me")
+
+
+def test_loads_a_field_held_to_a_pattern(catalog_copy):
+    _write_example(
+        catalog_copy,
+        PATTERN_ENTRY.replace(
+            "https://mcp.{region}/mcp", "https://mcp.example.test/{region}/mcp"
+        ),
+    )
+    sign_in = load_catalog(catalog_copy)["example"].definition.auth.api_key
+    assert sign_in is not None
+    assert sign_in.pattern_names() == {"region"}
+    assert sign_in.choice_names() == set()
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        # Beside other text in a label, or in the domain itself.
+        "https://mcp-{region}.example.test/mcp",
+        "https://mcp.{region}/mcp",
+        "https://mcp.{region}.test/mcp",
+        "https://{region}.{region}.example.test/mcp",
+        # Beside other text in a path segment, or in the query.
+        "https://mcp.example.test/v{region}/mcp",
+        "https://mcp.example.test/mcp?account={region}",
+    ],
+)
+def test_a_pattern_field_cannot_move_the_host(catalog_copy, url):
+    _write_example(catalog_copy, PATTERN_ENTRY.replace("https://mcp.{region}/mcp", url))
+    with pytest.raises(CatalogError, match="only as a whole host label"):
+        load_catalog(catalog_copy)
+
+
+@pytest.mark.parametrize(
+    ("pattern", "message"),
+    [("[a-z", "not a regular expression"), ("[a-z]*", "matches an empty value")],
+)
+def test_a_pattern_must_compile_and_need_a_value(catalog_copy, pattern, message):
+    _write_example(
+        catalog_copy,
+        PATTERN_ENTRY.replace('"[a-z0-9][a-z0-9-]{0,62}"', f'"{pattern}"').replace(
+            "https://mcp.{region}/mcp", "https://mcp.example.test/mcp"
+        ),
+    )
+    with pytest.raises(CatalogError, match=message):
+        load_catalog(catalog_copy)
+
+
+def test_url_placements_names_where_each_field_lands():
+    assert url_placements("https://{account}.example.com/v1/{database}/x?q=1") == {
+        "account": {"host"},
+        "database": {"path"},
+    }
+    assert url_placements("https://{account}.com/") == {"account": {"other"}}
 
 
 def test_rejects_an_oauth_entry_with_key_headers(catalog_copy):
@@ -2965,3 +3035,49 @@ def test_skill_frontmatter_accepts_windows_line_endings(catalog_copy):
     raw = path.read_bytes().replace(b"\r\n", b"\n")
     path.write_bytes(raw.replace(b"\n", b"\r\n"))
     assert load_catalog(catalog_copy)["github"].skill_files["SKILL.md"] == raw.decode()
+
+
+def _marketo_identity(**changes: object) -> dict:
+    definition = CATALOG["marketo"].definition.model_dump(
+        mode="json", exclude_none=True
+    )
+    definition["auth"]["api_key"]["identity"].update(changes)
+    return definition
+
+
+def test_marketo_checks_its_keys_with_a_form_and_hands_them_out_for_the_hour():
+    definition = CATALOG["marketo"].definition
+    identity = definition.auth.api_key.identity
+    assert (identity.method, identity.headers) == ("POST", {})
+    assert identity.form == {
+        "grant_type": "client_credentials",
+        "client_id": "{client_id}",
+        "client_secret": "{client_secret}",
+    }
+    assert definition.token.max_lifetime == 3600
+    [server] = definition.mcp.servers
+    assert set(server.headers) == {
+        "X-Marketo-Client-Id",
+        "X-Marketo-Client-Secret",
+        "X-Marketo-Munchkin-Id",
+    }
+
+
+@pytest.mark.parametrize(
+    ("changes", "message"),
+    [
+        ({"method": "GET"}, "a POST identity call sends a body"),
+        ({"body": {"a": 1}}, "a JSON body or a form, not both"),
+        ({"form": None}, "a POST identity call sends a body"),
+        ({"form": {"client_secret": "{nope}"}}, "unknown field 'nope'"),
+    ],
+)
+def test_rejects_an_inconsistent_identity_form(changes, message):
+    with pytest.raises(ValueError, match=re.escape(message)):
+        ConnectionDefinition.model_validate(_marketo_identity(**changes))
+
+
+def test_rejects_an_identity_call_that_sends_the_key_nowhere():
+    changes = {"method": "GET", "form": None, "headers": {}}
+    with pytest.raises(ValueError, match="sends the key in headers or a form"):
+        ConnectionDefinition.model_validate(_marketo_identity(**changes))

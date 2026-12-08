@@ -968,9 +968,9 @@ nothing on an AuthKit sign-in's button: shown as the dashboard's own default. */
 - name: SERVICE_SIGN_IN_REDIRECT
   value: {{ toJson . | quote }}
 {{- end }}
-{{- if .Values.switchCore.allowNonExpiringKeys }}
+{{- with .Values.switchCore.allowNonExpiringKeys }}
 - name: ALLOW_NON_EXPIRING_KEYS
-  value: "true"
+  value: {{ if kindIs "slice" . }}{{ join "," . | quote }}{{ else }}"true"{{ end }}
 {{- end }}
 - name: FOLLOW_THE_CONVERSATION_WINDOW_SECONDS
   value: {{ .Values.switchCore.followTheConversation.windowSeconds | quote }}
