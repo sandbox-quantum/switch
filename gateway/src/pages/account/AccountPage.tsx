@@ -18,7 +18,7 @@ import { type Me, changeMyName, fetchAuthConfig, fetchMe } from "../../data/api"
 import ChangePasswordDialog from "../../layout/ChangePasswordDialog";
 import { tokenVar } from "../../theme/tokens";
 import DeleteAccountDialog from "./DeleteAccountDialog";
-import OrganizationsWithoutWorkspace from "./OrganizationsWithoutWorkspace";
+import YourOrganizations from "./YourOrganizations";
 
 // What `PATCH /auth/me` accepts.
 const NAME_MAX = 255;
@@ -115,7 +115,7 @@ function AccountSections({ me, onRenamed }: { me: Me; onRenamed: (me: Me) => voi
       </Stack>
 
       <Stack spacing={2} sx={{ mt: 4 }}>
-        <OrganizationsWithoutWorkspace />
+        <YourOrganizations />
         {/* An account made through single sign-on has no password here. */}
         {me.has_password && (
           <AccountCard

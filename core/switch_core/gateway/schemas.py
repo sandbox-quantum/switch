@@ -1646,6 +1646,79 @@ class OrganizationWithoutWorkspace(BaseModel):
     name: str
 
 
+class LeavingOrganization(BaseModel):
+    """The organization a leave preview is for."""
+
+    id: str
+    name: str
+
+
+class LeavingHeir(BaseModel):
+    """Who receives what the person leaving owns in a workspace."""
+
+    id: str
+    name: str
+    email: str
+
+
+class LeavingWorkspace(BaseModel):
+    """A workspace leaving the organization takes the person out of, and who
+    receives what they own there: None when nobody does, and it stays
+    theirs."""
+
+    id: str
+    name: str
+    handed_over_to: LeavingHeir | None
+
+
+class LeavingBelongings(BaseModel):
+    """What the person owns in those workspaces (`member_belongings.Belongings`):
+    `agents` (by name), `machines` (devices) and `cloud_boxes` are deleted
+    only when they confirm it (`delete_owned`); `service_connections` go
+    with any leave; `handed_over` counts, by kind, what passes to the heirs;
+    `rooms_kept` counts the chats they started, which stay as they are, with
+    the people in them, for the organization's admins to manage."""
+
+    agents: list[str]
+    machines: int
+    cloud_boxes: int
+    service_connections: int
+    handed_over: dict[str, int]
+    rooms_kept: int
+
+
+class LeavePreviewResponse(BaseModel):
+    """What leaving an organization would do now, changing nothing.
+    `linked`: its members are kept in WorkOS, so leaving it also takes the
+    person out of the organization there, and in every product that shares
+    it (Switch Trust). `refusal`: why leaving would be refused now, as
+    `POST /organizations/{id}/leave` would say it, or None."""
+
+    organization: LeavingOrganization
+    linked: bool
+    workspaces: list[LeavingWorkspace]
+    belongings: LeavingBelongings
+    refusal: str | None
+
+
+class LeftDeleted(BaseModel):
+    """What leaving deleted at the person's confirmation (`delete_owned`)."""
+
+    agents: int
+    machines: int
+    cloud_boxes: int
+
+
+class LeaveOrganizationResponse(BaseModel):
+    """The organization was left. `warning`: what could not be finished
+    everywhere, for the person to see; `deleted`: what went at their
+    confirmation, None without one."""
+
+    ok: bool
+    warning: str | None
+    deleted: LeftDeleted | None
+
+
 class CurrentOrganizationResponse(BaseModel):
     """The bound workspace's organization, and the caller's role in it: None
     for the platform operator there on the operator flag alone.

@@ -23,6 +23,7 @@ const ACTION_LABELS: Record<string, string> = {
   "organization.member_joined_by_domain": "Joined by e-mail domain",
   "organization.role_changed": "Organization role changed",
   "organization.member_removed": "User removed",
+  "organization.member_left": "User left",
   "organization.guardrails_connected": "Guardrails connected",
   "organization.guardrails_disconnected": "Guardrails disconnected",
   "organization.connector_app_saved": "Connector app saved",

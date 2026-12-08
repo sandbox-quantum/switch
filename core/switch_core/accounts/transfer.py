@@ -605,6 +605,18 @@ async def _room_successor(
     return None
 
 
+async def count_kept_rooms(
+    session: AsyncSession, *, tenant_id: str, owner_id: str
+) -> int:
+    """How many rooms `owner_id` owns in the workspace bound on `session` that
+    a hand-over leaves with them: chats, which stay with the people in them
+    (`kind_refusal`)."""
+    rooms = await session.scalars(
+        select(Room).where(Room.tenant_id == tenant_id, Room.owner_id == owner_id)
+    )
+    return sum(1 for room in rooms if kind_refusal(room) is not None)
+
+
 async def _template_passes(
     session: AsyncSession, template: Template, heir_id: str
 ) -> bool:

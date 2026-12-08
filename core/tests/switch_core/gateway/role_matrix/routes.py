@@ -479,6 +479,11 @@ ROUTES: dict[str, Case] = {
     "GET /gateway/organizations/without-workspace": get(
         f"{G}/organizations/without-workspace", SELF
     ),
+    "GET /gateway/organizations/{organization_id}/leave": get(
+        f"{G}/organizations/no-such-organization/leave",
+        anyone(ok=404),
+        why="Your own membership; nobody here is in this organization.",
+    ),
     "POST /gateway/organizations/{organization_id}/leave": post(
         f"{G}/organizations/no-such-organization/leave",
         anyone(ok=404),

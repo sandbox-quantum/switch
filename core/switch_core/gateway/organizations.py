@@ -36,12 +36,13 @@ from fastapi import (
     Response,
 )
 from fastapi.responses import JSONResponse
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.accounts.member_belongings import (
     Belongings,
     BelongingsDeletion,
+    Deleted,
     belongings_in,
     owns_agents_refusal,
 )
@@ -97,6 +98,7 @@ from switch_core.gateway.auth import (
     organization_workspaces_bindable_by,
     organizations_bindable_by,
     rebind_if_left,
+    rebind_unless_enters,
     refuse_in_linked_organization,
     second_workspace_refusal,
     session_signed_in,
@@ -128,6 +130,13 @@ from switch_core.gateway.directory_errors import (
 from switch_core.gateway.hosted_machines import hosted_settings, warm_after_sign_in
 from switch_core.gateway.schemas import (
     CurrentOrganizationResponse,
+    LeaveOrganizationResponse,
+    LeavePreviewResponse,
+    LeavingBelongings,
+    LeavingHeir,
+    LeavingOrganization,
+    LeavingWorkspace,
+    LeftDeleted,
     OrganizationAuditEventDetail,
     OrganizationCreateRequest,
     OrganizationCreateResponse,
@@ -162,6 +171,8 @@ from switch_core.organization_access import (
     end_access_through_organization,
     lock_membership_for_removal,
     lock_organization_member,
+    organization_heir,
+    removal_heir,
     remove_membership,
     workspaces_where_they_own_agents,
 )
@@ -197,8 +208,18 @@ logger = logging.getLogger(__name__)
 LAST_ORGANIZATION_ADMIN_REFUSAL = (
     "This is the organization's only org admin. Make someone else an org admin first."
 )
-# A linked organization's directory does not let someone remove themselves.
-SELF_REMOVAL_REFUSAL = "Ask another Org Admin to remove you."
+# Leaving a linked organization as its last Org Admin, by Switch's rows or by
+# WorkOS as it stands.
+LAST_ORGANIZATION_ADMIN_LEAVING = (
+    "You're the only Org Admin of this organization. Make someone else an Org "
+    "Admin first."
+)
+# A failure at the directory after what the person confirmed for deletion
+# was deleted.
+_DELETED_STAYS_DELETED = (
+    "The agents, devices and Switch Cloud boxes already deleted stay deleted; "
+    "nothing else was changed."
+)
 
 
 def _member_detail(
@@ -209,20 +230,17 @@ def _member_detail(
     access: OrganizationAccess | None,
     accepts_promotion: bool,
     admin_count: int,
-    own_row_in_linked: bool,
 ) -> OrganizationMemberDetail:
     """`member`, with what the caller, who passes the role-change gate as
     `access` says (None: they don't), may do with them: their own row
     included, so an `org_admin` steps down or leaves while another remains.
-    `own_row_in_linked` marks the caller's own row in a linked organization,
-    which is never removable (`SELF_REMOVAL_REFUSAL`). `admin_count` is the
-    organization's `org_admin`s, read without a lock: the last one is
-    answered as the routes would answer now, and the routes check again,
-    locked, when asked."""
+    `admin_count` is the organization's `org_admin`s, read without a lock:
+    the last one is answered as the routes would answer now, and the routes
+    check again, locked, when asked."""
     change = access is not None
     # Removing takes the organization's own admin; the operator restoring
     # one is let through to change roles only.
-    remove = access is not None and not access.platform_access and not own_row_in_linked
+    remove = access is not None and not access.platform_access
     last_admin = member.role == ORGANIZATION_ADMIN_ROLE and admin_count <= 1
     change_refusal = LAST_ORGANIZATION_ADMIN_REFUSAL if change and last_admin else None
     remove_refusal = LAST_ORGANIZATION_ADMIN_REFUSAL if remove and last_admin else None
@@ -380,31 +398,185 @@ async def list_organizations_without_workspace(
     return sorted(found, key=lambda o: (o.name.casefold(), o.id))
 
 
-@router.post("/organizations/{organization_id}/leave")
-async def leave_organization(
+@router.get("/organizations/{organization_id}/leave")
+async def preview_leaving_organization(
     organization_id: str,
     caller: Annotated[AuthenticatedCaller, Depends(get_authenticated_caller)],
     session_factory: Annotated[
         async_sessionmaker[AsyncSession], Depends(get_session_factory)
     ],
     user_store: Annotated[UserStore, Depends(get_user_store)],
+    organization_store: Annotated[OrganizationStore, Depends(get_organization_store)],
     organization_directory: Annotated[
         OrganizationDirectory, Depends(get_organization_directory)
     ],
-) -> dict[str, bool]:
-    """Leave an organization the caller is in none of the workspaces of,
-    which nobody else is asked about: they hold nothing in it to take away.
+    agent_store: Annotated[AgentStore, Depends(get_agent_store)],
+    broker: Annotated[ServiceBroker, Depends(get_service_broker)],
+) -> LeavePreviewResponse:
+    """What leaving the organization would do now, as `leave_organization`
+    would do it, changing nothing, for a client to show before the person
+    confirms. Like it, needs no workspace selected.
 
-    404 when they aren't its member, as when it doesn't exist. Refused, 409,
-    while they are in any of its workspaces (removing them from one is an
-    admin's), for its `org_admin`, who leaves from its Users page while
-    another remains, and where a directory keeps its members. Recorded in
-    the organization's audit log.
+    For a linked organization: the workspaces they would leave, those they
+    reach only as its `org_admin` included, each with who would receive what
+    they own there (`organization_access.removal_heir`, then
+    `organization_heir`), or None where it would stay theirs; what they own
+    there, the agents, devices and cloud boxes that leaving with
+    `delete_owned` deletes included; and `refusal`, what the leave would be
+    refused with now, or None. Owning agents is no refusal here: the agents
+    are listed, for the person to confirm their deletion. For any other
+    organization they leave nothing else, and `refusal` is
+    `_leaving_refusal`'s. 404 when they aren't its member, as when it doesn't
+    exist; 409 or 503 when WorkOS can't be read for its Org Admins."""
+    member, organization = await _membership_of(
+        session_factory, organization_id, caller.id
+    )
+    named = LeavingOrganization(id=organization.id, name=organization.name)
+    if not organization_directory.keeps_members_of(organization):
+        refusal, _ = await _leaving_refusal(
+            session_factory, organization_directory, caller.id, organization_id
+        )
+        return LeavePreviewResponse(
+            organization=named,
+            linked=False,
+            workspaces=[],
+            belongings=LeavingBelongings(
+                agents=[],
+                machines=0,
+                cloud_boxes=0,
+                service_connections=0,
+                handed_over={},
+                rooms_kept=0,
+            ),
+            refusal=refusal,
+        )
+    workspaces = await _workspaces_left(
+        session_factory, caller.id, organization_id, member.role
+    )
+    async with organization_session(session_factory, organization_id) as session:
+        subject = await _directory_subject(
+            session, user_store, organization_directory, caller.id
+        )
+        heir = await organization_heir(session, organization_id, caller.id, lock=False)
+        refusal = await _linked_leaving_refusal(
+            session,
+            session_factory,
+            user_store,
+            organization_store,
+            organization_directory,
+            organization,
+            member,
+            subject,
+            workspaces,
+        )
+    left = [
+        LeavingWorkspace(
+            id=tenant.id,
+            name=tenant.name,
+            handed_over_to=await _heir_in(
+                session_factory, user_store, tenant.id, caller.id, heir
+            ),
+        )
+        for tenant in workspaces
+    ]
+    owned = await belongings_in(
+        session_factory,
+        agent_store,
+        broker,
+        caller.id,
+        [tenant.id for tenant in workspaces],
+    )
+    return LeavePreviewResponse(
+        organization=named,
+        linked=True,
+        workspaces=left,
+        belongings=LeavingBelongings(
+            agents=owned.agents,
+            machines=owned.machines,
+            cloud_boxes=owned.cloud_boxes,
+            service_connections=owned.service_connections,
+            handed_over=owned.handed_over,
+            rooms_kept=owned.rooms_kept,
+        ),
+        refusal=refusal,
+    )
+
+
+@router.post("/organizations/{organization_id}/leave", response_model=None)
+async def leave_organization(
+    request: Request,
+    response: Response,
+    background: BackgroundTasks,
+    organization_id: str,
+    caller: Annotated[AuthenticatedCaller, Depends(get_authenticated_caller)],
+    session_factory: Annotated[
+        async_sessionmaker[AsyncSession], Depends(get_session_factory)
+    ],
+    user_store: Annotated[UserStore, Depends(get_user_store)],
+    organization_store: Annotated[OrganizationStore, Depends(get_organization_store)],
+    organization_directory: Annotated[
+        OrganizationDirectory, Depends(get_organization_directory)
+    ],
+    agent_store: Annotated[AgentStore, Depends(get_agent_store)],
+    api_key_store: Annotated[ApiKeyStore, Depends(get_api_key_store)],
+    broker: Annotated[ServiceBroker, Depends(get_service_broker)],
+    protocol: Annotated[AgentCore, Depends(get_protocol)],
+    notices: Annotated[
+        OrganizationAdminNotices, Depends(get_organization_admin_notices)
+    ],
+    config: Annotated[SwitchConfig, Depends(get_config)],
+    delete_owned: Annotated[bool, Query()] = False,
+) -> LeaveOrganizationResponse | JSONResponse:
+    """Leave an organization, which nobody else is asked about. Needs no
+    workspace selected. 404 when they aren't its member, as when it doesn't
+    exist. Recorded in the organization's audit log. `preview_leaving_organization`
+    says beforehand what this would do.
+
+    A linked organization (its members kept in WorkOS) is left whatever the
+    person's role, from every one of its workspaces at once
+    (`_leave_linked_organization`): their WorkOS membership is deleted with
+    the server's own key, which takes them out of every product that shares
+    it, then they are taken out here as an admin's removal takes them, and
+    the session moves to a workspace of another organization, or to none.
+    Refused, 409 with nothing changed, for its last Org Admin, by Switch's
+    rows or by WorkOS as it stands, and for the last admin of a workspace
+    others are still in. While they own agents in its workspaces, refused
+    listing what they own (`member_belongings.owns_agents_refusal`) unless
+    `delete_owned`, when their agents, devices and cloud boxes there are
+    deleted first. WorkOS refusing or out of reach changes nothing more
+    (409 or 503); Switch failing once WorkOS has removed them is said
+    (`_removed_there_only`), and the mirror finishes it.
+
+    Any other organization is left only from none of its workspaces: they
+    hold nothing in it to take away. Refused, 409, while they are in any of
+    its workspaces (removing them from one is an admin's), and for its
+    `org_admin`, who leaves from its Users page while another remains.
     """
-    refusal, organization = await _leaving_refusal(
+    _, organization = await _membership_of(session_factory, organization_id, caller.id)
+    if organization_directory.keeps_members_of(organization):
+        return await _leave_linked_organization(
+            request,
+            response,
+            background,
+            session_factory,
+            user_store,
+            organization_store,
+            organization_directory,
+            agent_store,
+            api_key_store,
+            broker,
+            protocol,
+            notices,
+            config,
+            organization_id=organization_id,
+            user_id=caller.id,
+            delete_owned=delete_owned,
+            tenant_claim=caller.tenant_claim,
+        )
+    refusal, organization_or_none = await _leaving_refusal(
         session_factory, organization_directory, caller.id, organization_id
     )
-    if organization is None:
+    if organization_or_none is None:
         raise HTTPException(status_code=404, detail="Not a member of this organization")
     if refusal is not None:
         raise HTTPException(status_code=409, detail=refusal)
@@ -437,7 +609,247 @@ async def leave_organization(
             raise HTTPException(status_code=401, detail="User not found")
         await user_store.forget_organization_left(session, user, organization_id)
         await session.commit()
-    return {"ok": True}
+    return LeaveOrganizationResponse(ok=True, warning=None, deleted=None)
+
+
+async def _membership_of(
+    session_factory: async_sessionmaker[AsyncSession],
+    organization_id: str,
+    user_id: str,
+) -> tuple[OrganizationMember, Organization]:
+    """`user_id`'s membership of `organization_id`, and the organization;
+    404 when they aren't its member, as when it doesn't exist."""
+    async with organization_session(session_factory, organization_id) as session:
+        member = await session.get(OrganizationMember, (organization_id, user_id))
+        organization = await session.get(Organization, organization_id)
+    if member is None or organization is None:
+        raise HTTPException(status_code=404, detail="Not a member of this organization")
+    return member, organization
+
+
+async def _workspaces_left(
+    session_factory: async_sessionmaker[AsyncSession],
+    user_id: str,
+    organization_id: str,
+    role: str,
+) -> list[Tenant]:
+    """The workspaces of `organization_id` that leaving it takes `user_id`
+    out of, read for them rather than as an admin reaches them: those they
+    hold a membership in, and for its `org_admin` those they stand in only as
+    one, in name order."""
+    workspaces = await workspaces_in_organization(
+        session_factory, user_id, organization_id
+    )
+    if role == ORGANIZATION_ADMIN_ROLE:
+        workspaces += await workspaces_reached_through_organization(
+            session_factory, user_id, organization_id
+        )
+    return sorted(workspaces, key=lambda tenant: (tenant.name.casefold(), tenant.id))
+
+
+async def _linked_leaving_refusal(
+    session: AsyncSession,
+    session_factory: async_sessionmaker[AsyncSession],
+    user_store: UserStore,
+    organization_store: OrganizationStore,
+    organization_directory: OrganizationDirectory,
+    organization: Organization,
+    member: OrganizationMember,
+    subject: str | None,
+    workspaces: list[Tenant],
+) -> str | None:
+    """Why `member` may not leave linked `organization` now, or None when
+    they may, read without a lock: leaving checks again, locked.
+
+    Its last Org Admin may not, by Switch's rows or by the directory as it
+    stands (`OrganizationDirectory.other_admins`): leaving goes around the
+    members service, which keeps that rule, and Switch's rows can lag
+    WorkOS. Nor may the last admin of one of `workspaces` that others are
+    still in. 409 or 503 when the directory can't be read."""
+    if member.role == ORGANIZATION_ADMIN_ROLE:
+        if await organization_store.count_admins(session, organization.id) <= 1:
+            return LAST_ORGANIZATION_ADMIN_LEAVING
+        try:
+            others = await organization_directory.other_admins(organization, subject)
+        except DirectoryError as error:
+            raise directory_failed(error, NOTHING_CHANGED) from None
+        if others == 0:
+            return LAST_ORGANIZATION_ADMIN_LEAVING
+    for tenant in workspaces:
+        async with tenant_session(session_factory, tenant.id) as bound:
+            if (
+                await user_store.tenant_role(bound, tenant.id, member.user_id)
+                != "admin"
+            ):
+                continue
+            if await user_store.count_admins(bound) > 1:
+                continue
+            others_here = await bound.scalar(
+                select(func.count())
+                .select_from(TenantMember)
+                .where(
+                    TenantMember.tenant_id == tenant.id,
+                    TenantMember.user_id != member.user_id,
+                )
+            )
+        if others_here:
+            return (
+                f"You're the only admin of the workspace {tenant.name}, and "
+                "others are still in it. Make someone else its admin first."
+            )
+    return None
+
+
+async def _heir_in(
+    session_factory: async_sessionmaker[AsyncSession],
+    user_store: UserStore,
+    tenant_id: str,
+    user_id: str,
+    fallback: str | None,
+) -> LeavingHeir | None:
+    """Who would receive what `user_id` owns in `tenant_id` if they left now:
+    `removal_heir`, or `fallback`, the organization's heir, where it finds
+    nobody, as leaving hands it over."""
+    async with tenant_session(session_factory, tenant_id) as session:
+        heir_id = (
+            await removal_heir(session, tenant_id, user_id, user_id, lock=False)
+            or fallback
+        )
+        if heir_id is None:
+            return None
+        heir = await user_store.get(session, heir_id)
+    if heir is None:
+        raise RuntimeError(f"The heir {heir_id} of someone leaving has no user")
+    return LeavingHeir(id=heir.id, name=heir.name, email=heir.email)
+
+
+async def _leave_linked_organization(
+    request: Request,
+    response: Response,
+    background: BackgroundTasks,
+    session_factory: async_sessionmaker[AsyncSession],
+    user_store: UserStore,
+    organization_store: OrganizationStore,
+    organization_directory: OrganizationDirectory,
+    agent_store: AgentStore,
+    api_key_store: ApiKeyStore,
+    broker: ServiceBroker,
+    protocol: AgentCore,
+    notices: OrganizationAdminNotices,
+    config: SwitchConfig,
+    *,
+    organization_id: str,
+    user_id: str,
+    delete_owned: bool,
+    tenant_claim: str | None,
+) -> LeaveOrganizationResponse | JSONResponse:
+    """`user_id` leaving linked `organization_id` at their own request, from
+    `leave_organization` or their own row on its Users page
+    (`remove_organization_member`): refused as `_linked_leaving_refusal`
+    says, then taken out as `_remove_linked_member` does it, the directory
+    asked to let them go with the server's own key
+    (`OrganizationDirectory.leave`). An `org_admin` leaving is e-mailed to
+    the organization's admins and to them after the response, and the
+    session, which selects `tenant_claim`, moves off it
+    (`rebind_unless_enters`)."""
+    member, organization = await _membership_of(
+        session_factory, organization_id, user_id
+    )
+    workspaces = await _workspaces_left(
+        session_factory, user_id, organization_id, member.role
+    )
+    revocation = AccessRevocation(
+        agent_store=agent_store,
+        api_key_store=api_key_store,
+        broker=broker,
+        protocol=protocol,
+        sign_in_flows=request.app.state.sign_in_flows,
+    )
+    async with organization_session(session_factory, organization_id) as session:
+        subject = await _directory_subject(
+            session, user_store, organization_directory, user_id
+        )
+        refusal = await _linked_leaving_refusal(
+            session,
+            session_factory,
+            user_store,
+            organization_store,
+            organization_directory,
+            organization,
+            member,
+            subject,
+            workspaces,
+        )
+        if refusal is not None:
+            raise HTTPException(status_code=409, detail=refusal)
+        # Let go of the reads above: the removal's locks start afresh.
+        await session.commit()
+
+        async def leaving_the_directory() -> DirectoryStep:
+            async def leave(organization: Organization) -> None:
+                await organization_directory.leave(organization, subject)
+
+            return leave
+
+        removed = await _remove_linked_member(
+            request,
+            session,
+            session_factory,
+            user_store,
+            organization_store,
+            agent_store,
+            broker,
+            protocol,
+            revocation,
+            organization,
+            member,
+            actor_id=user_id,
+            delete_owned=delete_owned,
+            tenant_ids=[tenant.id for tenant in workspaces],
+            owns_agents=_leaving_owns_agents,
+            directory_step=leaving_the_directory,
+            last_admin=LAST_ORGANIZATION_ADMIN_LEAVING,
+            action=OrganizationAuditAction.MEMBER_LEFT,
+            details={},
+        )
+        if isinstance(removed, JSONResponse):
+            return removed
+        await user_store.forget_organization_left(
+            session, removed.user, organization_id
+        )
+        await session.commit()
+    person = Person(removed.user.id, removed.user.name, removed.user.email)
+    if removed.was_admin:
+        background.add_task(
+            notices.send,
+            AdminChange(
+                organization_id=organization_id,
+                kind=AdminChangeKind.LEFT,
+                target=person,
+                actor=person,
+                reason=None,
+            ),
+        )
+    await rebind_unless_enters(
+        request,
+        response,
+        session_factory,
+        user_store,
+        removed.user,
+        config,
+        tenant_claim,
+    )
+    return LeaveOrganizationResponse(
+        ok=True,
+        warning=removed.warning,
+        deleted=None
+        if removed.deleted is None
+        else LeftDeleted(
+            agents=removed.deleted.agents,
+            machines=removed.deleted.machines,
+            cloud_boxes=removed.deleted.cloud_boxes,
+        ),
+    )
 
 
 async def _organizations_maybe_left(
@@ -998,7 +1410,6 @@ async def list_organization_members(
     organization_id = access.organization_id
     organization = await _organization(session, organization_id)
     accepts_promotion = _accepts_promotion(organization_directory, organization)
-    linked = organization_directory.keeps_members_of(organization)
     members = await organization_store.list_members(session, organization_id)
     admin_count = sum(
         1 for _, member in members if member.role == ORGANIZATION_ADMIN_ROLE
@@ -1011,7 +1422,6 @@ async def list_organization_members(
             access=access,
             accepts_promotion=accepts_promotion,
             admin_count=admin_count,
-            own_row_in_linked=linked and member_user.id == user.id,
         )
         for member_user, member in members
     ]
@@ -1276,33 +1686,39 @@ async def _owned_in_organization(
     agent_store: AgentStore,
     broker: ServiceBroker,
     user_id: str,
-    organization_id: str,
+    tenant_ids: list[str],
     *,
-    admin_id: str,
     delete_owned: bool,
-) -> tuple[list[str], Belongings]:
-    """The organization's workspaces, by id, as its `org_admin` `admin_id`
-    reaches them, and what `user_id` owns in them. Raises 409 listing it
-    while they own agents there, unless the admin asked for them to be
-    deleted (`delete_owned`)."""
-    tenant_ids = await organization_workspace_ids(
-        session_factory, admin_id, organization_id
-    )
+    owns_agents: Callable[[Belongings], str],
+) -> Belongings:
+    """What `user_id` owns in the organization's workspaces `tenant_ids`.
+    Raises 409 listing it, said by `owns_agents`, while they own agents
+    there, unless deleting them was asked for (`delete_owned`)."""
     owned = await belongings_in(
         session_factory, agent_store, broker, user_id, tenant_ids
     )
     if owned.agents and not delete_owned:
         raise HTTPException(
-            status_code=409,
-            detail=owns_agents_refusal(
-                owned,
-                "Removing them would delete the agents they own in the "
-                f"organization's workspaces: {', '.join(owned.agents)}. Nothing "
-                "was changed. Ask again with delete_owned to remove them and "
-                "delete everything of theirs there.",
-            ),
+            status_code=409, detail=owns_agents_refusal(owned, owns_agents(owned))
         )
-    return tenant_ids, owned
+    return owned
+
+
+def _removal_owns_agents(owned: Belongings) -> str:
+    return (
+        "Removing them would delete the agents they own in the "
+        f"organization's workspaces: {', '.join(owned.agents)}. Nothing "
+        "was changed. Ask again with delete_owned to remove them and "
+        "delete everything of theirs there."
+    )
+
+
+def _leaving_owns_agents(owned: Belongings) -> str:
+    return (
+        "Leaving would delete the agents you own in the organization's "
+        f"workspaces: {', '.join(owned.agents)}. Nothing was changed. Ask "
+        "again with delete_owned to leave and delete everything of yours there."
+    )
 
 
 async def _remove_from_workspaces(
@@ -1313,9 +1729,12 @@ async def _remove_from_workspaces(
     workspaces: list[Tenant],
     *,
     actor_id: str,
+    organization_heir: str | None,
 ) -> str | None:
     """Remove `user_id` from each of `workspaces` with their keys and
-    connections there, each in its own session. Returns any warning.
+    connections there, each in its own session, what they own there handed
+    over (`remove_membership`, with `organization_heir`). Returns any
+    warning.
 
     Owning agents was refused, or they were deleted, before the directory
     was asked (`_owned_in_organization`). One registered since, which their
@@ -1339,6 +1758,7 @@ async def _remove_from_workspaces(
                 actor_id=actor_id,
                 details={"reason": "removed_from_organization"},
                 keep_agent_keys=owns_agents,
+                organization_heir=organization_heir,
             )
             report_workspace_leave(
                 bound,
@@ -1366,10 +1786,12 @@ async def _end_access_through_organization(
     actor_id: str,
     reason: str,
     revocation: AccessRevocation,
+    organization_heir: str | None,
 ) -> str | None:
     """Take away what `user_id` holds in the workspaces they stand in only as
     the organization's `org_admin`, before they stop being one
-    (`organization_access.end_access_through_organization`), and the
+    (`organization_access.end_access_through_organization`, what they own
+    there handed over with `organization_heir`), and the
     invitations they made in those where their own membership is not an
     admin's (`invitation_revocation.py`).
 
@@ -1398,6 +1820,7 @@ async def _end_access_through_organization(
         reached=reached,
         actor_id=actor_id,
         details={"reason": reason},
+        organization_heir=organization_heir,
     )
     for tenant in await workspaces_in_organization(
         session_factory, user_id, organization_id
@@ -1532,6 +1955,7 @@ async def update_organization_member_role(
                     protocol=protocol,
                     sign_in_flows=request.app.state.sign_in_flows,
                 ),
+                organization_heir=None,
             )
         except ServiceError as error:
             return service_refusal(error)
@@ -1594,8 +2018,6 @@ async def update_organization_member_role(
         ),
         accepts_promotion=_accepts_promotion(organization_directory, organization),
         admin_count=await organization_store.count_admins(session, organization_id),
-        own_row_in_linked=user_id == user.id
-        and organization_directory.keeps_members_of(organization),
     )
     # The e-mail goes out after the response, before this session closes:
     # end the read above so it holds no connection meanwhile.
@@ -1633,8 +2055,11 @@ async def remove_organization_member(
     """Remove someone from the organization. `org_admin` only, themselves
     included, so an `org_admin` leaves while another remains; the session
     then moves off a workspace they could enter only as one (`rebind_if_left`).
-    In a linked organization nobody removes themselves
-    (`SELF_REMOVAL_REFUSAL`). Switch refuses before it asks the directory.
+    In a linked organization removing themselves is leaving it
+    (`leave_organization`), with its refusals, and the directory is asked
+    with the server's own key rather than through the members service, which
+    refuses a person removing themselves. Switch refuses before it asks the
+    directory.
 
     Refuses while they still belong to any of its workspaces, naming them:
     leaving a workspace revokes their keys and connections there and refuses
@@ -1643,10 +2068,8 @@ async def remove_organization_member(
 
     A linked organization is different. Its members are in its workspaces
     because they are in the organization, so this request removes them from
-    the workspaces too, under the same rules (`_check_not_last_workspace_admin`).
-    Their organization row stays locked until it is deleted
-    (`lock_organization_member`), so a sign-in or the daily check cannot add
-    a workspace back during the removal.
+    the workspaces too, under the same rules (`_check_not_last_workspace_admin`),
+    as `_remove_linked_member` says.
 
     An `org_admin` also stands in workspaces they hold no membership row in,
     and what they hold there is taken away first
@@ -1674,6 +2097,32 @@ async def remove_organization_member(
     member = await session.get(OrganizationMember, (organization_id, user_id))
     if member is None:
         raise HTTPException(status_code=404, detail="Not a member of this organization")
+    organization = await _organization(session, organization_id)
+    linked = organization_directory.keeps_members_of(organization)
+    if linked and user_id == user.id:
+        tenant_claim = require_tenant_id()
+        # Let go of the request's connection: leaving opens its own.
+        await session.commit()
+        left = await _leave_linked_organization(
+            request,
+            response,
+            background,
+            session_factory,
+            user_store,
+            organization_store,
+            organization_directory,
+            agent_store,
+            api_key_store,
+            broker,
+            protocol,
+            notices,
+            config,
+            organization_id=organization_id,
+            user_id=user.id,
+            delete_owned=delete_owned,
+            tenant_claim=tenant_claim,
+        )
+        return left if isinstance(left, JSONResponse) else left.model_dump()
     last_admin = "Cannot remove the last organization admin"
     # As for a demotion: early, then decided under the lock below.
     if (
@@ -1681,10 +2130,6 @@ async def remove_organization_member(
         and await organization_store.count_admins(session, organization_id) <= 1
     ):
         raise HTTPException(status_code=409, detail=last_admin)
-    organization = await _organization(session, organization_id)
-    linked = organization_directory.keeps_members_of(organization)
-    if linked and user_id == user.id:
-        raise HTTPException(status_code=409, detail=SELF_REMOVAL_REFUSAL)
     revocation = AccessRevocation(
         agent_store=agent_store,
         api_key_store=api_key_store,
@@ -1706,14 +2151,79 @@ async def remove_organization_member(
         await _check_not_last_workspace_admin(
             session_factory, user_store, user_id, workspaces
         )
-    tenant_ids, _ = await _owned_in_organization(
+    tenant_ids = await organization_workspace_ids(
+        session_factory, user.id, organization_id
+    )
+
+    async def removal_in_directory() -> DirectoryStep:
+        member_change = await _member_change(
+            session,
+            user_store,
+            organization_directory,
+            admin_token,
+            access,
+            organization,
+            user_id,
+            None,
+        )
+
+        async def remove(organization: Organization) -> None:
+            await organization_directory.remove(organization, user_id, member_change)
+
+        return remove
+
+    if linked:
+        removed = await _remove_linked_member(
+            request,
+            session,
+            session_factory,
+            user_store,
+            organization_store,
+            agent_store,
+            broker,
+            protocol,
+            revocation,
+            organization,
+            member,
+            actor_id=user.id,
+            delete_owned=delete_owned,
+            tenant_ids=tenant_ids,
+            owns_agents=_removal_owns_agents,
+            directory_step=removal_in_directory,
+            last_admin=last_admin,
+            action=OrganizationAuditAction.MEMBER_REMOVED,
+            details=made_from(access),
+        )
+        if isinstance(removed, JSONResponse):
+            return removed
+        await session.commit()
+        if removed.was_admin:
+            background.add_task(
+                notices.send,
+                AdminChange(
+                    organization_id=organization_id,
+                    kind=AdminChangeKind.REMOVED,
+                    target=Person(
+                        removed.user.id, removed.user.name, removed.user.email
+                    ),
+                    actor=Person(user.id, user.name, user.email),
+                    reason=None,
+                ),
+            )
+        return {
+            "ok": True,
+            "warning": removed.warning,
+            "deleted": None if removed.deleted is None else removed.deleted.detail(),
+        }
+
+    await _owned_in_organization(
         session_factory,
         agent_store,
         broker,
         user_id,
-        organization_id,
-        admin_id=user.id,
+        tenant_ids,
         delete_owned=delete_owned,
+        owns_agents=_removal_owns_agents,
     )
     member_change = await _member_change(
         session,
@@ -1744,23 +2254,6 @@ async def remove_organization_member(
     if locked is None:
         raise HTTPException(status_code=404, detail="Not a member of this organization")
     member = locked
-    if linked:
-        # Listed again under the lock, so a workspace a sign-in just added is left too.
-        workspaces = await workspaces_in_organization(
-            session_factory, user_id, organization_id
-        )
-        # Asked before anything is taken away here: the members of a linked
-        # organization follow it, so someone it still listed after a failure
-        # would be added back to its workspaces at their next sign-in or the
-        # daily check. Once it has removed them, what is left here follows
-        # it too, through the mirror if not now (`_removed_there_only`).
-        await _ask_directory(
-            organization_directory.remove,
-            organization,
-            user_id,
-            member_change=member_change,
-            already_taken=None,
-        )
     was_admin = member.role == ORGANIZATION_ADMIN_ROLE
     warning = None
     if was_admin:
@@ -1772,33 +2265,20 @@ async def remove_organization_member(
                 actor_id=user.id,
                 reason="removed",
                 revocation=revocation,
+                organization_heir=None,
             )
         except ServiceError as error:
-            return _removed_there_only(error) if linked else service_refusal(error)
-    if workspaces:
-        try:
-            left_warning = await _remove_from_workspaces(
-                session_factory,
-                user_store,
-                revocation,
-                user_id,
-                workspaces,
-                actor_id=user.id,
-            )
-        except ServiceError as error:
-            return _removed_there_only(error)
-        warning = " ".join(part for part in (warning, left_warning) if part) or None
-    if not linked:
-        await _ask_directory(
-            organization_directory.remove,
-            organization,
-            user_id,
-            member_change=member_change,
-            already_taken=_ACCESS_ALREADY_ENDED if was_admin else None,
-        )
+            return service_refusal(error)
+    await _ask_directory(
+        organization_directory.remove,
+        organization,
+        user_id,
+        member_change=member_change,
+        already_taken=_ACCESS_ALREADY_ENDED if was_admin else None,
+    )
     role = member.role
-    removed = await user_store.get(session, user_id)
-    if removed is None:
+    removed_user = await user_store.get(session, user_id)
+    if removed_user is None:
         raise RuntimeError(f"Organization member {user_id} has no user")
     await session.execute(
         delete(OrganizationMember).where(
@@ -1830,7 +2310,7 @@ async def remove_organization_member(
                     if user_id == user.id
                     else AdminChangeKind.REMOVED
                 ),
-                target=Person(removed.id, removed.name, removed.email),
+                target=Person(removed_user.id, removed_user.name, removed_user.email),
                 actor=Person(user.id, user.name, user.email),
                 reason=None,
             ),
@@ -1844,6 +2324,169 @@ async def remove_organization_member(
         "warning": warning,
         "deleted": None if deleted is None else deleted.detail(),
     }
+
+
+# What a directory does to take someone out of a linked organization: asked
+# under the locks, before anything is taken away here.
+DirectoryStep = Callable[[Organization], Awaitable[None]]
+
+
+class LinkedRemoval(NamedTuple):
+    """What `_remove_linked_member` did, for the route to commit and tell:
+    the person taken out, whether they were an `org_admin`, any warning, and
+    what was deleted at the request (`delete_owned`)."""
+
+    user: User
+    was_admin: bool
+    warning: str | None
+    deleted: Deleted | None
+
+
+async def _remove_linked_member(
+    request: Request,
+    session: AsyncSession,
+    session_factory: async_sessionmaker[AsyncSession],
+    user_store: UserStore,
+    organization_store: OrganizationStore,
+    agent_store: AgentStore,
+    broker: ServiceBroker,
+    protocol: AgentCore,
+    revocation: AccessRevocation,
+    organization: Organization,
+    member: OrganizationMember,
+    *,
+    actor_id: str,
+    delete_owned: bool,
+    tenant_ids: list[str],
+    owns_agents: Callable[[Belongings], str],
+    directory_step: Callable[[], Awaitable[DirectoryStep]],
+    last_admin: str,
+    action: OrganizationAuditAction,
+    details: dict[str, object],
+) -> LinkedRemoval | JSONResponse:
+    """Take `member` out of a linked organization, on `session`, which sees
+    its rows: an admin removing them (`remove_organization_member`) or they
+    leaving (`leave_organization`), once the route's own checks have passed.
+    The route commits.
+
+    Refuses, 409 said by `owns_agents`, while they own agents in `tenant_ids`,
+    unless `delete_owned`. Then `directory_step` says what the directory is
+    to do, and may refuse; what they own is deleted at the request; the
+    organization's admins (refusing the last, `last_admin`) and their own
+    organization row are locked, so a sign-in or the daily check cannot add
+    a workspace back meanwhile (`lock_organization_member`); and the
+    directory is asked before anything else is taken away here. The members
+    of a linked organization follow it, so someone it still listed after a
+    failure would be added back at their next sign-in or the daily check. A
+    failure there changes nothing more, and the answer says what was already
+    deleted stays deleted. Once it has removed them, what is left here follows
+    it too, through the mirror if not now (`_removed_there_only`).
+
+    They then lose what they hold in the workspaces they reach only as
+    `org_admin`, and their memberships, what they own in each passing to its
+    heir, or to the organization's longest-standing other `org_admin`
+    (`organization_access.organization_heir`) where the workspace has no other
+    admin. Recorded in the organization's audit log as `action`, with
+    `details`."""
+    user_id = member.user_id
+    organization_id = organization.id
+    await _owned_in_organization(
+        session_factory,
+        agent_store,
+        broker,
+        user_id,
+        tenant_ids,
+        delete_owned=delete_owned,
+        owns_agents=owns_agents,
+    )
+    step = await directory_step()
+    deleted = (
+        await belongings_deletion(
+            request, session_factory, protocol, agent_store, broker
+        ).delete(user_id, tenant_ids, actor_id=actor_id)
+        if delete_owned
+        else None
+    )
+    if member.role == ORGANIZATION_ADMIN_ROLE:
+        await _lock_admins_keeping_one(
+            session,
+            organization_store,
+            organization_id,
+            user_id,
+            last_admin=last_admin,
+        )
+    locked = await lock_organization_member(session, organization_id, user_id)
+    if locked is None:
+        raise HTTPException(status_code=404, detail="Not a member of this organization")
+    heir = await organization_heir(session, organization_id, user_id, lock=True)
+    # Listed again under the lock, so a workspace a sign-in just added is left too.
+    workspaces = await workspaces_in_organization(
+        session_factory, user_id, organization_id
+    )
+    took_any = deleted is not None and any(deleted.detail().values())
+    outcome = _DELETED_STAYS_DELETED if took_any else NOTHING_CHANGED
+    try:
+        await step(organization)
+    except DirectorySignInRequired as error:
+        raise _sign_in_required(
+            error, organization, outcome, access_ended=False
+        ) from None
+    except DirectoryError as error:
+        raise directory_failed(error, outcome) from None
+    was_admin = locked.role == ORGANIZATION_ADMIN_ROLE
+    warning = None
+    if was_admin:
+        try:
+            warning = await _end_access_through_organization(
+                session_factory,
+                user_id=user_id,
+                organization_id=organization_id,
+                actor_id=actor_id,
+                reason="removed",
+                revocation=revocation,
+                organization_heir=heir,
+            )
+        except ServiceError as error:
+            return _removed_there_only(error)
+    if workspaces:
+        try:
+            left_warning = await _remove_from_workspaces(
+                session_factory,
+                user_store,
+                revocation,
+                user_id,
+                workspaces,
+                actor_id=actor_id,
+                organization_heir=heir,
+            )
+        except ServiceError as error:
+            return _removed_there_only(error)
+        warning = " ".join(part for part in (warning, left_warning) if part) or None
+    removed = await user_store.get(session, user_id)
+    if removed is None:
+        raise RuntimeError(f"Organization member {user_id} has no user")
+    await session.execute(
+        delete(OrganizationMember).where(
+            OrganizationMember.organization_id == organization_id,
+            OrganizationMember.user_id == user_id,
+        )
+    )
+    await record_organization_audit_event(
+        session,
+        organization_id=organization_id,
+        actor_user_id=actor_id,
+        action=action,
+        target_type="user",
+        target_id=user_id,
+        details={
+            "role": locked.role,
+            **({} if deleted is None else {"deleted": deleted.detail()}),
+            **details,
+        },
+    )
+    return LinkedRemoval(
+        user=removed, was_admin=was_admin, warning=warning, deleted=deleted
+    )
 
 
 # ── Invitations the directory sends ─────────────────────────────────────────

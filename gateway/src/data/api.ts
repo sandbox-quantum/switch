@@ -2458,6 +2458,8 @@ export interface OwnedBelongings {
   cloud_boxes: number;
   service_connections: number;
   handed_over: MemberRemovalResult["handed_over"];
+  /** Rooms they started as chats, which stay with the people in them. */
+  rooms_kept: number;
 }
 
 /** How many of each a removal asked to delete what the person owns deleted. */
@@ -2719,8 +2721,63 @@ export async function fetchOrganizationsWithoutWorkspace(): Promise<
   return jsonRequest<OrganizationWithoutWorkspace[]>("/organizations/without-workspace", "GET");
 }
 
-export async function leaveOrganization(organizationId: string): Promise<void> {
-  await jsonRequest(`/organizations/${encodeURIComponent(organizationId)}/leave`, "POST");
+/** Who receives what the person owns in a workspace they leave with the
+ * organization. */
+export interface LeaveHeir {
+  id: string;
+  name: string;
+  email: string;
+}
+
+/** One of the organization's workspaces the person leaves with it, and who
+ * receives what they own there; null when nobody would. */
+export interface LeaveWorkspace {
+  id: string;
+  name: string;
+  handed_over_to: LeaveHeir | null;
+}
+
+/** What leaving the organization would do now, as the server works it out,
+ * so every client shows the same facts. `linked`: its members come from
+ * WorkOS, so leaving also leaves it in Switch Trust. `refusal`: what leaving
+ * would be refused with now, or null. */
+export interface LeavePreview {
+  organization: { id: string; name: string };
+  linked: boolean;
+  workspaces: LeaveWorkspace[];
+  belongings: OwnedBelongings;
+  refusal: string | null;
+}
+
+/** 404 when the caller is not a member. */
+export async function fetchLeavePreview(organizationId: string): Promise<LeavePreview> {
+  return jsonRequest<LeavePreview>(
+    `/organizations/${encodeURIComponent(organizationId)}/leave`,
+    "GET",
+  );
+}
+
+/** What leaving did: `warning` names sign-ins Switch couldn't revoke at a
+ * vendor, `deleted` counts what `deleteOwned` deleted. */
+export interface LeaveResult {
+  ok: true;
+  warning: string | null;
+  deleted: DeletedBelongings | null;
+}
+
+/** Leave the organization; the answer moves the session to another
+ * organization's workspace, or to none. With `deleteOwned`, the agents,
+ * devices and cloud boxes the caller owns in its workspaces are deleted
+ * first; without, a caller who owns agents there is refused with what they
+ * own (`ownedRefusal`). */
+export async function leaveOrganization(
+  organizationId: string,
+  deleteOwned: boolean,
+): Promise<LeaveResult> {
+  return jsonRequest<LeaveResult>(
+    `/organizations/${encodeURIComponent(organizationId)}/leave?delete_owned=${deleteOwned}`,
+    "POST",
+  );
 }
 
 export interface Invitation {

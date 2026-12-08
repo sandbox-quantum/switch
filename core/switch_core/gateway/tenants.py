@@ -3228,6 +3228,7 @@ async def remove_member_from_workspace(
         actor_id=actor_id,
         details={},
         keep_agent_keys=False,
+        organization_heir=None,
     )
     report_workspace_leave(
         session,
