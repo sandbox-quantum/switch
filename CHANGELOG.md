@@ -428,6 +428,12 @@ version of their own to them without also giving them a release of their own.
   serves the new link.
 
 #### Changed
+- **Switch Cloud boxes sleep after 2 hours idle, not 30 minutes.**
+  `HOSTED_IDLE_STOP_MINUTES` (Helm `switchCore.hostedIdleStopMinutes`) now
+  defaults to 120, so a box someone is still working with stays awake between
+  sessions. A box in error that never hosted an agent is still released 30
+  minutes after it failed, whatever the idle setting, and still never while
+  idle stops are off (0).
 - **switch-buddy's setup cards offer someone who is not a workspace admin
   only the messaging apps already connected.** In the Welcome chat they see
   those apps beside staying in Switch, and never a Connect step the server

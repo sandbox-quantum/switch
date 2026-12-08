@@ -24,6 +24,7 @@ from switch_core.db.stores.hosted_machine_store import CloudMachineStore
 from switch_core.db.stores.ownership_lease_store import OwnershipLeaseStore
 from switch_core.db.stores.switch_core_process_store import SwitchCoreProcessStore
 from switch_core.gateway import hosted_sweep
+from switch_core.gateway.hosted_controller import ERRORED_UNCLAIMED_AFTER
 from switch_core.ownership import Ownership
 from switch_core.signals import SignalBus
 from switch_core.visibility.box_provision import (
@@ -523,18 +524,21 @@ async def test_a_box_not_made_is_released_then_deleted_if_nobody_retries(
     provisioner_app,  # noqa: F811
 ) -> None:
     """Core's half of cleaning up a box the provisioner may have built late:
-    with no Retry, the machine is retained once the idle window passes, then
-    marked deleted, which is what tells the box operator to remove the box."""
+    with no Retry, the machine is retained once `ERRORED_UNCLAIMED_AFTER`
+    passes, then marked deleted, which is what tells the box operator to
+    remove the box."""
     app = provisioner_app
     await _expired_request(app)
     assert await _pass(app)
     assert (await _machine(app)).error_code == "box_not_made"
 
-    app.config.hosted_idle_stop_minutes = 1
+    app.config.hosted_idle_stop_minutes = 120
     async with app.factory() as session:
         machine = await session.get(CloudMachine, app.machine_id)
         assert machine is not None
-        machine.updated_at = datetime.now(UTC) - timedelta(minutes=2)
+        machine.updated_at = (
+            datetime.now(UTC) - ERRORED_UNCLAIMED_AFTER - timedelta(minutes=1)
+        )
         await session.commit()
     assert await _pass(app)
     assert (await _machine(app)).desired_state == "retained"
