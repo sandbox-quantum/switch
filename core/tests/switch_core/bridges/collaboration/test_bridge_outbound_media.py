@@ -193,6 +193,8 @@ def _fake_bridge(
     )
     ns._flush_outbound_group = CollaborationCore._flush_outbound_group.__get__(ns)
     ns._partly_posted = CollaborationCore._partly_posted
+    ns._relay_got_through = CollaborationCore._relay_got_through.__get__(ns)
+    ns._relay_failures_told = frozenset()
 
     async def _download_media(uri: str) -> DownloadResult:
         if isinstance(download, TransportError):

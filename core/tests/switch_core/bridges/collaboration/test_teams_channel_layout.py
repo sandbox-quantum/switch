@@ -45,7 +45,7 @@ class _Connector:
         activity: dict[str, Any],
     ) -> tuple[str, str]:
         self.new_posts.append(channel_id)
-        return f"{channel_id};messageid=new", "msg-new"
+        return f"{channel_id};messageid=msg-new", "msg-new"
 
     async def send_to_conversation(
         self, *, service_url: str, conversation_id: str, activity: dict[str, Any]
