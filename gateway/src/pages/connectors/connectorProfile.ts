@@ -327,7 +327,7 @@ export const UNAVAILABLE: Record<UnavailableCode, string> = {
   not_set_up: "Not offered here",
   organization_app_unusable: "Your organization's app isn't working",
   not_fully_set_up: "Its app isn't fully set up",
-  key_never_expires: "Never handed to agents",
+  key_never_expires: "Disabled by policy",
 };
 
 /** Who is looking, as far as a connector's card cares: whether they turn

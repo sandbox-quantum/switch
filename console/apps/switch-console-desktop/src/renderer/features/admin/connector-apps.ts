@@ -525,7 +525,7 @@ export function setupInstructions(
         title: 'Add the redirect URIs',
         text: 'Paste each of these under Authorized redirect URIs.',
         after: 'Create the client and save its Client ID and Client secret.',
-        copy: app.redirect_uris,
+        copy: redirectUris(app),
         link: null,
         items: [],
         fields: [],

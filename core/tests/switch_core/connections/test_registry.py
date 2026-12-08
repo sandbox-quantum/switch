@@ -557,8 +557,8 @@ async def test_a_key_that_never_expires_is_neither_connected_nor_granted(
     assert example is not None
     assert (example.code, example.reason) == (
         "key_never_expires",
-        "Example keys do not expire and only Example can revoke them, so Switch "
-        "does not hand them to agents.",
+        "Example only issues keys that never expire, and this Switch server "
+        "doesn't allow those.",
     )
     assert await connectable(broker, "example") is False
     assert (await standing(broker, "example")).server_setup_needed is False

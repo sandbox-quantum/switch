@@ -546,18 +546,14 @@ def _server_url(
 
 def _never_expires(name: str) -> str:
     return (
-        f"{name} keys do not expire and only {name} can revoke them, so Switch "
-        "does not hand them to agents."
+        f"{name} only issues keys that never expire, and this Switch server "
+        "doesn't allow those."
     )
 
 
 def _pasted_never_expires(name: str, method: PasteMethodName) -> str:
-    if method == "keys":
-        return _never_expires(name)
-    return (
-        f"These {name} tokens do not expire and only {name} can revoke them, so "
-        "Switch does not hand them to agents."
-    )
+    what = "keys" if method == "keys" else "tokens"
+    return f"{name} {what} never expire, and this Switch server doesn't allow those."
 
 
 def _pasted_token_never_expires(name: str) -> str:

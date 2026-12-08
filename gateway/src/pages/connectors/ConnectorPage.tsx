@@ -429,10 +429,12 @@ export default function ConnectorPage() {
     connection.category,
     false,
   );
+  // A connector this server's policy keeps off offers nothing to press here.
+  const disabledByPolicy = connection.unavailable_code === "key_never_expires";
   // Why it can't be connected from here now, said on the greyed button in its
   // place; null where it can, or where it isn't built yet.
   const blocked =
-    !connection.enabled || connected || way !== null
+    !connection.enabled || connected || way !== null || disabledByPolicy
       ? null
       : (off?.text ?? state.detail ?? connection.unavailable_reason ?? "It can't be connected here.");
   const keyBased = connection.auth_type === "api_key";
@@ -620,7 +622,7 @@ export default function ConnectorPage() {
         category={connection.category}
         // How one not built yet signs in, and for how long, is not known.
         facts={
-          connection.enabled
+          connection.enabled && !disabledByPolicy
             ? [
                 { label: "Sign-in", value: signInLabel(connection) },
                 { label: "Agent access lasts", value: accessLastsLabel(connection) },

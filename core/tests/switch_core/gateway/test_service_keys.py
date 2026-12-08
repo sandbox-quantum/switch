@@ -44,8 +44,8 @@ from tests.switch_core.management.harness import (
 
 KEYS = {"api_key": "api-key-xxxxxxxx", "region": "eu.example.test"}
 NEVER_EXPIRES = (
-    "Example keys do not expire and only Example can revoke them, so Switch "
-    "does not hand them to agents."
+    "Example only issues keys that never expire, and this Switch server "
+    "doesn't allow those."
 )
 
 

@@ -324,6 +324,24 @@ describe("a connector's page", () => {
     expect(keys.parentElement?.getAttribute("title")).toBe("Example can't be connected here.");
   });
 
+  it("says a key that never expires is disabled by policy, with nothing to press", async () => {
+    signedIn({ admin: true });
+    server(
+      serviceConnection({
+        auth_type: "api_key",
+        connectable: false,
+        unavailable_code: "key_never_expires",
+        unavailable_reason: "Example only issues keys that never expire, and this Switch server doesn't allow those.",
+      }),
+    );
+    renderPage();
+
+    expect(await screen.findByText("Disabled by policy")).toBeTruthy();
+    expect(screen.getByText(/this Switch server doesn't allow those/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Add keys" })).toBeNull();
+    expect(screen.queryByText("Agent access lasts")).toBeNull();
+  });
+
   it("says a connector not built yet is coming, not off, and claims nothing of how it signs in", async () => {
     signedIn({ admin: true });
     server(serviceConnection({ enabled: false, workspace_enabled: false, decided_by: "workspace" }));
