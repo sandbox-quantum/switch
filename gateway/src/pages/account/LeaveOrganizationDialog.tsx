@@ -85,7 +85,7 @@ function WorkspaceLine({ workspace }: { workspace: LeaveWorkspace }) {
     <Typography component="li" variant="body2">
       <strong>{workspace.name}</strong>
       {heir === null
-        ? ": nobody is left there to receive what you own, so it stays with nobody."
+        ? ": no admin is left there to receive what you own, so it stays yours."
         : `: what you own there passes to ${heir.name} (${heir.email}).`}
     </Typography>
   );
@@ -162,10 +162,19 @@ export default function LeaveOrganizationDialog({ organization, onLeft, onClose 
         setError(messageOf(err));
       } else if (err instanceof ApiError && err.status === 409 && ready !== null) {
         setPreview({ state: "ready", preview: { ...ready, refusal: messageOf(err) } });
-      } else if (err instanceof ApiError && err.status === 503) {
-        setError(`${messageOf(err)} Nothing was changed; you can try again.`);
       } else {
-        setError(messageOf(err));
+        setError(`${messageOf(err)} You can try again.`);
+        // Something confirmed for deletion may already be gone: what stands
+        // now is read again, and the deletion asked for again if still due.
+        setDeleting(false);
+        fetchLeavePreview(organization.id)
+          .then((found) => setPreview({ state: "ready", preview: found }))
+          .catch((reread) =>
+            setError(
+              (said) =>
+                `${said ?? ""} What leaving would do now couldn't be read again: ${messageOf(reread)}`,
+            ),
+          );
       }
     } finally {
       sending.current = false;
@@ -183,6 +192,7 @@ export default function LeaveOrganizationDialog({ organization, onLeft, onClose 
 
   const handed = ready === null ? "" : handedOverSummary(ready.belongings.handed_over);
   const connections = ready?.belongings.service_connections ?? 0;
+  const kept = ready?.belongings.rooms_kept ?? 0;
 
   return (
     <Dialog
@@ -256,6 +266,13 @@ export default function LeaveOrganizationDialog({ organization, onLeft, onClose 
                     `${counted(connections, "connected service is", "connected services are")} disconnected.`}
                 </DialogContentText>
               )}
+              {kept > 0 && (
+                <DialogContentText sx={{ fontSize: "0.875rem", lineHeight: "20px", mt: 1.5 }}>
+                  {kept === 1
+                    ? "A room you started stays as it is, with the people in it; the organization's admins can manage it."
+                    : `${kept} rooms you started stay as they are, with the people in them; the organization's admins can manage them.`}
+                </DialogContentText>
+              )}
               {preview.preview.linked && (
                 <DialogContentText sx={{ fontSize: "0.875rem", lineHeight: "20px", mt: 1.5 }}>
                   If you use {organization.name} with Switch Trust, you're removed from it there as
@@ -283,7 +300,9 @@ export default function LeaveOrganizationDialog({ organization, onLeft, onClose 
                   }
                 />
                 <Typography variant="body2" color="text.secondary" sx={{ mt: 0.75, pl: 3.5 }}>
-                  They can't stay once you've left, so leaving deletes them. This can't be undone.
+                  {toDelete.length === 1
+                    ? "It can't stay once you've left, so leaving deletes it. This can't be undone."
+                    : "They can't stay once you've left, so leaving deletes them. This can't be undone."}
                 </Typography>
               </Box>
             )}

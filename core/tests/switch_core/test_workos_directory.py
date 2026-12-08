@@ -1135,8 +1135,12 @@ class TestLeaving:
                 },
             )
 
-        with pytest.raises(WorkOSRefused):
+        with pytest.raises(DirectoryUnavailable) as raised:
             await _directory(handler).leave(LINKED, "user_ada")  # type: ignore[arg-type]
+        assert raised.value.message == (
+            "WorkOS refused to remove your membership (it answered 403)."
+        )
+        assert isinstance(raised.value.__cause__, WorkOSRefused)
 
     async def test_switchs_own_directory_does_nothing(self) -> None:
         directory = LocalDirectory()

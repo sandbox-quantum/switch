@@ -446,6 +446,7 @@ async def preview_leaving_organization(
                 cloud_boxes=0,
                 service_connections=0,
                 handed_over={},
+                rooms_kept=0,
             ),
             refusal=refusal,
         )
@@ -495,6 +496,7 @@ async def preview_leaving_organization(
             cloud_boxes=owned.cloud_boxes,
             service_connections=owned.service_connections,
             handed_over=owned.handed_over,
+            rooms_kept=owned.rooms_kept,
         ),
         refusal=refusal,
     )

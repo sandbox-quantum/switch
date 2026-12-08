@@ -2452,6 +2452,8 @@ export interface OwnedBelongings {
   cloud_boxes: number;
   service_connections: number;
   handed_over: MemberRemovalResult["handed_over"];
+  /** Rooms they started as chats, which stay with the people in them. */
+  rooms_kept: number;
 }
 
 /** How many of each a removal asked to delete what the person owns deleted. */

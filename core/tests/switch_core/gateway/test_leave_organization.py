@@ -712,7 +712,10 @@ class TestWhenWorkOSFails:
 
     @pytest.mark.parametrize(
         ("failure", "said"),
-        [("refuses", "WorkOS answered 403"), ("unreachable", "could not be reached")],
+        [
+            ("refuses", "WorkOS refused to remove your membership (it answered 403)."),
+            ("unreachable", "could not be reached"),
+        ],
     )
     async def test_nothing_changes_in_switch(
         self,
@@ -839,12 +842,45 @@ class TestThePreview:
                 "cloud_boxes": 1,
                 "service_connections": 0,
                 "handed_over": {"room": 1},
+                "rooms_kept": 0,
             },
             "refusal": None,
         }
         assert left.status_code == 200, left.text
         assert left.json()["deleted"] == {"agents": 1, "machines": 1, "cloud_boxes": 1}
         assert await _owner(session_factory, tenant_id, Room, owned["room"]) == ada
+
+    async def test_a_chat_they_started_is_counted_as_kept_and_stays_theirs(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        ada, bob = _name("ada"), _name("bob")
+        tenant_id, organization_id, workos = await _linked_organization(
+            session_factory, {ada: ("member", "org_admin"), bob: ("member", "member")}
+        )
+        async with tenant_session(session_factory, tenant_id) as session:
+            chat = Room(
+                transport_room_id=f"!{_name('chat')}:test",
+                name=_name("chat"),
+                description="",
+                owner_id=bob,
+                created_by=bob,
+                read_visibility="private",
+                metadata_={"chat_operation_id": _name("op")},
+            )
+            session.add(chat)
+            await session.commit()
+            chat_id = chat.id
+        app, _ = _linked_app(session_factory, workos)
+
+        async with _client(app, bob, None) as client:
+            preview = await client.get(f"/organizations/{organization_id}/leave")
+            left = await client.post(f"/organizations/{organization_id}/leave")
+
+        assert preview.status_code == 200, preview.text
+        assert preview.json()["belongings"]["rooms_kept"] == 1
+        assert preview.json()["belongings"]["handed_over"] == {}
+        assert left.status_code == 200, left.text
+        assert await _owner(session_factory, tenant_id, Room, chat_id) == bob
 
     async def test_an_org_admin_sees_the_workspaces_they_reach_through_it(
         self, session_factory: async_sessionmaker[AsyncSession]

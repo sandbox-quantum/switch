@@ -1672,13 +1672,16 @@ class LeavingBelongings(BaseModel):
     """What the person owns in those workspaces (`member_belongings.Belongings`):
     `agents` (by name), `machines` (devices) and `cloud_boxes` are deleted
     only when they confirm it (`delete_owned`); `service_connections` go
-    with any leave; `handed_over` counts, by kind, what passes to the heirs."""
+    with any leave; `handed_over` counts, by kind, what passes to the heirs;
+    `rooms_kept` counts the chats they started, which stay as they are, with
+    the people in them, for the organization's admins to manage."""
 
     agents: list[str]
     machines: int
     cloud_boxes: int
     service_connections: int
     handed_over: dict[str, int]
+    rooms_kept: int
 
 
 class LeavePreviewResponse(BaseModel):

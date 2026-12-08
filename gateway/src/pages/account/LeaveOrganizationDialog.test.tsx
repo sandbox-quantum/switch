@@ -26,7 +26,7 @@ const NOTHING_OWNED = {
   machines: 0,
   cloud_boxes: 0,
   service_connections: 0,
-  handed_over: {},
+  handed_over: {}, rooms_kept: 0,
 };
 
 function preview(overrides: Partial<LeavePreview> = {}): LeavePreview {
@@ -52,6 +52,7 @@ const OWNS = {
   cloud_boxes: 1,
   service_connections: 2,
   handed_over: { room: 3 },
+  rooms_kept: 0,
 };
 
 const LEFT = { ok: true, warning: null, deleted: null };
@@ -120,7 +121,12 @@ describe("Leaving an organization", () => {
             },
             { id: "w2", name: "Lab", handed_over_to: null },
           ],
-          belongings: { ...NOTHING_OWNED, service_connections: 2, handed_over: { room: 3, template: 1 } },
+          belongings: {
+            ...NOTHING_OWNED,
+            service_connections: 2,
+            handed_over: { room: 3, template: 1 },
+            rooms_kept: 2,
+          },
         }),
       ],
     });
@@ -128,7 +134,12 @@ describe("Leaving an organization", () => {
 
     expect(dialog.getByText(/what you own there passes to Bo Admin \(bo@example\.test\)/)).toBeTruthy();
     expect(dialog.getByText("Lab")).toBeTruthy();
-    expect(dialog.getByText(/stays with nobody/)).toBeTruthy();
+    expect(dialog.getByText(/no admin is left there to receive what you own, so it stays yours/)).toBeTruthy();
+    expect(
+      dialog.getByText(
+        "2 rooms you started stay as they are, with the people in them; the organization's admins can manage them.",
+      ),
+    ).toBeTruthy();
     expect(dialog.getByText(/What passes on: 3 rooms, 1 template\./)).toBeTruthy();
     expect(dialog.getByText(/2 connected services are disconnected\./)).toBeTruthy();
   });
@@ -227,17 +238,46 @@ describe("Leaving an organization", () => {
   it("says WorkOS couldn't be reached and nothing changed, keeping Leave to try again", async () => {
     answerFetch({
       "GET /organizations/org-1/leave": [200, preview()],
-      "POST /organizations/org-1/leave": [503, { detail: "Switch couldn't reach WorkOS." }],
+      "POST /organizations/org-1/leave": [
+        503,
+        { detail: "WorkOS could not be reached. Nothing was changed." },
+      ],
     });
     const dialog = await openDialog();
     fireEvent.click(leaveButton(dialog));
 
     expect((await dialog.findByRole("alert")).textContent).toBe(
-      "Switch couldn't reach WorkOS. Nothing was changed; you can try again.",
+      "WorkOS could not be reached. Nothing was changed. You can try again.",
     );
     expect(leaveButton(dialog).disabled).toBe(false);
     expect(refresh).not.toHaveBeenCalled();
     expect(onLeft).not.toHaveBeenCalled();
+  });
+
+  it("reads what stands again after a failure, no longer offering what was already deleted", async () => {
+    const calls = answerFetch({
+      "GET /organizations/org-1/leave": [
+        [200, preview({ belongings: OWNS })],
+        [200, preview()],
+      ],
+      "POST /organizations/org-1/leave": [
+        503,
+        {
+          detail:
+            "WorkOS refused to remove your membership (it answered 403). The agents, devices and cloud machines already deleted stay deleted; nothing else was changed.",
+        },
+      ],
+    });
+    const dialog = await openDialog();
+    fireEvent.click(dialog.getByRole("checkbox"));
+    fireEvent.click(leaveButton(dialog));
+
+    expect((await dialog.findByRole("alert")).textContent).toContain(
+      "nothing else was changed. You can try again.",
+    );
+    await waitFor(() => expect(dialog.queryByRole("checkbox")).toBeNull());
+    expect(calls.filter((c) => c.method === "GET")).toHaveLength(2);
+    expect(leaveButton(dialog).disabled).toBe(false);
   });
 
   it("shows a refusal that arrives on confirming in place of Leave", async () => {

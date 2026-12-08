@@ -665,6 +665,24 @@ class WorkOSDirectory:
         workos_organization_id = organization.workos_organization_id
         if workos_organization_id is None or subject is None:
             return None
+        try:
+            await self._delete_memberships(subject, workos_organization_id)
+        except WorkOSRefused as error:
+            logger.warning(
+                "WorkOS refused to take WorkOS user %s out of WorkOS "
+                "organization %s: %s",
+                subject,
+                workos_organization_id,
+                error.message,
+            )
+            raise DirectoryUnavailable(
+                f"WorkOS refused to remove your membership (it answered "
+                f"{error.status_code})."
+            ) from error
+
+    async def _delete_memberships(
+        self, subject: str, workos_organization_id: str
+    ) -> None:
         for item in await self._list(
             "/user_management/organization_memberships",
             {

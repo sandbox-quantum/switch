@@ -71,7 +71,8 @@ version of their own to them without also giving them a release of their own.
   remains. Before anything changes, the dialog shows the workspaces you
   leave, who receives what you own there (rooms, documents, templates and the
   like), and the agents, devices and Switch Cloud machine that would be
-  deleted, which you confirm separately. It also says that leaving removes you
+  deleted, which you confirm separately. Rooms you started as chats stay as
+  they are, with the people in them, and the dialog says how many. It also says that leaving removes you
   from the organization in Switch Trust too, since both share one membership.
   Switch deletes that membership itself, so an admin can invite you back
   later, and signing in again doesn't bring the organization back. Leaving is

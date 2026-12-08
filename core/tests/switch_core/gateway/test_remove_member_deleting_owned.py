@@ -205,6 +205,7 @@ class TestRemovingFromALinkedOrganization:
             "cloud_boxes": 1,
             "service_connections": 0,
             "handed_over": {"room": 1},
+            "rooms_kept": 0,
         }
         assert all(name in detail["message"] for name in names)
         assert directory.asked == []
