@@ -246,11 +246,11 @@ export function secretFields(app: Pick<ConnectorApp, "kind">): SecretField[] {
     : [secret];
 }
 
-/** "ends in ab12", or a key's fingerprint. */
+/** "ends in ab12", or a key's fingerprint, shown on the card's Secret row. */
 export function secretSummary(app: ConnectorApp): string | null {
   const secret = app.secrets.client_secret;
   const parts = [];
-  if (secret?.set) parts.push(secret.last4 ? `Secret ends in ${secret.last4}` : "Secret set");
+  if (secret?.set) parts.push(secret.last4 ? `Ends in ${secret.last4}` : "Set");
   const key = app.secrets.private_key;
   if (key?.set) parts.push(key.fingerprint ? `Key ${key.fingerprint}` : "Key set");
   return parts.length ? parts.join(" · ") : null;

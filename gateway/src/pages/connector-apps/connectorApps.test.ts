@@ -251,8 +251,8 @@ describe("wording", () => {
   });
 
   it("shows how to recognise a secret, never the secret", () => {
-    expect(secretSummary(app())).toBe("Secret ends in ab12");
-    expect(secretSummary(GITHUB)).toBe("Secret ends in cd34 · Key SHA256:example");
+    expect(secretSummary(app())).toBe("Ends in ab12");
+    expect(secretSummary(GITHUB)).toBe("Ends in cd34 · Key SHA256:example");
     expect(secretSummary(NONE)).toBeNull();
   });
 

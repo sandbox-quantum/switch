@@ -484,7 +484,14 @@ export function ConnectorAppSetupDialog({
               </p>
             )}
             {impact && (
-              <p role="status" className="text-sm text-foreground-warning">
+              <p
+                role="status"
+                className={
+                  impact.connected_members === 0
+                    ? 'text-sm text-foreground-muted'
+                    : 'text-sm text-foreground-warning'
+                }
+              >
                 {impact.connected_members === 0
                   ? 'Nobody is connected through the current app.'
                   : `${peopleIn(impact)} will need to reconnect.`}

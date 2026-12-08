@@ -318,7 +318,7 @@ export default function SetupDialog({
       <DialogTitle>{title}</DialogTitle>
       {step > 0 && (
         <Box sx={{ px: 3, pb: 2, borderBottom: "1px solid var(--sw-border)" }}>
-          <StageBar stages={STAGES} current={busy ? 3 : step} />
+          <StageBar stages={STAGES} current={busy || impact !== null ? 3 : step} />
         </Box>
       )}
       <DialogContent>
@@ -482,7 +482,7 @@ export default function SetupDialog({
                 </Alert>
               )}
               {impact && (
-                <Alert severity="warning">
+                <Alert severity={impact.connected_members === 0 ? "success" : "warning"}>
                   {impact.connected_members === 0
                     ? "Nobody is connected through the current app."
                     : `${peopleIn(impact)} will need to reconnect.`}

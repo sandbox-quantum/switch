@@ -82,7 +82,7 @@ describe("ConnectorAppsPage", () => {
     const ready = screen.getByRole("region", { name: "Ready" });
     expect(within(ready).getAllByTestId(/app-row-/).map((row) => row.dataset.testid)).toEqual(["app-row-github"]);
     expect(card("github").getByText("Ready")).toBeTruthy();
-    expect(card("github").getByText(/Secret ends in cd34 · Key SHA256:example/)).toBeTruthy();
+    expect(card("github").getByText(/Ends in cd34 · Key SHA256:example/)).toBeTruthy();
     expect(card("github").getByText("Used by 12 people in 3 workspaces")).toBeTruthy();
     expect(screen.queryByText(PUBLIC_URL_BANNER)).toBeNull();
     expect(screen.getByText(/People are sent back to https:\/\/switch\.example\.test\./)).toBeTruthy();

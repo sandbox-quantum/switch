@@ -246,7 +246,15 @@ export default function ConnectorAppCard({
           <Typography variant="subtitle1" sx={{ flexGrow: 1, fontWeight: 600 }}>
             {app.name}
           </Typography>
-          <Chip size="small" color={CHIP_COLOR[state]} label={stateLabel(state)} />
+          <Chip
+            size="small"
+            color={CHIP_COLOR[state]}
+            label={
+              state === "not_set_up" && app.server_app === true
+                ? "Using Switch's app"
+                : stateLabel(state)
+            }
+          />
         </Stack>
 
         {state === "not_set_up" && (
