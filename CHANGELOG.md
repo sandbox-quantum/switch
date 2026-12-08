@@ -455,6 +455,14 @@ version of their own to them without also giving them a release of their own.
   serves the new link.
 
 #### Changed
+- **The license people accept is the Switch AI Service Agreement.** Sign-up
+  and the license step now show the agreement published at
+  docs.switchagents.ai/legal/terms, word for word without its "Last Updated"
+  line, as plain text
+  (`switch_core/SERVICE_AGREEMENT.txt`), instead of the repository's source
+  code license, which still ships with the package. Its version changes, so
+  everyone is asked to accept it again. The license step is wider and its
+  text taller, in the dashboard and Console.
 - **Boxes take a new box image as soon as they go quiet, and wake on it.**
   Core puts a box still on an older image to sleep once no turn has run on
   its agents for 5 minutes, sessions open or not, and wakes it again once the
