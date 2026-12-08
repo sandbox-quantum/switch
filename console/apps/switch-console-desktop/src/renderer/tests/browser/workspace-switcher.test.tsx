@@ -492,8 +492,34 @@ describe('inviting people from the switcher', () => {
     expect(document.body.textContent).not.toContain('Invite people to');
   });
 
-  it('is not offered to a member, whom the server would refuse', async () => {
+  it('is greyed out for a member, whom the server would refuse, and opens nothing', async () => {
     await openSwitcher([server('srv-1', 'Acme')], [workspace('ws-a', 'srv-1')], 'ws-a');
+
+    const invite = inviteButton('ws-a');
+    expect(invite?.getAttribute('aria-disabled')).toBe('true');
+    await act(async () => invite!.click());
+    expect(state.showModal).not.toHaveBeenCalled();
+    expect(state.setActive).not.toHaveBeenCalled();
+  });
+
+  it('opens the invitation dialog for the row it is on', async () => {
+    await openSwitcher(
+      [server('srv-1', 'Acme')],
+      [workspace('ws-a', 'srv-1', { role: 'admin' })],
+      'ws-a'
+    );
+
+    await act(async () => inviteButton('ws-a')!.click());
+    expect(state.showModal).toHaveBeenCalledWith({ workspaceId: 'ws-a' });
+  });
+
+  it('is not offered on a server it is signed out of', async () => {
+    state.unavailable.add('srv-1');
+    await openSwitcher(
+      [server('srv-1', 'Acme')],
+      [workspace('ws-a', 'srv-1', { role: 'admin' })],
+      'ws-a'
+    );
 
     expect(inviteButton('ws-a')).toBeUndefined();
   });
@@ -517,8 +543,8 @@ describe('inviting people from the switcher', () => {
     );
 
     // Each is the only workspace in its organization, so its row goes by the organization's name.
-    expect(inviteButton('A')).toBeUndefined();
-    expect(inviteButton('B')).toBeDefined();
+    expect(inviteButton('A')?.getAttribute('aria-disabled')).toBe('true');
+    expect(inviteButton('B')?.getAttribute('aria-disabled')).toBeNull();
   });
 });
 
