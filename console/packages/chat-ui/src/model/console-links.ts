@@ -34,7 +34,7 @@ type PageSpec = {
   /** What the page is, for the catalogue a person or agent reads. */
   description: string;
   /** Whether the page names one thing, as the link's last segment. */
-  id?: 'agent' | 'room' | 'template';
+  id?: 'agent' | 'room' | 'template' | 'connector';
   /** The values `tab` may take, when the page has tabs. */
   tabs?: readonly string[];
   /**
@@ -72,6 +72,10 @@ export const CONSOLE_PAGES = {
     description: 'Connect a messaging app (Slack, Discord, Telegram, Teams).',
   },
   connections: { description: 'Connectors: services such as GitHub, for you and your agents.' },
+  connector: {
+    description: 'One connector, by its slug (github, atlassian…): connect it, or turn it on.',
+    id: 'connector',
+  },
   invite: { description: 'Invite people to the workspace.' },
   admin: {
     description:
@@ -103,7 +107,7 @@ export type ConsolePage = keyof typeof CONSOLE_PAGES;
 
 export type ConsoleLink = {
   page: ConsolePage;
-  /** The agent, room or template the page shows; null for a page with no id. */
+  /** The agent, room, template or connector the page shows; null for a page with no id. */
   id: string | null;
   tab: string | null;
   /** The address of the server the link means, or null for the current one. */

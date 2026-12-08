@@ -32,6 +32,7 @@ const WEB_PAGES: Record<
   template: (id) => `/templates/${id}`,
   "messaging-apps/connect": () => "/settings/messaging-apps",
   connections: () => "/connectors",
+  connector: (id) => `/connectors/${id}`,
   invite: () => "/settings/users",
   admin: (_id, tab) => adminPath(tab),
   settings: (_id, tab) => settingsPath(tab),

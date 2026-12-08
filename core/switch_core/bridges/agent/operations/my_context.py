@@ -102,7 +102,9 @@ async def get_my_context() -> dict[str, Any]:
         on this computer or a host it set up) or "self_hosted". `features` lists
         the feature flags this server turned on. `dashboard_url` is the web
         dashboard origin when this server has one (else null), and
-        `connectors_url` is its workspace-scoped Connectors page.
+        `connectors_url` is its workspace-scoped Connectors page; in a
+        message, link `switchdash://open/connections` instead, which opens
+        Connectors wherever it is read.
 
         `messaging_apps`: {connected, how_to_add}.
         `connected` lists the workspace's messaging apps, each {id, platform,
@@ -130,10 +132,14 @@ async def get_my_context() -> dict[str, Any]:
         platform and paste its tokens. `who` is "admins" or "anyone".
 
         `services`: what agents can be given access to (GitHub and the like),
-        each {slug, name, url, available, unavailable_reason, unavailable_code,
-        workspace_enabled, connection, agents_using}. `url` is the direct
-        workspace-scoped web dashboard link to that connector (`/connectors/<slug>`)
-        when this server has a web dashboard, else null. `available` is whether
+        each {slug, name, link, url, available, unavailable_reason,
+        unavailable_code, workspace_enabled, connection, agents_using}. `link`
+        is the link to write in a message for that connector's page
+        (`switchdash://open/connector/<slug>`): Switch Console opens it in
+        the app, the web chat on its own Connectors page, and a messaging app
+        gets a link that opens it. `url` is the same page on the web dashboard
+        (`/connectors/<slug>`) when this server has one, else null: for a
+        browser, not a chat. `available` is whether
         your owner can use it here: this server has it set up and the
         workspace has it on. `unavailable_code` says why this server can't,
         one of "switched_off" (its operator turned it off), "needs_https" (it
@@ -454,6 +460,7 @@ async def _services(
                 "url": _dashboard_url(
                     dashboard_base, tenant_id, f"/connectors/{definition.slug}"
                 ),
+                "link": f"switchdash://open/connector/{definition.slug}",
                 "available": unavailable is None
                 and standing.connectable
                 and workspace_enabled,

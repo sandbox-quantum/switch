@@ -249,6 +249,7 @@ CONSOLE_PAGES: Mapping[str, ConsolePage] = {
     "template": ConsolePage("the template's page", has_id=True),
     "messaging-apps/connect": ConsolePage("the page to connect a messaging app"),
     "connections": ConsolePage("your connectors"),
+    "connector": ConsolePage("the connector's page", has_id=True),
     "invite": ConsolePage("the page to invite people to the workspace"),
     "admin": ConsolePage(
         "the admin pages in Switch Console's settings",

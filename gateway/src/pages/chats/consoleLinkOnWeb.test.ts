@@ -19,6 +19,10 @@ describe("webLinkTarget", () => {
       kind: "page",
       path: "/connectors",
     });
+    expect(webLinkTarget("switchdash://open/connector/github")).toEqual({
+      kind: "page",
+      path: "/connectors/github",
+    });
   });
 
   it("opens an agent's page on the section its tab names", () => {

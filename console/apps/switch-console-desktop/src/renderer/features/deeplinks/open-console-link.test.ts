@@ -340,6 +340,11 @@ describe('openConsoleLink', () => {
     });
   });
 
+  it("opens one connector's page on Connectors", async () => {
+    await openConsoleLink('switchdash://open/connector/github');
+    expect(navigate).toHaveBeenCalledWith('connectors', { serverId: 'srv-1', connector: 'github' });
+  });
+
   it('switches to the server a link names', async () => {
     list.mockResolvedValueOnce([]);
     await openConsoleLink('switchdash://open/buddy?server=https%3A%2F%2Fswitch.example.com%2F');
