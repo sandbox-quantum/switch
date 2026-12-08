@@ -8,7 +8,7 @@ import { Link as RouterLink } from "react-router";
 import { useAuth } from "../../data/AuthContext";
 import { buddySetupOffered } from "../../data/capabilities";
 import { fetchManagedAgents } from "../../data/management";
-import { GET_STARTED } from "../get-started/paths";
+import { pendingBuddyPath } from "../get-started/paths";
 import { MANAGED_AGENTS_QUERY_KEY } from "../get-started/buddyPresence";
 import { type ReadyProvider, useReadyProvider } from "../get-started/readyProvider";
 import { WEB_SERVER_ID } from "./webServer";
@@ -27,9 +27,9 @@ export function buddyStart(ready: ReadyProvider): { label: string; to: string } 
   if (ready.state === "ready" && ready.provider !== null)
     return {
       label: `Start switch-buddy with ${ready.provider.label}`,
-      to: `${GET_STARTED}?start=${encodeURIComponent(ready.provider.id)}`,
+      to: pendingBuddyPath(ready.provider.id),
     };
-  return { label: "Set up switch-buddy", to: GET_STARTED };
+  return { label: "Set up switch-buddy", to: pendingBuddyPath(null) };
 }
 
 /** switch-buddy's picture, greyed while it is not set up. */

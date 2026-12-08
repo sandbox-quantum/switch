@@ -345,7 +345,7 @@ describe("OverviewPage where the dashboard has chats", () => {
 
     fireEvent.click(await screen.findByRole("button", { name: "Connect to AI" }));
 
-    expect(screen.getByTestId("where").textContent).toBe("/get-started");
+    expect(screen.getByTestId("where").textContent).toBe("/get-started?from=pending");
   });
 
   it("offers no way to set one up where the server has no cloud machines", async () => {
@@ -401,7 +401,7 @@ describe("OverviewPage where the dashboard has chats", () => {
       expect(screen.getByText("Connect to an AI provider to get started")).toBeTruthy();
       expect(screen.queryByText(/Start switch-buddy with/)).toBeNull();
       fireEvent.click(screen.getByRole("button", { name: "Connect to AI" }));
-      expect(screen.getByTestId("where").textContent).toBe("/get-started");
+      expect(screen.getByTestId("where").textContent).toBe("/get-started?from=pending");
       expect(reported()).toEqual([{ action: "connect_ai", chip: "none" }]);
     }
 
@@ -419,7 +419,7 @@ describe("OverviewPage where the dashboard has chats", () => {
       expect(screen.queryByText("Connect to an AI provider to get started")).toBeNull();
       fireEvent.click(screen.getByRole("button", { name: "Start" }));
 
-      expect(screen.getByTestId("where").textContent).toBe("/get-started?start=claude");
+      expect(screen.getByTestId("where").textContent).toBe("/get-started?from=pending&start=claude");
       expect(reported()).toEqual([{ action: "start_buddy", chip: "none" }]);
     });
 

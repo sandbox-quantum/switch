@@ -99,7 +99,7 @@ import { MANAGED_AGENTS_QUERY_KEY } from "./buddyPresence";
 import { forgetGetStartedVisit } from "./CloudWarmUp";
 import { connectOpenAiKey, removeOpenAiKey } from "./codex-key";
 import { ConsoleHint } from "./ConsoleHint";
-import { noteSentToGetStarted } from "./paths";
+import { FROM_PENDING, noteSentToGetStarted } from "./paths";
 import { ProviderIcon } from "./ProviderIcon";
 import { signedIn } from "./readyProvider";
 import BuddyFrame from "../onboarding/BuddyFrame";
@@ -224,6 +224,7 @@ export default function GetStartedPage() {
   const [searchParams] = useSearchParams();
   // Read as the page opens: the start it asks for is acted on once, not again on coming back here.
   const [asked] = useState(() => searchParams.get(START_PARAM));
+  const [fromPending] = useState(() => searchParams.get("from") === FROM_PENDING);
   const [deepStart, setDeepStart] = useState<DeepStart>(() =>
     asked === null ? { kind: "done", openFailure: null } : { kind: "deciding" },
   );
@@ -278,7 +279,7 @@ export default function GetStartedPage() {
   );
   // Opened from a pending switch-buddy entry, unless it named a provider Switch does not list.
   const source: BuddySource =
-    asked !== null && (providers === null || providers.some((each) => each.id === asked))
+    fromPending || (asked !== null && (providers === null || providers.some((each) => each.id === asked)))
       ? "pending_entry"
       : "get_started";
   const decision =

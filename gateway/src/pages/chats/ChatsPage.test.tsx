@@ -990,7 +990,7 @@ describe("switch-buddy not set up yet, in Chats → Agents", () => {
     const pane = screen.getByLabelText("switch-buddy-ada, not set up yet");
     expect(within(pane).getByText(/your assistant for everything in Switch/)).toBeTruthy();
     expect(within(pane).getByRole("link", { name: "Set up switch-buddy" }).getAttribute("href")).toBe(
-      "/get-started",
+      "/get-started?from=pending",
     );
     expect(screen.getByTestId("where").textContent).toBe("/chats");
   });
@@ -1008,7 +1008,7 @@ describe("switch-buddy not set up yet, in Chats → Agents", () => {
     expect(within(pane).getByText(/Claude Code is already signed in/)).toBeTruthy();
     expect(
       within(pane).getByRole("link", { name: "Start switch-buddy with Claude Code" }).getAttribute("href"),
-    ).toBe("/get-started?start=claude-code");
+    ).toBe("/get-started?from=pending&start=claude-code");
     expect(screen.queryByTestId("chat-panel")).toBeNull();
   });
 

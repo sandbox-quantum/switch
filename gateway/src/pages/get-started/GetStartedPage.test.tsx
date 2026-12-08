@@ -1434,6 +1434,14 @@ describe("opened from a pending switch-buddy entry, with ?start=<provider>", () 
     expect(screen.getByRole("button", { name: "Open switch-buddy" })).toBeTruthy();
   });
 
+  it("reports a start from a pending entry with no provider named (?from=pending) as from that entry", async () => {
+    device.snapshot = snapshot({ controller: controller("missing") });
+    renderPage("/get-started?from=pending");
+    expect(await screen.findByText(PROVIDER_ASK)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Skip for now" }));
+    expect(steps()).toContainEqual(expect.objectContaining({ action: "skip", source: "pending_entry" }));
+  });
+
   it("ignores a provider Switch does not list", async () => {
     device.snapshot = snapshot({ controller: controller("ok") });
     renderPage("/get-started?start=not-a-provider");

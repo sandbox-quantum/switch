@@ -2,7 +2,7 @@ import { BUDDY_ICON_URL } from "@switch-console/chat-ui/model/switch-buddy";
 import { Button } from "@switch-console/chat-ui/primitives/button";
 import { useNavigate } from "react-router";
 import AgentPicture from "../../components/AgentPicture";
-import { GET_STARTED } from "../get-started/paths";
+import { pendingBuddyPath } from "../get-started/paths";
 import { useReadyProvider } from "../get-started/readyProvider";
 
 /**
@@ -15,10 +15,10 @@ export function pendingBuddyAction(ready: ReturnType<typeof useReadyProvider>): 
   if (ready.state === "ready" && ready.provider !== null) {
     return {
       label: `Start with ${ready.provider.label}`,
-      to: `${GET_STARTED}?start=${encodeURIComponent(ready.provider.id)}`,
+      to: pendingBuddyPath(ready.provider.id),
     };
   }
-  return { label: "Set up", to: GET_STARTED };
+  return { label: "Set up", to: pendingBuddyPath(null) };
 }
 
 /**

@@ -791,7 +791,7 @@ describe("AgentListPage", () => {
       await waitFor(() => expect(cards()).toEqual(["mine"]));
 
       fireEvent.click(start);
-      expect(await screen.findByText("at /get-started?start=claude")).toBeTruthy();
+      expect(await screen.findByText("at /get-started?from=pending&start=claude")).toBeTruthy();
     });
 
     it("sends to Get started to choose a provider when none is signed in", async () => {
@@ -802,7 +802,7 @@ describe("AgentListPage", () => {
       const card = await screen.findByRole("group", { name });
       await waitFor(() => expect(within(card).queryByRole("button", { name: /^Start with/ })).toBeNull());
       fireEvent.click(await within(card).findByRole("button", { name: "Set up" }));
-      expect(await screen.findByText("at /get-started")).toBeTruthy();
+      expect(await screen.findByText("at /get-started?from=pending")).toBeTruthy();
     });
 
     it("shows it beside the only add tile when the person has no agents yet", async () => {

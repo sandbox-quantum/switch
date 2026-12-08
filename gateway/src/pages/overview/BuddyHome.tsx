@@ -12,7 +12,7 @@ import { useNavigate } from "react-router";
 import { useAuth } from "../../data/AuthContext";
 import { fetchBridges, loadAgents, loadRooms } from "../../data/api";
 import { useBuddyPending, useOwnManagedAgents } from "../get-started/buddyPresence";
-import { GET_STARTED } from "../get-started/paths";
+import { pendingBuddyPath } from "../get-started/paths";
 import { useReadyProvider } from "../get-started/readyProvider";
 import { askBuddy, buddyChatPath } from "../chats/askBuddy";
 import { warn } from "../chats/webChatClient";
@@ -126,7 +126,7 @@ export const BuddyHome = observer(function BuddyHome({
             actionLabel="Start"
             onConnect={() => {
               report("home_action", { action: "start_buddy", chip: "none" });
-              navigate(`${GET_STARTED}?start=${encodeURIComponent(startWith.id)}`);
+              navigate(pendingBuddyPath(startWith.id));
             }}
             unavailableReason={null}
           />
@@ -136,7 +136,7 @@ export const BuddyHome = observer(function BuddyHome({
               setupOffered
                 ? () => {
                     report("home_action", { action: "connect_ai", chip: "none" });
-                    navigate(GET_STARTED);
+                    navigate(pendingBuddyPath(null));
                   }
                 : null
             }
