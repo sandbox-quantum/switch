@@ -198,7 +198,7 @@ describe("OverviewPage", () => {
     await counts();
     expect(card("Agents").getAttribute("href")).toBe("/agents");
     expect(card("Users").getAttribute("href")).toBe("/settings/users");
-    expect(card("Rooms").getAttribute("href")).toBe("/chats?tab=rooms");
+    expect(card("Rooms").getAttribute("href")).toBe("/rooms");
     expect(screen.getByRole("link", { name: "View graph" }).getAttribute("href")).toBe(
       "/ecosystem",
     );

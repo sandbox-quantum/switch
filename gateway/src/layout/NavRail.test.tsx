@@ -117,10 +117,10 @@ describe("NavRail in the page shell", () => {
     expect(await railLink("Chats")).toEqual({ href: "/chats", current: true });
   });
 
-  it("has no Rooms item, and lights Chats on a room's pages", async () => {
+  it("has a Rooms item, lit on a room's pages and not on Chats", async () => {
     renderShell("/rooms/r1/manage");
-    expect(await railLink("Rooms")).toBeNull();
-    expect(await railLink("Chats")).toEqual({ href: "/chats", current: true });
+    expect(await railLink("Rooms")).toEqual({ href: "/rooms", current: true });
+    expect(await railLink("Chats")).toEqual({ href: "/chats", current: false });
   });
 
   it("takes Chats back to the chat last open there", async () => {

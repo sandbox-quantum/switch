@@ -25,7 +25,7 @@ const WEB_PAGES: Record<
   agent: (id, tab) => agentPath(id, tab, null),
   "agent-rule": (id, _tab, link) => agentPath(id, "settings", link.rule),
   buddy: () => "/chats",
-  rooms: () => "/chats?tab=rooms",
+  rooms: () => "/rooms",
   room: (id) => `/chats/rooms/${id}`,
   chat: (id) => `/chats/${id}`,
   templates: () => "/templates",
