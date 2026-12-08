@@ -218,6 +218,9 @@ export function resolveExecFileSpawn({
   }
 
   const commandLine = [escapeCmdExeCommand(resolved), ...args.map(escapeCmdExeArgument)].join(' ');
+  if (PERCENT_EXPANSION.test(commandLine)) {
+    throw new CmdExePercentExpansionError('arguments');
+  }
   return {
     command: getWindowsShellExecutable(env),
     args: ['/d', '/s', '/c', `"${commandLine}"`],
