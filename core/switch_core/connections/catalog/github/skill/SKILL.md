@@ -9,6 +9,18 @@ Your owner granted this agent some of their GitHub repositories, to read, or
 to read and write. `git` over HTTPS and `gh` already work for them; there is
 nothing to set up or renew.
 
+## Which repositories
+
+`get_my_context` names them: `you.grants`, the `github` entry's
+`repositories` (`owner/name`) and `account` (your owner's GitHub login).
+Answer "which repositories can you reach?" from there. Where `repositories`
+is null (a grant made before Switch kept names), list them with the grant's
+own token:
+
+```sh
+gh api installation/repositories --jq '.repositories[].full_name'
+```
+
 ## What the grant reaches
 
 - **Read:** clone and fetch; list, view and diff pull requests; read their

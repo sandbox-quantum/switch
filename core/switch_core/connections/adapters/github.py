@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import logging
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -476,7 +476,43 @@ class GitHubAdapter:
                     "Your GitHub account cannot push to "
                     f"{', '.join(read_only)}, so it cannot be granted for writing."
                 )
-        return {"installation_id": installation_id, "repository_ids": repository_ids}
+        return {
+            "installation_id": installation_id,
+            "repository_ids": repository_ids,
+            # By name, for the agent and its owner to read; never checked.
+            "repository_names": sorted(visible[i]["name"] for i in repository_ids),
+        }
+
+    async def relocator(
+        self, access_token: str
+    ) -> Callable[[dict[str, Any]], dict[str, Any] | None]:
+        """For a sign-in through this App, what a grant made through another
+        App reaches here: the one installation of this App that the person
+        sees every granted repository through (repository ids are GitHub's,
+        the same through any App), or None where there is none."""
+        try:
+            reach = await self._app().repositories(access_token)
+        except GitHubError as error:
+            raise _vendor_error(error) from None
+
+        def relocate(resources: dict[str, Any]) -> dict[str, Any] | None:
+            try:
+                _, repository_ids = _reach(resources)
+            except ServiceAdapterError:
+                return None
+            for installation in reach.installations:
+                names = {
+                    repo["id"]: repo["name"] for repo in installation["repositories"]
+                }
+                if all(i in names for i in repository_ids):
+                    return {
+                        "installation_id": installation["id"],
+                        "repository_ids": repository_ids,
+                        "repository_names": sorted(names[i] for i in repository_ids),
+                    }
+            return None
+
+        return relocate
 
     async def issue(self, access: AccessToken, request: IssueRequest) -> IssuedToken:
         resources = await self.check_grant(access.token, request)
@@ -539,7 +575,12 @@ class GitHubAdapter:
                 f"{agent_name} can use GitHub with your personal access token, "
                 "as far as it allows, acting as you."
             )
+        verb = "read and push to" if access == "write" else "read"
+        names = resources.get("repository_names")
+        if isinstance(names, list) and names:
+            return (
+                f"{agent_name} can {verb} {', '.join(names)}, acting as the GitHub App."
+            )
         count = len(resources.get("repository_ids", []))
         noun = "repository" if count == 1 else "repositories"
-        verb = "read and push to" if access == "write" else "read"
         return f"{agent_name} can {verb} {count} {noun}, acting as the GitHub App."

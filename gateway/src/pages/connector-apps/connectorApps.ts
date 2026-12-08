@@ -605,7 +605,7 @@ function counted(count: number, one: string, many: string): string {
 export function removeImpact(
   app: ConnectorApp,
   scope: ConnectorAppScope,
-): { lead: string; lines: string[] } {
+): { lead: string; lines: string[]; onGitHub: string | null } {
   const name = app.name;
   const fallsBack = scope === "organization" && app.server_app === true;
   const lead = fallsBack
@@ -614,9 +614,13 @@ export function removeImpact(
       ? `Nobody in your organization can connect ${name} until your organization sets up an app again.`
       : `Nobody can connect ${name} until an app is set up again.`;
   const lines: string[] = [];
+  // Switch forgets the App; GitHub keeps it, installed where it was, and its
+  // name stays taken there, so the same name can't be used again until it goes.
+  const onGitHub =
+    app.kind === "github_app" && app.fields.slug ? `https://github.com/apps/${app.fields.slug}` : null;
   if (app.connected_members === 0) {
     lines.push(`Nobody is connected through it, so nobody has to reconnect.`);
-    return { lead, lines };
+    return { lead, lines, onGitHub };
   }
   lines.push(
     fallsBack
@@ -631,9 +635,11 @@ export function removeImpact(
   );
   if (app.agent_grants > 0)
     lines.push(
-      `${counted(app.agent_grants, "agent grant stops", "agent grants stop")} working until ${app.agent_grants === 1 ? "its owner reconnects" : "their owners reconnect"}. The grants themselves are kept.`,
+      app.kind === "github_app"
+        ? `${counted(app.agent_grants, "agent grant stops", "agent grants stop")} working until ${app.agent_grants === 1 ? "its owner reconnects" : "their owners reconnect"}. On reconnecting, a grant moves to the new App where that App reaches the same repositories; any other has to be granted again.`
+        : `${counted(app.agent_grants, "agent grant stops", "agent grants stop")} working until ${app.agent_grants === 1 ? "its owner reconnects" : "their owners reconnect"}. The grants themselves are kept.`,
     );
-  return { lead, lines };
+  return { lead, lines, onGitHub };
 }
 
 /** "Set up by Ada, 1 Oct 2026", or "Set up 1 Oct 2026 · changed by Ada, 15 Oct 2026"

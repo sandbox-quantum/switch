@@ -52,16 +52,39 @@ class CreatedApp:
     html_url: str
 
 
-def app_name(public_url: str) -> str:
-    """Switch (switch.example.com): the server it belongs to, so two Switch
-    servers' Apps on one account can be told apart."""
-    host = urlsplit(public_url).netloc or public_url
-    name = f"Switch ({host})"
-    return name if len(name) <= NAME_LIMIT else name[: NAME_LIMIT - 1] + "…"
+@dataclass(frozen=True)
+class ManifestOrganization:
+    """The Switch organization an App is made for: its id and its name."""
+
+    id: str
+    name: str
+
+
+def _fit(name: str, limit: int) -> str:
+    return name if len(name) <= limit else name[: limit - 1] + "…"
+
+
+def app_name(public_url: str, organization: ManifestOrganization | None) -> str:
+    """The name GitHub's form starts from. GitHub keeps App names unique
+    across all of GitHub, so an organization's App is named for it, with a
+    piece of its id that two organizations of one name don't share:
+    "Switch for Acme (1a2b3c)". The server's own App is named for the server,
+    "Switch (switch.example.com)", so two servers' Apps can be told apart."""
+    if organization is None:
+        host = urlsplit(public_url).netloc or public_url
+        return _fit(f"Switch ({host})", NAME_LIMIT)
+    suffix = f" ({organization.id.replace('-', '')[:6]})"
+    prefix = "Switch for "
+    org = _fit(organization.name.strip(), NAME_LIMIT - len(prefix) - len(suffix))
+    return f"{prefix}{org}{suffix}"
 
 
 def github_app_manifest(
-    public_url: str, callback_url: str, redirect_url: str, only_owner: bool
+    public_url: str,
+    callback_url: str,
+    redirect_url: str,
+    only_owner: bool,
+    organization: ManifestOrganization | None,
 ) -> dict[str, Any]:
     """Every setting the hand-made App needs: called back at Switch, Contents
     and Pull requests read and write, installable by any account or, with
@@ -70,7 +93,7 @@ def github_app_manifest(
     than sent inactive: GitHub checks its URL either way, and refuses one it
     can't reach, such as a server on localhost."""
     return {
-        "name": app_name(public_url),
+        "name": app_name(public_url, organization),
         "url": public_url,
         "description": DESCRIPTION,
         "redirect_url": redirect_url,

@@ -10,7 +10,14 @@ import {
   type ServiceGrants,
 } from "../../data/api";
 import { useAuth } from "../../data/AuthContext";
-import ServiceAccessSection, { BY_COMMAND, BY_ORGANIZATION_ADMIN, GitHubGrantForm, setUpByOrganizationAdmin } from "./ServiceAccessSection";
+import ServiceAccessSection, {
+  BY_COMMAND,
+  BY_ORGANIZATION_ADMIN,
+  GitHubGrantForm,
+  grantNeedsRegrant,
+  repositoryNames,
+  setUpByOrganizationAdmin,
+} from "./ServiceAccessSection";
 import { serviceConnection } from "../../test/serviceConnection";
 
 vi.mock("../../data/AuthContext", () => ({
@@ -123,6 +130,30 @@ const GRANTED: ServiceGrants = {
   ],
   addressing_open: true,
 };
+
+describe("a GitHub grant's repositories", () => {
+  const connected = { ...GITHUB, method: "oauth", sso_hidden_organizations: [] } as GitHubConnection;
+  const grant = (resources: Record<string, unknown>) => ({ ...GRANTED.grants[0]!, resources });
+
+  it("are named as kept with the grant, else as the viewer still sees them", () => {
+    expect(
+      repositoryNames(null, grant({ installation_id: 7, repository_ids: [70], repository_names: ["o/kept"] })),
+    ).toEqual(["o/kept"]);
+    expect(repositoryNames(connected, grant({ installation_id: 7, repository_ids: [70] }))).toEqual([
+      "example-org/project",
+    ]);
+  });
+
+  it("are flagged for granting again when the connection no longer reaches the installation", () => {
+    // Made through another GitHub App (an organization saved or removed its own).
+    expect(grantNeedsRegrant(connected, grant({ installation_id: 99, repository_ids: [70] }))).toBe(true);
+    expect(grantNeedsRegrant(connected, grant({ installation_id: 7, repository_ids: [70] }))).toBe(false);
+    // A pasted token names no installations: nothing to compare.
+    expect(
+      grantNeedsRegrant({ ...connected, method: "token" } as GitHubConnection, grant({ installation_id: 99 })),
+    ).toBe(false);
+  });
+});
 
 describe("ServiceAccessSection", () => {
   afterEach(() => {

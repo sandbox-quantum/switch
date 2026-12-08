@@ -53,6 +53,7 @@ from switch_core.connections.broker import ServiceBroker, get_service_broker
 from switch_core.connections.github_manifest import (
     CreatedApp,
     ManifestCodeRefusedError,
+    ManifestOrganization,
     convert_manifest_code,
     github_app_manifest,
     manifest_form_action,
@@ -881,7 +882,10 @@ def github_spec(apps: ConnectorApps, service: str) -> AppSpec:
 
 
 def manifest_body(
-    apps: ConnectorApps, redirects: list[str], body: StartManifest
+    apps: ConnectorApps,
+    redirects: list[str],
+    body: StartManifest,
+    organization: ManifestOrganization | None,
 ) -> dict[str, Any]:
     """The form to post to GitHub: where, and the manifest to post."""
     if apps.public_url is None or not redirects:
@@ -899,7 +903,11 @@ def manifest_body(
     return {
         "action": manifest_form_action(body.organization),
         "manifest": github_app_manifest(
-            apps.public_url, redirects[0], body.redirect_url, body.only_owner
+            apps.public_url,
+            redirects[0],
+            body.redirect_url,
+            body.only_owner,
+            organization,
         ),
     }
 
@@ -969,7 +977,7 @@ async def start_connector_app_manifest(
     refuse_while_configured(effective)
     refuse_while_blocked(spec, apps.public_url)
     refuse_replacing(await apps.store.get(session, service) is not None, False)
-    return manifest_body(apps, server_app_redirects(apps, spec, effective), body)
+    return manifest_body(apps, server_app_redirects(apps, spec, effective), body, None)
 
 
 @router.post("/{service}/manifest/conversion", response_model=None)

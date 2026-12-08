@@ -4347,10 +4347,20 @@ export interface GitHubInstallation {
 }
 
 /** The signed-in person's GitHub connection, and the repositories the App lets them reach. */
+/** The GitHub App a workspace signs in through: its organization's own, or
+ * Switch's (the server's). */
+export interface GitHubAppUsed {
+  slug: string;
+  url: string;
+  source: "organization" | "server";
+}
+
 export type GitHubConnection =
-  | { status: "not_connected"; install_url: string | null }
+  | { status: "not_connected"; install_url: string | null; app?: GitHubAppUsed | null }
   | {
       status: "connected";
+      /** The App in use; null where none is (a pasted token only). */
+      app?: GitHubAppUsed | null;
       /** `oauth` through the App; a pasted token reaches no installations. */
       method: "oauth" | "token" | "keys";
       login: string;

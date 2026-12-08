@@ -612,6 +612,11 @@ class TestGitHubManifest:
             assert started.status_code == 200, started.text
             assert started.json()["action"] == "https://github.com/settings/apps/new"
             assert started.json()["manifest"]["public"] is False
+            # Named for the organization: GitHub keeps App names unique across
+            # GitHub, so every organization on a server can't share one.
+            name = started.json()["manifest"]["name"]
+            assert name.startswith("Switch for ")
+            assert name.endswith(f"({TENANT_ZERO_ID.replace('-', '')[:6]})")
             converted = await client.post(
                 f"{ORGANIZATION_APPS}/github/manifest/conversion",
                 json={"code": FakeGitHub.MANIFEST_CODE, "replace": False},

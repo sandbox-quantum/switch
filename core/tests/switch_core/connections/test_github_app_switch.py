@@ -1,0 +1,256 @@
+"""A GitHub grant when its owner signs in again through another App: an
+organization saves its own, replaces it, or removes it. The grant names an
+installation of the old App; it moves to the new App's installation that
+reaches the same repositories, or goes, and the owner is told to grant again."""
+
+import json
+import time
+from datetime import UTC, datetime, timedelta
+from unittest.mock import AsyncMock
+
+from switch_core.connections.adapters import ConnectionSecret
+from switch_core.connections.adapters.github import GitHubAdapter
+from switch_core.connections.broker import Principal, ServiceBroker
+from switch_core.connections.loader import CATALOG
+from switch_core.db.models import Agent
+from switch_core.db.stores.service_connection_store import ServiceConnectionStore
+from switch_core.db.stores.workspace_service_store import WorkspaceServiceStore
+from switch_core.providers.github import GitHubConnections, GitHubError, GitHubReach
+from tests.conftest import TEST_KEYRING
+from tests.switch_core.connections.test_broker import _issue, _user
+from tests.switch_core.gateway.agent_route_harness import add_agent
+
+STORE = ServiceConnectionStore()
+PROJECT = {"id": 789, "name": "acme/project", "permissions": {"push": True}}
+OTHER = {"id": 790, "name": "acme/other", "permissions": {"push": True}}
+
+
+def _app(
+    tmp_path, client_id: str, installations: dict[int, list[dict]], *, fails=False
+):
+    """An App whose sign-in sees `installations`: id → its repositories."""
+    path = tmp_path / f"{client_id}.json"
+    path.write_text(
+        json.dumps(
+            {
+                "client_id": client_id,
+                "client_secret": "S",
+                "slug": client_id,
+                "origin": "https://switch.example.com",
+            }
+        )
+    )
+    app = GitHubConnections.from_file(str(path))
+
+    async def installation_repositories(token, installation_id, wanted):
+        repos = installations.get(installation_id)
+        return None if repos is None else [r for r in repos if r["id"] in wanted]
+
+    async def repositories(token):
+        if fails:
+            raise GitHubError("GitHub is down.")
+        return GitHubReach(
+            installations=[
+                {"id": i, "account": "acme", "repositories": repos}
+                for i, repos in installations.items()
+            ],
+            sso_hidden=[],
+        )
+
+    app.installation_repositories = installation_repositories
+    app.repositories = repositories
+    return app
+
+
+def _adapter(app) -> GitHubAdapter:
+    signer = AsyncMock()
+    signer.mint = AsyncMock(
+        return_value=type(
+            "T",
+            (),
+            {"token": "ghs_x", "expires_at": datetime.now(UTC) + timedelta(minutes=59)},
+        )()
+    )
+    return GitHubAdapter(CATALOG["github"].definition, app, signer, read_only=False)
+
+
+async def _world(session_factory, adapter):
+    broker = ServiceBroker(
+        session_factory=session_factory,
+        keyring=TEST_KEYRING,
+        catalog=CATALOG,
+        adapters={"github": adapter},
+        organization_apps=None,
+        disabled={},
+        store=STORE,
+        token_retention=timedelta(days=30),
+        workspace_services=WorkspaceServiceStore(),
+        workspace_gate=False,
+        public_url=None,
+        allow_non_expiring_keys=False,
+    )
+    async with session_factory() as session:
+        owner = await _user(session, "max")
+        agent = await add_agent(session, name="builder", owner_id=owner.id)
+        await session.commit()
+    return broker, owner, agent
+
+
+async def _connect(broker, session_factory, owner, client_id, token, account="1001"):
+    secret = ConnectionSecret(
+        {
+            "access_token": token,
+            "expires_at": time.time() + 3600,
+            "refresh_token": "ghr_1",
+            "refresh_expires_at": time.time() + 86400,
+        }
+    )
+    async with session_factory() as session:
+        return await broker.connect(
+            session,
+            user_id=owner.id,
+            service="github",
+            consent="write",
+            granted_scopes=[],
+            account_id=account,
+            external_identity="max-gh",
+            secret=secret,
+            oauth_client_id=client_id,
+            method="oauth",
+            choices={},
+        )
+
+
+async def _grant(
+    broker, session_factory, owner, agent, installation_id, repository_ids
+):
+    async with session_factory() as session:
+        row = await session.get(Agent, agent.id)
+        grant, _ = await broker.set_grant(
+            session,
+            agent=row,
+            actor_id=owner.id,
+            service="github",
+            access="write",
+            tool_mode=None,
+            tools=None,
+            resources={
+                "installation_id": installation_id,
+                "repository_ids": repository_ids,
+            },
+        )
+        return grant
+
+
+async def _grants(session_factory, agent):
+    async with session_factory() as session:
+        return await STORE.list_grants(session, agent.id)
+
+
+async def test_a_grant_names_its_repositories(session_factory, tmp_path):
+    switch = _adapter(_app(tmp_path, "switch", {456: [PROJECT, OTHER]}))
+    broker, owner, agent = await _world(session_factory, switch)
+    await _connect(broker, session_factory, owner, "switch", "ghu_1")
+    await _grant(broker, session_factory, owner, agent, 456, [790, 789])
+
+    (grant,) = await _grants(session_factory, agent)
+    assert grant.resources["repository_names"] == ["acme/other", "acme/project"]
+    async with session_factory() as session:
+        row = await session.get(Agent, agent.id)
+        (read,) = await broker.grants_for(session, row, Principal.agent_key())
+    assert read["resources"]["repository_names"] == ["acme/other", "acme/project"]
+    issued = await _issue(broker, session_factory, agent.id)
+    assert issued.resources["repository_names"] == ["acme/other", "acme/project"]
+
+
+async def test_a_grant_moves_to_the_organizations_app(session_factory, tmp_path):
+    broker, owner, agent = await _world(
+        session_factory, _adapter(_app(tmp_path, "switch", {456: [PROJECT]}))
+    )
+    await _connect(broker, session_factory, owner, "switch", "ghu_1")
+    before = await _grant(broker, session_factory, owner, agent, 456, [789])
+    assert await _issue(broker, session_factory, agent.id)
+
+    broker.replace_adapter("github", _adapter(_app(tmp_path, "org", {999: [PROJECT]})))
+    warning = await _connect(broker, session_factory, owner, "org", "ghu_2")
+
+    (grant,) = await _grants(session_factory, agent)
+    assert grant.resources == {
+        "installation_id": 999,
+        "repository_ids": [789],
+        "repository_names": ["acme/project"],
+    }
+    assert grant.revision != before.revision
+    assert warning is None or "Grant GitHub again" not in warning
+    assert await _issue(broker, session_factory, agent.id)
+
+
+async def test_a_grant_moves_back_when_the_organization_removes_its_app(
+    session_factory, tmp_path
+):
+    broker, owner, agent = await _world(
+        session_factory, _adapter(_app(tmp_path, "org", {999: [PROJECT]}))
+    )
+    await _connect(broker, session_factory, owner, "org", "ghu_1")
+    await _grant(broker, session_factory, owner, agent, 999, [789])
+
+    broker.replace_adapter(
+        "github", _adapter(_app(tmp_path, "switch", {456: [PROJECT]}))
+    )
+    await _connect(broker, session_factory, owner, "switch", "ghu_2")
+
+    (grant,) = await _grants(session_factory, agent)
+    assert grant.resources["installation_id"] == 456
+    assert await _issue(broker, session_factory, agent.id)
+
+
+async def test_a_grant_the_new_app_does_not_reach_goes_and_the_owner_is_told(
+    session_factory, tmp_path
+):
+    broker, owner, agent = await _world(
+        session_factory, _adapter(_app(tmp_path, "switch", {456: [PROJECT, OTHER]}))
+    )
+    await _connect(broker, session_factory, owner, "switch", "ghu_1")
+    await _grant(broker, session_factory, owner, agent, 456, [789, 790])
+
+    # The organization's App is installed on only one of the two.
+    broker.replace_adapter("github", _adapter(_app(tmp_path, "org", {999: [PROJECT]})))
+    warning = await _connect(broker, session_factory, owner, "org", "ghu_2")
+
+    assert await _grants(session_factory, agent) == []
+    assert warning is not None
+    assert "doesn't reach every repository" in warning
+    assert "Grant GitHub again to these agents: builder." in warning
+
+
+async def test_grants_go_when_the_new_app_cannot_be_asked(session_factory, tmp_path):
+    broker, owner, agent = await _world(
+        session_factory, _adapter(_app(tmp_path, "switch", {456: [PROJECT]}))
+    )
+    await _connect(broker, session_factory, owner, "switch", "ghu_1")
+    await _grant(broker, session_factory, owner, agent, 456, [789])
+
+    broker.replace_adapter(
+        "github", _adapter(_app(tmp_path, "org", {999: [PROJECT]}, fails=True))
+    )
+    warning = await _connect(broker, session_factory, owner, "org", "ghu_2")
+
+    assert await _grants(session_factory, agent) == []
+    assert warning is not None
+    assert "could not list what the new app reaches" in warning
+    assert "Grant GitHub again to these agents: builder." in warning
+
+
+async def test_signing_in_again_through_the_same_app_leaves_grants_alone(
+    session_factory, tmp_path
+):
+    broker, owner, agent = await _world(
+        session_factory, _adapter(_app(tmp_path, "switch", {456: [PROJECT]}))
+    )
+    await _connect(broker, session_factory, owner, "switch", "ghu_1")
+    before = await _grant(broker, session_factory, owner, agent, 456, [789])
+    await _connect(broker, session_factory, owner, "switch", "ghu_2")
+
+    (grant,) = await _grants(session_factory, agent)
+    assert grant.resources["installation_id"] == 456
+    assert grant.revision == before.revision

@@ -234,10 +234,20 @@ describe("wording", () => {
         "12 connected accounts stop working. They can still be disconnected.",
         "5 agent grants stop working until their owners reconnect. The grants themselves are kept.",
       ],
+      onGitHub: null,
     });
     expect(removeImpact(NONE, "server").lines).toEqual([
       "Nobody is connected through it, so nobody has to reconnect.",
     ]);
+  });
+
+  it("says a removed GitHub App stays on GitHub, and where to delete it", () => {
+    const github = app({ ...GITHUB, fields: { slug: "switch-for-acme" }, agent_grants: 2 });
+    const impact = removeImpact(github, "organization");
+    expect(impact.onGitHub).toBe("https://github.com/apps/switch-for-acme");
+    expect(impact.lines).toContain(
+      "2 agent grants stop working until their owners reconnect. On reconnecting, a grant moves to the new App where that App reaches the same repositories; any other has to be granted again.",
+    );
   });
 
   it("says when an app was set up, and who changed it since", () => {
@@ -452,6 +462,7 @@ describe("an organization's apps", () => {
         "1 connected account must reconnect before it works again.",
         "1 agent grant stops working until its owner reconnects. The grants themselves are kept.",
       ],
+      onGitHub: null,
     });
     expect(removeImpact(app({ server_app: false, connected_members: 0 }), "organization").lead).toBe(
       "Nobody in your organization can connect Google Workspace until your organization sets up an app again.",

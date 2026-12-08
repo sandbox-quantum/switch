@@ -33,6 +33,7 @@ import hashlib
 import json
 import logging
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
@@ -283,6 +284,34 @@ def _client_replaced(
         and current is not None
         and current != connection.oauth_client_id
     )
+
+
+def _app_switched(
+    previous: ServiceConnection | None,
+    account_id: str,
+    oauth_client_id: str | None,
+    method: ConnectionMethod,
+) -> bool:
+    """Whether a sign-in as `previous`'s own account goes through another
+    app than `previous` did, so its grants were made through the old one."""
+    return (
+        previous is not None
+        and method == "oauth"
+        and previous.method == "oauth"
+        and previous.account_id == account_id
+        and previous.oauth_client_id is not None
+        and oauth_client_id is not None
+        and previous.oauth_client_id != oauth_client_id
+    )
+
+
+@dataclass(frozen=True)
+class _Relocator:
+    """Where a grant made through another app lands on the new one (None
+    where it can't), and why none can, when the vendor could not be asked."""
+
+    placed: Callable[[dict[str, Any]], dict[str, Any] | None]
+    problem: str | None
 
 
 def _scopes_changed(connection: ServiceConnection, entry: Connection) -> bool:
@@ -618,6 +647,9 @@ def _narrows(
     if old_account != new_account or (old_access, new_access) == ("write", "read"):
         return True
     for key, old in old_resources.items():
+        # A label read off the vendor, not a reach: a renamed repository.
+        if key == "repository_names":
+            continue
         new = new_resources.get(key)
         if isinstance(old, list) and isinstance(new, list):
             if not set(old) <= set(new):
@@ -2556,6 +2588,9 @@ class ServiceBroker:
                 refusal.message if note is None else f"{refusal.message} {note}",
                 retryable=False,
             ) from None
+        relocate = await self._grant_relocator(
+            session, user_id, service, secret, oauth_client_id, method, choices
+        )
         try:
             await self._store.lock_connection(session, user_id, service)
         except ServiceConnectionBusy as error:
@@ -2611,6 +2646,36 @@ class ServiceBroker:
             method=method,
             choices=choices,
         )
+        # Signed in again through another app (an organization saved, replaced
+        # or removed its own) as the same account: a grant names an
+        # installation of the old app, so it moves to the new app's that
+        # reaches its repositories, or goes where none does.
+        app_switched = not method_switched and _app_switched(
+            previous, account_id, oauth_client_id, method
+        )
+        lost: list[str] = []
+        if app_switched and relocate is not None:
+            for grant in await self._store.list_connection_grants(
+                session, user_id, service
+            ):
+                placed = relocate.placed(dict(grant.resources))
+                if placed is None:
+                    await self._store.delete_grant(session, grant.id)
+                    lost.append(grant.agent_id)
+                else:
+                    await self._store.move_grant(session, grant.id, placed)
+        if lost:
+            regrant = sorted(
+                set(regrant)
+                | set(
+                    await session.scalars(
+                        select(func.coalesce(Agent.display_name, Agent.name)).where(
+                            Agent.tenant_id == require_tenant_id(),
+                            Agent.id.in_(lost),
+                        )
+                    )
+                )
+            )
         if method_switched:
             await self._store.delete_grants(session, user_id, service)
         elif previous is not None and replaced_account != account_id:
@@ -2627,7 +2692,7 @@ class ServiceBroker:
             details={
                 "service": service,
                 "relinked": previous is not None,
-                "grants_dropped": len(regrant) if method_switched else 0,
+                "grants_dropped": len(regrant) if method_switched else len(lost),
             },
         )
         await session.commit()
@@ -2678,11 +2743,65 @@ class ServiceBroker:
         if withdrawn is not None:
             warnings.append(withdrawn)
         warnings.extend(to_do)
+        if lost and relocate is not None and relocate.problem is not None:
+            warnings.append(relocate.problem)
+        elif lost:
+            warnings.append(
+                f"The {name} app you connected through now doesn't reach every "
+                "repository some agents had."
+            )
         if regrant:
             warnings.append(
                 f"Grant {name} again to these agents: {', '.join(regrant)}."
             )
         return " ".join(warnings) or None
+
+    async def _grant_relocator(
+        self,
+        session: AsyncSession,
+        user_id: str,
+        service: str,
+        secret: ConnectionSecret,
+        oauth_client_id: str | None,
+        method: ConnectionMethod,
+        choices: dict[str, str],
+    ) -> _Relocator | None:
+        """Where the grants on the person's connection land when this
+        sign-in goes through another app than the last (`_app_switched`), as
+        the new app's adapter places them: None where they need no moving.
+        Asked before the connection's lock, as it calls the vendor; `connect`
+        checks again under the lock. Where the vendor cannot be asked, every
+        grant goes, and the warning says why."""
+        previous = await self._store.get_connection(session, user_id, service)
+        token = secret.access_token
+        if token is None or not _app_switched(
+            previous,
+            "" if previous is None else previous.account_id,
+            oauth_client_id,
+            method,
+        ):
+            return None
+        try:
+            adapter = await self._revoker(service, oauth_client_id, choices)
+        except ServiceUnavailableError:
+            return None
+        if not isinstance(adapter, GitHubAdapter):
+            return None
+        try:
+            async with asyncio.timeout(VENDOR_CALL_SECONDS):
+                return _Relocator(await adapter.relocator(token), None)
+        except (ServiceAdapterError, TimeoutError) as error:
+            logger.warning(
+                "%s grants could not be moved to the new app: error_type=%s",
+                service,
+                type(error).__name__,
+            )
+            name = self._entry(service).definition.name
+            return _Relocator(
+                lambda _resources: None,
+                f"{name} could not list what the new app reaches, so the agents' "
+                f"{name} grants were removed.",
+            )
 
     async def discard_sign_in(
         self,

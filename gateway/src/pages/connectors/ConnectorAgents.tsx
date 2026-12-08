@@ -23,7 +23,14 @@ import {
   setServiceGrant,
   githubThroughApp,
 } from "../../data/api";
-import { GitHubGrantForm, REMOVED_NOTE, repositoryNames } from "../agents/ServiceAccessSection";
+import {
+  GitHubGrantForm,
+  grantNeedsRegrant,
+  REGRANT_NOTE,
+  REMOVED_NOTE,
+  repositoryNames,
+  storedRepositoryNames,
+} from "../agents/ServiceAccessSection";
 import { grantLabel, openAgentNote } from "./connectorProfile";
 
 function repositoryCount(grant: ServiceGrant): number {
@@ -34,7 +41,15 @@ function repositoryCount(grant: ServiceGrant): number {
 /** A GitHub grant's repositories by name, where the viewer's own GitHub
  * reaches them all: someone else's agent's, or one the viewer can no longer
  * see, is counted instead of listed by number. */
-function repositoryNamesIfKnown(github: GitHubConnection | null, grant: ServiceGrant): string[] | null {
+function repositoryNamesIfKnown(
+  github: GitHubConnection | null,
+  grant: ServiceGrant,
+  own: boolean,
+): string[] | null {
+  if (own) {
+    const stored = storedRepositoryNames(grant);
+    if (stored) return stored;
+  }
   if (github?.status !== "connected") return null;
   const installation = github.installations.find((i) => i.id === grant.resources.installation_id);
   if (!installation) return null;
@@ -99,7 +114,11 @@ function AgentCard({
   onManage: (() => void) | null;
   onRemove: (() => void) | null;
 }) {
-  const repositories = githubThroughApp(connection) ? repositoryNamesIfKnown(github, entry.grant) : null;
+  const own = entry.ownerName === null;
+  const repositories = githubThroughApp(connection)
+    ? repositoryNamesIfKnown(github, entry.grant, own)
+    : null;
+  const regrant = own && githubThroughApp(connection) && grantNeedsRegrant(github, entry.grant);
   const count = repositoryCount(entry.grant);
   const detail = [
     agentType,
@@ -150,6 +169,16 @@ function AgentCard({
         >
           {detail.join(" · ")}
         </Typography>
+        {repositories && repositories.length > 0 && (
+          <Typography variant="body2" sx={{ wordBreak: "break-word" }} data-testid={`connector-agent-repos-${entry.agentId}`}>
+            {repositories.join(", ")}
+          </Typography>
+        )}
+        {regrant && (
+          <Alert severity="warning" sx={{ mt: 1 }}>
+            {REGRANT_NOTE}
+          </Alert>
+        )}
         {entry.addressingOpen && (
           <Typography variant="caption" color="text.secondary">
             {openAgentNote(entry.ownerName)}

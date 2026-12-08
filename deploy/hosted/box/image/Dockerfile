@@ -92,6 +92,7 @@ RUN groupadd --gid 2000 switch \
       --shell /usr/sbin/nologin --comment "Switch agents" switch
 
 COPY --chown=0:0 --chmod=0755 entrypoint.sh /usr/local/bin/switch-box
+COPY --chown=0:0 --chmod=0644 switch-session-path.sh /etc/profile.d/switch-session-path.sh
 # The box marker: the controller and agent host run in box mode only with it (and the controller only with --box
 # too, which the entrypoint passes). Root-owned, read-only, on a root filesystem every box container mounts
 # read-only, so nothing in a box can remove it.

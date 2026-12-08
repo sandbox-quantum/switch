@@ -832,6 +832,26 @@ version of their own to them without also giving them a release of their own.
   already refuse it.
 
 #### Fixed
+- **A GitHub grant follows its owner to another GitHub App.** When someone
+  connects GitHub again as the same account through a different App (their
+  organization saved its own, replaced it or removed it), each agent's grant
+  moves to the new App's installation that reaches the same repositories.
+  Before, the grant kept naming the old App's installation and every token
+  for it was refused with "no longer reaches the chosen installation", while
+  the grant still looked fine. A grant the new App doesn't reach is removed,
+  and the reconnect says which agents to grant GitHub again.
+- **An agent can say which GitHub repositories it was granted.** A grant now
+  keeps its repositories' names, `get_my_context` lists the caller's own
+  grants under `you.grants` (service, access, account and repositories), and
+  the GitHub skill says where to find them. The dashboard shows the names on
+  the connector's agent rows, and warns about a grant whose installation the
+  owner's connection no longer reaches.
+- **Each organization's GitHub App gets a name of its own.** The App an
+  organization creates from Connector apps starts as "Switch for <name>
+  (<id>)": GitHub keeps App names unique across all of GitHub, so the shared
+  "Switch (<host>)" was taken for every organization on a server but the
+  first. Removing a GitHub App says it stays on GitHub, and links to it to
+  delete it. The GitHub connector page names the App in use, and whose.
 - **A generic OIDC callback hands Switch Console only its own sign-in.** The
   login keeps its state in the session, and a stale callback (an older tab, a
   second sign-in in the same browser) no longer reaches the Console waiting on
@@ -9543,6 +9563,11 @@ tags; see RELEASING.md.
   OpenCode's database, which goes with it.
 
 #### Fixed
+- **`gh` keeps its GitHub grant in a login shell.** The session names the
+  PATH it builds in `SWITCH_SESSION_PATH`, and the Switch Cloud box image
+  puts it back from `/etc/profile.d`. Codex runs every command as
+  `bash -lc`, and Debian's `/etc/profile` sets PATH outright, which dropped
+  Switch's `gh` wrapper: `gh` then ran with no token.
 - **An agent whose definition can no longer be applied is stopped.** One that
   was running when its definition became invalid used to keep running under
   the old one while its status read failed.

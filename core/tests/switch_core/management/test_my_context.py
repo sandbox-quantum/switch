@@ -279,7 +279,11 @@ async def test_it_says_who_it_works_for_and_where(
 
     context = await _context(client, buddy_id, key)
 
-    assert context["you"] == {"name": "switch-buddy-ada", "can_manage_agents": True}
+    assert context["you"] == {
+        "name": "switch-buddy-ada",
+        "can_manage_agents": True,
+        "grants": [],
+    }
     assert context["person"] == {
         "name": "ada",
         "email": "ada@example.invalid",
@@ -491,7 +495,11 @@ async def test_an_agent_that_may_not_manage_agents_sees_no_machines(
 
     context = await _context(client, buddy_id, key)
 
-    assert context["you"] == {"name": "switch-buddy-ada", "can_manage_agents": False}
+    assert context["you"] == {
+        "name": "switch-buddy-ada",
+        "can_manage_agents": False,
+        "grants": [],
+    }
     assert "machines" not in context
     assert all("managed" not in agent for agent in context["agents"])
     assert {agent["name"] for agent in context["agents"]} == {
@@ -614,6 +622,44 @@ async def test_a_connection_through_a_replaced_app_needs_reconnecting(
     github = _service(await _context(client, buddy_id, key), "github")
 
     assert github["connection"] == "needs_reauthorization"
+
+
+async def test_it_tells_an_agent_what_it_was_granted(
+    harness: Harness, client: httpx.AsyncClient
+) -> None:
+    """So "which repositories can you reach?" is one read, not a guess."""
+    harness.protocol.service_broker = harness.broker
+    buddy_id, key, ada_id = await _setup(harness)
+    async with harness.session_factory() as session:
+        await connect_github(session, ada_id, TEST_KEYRING)
+        await ServiceConnectionStore().save_grant(
+            session,
+            agent_id=buddy_id,
+            owner_id=ada_id,
+            service="github",
+            access="write",
+            tool_mode="deny",
+            tools=[],
+            resources={
+                "installation_id": 456,
+                "repository_ids": [789],
+                "repository_names": ["example-org/app"],
+            },
+            account_id="1001",
+            created_by=ada_id,
+        )
+        await session.commit()
+
+    you = (await _context(client, buddy_id, key))["you"]
+
+    assert you["grants"] == [
+        {
+            "service": "github",
+            "access": "write",
+            "account": "example-user",
+            "repositories": ["example-org/app"],
+        }
+    ]
 
 
 async def _confirm(

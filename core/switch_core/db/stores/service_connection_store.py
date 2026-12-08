@@ -274,6 +274,39 @@ class ServiceConnectionStore:
             )
         )
 
+    async def list_connection_grants(
+        self, session: AsyncSession, owner_id: str, service: str
+    ) -> list[ServiceGrant]:
+        """Every grant on the owner's connection to `service`."""
+        return list(
+            await session.scalars(
+                select(ServiceGrant)
+                .where(
+                    ServiceGrant.tenant_id == require_tenant_id(),
+                    ServiceGrant.owner_id == owner_id,
+                    ServiceGrant.service == service,
+                )
+                .order_by(ServiceGrant.agent_id)
+            )
+        )
+
+    async def move_grant(
+        self, session: AsyncSession, grant_id: str, resources: dict[str, Any]
+    ) -> None:
+        """Point the grant at `resources`, and move it on."""
+        await session.execute(
+            update(ServiceGrant)
+            .where(
+                ServiceGrant.tenant_id == require_tenant_id(),
+                ServiceGrant.id == grant_id,
+            )
+            .values(
+                resources=resources,
+                revision=service_grant_revision_sequence.next_value(),
+                updated_at=func.now(),
+            )
+        )
+
     async def list_grants(
         self, session: AsyncSession, agent_id: str
     ) -> list[ServiceGrant]:

@@ -58,8 +58,30 @@ function installationOf(
   return github.installations.find((i) => i.id === resources.installation_id) ?? null;
 }
 
-/** The repositories a GitHub grant names, by full name where the person can still see them. */
+/** The names a GitHub grant kept when it was made; null for one made before
+ * Switch kept them. */
+export function storedRepositoryNames(grant: ServiceGrant): string[] | null {
+  const names = grant.resources.repository_names;
+  return Array.isArray(names) && names.every((n) => typeof n === "string") ? (names as string[]) : null;
+}
+
+/** Whether the viewer's own GitHub grant names an installation of the App
+ * that their connection no longer reaches (made through another App, or the
+ * App was uninstalled there): no token is issued for it until it is made again. */
+export function grantNeedsRegrant(github: GitHubConnection | null, grant: ServiceGrant): boolean {
+  if (github?.status !== "connected" || github.method !== "oauth") return false;
+  if (typeof grant.resources.installation_id !== "number") return false;
+  return installationOf(github, grant.resources) === null;
+}
+
+export const REGRANT_NOTE =
+  "This grant was made through a GitHub App installation your connection no longer reaches, so the agent gets no token. Grant it again.";
+
+/** The repositories a GitHub grant names, by full name: as kept with the
+ * grant, else where the person can still see them. */
 export function repositoryNames(github: GitHubConnection | null, grant: ServiceGrant): string[] {
+  const stored = storedRepositoryNames(grant);
+  if (stored) return stored;
   const installation = installationOf(github, grant.resources);
   return repositoryIds(grant.resources).map((id) => {
     const repository = installation?.repositories.find((r) => r.id === id);
@@ -246,6 +268,11 @@ export default function ServiceAccessSection({
               <Typography variant="body2" sx={{ mt: 0.5 }}>
                 {repositoryNames(github, grant).join(", ")}
               </Typography>
+            )}
+            {grant.service === "github" && grantNeedsRegrant(github, grant) && (
+              <Alert severity="warning" sx={{ mt: 1 }}>
+                {REGRANT_NOTE}
+              </Alert>
             )}
           </Paper>
         ))}
@@ -521,7 +548,7 @@ export function GitHubGrantForm({
   if (github.installations.length === 0)
     return (
       <Alert severity="info">
-        Install the Switch GitHub App to pick repositories.{" "}
+        Install the GitHub App to pick repositories.{" "}
         {github.install_url && (
           <Link href={github.install_url} target="_blank" rel="noopener noreferrer">
             Install on GitHub

@@ -60,7 +60,13 @@ async def get_my_context() -> dict[str, Any]:
         {you, person, workspace, server, messaging_apps, services, agents},
         and `machines` when you may manage agents (`you.can_manage_agents`).
 
-        `you`: {name, can_manage_agents}, the agent making the call.
+        `you`: {name, can_manage_agents, grants}, the agent making the call.
+        `grants` are the services your owner granted you, each {service,
+        access, account, repositories}: `access` "read" or "write",
+        `account` the owner's account at the service (a GitHub login), and
+        `repositories` the GitHub repositories granted, "owner/name", or null
+        where the grant names none (a pasted token, or a grant made before
+        names were kept: then `gh api installation/repositories` lists them).
         `person`: your owner, {name, email, workspace_role, workspace_admin,
         runs_server}. `workspace_role` is "admin" or "member".
         `workspace_admin` is whether they may set up messaging apps and invite
@@ -193,6 +199,17 @@ async def get_my_context() -> dict[str, Any]:
             connection.service: connection
             for connection in await _CONNECTIONS.list_connections(session, owner.id)
         }
+        own_grants = [
+            {
+                "service": grant.service,
+                "access": grant.access,
+                "account": None
+                if grant.service not in connections
+                else connections[grant.service].external_identity,
+                "repositories": grant.resources.get("repository_names"),
+            }
+            for grant in await _CONNECTIONS.list_grants(session, caller.id)
+        ]
         grants = {
             agent.id: [
                 grant.service
@@ -231,7 +248,11 @@ async def get_my_context() -> dict[str, Any]:
         for agent in agents
     ]
     context: dict[str, Any] = {
-        "you": {"name": caller.name, "can_manage_agents": caller.can_manage_agents},
+        "you": {
+            "name": caller.name,
+            "can_manage_agents": caller.can_manage_agents,
+            "grants": own_grants,
+        },
         "person": {
             "name": owner.name,
             "email": owner.email,

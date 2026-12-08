@@ -36,12 +36,13 @@ from switch_core.connections.app_credentials import (
     load_saved_app,
 )
 from switch_core.connections.broker import ServiceBroker, get_service_broker
+from switch_core.connections.github_manifest import ManifestOrganization
 from switch_core.connections.organization_apps import OrganizationApps
 from switch_core.db.audit import (
     OrganizationAuditAction,
     record_organization_audit_event,
 )
-from switch_core.db.models import User
+from switch_core.db.models import Organization, User
 from switch_core.db.stores.app_secrets import MissingSecretsError
 from switch_core.db.stores.organization_app_credential_store import (
     OrganizationAppCredentialStore,
@@ -397,7 +398,15 @@ async def start_organization_connector_app_manifest(
     refuse_replacing(
         await store.get(session, organization_id, service) is not None, False
     )
-    return manifest_body(apps, saved_app_redirects(apps, spec), body)
+    organization = await session.get(Organization, organization_id)
+    if organization is None:
+        raise HTTPException(404, "Your organization no longer exists.")
+    return manifest_body(
+        apps,
+        saved_app_redirects(apps, spec),
+        body,
+        ManifestOrganization(organization.id, organization.name),
+    )
 
 
 @router.post("/{service}/manifest/conversion", response_model=None)
