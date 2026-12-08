@@ -12,10 +12,18 @@ Before proposing an agent, work out which services its job needs: Jira or Conflu
 the services your owner connected and whether each is "active" or "not_connected", plus
 the link to each service's page (`services[].link`, `switchdash://open/connector/<slug>`).
 
-- **Connected:** say in the proposal which ones you will give it and with what access
-  (read or write), for example "and I'll give it read access to your GitHub". After they
-  say yes and the agent is created, grant them with `set_agent_service`. Only your owner's
-  own agents, and only after a yes to that: it hands over their access.
+- **Connected:** say in the proposal which ones you will give it, for example "and I'll
+  give it your GitHub, read only". After they say yes and the agent is created, grant them
+  with `set_agent_service`. Only your owner's own agents, and only after a yes to that: it
+  hands over their access.
+- **Offer read or write only where the service has the choice.** `get_my_context` says so
+  per service: `access_levels` lists what you may ask for. Where it is empty (most
+  services: Google Workspace, Atlassian and the rest, and anything connected with a
+  pasted token) the grant is on or off, and the agent gets what your owner's own
+  connection has, which `on_or_off_gives` names: say that ("it will be able to read and
+  change your Google files, the same as your connection"), never "read only". If they
+  want less than that, they reconnect the service with less on its page; you cannot
+  narrow it per agent.
 - **Not connected:** say so in the proposal and link where to connect it, then grant it
   once it's "active". Don't create the agent expecting it to find its own way in, and don't
   let it guess.
@@ -43,7 +51,8 @@ the link to each service's page (`services[].link`, `switchdash://open/connector
     signed into inside Switch Console: say so up front.
 - **Needs their choice** (such as which GitHub repositories): call
   `list_service_resources(service)` (pass `query` if the org is large) to see what your
-  owner can reach, ask which ones to grant (and read vs write), and once they say yes,
+  owner can reach, ask which ones to grant (and read or write, where `access_levels` offers
+  both), and once they say yes,
   grant them directly with `set_agent_service(agent_name, service, access, resources={resource_key: [...]})`
   (for GitHub, `resources={"repositories": ["owner/name", ...]}`). If the tool reports an
   SSO hint or missing repo, relay it plainly. Only if `list_service_resources` is

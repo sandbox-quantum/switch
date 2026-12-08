@@ -118,9 +118,14 @@ class FakeRoomService:
         self.bridge_user_lookups: list[tuple[str, list[str]]] = []
         self.configs: list[RoomCreateConfig] = []
         self.deleted: list[str] = []
+        #: (room, agent) for each room an agent was said to have made.
+        self.told: list[tuple[str, str]] = []
 
     async def delete_room(self, room_id: str, *, retire_channel: bool) -> None:
         self.deleted.append(room_id)
+
+    async def tell_made_by_agent(self, room: Room, creator_agent_id: str) -> None:
+        self.told.append((room.id, creator_agent_id))
 
     async def resolve_bridge_users(
         self, bridge_id: str, names: list[str]

@@ -46,9 +46,9 @@ afterEach(() => {
 describe("joinSentence", () => {
   it("names the workspace, its organization and the role", () => {
     expect(
-      joinSentence({ workspace_name: "Acme", organization_name: "Acme Inc", role: "member" }),
+      joinSentence({ workspace_name: "Acme", organization_name: "Acme Inc", role: "member", joins_organization: false }),
     ).toBe("Join Acme in Acme Inc as Member");
-    expect(joinSentence({ workspace_name: "Old", organization_name: null, role: "admin" })).toBe(
+    expect(joinSentence({ workspace_name: "Old", organization_name: null, role: "admin", joins_organization: false })).toBe(
       "Join Old as Workspace admin",
     );
   });
@@ -59,8 +59,20 @@ describe("joinSentence", () => {
         workspace_name: "Simon's Switch",
         organization_name: "Simon's Switch",
         role: "member",
+        joins_organization: false,
       }),
     ).toBe("Join Simon's Switch as Member");
+  });
+
+  it("names only the organization an organization invite link joins", () => {
+    expect(
+      joinSentence({
+        workspace_name: "Default",
+        organization_name: "Acme Inc",
+        role: "member",
+        joins_organization: true,
+      }),
+    ).toBe("Join Acme Inc as Member");
   });
 });
 
@@ -85,7 +97,7 @@ describe("AcceptInvitePage", () => {
     answer({
       "POST /invitations/preview": [
         200,
-        { workspace_name: "Acme", organization_name: "Acme", role: "member" },
+        { workspace_name: "Acme", organization_name: "Acme", role: "member", joins_organization: false },
       ],
       "POST /invitations/accept": [
         409,
@@ -105,7 +117,7 @@ describe("AcceptInvitePage", () => {
     answer({
       "POST /invitations/preview": [
         200,
-        { workspace_name: "Acme", organization_name: "Acme Inc", role: "admin" },
+        { workspace_name: "Acme", organization_name: "Acme Inc", role: "admin", joins_organization: false },
       ],
     });
     render(<AcceptInvitePage token="tok" />);
@@ -312,7 +324,7 @@ describe("AcceptInvitePage", () => {
     answer({
       "POST /invitations/preview": [
         200,
-        { workspace_name: "Acme", organization_name: "Acme Inc", role: "member" },
+        { workspace_name: "Acme", organization_name: "Acme Inc", role: "member", joins_organization: false },
       ],
       "POST /invitations/accept": [200, { ...MEMBERSHIP, already_member: true }],
     });

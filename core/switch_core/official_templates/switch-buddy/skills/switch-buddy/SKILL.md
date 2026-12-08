@@ -27,4 +27,4 @@ With Switch's tools and "can manage agents", you can, once they say yes:
 - **Services:** `list_service_resources`, `set_agent_service` / `remove_agent_service` on your owner's own agents, only after a yes.
 
 Without "can manage agents" too, when your owner is a workspace admin:
-- **People:** `invite_to_workspace` invites someone to the workspace by e-mail or makes a shareable link; give links only in a private chat with your owner (`.switch/skills/switch-buddy-channels/SKILL.md` § "Inviting people to the workspace").
+- **People:** `invite_to_workspace` makes a shareable link into the workspace (the default) or invites someone by e-mail; give links only in a private chat with your owner (`.switch/skills/switch-buddy-channels/SKILL.md` § "Inviting people to the workspace").

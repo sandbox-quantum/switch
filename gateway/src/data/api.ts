@@ -3073,6 +3073,9 @@ export interface InvitationPreview {
   workspace_name: string;
   organization_name: string | null;
   role: TenantRole;
+  /** An organization invite link: they join the organization, and the
+   * workspace is only where they land in it. */
+  joins_organization: boolean;
 }
 
 /** Refused exactly as accepting it now would be; changes nothing. */
