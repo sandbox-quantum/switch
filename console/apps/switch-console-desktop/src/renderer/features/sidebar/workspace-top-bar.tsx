@@ -5,8 +5,10 @@ import {
   TooltipTrigger,
 } from '@switch-console/chat-ui/primitives/tooltip';
 import { detectPlatform } from '@tanstack/react-hotkeys';
-import { BookOpen, ExternalLink, PanelLeft, Search } from 'lucide-react';
+import { BookOpen, ExternalLink, PanelLeft, Search, UserPlus } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
+import { useWorkspaceInvite } from '@renderer/features/workspaces/invite-access';
+import { workspacesStore } from '@renderer/features/workspaces/workspaces-store';
 import { NavButtons } from '@renderer/lib/components/nav-buttons';
 import { useWorkspaceLayoutContext } from '@renderer/lib/layout/layout-provider';
 import { useParams } from '@renderer/lib/layout/navigation-provider';
@@ -40,7 +42,7 @@ export function useOpenCommandPalette(): () => void {
 
 /**
  * The strip across the top of the window, above the content card: search in
- * the middle, the docs on the right. It is part of the window's chrome, so it
+ * the middle, inviting people to the open workspace and the docs on the right. It is part of the window's chrome, so it
  * drags the window everywhere its controls are not.
  *
  * With the sidebar collapsed the sidebar's own top strip is gone, so its
@@ -89,6 +91,7 @@ export const WorkspaceTopBar = observer(function WorkspaceTopBar() {
         <BoundShortcut settingsKey="commandPalette" />
       </button>
       <div className="flex items-center justify-end gap-1">
+        <InvitePeopleButton />
         <Tooltip>
           <TooltipTrigger
             render={
@@ -118,5 +121,33 @@ export const WorkspaceTopBar = observer(function WorkspaceTopBar() {
         </Button>
       </div>
     </div>
+  );
+});
+
+/** Invite people to the open workspace, greyed out with the reason for someone who may not. */
+const InvitePeopleButton = observer(function InvitePeopleButton() {
+  const { access, invite } = useWorkspaceInvite(workspacesStore.active);
+  if (access.kind === 'hidden') return null;
+  const allowed = access.kind === 'allowed';
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <span className="inline-flex [-webkit-app-region:no-drag]">
+            <Button
+              variant="ghost"
+              size="sm"
+              className="size-7 p-0"
+              aria-label="Invite people"
+              disabled={!allowed}
+              onClick={invite}
+            >
+              <UserPlus className="h-4 w-4" />
+            </Button>
+          </span>
+        }
+      />
+      <TooltipContent>{allowed ? 'Invite people' : access.reason}</TooltipContent>
+    </Tooltip>
   );
 });
