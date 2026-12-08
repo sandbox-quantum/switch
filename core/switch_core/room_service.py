@@ -2109,21 +2109,25 @@ class RoomService:
                     f"A room's name must be 1 to {ROOM_NAME_MAX} characters."
                 )
         room = await self._load_room(room_id)
-        if read_visibility == "public" and (
-            (room.channel_type is not None and not channel_is_public(room.channel_type))
-            or (
-                (room.bridge_id is not None or room.external_channel_id is not None)
-                and not channel_is_public(room.channel_type or "")
-            )
-        ):
-            channel_word = _CHANNEL_WORDS.get(
-                room.channel_type or "", room.channel_type or "private channel"
-            )
-            raise ValueError(
-                f"A room on a {channel_word} "
-                "cannot be public: only the channel's members can read the "
-                "channel, so the room must be private too."
-            )
+        if read_visibility == "public":
+            if room.channel_type is not None and not channel_is_public(
+                room.channel_type
+            ):
+                channel_word = _CHANNEL_WORDS.get(room.channel_type, room.channel_type)
+                raise ValueError(
+                    f"A room on a {channel_word} cannot be public: only the "
+                    "channel's members can read the channel, so the room must be "
+                    "private too."
+                )
+            if room.channel_type is None and (
+                room.bridge_id is not None or room.external_channel_id is not None
+            ):
+                raise ValueError(
+                    "This room's channel type was never recorded, so Switch cannot "
+                    "tell whether the channel is public and will not make the room "
+                    "public. A workspace admin can look the channel up from the "
+                    "private-channel rooms clean-up."
+                )
         tenant_id = room.tenant_id
         async with tenant_session(self._session_factory, tenant_id) as session:
             await self._room_store.update_fields(

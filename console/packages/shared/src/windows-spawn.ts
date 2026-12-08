@@ -68,13 +68,14 @@ const CMD_EXE_META = /([()\][%!^"`<>&|;, *?\t=])/g;
 const LINE_BREAK = /[\r\n]/;
 
 /**
- * cmd.exe expands `%VAR%` (including dynamic variables like `%=C:%` and
- * modifiers like `%VAR:~start,length%` and `%VAR:old=new%`) and batch
- * parameters (`%0`–`%9`, `%*`, `%~…`) before it processes carets or quotes, so
- * caret escaping cannot suppress percent expansion. A lone `%` not followed by
- * a parameter specifier or a closing `%` (`50%`, `--format=%s`) is fine.
+ * cmd.exe expands `%VAR%` (including dynamic variables like `%=ExitCode%` and
+ * modifiers like `%VAR:~start,length%` and `%VAR:old=new%`) before it
+ * processes carets or quotes, so caret escaping cannot suppress it. Batch
+ * parameters (`%0`–`%9`, `%*`, `%~…`) aren't expanded on a `cmd /c` command
+ * line, and the text a batch file's `%*` substitutes isn't expanded again, so
+ * a lone `%` (`50%`, `%20`, `--format=%s`, `%1`) is fine.
  */
-const PERCENT_EXPANSION = /%(?:[^%]*%|[0-9*~])/;
+const PERCENT_EXPANSION = /%[^%]*%/;
 
 /** Thrown for a value that cannot be put on a cmd.exe command line safely. */
 export class CmdExeLineBreakError extends Error {
@@ -210,9 +211,12 @@ export function resolveExecFileSpawn({
     return { command, args, windowsVerbatimArguments: false };
   }
 
+  // A bare name that isn't on PATH is left to fail in child_process rather
+  // than handed to cmd.exe, which would search the current directory first. A
+  // path the caller spelled out is theirs to run.
   const resolved =
     resolveWindowsCommandPath({ command, cwd, env, fileExists }) ??
-    (path.win32.isAbsolute(command) ? command : null);
+    (hasWindowsPathSeparator(command) ? command : null);
   if (!resolved) {
     return { command, args, windowsVerbatimArguments: false };
   }
@@ -223,7 +227,9 @@ export function resolveExecFileSpawn({
   }
 
   const commandLine = [escapeCmdExeCommand(resolved), ...args.map(escapeCmdExeArgument)].join(' ');
-  if (PERCENT_EXPANSION.test([resolved, ...args].join(' '))) {
+  // cmd.exe reads one line, so a `%` in one argument and a `%` in a later one
+  // still delimit a variable reference.
+  if (PERCENT_EXPANSION.test(args.join(' '))) {
     throw new CmdExePercentExpansionError('arguments');
   }
   return {

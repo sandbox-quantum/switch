@@ -86,14 +86,7 @@ class ExternalUserStore:
                 ExternalUser.tenant_id == tenant_id,
             )
         )
-        user = result.scalar_one_or_none()
-        if (
-            user is not None
-            and user.tenant_id is not None
-            and user.tenant_id != tenant_id
-        ):
-            return None
-        return user
+        return result.scalar_one_or_none()
 
     async def rename(
         self, session: AsyncSession, user_id: str, external_username: str
@@ -269,14 +262,7 @@ class ExternalUserStore:
             )
             .execution_options(populate_existing=True)
         )
-        claim = result.scalar_one_or_none()
-        if (
-            claim is not None
-            and claim.tenant_id is not None
-            and claim.tenant_id != tenant_id
-        ):
-            return None
-        return claim
+        return result.scalar_one_or_none()
 
     async def release(
         self, session: AsyncSession, external_user: ExternalUser, switch_user_id: str
@@ -435,9 +421,7 @@ class ExternalUserStore:
             .execution_options(populate_existing=True)
         )
         request = result.scalar_one_or_none()
-        if request is None or (
-            request.tenant_id is not None and request.tenant_id != tenant_id
-        ):
+        if request is None:
             raise RuntimeError("A link request was written but could not be read back")
         return request
 
@@ -466,14 +450,7 @@ class ExternalUserStore:
                 ExternalUserLinkRequest.tenant_id == tenant_id,
             )
         )
-        request = result.scalar_one_or_none()
-        if (
-            request is not None
-            and request.tenant_id is not None
-            and request.tenant_id != tenant_id
-        ):
-            return None
-        return request
+        return result.scalar_one_or_none()
 
     async def lock_link_request(
         self, session: AsyncSession, external_user_id: str, switch_user_id: str
@@ -496,14 +473,7 @@ class ExternalUserStore:
             .with_for_update()
             .execution_options(populate_existing=True)
         )
-        request = result.scalar_one_or_none()
-        if (
-            request is not None
-            and request.tenant_id is not None
-            and request.tenant_id != tenant_id
-        ):
-            return None
-        return request
+        return result.scalar_one_or_none()
 
     async def cancel_link_request(
         self, session: AsyncSession, external_user: ExternalUser, switch_user_id: str
@@ -734,9 +704,8 @@ class ExternalUserStore:
         await session.flush()
 
     async def delete(self, session: AsyncSession, user_id: str) -> None:
-        tenant_id = require_tenant_id()
         user = await self.get(session, user_id)
-        if user is not None and (user.tenant_id is None or user.tenant_id == tenant_id):
+        if user is not None:
             await session.delete(user)
             await session.flush()
 

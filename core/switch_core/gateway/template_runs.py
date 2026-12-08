@@ -82,21 +82,13 @@ async def _run(
     is_admin: bool,
 ) -> TemplateRun | None:
     tenant_id = require_tenant_id()
-    rooms = (
-        await room_store.run_rooms(session, root_id)
-        if hasattr(room_store, "run_rooms")
-        else []
-    )
+    rooms = await room_store.run_rooms(session, root_id)
     root = next((r for r in rooms if r.id == root_id), None)
-    if root is None and hasattr(room_store, "get"):
-        candidate = await room_store.get(session, root_id)
-        if (
-            candidate is not None
-            and getattr(candidate, "tenant_id", tenant_id) == tenant_id
-        ):
-            root = candidate
+    if root is None:
+        root = await room_store.get(session, root_id)
+        if root is not None:
             rooms = [root, *rooms]
-    if root is None or getattr(root, "tenant_id", tenant_id) != tenant_id:
+    if root is None or root.tenant_id != tenant_id:
         return None
     agent_names: dict[str, str] = {}
     for agent_id in {r.created_by_agent_id for r in rooms if r.created_by_agent_id}:

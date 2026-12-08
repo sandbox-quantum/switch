@@ -498,6 +498,14 @@ class SignalAdapter(PlatformAdapter):
                         logger.exception("Could not handle a Signal event")
             except asyncio.CancelledError:
                 raise
+            except OutboundURLRefused as exc:
+                logger.error(
+                    "Switch may not connect to the signal-cli daemon at %s, so this "
+                    "Signal connection receives nothing: %s",
+                    self.config.daemon_url,
+                    exc,
+                )
+                return
             except Exception as exc:
                 logger.warning(
                     "Signal event stream dropped (%s); reopening", type(exc).__name__

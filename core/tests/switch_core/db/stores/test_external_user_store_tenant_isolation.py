@@ -159,16 +159,6 @@ async def test_get_claim_requires_and_scopes_bound_tenant() -> None:
     assert "external_user_claims.user_id = 'usr-123'" in compiled
     assert "external_user_claims.tenant_id = 'tenant-abc'" in compiled
 
-    other_tenant_claim = ExternalUserClaim(
-        tenant_id="tenant-xyz",
-        external_user_id="ext-123",
-        user_id="usr-123",
-    )
-    mock_result.scalar_one_or_none.return_value = other_tenant_claim
-    mock_session.execute.reset_mock()
-    with tenant_scope("tenant-abc"):
-        assert await store.get_claim(mock_session, "ext-123", "usr-123") is None
-
 
 @pytest.mark.asyncio
 async def test_request_link_requires_and_scopes_bound_tenant() -> None:
@@ -215,19 +205,3 @@ async def test_request_link_requires_and_scopes_bound_tenant() -> None:
     assert "external_user_link_requests.external_user_id = 'ext-123'" in compiled
     assert "external_user_link_requests.user_id = 'usr-123'" in compiled
     assert "external_user_link_requests.tenant_id = 'tenant-abc'" in compiled
-
-    other_tenant_request = ExternalUserLinkRequest(
-        tenant_id="tenant-xyz",
-        external_user_id="ext-123",
-        user_id="usr-123",
-        requested_by_user_id="usr-123",
-    )
-    other_select_result = MagicMock()
-    other_select_result.scalar_one_or_none.return_value = other_tenant_request
-    mock_session.execute.reset_mock()
-    mock_session.execute.side_effect = [insert_result, other_select_result]
-    with tenant_scope("tenant-abc"):
-        with pytest.raises(RuntimeError):
-            await store.request_link(
-                mock_session, ext_user, "usr-123", requested_by_user_id="usr-123"
-            )

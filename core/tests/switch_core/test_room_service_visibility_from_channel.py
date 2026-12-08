@@ -13,7 +13,9 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
+from sqlalchemy import update
 
+from switch_core.db.models import Room
 from switch_core.db.session_scope import tenant_session
 from switch_core.room_policy import visibility_for_channel
 from switch_core.room_service import RoomCreateConfig, RoomService
@@ -282,3 +284,20 @@ async def test_a_public_channel_room_can_be_updated_between_private_and_public(
     with tenant_scope(room.tenant_id):
         await make.svc.update_room(room.id, read_visibility="public")
         await make.svc.update_room(room.id, read_visibility="private")
+
+
+async def test_a_bridged_room_with_no_recorded_channel_type_is_not_made_public(
+    world: Any, rls_harness: RLSHarness
+) -> None:
+    make, bridge = world
+    room = await make(
+        bridge_id=bridge, channel_type="channel_public", read_visibility="private"
+    )
+    async with tenant_session(rls_harness.restricted, room.tenant_id) as session:
+        await session.execute(
+            update(Room).where(Room.id == room.id).values(channel_type=None)
+        )
+        await session.commit()
+    with tenant_scope(room.tenant_id):
+        with pytest.raises(ValueError, match="never recorded"):
+            await make.svc.update_room(room.id, read_visibility="public")

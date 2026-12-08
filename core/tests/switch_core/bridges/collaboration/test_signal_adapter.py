@@ -671,6 +671,16 @@ async def test_a_listening_adapter_delivers_from_the_stream(daemon: Daemon) -> N
     assert heard.messages[0].content == "streamed"
 
 
+async def test_a_refused_daemon_stops_the_listener_instead_of_retrying(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    adapter = SignalAdapter(config=_config(daemon_url="http://localhost:8080"))
+    adapter.set_outbound_policy(OutboundPolicy.parse(""))
+    with caplog.at_level(logging.ERROR):
+        await asyncio.wait_for(adapter._listen(), timeout=5)
+    assert "OUTBOUND_ALLOWED_PRIVATE_HOSTS" in caplog.text
+
+
 async def test_a_quiet_adapter_opens_no_stream(daemon: Daemon) -> None:
     adapter, _ = await _started(listening=False)
     await asyncio.sleep(0.02)

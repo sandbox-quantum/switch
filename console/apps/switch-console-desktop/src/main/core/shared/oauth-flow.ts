@@ -29,6 +29,7 @@ export async function executeOAuthFlow(
     authorizeUrl,
     exchangeUrl,
     successRedirectUrl,
+    errorRedirectUrl,
     extraParams,
     timeoutMs = 300_000,
   } = options;
@@ -40,6 +41,7 @@ export async function executeOAuthFlow(
   const { code } = await startLoopbackServer({
     authorizeUrl,
     successRedirectUrl,
+    errorRedirectUrl,
     state,
     codeChallenge,
     extraParams,
@@ -56,6 +58,7 @@ export async function executeOAuthFlow(
 interface LoopbackOptions {
   authorizeUrl: string;
   successRedirectUrl: string;
+  errorRedirectUrl: string;
   state: string;
   codeChallenge: string;
   extraParams?: Record<string, string>;
@@ -66,6 +69,7 @@ function startLoopbackServer(opts: LoopbackOptions): Promise<{ code: string }> {
   const {
     authorizeUrl,
     successRedirectUrl,
+    errorRedirectUrl,
     state,
     codeChallenge,
     extraParams,
@@ -94,8 +98,18 @@ function startLoopbackServer(opts: LoopbackOptions): Promise<{ code: string }> {
       const returnedState = url.searchParams.get('state');
       const code = url.searchParams.get('code');
 
-      if (returnedState !== state || !code) {
+      // Only the provider knows `state`, so a request without it is not the
+      // callback and must not end the flow.
+      if (returnedState !== state) {
         res.writeHead(400).end();
+        return;
+      }
+
+      if (!code) {
+        const error = url.searchParams.get('error') ?? 'no authorization code';
+        res.writeHead(302, { Location: errorRedirectUrl }).end();
+        reject(new Error(`OAuth authorization failed: ${error}`));
+        setTimeout(() => server.close(), 1000);
         return;
       }
 

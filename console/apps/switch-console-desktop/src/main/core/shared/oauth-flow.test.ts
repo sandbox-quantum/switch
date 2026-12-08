@@ -161,14 +161,6 @@ describe('executeOAuthFlow', () => {
       );
       expect(badStateRes.statusCode).toBe(400);
 
-      // Callback with missing code
-      const missingCodeRes = await sendRawRequest(
-        port,
-        `/callback?state=${encodeURIComponent(state)}`,
-        '127.0.0.1'
-      );
-      expect(missingCodeRes.statusCode).toBe(400);
-
       // Wait past the old 1000ms server.close() delay to ensure the server stays open
       await new Promise((resolve) => setTimeout(resolve, 1100));
 
@@ -199,5 +191,32 @@ describe('executeOAuthFlow', () => {
     } finally {
       exchangeServer.close();
     }
+  });
+
+  it('redirects to the error page and fails at once when the provider returns an error', async () => {
+    let denial: Promise<{ statusCode: number; headers: http.IncomingHttpHeaders }> | undefined;
+    openExternalMock.mockImplementation(async (authorizeFullUrl: string) => {
+      const parsedAuthUrl = new URL(authorizeFullUrl);
+      const state = parsedAuthUrl.searchParams.get('state')!;
+      const port = Number(new URL(parsedAuthUrl.searchParams.get('redirect_uri')!).port);
+      denial = sendRawRequest(
+        port,
+        `/callback?state=${encodeURIComponent(state)}&error=access_denied`,
+        '127.0.0.1'
+      );
+    });
+
+    await expect(
+      executeOAuthFlow({
+        authorizeUrl: 'https://example.com/oauth/authorize',
+        exchangeUrl: 'http://127.0.0.1:1/exchange',
+        successRedirectUrl: 'https://example.com/success',
+        errorRedirectUrl: 'https://example.com/error',
+        timeoutMs: 5000,
+      })
+    ).rejects.toThrow('OAuth authorization failed: access_denied');
+    const denialRes = await denial!;
+    expect(denialRes.statusCode).toBe(302);
+    expect(denialRes.headers.location).toBe('https://example.com/error');
   });
 });

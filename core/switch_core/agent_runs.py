@@ -534,11 +534,7 @@ class RunService:
                 session, root_id, control.model_dump(mode="json")
             )
             await session.commit()
-            rooms = (
-                await self._room_store.run_rooms(session, root_id)
-                if hasattr(self._room_store, "run_rooms")
-                else []
-            )
+            rooms = await self._room_store.run_rooms(session, root_id)
             if all(r.id != root_id for r in rooms):
                 rooms = [root, *rooms]
         if state == "stopped":
