@@ -29,7 +29,6 @@ from switch_core.aliases import validate_alias_format, validate_alias_map
 from switch_core.authz import (
     VISIBILITIES,
     Principal,
-    can,
     require_group_filing,
 )
 from switch_core.bridges.collaboration.models import (
@@ -68,6 +67,7 @@ from switch_core.db.stores.room_store import (
     LINKED_CHANNEL_NAME_KEY,
     NAME_SOURCE_KEY,
     RoomStore,
+    readable_by,
 )
 from switch_core.db.tenant_lookup import all_tenant_ids
 from switch_core.provisioning import Provisioning
@@ -604,6 +604,10 @@ class RoomService:
         provisioning anything. Race-time failures during attach are caught later
         and surfaced via failed_attachments; this catches the common cases
         (bad ids, no access) cheaply.
+
+        Something the caller may not see at all is not found, exactly as an
+        unknown id is, so trying ids here confirms nothing; something they may
+        see but not attach or link is refused, saying so.
         """
         has_attachments = bool(
             config.reference_ids or config.package_ids or config.linked_rooms
@@ -622,29 +626,34 @@ class RoomService:
                 is_operator=config.acting_is_operator,
             )
             for ref_id in config.reference_ids or []:
-                ref = await self._resource_service._references.get(session, ref_id)
-                if ref is None:
-                    raise ValueError(f"Reference not found: {ref_id}")
-                if not can(principal, "read", ref):
+                try:
+                    await self._resource_service.get_reference_for_user(
+                        session, ref_id, principal
+                    )
+                except PermissionError as e:
                     raise PermissionError(
                         f"User {config.acting_user_id} cannot attach reference {ref_id}"
-                    )
+                    ) from e
             for pkg_id in config.package_ids or []:
-                pkg = await self._resource_service._packages.get(session, pkg_id)
-                if pkg is None:
-                    raise ValueError(f"Package not found: {pkg_id}")
-                if not can(principal, "read", pkg):
+                try:
+                    await self._resource_service.get_package_for_user(
+                        session, pkg_id, principal
+                    )
+                except PermissionError as e:
                     raise PermissionError(
                         f"User {config.acting_user_id} cannot attach package {pkg_id}"
-                    )
+                    ) from e
             for link in config.linked_rooms or []:
                 target = _in_bound_tenant(
                     await self._room_store.get(session, link.target_room_id)
                 )
-                if target is None:
+                if target is None or not await self._room_store.visible_room_ids(
+                    session, [target.id], readable_by(principal)
+                ):
                     raise ValueError(f"Linked room not found: {link.target_room_id}")
                 # A link shows its target's name and description in the new
-                # room, so linking needs read access to the target.
+                # room to everyone in it, so linking needs the target to be
+                # visible from outside, not only to someone who is in it.
                 if not visible_from_outside(principal, target):
                     raise PermissionError(
                         f"User {config.acting_user_id} cannot link to room "
