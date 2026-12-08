@@ -284,7 +284,10 @@ export async function issueServiceToken(
 ): Promise<IssuedServiceToken | ServiceRefusal> {
   const url =
     switchEndpoint.endpoint.replace(/\/$/, '') +
-    `/agents/${encodeURIComponent(switchEndpoint.agentId)}/service-tokens/${encodeURIComponent(service)}`;
+    `/agents/${encodeURIComponent(switchEndpoint.agentId)}/service-tokens/${encodeURIComponent(service)}` +
+    // This host offers a grant only its level's vendor tools (`VendorServer`),
+    // which Switch asks of a host before it hands out a Stripe token.
+    '?tool_levels=true';
   let response: Response;
   try {
     response = await agentFetch(

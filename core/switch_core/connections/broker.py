@@ -860,6 +860,23 @@ class ServiceBroker:
         # owner, service), for callers that ask while it is.
         self._fetching: dict[tuple[str, str, str], asyncio.Task[AccessToken]] = {}
 
+    def require_level_enforcement(self, service: str, *, enforces: bool) -> None:
+        """Refuse a token for `service` to a session host that does not say it
+        offers a grant only its level's tools, where the vendor's own labels
+        decide them: the token reaches every tool, so only the host holds a
+        Read grant to reading, and keeps the tools no grant is offered away."""
+        tools = self._entry(service).definition.tools
+        if enforces or tools is None or tools.mode != "vendor_labels":
+            return
+        name = self._entry(service).definition.name
+        raise ServiceError(
+            403,
+            FORBIDDEN,
+            f"Update Switch Console on this agent's machine to use {name}: this "
+            f"version cannot hold an agent to its {name} access level.",
+            retryable=False,
+        )
+
     def _entry(self, service: str) -> Connection:
         entry = self._catalog.get(service)
         if entry is None or not entry.definition.enabled:

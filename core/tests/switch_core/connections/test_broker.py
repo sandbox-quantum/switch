@@ -2135,6 +2135,25 @@ class TestVendorLabelledPassThrough:
         assert grant["vendor_read_only"] is False
         assert grant["withheld_tools"] == []
 
+    async def test_a_host_that_does_not_hold_levels_is_refused(
+        self, session_factory, tmp_path
+    ) -> None:
+        labelled = await _pass_through(
+            session_factory, tmp_path / "l", expires_in=50 * 60, entry=LABELLED
+        )
+        with pytest.raises(ServiceError) as caught:
+            labelled.broker.require_level_enforcement("example", enforces=False)
+        assert caught.value.status_code == 403
+        assert caught.value.code == "forbidden"
+        assert "Update Switch Console" in caught.value.message
+        labelled.broker.require_level_enforcement("example", enforces=True)
+
+    async def test_an_unlabelled_entry_asks_nothing_of_the_host(
+        self, session_factory, tmp_path
+    ) -> None:
+        pt = await _pass_through(session_factory, tmp_path / "c", expires_in=50 * 60)
+        pt.broker.require_level_enforcement("example", enforces=False)
+
 
 class TestToolLevels:
     async def test_each_level_follows_the_vendors_labels(
