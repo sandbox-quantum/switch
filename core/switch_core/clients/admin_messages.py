@@ -143,6 +143,10 @@ class AdminMessageType(StrEnum):
     ABSENT_AGENT = "absent_agent"
     UNREACHABLE_ROLE = "unreachable_role"
     COMMAND_RESULT = "command_result"
+    # A command result for a command that changed the room: an agent or person
+    # added or removed, an alias, the routing, its admins. A platform that
+    # answered the command privately (Teams' `/` menu) tells the room too.
+    ROOM_CHANGE = "room_change"
     SELF_MENTION_UNALIASED = "self_mention_unaliased"
     NO_AGENTS = "no_agents"
     RUN_NOTICE = "run_notice"

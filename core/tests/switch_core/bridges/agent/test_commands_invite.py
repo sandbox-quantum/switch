@@ -9,6 +9,7 @@ import pytest
 
 from switch_core.bridges.agent import commands
 from switch_core.bridges.agent.commands import COMMANDS_BY_NAME, _cmd_invite
+from switch_core.clients.admin_messages import AdminMessageType
 from switch_core.delivery.addressing import (
     ADDRESSING_DENIED_MESSAGE,
     ADDRESSING_UNCLAIMED_MESSAGE,
@@ -177,6 +178,29 @@ class TestInviteCommand:
         await _cmd_invite(client, _Room(room_id="!m:x"), _event(""), False)
         assert added == []
         assert "Usage" in posted[0]
+
+
+class TestInviteCommandMarksTheRoomChange:
+    """A platform that answered the command privately (Teams' `/` menu) tells
+    the room who made a change, so the result says whether it made one."""
+
+    async def _types(self, registry: dict[str, Any], args: str) -> list[object]:
+        client, _posted, _added = _build_client(registry=registry, room_agent_ids=[])
+        types: list[object] = []
+
+        async def _reply_command(_room_id, _body, **kw):  # type: ignore[no-untyped-def]
+            types.append(kw.get("message_type"))
+
+        client.reply_command = _reply_command
+        await _cmd_invite(client, _Room(room_id="!m:x"), _event(args), False)
+        return types
+
+    async def test_an_agent_added_is_a_room_change(self) -> None:
+        types = await self._types({"claude-code.alice": _ALICE}, "@claude-code.alice")
+        assert types == [AdminMessageType.ROOM_CHANGE]
+
+    async def test_a_refusal_is_an_ordinary_command_result(self) -> None:
+        assert await self._types({}, "@nobody") == [None]
 
 
 class TestInviteCommandAddressing:

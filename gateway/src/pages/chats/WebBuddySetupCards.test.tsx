@@ -34,6 +34,10 @@ vi.mock("./webChatClient", async (importOriginal) => ({
 vi.mock("../collaborations/RegisterMessagingAppDialog", () => ({
   ConnectMessagingAppContent: ({ platform }: { platform: string }) => <p>Connect {platform}</p>,
 }));
+vi.mock("../collaborations/TeamsPlacementDialog", () => ({
+  default: ({ bridge }: { bridge: { display_name: string } | null }) =>
+    bridge ? <p>Managing Microsoft Teams on {bridge.display_name}</p> : null,
+}));
 vi.mock("../messaging-apps/LinkAccountDialog", () => ({
   LinkAccountPanel: ({ open }: { open: { app: { display_name: string } } }) => (
     <p>Link on {open.app.display_name}</p>
@@ -59,6 +63,20 @@ function discord() {
     display_name: "Acme Discord",
     status: "active",
     directory_search_supported: true,
+  };
+}
+
+const NO_TEAM = "No default team is set for this Teams messaging app.";
+
+function teamlessTeams() {
+  return {
+    bridge_id: "b3",
+    bridge_type: "teams",
+    display_name: "Acme Teams",
+    status: "active",
+    directory_search_supported: true,
+    team_placement_supported: true,
+    channel_creation_blocker: NO_TEAM,
   };
 }
 
@@ -248,5 +266,27 @@ describe("WebBuddySetupCards", () => {
     renderCards();
     expect(await screen.findByText("Couldn’t check your messaging apps")).toBeTruthy();
     expect(screen.queryByText(/No messaging app is connected/)).toBeNull();
+  });
+
+  it("lets an admin put Switch in a team from the Teams step", async () => {
+    api.fetchBridges.mockResolvedValue([teamlessTeams()]);
+    api.fetchMyIdentities.mockResolvedValue([{ bridge_id: "b3", external_user_id: "aad-1" }]);
+    renderCards();
+
+    expect(await screen.findByText(NO_TEAM)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Manage Microsoft Teams…" }));
+
+    expect(await screen.findByText("Managing Microsoft Teams on Acme Teams")).toBeTruthy();
+  });
+
+  it("tells a member on the Teams step to ask an admin", async () => {
+    auth.canAdminTenant = false;
+    api.fetchBridges.mockResolvedValue([teamlessTeams()]);
+    api.fetchMyIdentities.mockResolvedValue([{ bridge_id: "b3", external_user_id: "aad-1" }]);
+    renderCards();
+
+    expect(await screen.findByText(NO_TEAM)).toBeTruthy();
+    expect(screen.getByText("Ask a workspace admin to add Switch to a team.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Manage Microsoft Teams…" })).toBeNull();
   });
 });

@@ -108,7 +108,7 @@ def test_the_no_agents_notice_says_to_mention_the_app() -> None:
     the app does not reach Switch in a Teams group chat either."""
     adapter = _adapter()
 
-    for slash_hint in (adapter.slash_invite_hint(), None):
+    for slash_hint in (adapter.slash_invite_hint(_GROUP_CHAT), None):
         notice = _no_agents_notice(slash_hint, adapter.replies_and_commands_hint())
 
         assert "mention the Switch app and type `!invite-agent @agent-name`" in notice

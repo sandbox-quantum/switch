@@ -389,6 +389,25 @@ def test_send_to_conversation_returns_id_and_builds_url() -> None:
     )
 
 
+def test_send_targeted_flags_the_activity_as_targeted() -> None:
+    rec = _Recorder(201, {"id": "msg-9"})
+    connector = _connector(rec)
+
+    msg_id = _run(
+        connector.send_targeted(
+            service_url="https://smba.example/amer/",
+            conversation_id="conv-1",
+            activity={"type": "message", "text": "hi", "recipient": {"id": "29:a"}},
+        )
+    )
+
+    assert msg_id == "msg-9"
+    assert str(rec.last.url) == (
+        "https://smba.example/amer/v3/conversations/conv-1/activities"
+        "?isTargetedActivity=true"
+    )
+
+
 def test_send_to_conversation_error_raises() -> None:
     connector = _connector(_Recorder(502, {"error": "bad gateway"}))
     with pytest.raises(BotConnectorError):

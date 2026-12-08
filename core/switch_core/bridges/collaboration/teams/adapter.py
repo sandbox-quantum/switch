@@ -124,6 +124,7 @@ from switch_core.bridges.collaboration.teams.withdrawal import (
     delete_own_subscriptions,
     leave_every_team,
 )
+from switch_core.clients.admin_messages import AdminMessageType
 from switch_core.clients.mentions import sub_outside_inline_code
 from switch_core.outbound import OutboundPolicy
 from switch_core.room_wide_mention import (
@@ -348,6 +349,29 @@ class TeamPlacements:
     #: The app's id in the organisation's catalogue, as an installation in one
     #: of these teams reported it; None when Switch is in none of them.
     catalog_app_id: str | None
+
+
+@dataclass(frozen=True)
+class _TargetedRequest:
+    """A targeted message: one sent from Teams' `/` menu, seen only by the bot.
+
+    Teams takes no reply to one, so what answers it goes to its sender as a
+    targeted message of its own, in the conversation it came in.
+    """
+
+    channel_id: str
+    #: The conversation it came in, as Teams named it, which a targeted
+    #: answer is sent to.
+    conversation_id: str
+    #: The post it was sent in, where it was in one: where anything the whole
+    #: conversation should see about it goes.
+    root_id: str | None
+    service_url: str
+    #: Its sender's Bot Framework account, the targeted answer's recipient.
+    sender: dict[str, str]
+    sender_name: str
+    #: The command it ran, as typed with `!`, or None for ordinary words.
+    command_line: str | None
 
 
 @dataclass(frozen=True)
@@ -683,10 +707,10 @@ _TEAM_RECHECK_SECONDS = 15 * 60
 
 # Why a channel cannot be created on a connection with no default team.
 _NO_DEFAULT_TEAM = (
-    "No default team is set for this Teams messaging app, so Switch does not "
-    "know which team to create the channel in. Choose one in the messaging "
-    "app's Microsoft Teams settings, or add Switch to a team there: a team it "
-    "joins with no default set becomes the default."
+    "No default team is set for this Teams messaging app, so Switch cannot "
+    "create channels for new rooms. A workspace admin can add Switch to a "
+    "team, or choose the default team, under Manage Microsoft Teams… on this "
+    "messaging app; the first team Switch joins becomes the default."
 )
 # The least time between readings of Graph's subscriptions prompted by a
 # notification for one the bridge does not know.
@@ -713,6 +737,8 @@ def activity_tenant(activity: dict[str, Any]) -> str | None:
 
 
 _CHANNEL_ID = re.compile(r"19:[^\s/?#%@]+@thread\.(?:tacv2|skype)")
+# How a chat's `19:` id ends: a group chat, or a one-to-one chat between people.
+_CHAT_ID_SUFFIXES = ("@thread.v2", "@unq.gbl.spaces")
 
 
 def _is_channel_id(channel_id: str) -> bool:
@@ -1219,6 +1245,11 @@ class TeamsAdapter(PlatformAdapter):
         # both deliver the same channel message, keyed on the Teams message id.
         self._seen: OrderedDict[str, None] = OrderedDict()
         self._seen_max = 2000
+        # Teams message id -> the targeted message it is, so what answers it
+        # goes to its sender privately; see `_answer_privately`. In memory: an
+        # answer sent after a restart is addressed as a reply to it, which
+        # Teams does not take.
+        self._targeted: OrderedDict[str, _TargetedRequest] = OrderedDict()
         # Teams message id -> the words last reported as its edit, so an edit
         # heard on both paths, or a reaction to an edited message, is reported
         # once.
@@ -2105,7 +2136,7 @@ class TeamsAdapter(PlatformAdapter):
         never *displace* a real one: an agent deliberately replying into an
         older thread would otherwise drag every later answer back into it.
         """
-        if not post_id:
+        if not post_id or post_id in self._targeted:
             return
         if only_if_unset and channel_id in self._last_post:
             return
@@ -2310,6 +2341,11 @@ class TeamsAdapter(PlatformAdapter):
         one region since it started would otherwise send a reply to a card in
         another region's conversation to the region it happens to know.
         """
+        targeted = self._targeted.get(thread_root_id) if thread_root_id else None
+        if thread_root_id is not None and targeted is not None:
+            return await self._answer_privately(
+                connector, thread_root_id, targeted, activity, tell_room=None
+            )
         carried = _read_publication_ref(thread_root_id) if thread_root_id else None
         service_url = carried[0] if carried else self._service_url_for(channel_id)
         conversation_id = self._reply_conversation(channel_id, thread_root_id)
@@ -2353,14 +2389,115 @@ class TeamsAdapter(PlatformAdapter):
             raise RuntimeError("Cannot post admin message: Teams adapter not started")
 
         body = self._admin_body(self.translate_outbound(content), drawn)
+        targeted = self._targeted.get(thread_root_id) if thread_root_id else None
+        if thread_root_id is not None and targeted is not None:
+            # A command picked from Teams' `/` menu is answered privately. One
+            # that changed the room is told to everyone as well, naming who
+            # changed it: the change itself is there for all to see.
+            tell_room = (
+                self._admin_activity(
+                    self._admin_body(
+                        self.translate_outbound(
+                            f"{targeted.sender_name} used "
+                            f"`{targeted.command_line}`: {content}"
+                        ),
+                        drawn,
+                    )
+                )
+                if message_type == AdminMessageType.ROOM_CHANGE
+                and targeted.command_line is not None
+                else None
+            )
+            return await self._answer_privately(
+                self._connector,
+                thread_root_id,
+                targeted,
+                self._admin_activity(body),
+                tell_room=tell_room,
+            )
         thread_root_id = await self._post_to_answer_in(channel_id, thread_root_id)
+        return await self._relay(
+            self._connector, channel_id, thread_root_id, self._admin_activity(body)
+        )
+
+    def _admin_activity(self, body: str) -> dict[str, Any]:
+        """A notice from Switch itself: plain text, not an agent's card."""
         activity: dict[str, Any] = {"type": "message", "text": _hard_wrap(body)}
         mentions = self._mention_entities(body)
         if mentions:
             # A plain-text activity carries its mention entities directly; only
             # a card puts them under `msteams`.
             activity["entities"] = mentions
-        return await self._relay(self._connector, channel_id, thread_root_id, activity)
+        return activity
+
+    async def _answer_privately(
+        self,
+        connector: BotConnectorClient,
+        targeted_id: str,
+        request: _TargetedRequest,
+        activity: dict[str, Any],
+        *,
+        tell_room: dict[str, Any] | None,
+    ) -> str:
+        """Answer a targeted message with one only its sender sees.
+
+        Teams takes no reply to a targeted message, so the answer goes to the
+        conversation it came in, marked as answering it (`targetedMessageInfo`,
+        which shows their request above the answer), and `tell_room`, where
+        given, to everyone in the post it sat in, or in a post of its own.
+
+        Where Teams refuses the private answer it is posted for everyone,
+        under a line naming who asked, so it is not lost; Microsoft's guide
+        suggests a one-to-one chat, which a bot cannot start with a person.
+        """
+        private = {
+            **activity,
+            "recipient": request.sender,
+            "entities": [
+                *(activity.get("entities") or []),
+                {"type": "targetedMessageInfo", "messageId": targeted_id},
+            ],
+        }
+        try:
+            msg_id = await connector.send_targeted(
+                service_url=request.service_url,
+                conversation_id=request.conversation_id,
+                activity=private,
+            )
+        except BotConnectorRefused:
+            logger.warning(
+                "Teams would not answer %s privately in %s; answering where "
+                "everyone in the conversation sees it",
+                request.sender_name,
+                request.channel_id,
+                exc_info=True,
+            )
+            asked = (
+                f" used `{request.command_line}`"
+                if request.command_line is not None
+                else " asked privately"
+            )
+            line = f"For {request.sender_name}, who{asked}:"
+            if set(activity) == {"type", "text"}:
+                return await self._relay(
+                    connector,
+                    request.channel_id,
+                    request.root_id,
+                    {**activity, "text": f"{line}\n\n{activity['text']}"},
+                )
+            line_id = await self._relay(
+                connector,
+                request.channel_id,
+                request.root_id,
+                self._admin_activity(self.translate_outbound(line)),
+            )
+            return await self._relay(
+                connector, request.channel_id, request.root_id or line_id, activity
+            )
+        self._sent[msg_id] = (request.service_url, request.conversation_id)
+        if tell_room is not None:
+            await self._relay(connector, request.channel_id, request.root_id, tell_room)
+        return msg_id
 
     def _locate(self, channel_id: str, message_ref: str) -> tuple[str, str]:
         """Resolve ``(service_url, conversation_id)`` for a previously sent
@@ -3256,10 +3393,20 @@ class TeamsAdapter(PlatformAdapter):
         return results
 
     async def channel_deeplink(self, external_channel_id: str) -> str | None:
-        """`https://teams.microsoft.com/l/channel/...` opening the channel in the
-        Teams client. Built from the channel id, its team, and the tenant."""
-        if not external_channel_id:
+        """The Teams link that opens a conversation, from its id.
+
+        A channel's is `/l/channel/…`, which needs its team. A group chat's is
+        `/l/chat/<chat id>/conversations`. A one-to-one chat with the bot has
+        an `a:` id, which Teams' links do not take, so it has none.
+        """
+        if not external_channel_id or external_channel_id.startswith("a:"):
             return None
+        if external_channel_id.endswith(_CHAT_ID_SUFFIXES):
+            return (
+                f"https://teams.microsoft.com/l/chat/"
+                f"{quote(external_channel_id, safe='')}/conversations"
+                f"?tenantId={self._config.tenant_id}"
+            )
         team_id = self._team_of_channel.get(external_channel_id) or self._config.team_id
         if not team_id:
             return None
@@ -3629,20 +3776,26 @@ class TeamsAdapter(PlatformAdapter):
     def _command_name(token: str) -> str:
         """The command a leading `!name` or `/name` token names.
 
-        Teams has no server-registered slash commands — a bot's command list
-        is declared in its app manifest and, when picked, simply types the text
-        into the compose box. So `/help` reaches us as an ordinary message and
-        the two prefixes are the same thing by the time we see them.
+        `/help` reaches the bot as text after an @mention of the app, which is
+        what the app's mention menu inserts, so the two prefixes name the same
+        command there. A `/` at the start of the compose box is another thing:
+        it opens Teams' own menu, whose Switch commands arrive as targeted
+        messages carrying the bare name (see `_command_in`).
         """
         return token.lstrip("!/")
 
-    def slash_invite_hint(self) -> str | None:
-        # Teams has no server-registered slash commands: a manifest command
-        # list only types the text into the compose box, and the bot parses it
-        # like any other message. So the slash form always works, whether or
-        # not the operator has declared it, and reaches the same dispatcher.
+    def slash_invite_hint(self, channel_id: str) -> str | None:
+        # Teams' `/` menu offers the app's commands in a channel or group chat,
+        # and sends what is picked privately; in a one-to-one chat it offers
+        # none, and `/invite-agent` typed as text there opens Teams' own menu.
+        if self._channel_type.get(channel_id) == "direct" or channel_id.startswith(
+            "a:"
+        ):
+            return None
         return (
-            "`/invite-agent @agent-name` — the same thing, if you prefer the slash form"
+            "`invite-agent` from Teams' `/` menu — pick it, add the agent's name "
+            "and send. Only you see it: Switch answers you privately and tells "
+            "everyone here who added the agent"
         )
 
     @classmethod
@@ -4347,6 +4500,25 @@ class TeamsAdapter(PlatformAdapter):
         channel_name = await self._resolve_channel_name(activity, channel_id)
         files = await self._activity_files(activity, channel_id, channel_type, root_id)
 
+        targeted = bool((activity.get("recipient") or {}).get("isTargeted"))
+        if targeted and activity_id:
+            self._remember_targeted(
+                activity_id,
+                _TargetedRequest(
+                    channel_id=channel_id,
+                    conversation_id=conv_id,
+                    root_id=root_id,
+                    service_url=str(activity.get("serviceUrl") or "")
+                    or self._service_url_for(channel_id),
+                    sender={
+                        "id": str(sender.get("id") or ""),
+                        "name": str(sender.get("name") or ""),
+                    },
+                    sender_name=str(sender.get("name") or "") or sender_name,
+                    command_line=self._typed_command_line(command_text),
+                ),
+            )
+
         await self._deliver(
             channel_id=channel_id,
             channel_type=channel_type,
@@ -4354,15 +4526,30 @@ class TeamsAdapter(PlatformAdapter):
             sender_name=sender_name,
             text=text,
             message_ref=activity_id,
-            root_id=root_id,
+            # A targeted message takes no replies, so it is its own thread in
+            # the room: what answers it then names it, and is sent privately.
+            root_id=None if targeted else root_id,
             channel_name=channel_name,
             pending_files=files.pending,
             attachment_failures=files.failures,
             self_mention_token=self_mention_token,
             command_text=command_text,
-            addressed=bool((activity.get("recipient") or {}).get("isTargeted"))
-            or _opens_with_mention(raw_text, self_mention_token),
+            addressed=targeted or _opens_with_mention(raw_text, self_mention_token),
         )
+
+    def _remember_targeted(self, activity_id: str, request: _TargetedRequest) -> None:
+        self._targeted[activity_id] = request
+        if len(self._targeted) > self._seen_max:
+            self._targeted.popitem(last=False)
+
+    def _typed_command_line(self, command_text: str) -> str | None:
+        """The command a targeted message runs, as it would be typed with `!`."""
+        probe = command_text.strip()
+        command = self._command_in(probe, addressed=True)
+        if command is None:
+            return None
+        parts = probe.split(None, 1)
+        return f"!{command} {parts[1].strip()}" if len(parts) > 1 else f"!{command}"
 
     def _activity_text(self, activity: dict[str, Any]) -> str:
         """An activity's words as a message is bridged: mentions as `@name`."""
@@ -4753,8 +4940,9 @@ class TeamsAdapter(PlatformAdapter):
         **Bare, on a message addressed to this bot** — Teams' `/` picker
         prepends the slash itself and inserts the command's bare name, so
         `activity.text` is `help`, not `/help`, on a message Teams marks as
-        targeted. That is why the slash-triggered list in the shipped manifest
-        declares titles without one, matching Microsoft's own samples. A message
+        targeted (answered privately: `_answer_privately`). That is why the
+        slash-triggered list in the shipped manifest declares titles without
+        one, matching Microsoft's own samples. A message
         that opens by @mentioning the app is addressed to it just as plainly,
         and it is how the link instructions tell people to send
         `link-account CODE`. Outside those two, "help" in a channel is somebody

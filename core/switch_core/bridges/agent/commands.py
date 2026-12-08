@@ -528,6 +528,20 @@ async def _reply(
     )
 
 
+async def _reply_room_changed(
+    client: AgentRecipient, room: RoomRef, event: CommandEvent, body: str
+) -> None:
+    """`_reply` for a command that changed the room, marked as such: a
+    platform that answered the command privately (Teams' `/` menu) then tells
+    the room who made the change, which everyone can see."""
+    await cast("CommandConsumer", client).reply_command(
+        room.room_id,
+        body,
+        thread_root_id=event.thread_id,
+        message_type=AdminMessageType.ROOM_CHANGE,
+    )
+
+
 # How `!help` opens, so a platform can recognise its answer and add what is
 # true there alone (Discord's Apps menu).
 HELP_HEADING = "**Available commands:**"
@@ -1181,7 +1195,7 @@ async def _set_routing(
         await session.commit()
         await session.refresh(row)
         state = await room_routing_state(session, availability, row)
-    await _reply(client, room, event, _routing_reply(state, changed=True))
+    await _reply_room_changed(client, room, event, _routing_reply(state, changed=True))
 
 
 async def _takes_instructions_from(
@@ -1590,7 +1604,7 @@ async def _cmd_set_alias(
 
     # No leading `@` on the alias: this reply is posted to the room, and a live
     # `@<alias>` would be re-parsed as a mention addressing the aliased agent.
-    await _reply(
+    await _reply_room_changed(
         client,
         room,
         event,
@@ -1659,7 +1673,7 @@ async def _cmd_remove_alias(
         await client._room_store.set_alias(session, meta.room_id, target_id, None)
         await session.commit()
 
-    await _reply(client, room, event, f"Removed the `{token}` alias.")
+    await _reply_room_changed(client, room, event, f"Removed the `{token}` alias.")
 
 
 # ── Room admins ───────────────────────────────────────────────────────────────
@@ -1773,7 +1787,10 @@ async def _change_room_admins(
             if changed
             else f"**{name}** isn't a room admin."
         )
-    await _reply(client, room, event, text)
+    if changed:
+        await _reply_room_changed(client, room, event, text)
+    else:
+        await _reply(client, room, event, text)
 
 
 async def _cmd_list_room_admins(
@@ -1878,7 +1895,7 @@ async def _cmd_invite(
     label = agent_label_with_identifier(target.display_name, target.name)
 
     async def say_added() -> None:
-        await _reply(client, room, event, f"Added **{label}** to this room.")
+        await _reply_room_changed(client, room, event, f"Added **{label}** to this room.")
 
     # `invite-agent` is admin-owned, so only the always-present admin client
     # runs this handler — the `room_service` reference lives on CommandConsumer.
@@ -1945,7 +1962,9 @@ async def _cmd_remove_agent(
     await host._room_service.remove_agents_from_room(
         meta.room_id, [target.id], removed_by=event.user_name or None
     )
-    await _reply(client, room, event, f"Removed **{_label(target)}** from this room.")
+    await _reply_room_changed(
+        client, room, event, f"Removed **{_label(target)}** from this room."
+    )
 
 
 async def _cmd_remove_user(
@@ -2026,7 +2045,10 @@ async def _cmd_remove_user(
             + ", ".join(f"`{n}`" for n in not_in_room)
             + "."
         )
-    await _reply(client, room, event, "\n".join(lines))
+    if removed:
+        await _reply_room_changed(client, room, event, "\n".join(lines))
+    else:
+        await _reply(client, room, event, "\n".join(lines))
 
 
 def _command_resolver(host: CommandConsumer) -> AddressingResolver:

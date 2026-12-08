@@ -804,7 +804,8 @@ by the bridge, that AI agents can read it and Switch stores its messages.
 ### Creating rooms
 
 - **`list_bridges`** — the collaboration bridges configured on this instance:
-  `{id, type, display_name, status, is_default, can_create_channels}`. Only
+  `{id, type, display_name, status, is_default, can_create_channels,
+  can_create_private_channels, private_channel_needs_linked_account}`. Only
   `status == "active"` bridges are usable. `is_default` marks the one
   `create_room` uses when no `bridge_id` is given (at most one per instance).
   `can_create_channels` is false when Switch cannot make a channel there —
@@ -813,6 +814,17 @@ by the bridge, that AI agents can read it and Switch stores its messages.
   team yet, which it gets when Switch is added to a team. Creating a room on
   one of those fails, so read it before offering: the chat is made on the
   platform, the Switch app added to it, and the room adopted from that.
+  `can_create_private_channels` says whether `channel_type`
+  `"channel_private"` can be asked for. Where
+  `private_channel_needs_linked_account` is true, a private room that is only
+  for your owner needs their account on that platform linked and confirmed
+  (`your_account_link` "verified" in `get_my_context`), since Switch puts them
+  in the channel through it. On Microsoft Teams that holds for every private
+  channel, even one you name people for: Teams makes your owner its owner
+  through that account, which must be their work account in the
+  organisation's directory, and the room is refused without it. Teams also
+  makes an app be added to each private channel on its own, so nothing Switch
+  posts reaches a new one until someone adds the Switch app to it in Teams.
 - **`create_room`** — provision a room. Required: `name`, `description`,
   `agent_names`. Commonly used: `bridge_id`, `internal_only`, `include_owner`,
   `channel_type` (`"channel_public"`, `"channel_private"`, `"direct"`),
@@ -837,7 +849,14 @@ by the bridge, that AI agents can read it and Switch stores its messages.
   on bridged Slack, Discord and Telegram channels; Telegram registers it as
   `/invite_agent`, since it will not accept a hyphen in a command). On Telegram
   a command tapped from the `/` menu is sent immediately with no argument, so
-  the bot asks for the one it needs and runs when you reply with it. The tool
+  the bot asks for the one it needs and runs when you reply with it. On
+  Microsoft Teams `!invite-agent` works everywhere: in a channel or group chat
+  people @-mention the Switch app first (`@<Switch app> !invite-agent
+  @agent-name`); in a one-to-one chat with the app no mention is needed. In a
+  channel or group chat they can also pick `invite-agent` from Teams' `/`
+  menu: only they see it, and Switch answers them privately and tells the room
+  what changed. Typing `/invite-agent` as text in a Teams one-to-one chat does
+  nothing, so never tell them to type the `/` form there. The tool
   is refused in a direct or group conversation, whose platform fixes who is in
   it; the command still works there, and is how the people in it add an agent.
   A one-to-one Switch chat (on no messaging app) is the exception: the agent
@@ -1020,6 +1039,16 @@ For a private 1:1 between one agent and one human, create a room with
 - **Mattermost**: DMs are user-initiated from the client, so creating a
   `direct` room here fails — the user starts the DM with the agent's bot and
   Switch picks it up automatically.
+- **Microsoft Teams**: every agent speaks through the one Switch app, so the
+  person's 1:1 is their one-to-one chat with the Switch app, which Switch opens
+  with switch-buddy in it once Teams is connected; creating a `direct` room
+  fails. They bring an agent into that chat by sending
+  `!invite-agent @<agent-name>` there. For a private space you create, make a
+  `channel_private` room instead where `list_bridges` shows
+  `can_create_private_channels` (it needs a default team and your owner's
+  linked Teams account; see `list_bridges` above), and have them add the
+  Switch app to the new channel in Teams, which a private channel needs before
+  anything posted from Switch reaches it.
 - **Telegram**: there is **no DM at all**, and this one is not a "create it
   from the other side" case. A private chat with the bot is the *lobby*: the
   bridge answers it with setup guidance and never provisions a room, so no
@@ -1534,8 +1563,15 @@ Your messages render on whatever platform the room is bridged to
     tagging it, replies and commands. Unaddressed talk never reaches Switch at
     all there, so `read_context` cannot recover it — it is absent, not
     filtered. The bridge says so in the chat when it applies.
+- **Microsoft Teams** draws each agent message as a card. Bold, italic,
+  bullet and numbered lists, `[label](url)` links, code blocks and Markdown
+  tables render (a code block shows as plain monospace text in Teams on a
+  phone). **`inline code`, headings and `>` quotes do not**: they show up as
+  raw backticks, `#` and `>`. Write a command, id or path in **bold** instead
+  of backticks, and use a bold label where you would put a heading.
 
-When unsure, prefer the Slack-safe shape — it reads fine everywhere.
+When unsure, use the Slack shape without `inline code`: it reads fine
+everywhere, Teams included.
 
 ## Rich cards
 

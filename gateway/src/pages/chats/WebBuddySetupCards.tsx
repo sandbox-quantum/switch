@@ -21,6 +21,7 @@ import { useAuth } from "../../data/AuthContext";
 import { type BridgeDetail, fetchBridges, fetchMyIdentities, fetchRoom } from "../../data/api";
 import { openChannelLink } from "../../data/channelLinks";
 import { ConnectMessagingAppContent } from "../collaborations/RegisterMessagingAppDialog";
+import TeamsPlacementDialog from "../collaborations/TeamsPlacementDialog";
 import { LinkAccountPanel } from "../messaging-apps/LinkAccountDialog";
 import { LINKED_PARAM } from "../messaging-apps/linkReturn";
 import { isListed } from "../../telemetry/events";
@@ -90,6 +91,8 @@ export const WebBuddySetupCards = observer(function WebBuddySetupCards({
   const firstName = user?.name?.split(/\s+/)[0] || null;
 
   const bridgesQuery = useWorkspaceBridges();
+  // The connection whose Microsoft Teams teams are being managed, from the Teams step.
+  const [teamsTarget, setTeamsTarget] = useState<BridgeDetail | null>(null);
   const identitiesQuery = useQuery({
     queryKey: ["buddy-setup-identities", scope],
     queryFn: fetchMyIdentities,
@@ -137,6 +140,8 @@ export const WebBuddySetupCards = observer(function WebBuddySetupCards({
           displayName: bridge.display_name,
           status: bridge.status,
           directorySearchSupported: bridge.directory_search_supported,
+          channelCreationBlocker: bridge.channel_creation_blocker ?? null,
+          teamPlacementSupported: bridge.team_placement_supported,
         })) ?? null,
       isError: bridgesQuery.isError,
       refetch: bridgesQuery.refetch,
@@ -236,6 +241,13 @@ export const WebBuddySetupCards = observer(function WebBuddySetupCards({
       }),
     bridgeIcon: (bridgeType, size) => <host.BridgeIcon bridgeType={bridgeType} size={size} />,
     platformLabel: (bridgeType) => host.bridgePlatformLabel(bridgeType),
+    manageTeams: canAdminTenant
+      ? (bridge) => {
+          const app = bridgesQuery.data?.find((each) => each.bridge_id === bridge.id);
+          if (!app) throw new Error(`Messaging app ${bridge.id} is not one of this workspace's.`);
+          setTeamsTarget(app);
+        }
+      : null,
     inviteCommand: (bridge, name) => (
       <code className="rounded bg-background px-2 py-1 font-mono text-sm select-all">
         {bridge.type === "telegram" ? "/invite_agent" : "!invite-agent"} @{name}
@@ -256,12 +268,19 @@ export const WebBuddySetupCards = observer(function WebBuddySetupCards({
   };
 
   return (
-    <BuddySetupCards
-      services={services}
-      agentId={agentId}
-      agentName={agentName}
-      openOnBridgeId={openOnBridgeId}
-    />
+    <>
+      <BuddySetupCards
+        services={services}
+        agentId={agentId}
+        agentName={agentName}
+        openOnBridgeId={openOnBridgeId}
+      />
+      <TeamsPlacementDialog
+        bridge={teamsTarget}
+        onClose={() => setTeamsTarget(null)}
+        onChanged={() => void bridgesQuery.refetch()}
+      />
+    </>
   );
 });
 

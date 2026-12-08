@@ -326,6 +326,30 @@ class BotConnectorClient:
         )
         return self._identifier(operation, resp, "id")
 
+    async def send_targeted(
+        self, *, service_url: str, conversation_id: str, activity: dict[str, Any]
+    ) -> str:
+        """Post ``activity`` as a targeted message, seen only by its
+        ``recipient``, and return its message id.
+
+        Teams' targeted messages: the same call as any send, flagged with
+        ``isTargetedActivity=true``
+        (https://learn.microsoft.com/en-us/microsoftteams/platform/agents-in-teams/targeted-messages).
+        """
+        operation = (
+            f"Sending a targeted message to Teams conversation {conversation_id}"
+        )
+        resp = await self._call(
+            operation=operation,
+            method="POST",
+            url=(
+                f"{self._base(service_url)}v3/conversations/"
+                f"{conversation_id}/activities?isTargetedActivity=true"
+            ),
+            body=activity,
+        )
+        return self._identifier(operation, resp, "id")
+
     async def send_signal(
         self, *, service_url: str, conversation_id: str, activity: dict[str, Any]
     ) -> None:
