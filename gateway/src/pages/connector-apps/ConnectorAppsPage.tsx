@@ -85,6 +85,8 @@ export function ConnectorAppsList({
     const app = data.apps.find((candidate) => candidate.slug === setUp);
     if (app !== undefined && groupOf(app, null) === "none" && !changeBlocked(app, data.public_url))
       setSettingUp(app.slug);
+    // One that can't be set up from here opens its panel, which says why.
+    else if (app !== undefined) setOpenApp(app.slug);
   }, [arrived, data, setUp]);
 
   const heading = headingOf(data?.public_url ?? null);

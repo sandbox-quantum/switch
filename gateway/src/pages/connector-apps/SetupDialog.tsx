@@ -265,6 +265,8 @@ export default function SetupDialog({
   // An organization taking its own app over from the server's moves everyone
   // connected through that, as switching does.
   const movesPeople = mode === "switch" || (mode === "set_up" && app.server_app === true);
+  // On the last stage once nothing is left to check but saving.
+  const saving = impact !== null || (busy && !movesPeople);
 
   const save = async () => {
     setBusy(true);
@@ -318,7 +320,7 @@ export default function SetupDialog({
       <DialogTitle>{title}</DialogTitle>
       {step > 0 && (
         <Box sx={{ px: 3, pb: 2, borderBottom: "1px solid var(--sw-border)" }}>
-          <StageBar stages={STAGES} current={busy || impact !== null ? 3 : step} />
+          <StageBar stages={STAGES} current={saving ? 3 : step} />
         </Box>
       )}
       <DialogContent>
@@ -429,7 +431,7 @@ export default function SetupDialog({
           {step === 2 && (
             <>
               <Typography variant="subtitle1" sx={{ fontWeight: 600 }}>
-                {impact === null ? "Step 2 of 3 · Paste its values" : "Step 3 of 3 · Check and save"}
+                {saving ? "Step 3 of 3 · Check and save" : "Step 2 of 3 · Paste its values"}
               </Typography>
               <TextField
                 label="Client ID"
@@ -482,7 +484,7 @@ export default function SetupDialog({
                 </Alert>
               )}
               {impact && (
-                <Alert severity={impact.connected_members === 0 ? "success" : "warning"}>
+                <Alert severity={impact.connected_members === 0 ? "info" : "warning"}>
                   {impact.connected_members === 0
                     ? "Nobody is connected through the current app."
                     : `${peopleIn(impact)} will need to reconnect.`}

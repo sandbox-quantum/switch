@@ -585,9 +585,9 @@ class SwitchConfig(BaseSettings):
     # vendor passes it, its consent page warns that the app is unverified, so
     # a person about to sign in through the server's app is told what they
     # will see and how to go on. An organization's own app is never marked.
-    # Take a service out once the vendor passes the app. Only services that
-    # sign in through an app the server registers may be named; any other
-    # stops the server.
+    # Take a service out once the vendor passes the app. A malformed name
+    # stops the server; a service that does not sign in through an app the
+    # server registers is ignored with a warning.
     service_apps_in_review: list[str] = Field(default_factory=list)
     # Where a service's sign-ins come back, for a catalog entry that lists more
     # than one way (Atlassian's, Datadog's), as JSON:

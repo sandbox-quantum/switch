@@ -112,7 +112,9 @@ export default function ConnectorsPage() {
 
   const find = (slug: string) => connections?.find((connection) => connection.slug === slug);
 
-  const connect = (connection: ServiceConnection) => {
+  // `reviewed`: the person has already been told the vendor will warn that
+  // Switch's app is unverified, so it goes on to the sign-in.
+  const connect = (connection: ServiceConnection, reviewed: boolean): Promise<void> | undefined => {
     setConnectError(null);
     const way = connectWay(connection);
     if (way === "key") {
@@ -123,6 +125,10 @@ export default function ConnectorsPage() {
       setPasteFor(connection);
       return;
     }
+    if (connection.app_in_review && !reviewed) {
+      setReviewFor(connection);
+      return;
+    }
     if (connection.manual_sign_in || connection.web_allow_list) {
       setWayFor(connection);
       return;
@@ -131,11 +137,9 @@ export default function ConnectorsPage() {
       setChoosingFor(connection);
       return;
     }
-    if (connection.app_in_review) {
-      setReviewFor(connection);
-      return;
-    }
-    leave(connection.slug, null, {}).catch((err: unknown) => setConnectError(errorText(err)));
+    const going = leave(connection.slug, null, {});
+    if (reviewed) return going;
+    going.catch((err: unknown) => setConnectError(errorText(err)));
   };
 
   const turnOn = async (connection: ServiceConnection) => {
@@ -168,7 +172,7 @@ export default function ConnectorsPage() {
     },
     connect: (slug) => {
       const found = find(slug);
-      if (found) connect(found);
+      if (found) connect(found, false);
     },
     requestConnector: () => window.open(CONNECTOR_REQUEST_URL, "_blank", "noopener,noreferrer"),
   };
@@ -285,7 +289,7 @@ export default function ConnectorsPage() {
           }
           confirmLabel={`Continue to ${reviewFor.publisher ?? reviewFor.name}`}
           tone="plain"
-          onConfirm={() => leave(reviewFor.slug, null, {})}
+          onConfirm={() => connect(reviewFor, true)}
           onClose={() => setReviewFor(null)}
         />
       )}

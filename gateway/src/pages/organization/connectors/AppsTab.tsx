@@ -1,6 +1,6 @@
 import { Alert, Stack, Typography } from "@mui/material";
 import { useEffect, useState } from "react";
-import type { ConnectorApp, ConnectorApps } from "../../../data/api";
+import type { ConnectorApp, ConnectorAppCheck, ConnectorApps } from "../../../data/api";
 import { formatDate } from "../../../theme/format";
 import { AppGroupList, AppPanel, type RowAction } from "../../connector-apps/AppList";
 import {
@@ -76,6 +76,7 @@ export default function AppsTab({
 }) {
   const [checkFailures, setCheckFailures] = useState<Record<string, string>>({});
   const [settingUp, setSettingUp] = useState<ConnectorApp | null>(null);
+  const [savedChecks, setSavedChecks] = useState<ConnectorAppCheck[] | null>(null);
   const opened = apps.apps.find((app) => app.slug === openApp) ?? null;
   const missingUrl = missingPublicUrl(apps.apps, apps.public_url);
 
@@ -109,9 +110,13 @@ export default function AppsTab({
           actionOf={(app) =>
             rowAction(app, groupOf(app, checkFailures[app.slug] ?? null), apps.public_url)
           }
-          onOpen={(app) => onOpenApp(app.slug === openApp ? null : app.slug)}
+          onOpen={(app) => {
+            setSavedChecks(null);
+            onOpenApp(app.slug === openApp ? null : app.slug);
+          }}
           onSetUp={(app) => {
             onOpenApp(null);
+            setSavedChecks(null);
             setSettingUp(app);
           }}
         />
@@ -120,7 +125,7 @@ export default function AppsTab({
         app={opened}
         publicUrl={apps.public_url}
         checkFailure={opened === null ? null : (checkFailures[opened.slug] ?? null)}
-        savedChecks={null}
+        savedChecks={savedChecks}
         onCheckFailure={(message) =>
           setCheckFailures((current) => {
             if (opened === null) return current;
@@ -141,9 +146,11 @@ export default function AppsTab({
           mode={settingUp.saved_client_id !== null ? "enter_again" : "set_up"}
           open
           onClose={() => setSettingUp(null)}
-          onSaved={() => {
+          onSaved={(result) => {
             const name = settingUp.name;
             setSettingUp(null);
+            setSavedChecks(result.checks.length > 0 ? result.checks : null);
+            onOpenApp(result.app.slug);
             onChanged(`${name} is set up for your organization.`);
           }}
         />

@@ -210,7 +210,9 @@ export function ServiceConnectStep({
   // Signing in through the server's app while the vendor still reviews it:
   // what its sign-in page will warn, and how to go on.
   const inReview =
-    connection.app_in_review === true && !connected ? (connection.publisher ?? name) : null;
+    connection.app_in_review === true && connection.connectable && !connected
+      ? (connection.publisher ?? name)
+      : null;
   return (
     <>
       <DialogHeader showCloseButton={closable}>

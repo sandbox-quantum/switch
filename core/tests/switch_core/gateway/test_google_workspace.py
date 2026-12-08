@@ -312,8 +312,22 @@ class TestFromTheWeb:
         by_slug = {c["slug"]: c for c in listed.json()["connections"]}
         assert by_slug[SERVICE]["app_in_review"] is True
         # Only the services named, and none without a registered app.
-        assert by_slug["bigquery"]["app_in_review"] is False
         assert by_slug["github"]["sign_in_app"] is None
+
+    async def test_says_nothing_of_an_app_in_review_that_is_not_set_up(
+        self, session_factory
+    ) -> None:
+        world = _world(session_factory, apps_in_review=frozenset({"bigquery"}))
+        ada = await add_member(session_factory, "ada")
+        async with world.harness.client() as client:
+            listed = await client.get(
+                "/gateway/service-connections", cookies=cookies_for(ada)
+            )
+        [bigquery] = [
+            c for c in listed.json()["connections"] if c["slug"] == "bigquery"
+        ]
+        assert bigquery["unavailable_code"] == "app_not_set_up"
+        assert (bigquery["sign_in_app"], bigquery["app_in_review"]) == (None, False)
 
     async def test_connects_from_the_browser_with_offline_access(
         self, session_factory

@@ -88,7 +88,7 @@ describe("ConnectorAppsPage", () => {
     expect(screen.getByText(/People are sent back to https:\/\/switch\.example\.test\./)).toBeTruthy();
   });
 
-  it("opens the setup of the app a link named, and only one that still needs setting up", async () => {
+  it("opens the setup of the app a link named, and the panel of one already set up", async () => {
     window.history.pushState({}, "", "/settings/org/connector-apps?set_up=google-workspace");
     serve(listOf(GITHUB, NONE_GOOGLE));
     render(<ConnectorAppsPage />);
@@ -97,8 +97,8 @@ describe("ConnectorAppsPage", () => {
 
     window.history.pushState({}, "", "/settings/org/connector-apps?set_up=github");
     render(<ConnectorAppsPage />);
-    expect(await screen.findByText("Ready")).toBeTruthy();
-    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(await screen.findByRole("region", { name: "GitHub app" })).toBeTruthy();
+    expect(screen.queryByRole("region", { name: "App setup" })).toBeNull();
     window.history.pushState({}, "", "/");
   });
 
