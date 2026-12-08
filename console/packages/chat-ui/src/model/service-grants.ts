@@ -68,13 +68,15 @@ export const REMOVED_GRANT_NOTE =
  */
 export function onOffGrantNote(
   agentName: string,
-  service: Pick<GrantableService, 'name' | 'token_lifetime' | 'key'>
+  service: Pick<GrantableService, 'name' | 'token_lifetime' | 'key' | 'grant_levels'>
 ): string {
   const { name } = service;
   const off = `Turning it off stops its sessions using ${name} within a minute.`;
   if (service.key !== null)
     return `On, ${agentName} uses ${name} with your key, as far as the key allows. ${off}`;
-  const note = `On, ${agentName} acts as you at ${name}, with everything your ${name} connection allows. ${off}`;
+  const note = service.grant_levels
+    ? `On, ${agentName} acts as you at ${name}. With Read it is offered only the tools that look things up; Read and write adds the tools that make changes. ${off}`
+    : `On, ${agentName} acts as you at ${name}, with everything your ${name} connection allows. ${off}`;
   if (service.token_lifetime === null || service.token_lifetime <= 3600) return note;
   const hours = Math.ceil(service.token_lifetime / 3600);
   return `${note} A token already handed out may keep working at ${name} until it expires, up to ${hours} hours after it was handed out.`;

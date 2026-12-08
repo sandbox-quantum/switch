@@ -954,6 +954,7 @@ class ConnectionTools(BaseModel):
     """The service's tools by level.
 
     `listed`: each level's tools are named, and a write grant gets both lists.
+    A vendor tool on neither list is offered to no grant.
     `pass_through`: the vendor's own tool list is offered as it is, until its
     tools are classified by level.
     """
@@ -1258,8 +1259,8 @@ class ConnectionDefinition(BaseModel):
             raise ValueError("the oauth adapter passes the owner's token through")
         if self.token is not None and self.token.max_lifetime is None:
             raise ValueError("an OAuth access token expires: name its max_lifetime")
-        if self.tools is not None and self.tools.mode != "pass_through":
-            raise ValueError("an oauth entry's tools pass through until classified")
+        if self.tools is not None and self.tools.mode == "listed":
+            self._check_listed_oauth_tools()
         if (
             self.mcp is not None
             and any(server.read_url for server in self.mcp.servers)
@@ -1276,6 +1277,25 @@ class ConnectionDefinition(BaseModel):
             raise ValueError("an oauth entry's levels name OAuth scopes")
         self._check_oauth_templates()
         self._check_paste()
+
+    def _check_listed_oauth_tools(self) -> None:
+        """An OAuth entry lists its tools where the session host can hold a
+        grant to them: the vendor's MCP servers, which the host serves to the
+        session and calls itself, for a grant that names its level."""
+        if self.mcp is None:
+            raise ValueError(
+                "only an oauth entry's MCP tools can be listed: its session host "
+                "serves them, and offers a grant only its level's tools"
+            )
+        if self.auth.paste:
+            raise ValueError(
+                "an oauth entry that lists its tools takes no pasted credential: "
+                "a grant on a pasted one is on or off, at the credential's level"
+            )
+        if self.access is None or self.access.read is None or self.access.write is None:
+            raise ValueError(
+                "an oauth entry that lists its tools names a read and a write level"
+            )
 
     def _check_paste(self) -> None:
         """A pasted credential is checked at, and goes to, the entry's MCP

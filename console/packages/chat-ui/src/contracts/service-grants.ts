@@ -40,6 +40,11 @@ export type GrantableService = {
   read_only_reason: string | null;
   /** Whether a grant hands the agent the owner's own token: on or off, at the connection's level. */
   pass_through: boolean;
+  /**
+   * Whether a pass-through grant still names Read or Write: the service lists
+   * its tools by level, and a Read grant is offered only the reading ones.
+   */
+  grant_levels: boolean;
   /** The longest a token handed out lives, in seconds; null when the catalog does not say. */
   token_lifetime: number | null;
   /** Its key form, for a service connected with a key; else null. Only its presence is read. */

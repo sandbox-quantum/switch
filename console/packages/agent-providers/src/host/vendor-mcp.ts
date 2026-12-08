@@ -45,8 +45,9 @@ type VendorMcpServer = ServiceGrant['mcp_servers'][number];
  * on every connection and refused unless HTTPS. A 401 asks again, naming the
  * refused token, and retries once.
  *
- * Tools pass through as the vendor lists them, until they are classified by
- * access level. Only text reaches the CLI: anything else a tool answers is
+ * Tools pass through as the vendor lists them, unless Switch lists the
+ * service's tools by level: then only the grant's `listed_tools` are listed,
+ * and a call to any other is refused here, never sent to the vendor. Only text reaches the CLI: anything else a tool answers is
  * replaced by a line saying what was left out.
  */
 export async function startVendorServers(input: {
@@ -69,7 +70,7 @@ export async function startVendorServers(input: {
       for (const server of grant.mcp_servers) {
         if (new URL(server.url).protocol !== 'https:')
           throw new Error(`${grant.service}'s MCP server ${server.name} is not served over HTTPS.`);
-        const vendor = new VendorServer(grant.service, server, input);
+        const vendor = new VendorServer(grant.service, server, grant.listed_tools, input);
         const bearer = randomBytes(32).toString('hex');
         const served = await serveMcpOverHttp(bearer, {
           listTools: async () => input.describe(await vendor.listTools()),
@@ -94,6 +95,8 @@ class VendorServer {
   constructor(
     private readonly service: string,
     private readonly server: VendorMcpServer,
+    /** The only tools offered, where Switch lists them by level; null for all. */
+    private readonly listed: readonly string[] | null,
     private readonly deps: {
       ask: (ask: HostAsk) => Promise<unknown>;
       redactions: Redactions;
@@ -110,12 +113,14 @@ class VendorServer {
       let cursor: string | undefined;
       do {
         const page = await client.listTools(cursor === undefined ? {} : { cursor });
-        for (const tool of page.tools)
+        for (const tool of page.tools) {
+          if (!this.offers(tool.name)) continue;
           tools.push({
             name: tool.name,
             description: tool.description ?? '',
             inputSchema: tool.inputSchema as Record<string, unknown>,
           });
+        }
         cursor = page.nextCursor;
       } while (cursor !== undefined);
       return tools;
@@ -123,9 +128,23 @@ class VendorServer {
   }
 
   async callTool(name: string, args: Record<string, unknown>): Promise<ToolResult> {
+    if (!this.offers(name))
+      return {
+        isError: true,
+        content: [
+          {
+            type: 'text',
+            text: `${name} is not one of the ${this.service} tools this agent's grant offers. Its owner can change the grant in Switch Console.`,
+          },
+        ],
+      };
     return this.withVendor(this.deps.callTimeoutMs, `answer ${name}`, async (client) =>
       textResult(this.service, await client.callTool({ name, arguments: args }))
     );
+  }
+
+  private offers(name: string): boolean {
+    return this.listed === null || this.listed.includes(name);
   }
 
   /** One exchange with the vendor, on a token asked for now, retried once on a 401. */

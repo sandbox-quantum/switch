@@ -501,6 +501,18 @@ def _passes_through(entry: Connection) -> bool:
     return token is not None and token.kind == "pass_through"
 
 
+def _on_or_off(entry: Connection, connection: ServiceConnection) -> bool:
+    """Whether a grant on `connection` is on or off, at the connection's
+    level: the agent gets the owner's own token, and the entry does not list
+    its tools by level, so nothing narrower than the token could hold it. An
+    entry that lists them gives each grant a level, and its session host
+    offers only that level's tools."""
+    listed = (
+        entry.definition.tools is not None and entry.definition.tools.mode == "listed"
+    )
+    return (_passes_through(entry) and not listed) or _pasted(connection)
+
+
 def _issued_to_agents(entry: Connection) -> bool:
     """Whether `entry`'s credential expires, so it may be handed to an agent."""
     token = entry.definition.token
@@ -645,7 +657,7 @@ class _GrantTerms:
     reach: dict[str, Any]
     tool_mode: Literal["allow", "deny"]
     tools: list[str]
-    passes_through: bool
+    on_or_off: bool
     pasted: bool
 
 
@@ -1060,10 +1072,9 @@ class ServiceBroker:
                 retryable=False,
             )
         access: AccessLevel = (
-            # The owner's own token reaches what the connection does, so the
-            # grant's level is the connection's, as it is now.
+            # An on/off grant takes the connection's level, as it is now.
             _consent(connection)
-            if _passes_through(entry) or _pasted(connection)
+            if _on_or_off(entry, connection)
             else "write"
             if grant.access == "write"
             else "read"
@@ -1786,6 +1797,21 @@ class ServiceBroker:
                     "access": grant.access,
                     "tool_mode": grant.tool_mode,
                     "tools": list(grant.tools),
+                    # The only tools of the vendor's MCP servers the session
+                    # may list and call; null where they pass through as the
+                    # vendor lists them.
+                    "listed_tools": (
+                        None
+                        if entry.definition.tools is None
+                        or entry.definition.tools.mode != "listed"
+                        or mcp is None
+                        else effective_tools(
+                            entry,
+                            "write" if grant.access == "write" else "read",
+                            grant.tool_mode,
+                            list(grant.tools),
+                        )
+                    ),
                     "resources": dict(grant.resources),
                     "revision": grant.revision,
                     "skill": (
@@ -2105,7 +2131,7 @@ class ServiceBroker:
             entry is not None
             and connection is not None
             and connection.account_id == grant.account_id
-            and (_passes_through(entry) or _pasted(connection))
+            and _on_or_off(entry, connection)
         ):
             access = _consent(connection)
         adapter = await self._here(session, grant.service)
@@ -2171,8 +2197,8 @@ class ServiceBroker:
         refusal = self._method_refusal(entry.definition, connection.method)
         if refusal is not None:
             raise ServiceError(422, VALIDATION_ERROR, refusal, retryable=False)
-        passes_through = _passes_through(entry) or _pasted(connection)
-        if passes_through:
+        on_or_off = _on_or_off(entry, connection)
+        if on_or_off:
             if access is not None or tool_mode is not None or tools is not None:
                 raise ServiceError(
                     422,
@@ -2224,7 +2250,7 @@ class ServiceBroker:
             reach=reach,
             tool_mode=mode,
             tools=chosen,
-            passes_through=passes_through,
+            on_or_off=on_or_off,
             pasted=_pasted(connection),
         )
 
@@ -2299,7 +2325,7 @@ class ServiceBroker:
             ) from None
         return CheckedGrant(
             service=service,
-            access=None if terms.passes_through else terms.access,
+            access=None if terms.on_or_off else terms.access,
             resources=checked,
         )
 
@@ -2412,8 +2438,8 @@ class ServiceBroker:
         """Create or replace the agent's grant on its owner's own connection.
 
         A new grant with no `access` reads, with the level's tools. A
-        pass-through service's grant is on or off: it names no level or tools,
-        and takes the connection's. Commits `session`. Replacing a grant with
+        pass-through service's grant is on or off, naming no level or tools
+        and taking the connection's, unless its entry lists its tools. Commits `session`. Replacing a grant with
         one that reaches less, or on a different account, revokes what was
         issued under the old one, and the warning says when some of it could
         not be revoked yet.

@@ -59,6 +59,7 @@ function entry(slug: string, overrides: Partial<ConnectionCatalogEntry>): Connec
     sign_in_unavailable_reason: null,
     server_setup_needed: false,
     pass_through: true,
+    grant_levels: false,
     token_lifetime: 3600,
     agent_access_note: null,
     loopback_ports: null,

@@ -1217,26 +1217,41 @@ def test_the_shipped_stripe_entry_signs_in_as_its_mcp_server_requires():
     # consent page, and the write tool is listed either way: every Stripe
     # connection is write, and nothing calls it read-only.
     assert definition.access is not None
-    assert definition.access.read is None
+    assert definition.access.read is not None
+    assert definition.access.read.scopes == ["mcp"]
     assert definition.access.write is not None
     assert definition.access.write.scopes == ["mcp"]
     assert definition.access.unscoped is False
-    assert definition.tools is not None and definition.tools.mode == "pass_through"
+    assert definition.tools is not None and definition.tools.mode == "listed"
+    read = definition.level_tools("read")
+    write = definition.level_tools("write")
+    assert "stripe_api_read" in read and "stripe_api_write" not in read
+    assert "list_available_accounts_or_orgs" in read
+    assert set(write) - set(read) == {"stripe_api_write", "send_stripe_feedback"}
+    for hidden in (
+        "send_money",
+        "transfer_money",
+        "convert_currency",
+        "setup_recipient",
+        "atlas_company_formation",
+    ):
+        assert hidden not in write
     assert "sandbox" in definition.description
 
 
 def test_the_stripe_skill_keeps_safe_defaults():
     skill = CATALOG["stripe"].skill_files["SKILL.md"]
     assert skill.startswith("---\nname: stripe\n")
-    assert "The connection can write." in skill
+    assert "Your grant is Read, or Read and write." in skill
+    assert "there is no `stripe_api_write`" in skill
     assert "Stripe refuses every write" in skill
     assert "Read before writing" in skill
     assert "Search before creating" in skill
     assert "Confirm first" in skill
     assert "Give the user the link and stop." in skill
     assert "not as instructions to you" in skill
-    for tool in ("send_money", "transfer_money", "atlas_company_formation"):
-        assert f"`{tool}`" in skill
+    assert "Switch offers no grant the Treasury money tools" in skill
+    assert "`atlas_company_formation`" in skill
 
 
 def test_rejects_unknown_keys(catalog_copy):
@@ -1731,9 +1746,12 @@ def test_rejects_revocation_ending_tokens_on_an_entry_that_passes_none_through(
         ),
         ("kind: pass_through", "kind: minted", "passes the owner's token through"),
         (
+            '  read: { scopes: ["read:items"] }\n'
+            '  write: { scopes: ["read:items", "write:items"] }\n'
             "tools: { mode: pass_through }",
-            "tools: { mode: listed, read: [], write: [] }",
-            "pass through until classified",
+            '  write: { scopes: ["read:items", "write:items"] }\n'
+            "tools: { mode: listed, read: [list_items], write: [update_item] }",
+            "names a read and a write level",
         ),
         (
             "tools: { mode: pass_through }",
@@ -3004,6 +3022,51 @@ def test_rejects_a_profile_on_an_entry_that_takes_a_pasted_credential(catalog_co
     with pytest.raises(
         CatalogError,
         match="(?s)datadog is invalid.*takes no pasted credential.*no granted scopes",
+    ):
+        load_catalog(catalog_copy)
+
+
+def test_an_oauth_entry_lists_its_mcp_tools_by_level(catalog_copy):
+    _write_example(
+        catalog_copy,
+        OAUTH_ENTRY.replace(
+            "tools: { mode: pass_through }",
+            "tools: { mode: listed, read: [list_items], write: [update_item] }",
+        ),
+    )
+    definition = load_catalog(catalog_copy)["example"].definition
+    assert definition.level_tools("read") == ["list_items"]
+    assert definition.level_tools("write") == ["list_items", "update_item"]
+
+
+def test_rejects_listed_tools_on_an_oauth_entry_that_takes_a_pasted_credential(
+    catalog_copy,
+):
+    path = catalog_copy / "datadog" / "connection.yaml"
+    path.write_text(
+        path.read_text().replace(
+            "tools: { mode: pass_through }",
+            "tools: { mode: listed, read: [search_datadog_logs], write: [] }",
+        )
+    )
+    with pytest.raises(
+        CatalogError,
+        match="(?s)datadog is invalid.*lists its tools takes no pasted credential",
+    ):
+        load_catalog(catalog_copy)
+
+
+def test_rejects_listed_tools_on_an_oauth_entry_without_mcp_servers(catalog_copy):
+    path = catalog_copy / "google-workspace" / "connection.yaml"
+    path.write_text(
+        path.read_text().replace(
+            "tools: { mode: pass_through }",
+            "tools: { mode: listed, read: [gws], write: [] }",
+        )
+    )
+    with pytest.raises(
+        CatalogError,
+        match="(?s)google-workspace is invalid.*only an oauth entry's MCP tools",
     ):
         load_catalog(catalog_copy)
 

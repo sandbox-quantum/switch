@@ -162,6 +162,10 @@ class TestConnections:
             28800,
         )
         assert atlassian["loopback_ports"] == [39231, 39232, 39233, 39234, 39235]
+        # Stripe lists its tools by level, so its grants still name one.
+        assert (atlassian["grant_levels"], github["grant_levels"]) == (False, False)
+        assert entries["stripe"]["pass_through"] is True
+        assert entries["stripe"]["grant_levels"] is True
         # Their own connection is theirs to disconnect; there is nothing to
         # disconnect where they have none.
         assert (github["can_revoke"], monday["can_revoke"]) == (True, False)

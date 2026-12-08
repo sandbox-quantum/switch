@@ -80,6 +80,12 @@ export const serviceGrantSchema = z.object({
   access: z.enum(['read', 'write']),
   tool_mode: z.enum(['allow', 'deny']),
   tools: z.array(z.string()),
+  /**
+   * The only tools of the vendor's MCP servers the session may list and call,
+   * for a service Switch lists by level; null where the vendor's tools pass
+   * through as it lists them, and from a Switch that predates the lists.
+   */
+  listed_tools: z.array(z.string()).nullable().default(null),
   resources: z.record(z.string(), z.unknown()),
   /** Moves on every change to the grant. Absent from a Switch from before it. */
   revision: z.number().int().optional(),

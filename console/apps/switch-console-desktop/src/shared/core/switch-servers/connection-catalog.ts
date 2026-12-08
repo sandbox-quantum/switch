@@ -164,6 +164,11 @@ export const connectionCatalogEntrySchema = z.object({
    * repositories; true for GitHub connected with a pasted token.
    */
   pass_through: z.boolean(),
+  /**
+   * Whether a pass-through grant still names Read or Write: the service lists
+   * its tools by level, and a Read grant is offered only the reading ones.
+   */
+  grant_levels: z.boolean(),
   /** The longest a token handed out lives, in seconds; null when the catalog does not say. */
   token_lifetime: z.number().nullable(),
   /**
@@ -251,6 +256,7 @@ export const connectionCatalogSchema = z.object({
         github_app_slug: true,
         read_only_reason: true,
         pass_through: true,
+        grant_levels: true,
         token_lifetime: true,
         agent_access_note: true,
         loopback_ports: true,
@@ -293,6 +299,7 @@ export const serviceConnectionsSchema = z.object({
       github_app_slug: z.string().nullable().default(null),
       read_only_reason: z.string().nullable().default(null),
       pass_through: z.boolean().default(false),
+      grant_levels: z.boolean().default(false),
       token_lifetime: z.number().nullable().default(null),
       agent_access_note: z.string().nullable().default(null),
       loopback_ports: z.array(z.number().int()).nullable().default(null),

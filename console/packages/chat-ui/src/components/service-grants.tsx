@@ -1,4 +1,5 @@
 import type { GrantGitHub, GrantableService, ServiceGrant } from '../contracts/service-grants';
+import { levelLabel } from '../model/agent-connections';
 import {
   accountChangedNote,
   grantCardNote,
@@ -9,11 +10,14 @@ import {
 } from '../model/service-grants';
 import { Badge } from '../primitives/badge';
 import { Button } from '../primitives/button';
+import { SegmentedControl } from '../primitives/segmented-control';
 import { Switch } from '../primitives/switch';
 
 /**
  * A service whose agents use the owner's own token: the grant is on or off,
- * at the connection's level, and says what that means.
+ * at the connection's level, and says what that means. A service that lists
+ * its tools by level (`grant_levels`) turns on at Read, and, while on, its
+ * level can be changed.
  */
 export function OnOffGrant({
   service,
@@ -27,23 +31,49 @@ export function OnOffGrant({
   grant: ServiceGrant | null;
   agentName: string;
   busy: boolean;
-  onTurnOn: () => void;
+  /** `access` is null to turn it on at the server's default: Read where it has levels. */
+  onTurnOn: (access: 'read' | 'write' | null) => void;
   onTurnOff: () => void;
 }) {
   const stands = grantStands(grant);
   const block = onOffGrantBlock(service, stands);
+  const level = grant?.access ?? 'read';
   return (
     <div className="rounded-lg border border-border p-3">
       <div className="flex items-center gap-2">
         <span className="flex-1 text-sm font-medium">{service.name}</span>
-        <Badge variant="outline">{stands ? 'On' : 'Off'}</Badge>
+        <Badge variant="outline">
+          {!stands ? 'Off' : service.grant_levels ? levelLabel(level) : 'On'}
+        </Badge>
         <Switch
           aria-label={`${service.name} for ${agentName}`}
           checked={stands}
           disabled={busy || block?.blocksOn === true}
-          onCheckedChange={(on) => (on ? onTurnOn() : onTurnOff())}
+          onCheckedChange={(on) => (on ? onTurnOn(null) : onTurnOff())}
         />
       </div>
+      {service.grant_levels && stands && (
+        <div className="mt-2 flex flex-col gap-1">
+          <SegmentedControl
+            ariaLabel={`${service.name} level for ${agentName}`}
+            value={level}
+            onChange={(next) => {
+              if (!busy && next !== level) onTurnOn(next);
+            }}
+            options={[
+              { value: 'read', label: levelLabel('read') },
+              {
+                value: 'write',
+                label: levelLabel('write'),
+                disabled: service.read_only_reason !== null,
+              },
+            ]}
+          />
+          {service.read_only_reason !== null && (
+            <p className="text-xs text-foreground-muted">{service.read_only_reason}</p>
+          )}
+        </div>
+      )}
       {grant && (
         <p className="mt-1 text-sm text-foreground-muted">
           {stands ? grant.summary : accountChangedNote(service.name)}

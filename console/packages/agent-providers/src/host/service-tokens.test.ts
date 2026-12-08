@@ -22,6 +22,7 @@ function grant(service: string, revision: number): ServiceGrant {
     access: 'write',
     tool_mode: 'deny',
     tools: [],
+    listed_tools: null,
     resources: {},
     revision,
     skill: null,

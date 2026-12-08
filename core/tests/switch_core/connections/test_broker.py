@@ -1959,6 +1959,117 @@ class TestPassThrough:
         assert "Your Example token remains valid until" in warning
 
 
+# `example`, listing its MCP tools by level: its grants name a level.
+LISTED = OAUTH_ENTRY.replace(
+    "tools: { mode: pass_through }",
+    "tools: { mode: listed, read: [search_items], write: [update_item] }",
+)
+assert LISTED != OAUTH_ENTRY
+
+
+class TestListedPassThrough:
+    async def _granted(
+        self, pt: PassThrough, session_factory, **terms
+    ) -> tuple[ServiceGrant, dict]:
+        async with session_factory() as session:
+            agent = await session.get(Agent, pt.world.agent.id)
+            assert agent is not None
+            grant, _ = await pt.broker.set_grant(
+                session,
+                agent=agent,
+                actor_id=pt.world.owner.id,
+                service="example",
+                resources={},
+                **terms,
+            )
+        async with session_factory() as session:
+            agent = await session.get(Agent, pt.world.agent.id)
+            assert agent is not None
+            [listed] = await pt.broker.grants_for(session, agent, Principal.agent_key())
+        return grant, listed
+
+    async def test_an_unlisted_entrys_grant_passes_its_tools_through(
+        self, session_factory, tmp_path
+    ) -> None:
+        pt = await _pass_through(session_factory, tmp_path / "c", expires_in=50 * 60)
+        async with session_factory() as session:
+            agent = await session.get(Agent, pt.world.agent.id)
+            assert agent is not None
+            [grant] = await pt.broker.grants_for(session, agent, Principal.agent_key())
+        assert grant["listed_tools"] is None
+
+    async def test_a_new_grant_reads_and_is_offered_only_the_read_tools(
+        self, session_factory, tmp_path
+    ) -> None:
+        pt = await _pass_through(
+            session_factory, tmp_path / "c", expires_in=50 * 60, entry=LISTED
+        )
+        grant, listed = await self._granted(
+            pt, session_factory, access=None, tool_mode=None, tools=None
+        )
+        assert grant.access == "read"
+        assert listed["access"] == "read"
+        assert listed["listed_tools"] == ["search_items"]
+        async with session_factory() as session:
+            decided = await pt.broker.decide(
+                session, pt.world.agent.id, Principal.agent_key(), "example"
+            )
+        assert decided.access == "read"
+
+    async def test_a_write_grant_is_offered_both_levels_tools(
+        self, session_factory, tmp_path
+    ) -> None:
+        pt = await _pass_through(
+            session_factory, tmp_path / "c", expires_in=50 * 60, entry=LISTED
+        )
+        grant, listed = await self._granted(
+            pt, session_factory, access="write", tool_mode=None, tools=None
+        )
+        assert grant.access == "write"
+        assert listed["listed_tools"] == ["search_items", "update_item"]
+        _, listed = await self._granted(
+            pt, session_factory, access="write", tool_mode="deny", tools=["update_item"]
+        )
+        assert listed["listed_tools"] == ["search_items"]
+
+    async def test_a_write_grant_needs_a_write_connection(
+        self, session_factory, tmp_path
+    ) -> None:
+        pt = await _pass_through(
+            session_factory, tmp_path / "c", expires_in=50 * 60, entry=LISTED
+        )
+        async with session_factory() as session:
+            await session.execute(
+                update(ServiceConnection)
+                .where(ServiceConnection.user_id == pt.world.owner.id)
+                .values(consent="read")
+            )
+            await session.commit()
+        with pytest.raises(ServiceError) as caught:
+            await self._granted(
+                pt, session_factory, access="write", tool_mode=None, tools=None
+            )
+        assert caught.value.status_code == 422
+        assert "allows only reading" in caught.value.message
+
+    async def test_a_tool_of_neither_level_cannot_be_granted(
+        self, session_factory, tmp_path
+    ) -> None:
+        pt = await _pass_through(
+            session_factory, tmp_path / "c", expires_in=50 * 60, entry=LISTED
+        )
+        with pytest.raises(ServiceError) as caught:
+            await self._granted(
+                pt,
+                session_factory,
+                access="read",
+                tool_mode="allow",
+                tools=["update_item"],
+            )
+        assert caught.value.status_code == 422
+        assert "Not read tools of Example: update_item." in caught.value.message
+
+
 async def _reconnect(
     pt: PassThrough, session_factory, *, account_id: str
 ) -> str | None:

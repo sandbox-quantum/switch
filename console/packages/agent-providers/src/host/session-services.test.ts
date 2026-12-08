@@ -16,6 +16,7 @@ const grant = (service: string, overrides: Partial<ServiceGrant> = {}): ServiceG
   access: 'read',
   tool_mode: 'allow',
   tools: [],
+  listed_tools: null,
   resources: {},
   revision: 1,
   skill: { name: service, content: `# ${service}` },
@@ -43,6 +44,14 @@ describe('the shape of a session’s grants', () => {
       revision: 2,
     });
     expect(servicesShape({ grants: [widened], unavailable: null })).toBe(before);
+  });
+
+  it('follows the tools a listed service’s level offers', () => {
+    const read = grant('stripe', { access: 'read', listed_tools: ['search'] });
+    const write = grant('stripe', { access: 'write', listed_tools: ['write', 'search'] });
+    const shape = (g: ServiceGrant) => servicesShape({ grants: [g], unavailable: null });
+    expect(shape(write)).not.toBe(shape(read));
+    expect(shape(grant('stripe', { listed_tools: ['search', 'write'] }))).toBe(shape(write));
   });
 
   it('follows which tools may be called, whatever order the grants come in', () => {

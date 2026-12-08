@@ -211,6 +211,15 @@ async def list_service_connections(
                     and definition.token.kind == "pass_through"
                 )
                 or (connection is not None and connection.method != "oauth"),
+                # A pass-through grant that still names Read or Write: the
+                # entry lists its MCP tools by level, and the session host
+                # offers a grant only its level's.
+                "grant_levels": (
+                    definition.tools is not None
+                    and definition.tools.mode == "listed"
+                    and definition.mcp is not None
+                    and (connection is None or connection.method == "oauth")
+                ),
                 "token_lifetime": (
                     None if definition.token is None else definition.token.max_lifetime
                 ),

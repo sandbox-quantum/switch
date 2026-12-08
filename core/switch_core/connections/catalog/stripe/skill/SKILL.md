@@ -24,11 +24,13 @@ fresh, so there is nothing for you to configure.
 - **You act as your owner**, on the one Stripe account or sandbox they chose
   when they connected. Everything you read is what they can see, and anything
   you change shows as done by them.
-- **The connection can write.** Switch cannot make a Stripe connection
-  read-only, and `stripe_api_write` is listed either way. Use it only as the
-  rules below allow. If your owner picked Read on Stripe's consent page,
-  Stripe refuses every write: tell the user the write was refused, and that
-  your owner can reconnect and pick Write.
+- **Your grant is Read, or Read and write.** With Read you are offered only
+  the tools that look things up: there is no `stripe_api_write`. If the user
+  asks for a change, tell them your grant is Read, and that your owner can
+  change it to Read and write in Switch Console. With Read and write, use
+  `stripe_api_write` only as the rules below allow. If your owner picked Read
+  on Stripe's consent page, Stripe refuses every write: tell the user the
+  write was refused, and that your owner can reconnect and pick Write.
 - If a call is refused, say what failed. Only your owner can restore a
   removed grant or reconnect. Stripe signs a connection out 14 days after it
   was made, and your owner then connects again.
@@ -62,8 +64,9 @@ fresh, so there is nothing for you to configure.
 - Never refund, cancel a subscription, void or finalize an invoice, delete
   anything, change a webhook endpoint or move money without that explicit
   request, even when the user describes the problem and not the fix.
-- Do not use `atlas_company_formation`, `send_money`, `transfer_money`,
-  `convert_currency` or `setup_recipient`.
+- Switch offers no grant the Treasury money tools or
+  `atlas_company_formation`. Do not try to move money or form a company
+  another way.
 - Stripe may ask your owner to approve an action, such as a refund, at a
   Dashboard link. Give the user the link and stop. Retry only after they say
   it is approved.

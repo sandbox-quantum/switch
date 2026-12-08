@@ -431,6 +431,7 @@ describe('the skills of the agent’s service grants', () => {
     access: 'read' as const,
     tool_mode: 'allow' as const,
     tools: [],
+    listed_tools: null,
     resources: {},
     skill: GITHUB_SKILL,
     mcp_servers: [],

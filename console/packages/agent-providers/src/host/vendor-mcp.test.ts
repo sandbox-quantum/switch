@@ -35,6 +35,7 @@ function grant(
     access: 'write',
     tool_mode: 'deny',
     tools: [],
+    listed_tools: null,
     resources: {},
     skill: null,
     mcp_servers: mcp.map((server) => ({ headers: BEARER, ...server })),
@@ -143,6 +144,42 @@ describe('a granted vendor’s MCP servers', () => {
       { type: 'service-token', service: 'example', rejected: null },
     ]);
     expect(seen.length).toBeGreaterThan(0);
+  });
+
+  it('offers only the listed tools, and refuses any other without calling the vendor', async () => {
+    const calls: string[] = [];
+    const server = await serveMcpOverHttp(GOOD, {
+      listTools: async () => [
+        { name: 'search_items', description: 'Search.', inputSchema: { type: 'object' } },
+        { name: 'update_item', description: 'Update.', inputSchema: { type: 'object' } },
+      ],
+      callTool: async (name) => {
+        calls.push(name);
+        return { content: [{ type: 'text', text: 'done' }] };
+      },
+    });
+    servers.push(server);
+    const vendors = await started(
+      [
+        {
+          ...grant('example', [{ name: 'example', url: VENDOR_URL }]),
+          access: 'read',
+          listed_tools: ['search_items'],
+        },
+      ],
+      [token(GOOD), token(GOOD)],
+      routedTo(server.url, [])
+    );
+    const tool = await client(vendors.specs.example!);
+    expect((await tool.listTools()).tools.map((t) => t.name)).toEqual(['search_items']);
+    const refused = await tool.callTool({ name: 'update_item', arguments: {} });
+    expect(refused.isError).toBe(true);
+    expect(JSON.stringify(refused.content)).toContain(
+      "update_item is not one of the example tools this agent's grant offers"
+    );
+    await tool.callTool({ name: 'search_items', arguments: {} });
+    expect(calls).toEqual(['search_items']);
+    expect(vendors.asked).toHaveLength(2);
   });
 
   it('never gives the coding tool the vendor’s token, and redacts it', async () => {

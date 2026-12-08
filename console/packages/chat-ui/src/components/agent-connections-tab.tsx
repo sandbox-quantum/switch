@@ -238,7 +238,7 @@ export function AgentConnectionsTab({
               grant={opened.grant}
               agentName={label}
               busy={change.isPending}
-              onTurnOn={() => set(opened.slug, null, {})}
+              onTurnOn={(access) => set(opened.slug, access, {})}
               onTurnOff={() => remove(opened.slug)}
             />
           )}

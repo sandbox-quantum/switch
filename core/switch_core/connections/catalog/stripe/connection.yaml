@@ -61,12 +61,32 @@ access:
   # consent page, yet the token says `mcp` in both cases, and a Read sign-in
   # still lists stripe_api_write; Stripe then refuses each write with 403
   # insufficient_scope (measured 2026-12-07). Switch cannot tell the two
-  # apart, so the entry has a write level only and no Stripe connection is
-  # shown as read-only.
+  # apart, so every connection is recorded as write, and the level is each
+  # grant's: a read grant is offered only the read tools below.
   # A new account or sandbox has MCP access switched off. An administrator
   # turns on "Allow MCP access through OAuth" under Settings, Team and
   # security, MCP and CLI access, once for live mode and once per sandbox
   # (seen 2026-12-06).
+  read:
+    scopes: [mcp]
   write:
     scopes: [mcp]
-tools: { mode: pass_through }
+tools:
+  # Per https://docs.stripe.com/mcp#tools. A tool on neither list is offered
+  # to no grant: the Treasury money tools (send_money, transfer_money,
+  # convert_currency, setup_recipient) and atlas_company_formation, and any
+  # tool Stripe adds until it is listed here.
+  mode: listed
+  read:
+    - list_available_accounts_or_orgs
+    - get_stripe_account_info
+    - get_balance_summary
+    - stripe_api_search
+    - stripe_api_details
+    - stripe_api_read
+    - stripe_analytics
+    - search_stripe_documentation
+    - stripe_implementation_planner
+  write:
+    - stripe_api_write
+    - send_stripe_feedback
