@@ -923,6 +923,16 @@ class SwitchConfig(BaseSettings):
     # separately by email domain whether or not this is set.
     telemetry_internal: bool = False
 
+    # Workspaces whose events are never sent, by name: a JSON list of
+    # shell-style patterns, matched whatever the case
+    # (`["prod-loadtest-*"]`). For a load test on a live deployment, whose
+    # thousands of agents and messages are nobody's usage and whose message
+    # events carry nothing to take them out by afterwards. The daily counts
+    # leave these workspaces out too. Anyone who can rename a workspace can
+    # name it to match, so pick a pattern customers would not
+    # (`telemetry/excluded.py`). Empty leaves nothing out.
+    telemetry_excluded_workspaces: list[str] = []
+
     # Whether agents and people may be drawn by outside avatar services. An
     # agent with no icon of its own wears a face from api.dicebear.com seeded
     # with its name, and a person relayed from another platform a lettered

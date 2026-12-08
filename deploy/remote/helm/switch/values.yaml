@@ -448,6 +448,11 @@ switchCore:
     # Whether this is one of Flint's own deployments, so staff usage can be
     # told from adoption. Leave it false on any other deployment.
     internal: false
+    # Workspaces whose events are never sent, by name: shell-style patterns,
+    # matched whatever the case, such as ["prod-loadtest-*"]. For a load test
+    # on a live deployment. Anyone who can rename a workspace can name it to
+    # match, so pick a pattern customers would not. Empty leaves nothing out.
+    excludedWorkspaces: []
 
   # Agents and people drawn by outside avatar services. An agent with no icon
   # of its own wears a face from api.dicebear.com seeded with its name, and a

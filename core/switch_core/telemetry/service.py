@@ -38,6 +38,7 @@ from switch_core.telemetry.deployment import (
     settle_superseded_milestones,
     take_claim,
 )
+from switch_core.telemetry.excluded import ExcludedWorkspaces
 from switch_core.telemetry.pseudonyms import PersonIds, Pseudonyms
 from switch_core.telemetry.sink import TelemetryRecord, TelemetrySink
 from switch_core.telemetry.web_catalogue import (
@@ -45,6 +46,7 @@ from switch_core.telemetry.web_catalogue import (
     validate_web,
     web_wire_name,
 )
+from switch_core.tenant_context import current_tenant_id, tenant_scope
 
 logger = logging.getLogger(__name__)
 
@@ -73,8 +75,11 @@ class TelemetryService:
         session_factory: async_sessionmaker[AsyncSession] | None = None,
         installed_at: datetime | None = None,
         enabled_since: datetime | None = None,
+        excluded: ExcludedWorkspaces | None = None,
     ) -> None:
         self._sink = sink
+        # The workspaces whose events are never sent (`telemetry/excluded.py`).
+        self._excluded = excluded
         self._enabled = enabled
         self._deployment_kind = deployment_kind
         self._pseudonyms = pseudonyms
@@ -103,6 +108,12 @@ class TelemetryService:
     @property
     def enabled(self) -> bool:
         return self._enabled
+
+    @property
+    def excluded(self) -> ExcludedWorkspaces | None:
+        """The workspaces left out of telemetry, for what counts workspaces
+        itself (the daily snapshot) rather than emitting from inside one."""
+        return self._excluded
 
     @property
     def installed_at(self) -> datetime | None:
@@ -200,24 +211,30 @@ class TelemetryService:
     ) -> None:
         if not self._enabled:
             return
-        self._dispatch(
-            TelemetryRecord(
-                name=wire,
-                properties={
-                    **{
-                        name: value
-                        for name, value in properties.items()
-                        if value is not None
-                    },
-                    DEPLOYMENT_KIND_PROPERTY: self._deployment_kind,
-                    SOURCE_PROPERTY: attribution.source,
+        record = TelemetryRecord(
+            name=wire,
+            properties={
+                **{
+                    name: value
+                    for name, value in properties.items()
+                    if value is not None
                 },
-                identity=self._pseudonyms.attributes(
-                    attribution.person, attribution.chat_account
-                ),
-                resource=dict(self._resource),
-                timestamp_ns=timestamp_ns,
-            )
+                DEPLOYMENT_KIND_PROPERTY: self._deployment_kind,
+                SOURCE_PROPERTY: attribution.source,
+            },
+            identity=self._pseudonyms.attributes(
+                attribution.person, attribution.chat_account
+            ),
+            resource=dict(self._resource),
+            timestamp_ns=timestamp_ns,
+        )
+        if self._excluded is None:
+            self._dispatch(record)
+            return
+        # The workspace this task is working in. An event of no workspace
+        # (the daily snapshot, a deployment's milestones) is always sent.
+        self._excluded.send_unless_excluded(
+            current_tenant_id(), lambda: self._dispatch(record)
         )
 
     async def settle_superseded_milestones(self) -> None:
@@ -416,6 +433,9 @@ def emit_after_commit(
     # Taken now, while the request that made the change is still the task
     # running: the commit can be a caller's further up, in a task of its own.
     attribution = current_attribution()
+    # And the workspace with it, which the commit's task may not have bound:
+    # an excluded workspace's event is left out wherever it is reported from.
+    workspace = current_tenant_id()
     sync = session.sync_session
     committed = False
     decided = False
@@ -437,7 +457,11 @@ def emit_after_commit(
             return
         decided = True
         if committed:
-            emit_safely_as(telemetry, event, attribution, properties)
+            if workspace is None:
+                emit_safely_as(telemetry, event, attribution, properties)
+            else:
+                with tenant_scope(workspace):
+                    emit_safely_as(telemetry, event, attribution, properties)
 
     sa_event.listen(sync, "after_commit", on_commit)
     sa_event.listen(sync, "after_transaction_end", on_end)

@@ -106,6 +106,30 @@ even `prod`:
 the reporting process runs, not anything inside the deployment, so it is not
 an identifier in the sense of the rule above.
 
+### Load tests
+
+A load test on a live deployment makes thousands of agents and messages that
+are nobody's usage, and the message events carry no identifier to take them
+out by afterwards. `TELEMETRY_EXCLUDED_WORKSPACES` (Helm
+`switchCore.telemetry.excludedWorkspaces`) names the workspaces whose events
+are never sent: a JSON list of shell-style patterns matched against a
+workspace's name, whatever its case, such as `["prod-loadtest-*"]`. It is empty
+by default.
+
+- An event is left out when the server is working in such a workspace as it
+  reports it: what its people and agents do there, its messages, and what is
+  reported once a change there commits.
+- The daily snapshot, the period counts and `room_became_active` leave those
+  workspaces out of their sums.
+- An event that belongs to no workspace is always sent: the snapshot itself,
+  a deployment's milestones, and what Switch Console and the dashboard report
+  for themselves.
+- A workspace's name is read on its first event and again every five minutes,
+  so one renamed to or from a pattern is taken up within that long.
+
+Anyone who can rename a workspace can name it to match, so use a pattern
+customers would not pick.
+
 ### Internal usage
 
 Staff use the product too, and their usage is real but is not adoption. Three

@@ -55,6 +55,16 @@ version of their own to them without also giving them a release of their own.
 ### [0.33.0] - 2026-12-08
 
 #### Added
+- **Leave a load test's workspaces out of product telemetry.**
+  `TELEMETRY_EXCLUDED_WORKSPACES` (Helm
+  `switchCore.telemetry.excludedWorkspaces`) takes a JSON list of patterns
+  matched against a workspace's name, whatever its case, such as
+  `["prod-loadtest-*"]`. No event is sent for what happens in such a
+  workspace, its messages included, and the daily snapshot and period counts
+  leave it out. Empty by default, which leaves nothing out. A name is read on
+  a workspace's first event and again every five minutes. Anyone who can
+  rename a workspace can name it to match, so pick a pattern customers would
+  not.
 - **New connectors: monday.com, Amplitude and Pendo.** monday.com and
   Amplitude join the connector catalogue, and Pendo connects through its
   official MCP server — agents can use them once a workspace sets them up.
