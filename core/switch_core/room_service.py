@@ -537,6 +537,8 @@ class RoomService:
         whom. The people it was made for were not there to see it made, so
         this is asked once they are all in it: someone who joins after the
         line starts reading past it."""
+        if room.bridge_id is not None:
+            return
         async with tenant_session(self._session_factory, room.tenant_id) as session:
             creator = await self._agent_store.get(session, creator_agent_id)
             agents = [
@@ -681,9 +683,11 @@ class RoomService:
                 result.append(child.id)
         return result
 
-    async def _shown_names(self, agent_ids: Collection[str]) -> list[str]:
+    async def _shown_names(
+        self, tenant_id: str, agent_ids: Collection[str]
+    ) -> list[str]:
         """The agents as people are shown them: by display name, else name."""
-        async with self._session_factory() as session:
+        async with tenant_session(self._session_factory, tenant_id) as session:
             agents = [await self._agent_store.get(session, i) for i in agent_ids]
         return [a.display_name or a.name for a in agents if a is not None]
 
@@ -2150,7 +2154,10 @@ class RoomService:
         logger.info("Added %d agents to room %s", len(agent_ids), room_id)
         await self.room_agents_changed(room.tenant_id, [room.id])
         self.room_changed(room.tenant_id, room.id)
-        await self.tell_added(room, await self._shown_names(inserted))
+        if room.bridge_id is None:
+            await self.tell_added(
+                room, await self._shown_names(room.tenant_id, inserted)
+            )
 
         if inserted:
             emit_safely(

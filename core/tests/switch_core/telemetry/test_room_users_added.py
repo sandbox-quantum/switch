@@ -129,7 +129,11 @@ async def test_a_room_no_messaging_app_carries_takes_workspace_members(
     ]
 
     chats.join_people.assert_awaited_once_with(
-        tenant_id, room_id, user_names=["ann@example.com", "nobody"], user_ids=[]
+        tenant_id,
+        room_id,
+        user_names=["ann@example.com", "nobody"],
+        user_ids=[],
+        announce=True,
     )
 
 
