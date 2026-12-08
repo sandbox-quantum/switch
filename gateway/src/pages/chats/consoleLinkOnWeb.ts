@@ -19,7 +19,7 @@ const WEB_PAGES: Record<ConsolePage, (id: string, tab: string | null) => string 
   "agents/new": () => "/agents",
   agent: (id, tab) => (tab === "chats" ? `/chats/agents/${id}` : `/agents/${id}`),
   buddy: () => "/chats",
-  rooms: () => "/chats?tab=rooms",
+  rooms: () => "/rooms",
   room: (id) => `/chats/rooms/${id}`,
   chat: (id) => `/chats/${id}`,
   templates: () => "/templates",

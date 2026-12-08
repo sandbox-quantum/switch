@@ -1,2 +1,2 @@
-/** Where the person's room list is: Chats' Rooms tab. */
-export const ROOMS_LIST_PATH = "/chats?tab=rooms";
+/** Where the workspace's room list lives. */
+export const ROOMS_LIST_PATH = "/rooms";
