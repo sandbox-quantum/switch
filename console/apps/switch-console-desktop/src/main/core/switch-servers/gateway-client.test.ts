@@ -592,6 +592,7 @@ describe('room creation', () => {
         homeUrl: 'mattermost://chat.example.com/switch',
         channelCreationSupported: true,
         canCreateChannels: true,
+        channelCreationBlocker: null,
         directorySearchSupported: true,
         directorySearchHint: 'Your name, handle or email',
         attention: null,
@@ -618,6 +619,7 @@ describe('room creation', () => {
         // where every bridge could create a channel.
         channelCreationSupported: true,
         canCreateChannels: true,
+        channelCreationBlocker: null,
         directorySearchSupported: true,
         directorySearchHint: 'Your name or handle',
         attention: null,

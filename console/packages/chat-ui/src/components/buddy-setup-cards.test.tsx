@@ -13,6 +13,8 @@ const DISCORD: RemoteBridge = {
   displayName: 'Acme Discord',
   status: 'active',
   directorySearchSupported: true,
+  channelCreationBlocker: null,
+  teamPlacementSupported: false,
 };
 
 const CHANNEL = { roomId: 'r2', name: 'dm' } as unknown as ChatSummary;

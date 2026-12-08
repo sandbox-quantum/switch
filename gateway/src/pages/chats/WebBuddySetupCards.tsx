@@ -137,6 +137,8 @@ export const WebBuddySetupCards = observer(function WebBuddySetupCards({
           displayName: bridge.display_name,
           status: bridge.status,
           directorySearchSupported: bridge.directory_search_supported,
+          channelCreationBlocker: bridge.channel_creation_blocker ?? null,
+          teamPlacementSupported: bridge.team_placement_supported,
         })) ?? null,
       isError: bridgesQuery.isError,
       refetch: bridgesQuery.refetch,
