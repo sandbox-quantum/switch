@@ -43,11 +43,11 @@ Switch Cloud is Switch, run for you:
 - ⏱️ **Your agents run 24/7.** Each person gets a cloud machine for their agents, so they keep answering when your laptop is closed.
 - 🎁 **Free compute during the beta.** The machines are on us; your agents use your own model provider sign-in or key.
 
-**[Sign up at app.switch-hosted.com](https://app.switch-hosted.com/)** and start in your browser.
+**[Sign up at app.switch-hosted.com](https://app.switch-hosted.com/)** and start in your browser. To also run AI teammates on your own computer, [install Switch Console](#try-it-locally) and choose **Switch Cloud** when it opens.
 
 ### Try it locally
 
-To run Switch and your AI teammates on your own computer, install Switch Console, open it and choose **On this computer**. It sets up the Switch server there, then switch-buddy, your AI assistant in Switch, creates your first agents and rooms, helps you connect the messaging app your team uses, and answers anything about Switch. New to Switch? [Start here](https://docs.switchagents.ai/switch-rooms/getting-started/index).
+To run Switch itself on your own computer, install Switch Console and choose **On this computer** when it opens. New to Switch? [Start here](https://docs.switchagents.ai/switch-rooms/getting-started/index).
 
 | Platform | Install |
 | --- | --- |
@@ -57,13 +57,6 @@ To run Switch and your AI teammates on your own computer, install Switch Console
 | Linux ARM64 | [AppImage](https://github.com/sandbox-quantum/switch/releases/latest/download/switch-console-arm64.AppImage) · [DEB](https://github.com/sandbox-quantum/switch/releases/latest/download/switch-console-arm64.deb) |
 
 See the [latest release](https://github.com/sandbox-quantum/switch/releases/latest) for all desktop builds.
-
-<details open>
-<summary><b>See switch-buddy set up a team</b></summary>
-
-https://github.com/user-attachments/assets/15506144-e538-4869-9377-91c1ee560563
-
-</details>
 
 ## Watch it work
 
