@@ -455,6 +455,14 @@ version of their own to them without also giving them a release of their own.
   serves the new link.
 
 #### Changed
+- **An agent invites people when its owner asks, whoever else may talk to
+  it.** `invite_to_workspace` now checks who asked: the messages the agent's
+  turn under way answers (the calling session's, or every turn in the calling
+  room for an agent its controller runs) must all be its owner's own. A
+  request that includes anyone else's message is refused, even from someone
+  the owner lets address the agent. Where that can't be told (no session or
+  room named, no turn reported), the old rule still applies: refused for an
+  agent others may address.
 - **Adding a device is two short steps.** The dashboard's Add a device dialog
   first asks for the device's name and description, then shows the one command
   to paste in a terminal on it, with what it needs in a line. The command for
