@@ -24,6 +24,7 @@ from pydantic.json_schema import SkipJsonSchema
 from switch_core.bridges.agent.commands import COMMANDS_BY_NAME
 from switch_core.bridges.collaboration.adapter import (
     AgentIdentity,
+    CardRefused,
     CardRejectedError,
     ChannelNotBindable,
     ConfigEditRefused,
@@ -250,6 +251,35 @@ def _settled(activity: dict[str, Any], line: str) -> dict[str, Any]:
             card_attachment(settle_card(activity["attachments"][0]["content"], line))
         ],
     }
+
+
+def _card_refused(error: BotConnectorRefused) -> CardRejectedError:
+    """What the caller is told when a card was refused: by Teams, with the
+    status it answered and Microsoft's own code for why where its error body
+    names one, or by the size check before it was sent."""
+    if error.status is None:
+        return CardRejectedError(str(error))
+    code = _error_code(str(error))
+    return CardRefused(
+        f"Teams refused the card ({error.status}{f' {code}' if code else ''}): {error}",
+        status=error.status,
+        code=code,
+    )
+
+
+def _error_code(detail: str) -> str | None:
+    """The `error.code` of the Bot Framework error body a connector failure's
+    message ends with, or None where it carries none."""
+    start = detail.find("{")
+    if start == -1:
+        return None
+    try:
+        body = json.loads(detail[start:])
+    except ValueError:
+        return None
+    error = body.get("error") if isinstance(body, dict) else None
+    code = error.get("code") if isinstance(error, dict) else None
+    return code if isinstance(code, str) and code else None
 
 
 def _invoke_error(status: int, code: str, message: str) -> dict[str, Any]:
@@ -2118,14 +2148,14 @@ class TeamsAdapter(PlatformAdapter):
             try:
                 checked_payload("A card", _settled(activity, widest))
             except BotConnectorRefused as error:
-                raise CardRejectedError(str(error)) from error
+                raise _card_refused(error) from error
         thread_root_id = await self._post_to_answer_in(channel_id, thread_root_id)
         try:
             msg_id = await self._relay(
                 self._connector, channel_id, thread_root_id, activity
             )
         except BotConnectorRefused as error:
-            raise CardRejectedError(str(error)) from error
+            raise _card_refused(error) from error
         except BotConnectorError:
             logger.error(
                 "Teams did not confirm the card in %s; it may have been posted, so "

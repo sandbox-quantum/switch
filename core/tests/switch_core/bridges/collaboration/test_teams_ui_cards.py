@@ -8,10 +8,11 @@ import logging
 from datetime import UTC, datetime
 from typing import Any
 
+import httpx
 import pytest
 
 from switch_core.bridges.agent.agent_change_requests import again_card, notice_card
-from switch_core.bridges.collaboration.adapter import CardRejectedError
+from switch_core.bridges.collaboration.adapter import CardRefused, CardRejectedError
 from switch_core.bridges.collaboration.models import InboundInteraction
 from switch_core.bridges.collaboration.teams.adapter import TeamsAdapter
 from switch_core.bridges.collaboration.teams.cards import (
@@ -19,6 +20,7 @@ from switch_core.bridges.collaboration.teams.cards import (
     ui_spec_elements,
 )
 from switch_core.bridges.collaboration.teams.connector import (
+    BotConnectorClient,
     BotConnectorRefused,
     BotConnectorThrottled,
     BotConnectorUnavailable,
@@ -27,6 +29,7 @@ from switch_core.bridges.collaboration.teams.connector import (
 from switch_core.ui_spec import UISpec, answerer_name, parse_ui_spec
 
 from .test_teams_card_buttons import PRESS_TAKEN
+from .test_teams_clients import _FakeTokens
 from .test_teams_sdk_only import AGENT, CHANNEL, ROOT, SERVICE_URL, _Connector, _teams
 
 CONVERSATION = f"{CHANNEL};messageid={ROOT}"
@@ -270,6 +273,54 @@ async def test_a_refused_card_raises_so_the_body_is_posted_instead() -> None:
         await adapter.send_ui_message(
             CHANNEL, AGENT, FULL, "body", ROOT, room_wide_mention=False
         )
+
+
+@pytest.mark.parametrize(
+    ("status", "body", "code"),
+    [
+        # The Bot Framework's ErrorResponse: {"error": {"code", "message"}}.
+        (
+            400,
+            {"error": {"code": "BadArgument", "message": "Unknown element type"}},
+            "BadArgument",
+        ),
+        (
+            413,
+            {"error": {"code": "MessageSizeTooBig", "message": "Too large"}},
+            "MessageSizeTooBig",
+        ),
+        (400, "Bad Request", None),
+    ],
+)
+async def test_a_card_teams_refuses_says_with_what_status_and_code(
+    status: int, body: Any, code: str | None
+) -> None:
+    """From the connector's own answer, so the caller can say why the card
+    was not shown."""
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        if isinstance(body, dict):
+            return httpx.Response(status, json=body)
+        return httpx.Response(status, text=body)
+
+    adapter, _ = _teams()
+    adapter._connector = BotConnectorClient(
+        tokens=_FakeTokens(),  # type: ignore[arg-type]
+        http=httpx.AsyncClient(transport=httpx.MockTransport(answer)),
+        allowed_hosts=None,
+        on_bot_disabled=lambda: None,
+    )
+
+    with pytest.raises(CardRefused) as refused:
+        await adapter.send_ui_message(
+            CHANNEL, AGENT, FULL, "body", ROOT, room_wide_mention=False
+        )
+
+    assert isinstance(refused.value, CardRejectedError)
+    assert (refused.value.status, refused.value.code) == (status, code)
+    assert str(refused.value).startswith(
+        f"Teams refused the card ({status}{f' {code}' if code else ''}): "
+    )
 
 
 async def test_an_unknown_outcome_is_not_raised_so_nothing_posts_twice() -> None:
