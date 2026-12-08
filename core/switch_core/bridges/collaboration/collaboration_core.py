@@ -6415,13 +6415,16 @@ class CollaborationCore:
         if agent_id is not None:
             extra[RELAY_FAILED_ABOUT_KEY] = agent_id
         try:
-            posted = await admin.send_admin(
-                transport_room_id,
-                body,
-                message_type=AdminMessageType.RELAY_FAILED,
-                thread_root_id=event.thread_root_id or about_event_id,
-                extra_content=extra,
-            )
+            # Bound here as well: a multi-file post given up on is relayed
+            # from a timer, outside the room's own scope.
+            with tenant_scope(tenant_id):
+                posted = await admin.send_admin(
+                    transport_room_id,
+                    body,
+                    message_type=AdminMessageType.RELAY_FAILED,
+                    thread_root_id=event.thread_root_id or about_event_id,
+                    extra_content=extra,
+                )
         except Exception:
             logger.error(
                 "[BRIDGE-OUT] could not tell room %s that %s did not reach "
