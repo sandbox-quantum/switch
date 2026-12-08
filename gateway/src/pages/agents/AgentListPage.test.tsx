@@ -746,9 +746,11 @@ describe("AgentListPage", () => {
       expect(await within(dialog).findByText("Runs on your Switch Cloud device.")).toBeTruthy();
       expect(within(dialog).getByRole("link", { name: "Switch Console" })).toBeTruthy();
       fireEvent.click(within(dialog).getByRole("button", { name: "the CLI" }));
-      // New agent closes, and Add device opens in its place.
+      // New agent closes, and Add device opens in its place, on its naming
+      // step; the code comes with the command, on the next.
       await waitFor(() => expect(screen.queryByText("New agent")).toBeNull());
-      expect(await screen.findByRole("heading", { name: "Add a device" })).toBeTruthy();
+      expect(await screen.findByRole("heading", { name: /^Add a device/ })).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "Continue" }));
       expect(await screen.findByText("ABCD-1234")).toBeTruthy();
       expect(calls).toContainEqual({ method: "POST", path: "/management/enrollment-codes" });
     });
