@@ -64,4 +64,10 @@ describe("the dashboard's page for a Switch Console link", () => {
     expect(screen.getByText("This link suggests letting nobody talk to the agent.")).toBeTruthy();
     expect(screen.queryByText(/landed on/)).toBeNull();
   });
+
+  it("says a bare address names no page", () => {
+    openAt("/open/");
+    expect(screen.getByText("Could not open that link")).toBeTruthy();
+    expect(screen.getByText("It doesn't name a Switch page.")).toBeTruthy();
+  });
 });

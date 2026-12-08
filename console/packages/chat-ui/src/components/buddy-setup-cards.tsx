@@ -268,7 +268,10 @@ export function BuddySetupCards<B extends RemoteBridge>({
   // A hand-off that failed again as it was resumed says why: on Teams, say,
   // that Switch is in no team the person is in.
   const resumeFailure = resumeQueries.find(
-    (query) => query.isError && services.refusalOf(query.error) === null
+    (query, index) =>
+      resumeBridges[index]?.type === platform &&
+      query.isError &&
+      services.refusalOf(query.error) === null
   );
   const unknownReason = resumeFailure
     ? services.failureText(resumeFailure.error, 'Switch did not answer.')

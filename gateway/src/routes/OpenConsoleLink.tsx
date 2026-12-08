@@ -23,14 +23,15 @@ export function consoleLinkAt(pathname: string, search: string): string {
 export function OpenConsoleLink() {
   const { pathname, search } = useLocation();
   const link = consoleLinkAt(pathname, search);
-  const target = webLinkTarget(link);
-  if (target.kind === "page") return <Navigate replace to={target.path} />;
-  if (target.kind === "console-only") return <InConsoleOnly link={link} />;
+  // A bare `/open` names no page, which is not the same as naming a wrong one.
+  const target = pathname.length > PREFIX.length ? webLinkTarget(link) : null;
+  if (target?.kind === "page") return <Navigate replace to={target.path} />;
+  if (target?.kind === "console-only") return <InConsoleOnly link={link} />;
   return (
     <Stack spacing={2} sx={{ maxWidth: 560 }}>
       <Typography variant="h5">Could not open that link</Typography>
       <Typography>
-        {target.kind === "unreadable" ? target.reason : "It doesn't name a Switch page."}
+        {target?.kind === "unreadable" ? target.reason : "It doesn't name a Switch page."}
       </Typography>
       <div>
         <Button component={RouterLink} to="/" variant="outlined">
