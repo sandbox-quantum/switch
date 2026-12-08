@@ -1,4 +1,4 @@
-import { Ellipsis, Square, SquareCheck } from "lucide-react";
+import { Ellipsis } from "lucide-react";
 import {
   Alert,
   Box,
@@ -47,6 +47,7 @@ import {
   usedBy,
 } from "./connectorApps";
 import RemoveDialog from "./RemoveDialog";
+import { StepCard, StepCards } from "./StepCards";
 import { useConnectorAppScope } from "./scope";
 import SetupDialog, { type SetupMode } from "./SetupDialog";
 import UpdateSecretDialog from "./UpdateSecretDialog";
@@ -103,37 +104,44 @@ function ManageHereDialog({
     }
   };
 
+  const firstOpen = items.findIndex((item) => !item.done);
   return (
     <Dialog open={open} onClose={onClose} fullWidth maxWidth="sm">
-      <DialogTitle>Manage {app.name} here instead</DialogTitle>
+      <DialogTitle>Move {app.name} into Switch</DialogTitle>
       <DialogContent>
-        <Stack spacing={1.5}>
-          {items.map((item, index) => (
-            <Stack key={item.text} direction="row" spacing={1} alignItems="flex-start">
-              {item.done ? (
-                <SquareCheck role="img" aria-label="Done" size={18} style={{ color: "var(--mui-palette-success-main)" }} />
-              ) : (
-                <Square role="img" aria-label="To do" size={18} />
-              )}
-              <Box sx={{ flexGrow: 1 }}>
-                <Typography variant="body2">{item.text}</Typography>
-                {index === 0 && !item.done && (
-                  <Button
-                    size="small"
-                    variant="outlined"
-                    sx={{ mt: 0.5 }}
-                    disabled={busy}
-                    onClick={() => void copy()}
-                  >
-                    Copy into Switch
-                  </Button>
-                )}
-              </Box>
-            </Stack>
-          ))}
-          <Typography variant="body2" color="text.secondary">
-            Nobody needs to reconnect: Switch keeps using the same app.
+        <Stack spacing={2}>
+          <Typography variant="body2">
+            It&apos;s the same app, kept in Switch instead of the configuration, so nobody is
+            disconnected while you move it.
           </Typography>
+          <StepCards>
+            {items.map((item, index) => (
+              <StepCard
+                key={item.title}
+                number={index + 1}
+                title={item.title}
+                state={item.done ? "done" : index === firstOpen ? "current" : "later"}
+                tag={item.onServer ? "Outside Switch" : null}
+              >
+                <Typography variant="body2" color="text.secondary">
+                  {item.text}
+                </Typography>
+                {index === 0 && !item.done && (
+                  <Box>
+                    <Button
+                      size="small"
+                      variant="contained"
+                      disabled={busy}
+                      onClick={() => void copy()}
+                      startIcon={busy ? <CircularProgress size={14} /> : undefined}
+                    >
+                      Copy into Switch
+                    </Button>
+                  </Box>
+                )}
+              </StepCard>
+            ))}
+          </StepCards>
           {error && <Alert severity="error">{error}</Alert>}
         </Stack>
       </DialogContent>

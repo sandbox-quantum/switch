@@ -507,7 +507,7 @@ describe("ConnectorAppsPage", () => {
         "From GOOGLE_WORKSPACE_CLIENT_CONFIG_PATH. Change it there, or remove it to manage it here.",
       ),
     ).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Manage it here instead" }));
+    fireEvent.click(screen.getByRole("button", { name: "Move into Switch" }));
     expect(screen.getAllByLabelText("To do")).toHaveLength(3);
     fireEvent.click(screen.getByRole("button", { name: "Copy into Switch" }));
     await waitFor(() => expect(screen.getAllByLabelText("Done")).toHaveLength(1));

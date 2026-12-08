@@ -1,4 +1,4 @@
-import { Copy } from "lucide-react";
+import { Copy, ExternalLink } from "lucide-react";
 import {
   Alert,
   Box,
@@ -11,7 +11,6 @@ import {
   Drawer,
   FormControlLabel,
   IconButton,
-  Link,
   Radio,
   RadioGroup,
   Stack,
@@ -44,9 +43,12 @@ import {
   createStepTitle,
 } from "./connectorApps";
 import { GitHubOneClick } from "./GitHubManifest";
+import { StageBar, StepCard, StepCards } from "./StepCards";
 import { useConnectorAppScope } from "./scope";
 
 export type SetupMode = "set_up" | "switch" | "enter_again";
+
+const STAGES = ["Create the app", "Paste its values", "Check and save"];
 
 function errorText(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
@@ -54,9 +56,14 @@ function errorText(err: unknown): string {
 
 function Copyable({ value }: { value: string }) {
   return (
-    <Stack direction="row" alignItems="center" spacing={0.5}>
+    <Stack
+      direction="row"
+      alignItems="center"
+      spacing={0.5}
+      sx={{ px: 1.25, py: 0.5, bgcolor: "action.hover", borderRadius: 1.5 }}
+    >
       <Typography
-        variant="body1"
+        variant="body2"
         sx={{ fontFamily: "monospace", wordBreak: "break-all", flexGrow: 1 }}
       >
         {value}
@@ -310,6 +317,11 @@ export default function SetupDialog({
   return (
     <Surface open={open} onClose={busy ? undefined : onClose}>
       <DialogTitle>{title}</DialogTitle>
+      {step > 0 && (
+        <Box sx={{ px: 3, pb: 2, borderBottom: "1px solid var(--sw-border)" }}>
+          <StageBar stages={STAGES} current={busy ? 3 : step} />
+        </Box>
+      )}
       <DialogContent>
         <Stack spacing={2} sx={{ pt: 1 }}>
           {step === 0 && (
@@ -324,7 +336,7 @@ export default function SetupDialog({
 
           {step === 1 && (
             <>
-              <Typography variant="subtitle1">
+              <Typography variant="subtitle1" sx={{ fontWeight: 600 }}>
                 Step 1 of 3 · {createStepTitle(app)}
               </Typography>
               {asksWhoConnects(app) && (
@@ -359,38 +371,36 @@ export default function SetupDialog({
                   onChange={(event) => setOrgAddress(event.target.value)}
                 />
               )}
-              <Box component="ol" sx={{ pl: 2.5, m: 0 }}>
-                {setupInstructions(app, audience, publicUrl, orgAddress).map((instruction) => (
-                  <Box component="li" key={instruction.text} sx={{ mb: 1.5 }}>
+              <StepCards>
+                {setupInstructions(app, audience, publicUrl, orgAddress).map((instruction, index) => (
+                  <StepCard
+                    key={instruction.text}
+                    number={index + 1}
+                    title={instruction.title ?? instruction.text}
+                    state={index === 0 ? "current" : "todo"}
+                    tag={null}
+                  >
                     {instruction.title && (
-                      <Typography variant="body1" fontWeight={600}>
-                        {instruction.title}
+                      <Typography variant="body2" color="text.secondary">
+                        {instruction.text}
                       </Typography>
                     )}
-                    <Typography variant={instruction.title ? "body2" : "body1"}>
-                      {instruction.text}
-                      {instruction.link && !instruction.title && (
-                        <>
-                          {" "}
-                          <Link href={instruction.link.href} target="_blank" rel="noreferrer">
-                            {instruction.link.label}
-                          </Link>
-                        </>
-                      )}
-                    </Typography>
-                    {instruction.link && instruction.title && (
-                      <Link
-                        href={instruction.link.href}
-                        target="_blank"
-                        rel="noreferrer"
-                        variant="body2"
-                        sx={{ display: "inline-block", mt: 0.25 }}
-                      >
-                        {instruction.link.label}
-                      </Link>
+                    {instruction.link && (
+                      <Box>
+                        <Button
+                          variant="outlined"
+                          size="small"
+                          href={instruction.link.href}
+                          target="_blank"
+                          rel="noreferrer"
+                          endIcon={<ExternalLink size="0.9em" aria-hidden="true" />}
+                        >
+                          {instruction.link.label}
+                        </Button>
+                      </Box>
                     )}
                     {instruction.items.length > 0 && (
-                      <Box component="ul" sx={{ pl: 2.5, my: 0.5 }}>
+                      <Box component="ul" sx={{ pl: 2.5, my: 0 }}>
                         {instruction.items.map((item) => (
                           <Typography
                             component="li"
@@ -408,19 +418,21 @@ export default function SetupDialog({
                     ))}
                     {instruction.fields.length > 0 && <SetupFields fields={instruction.fields} />}
                     {instruction.after && (
-                      <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
+                      <Typography variant="body2" color="text.secondary">
                         {instruction.after}
                       </Typography>
                     )}
-                  </Box>
+                  </StepCard>
                 ))}
-              </Box>
+              </StepCards>
             </>
           )}
 
           {step === 2 && (
             <>
-              <Typography variant="subtitle1">Step 2 of 3 · Paste its values</Typography>
+              <Typography variant="subtitle1" sx={{ fontWeight: 600 }}>
+                Step 2 of 3 · Paste its values
+              </Typography>
               <TextField
                 label="Client ID"
                 value={clientId}

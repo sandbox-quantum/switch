@@ -197,7 +197,7 @@ export function actionLabel(app: ConnectorApp, action: CardAction): string {
     case 'set_up':
       return `Set up ${app.kind === 'github_app' ? 'GitHub' : app.name}`;
     case 'manage_here':
-      return 'Manage it here instead';
+      return 'Move into Switch';
     case 'check':
       return 'Check it works';
     case 'update_secret':
@@ -678,7 +678,10 @@ export function removeWarning(app: ConnectorApp): string {
 }
 
 export interface ChecklistItem {
+  title: string;
   text: string;
+  /** Done where Switch is deployed, not on this page. */
+  onServer: boolean;
   done: boolean;
 }
 
@@ -696,12 +699,24 @@ const HELM_VALUES: Record<string, string> = {
 export function moveChecklist(app: ConnectorApp): ChecklistItem[] {
   const helm = HELM_VALUES[app.slug];
   return [
-    { text: 'Copy into Switch. Nothing is retyped.', done: waitingForRestart(app) },
     {
+      title: 'Copy the app into Switch',
+      text: 'Switch saves the client and secret it uses now. Nothing is retyped.',
+      onServer: false,
+      done: waitingForRestart(app),
+    },
+    {
+      title: 'Remove it from the configuration',
       text: `Remove ${variables(app)} from the server's configuration.${helm ? ` For Helm, that is ${helm}.` : ''}`,
+      onServer: true,
       done: false,
     },
-    { text: 'Restart Switch.', done: false },
+    {
+      title: 'Restart Switch',
+      text: 'After the restart, Switch uses the copy and this page manages the app.',
+      onServer: true,
+      done: false,
+    },
   ];
 }
 
