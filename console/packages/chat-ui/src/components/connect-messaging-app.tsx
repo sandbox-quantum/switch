@@ -724,7 +724,7 @@ type InstalledBridge = { bridgeId: string; displayName: string };
 type InstallPhase =
   | { kind: 'idle' }
   | { kind: 'starting' }
-  | { kind: 'waiting'; knownBridgeIds: ReadonlySet<string>; authorizeUrl: string };
+  | { kind: 'waiting'; knownBridgeIds: ReadonlySet<string> };
 
 /**
  * Adds the server's own app for `platform` to the workspace. The platform's
@@ -776,7 +776,7 @@ function InstallAppPanel({
         setPhase({ kind: 'idle' });
         return;
       }
-      setPhase({ kind: 'waiting', knownBridgeIds: new Set(before.map((b) => b.id)), authorizeUrl });
+      setPhase({ kind: 'waiting', knownBridgeIds: new Set(before.map((b) => b.id)) });
     } catch (cause) {
       page.cancel();
       setPhase({ kind: 'idle' });
@@ -801,13 +801,17 @@ function InstallAppPanel({
             Approve the Switch app in the browser window that opened. This {host.words.connection}{' '}
             appears here as soon as {label} confirms it.
           </p>
-          <button
-            type="button"
-            className="w-fit text-xs text-foreground-muted underline underline-offset-2 hover:text-foreground"
-            onClick={() => void host.openExternal(phase.authorizeUrl, `Could not open ${label}`)}
-          >
-            Open the {label} page again
-          </button>
+          <p className="text-xs text-foreground-muted">
+            Picked the wrong workspace, or the page said the install failed?{' '}
+            <button
+              type="button"
+              className="underline underline-offset-2 hover:text-foreground"
+              onClick={() => void start()}
+            >
+              Start again
+            </button>{' '}
+            with a new link.
+          </p>
           {bridgesQuery.isError && (
             <p className="text-xs text-destructive">
               {host.describeError(
