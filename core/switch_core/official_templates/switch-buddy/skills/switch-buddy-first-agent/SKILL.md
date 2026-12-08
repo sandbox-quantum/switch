@@ -64,9 +64,14 @@ room, before introducing multi-agent workflows.
      the agent there by name (in a mention-only group, by replying to the bot's message).
      Read `.switch/skills/switch-buddy-channels/SKILL.md` § "Telegram private channel"
      first.
-   - **Teams:** they may send `!invite-agent @<agent-name>` and
-     `!invite-agent @<your-name>`. Read `.switch/skills/switch-buddy-channels/SKILL.md`
-     § "Teams private channel" first.
+   - **Teams:** where `list_bridges` shows `can_create_private_channels` for the chat's
+     connection and `get_my_context` shows their `your_account_link` there as "verified",
+     create it as below ("Otherwise"), then have them add the Switch app to that channel in
+     Teams: nothing Switch posts reaches a private channel until it is added there. If not,
+     they add the Switch app to a chat or channel and send `!invite-agent @<agent-name>` and
+     `!invite-agent @<your-name>` there, or send `!invite-agent @<agent-name>` in their
+     one-to-one chat with the Switch app, where you already are. Read
+     `.switch/skills/switch-buddy-channels/SKILL.md` § "Teams private channel" first.
    - **Otherwise:** `create_room` with the chat's `bridge_id` (`get_room_detail` of the
      room `list_rooms` marks `connected`), `channel_type` "channel_private",
      `read_visibility` and `write_visibility` "private", their username in `user_names`

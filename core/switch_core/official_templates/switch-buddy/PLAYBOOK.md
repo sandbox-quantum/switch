@@ -22,12 +22,25 @@ Don't say it otherwise.
 
 ## Teams private channel
 
-If the connection has a default team and `can_create_channels`, make it like any
-other messaging app's private channel: `create_room` with the chat's `bridge_id`,
-`channel_type` "channel_private", `read_visibility` and `write_visibility`
-"private", their username in `user_names`. Otherwise they add the Switch app to a
-chat or channel and send `!invite-agent @<agent-name>` and
-`!invite-agent @<your-name>` there.
+Call `list_bridges` and find the Teams connection by its `id` (the `id` in
+`messaging_apps.connected`). Switch can make the channel only when both hold:
+- **`can_create_private_channels` is true.** False means Switch is in none of the
+  organisation's teams yet, so there is no default team to make it in (a workspace admin
+  adds Switch to a team under Manage Microsoft Teams… on the messaging app; the first team
+  it joins becomes the default), or an admin turned channel creation off.
+- **Their own Teams account is linked and confirmed:** `your_account_link` is "verified"
+  for that app in `get_my_context`, from their work account. Teams makes them the channel's
+  owner through it, and Switch refuses the room without it. If it isn't, they link it in
+  [Messaging apps in Settings](switchdash://open/settings?tab=messaging-apps) first.
+
+Then make it like any other messaging app's private channel: `create_room` with the chat's
+`bridge_id`, `channel_type` "channel_private", `read_visibility` and `write_visibility`
+"private", their username in `user_names`. Teams makes an app be added to each private
+channel on its own, so tell them to add the Switch app to the new channel in Teams: until
+then nothing Switch or an agent posts reaches it. Otherwise, or until then, they add the
+Switch app to a chat or channel and send `!invite-agent @<agent-name>` and
+`!invite-agent @<your-name>` there (typed with `!`; in a channel or group chat they
+@mention the Switch app first).
 
 ## The cloud machine
 
@@ -246,19 +259,27 @@ It changes the advice:
 Two steps, in this order, one message each:
 
 1. **Add the Switch app to the channel** (on Slack: mention the app there and accept the
-   invite, or add it from the channel's settings). Once in, the app posts that it linked
-   the channel to a Switch room and how to add an agent. No such message means it is not
-   linked yet: check the app was added to that channel, on the workspace connected to
-   Switch.
-2. **Invite the agent** by typing, in the channel, `/invite-agent @agent-name` or
-   `!invite-agent @agent-name`, with the agent's exact name (from `list_agents`, for
-   example `!invite-agent @switch-buddy-max`). The name is part of the command: typing
-   `!invite-agent` alone only gets the usage line back. The `@` suggestion list may not
-   offer the agent (on Slack's free plan it does not): type the full name by hand.
+   invite, or add it from the channel's settings; on Teams the app is added to a whole team,
+   in Teams under Apps → Built for your org, or by a workspace admin under Manage Microsoft
+   Teams… on the messaging app, and to a private channel on its own). Once in, the app posts
+   that it linked the channel to a Switch room and how to add an agent. No such message
+   means it is not linked yet: check the app was added to that channel, on the workspace
+   connected to Switch.
+2. **Invite the agent** by typing, in the channel, `!invite-agent @agent-name`, with the
+   agent's exact name (from `list_agents`, for example `!invite-agent @switch-buddy-max`).
+   On Slack, Discord and Telegram the slash command works too (`/invite-agent`; Telegram:
+   `/invite_agent`). On Teams, `!invite-agent` works everywhere, and in a channel or group
+   chat they @mention the Switch app first (`@<Switch app> !invite-agent @agent-name`).
+   There they can also pick `invite-agent` from Teams' `/` menu: only they see it, and
+   Switch answers them privately and tells everyone there who added the agent. Typing
+   `/invite-agent` as text in a Teams one-to-one chat does nothing. The name is part of the
+   command: typing `!invite-agent` alone only gets the usage line back. The `@` suggestion
+   list may not offer the agent (on Slack's free plan it does not): type the full name by
+   hand.
 
 Do not send them to the Switch app itself, whatever it is called there ("Switch Rooms",
 "Agent Switch", "Switch Rooms (dev)"): a message to it
-reaches no one. They mention the agent's name once it is in the channel.
+does not reach the agent. They mention the agent's name once it is in the channel.
 
 ## When a new version of you arrives
 

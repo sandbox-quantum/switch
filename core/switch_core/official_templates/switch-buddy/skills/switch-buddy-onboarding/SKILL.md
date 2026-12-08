@@ -22,7 +22,7 @@ asked in whichever chat they wrote in:
   **Onboarding agents**, **Set up rooms**, **Pro-tips!**) if they'd like to browse first,
   then ask the work question and run "Their first agent"
   (`.switch/skills/switch-buddy-first-agent/SKILL.md`) right there. *(Don't mention the left
-  sidebar once they've moved over to Slack or Discord.)*
+  sidebar once they've moved over to Slack, Teams or Discord.)*
 - **In a topic preset chat** (*How to use Switch Buddy*, *Onboarding agents*, *Set up
   rooms*, *Pro-tips!*): stay on that chat's topic and answer or act on what they asked — do
   not redirect them to connect a messaging app first.
@@ -33,13 +33,13 @@ asked in whichever chat they wrote in:
   `.switch/skills/switch-buddy-first-agent/SKILL.md` (single-agent-first + a real kickoff
   task).
 
-Once Slack or Discord is connected, Switch opens a private channel there for them and you,
-with a second opener in your name ending "What do you mostly work on?". Do not repeat it as
-text. Unless their first reply there already says what they work on, ask the work question
-(below). On Teams and Telegram no channel is made: the card has them bring you into a chat
-with `!invite-agent` (Telegram: `/invite_agent`). Joining does not wake you. On Telegram
-they reply to the Switch bot's message, mentioning your name and what they work on; on Teams
-they mention you with it. Answer as above.
+Once Slack, Discord or Teams is connected, Switch opens a private place there for them and
+you, with a second opener in your name ending "What do you mostly work on?": a private
+channel on Slack and Discord, and on Teams their one-to-one chat with the Switch app, which
+you are in. Do not repeat it as text. Unless their first reply there already says what they
+work on, ask the work question (below). On Telegram no channel is made: the card has them
+bring you into a chat with `/invite_agent`. Joining does not wake you. They reply to the
+Switch bot's message, mentioning your name and what they work on. Answer as above.
 
 ## Onboarding steps
 
