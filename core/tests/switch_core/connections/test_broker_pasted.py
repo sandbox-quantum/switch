@@ -193,6 +193,7 @@ async def _connected(
             tool_mode="deny",
             tools=[],
             resources={},
+            chosen_resources={},
             account_id=checked.account_id,
             created_by=owner.id,
         )

@@ -6226,6 +6226,17 @@ class ServiceGrant(TenantScoped, Base):
     tool_mode: Mapped[str] = mapped_column(Text, nullable=False)
     tools: Mapped[list] = mapped_column(JSONB, nullable=False)
     resources: Mapped[dict] = mapped_column(JSONB, nullable=False)
+    # What the owner chose, which `resources` (what a token reaches now) may
+    # fall short of: for GitHub, every repository chosen, and why each one
+    # not reached now is not. Empty for a grant that names nothing, and for
+    # one made before Switch kept it.
+    chosen_resources: Mapped[dict] = mapped_column(
+        JSONB, nullable=False, server_default=text("'{}'::jsonb")
+    )
+    # When `chosen_resources` was last checked in full with the service.
+    reach_checked_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     account_id: Mapped[str] = mapped_column(Text, nullable=False)
     revision: Mapped[int] = mapped_column(
         Integer,

@@ -253,6 +253,10 @@ export async function prepareSharedConfig(
     input.mcpServers[name] = spec;
   }
   input.mcpServers.switch = runtime;
+  // A login shell (Codex runs every command as `bash -lc`) starts from the
+  // PATH its profile sets, which on Debian drops the GitHub wrapper and the
+  // image's own folders; a cloud image's profile puts this one back.
+  if (input.env.PATH) input.env = { ...input.env, SWITCH_SESSION_PATH: input.env.PATH };
   if (box) {
     input.env = box.withOwnerMarker(input.env, process.env);
     input.mcpServers = box.withoutPlantedMarkers(input.mcpServers);

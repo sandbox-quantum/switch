@@ -39,6 +39,7 @@ const grant = (overrides: Partial<ServiceGrant> = {}): ServiceGrant => ({
   tools: [],
   effective_tools: [],
   resources: {},
+  reach: null,
   summary: "builder can read and write Example.",
   ...overrides,
 });
@@ -631,6 +632,111 @@ describe("a connector's page", () => {
 
     const bob = await screen.findByTestId("connected-u2");
     expect(within(bob).getByText("Suspended")).toBeTruthy();
+  });
+
+  it("marks a grant short of repositories, and fixes it from its card", async () => {
+    signedIn();
+    const reach = {
+      state: "partial" as const,
+      checked_at: "2026-12-01T09:00:00Z",
+      repositories: [
+        {
+          id: 72,
+          name: "example-org/gone",
+          state: "missing" as const,
+          reason: "not_in_installation" as const,
+          fix_url: "https://github.com/organizations/example-org/settings/installations/7",
+        },
+        { id: 70, name: "example-org/project", state: "ok" as const, reason: null, fix_url: null },
+        { id: 71, name: "example-org/third-one", state: "ok" as const, reason: null, fix_url: null },
+      ],
+    };
+    const short = grant({
+      service: "github",
+      resources: { installation_id: 7, repository_ids: [70, 71], repository_names: ["example-org/project", "example-org/third-one"] },
+      reach,
+    });
+    const dropped = { ...short, reach: { ...reach, state: "ok" as const, repositories: reach.repositories.slice(1) } };
+    const calls = server(
+      serviceConnection({ slug: "github", name: "GitHub", pass_through: false, status: "active", consent: "write" }),
+      [agent({ agent_id: "a1", name: "builder", granted: true, grant: short })],
+      null,
+      {
+        "GET /provider-connections/github": {
+          status: "connected",
+          method: "oauth",
+          login: "ada-gh",
+          install_url: "https://github.com/apps/example/installations/new",
+          sso_hidden_organizations: [],
+          installations: [{ id: 7, account: "example-org", repositories: [{ id: 70, name: "example-org/project" }] }],
+        },
+        "POST /agents/a1/service-grants/github/check": { grant: short },
+        "POST /agents/a1/service-grants/github/drop": { grant: dropped },
+      },
+    );
+    renderPage("github");
+
+    const card = await screen.findByTestId("connector-agent-a1");
+    // Two repositories, then the rest behind "+1 more".
+    expect(within(card).getByText("example-org/gone")).toBeTruthy();
+    expect(within(card).getByText("example-org/project")).toBeTruthy();
+    expect(within(card).queryByText("example-org/third-one")).toBeNull();
+    expect(within(card).getByText("+1 more")).toBeTruthy();
+    expect(within(card).getByText("Partial access")).toBeTruthy();
+    expect((await screen.findByTestId("grants-short-banner")).textContent).toContain(
+      "builder no longer reaches every repository granted.",
+    );
+
+    fireEvent.click(within(card).getByRole("button", { name: "Fix access" }));
+    const dialog = await screen.findByRole("dialog");
+    await waitFor(() => expect(calls.some((c) => c.path === "/agents/a1/service-grants/github/check")).toBe(true));
+    const missing = within(dialog).getByTestId("missing-repository-72");
+    expect(missing.textContent).toContain("The App is installed on example-org, but not given this repository.");
+    expect(within(missing).getByRole("link", { name: "Add on GitHub" }).getAttribute("href")).toBe(
+      "https://github.com/organizations/example-org/settings/installations/7",
+    );
+    fireEvent.click(within(missing).getByRole("button", { name: "Drop" }));
+    await waitFor(() =>
+      expect(calls.find((c) => c.path === "/agents/a1/service-grants/github/drop")?.body).toEqual({
+        repository_ids: [72],
+      }),
+    );
+    expect(await within(dialog).findByText("builder reaches every repository it was granted.")).toBeTruthy();
+  });
+
+  it("tells an admin who can fix someone else's grant short of repositories", async () => {
+    signedIn({ admin: true });
+    server(serviceConnection({ slug: "github", name: "GitHub", pass_through: false }), [], {
+      people: [],
+      agents: [
+        {
+          agent_id: "b1",
+          name: "bobs-agent",
+          owner_id: "u2",
+          owner_name: "Bob",
+          grant: grant({
+            service: "github",
+            resources: { installation_id: null, repository_ids: [], repository_names: [] },
+            reach: {
+              state: "no_access",
+              checked_at: null,
+              repositories: [
+                { id: 90, name: "bob-org/app", state: "missing", reason: "app_not_installed", fix_url: null },
+              ],
+            },
+          }),
+          addressing_open: false,
+        },
+      ],
+    });
+    renderPage("github");
+
+    const card = await screen.findByTestId("connector-agent-b1");
+    expect(within(card).getByText("No access")).toBeTruthy();
+    expect(within(card).getByText("Only Bob can fix this.")).toBeTruthy();
+    expect(within(card).queryByRole("button", { name: "Fix access" })).toBeNull();
+    // The banner is for the viewer's own agents.
+    expect(screen.queryByTestId("grants-short-banner")).toBeNull();
   });
 
   it("counts the repositories of someone else's GitHub grant rather than listing their numbers", async () => {

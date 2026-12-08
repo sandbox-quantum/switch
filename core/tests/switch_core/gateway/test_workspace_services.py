@@ -131,6 +131,7 @@ async def _granted(
             tool_mode="deny",
             tools=[],
             resources={},
+            chosen_resources={},
             account_id=f"{service}-account",
             created_by=owner.id,
         )

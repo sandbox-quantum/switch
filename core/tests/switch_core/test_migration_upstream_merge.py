@@ -132,6 +132,7 @@ _AFTER_SEVENTEENTH = (
     "c35549201790",  # tenants.services_on_by_default on
     "182e110d454d",  # users.free_beta_seen_at
     "a7d3e91c4b62",  # invitations.organization_link and allowed_domains
+    "b4e8c2d7f915",  # service_grants.chosen_resources and reach_checked_at
 )
 _HEAD = _AFTER_SEVENTEENTH[-1]
 _EIGHTH_MAIN_MERGE = "97c1c62e3ca3"
