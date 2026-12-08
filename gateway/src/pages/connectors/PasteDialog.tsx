@@ -25,6 +25,10 @@ function blank(method: ServicePasteMethod): Record<string, string> {
   return Object.fromEntries(method.fields.map((field) => [field.name, ""]));
 }
 
+/** Said when GitHub, signed in through its App, is connected with a token instead. */
+export const SWITCH_TO_TOKEN_NOTE =
+  "This replaces your GitHub App sign-in. Your agents keep their grants, but a token can't be limited to their repositories, so those grants give no access until you sign in with the GitHub App again.";
+
 /**
  * Connecting a service that signs in only through Switch Console by pasting
  * a credential in its place: the site it is for, where the service asks,
@@ -32,10 +36,6 @@ function blank(method: ServicePasteMethod): Record<string, string> {
  * The vendor checks it before Switch stores anything, a refusal shows here,
  * and it is never shown back. Pasting again replaces what was pasted.
  */
-/** Said when GitHub, signed in through its App, is connected with a token instead. */
-export const SWITCH_TO_TOKEN_NOTE =
-  "This replaces your GitHub App sign-in. Your agents keep their grants, but a token can't be limited to their repositories, so those grants give no access until you sign in with the GitHub App again.";
-
 export default function PasteDialog({
   connection,
   replacing,

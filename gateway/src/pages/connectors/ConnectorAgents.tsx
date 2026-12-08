@@ -20,6 +20,7 @@ import RowActionsMenu from "../../components/RowActionsMenu";
 import {
   type GitHubConnection,
   type GrantedAgent,
+  type GrantReach,
   type ServiceAgent,
   type ServiceConnection,
   type ServiceGrant,
@@ -99,15 +100,17 @@ export function cardWarning(
   // Granted through the App, while GitHub is on a pasted token: the page's
   // own header offers the way back, so the card has nothing to fix.
   if (!githubThroughApp(connection)) return { text: "Paused while GitHub is on a token", tone: "paused", fixable: false };
-  if (grant.reach.state === "partial") {
-    const reached = grant.reach.repositories.filter((r) => r.state === "ok").length;
-    return {
-      text: `Partial access · ${reached} of ${grant.reach.repositories.length} repositories`,
-      tone: "warning",
-      fixable: true,
-    };
+  return reachWarning(grant.reach);
+}
+
+/** The status line for a GitHub grant's repositories as Switch last checked
+ * them; null for one that reaches every repository it chose. */
+export function reachWarning(reach: GrantReach): { text: string; tone: GrantTone; fixable: boolean } | null {
+  if (reach.state === "partial") {
+    const reached = reach.repositories.filter((r) => r.state === "ok").length;
+    return { text: `Partial access · ${reached} of ${reach.repositories.length} repositories`, tone: "warning", fixable: true };
   }
-  if (grant.reach.state === "no_access") return { text: "No access", tone: "warning", fixable: true };
+  if (reach.state === "no_access") return { text: "No access", tone: "warning", fixable: true };
   return null;
 }
 
@@ -173,7 +176,6 @@ function AgentCard({
   onManage,
   onRemove,
   onFix,
-  onRegrant,
 }: {
   entry: Entry;
   /** What the agent is ("Codex CLI"); null where the agent list didn't say. */
@@ -185,10 +187,8 @@ function AgentCard({
   busy: boolean;
   onManage: (() => void) | null;
   onRemove: (() => void) | null;
-  /** Fix a grant short of repositories; null where the viewer can't. */
+  /** Fix the grant: short of repositories, or made for another account; null where the viewer can't. */
   onFix: (() => void) | null;
-  /** Fix a grant made for another account; null where the viewer can't. */
-  onRegrant: (() => void) | null;
 }) {
   const own = entry.ownerName === null;
   const accountChanged = entry.grant.account_changed;
@@ -199,7 +199,8 @@ function AgentCard({
   const count = repositoryCount(entry.grant);
   // Only through the App: on a pasted token the grant gives no access at all.
   const warning = cardWarning(entry.grant, connection);
-  const fix = accountChanged ? onRegrant : onFix;
+  // The menu's items can't be greyed without a reason, so the reason is the save under way.
+  const busyReason = busy ? "Saving a change…" : null;
   const detail = [
     agentType,
     entry.ownerName,
@@ -227,7 +228,7 @@ function AgentCard({
         <Stack
           direction="row"
           spacing={1}
-          sx={{ alignItems: "center", minWidth: 0, pr: (warning?.fixable && fix ? 14 : 0) + (onManage || onRemove ? 5 : 0) }}
+          sx={{ alignItems: "center", minWidth: 0, pr: (warning?.fixable && onFix ? 14 : 0) + (onManage || onRemove ? 5 : 0) }}
         >
           <Typography variant="body2" sx={{ fontWeight: 600, minWidth: 0 }} noWrap title={entry.name}>
             {entry.name}
@@ -245,7 +246,7 @@ function AgentCard({
           <Box sx={{ mt: 1 }} data-testid={`connector-agent-warning-${entry.agentId}`}>
             <GrantStatus
               tone={warning.tone}
-              text={warning.fixable && !fix && entry.ownerName ? `${warning.text} · ${entry.ownerName} can fix this` : warning.text}
+              text={warning.fixable && !onFix && entry.ownerName ? `${warning.text} · ${entry.ownerName} can fix this` : warning.text}
             />
           </Box>
         )}
@@ -256,8 +257,8 @@ function AgentCard({
         )}
       </Box>
       <Stack direction="row" spacing={0.5} sx={{ position: "absolute", top: 10, right: 8, alignItems: "center" }}>
-        {warning?.fixable && fix && (
-          <Button size="small" variant="outlined" disabled={busy} onClick={fix}>
+        {warning?.fixable && onFix && (
+          <Button size="small" variant="outlined" disabled={busy} onClick={onFix}>
             Fix access
           </Button>
         )}
@@ -265,8 +266,10 @@ function AgentCard({
           label={`${entry.name} actions`}
           tabIndex={0}
           actions={[
-            ...(onManage ? [{ label: "Change repositories", onClick: onManage }] : []),
-            ...(onRemove ? [{ label: `Remove from ${connection.name}`, onClick: onRemove, destructive: true }] : []),
+            ...(onManage ? [{ label: "Change repositories", onClick: onManage, disabledReason: busyReason }] : []),
+            ...(onRemove
+              ? [{ label: `Remove from ${connection.name}`, onClick: onRemove, destructive: true, disabledReason: busyReason }]
+              : []),
           ]}
         />
       </Stack>
@@ -321,18 +324,25 @@ export default function ConnectorAgents({
   const [regranting, setRegranting] = useState<Entry | null>(null);
   const isGitHub = githubThroughApp(connection);
   const entries = entriesOf(own, workspace, meId);
-  // One banner, not closable: it stands until every grant it counts is fixed.
-  const banner = fixBanner(
-    connection.name,
-    entries
-      .filter((entry) => entry.ownerName === null && cardWarning(entry.grant, connection)?.fixable)
-      .map((entry) => entry.name),
-  );
-  const addable = own.filter((agent) => !agent.granted && agent.grantable);
   const usable =
     connection.status === "active" &&
     connection.workspace_enabled &&
     connection.unavailable_reason === null;
+  // Fixing a grant: the viewer's own agent's only. A grant made as another
+  // account is granted again, which needs the connector usable here; one
+  // short of repositories is fixed on GitHub, through the App.
+  const fixOf = (entry: Entry): (() => void) | null => {
+    if (entry.ownerName !== null || !cardWarning(entry.grant, connection)?.fixable) return null;
+    if (entry.grant.account_changed) return usable ? () => setRegranting(entry) : null;
+    return isGitHub ? () => setFixing(entry) : null;
+  };
+  // One notice, not closable: it stands until every grant it counts is fixed,
+  // and counts only grants whose card offers Fix access.
+  const banner = fixBanner(
+    connection.name,
+    entries.filter((entry) => fixOf(entry) !== null).map((entry) => entry.name),
+  );
+  const addable = own.filter((agent) => !agent.granted && agent.grantable);
   // The viewer's own GitHub grants are checked with GitHub once as the page
   // opens, so a repository taken off the App since shows here before an
   // agent next asks for a token. Switch asks GitHub at most every 30 seconds.
@@ -344,10 +354,12 @@ export default function ConnectorAgents({
     checked.current = true;
     void Promise.allSettled(mine.map((entry) => checkServiceGrant(entry.agentId, connection.slug))).then(
       (results) => {
-        // The cards keep what was last checked; one that couldn't be
-        // checked now is said in the console, and Fix access says why.
-        for (const result of results)
-          if (result.status === "rejected") console.warn("Checking a GitHub grant failed:", result.reason);
+        // The cards keep what was last checked, and the page says that is
+        // what they show; Fix access checks again and says why it couldn't.
+        const failed = results.filter((result) => result.status === "rejected");
+        for (const result of failed) console.warn("Checking a GitHub grant failed:", result.reason);
+        if (failed.length > 0)
+          setError("Couldn't check with GitHub just now. The cards show what Switch last checked.");
         const seen = (grant: ServiceGrant) => JSON.stringify(grant.reach?.repositories);
         const changed = results.some(
           (result, i) => result.status === "fulfilled" && seen(result.value.grant) !== seen(mine[i]!.grant),
@@ -445,8 +457,7 @@ export default function ConnectorAgents({
                   ? () => void act(() => removeServiceGrant(entry.agentId, connection.slug), REMOVED_NOTE)
                   : null
               }
-              onFix={entry.ownerName === null && isGitHub ? () => setFixing(entry) : null}
-              onRegrant={entry.ownerName !== null || !usable ? null : () => setRegranting(entry)}
+              onFix={fixOf(entry)}
             />
           ))}
         </Box>

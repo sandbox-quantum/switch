@@ -39,7 +39,7 @@ import {
   githubThroughApp,
 } from "../../data/api";
 import { useAuth } from "../../data/AuthContext";
-import { cardWarning } from "../connectors/ConnectorAgents";
+import { cardWarning, reachWarning } from "../connectors/ConnectorAgents";
 import { AccountChangedDialog, FixAccessDialog, GrantStatus, reachNames, RepositoryChips } from "../connectors/GrantReach";
 
 type Access = "read" | "write";
@@ -220,11 +220,21 @@ export default function ServiceAccessSection({
 
         {grants?.grants.filter((grant) => !onOffSlugs.has(grant.service)).map((grant) => {
           const service = services.find((candidate) => candidate.slug === grant.service);
+          // Until the connectors are read, or where they can't be, the grant
+          // still says what it knows of itself.
           const warning = service
             ? cardWarning(grant, service)
             : grant.account_changed
               ? { text: `No access · granted as another ${grant.name} account`, tone: "warning" as const, fixable: true }
-              : null;
+              : grant.reach
+                ? reachWarning(grant.reach)
+                : null;
+          // A grant made as another account is fixed by granting it again,
+          // which takes what Change does here.
+          const fixable =
+            warning?.fixable === true &&
+            (!grant.account_changed ||
+              (canGrant && (grant.service !== "github" || (githubApp && githubBlocked === null))));
           return (
           <Paper key={grant.service} variant="outlined" sx={{ p: 1.5 }}>
             <Stack direction="row" alignItems="center" spacing={1}>
@@ -236,7 +246,7 @@ export default function ServiceAccessSection({
                 variant="outlined"
                 label={grant.access === "write" ? "Read and write" : "Read"}
               />
-              {warning?.fixable && (
+              {fixable && (
                 <Button
                   size="small"
                   variant="outlined"

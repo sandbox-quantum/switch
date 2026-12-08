@@ -187,6 +187,35 @@ describe("ServiceAccessSection", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 
+  it("says a GitHub grant is short of repositories before the connectors are read", async () => {
+    mockServer({
+      ...GRANTED,
+      grants: [
+        {
+          ...GRANTED.grants[0]!,
+          reach: {
+            state: "partial",
+            checked_at: null,
+            repositories: [
+              { id: 1, name: "example-org/project", state: "ok", reason: null, fix_url: null },
+              { id: 2, name: "example-org/gone", state: "missing", reason: "unreachable", fix_url: null },
+            ],
+          },
+        },
+      ],
+    });
+    renderSection(<ServiceAccessSection agent={agent} canGrant onAgentUpdated={vi.fn()} />);
+    expect((await screen.findByTestId("grant-warning-github")).textContent).toBe("Partial access · 1 of 2 repositories");
+    expect(screen.getByRole("button", { name: "Fix access" })).toBeTruthy();
+  });
+
+  it("offers no Fix access on a grant made as another account where it can't be granted again", async () => {
+    mockServer({ ...GRANTED, grants: [{ ...GRANTED.grants[0]!, account_changed: true }] });
+    renderSection(<ServiceAccessSection agent={agent} canGrant={false} onAgentUpdated={vi.fn()} />);
+    expect(await screen.findByTestId("grant-warning-github")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Fix access" })).toBeNull();
+  });
+
   it("says what removing a grant does, and does not, on the agent's own machine", async () => {
     const calls = mockServer(GRANTED);
     renderSection(<ServiceAccessSection agent={agent} canGrant onAgentUpdated={vi.fn()} />);

@@ -6436,6 +6436,10 @@ version of their own to them without also giving them a release of their own.
 
 #### Added
 
+- **A session says when a granted GitHub repository can't be reached.**
+  When git or gh reaches for a repository that is in the agent's GitHub grant
+  but that Switch can't reach now, the session tells the agent so, and that
+  its owner fixes it in Switch, rather than calling it ungranted.
 - **Connect Marketo.** Connectors offers Marketo where the server allows it,
   with a form for the Munchkin ID, client ID and client secret. Connecting says
   the credentials do not expire and are passed to each granted agent's device,
@@ -10133,6 +10137,10 @@ published on its own.
 ### [Unreleased]
 
 #### Added
+- **A session says when a granted GitHub repository can't be reached.**
+  When git or gh reaches for a repository that is in the agent's GitHub grant
+  but that Switch can't reach now, the session tells the agent so, and that
+  its owner fixes it in Switch, rather than calling it ungranted.
 - Serves the session-side half of service grants: granted skills in each
   session, the GitHub credential helper and `gh` wrapper, and scrubbing of
   issued tokens, as Switch Console does.

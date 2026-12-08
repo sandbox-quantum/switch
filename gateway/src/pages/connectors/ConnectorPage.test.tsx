@@ -867,6 +867,26 @@ describe("a connector's page", () => {
     expect(screen.queryByRole("button", { name: "Fix access" })).toBeNull();
   });
 
+  it("says nothing is paused where every grant was made on the token", async () => {
+    signedIn();
+    server(
+      serviceConnection({
+        slug: "github",
+        name: "GitHub",
+        status: "active",
+        consent: "write",
+        method: "token",
+        pass_through: true,
+        web_sign_in: true,
+      }),
+      [agent({ agent_id: "a1", name: "builder", granted: true, grant: grant({ service: "github", name: "GitHub" }) })],
+    );
+    renderPage("github");
+    await screen.findByTestId("connector-agent-a1");
+    expect(screen.queryByTestId("grants-paused-notice")).toBeNull();
+    expect(screen.queryByTestId("connector-agent-warning-a1")).toBeNull();
+  });
+
   it("marks a grant made for another account as giving no access, and fixes it from one dialog", async () => {
     signedIn();
     const calls = server(

@@ -150,7 +150,6 @@ export function RepositoryChips({ names, missing }: { names: string[]; missing: 
   );
 }
 
-/** Partial access or No access; nothing for a grant that reaches all it chose. */
 /** Why a grant made for another account gives no access, in the Fix access dialog. */
 export function accountChangedIntro(agentName: string, service: string, login: string | null): string {
   const now = login ? `You're connected as ${login} now` : `Another ${service} account is connected now`;
@@ -280,6 +279,7 @@ export function AccountChangedDialog({
   );
 }
 
+/** Partial access or No access; nothing for a grant that reaches all it chose. */
 export function ReachChip({ reach }: { reach: GrantReach | null }) {
   const label = reach ? reachLabel(reach.state) : null;
   if (!reach || !label) return null;

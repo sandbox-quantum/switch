@@ -580,7 +580,7 @@ export default function ConnectorPage() {
           <AlertDescription>{replaced.description}</AlertDescription>
         </Alert>
       )}
-      {connected && connection.slug === "github" && isPasted(connection) && own.some((agent) => agent.granted) && (
+      {connected && connection.slug === "github" && isPasted(connection) && own.some((agent) => agent.grant?.reach) && (
         <Alert className="border-border *:[svg]:text-foreground-muted" data-testid="grants-paused-notice">
           <CirclePause aria-hidden />
           <AlertTitle>Repository grants are paused while GitHub is on a token</AlertTitle>

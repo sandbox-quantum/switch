@@ -197,7 +197,6 @@ export function endsServiceUse(code: string): boolean {
   );
 }
 
-/** What a session host is answered when it asks for a service token. */
 /** A repository the grant chose that the token does not reach now, and why. */
 const missingRepositorySchema = z.object({
   name: z.string().nullable(),
@@ -205,6 +204,7 @@ const missingRepositorySchema = z.object({
 });
 export type MissingRepository = z.infer<typeof missingRepositorySchema>;
 
+/** What a session host is answered when it asks for a service token. */
 export const serviceTokenAnswerSchema = z.discriminatedUnion('kind', [
   z.object({
     kind: z.literal('token'),
