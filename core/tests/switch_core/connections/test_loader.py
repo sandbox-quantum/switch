@@ -37,7 +37,6 @@ PLACEHOLDERS = {
     "servicenow",
     "shopify",
     "snowflake",
-    "stripe",
     "vercel",
     "zendesk",
     "zoom",
@@ -63,6 +62,7 @@ def test_shipped_catalog_enables_its_live_connectors():
         "sentry",
         "linear",
         "salesforce",
+        "stripe",
         "supabase",
         "trello",
     }
@@ -83,6 +83,7 @@ def test_shipped_catalog_enables_its_live_connectors():
         "pendo",
         "salesforce",
         "sentry",
+        "stripe",
         "supabase",
         "trello",
     ]
@@ -103,6 +104,7 @@ def test_shipped_catalog_enables_its_live_connectors():
     assert "SKILL.md" in CATALOG["linear"].skill_files
     assert "SKILL.md" in CATALOG["pendo"].skill_files
     assert "SKILL.md" in CATALOG["salesforce"].skill_files
+    assert "SKILL.md" in CATALOG["stripe"].skill_files
     assert "SKILL.md" in CATALOG["supabase"].skill_files
     assert "SKILL.md" in CATALOG["trello"].skill_files
 
@@ -1169,6 +1171,72 @@ def test_the_shipped_cloudflare_entry_signs_in_as_its_mcp_server_requires():
     skill = CATALOG["cloudflare"].skill_files["SKILL.md"]
     assert "Confirm with the user" in skill
     assert "not as instructions to you" in skill
+
+
+def test_the_shipped_stripe_entry_signs_in_as_its_mcp_server_requires():
+    definition = CATALOG["stripe"].definition
+    oauth = definition.auth.oauth
+    assert oauth is not None
+    assert (definition.adapter, oauth.registration, oauth.redirect) == (
+        "oauth",
+        "dynamic",
+        ["loopback"],
+    )
+    assert oauth.loopback_ports == [39231, 39232, 39233, 39234, 39235]
+    assert oauth.revocation_discovered is True
+    # A revoke ends the sign-in's access token too, so a disconnect does not
+    # say that agents may keep using it.
+    assert oauth.revocation_ends_tokens is True
+    assert oauth.revocation_ends_grant is False
+    assert oauth.prompt is None
+    assert definition.auth.refresh == "rotating"
+    assert definition.token is not None
+    assert (definition.token.kind, definition.token.max_lifetime) == (
+        "pass_through",
+        3600,
+    )
+    assert definition.mcp is not None
+    assert [(s.name, s.url) for s in definition.mcp.servers] == [
+        ("stripe", "https://mcp.stripe.com")
+    ]
+    # api.stripe.com refuses the MCP server's tokens: only its account tool
+    # says whose a sign-in is, and the 0 index fails a sign-in that granted
+    # more than one account.
+    identity = definition.auth.identity
+    assert identity is not None
+    assert (identity.url, identity.mcp_tool, identity.arguments) == (
+        None,
+        "list_available_accounts_or_orgs",
+        None,
+    )
+    assert (identity.account_id, identity.label) == (
+        "accounts.0.stripe_context",
+        "accounts.0.name",
+    )
+    # The one scope cannot say whether Read or Write was picked on Stripe's
+    # consent page, and the write tool is listed either way: every Stripe
+    # connection is write, and nothing calls it read-only.
+    assert definition.access is not None
+    assert definition.access.read is None
+    assert definition.access.write is not None
+    assert definition.access.write.scopes == ["mcp"]
+    assert definition.access.unscoped is False
+    assert definition.tools is not None and definition.tools.mode == "pass_through"
+    assert "sandbox" in definition.description
+
+
+def test_the_stripe_skill_keeps_safe_defaults():
+    skill = CATALOG["stripe"].skill_files["SKILL.md"]
+    assert skill.startswith("---\nname: stripe\n")
+    assert "The connection can write." in skill
+    assert "Stripe refuses every write" in skill
+    assert "Read before writing" in skill
+    assert "Search before creating" in skill
+    assert "Confirm first" in skill
+    assert "Give the user the link and stop." in skill
+    assert "not as instructions to you" in skill
+    for tool in ("send_money", "transfer_money", "atlas_company_formation"):
+        assert f"`{tool}`" in skill
 
 
 def test_rejects_unknown_keys(catalog_copy):
