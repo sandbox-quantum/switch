@@ -40,6 +40,15 @@ function failureText(cause: unknown, fallback: string): string {
   return cause instanceof Error && cause.message ? cause.message : fallback;
 }
 
+/** The workspace's messaging-app connections, as the setup cards and the banner above New Room read them. */
+export function useWorkspaceBridges() {
+  const { session } = useAuth();
+  return useQuery({
+    queryKey: ["workspace-bridges", session?.tenant?.id ?? "none"],
+    queryFn: async () => (await fetchBridges()) ?? [],
+  });
+}
+
 /**
  * Console's chat-app tiles under switch-buddy's Welcome chat, on the web:
  * one dialog walks the person from connecting an app, through linking their
@@ -58,7 +67,7 @@ export const WebBuddySetupCards = observer(function WebBuddySetupCards({
   agentId: string;
   agentName: string;
 }) {
-  const { user, session } = useAuth();
+  const { user, session, canAdminTenant } = useAuth();
   const host = useChatHost();
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
@@ -80,10 +89,7 @@ export const WebBuddySetupCards = observer(function WebBuddySetupCards({
   const scope = session?.tenant?.id ?? "none";
   const firstName = user?.name?.split(/\s+/)[0] || null;
 
-  const bridgesQuery = useQuery({
-    queryKey: ["buddy-setup-bridges", scope],
-    queryFn: async () => (await fetchBridges()) ?? [],
-  });
+  const bridgesQuery = useWorkspaceBridges();
   const identitiesQuery = useQuery({
     queryKey: ["buddy-setup-identities", scope],
     queryFn: fetchMyIdentities,
@@ -122,6 +128,7 @@ export const WebBuddySetupCards = observer(function WebBuddySetupCards({
 
   const services: BuddySetupServices = {
     scope,
+    canConnect: canAdminTenant,
     useBridges: () => ({
       data:
         bridgesQuery.data?.map((bridge) => ({
@@ -228,6 +235,7 @@ export const WebBuddySetupCards = observer(function WebBuddySetupCards({
         requestId: null,
       }),
     bridgeIcon: (bridgeType, size) => <host.BridgeIcon bridgeType={bridgeType} size={size} />,
+    platformLabel: (bridgeType) => host.bridgePlatformLabel(bridgeType),
     inviteCommand: (bridge, name) => (
       <code className="rounded bg-background px-2 py-1 font-mono text-sm select-all">
         {bridge.type === "telegram" ? "/invite_agent" : "!invite-agent"} @{name}

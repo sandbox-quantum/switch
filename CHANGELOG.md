@@ -417,6 +417,17 @@ version of their own to them without also giving them a release of their own.
   breaker staying open and auto-route left turned off.
 
 #### Changed
+- **switch-buddy's setup cards offer someone who is not a workspace admin
+  only the messaging apps already connected.** In the Welcome chat they see
+  those apps beside staying in Switch, and never a Connect step the server
+  would refuse; with none connected, they are told to ask a workspace admin,
+  and "Use another app" replaces "Connect another app" once set up. Admins
+  see the connected apps first and the rest under "Or connect another app".
+  Where the only app connected has no card (Mattermost), the cards say it is
+  connected and name the apps the setup covers, to admins too. The banner
+  above New Room asks them to link their account on the apps connected,
+  naming those, instead of connecting an app, and only once an app is
+  connected and working: until then they see no banner.
 - **The dashboard's provider sign-in says when it's your turn.** Get started
   on Switch Cloud stops the checklist on "Sign in to <provider> · your turn"
   while the sign-in waits on the person, and the browser sign-in (Get started
@@ -6429,6 +6440,23 @@ version of their own to them without also giving them a release of their own.
 
 #### Changed
 
+- **switch-buddy's setup cards offer someone who is not a workspace admin
+  only the messaging apps already connected.** In the Welcome chat they see
+  those apps beside staying in Console, and never a Connect step the server
+  would refuse; with none connected, they are told to ask a workspace admin,
+  and "Use another app" replaces "Connect another app" once set up. Admins
+  see the connected apps first and the rest under "Or connect another app".
+  Where the only app connected has no card (Mattermost), the cards say it is
+  connected and name the apps the setup covers, to admins too. The banner
+  above New Room asks them to link their account on the apps connected,
+  naming those, instead of connecting an app, and only once an app is
+  connected and working: until then they see no banner. On the Switch
+  Telegram app, Connect a group in the setup checklist shows the group link
+  and code straight away, which a member may use too, where it opened the
+  Connect a messaging app dialog that refused them. An Org Admin of the
+  workspace's organization counts as an admin here, in the Connect a
+  messaging app dialog and on the Messaging apps page, as the server already
+  counts them.
 - **Signing a provider in through a browser says when it's your turn.**
   Setting switch-buddy up on Switch Cloud now stops the checklist on "Sign in
   to <provider> · your turn" (a still icon with a slow, muted pulse, still

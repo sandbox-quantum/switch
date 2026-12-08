@@ -12,7 +12,9 @@ import { observer } from 'mobx-react-lite';
 import { chatsStore } from '@renderer/features/chats/stores/chats';
 import { followConsoleLink } from '@renderer/features/deeplinks/console-link-handler';
 import { useMyIdentities } from '@renderer/features/switch-servers/use-my-identities';
+import { mayConnectMessagingApp } from '@renderer/features/switch-servers/workspace-admin';
 import { BridgeIcon } from '@renderer/lib/components/bridge-icon';
+import { bridgePlatformLabel } from '@renderer/lib/components/bridge-platform';
 import { CopyCommand } from '@renderer/lib/components/copy-command';
 import { failureText } from '@renderer/lib/errors/describe-failure';
 import { rpc } from '@renderer/lib/ipc';
@@ -85,6 +87,7 @@ const Cards = observer(function Cards({
 
   const services: BuddySetupServices<RemoteBridge> = {
     scope: workspaceId,
+    canConnect: mayConnectMessagingApp(workspaceId),
     useBridges: () => {
       const query = useQuery({
         queryKey: ['remote-bridges', workspaceId],
@@ -137,12 +140,12 @@ const Cards = observer(function Cards({
         requestId: null,
       }),
     bridgeIcon: (bridgeType, size) => <BridgeIcon bridgeType={bridgeType} size={size} />,
+    platformLabel: bridgePlatformLabel,
     inviteCommand: (bridge, name) => (
       <CopyCommand command={typedCommand(bridge, 'invite-agent', { agent: name })} />
     ),
     checklist: (bridge, label) => (
       <ChatAppChecklist
-        serverId={serverId}
         workspaceId={workspaceId}
         bridge={bridge}
         label={label}
