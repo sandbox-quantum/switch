@@ -1367,9 +1367,12 @@ describe('what a sign-in asks the person to pick first', () => {
       secret: false,
       help: null,
       choices: ['acme-xy123'],
+      pinned: true,
     };
     expect(signInChoicesReady([account], {})).toEqual({ account: 'acme-xy123' });
     expect(signInChoicesReady([account, site], {})).toBeNull();
+    // A list that happens to hold one value is still the person's to pick.
+    expect(signInChoicesReady([{ ...account, pinned: false }], {})).toBeNull();
   });
 
   it('forgets a site the service no longer offers', () => {
