@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { KeyRound, RefreshCw } from 'lucide-react';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
+import type { ProviderAccess } from '../model/cloud-machine-state';
 import { cn } from '../model/cn';
 import { Button } from '../primitives/button';
 import { type Tone, TonePill } from '../primitives/tone-pill';
@@ -26,6 +27,14 @@ export type MachineProviderRow = {
 };
 
 /**
+ * What Sign in and Recheck take as the machine stands (`providerAccess`),
+ * with how to start Switch Cloud when its owner stopped it.
+ */
+export type MachineProvidersAccess =
+  | Exclude<ProviderAccess, { kind: 'start' }>
+  | { kind: 'start'; start: () => Promise<unknown> };
+
+/**
  * What the table asks of the app: to recheck a provider and say how that went,
  * the Sign in form for a provider, and how to word a failure. The app keeps
  * its machines under `queryKey`, read again when a recheck finishes.
@@ -48,10 +57,12 @@ export function MachineProvidersTable({
   machineName,
   rows,
   host,
+  access,
 }: {
   machineName: string;
   rows: MachineProviderRow[];
   host: MachineProvidersHost;
+  access: MachineProvidersAccess;
 }) {
   if (rows.length === 0)
     return <p className="text-[13px] text-[var(--fg-dim)]">Not reported yet.</p>;
@@ -70,7 +81,13 @@ export function MachineProvidersTable({
       <tbody>
         {[...rows.filter((row) => row.installed), ...rows.filter((row) => !row.installed)].map(
           (row) => (
-            <ProviderRow key={row.provider} machineName={machineName} row={row} host={host} />
+            <ProviderRow
+              key={row.provider}
+              machineName={machineName}
+              row={row}
+              host={host}
+              access={access}
+            />
           )
         )}
       </tbody>
@@ -78,18 +95,24 @@ export function MachineProvidersTable({
   );
 }
 
+type ProviderAction = 'give' | 'recheck';
+
 function ProviderRow({
   machineName,
   row,
   host,
+  access,
 }: {
   machineName: string;
   row: MachineProviderRow;
   host: MachineProvidersHost;
+  access: MachineProvidersAccess;
 }) {
   const queryClient = useQueryClient();
   const [operationId, setOperationId] = useState<string | null>(null);
   const [giving, setGiving] = useState(false);
+  // An action held back: Switch Cloud must be started first, or can't be.
+  const [held, setHeld] = useState<ProviderAction | null>(null);
   const announced = useRef<string | null>(null);
   const { name, installed } = row;
 
@@ -119,13 +142,38 @@ function ProviderRow({
   }, [done, operationId, queryClient, host.queryKey]);
   const checking = recheck.isPending || (operationId !== null && !done);
 
-  const failure = recheck.error
-    ? host.failureText(recheck.error, `Could not ask ${machineName} to check ${name}.`)
-    : outcome.error
-      ? host.failureText(outcome.error, `Could not find out how ${machineName} checked ${name}.`)
-      : result?.state === 'failed'
-        ? result.message
-        : null;
+  const go = (action: ProviderAction) => {
+    if (action === 'give') setGiving(true);
+    else recheck.mutate();
+  };
+  const start = useMutation({
+    mutationFn: async (action: ProviderAction) => {
+      if (access.kind !== 'start') return action;
+      await access.start();
+      return action;
+    },
+    onSuccess: (action) => {
+      setHeld(null);
+      go(action);
+    },
+  });
+  const ask = (action: ProviderAction) => {
+    if (access.kind === 'start' || access.kind === 'blocked') setHeld(action);
+    else go(action);
+  };
+  const actionable = access.kind !== 'offline';
+  const waking = access.kind === 'waking' && (giving || checking);
+  const verb = held === 'give' ? `sign in ${name}` : `check ${name}`;
+
+  const failure = start.error
+    ? host.failureText(start.error, `Could not start ${machineName}.`)
+    : recheck.error
+      ? host.failureText(recheck.error, `Could not ask ${machineName} to check ${name}.`)
+      : outcome.error
+        ? host.failureText(outcome.error, `Could not find out how ${machineName} checked ${name}.`)
+        : result?.state === 'failed'
+          ? result.message
+          : null;
 
   return (
     <>
@@ -156,23 +204,23 @@ function ProviderRow({
         </td>
         <td className="py-1.5">
           <div className="flex items-center justify-end gap-1">
-            {row.canGive && (
+            {actionable && row.canGive && (
               <Button
                 size="sm"
                 variant="ghost"
                 aria-pressed={giving}
-                onClick={() => setGiving((open) => !open)}
+                onClick={() => (giving ? setGiving(false) : ask('give'))}
               >
                 <KeyRound className="size-3.5" />
                 Sign in
               </Button>
             )}
-            {row.canRecheck && (
+            {actionable && row.canRecheck && (
               <Button
                 size="sm"
                 variant="ghost"
-                disabled={checking}
-                onClick={() => recheck.mutate()}
+                disabled={checking || start.isPending}
+                onClick={() => ask('recheck')}
                 aria-label={`Recheck ${name} on ${machineName}`}
               >
                 <RefreshCw className={checking ? 'size-3.5 animate-spin' : 'size-3.5'} />
@@ -182,9 +230,50 @@ function ProviderRow({
           </div>
         </td>
       </tr>
-      {(failure || giving) && (
+      {(failure || giving || waking || held !== null) && (
         <tr>
           <td colSpan={6} className="pb-3">
+            {held !== null && access.kind === 'start' && (
+              <div
+                role="alertdialog"
+                aria-label={`Start ${machineName}`}
+                className="mb-2 flex flex-wrap items-center gap-2 text-xs text-foreground"
+              >
+                <span>
+                  {machineName} is stopped. Start it to {verb}? It picks this up once it is running,
+                  which can take a few minutes.
+                </span>
+                <Button size="sm" disabled={start.isPending} onClick={() => start.mutate(held)}>
+                  {start.isPending ? 'Starting…' : 'Start and continue'}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={start.isPending}
+                  onClick={() => setHeld(null)}
+                >
+                  Cancel
+                </Button>
+              </div>
+            )}
+            {held !== null && access.kind === 'blocked' && (
+              <p role="alert" className="mb-2 text-xs text-foreground">
+                Can't {verb} on {machineName}: {access.reason}{' '}
+                <button
+                  type="button"
+                  className="cursor-pointer underline-offset-2 hover:underline"
+                  onClick={() => setHeld(null)}
+                >
+                  Dismiss
+                </button>
+              </p>
+            )}
+            {waking && (
+              <p role="status" className="mb-2 text-xs text-[var(--fg-dim)]">
+                {machineName} is waking up. It picks this up as soon as it is back, usually in about
+                half a minute.
+              </p>
+            )}
             {failure && (
               <p role="alert" className="text-xs text-foreground-error">
                 {failure}

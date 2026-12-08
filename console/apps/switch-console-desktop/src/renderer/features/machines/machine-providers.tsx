@@ -1,10 +1,17 @@
 import { Card } from '@switch-console/chat-ui/components/detail-card';
 import {
   type MachineProviderRow,
+  type MachineProvidersAccess,
   MachineProvidersTable,
 } from '@switch-console/chat-ui/components/machine-providers';
+import { providerAccess } from '@switch-console/chat-ui/model/cloud-machine-state';
 import { agoLabel } from '@switch-console/chat-ui/model/server-times';
 import type { Tone } from '@switch-console/chat-ui/primitives/tone-pill';
+import { useQueryClient } from '@tanstack/react-query';
+import {
+  CLOUD_MACHINES_KEY,
+  useCloudMachines,
+} from '@renderer/features/cloud-agents/use-cloud-agents';
 import {
   GiveMachineLogin,
   machineLoginKinds,
@@ -19,6 +26,7 @@ import type {
   MachineDetail,
   MachineProviderDetail,
 } from '@shared/core/managed-agents/managed-agents';
+import { isCloudMachine } from '@shared/core/managed-agents/managed-agents';
 import {
   type AgentProviderId,
   isValidProviderId,
@@ -42,11 +50,13 @@ export function MachineProviders({
   const missing = machine.providers.some((p) => p.problem === 'not installed');
   const thisComputer = machine.local?.kind === 'this-computer';
   const now = new Date();
+  const access = useMachineAccess(serverId, machine);
 
   return (
     <Card title="AI providers">
       <MachineProvidersTable
         machineName={machine.name}
+        access={access}
         rows={machine.providers.map((provider) => providerRow(provider, machine, now))}
         host={{
           queryKey: [MANAGED_AGENTS_KEY, serverId],
@@ -98,7 +108,38 @@ export function MachineProviders({
   );
 }
 
-/** A provider’s row: Sign in and Recheck only for a provider Console knows, on a machine online. */
+/**
+ * What Sign in and Recheck take on `machine` now: at once when it is online;
+ * Switch Cloud asleep wakes for them, and one its owner stopped is started
+ * first, after asking.
+ */
+function useMachineAccess(serverId: string, machine: MachineDetail): MachineProvidersAccess {
+  const queryClient = useQueryClient();
+  const cloudMachines = useCloudMachines(isCloudMachine(machine) ? serverId : null);
+  const cloud = isCloudMachine(machine)
+    ? cloudMachines.data?.find((found) => found.controller_id === machine.id)
+    : undefined;
+  const access = providerAccess(machine.state === 'online', cloud, Date.now());
+  if (access.kind !== 'start') return access;
+  if (cloud === undefined) return { kind: 'offline' };
+  return {
+    kind: 'start',
+    start: async () => {
+      await rpc.switchServers.cloudMachineLifecycle(
+        serverId,
+        cloud.machine_id,
+        'start',
+        cloud.revision
+      );
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: [CLOUD_MACHINES_KEY] }),
+        queryClient.invalidateQueries({ queryKey: [MANAGED_AGENTS_KEY, serverId] }),
+      ]);
+    },
+  };
+}
+
+/** A provider’s row: Sign in and Recheck only for a provider Console knows; whether the machine can be reached now is the table's `access`. */
 function providerRow(
   provider: MachineProviderDetail,
   machine: MachineDetail,
@@ -106,7 +147,6 @@ function providerRow(
 ): MachineProviderRow {
   const known = isValidProviderId(provider.provider) ? provider.provider : null;
   const installed = provider.problem !== 'not installed';
-  const online = machine.state === 'online';
   return {
     provider: provider.provider,
     name: providerDisplayName(provider.provider) ?? provider.provider,
@@ -132,10 +172,9 @@ function providerRow(
       known !== null &&
       installed &&
       !provider.ready &&
-      online &&
       machine.acceptsLogins &&
       machineLoginKinds(machine, known).kinds.length > 0,
-    canRecheck: known !== null && installed && online,
+    canRecheck: known !== null && installed,
   };
 }
 
