@@ -354,7 +354,19 @@ addressed to one of its agents wakes it, and the room is told so. A machine its
 owner stopped stays stopped.
 
 A box is never rebooted by the agent; a new box image is rolled out by the
-platform. A v1 machine installs security updates every day and reboots itself
+platform. The box operator moves a box onto it only while it's asleep, so
+Core puts each box still on an older image to sleep itself, at its first
+quiet spell: no turn running on its agents and none for 5 minutes, sessions
+open or not, and awake for 5 minutes. Once the operator has moved it, Core
+wakes it again on the new image; a box that slept on its own isn't woken. A
+box that never goes quiet is made to take the update by its deadline, set
+per update by its urgency in `HOSTED_BOX_UPDATE`: `critical` at once (a turn
+still running 15 minutes on is cut off), `high` within 4 hours, `low` (the
+default, for a target the operator reports with no setting) within 2 days.
+For `high` and `low` the owner is emailed an hour before. Nothing is stopped
+while the operator holds its rollout.
+
+A v1 machine installs security updates every day and reboots itself
 within 7 days of one that needs a reboot, a new kernel say, even while sessions
 run ([machine/README.md](machine/README.md), "Security updates and reboots");
 its controllers stop reporting for the minute or two the reboot takes.
@@ -364,6 +376,7 @@ its controllers stop reporting for the minute or two the reboot takes.
 | `HOSTED_LAUNCH_CAPACITY` | 0 | Boxes at once. 0 disables. v1 machines are not counted. |
 | `HOSTED_IDLE_STOP_MINUTES` | 120 | Idle minutes before a machine sleeps. 0 disables. At most 1440. |
 | `HOSTED_DISK_RETENTION_DAYS` | 7 | Days a disk is kept after its last agent leaves. 1–90. |
+| `HOSTED_BOX_UPDATE` | unset | JSON `{image, urgency, published_at}` for one box image update (`critical`, `high` or `low`), ignored once the operator's target is another image. Unset: the operator's target, as `low`. |
 
 A machine that does not start, or whose controller does not report, within 10
 minutes goes to error. Use Retry in Switch Console. A box in error whose

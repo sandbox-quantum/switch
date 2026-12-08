@@ -439,6 +439,17 @@ version of their own to them without also giving them a release of their own.
   serves the new link.
 
 #### Changed
+- **Boxes take a new box image as soon as they go quiet, and wake on it.**
+  Core puts a box still on an older image to sleep once no turn has run on
+  its agents for 5 minutes, sessions open or not, and wakes it again once the
+  operator has moved it. A box that never goes quiet is made to take it by
+  its update's deadline: `HOSTED_BOX_UPDATE`'s `urgency` (renamed from
+  `severity`) is `critical` (at once, a running turn cut off after 15
+  minutes), `high` (4 hours) or `low` (2 days); `medium` is gone. Without the
+  setting, the operator's reported target is rolled out as `low`, from when
+  it first reported it, and the setting is ignored once that target is
+  another image. Nothing is stopped while the operator holds its rollout.
+  Helm: `switchCore.hostedBoxUpdate`. Migration `e6b3d9a2c418` (expand only).
 - **A connector's agents show their own pictures.** On a connector's page, each
   agent card and the "Add an agent to …" picker draw the agent's icon (or its
   initials) instead of a generic robot, and the chosen agent's icon stays in
