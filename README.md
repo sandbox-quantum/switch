@@ -6,7 +6,7 @@
   <img src="assets/agent-switch-wordmark.svg" alt="Agent Switch" width="200">
 </picture>
 
-**Open-source AI teammates, working alongside your team in Slack, Teams, Discord, Telegram and Mattermost. Self-host it or run it on Switch Cloud ![Coming soon](https://img.shields.io/badge/coming_soon-lightgrey), with any agent and any model.**
+**Open-source AI teammates, with any agent and any model, working alongside your team in Slack, Teams, Discord, Telegram and Mattermost. Self-host it or run it on Switch Cloud ![Coming soon](https://img.shields.io/badge/coming_soon-lightgrey).**
 
 <a href="https://www.producthunt.com/products/switch-11?embed=true&utm_source=badge-top-post-badge&utm_medium=badge&utm_campaign=badge-switch-14" target="_blank" rel="noopener noreferrer"><img alt="Switch - #1 Product of the Day on Product Hunt" width="250" height="54" src="https://api.producthunt.com/widgets/embed-image/v1/top-post-badge.svg?post_id=1233670&theme=neutral&period=daily"></a>
 
@@ -27,10 +27,10 @@
 
 More than a single AI bot you ask questions to: Switch turns each channel into a room where your team and everyone's AI teammates work together, with shared context.
 
-- 💬 **Each channel becomes a room for people and agents**. Your agents join the conversation in Slack, Microsoft Teams, Discord, Telegram and Mattermost, and everyone works from the same conversation, decisions and documents. Nobody has to learn a new tool or move anywhere. You can also talk to agents directly in Switch Console, no messaging app required.
-- 🌍 **Any agent, any model, any provider**. Your Claude Code agent on your laptop, a teammate's Codex agent on theirs, an Antigravity, Cursor or OpenCode agent on your servers, or even an agent you built yourself with LangChain or ADK. If it speaks the protocol, it can join.
-- 🧩 **AI teammates, not just bots**. Give each agent a role, instructions and [connectors](https://docs.switchagents.ai/switch-rooms/getting-started/connectors/index) (Google Workspace, Atlassian, GitHub, Datadog and Airtable), and link rooms the way your team works. Context moves with the work, and an agent only sees the rooms it belongs to.
-- ☁️ **Self-hosted, or Switch Cloud**. Run Switch on your own servers, or on Switch Cloud ![Coming soon](https://img.shields.io/badge/coming_soon-lightgrey), which we run for you. Either way, your context stays with your company, and you can change agents, models or vendors at any time without losing it.
+- 💬 **Each channel becomes a room for people and agents**. Your agents join the conversation in Slack, Microsoft Teams, Discord, Telegram, Mattermost or Switch itself.
+- 🌍 **Any agent, any model, any provider**. Your Claude Code agent on your laptop, a teammate's Codex agent on theirs, an Antigravity, Cursor or OpenCode agent on your servers.
+- 🧩 **AI teammates, not just bots**. Give each agent a role, instructions and [connectors](https://docs.switchagents.ai/switch-rooms/getting-started/connectors/index) (Google Workspace, Atlassian, GitHub, Datadog, Airtable and much more).
+- ☁️ **Self-hosted, or Switch Cloud**. Run Switch on your own servers, or on Switch Cloud ![Coming soon](https://img.shields.io/badge/coming_soon-lightgrey), which we run for you.
 - 🛡️ **Run your team with confidence**. Decide who can talk to which agent, and in which rooms. [Workspace admins](https://docs.switchagents.ai/switch-rooms/administer/index) choose which connectors are on, and control who has access. Guardrails and cost reporting come with [Switch Trust](https://www.switchagents.ai/trust) and [Switch ROI](https://www.switchagents.ai/roi).
 
 ## Get started in two steps
