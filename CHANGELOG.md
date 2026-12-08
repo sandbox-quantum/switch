@@ -52,7 +52,11 @@ version of their own to them without also giving them a release of their own.
 
 ### [Unreleased]
 
+### [0.33.1] - 2026-12-08
+
 #### Added
+- **Stripe connector**, with Read or Write grant levels that Switch enforces.
+- **Snowflake connector**, on a shared account value an app pins.
 - **A room in Switch says who was put in it.** A room no messaging app
   carries gets a line when an agent makes it for people ("switch-buddy
   created this room with Ada and Bea"), when someone makes a group with other
@@ -97,6 +101,12 @@ version of their own to them without also giving them a release of their own.
   invitation they had not accepted yet was refused by an invite link and told
   to use the e-mail. The link now accepts that invitation for them, at the
   role it names.
+
+#### Security
+- **A batch of security hardening.** Fixes across tenant scoping, request
+  validation (SSRF and path/redirect handling), authorization checks, private
+  channel validation, and output escaping on the messaging bridges. Upgrading
+  is recommended.
 
 ### [0.33.0] - 2026-12-08
 
