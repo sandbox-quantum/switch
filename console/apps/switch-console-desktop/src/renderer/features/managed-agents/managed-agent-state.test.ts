@@ -223,7 +223,15 @@ describe('a Switch Cloud machine at rest', () => {
     expect(
       agentMachineRest(
         CLOUD_AGENT.machine,
-        [{ ...ASLEEP, desired_state: 'running', sleeping: false, state: 'provisioning' }],
+        [
+          {
+            ...ASLEEP,
+            backend: 'box',
+            desired_state: 'running',
+            sleeping: false,
+            state: 'provisioning',
+          },
+        ],
         NOW
       )
     ).toBe('waking');
