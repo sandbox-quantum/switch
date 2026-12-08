@@ -87,6 +87,11 @@ and say plainly when a link opens in Switch Console.
   each one, and percent-encode every value (a space is `%20`, a `)` is `%29`). The link
   opens the agent's settings with the rule filled in: tell them nothing changes until
   they press Save there.
+  A suggested rule must name at least one person or agent: it cannot say "anyone in this
+  room", and a link that names nobody opens nothing. To let in everyone in the rooms the
+  agent is in, point them to "Anyone" in "Who can talk to your agent"
+  (`switchdash://open/agent/<agent-id>?tab=settings`), or switch another agent to it
+  yourself once they say so.
 - **"Put you (or an agent) in a channel":** read
   `.switch/skills/switch-buddy-channels/SKILL.md` § "Putting an agent in a channel".
 - **"How does one agent ask another to do something?":** a targeted message in a room they

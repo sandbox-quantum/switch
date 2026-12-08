@@ -44,7 +44,10 @@ describe("webLinkTarget", () => {
       kind: "page",
       path: "/chats/agents/a1?section=settings&allow_user=u1&allow_username=sam+lee&allow_agent=b2&in_room=r1",
     });
-    expect(webLinkTarget("switchdash://open/agent-rule/a1?in_room=r1")).toEqual({ kind: "ignored" });
+    expect(webLinkTarget("switchdash://open/agent-rule/a1?in_room=r1")).toEqual({
+      kind: "unreadable",
+      reason: "This link suggests letting nobody talk to the agent.",
+    });
   });
 
   it("says a page with no counterpart here is in Console", () => {
@@ -57,11 +60,15 @@ describe("webLinkTarget", () => {
     });
   });
 
-  it("opens web links as they are, and ignores what is not a link it knows", () => {
+  it("opens web links as they are, says why a Console link cannot be read, and ignores the rest", () => {
     expect(webLinkTarget("https://example.com/x")).toEqual({
       kind: "external",
       href: "https://example.com/x",
     });
-    expect(webLinkTarget("switchdash://open/nowhere")).toEqual({ kind: "ignored" });
+    expect(webLinkTarget("switchdash://open/nowhere")).toEqual({
+      kind: "unreadable",
+      reason: 'Switch Console has no page "nowhere".',
+    });
+    expect(webLinkTarget("mailto:someone@example.com")).toEqual({ kind: "ignored" });
   });
 });
