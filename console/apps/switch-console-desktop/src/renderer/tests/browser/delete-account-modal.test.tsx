@@ -90,7 +90,8 @@ async function render(mode: 'delete' | 'reset' = 'delete') {
 }
 
 function button(name: string): HTMLButtonElement {
-  const found = [...document.querySelectorAll('button')].find(
+  // Not the header's corner X, whose screen-reader text is "Close" too.
+  const found = [...document.querySelectorAll('button:not([data-slot="dialog-close"])')].find(
     (each) => each.textContent?.trim() === name
   );
   if (!found) throw new Error(`no button ${name}`);
@@ -466,11 +467,7 @@ describe('deleting an account whose cloud box is still being removed', () => {
     await act(async () => button('Delete my account').click());
     expect(document.body.textContent).toContain('Deleting your account…');
 
-    // The dialog's own corner button is also named Close; this is the footer's.
-    const closes = [...document.querySelectorAll('button')].filter(
-      (each) => each.textContent?.trim() === 'Close'
-    );
-    await act(async () => closes.at(-1)!.click());
+    await act(async () => button('Close').click());
     expect(onClose).toHaveBeenCalled();
   });
 
@@ -545,11 +542,12 @@ describe('after deleting a Switch Cloud account', () => {
 
   it('keeps another server in Console, offering to start over', async () => {
     deleteAccount.mockResolvedValueOnce({ finished: true, stopped: NOTHING_STOPPED });
-    await render();
+    const onClose = await render();
     await type('ada@example.test');
     await act(async () => button('Delete my account').click());
 
     await act(async () => button('Close').click());
+    expect(onClose).toHaveBeenCalled();
     expect(removeServerAfterAccountDeleted).not.toHaveBeenCalled();
   });
 });
