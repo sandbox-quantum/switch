@@ -1,8 +1,13 @@
 import { Alert, Stack, Typography } from "@mui/material";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import type { ConnectorApp, ConnectorAppCheck, ConnectorApps } from "../../../data/api";
 import { formatDate } from "../../../theme/format";
 import { AppGroupList, AppPanel, type RowAction } from "../../connector-apps/AppList";
+import {
+  type GitHubReturn,
+  GitHubReturnNotice,
+  useGitHubManifestReturn,
+} from "../../connector-apps/GitHubManifest";
 import {
   PUBLIC_URL_BANNER,
   attention,
@@ -89,6 +94,26 @@ export default function AppsTab({
     onSetupDone();
   }, [setupFor, apps.apps, apps.public_url, onOpenApp, onSetupDone]);
 
+  const reread = useCallback(() => onChanged(null), [onChanged]);
+  const [github, dismissGitHub] = useGitHubManifestReturn("organization", reread);
+  const [routed, setRouted] = useState<GitHubReturn | null>(null);
+
+  // Coming back from GitHub opens the app's panel, or its setup again when saving failed.
+  useEffect(() => {
+    if (github === null || github === routed) return;
+    setRouted(github);
+    const app = apps.apps.find((candidate) => candidate.slug === github.service);
+    if (app === undefined) return;
+    setSavedChecks(null);
+    if (github.kind === "failed" && app.source === "none" && !changeBlocked(app, apps.public_url)) {
+      onOpenApp(null);
+      setSettingUp(app);
+    } else {
+      setSettingUp(null);
+      onOpenApp(app.slug);
+    }
+  }, [github, routed, apps.apps, apps.public_url, onOpenApp]);
+
   return (
     <ConnectorAppScopeContext.Provider value="organization">
       <Stack spacing={1.5}>
@@ -137,7 +162,11 @@ export default function AppsTab({
         }
         onChecked={() => onChanged(null)}
         onChanged={onChanged}
-        onClose={() => onOpenApp(null)}
+        onClose={() => {
+          onOpenApp(null);
+          dismissGitHub();
+        }}
+        notice={github && opened?.slug === github.service ? <GitHubReturnNotice shown={github} /> : null}
       />
       {settingUp && (
         <SetupDialog
@@ -145,8 +174,13 @@ export default function AppsTab({
           publicUrl={apps.public_url}
           mode={settingUp.saved_client_id !== null ? "enter_again" : "set_up"}
           open
-          onClose={() => setSettingUp(null)}
+          onClose={() => {
+            setSettingUp(null);
+            dismissGitHub();
+          }}
+          notice={github && settingUp.slug === github.service ? <GitHubReturnNotice shown={github} /> : null}
           onSaved={(result) => {
+            dismissGitHub();
             const name = settingUp.name;
             setSettingUp(null);
             setSavedChecks(result.checks.length > 0 ? result.checks : null);

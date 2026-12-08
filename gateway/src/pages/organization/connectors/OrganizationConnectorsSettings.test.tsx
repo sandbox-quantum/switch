@@ -285,6 +285,39 @@ describe("Organization settings › Connectors", () => {
     expect(await screen.findByRole("region", { name: "Google Workspace app" })).toBeTruthy();
   });
 
+  it("opens GitHub's panel with how saving the App GitHub made went", async () => {
+    const github = app({
+      slug: "github",
+      name: "GitHub",
+      kind: "github_app",
+      source: "none",
+      saved_client_id: null,
+      server_app: false,
+      created_at: null,
+    });
+    window.sessionStorage.setItem(
+      "switch.github-app-manifest",
+      JSON.stringify({ state: "example-state", scope: "organization", service: "github", organization: null, startedAt: Date.now() }),
+    );
+    window.history.replaceState(null, "", "/settings/org/connectors?tab=apps&code=example-code&state=example-state");
+    answer({
+      ...lists([], [github]),
+      "POST /organizations/current/connector-apps/github/manifest/conversion": {
+        ...github,
+        checks: [],
+        created: { name: "Switch (example)", owner: "example-org", html_url: "https://github.com/apps/example" },
+      },
+    });
+    renderAt("/settings/org/connectors?tab=apps");
+
+    const panel = within(await screen.findByRole("region", { name: "GitHub app" }));
+    expect(await panel.findByText("GitHub is set up")).toBeTruthy();
+    expect(panel.getByText(/Switch \(example\) was created on example-org and saved/)).toBeTruthy();
+    expect(screen.getByTestId("where").textContent).toContain("app=github");
+    fireEvent.click(panel.getByRole("button", { name: "Close GitHub" }));
+    await waitFor(() => expect(screen.queryByText("GitHub is set up")).toBeNull());
+  });
+
   it("counts what removing an app touches before it goes", async () => {
     answer(lists([], [app({ server_app: true })]));
     renderAt("/settings/org/connectors?tab=apps&app=google-workspace");

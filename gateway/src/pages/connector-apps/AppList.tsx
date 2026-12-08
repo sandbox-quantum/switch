@@ -1,4 +1,5 @@
 import { ChevronRight, X } from "lucide-react";
+import type { ReactNode } from "react";
 import { Box, Button, Chip, Drawer, IconButton, Stack, Typography } from "@mui/material";
 import BrandTile from "../../components/connectors/BrandTile";
 import type { ConnectorApp, ConnectorAppCheck } from "../../data/api";
@@ -151,6 +152,7 @@ export function AppPanel({
   onChecked,
   onChanged,
   onClose,
+  notice,
 }: {
   app: ConnectorApp | null;
   publicUrl: string | null;
@@ -160,6 +162,8 @@ export function AppPanel({
   onChecked: () => void;
   onChanged: (message: string | null) => void;
   onClose: () => void;
+  /** What just happened to the app, above its details. */
+  notice: ReactNode;
 }) {
   return (
     <Drawer
@@ -184,6 +188,7 @@ export function AppPanel({
               <X size={18} />
             </IconButton>
           </Stack>
+          {notice}
           <ConnectorAppCard
             key={app.slug}
             app={app}

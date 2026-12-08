@@ -1,10 +1,10 @@
 import { Alert, Box, CircularProgress, Snackbar, Stack, Typography } from "@mui/material";
-import { type ReactNode, useCallback, useEffect, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import type { ConnectorApp, ConnectorAppCheck, ConnectorAppScope } from "../../data/api";
 import { useConnectorApps } from "../../data/hooks";
 import { formatDate } from "../../theme/format";
 import { AppGroupList, AppPanel, type RowAction } from "./AppList";
-import { GitHubManifestReturn } from "./GitHubManifest";
+import { type GitHubReturn, GitHubReturnNotice, useGitHubManifestReturn } from "./GitHubManifest";
 import {
   attention,
   cardOrder,
@@ -78,6 +78,24 @@ export function ConnectorAppsList({
   const [settingUp, setSettingUp] = useState<string | null>(null);
   const [arrived, setArrived] = useState(false);
   const [savedChecks, setSavedChecks] = useState<ConnectorAppCheck[] | null>(null);
+  const [github, dismissGitHub] = useGitHubManifestReturn(scope, refetch);
+  const [routed, setRouted] = useState<GitHubReturn | null>(null);
+
+  // Coming back from GitHub opens the app's panel, or its setup again when saving failed.
+  useEffect(() => {
+    if (github === null || github === routed || data === null) return;
+    setRouted(github);
+    const app = data.apps.find((candidate) => candidate.slug === github.service);
+    if (app === undefined) return;
+    setSavedChecks(null);
+    if (github.kind === "failed" && app.source === "none" && !changeBlocked(app, data.public_url)) {
+      setOpenApp(null);
+      setSettingUp(app.slug);
+    } else {
+      setSettingUp(null);
+      setOpenApp(app.slug);
+    }
+  }, [github, routed, data]);
 
   useEffect(() => {
     if (arrived || data === null || setUp === null) return;
@@ -161,7 +179,11 @@ export function ConnectorAppsList({
           setToast(message);
           refetch();
         }}
-        onClose={() => setOpenApp(null)}
+        onClose={() => {
+          setOpenApp(null);
+          dismissGitHub();
+        }}
+        notice={github && opened?.slug === github.service ? <GitHubReturnNotice shown={github} /> : null}
       />
       {setting && (
         <SetupDialog
@@ -169,8 +191,13 @@ export function ConnectorAppsList({
           publicUrl={data.public_url}
           mode={setting.saved_client_id !== null ? "enter_again" : "set_up"}
           open
-          onClose={() => setSettingUp(null)}
+          onClose={() => {
+            setSettingUp(null);
+            dismissGitHub();
+          }}
+          notice={github && setting.slug === github.service ? <GitHubReturnNotice shown={github} /> : null}
           onSaved={(result) => {
+            dismissGitHub();
             setSettingUp(null);
             setSavedChecks(result.checks.length > 0 ? result.checks : null);
             setOpenApp(result.app.slug);
@@ -189,14 +216,9 @@ export function ConnectorAppsList({
 export default function ConnectorAppsPage() {
   // Read once: a reload after saving finds the app set up, so nothing reopens.
   const [setUp] = useState(() => new URLSearchParams(window.location.search).get("set_up"));
-  // Read again from the server once an App made on GitHub is saved.
-  const [reads, setReads] = useState(0);
-  const reread = useCallback(() => setReads((n) => n + 1), []);
   return (
     <Box>
-      <GitHubManifestReturn scope="server" onSaved={reread} />
       <ConnectorAppsList
-        key={reads}
         scope="server"
         setUp={setUp}
         heading={(publicUrl) => <Heading publicUrl={publicUrl} />}

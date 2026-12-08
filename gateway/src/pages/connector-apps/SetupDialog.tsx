@@ -221,6 +221,7 @@ export default function SetupDialog({
   open,
   onClose,
   onSaved,
+  notice,
 }: {
   app: ConnectorApp;
   publicUrl: string | null;
@@ -228,6 +229,8 @@ export default function SetupDialog({
   open: boolean;
   onClose: () => void;
   onSaved: (saved: SavedConnectorApp) => void;
+  /** What just happened to the app, above the steps. */
+  notice: ReactNode;
 }) {
   const scope = useConnectorAppScope();
   const first = mode === "switch" ? 0 : 1;
@@ -304,6 +307,7 @@ export default function SetupDialog({
     return (
       <Surface open={open} onClose={onClose}>
         <DialogTitle>{title}</DialogTitle>
+        {notice && <Box sx={{ px: 3 }}>{notice}</Box>}
         <GitHubOneClick
           service={app.slug}
           scope={scope}
@@ -325,6 +329,7 @@ export default function SetupDialog({
       )}
       <DialogContent>
         <Stack spacing={2} sx={{ pt: 1 }}>
+          {notice}
           {step === 0 && (
             <Alert severity="warning">
               {switchWarning(app, app).map((line) => (

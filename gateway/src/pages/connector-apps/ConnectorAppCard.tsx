@@ -354,6 +354,7 @@ export default function ConnectorAppCard({
           open
           onClose={() => setSetup(null)}
           onSaved={(result) => saved(`${app.name} is ready.`, result)}
+          notice={null}
         />
       )}
       {updating && (

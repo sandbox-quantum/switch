@@ -371,9 +371,11 @@ describe("ConnectorAppsPage", () => {
       ],
     });
     render(<ConnectorAppsPage />);
-    expect(await screen.findByText("GitHub is set up")).toBeTruthy();
-    expect(screen.getByText(/Switch \(example\) was created on example-org and saved/)).toBeTruthy();
-    expect(screen.getByText(/You asked for acme, but GitHub created the App on example-org/)).toBeTruthy();
+    const panel = within(await screen.findByRole("region", { name: "GitHub app" }));
+    expect(await panel.findByText("GitHub is set up")).toBeTruthy();
+    expect(panel.getByRole("link", { name: /View on GitHub/ })).toBeTruthy();
+    expect(panel.getByText(/Switch \(example\) was created on example-org and saved/)).toBeTruthy();
+    expect(panel.getByText(/You asked for acme, but GitHub created the App on example-org/)).toBeTruthy();
     expect(calls.find((c) => c.method === "POST")?.body).toEqual({
       code: "example-code",
       replace: false,
@@ -388,9 +390,11 @@ describe("ConnectorAppsPage", () => {
       JSON.stringify({ state: "example-state", scope: "server", service: "github", organization: null, startedAt: Date.now() }),
     );
     window.history.replaceState(null, "", "/settings/org/connector-apps?code=example-code&state=other");
-    const calls = serve(listOf(app()), {});
+    const calls = serve(listOf(app(), { ...GITHUB, ...NONE_GOOGLE, slug: "github", name: "GitHub", kind: "github_app" }), {});
     render(<ConnectorAppsPage />);
-    expect(await screen.findByText(/different setup from the one started here/)).toBeTruthy();
+    const setup = within(await screen.findByRole("region", { name: "App setup" }));
+    expect(setup.getByText("GitHub isn't set up")).toBeTruthy();
+    expect(setup.getByText(/different setup from the one started here/)).toBeTruthy();
     expect(calls.some((c) => c.method === "POST")).toBe(false);
   });
 
@@ -400,9 +404,10 @@ describe("ConnectorAppsPage", () => {
       JSON.stringify({ state: "example-state", scope: "server", service: "github", organization: null, startedAt: 0 }),
     );
     window.history.replaceState(null, "", "/settings/org/connector-apps?code=example-code&state=example-state");
-    const calls = serve(listOf(app()), {});
+    const calls = serve(listOf(app(), { ...GITHUB, ...NONE_GOOGLE, slug: "github", name: "GitHub", kind: "github_app" }), {});
     render(<ConnectorAppsPage />);
-    expect(await screen.findByText(/over an hour ago/)).toBeTruthy();
+    const setup = within(await screen.findByRole("region", { name: "App setup" }));
+    expect(setup.getByText(/over an hour ago/)).toBeTruthy();
     expect(calls.some((c) => c.method === "POST")).toBe(false);
     expect(window.location.search).toBe("");
   });
