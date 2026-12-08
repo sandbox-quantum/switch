@@ -1,10 +1,11 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { KeyRound, RefreshCw } from 'lucide-react';
+import { KeyRound, LogOut, RefreshCw } from 'lucide-react';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { cn } from '../model/cn';
 import { Button } from '../primitives/button';
 import { type Tone, TonePill } from '../primitives/tone-pill';
 import type { OperationOutcome } from './give-machine-login';
+import { RemoveProviderLoginDialog, removeLoginDescription } from './remove-provider-login';
 
 /** How often a recheck is asked about while the machine works on it. */
 const RECHECK_POLL_MS = 1_500;
@@ -20,9 +21,13 @@ export type MachineProviderRow = {
   signIn: { tone: Tone; label: string; detail: string | null };
   /** Where its sign-in comes from, in a few words; null when it has none. */
   source: string | null;
+  /** More about where the sign-in comes from, for the source's hover title. */
+  sourceDetail?: string;
   checked: { label: string; title: string } | null;
   canGive: boolean;
   canRecheck: boolean;
+  /** Switch holds a login for it on this machine, which can be taken back from here. */
+  canRemove: boolean;
 };
 
 /**
@@ -36,13 +41,18 @@ export type MachineProvidersHost = {
   recheck: (provider: string) => Promise<string>;
   recheckOutcome: (operationId: string) => Promise<OperationOutcome>;
   giveLogin: (provider: string, onClose: () => void) => ReactNode;
+  /**
+   * Takes back the login Switch gave the machine for the provider; the machine
+   * then checks the provider again. Absent where logins can't be removed.
+   */
+  removeLogin?: (provider: string) => Promise<void>;
   failureText: (error: unknown, fallback: string) => string;
 };
 
 /**
  * The providers a machine reported, installed ones first, each with what can
- * be done about it from here: give the machine a login, and have it check the
- * provider again.
+ * be done about it from here: give the machine a login, have it check the
+ * provider again, and take back a login Switch gave it.
  */
 export function MachineProvidersTable({
   machineName,
@@ -64,7 +74,7 @@ export function MachineProvidersTable({
           <th className="w-[15%] pb-2 font-normal">Sign-in</th>
           <th className="pb-2 font-normal">Where the sign-in comes from</th>
           <th className="w-[13%] pb-2 font-normal">Last checked</th>
-          <th className="w-[150px] pb-2" />
+          <th className="w-[230px] pb-2" />
         </tr>
       </thead>
       <tbody>
@@ -90,6 +100,7 @@ function ProviderRow({
   const queryClient = useQueryClient();
   const [operationId, setOperationId] = useState<string | null>(null);
   const [giving, setGiving] = useState(false);
+  const [removing, setRemoving] = useState(false);
   const announced = useRef<string | null>(null);
   const { name, installed } = row;
 
@@ -150,7 +161,9 @@ function ProviderRow({
             <TonePill tone={row.signIn.tone} dot={false} label={row.signIn.label} />
           )}
         </td>
-        <td className="truncate py-1.5 text-foreground">{row.source ?? '—'}</td>
+        <td className="truncate py-1.5 text-foreground" title={row.sourceDetail}>
+          {row.source ?? '—'}
+        </td>
         <td className="truncate py-1.5 text-[var(--fg-dim)]" title={row.checked?.title}>
           {row.checked?.label ?? '—'}
         </td>
@@ -179,7 +192,31 @@ function ProviderRow({
                 Recheck
               </Button>
             )}
+            {row.canRemove && host.removeLogin && (
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => setRemoving(true)}
+                aria-label={`Remove ${name}'s login from ${machineName}`}
+              >
+                <LogOut className="size-3.5" />
+                Remove
+              </Button>
+            )}
           </div>
+          {host.removeLogin && (
+            <RemoveProviderLoginDialog
+              open={removing}
+              title={`Remove ${name}'s login from ${machineName}?`}
+              description={removeLoginDescription(name, machineName)}
+              remove={async () => {
+                await host.removeLogin!(row.provider);
+                // The machine checks the provider again: read its report afresh.
+                await queryClient.invalidateQueries({ queryKey: host.queryKey });
+              }}
+              onClose={() => setRemoving(false)}
+            />
+          )}
         </td>
       </tr>
       {(failure || giving) && (

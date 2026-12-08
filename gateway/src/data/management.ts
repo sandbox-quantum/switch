@@ -398,6 +398,22 @@ export async function operationOutcome(
   };
 }
 
+/** The providers Switch holds a login for on the device: which ones only, never what the logins hold. */
+export async function fetchGivenLogins(controllerId: string): Promise<string[]> {
+  const listed = await request<{ provider: string }[]>(
+    `/controllers/${encodeURIComponent(controllerId)}/provider-logins`,
+  );
+  return listed.map((login) => login.provider);
+}
+
+/** Takes back the login Switch gave the device for `provider`; the device then checks the provider again. */
+export async function removeGivenLogin(controllerId: string, provider: string): Promise<void> {
+  await request<{ ok: boolean }>(
+    `/controllers/${encodeURIComponent(controllerId)}/provider-logins/${encodeURIComponent(provider)}`,
+    { method: "DELETE" },
+  );
+}
+
 /** Starts signing `provider` in on the device through a browser; answers the operation it runs as. */
 export async function startBrowserSignIn(controllerId: string, provider: string): Promise<string> {
   const answer = await request<{ operation: Operation }>(

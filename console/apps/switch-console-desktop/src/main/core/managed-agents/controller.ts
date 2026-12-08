@@ -19,6 +19,7 @@ import {
   deleteAgent,
   fetchAdvancedConfigSchema,
   fetchMachineBrowserSignIn,
+  fetchMachineGivenLogins,
   fetchManagedAgents,
   fetchMachineOperation,
   fetchManagementControllers,
@@ -34,6 +35,7 @@ import {
   startMachineBrowserSignIn,
   updateManagedAgent,
   updateManagementController,
+  withdrawMachineLogin,
 } from '@main/core/switch-servers/gateway-client';
 import {
   localClaudeSettingsPath,
@@ -427,6 +429,25 @@ export const managedAgentsController = createRPCController({
   }): Promise<{ operationId: string }> =>
     withReachableServerWorkspaceSession(params.serverId, (server) =>
       recheckMachineProvider(server, params.machineId, params.provider)
+    ),
+
+  /** The providers one of the owner's machines holds a login for that Switch gave it. */
+  machineGivenLogins: (params: { serverId: string; machineId: string }): Promise<string[]> =>
+    withReachableServerWorkspaceSession(params.serverId, (server) =>
+      inSwitchsWords(() => fetchMachineGivenLogins(server, params.machineId))
+    ),
+
+  /**
+   * Takes back the login Switch gave one of the owner's machines for a
+   * provider. The machine stops using it and checks the provider again.
+   */
+  removeMachineLogin: (params: {
+    serverId: string;
+    machineId: string;
+    provider: AgentProviderId;
+  }): Promise<void> =>
+    withReachableServerWorkspaceSession(params.serverId, (server) =>
+      inSwitchsWords(() => withdrawMachineLogin(server, params.machineId, params.provider))
     ),
 
   /**

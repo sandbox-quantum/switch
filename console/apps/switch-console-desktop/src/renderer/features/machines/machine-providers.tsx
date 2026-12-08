@@ -1,8 +1,10 @@
+import { useQuery } from '@tanstack/react-query';
 import { Card } from '@switch-console/chat-ui/components/detail-card';
 import {
   type MachineProviderRow,
   MachineProvidersTable,
 } from '@switch-console/chat-ui/components/machine-providers';
+import { localSignInDetail } from '@switch-console/chat-ui/components/remove-provider-login';
 import { agoLabel } from '@switch-console/chat-ui/model/server-times';
 import type { Tone } from '@switch-console/chat-ui/primitives/tone-pill';
 import {
@@ -42,12 +44,21 @@ export function MachineProviders({
   const missing = machine.providers.some((p) => p.problem === 'not installed');
   const thisComputer = machine.local?.kind === 'this-computer';
   const now = new Date();
+  // Which providers Switch holds a login for: they can be removed from here.
+  // Read again with the machines, so a login given or removed shows up.
+  const given = useQuery({
+    queryKey: [MANAGED_AGENTS_KEY, serverId, 'given-logins', machine.id],
+    queryFn: () => rpc.managedAgents.machineGivenLogins({ serverId, machineId: machine.id }),
+    refetchInterval: 5_000,
+  });
 
   return (
     <Card title="AI providers">
       <MachineProvidersTable
         machineName={machine.name}
-        rows={machine.providers.map((provider) => providerRow(provider, machine, now))}
+        rows={machine.providers.map((provider) =>
+          providerRow(provider, machine, now, given.data ?? [])
+        )}
         host={{
           queryKey: [MANAGED_AGENTS_KEY, serverId],
           recheck: async (provider) =>
@@ -72,6 +83,12 @@ export function MachineProviders({
               onClose={onClose}
             />
           ),
+          removeLogin: (provider) =>
+            rpc.managedAgents.removeMachineLogin({
+              serverId,
+              machineId: machine.id,
+              provider: provider as AgentProviderId,
+            }),
           failureText,
         }}
       />
@@ -98,11 +115,16 @@ export function MachineProviders({
   );
 }
 
-/** A provider’s row: Sign in and Recheck only for a provider Console knows, on a machine online. */
+/**
+ * A provider’s row: Sign in and Recheck only for a provider Console knows, on
+ * a machine online, and Sign in only while it isn't signed in (a working login
+ * is removed first, never replaced). Remove for a login Switch gave it (`given`).
+ */
 function providerRow(
   provider: MachineProviderDetail,
   machine: MachineDetail,
-  now: Date
+  now: Date,
+  given: readonly string[]
 ): MachineProviderRow {
   const known = isValidProviderId(provider.provider) ? provider.provider : null;
   const installed = provider.problem !== 'not installed';
@@ -122,6 +144,9 @@ function providerRow(
       installed && provider.ready && provider.authSource
         ? signInSource(provider.authSource, machine)
         : null,
+    ...(installed && provider.ready && provider.authSource === 'local'
+      ? { sourceDetail: localSignInDetail(machine.name) }
+      : {}),
     checked: provider.checkedAt
       ? {
           label: agoLabel(provider.checkedAt, now),
@@ -136,6 +161,7 @@ function providerRow(
       machine.acceptsLogins &&
       machineLoginKinds(machine, known).kinds.length > 0,
     canRecheck: known !== null && installed && online,
+    canRemove: known !== null && given.includes(provider.provider),
   };
 }
 

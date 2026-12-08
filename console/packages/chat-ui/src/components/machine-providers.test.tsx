@@ -26,6 +26,7 @@ function row(extra: Partial<MachineProviderRow> = {}): MachineProviderRow {
     checked: { label: '5 min ago', title: 'yesterday' },
     canGive: true,
     canRecheck: true,
+    canRemove: false,
     ...extra,
   };
 }
@@ -163,6 +164,52 @@ describe('MachineProvidersTable', () => {
     await userEvent.click(within(claude!).getByRole('button', { name: /^Sign in$/ }));
     await userEvent.click(screen.getByRole('button', { name: 'the login form' }));
     expect(screen.queryByRole('button', { name: 'the login form' })).toBeNull();
+  });
+
+  it('removes a login Switch gave, only once confirmed, then reads the machines again', async () => {
+    const removeLogin = vi.fn(async () => {});
+    const read = renderWith(
+      <MachineProvidersTable
+        machineName="laptop"
+        rows={[
+          row({ signIn: { tone: 'ok', label: 'Signed in', detail: null }, canRemove: true }),
+          row({ provider: 'codex', name: 'Codex' }),
+        ]}
+        host={host({ removeLogin })}
+      />
+    );
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+    const [claude, codex] = screen.getAllByRole('row').slice(1);
+    expect(within(codex!).queryByRole('button', { name: /Remove/ })).toBeNull();
+
+    await userEvent.click(
+      within(claude!).getByRole('button', { name: "Remove Claude's login from laptop" })
+    );
+    expect(screen.getByText("Remove Claude's login from laptop?")).toBeInTheDocument();
+    expect(screen.getByText(/Claude agents on laptop stop working/)).toBeInTheDocument();
+    expect(removeLogin).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole('button', { name: 'Remove login' }));
+    await waitFor(() => expect(removeLogin).toHaveBeenCalledWith('claude'));
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.queryByText("Remove Claude's login from laptop?")).toBeNull());
+  });
+
+  it('offers no Remove where the app can’t remove logins', () => {
+    renderWith(
+      <MachineProvidersTable machineName="laptop" rows={[row({ canRemove: true })]} host={host()} />
+    );
+    expect(screen.queryByRole('button', { name: /Remove/ })).toBeNull();
+  });
+
+  it('says where a sign-in made on the machine itself comes from, on hover', () => {
+    renderWith(
+      <MachineProvidersTable
+        machineName="laptop"
+        rows={[row({ source: 'On the device', sourceDetail: 'Sign out there.' })]}
+        host={host()}
+      />
+    );
+    expect(screen.getByText('On the device')).toHaveAttribute('title', 'Sign out there.');
   });
 });
 

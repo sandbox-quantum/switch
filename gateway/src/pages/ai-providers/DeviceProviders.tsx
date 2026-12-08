@@ -12,6 +12,7 @@ import {
   providerLoginKinds,
 } from "@switch-console/chat-ui/model/provider-catalogue";
 import { failureText } from "@switch-console/chat-ui/model/failures";
+import { localSignInDetail } from "@switch-console/chat-ui/components/remove-provider-login";
 import { SHARED_UI_CLASS } from "@switch-console/chat-ui/model/scope";
 import type { ProviderLogin } from "@switch-console/chat-ui/model/seal-login";
 import type { Tone } from "@switch-console/chat-ui/primitives/tone-pill";
@@ -23,7 +24,9 @@ import {
   browserSignIn,
   createOperation,
   fetchControllers,
+  fetchGivenLogins,
   operationOutcome,
+  removeGivenLogin,
   sendSignInCode,
   startBrowserSignIn,
 } from "../../data/management";
@@ -80,10 +83,16 @@ function signIn(report: ProviderStatus): { tone: Tone; label: string; detail: st
 
 /**
  * Each provider the device reported, as the table shows it. A login can be
- * given to a provider it has installed, signed in or not, so a person can
- * replace one; the device must be online and keep a key to seal it to.
+ * given to a provider it has installed and that isn't signed in: a working
+ * login is never replaced from here, but removed first (`given` lists the
+ * providers Switch holds a login for, which can be removed). Giving one needs
+ * the device online, keeping a key to seal it to.
  */
-export function providerRows(device: Controller, label: (provider: string) => string): MachineProviderRow[] {
+export function providerRows(
+  device: Controller,
+  label: (provider: string) => string,
+  given: readonly string[] = [],
+): MachineProviderRow[] {
   const online = device.state === "online";
   return (device.status?.providers ?? []).map((report) => ({
     provider: report.provider,
@@ -98,16 +107,21 @@ export function providerRows(device: Controller, label: (provider: string) => st
           ? "Given through Switch"
           : "On the device"
         : null,
+    ...(report.installed && report.auth === "ok" && report.auth_source === "local"
+      ? { sourceDetail: localSignInDetail(deviceName(device)) }
+      : {}),
     checked: report.checked_at
       ? { label: formatRelative(report.checked_at), title: absoluteTitle(report.checked_at) }
       : null,
     canGive:
       report.installed &&
+      report.auth !== "ok" &&
       online &&
       Boolean(device.public_key) &&
       (browserSignInOffer(report.provider, device.kind === "ec2", device.browser_sign_in).kind !== null ||
         providerLoginKinds(report.provider, false, device.kind === "ec2").length > 0),
     canRecheck: report.installed && online,
+    canRemove: given.includes(report.provider),
   }));
 }
 
@@ -203,10 +217,17 @@ export function DeviceLoginForm({
 /**
  * A device's AI providers, as Switch Console shows a machine's: whether each
  * is installed and signed in, with Sign in (sealed in this browser for the
- * device alone) and Recheck. Needs `providersQueryClient` above it.
+ * device alone), Recheck, and Remove for a login Switch gave it. Needs
+ * `providersQueryClient` above it.
  */
 export function DeviceProviders({ device, label }: { device: Controller; label: (provider: string) => string }) {
   const name = deviceName(device);
+  // Read with the devices, so a login given or removed shows here at the next read.
+  const given = useQuery({
+    queryKey: [...PROVIDERS_KEY, "given-logins", device.id],
+    queryFn: () => fetchGivenLogins(device.id),
+    refetchInterval: REFRESH_MS,
+  });
   const host: MachineProvidersHost = {
     queryKey: PROVIDERS_KEY,
     recheck: async (provider) =>
@@ -226,12 +247,13 @@ export function DeviceProviders({ device, label }: { device: Controller; label: 
     giveLogin: (provider, onClose) => (
       <DeviceLoginForm device={device} provider={provider} providerName={label(provider)} onClose={onClose} />
     ),
+    removeLogin: (provider) => removeGivenLogin(device.id, provider),
     failureText,
   };
   const missing = (device.status?.providers ?? []).some((report) => !report.installed);
   return (
     <div className={SHARED_UI_CLASS}>
-      <MachineProvidersTable machineName={name} rows={providerRows(device, label)} host={host} />
+      <MachineProvidersTable machineName={name} rows={providerRows(device, label, given.data)} host={host} />
       {missing && (
         <p className="mt-2 text-[12px] text-[var(--fg-dim)]">
           Switch can't install a provider on {name}: install its CLI there, then recheck it here.
