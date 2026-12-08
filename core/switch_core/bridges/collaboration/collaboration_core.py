@@ -101,6 +101,7 @@ from switch_core.clients.admin_messages import (
     SAID_FOR_AGENT_FLAG,
     SENDER_IS_APP_MARKER,
     AdminMessageType,
+    OnBehalfOf,
     platform_on_behalf_of,
 )
 from switch_core.clients.mentions import mention_regex, mentionable_text
@@ -120,7 +121,10 @@ from switch_core.db.stores.channel_connection_notice_store import (
     ChannelConnectionNoticeStore,
 )
 from switch_core.db.stores.client_store import ClientStore
-from switch_core.db.stores.external_user_store import ExternalUserStore
+from switch_core.db.stores.external_user_store import (
+    ExternalUserStore,
+    claimed_handle,
+)
 from switch_core.db.stores.message_store import MessageStore
 from switch_core.db.stores.messaging_event_store import MessagingEventReceiptStore
 from switch_core.db.stores.room_store import (
@@ -5415,6 +5419,21 @@ class CollaborationCore:
                 with self._counted_outbound("message"):
                     await self._relay_outbound_message(channel_id, event)
 
+    async def _named_here(self, person: OnBehalfOf) -> str:
+        """How a platform message names whom it speaks for on this bridge: a
+        person by a mention of the account they have claimed here, the same
+        account an agent's notice mentions them by (`owner_handle_in`), else
+        by name with no `@`, since a Switch name is nobody's handle here; an
+        agent by name."""
+        if person.agent_id is not None:
+            return person.label
+        async with self._session_factory() as session:
+            claimed = await self._external_user_store.get_by_user(
+                session, person.user_id
+            )
+        handle = claimed_handle(claimed, self._bridge_id)
+        return person.label if handle is None else f"@{handle}"
+
     async def handle_outbound_command(self, room: RoomRef, event: CommandEvent) -> None:
         """Post a room command as the text that types it, so the reply threaded
         under the command has a platform post to sit under.
@@ -5600,7 +5619,9 @@ class CollaborationCore:
                 and not _is_thread_reply(event_content)
                 and person.label not in body
             ):
-                body = f"On behalf of {person.label}:\n\n{body}"
+                named = await self._named_here(person)
+                if named not in body:
+                    body = f"On behalf of {named}:\n\n{body}"
             change = event_content.get(AGENT_CHANGE_KEY)
             settled = event_content.get(AGENT_CHANGE_SETTLED_KEY)
             if (

@@ -85,6 +85,7 @@ from switch_core.db.models import (
 )
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.standing import organization_admin_of
+from switch_core.db.stores.external_user_store import claimed_handle
 from switch_core.db.stores.hosted_machine_store import admin_stopped, owner_stopped
 from switch_core.delivery.addressing import (
     ADDRESSING_DENIED_MESSAGE,
@@ -1889,11 +1890,7 @@ class AgentRecipient:
         if agent.owner_id is None or bridge_id is None:
             return None
         claimed = await self._external_user_store.get_by_user(session, agent.owner_id)
-        # Claiming is not exclusive and one person may hold several accounts on
-        # a bridge. Sorted so a second account cannot change who gets mentioned
-        # between one message and the next.
-        here = sorted(u.external_username for u in claimed if u.bridge_id == bridge_id)
-        return here[0] if here else None
+        return claimed_handle(claimed, bridge_id)
 
     async def _unavailable_reply(
         self,
