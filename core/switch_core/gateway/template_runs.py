@@ -186,17 +186,19 @@ async def _control(
 ) -> TemplateRun:
     service = protocol.run_service()
     operator = user.role == "admin"
-    # A run whose first room the caller may not see is not found, as an
-    # unknown id is. Administering the workspace adds nothing to what they see.
-    if not await room_store.visible_room_ids(
-        session,
-        [root_id],
-        readable_by(Principal(user.id, is_admin=False, is_operator=operator)),
-    ):
-        raise HTTPException(status_code=404, detail="No such run")
     if not await service.may_control(
         session, root_id, user_id=user.id, is_operator=operator
     ):
+        # Someone who took part in the run sees it in their list, whatever its
+        # first room; anyone else who may not see that room is told there is
+        # no such run, as for an unknown id. Administering the workspace adds
+        # nothing to what they see.
+        if not await room_store.visible_room_ids(
+            session,
+            [root_id],
+            readable_by(Principal(user.id, is_admin=False, is_operator=operator)),
+        ):
+            raise HTTPException(status_code=404, detail="No such run")
         raise HTTPException(
             status_code=403,
             detail=(

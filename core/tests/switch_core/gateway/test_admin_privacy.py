@@ -408,6 +408,64 @@ class TestTemplateRuns:
         listed = await asker.ask(Persona.OPERATOR, "GET", "/template-runs")
         assert run_id in _ids(listed, "root_room_id")
 
+    async def test_someone_in_a_run_controls_it_whatever_its_first_room(
+        self, asker: Asker, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        """A member whose agent made a room deep in someone else's run sees the
+        run in their list and may stop and continue it, though its first room
+        is private to its owner: the run is theirs too, so nothing is hidden."""
+        owner = asker.id_of(Persona.OWNER)
+        member = asker.id_of(Persona.MEMBER)
+        agent = await _own_agent(asker, Persona.MEMBER)
+        with tenant_scope(TENANT):
+            async with session_factory() as session:
+                root = Room(
+                    transport_room_id="!shared-run:test",
+                    name="the owner's run",
+                    description="",
+                    owner_id=owner,
+                    created_by=owner,
+                    template_name="their template",
+                    read_visibility="private",
+                    write_visibility="private",
+                )
+                session.add(root)
+                await session.flush()
+                session.add(
+                    Room(
+                        transport_room_id="!shared-run-child:test",
+                        name="made by the member's agent",
+                        description="",
+                        owner_id=member,
+                        created_by=member,
+                        created_by_agent_id=agent,
+                        parent_room_id=root.id,
+                        run_id=root.id,
+                        read_visibility="private",
+                        write_visibility="private",
+                    )
+                )
+                await session.commit()
+                run_id = root.id
+        listed = await asker.ask(Persona.MEMBER, "GET", "/template-runs")
+        assert listed.status_code == 200, listed.text
+        run = next(r for r in listed.json() if r["root_room_id"] == run_id)
+        assert run["can_control"] is True
+        assert (
+            await asker.ask(Persona.MEMBER, "GET", f"/rooms/{run_id}")
+        ).status_code == 404
+        for action in ("continue", "stop"):
+            answered = await asker.ask(
+                Persona.MEMBER, "POST", f"/template-runs/{run_id}/{action}"
+            )
+            assert answered.status_code in OK, (action, answered.text)
+        # Someone who took no part, and may not see its first room, is told
+        # there is no such run.
+        stranger = await asker.ask(
+            Persona.WORKSPACE_ADMIN, "POST", f"/template-runs/{run_id}/stop"
+        )
+        assert stranger.status_code == 404, stranger.text
+
 
 class TestAFormerMembersThings:
     async def test_say_whether_their_owner_is_still_in_the_workspace(
