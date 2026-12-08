@@ -1266,6 +1266,16 @@
       "flags": []
     },
     {
+      "route": "POST /gateway/agents/{agent_id}/service-grants/{service}/check",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "POST /gateway/agents/{agent_id}/service-grants/{service}/drop",
+      "auth": "session",
+      "flags": []
+    },
+    {
       "route": "POST /gateway/agents/{agent_id}/suspend",
       "auth": "session",
       "flags": []
