@@ -70,6 +70,12 @@ export function fixLabel(reason: MissingReason | null): string | null {
   return null;
 }
 
+/** "app" for "acme/app": a chip's label, with the full name its title. */
+export function shortName(name: string): string {
+  const slash = name.indexOf("/");
+  return slash === -1 ? name : name.slice(slash + 1);
+}
+
 /** A grant's repositories as chips: the first few, then "+N more", which
  * lists them all. A missing one is marked, and its full name is its title. */
 export function RepositoryChips({ names, missing }: { names: string[]; missing: ReadonlySet<string> }) {
@@ -80,7 +86,9 @@ export function RepositoryChips({ names, missing }: { names: string[]; missing: 
       size="small"
       variant="outlined"
       color={missing.has(name) ? "warning" : "default"}
-      label={name}
+      // The repository's own name: an account's repositories share the
+      // start, which a cut full name would show and nothing else.
+      label={shortName(name)}
       title={missing.has(name) ? `${name} (not reached now)` : name}
       sx={{ maxWidth: 220 }}
     />

@@ -678,18 +678,23 @@ describe("a connector's page", () => {
 
     const card = await screen.findByTestId("connector-agent-a1");
     // Two repositories, then the rest behind "+1 more".
-    expect(within(card).getByText("example-org/gone")).toBeTruthy();
-    expect(within(card).getByText("example-org/project")).toBeTruthy();
-    expect(within(card).queryByText("example-org/third-one")).toBeNull();
+    // Each by its own name, the full name its title.
+    expect(within(card).getByText("gone")).toBeTruthy();
+    expect(within(card).getByTitle("example-org/project")).toBeTruthy();
+    expect(within(card).queryByText("third-one")).toBeNull();
     expect(within(card).getByText("+1 more")).toBeTruthy();
     expect(within(card).getByText("Partial access")).toBeTruthy();
     expect((await screen.findByTestId("grants-short-banner")).textContent).toContain(
       "builder no longer reaches every repository granted.",
     );
 
+    // Checked with GitHub once as the page opens.
+    await waitFor(() => expect(calls.some((c) => c.path === "/agents/a1/service-grants/github/check")).toBe(true));
     fireEvent.click(within(card).getByRole("button", { name: "Fix access" }));
     const dialog = await screen.findByRole("dialog");
-    await waitFor(() => expect(calls.some((c) => c.path === "/agents/a1/service-grants/github/check")).toBe(true));
+    await waitFor(() =>
+      expect(calls.filter((c) => c.path === "/agents/a1/service-grants/github/check")).toHaveLength(2),
+    );
     const missing = within(dialog).getByTestId("missing-repository-72");
     expect(missing.textContent).toContain("The App is installed on example-org, but not given this repository.");
     expect(within(missing).getByRole("link", { name: "Add on GitHub" }).getAttribute("href")).toBe(

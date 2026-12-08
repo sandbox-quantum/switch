@@ -156,7 +156,7 @@ describe("ServiceAccessSection", () => {
     const updated = vi.fn();
     renderSection(<ServiceAccessSection agent={agent} canGrant onAgentUpdated={updated} />);
     expect(await screen.findByText(GRANTED.grants[0]!.summary)).toBeTruthy();
-    expect(await screen.findByText("example-org/project")).toBeTruthy();
+    expect(await screen.findByTitle("example-org/project")).toBeTruthy();
     expect(screen.getByText(/show as the Switch GitHub App/)).toBeTruthy();
     expect(screen.getByText(/Not available on Windows yet/)).toBeTruthy();
 
