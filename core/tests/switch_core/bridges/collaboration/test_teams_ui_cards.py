@@ -394,41 +394,28 @@ async def test_a_settled_card_is_redrawn_with_who_chose_and_only_its_links(
     assert body[3]["text"] == "✅ @​kim chose Go"
 
 
-async def test_a_card_at_the_size_limit_still_fits_once_answered() -> None:
+@pytest.mark.parametrize("n", [20000, 30000, 60000])
+async def test_a_card_at_the_size_limit_still_fits_once_answered(n: int) -> None:
+    """Fitted with room for the longest line naming who answered, so the
+    redraw is never the activity Teams refuses."""
     label = "<" * 75
-
-    def card(n: int) -> UISpec:
-        texts = {
-            f"t{i}": _el("Text", content="x" * min(3000, n - i))
-            for i in range(0, n, 3000)
-        }
-        return _spec(
-            {
-                **texts,
-                "a": _el("Actions", ["go"]),
-                "go": _el("Button", id="go", label=label, value="g"),
-            },
-            [*texts, "a"],
-            title="Pick",
-        )
-
-    async def fits(n: int) -> bool:
-        adapter, _ = _teams()
-        try:
-            await adapter.send_ui_message(
-                CHANNEL, AGENT, card(n), "pick", ROOT, room_wide_mention=False
-            )
-        except CardRejectedError:
-            return False
-        return True
-
-    low, high = 1, 60000
-    while low < high:
-        middle = (low + high + 1) // 2
-        low, high = (middle, high) if await fits(middle) else (low, middle - 1)
-    assert 1 < low < 60000
+    texts = {
+        f"t{i}": _el("Text", content="x" * min(3000, n - i)) for i in range(0, n, 3000)
+    }
+    spec = _spec(
+        {
+            **texts,
+            "a": _el("Actions", ["go"]),
+            "go": _el("Button", id="go", label=label, value="g"),
+        },
+        [*texts, "a"],
+        title="Pick",
+    )
     adapter, connector = _teams()
 
+    await adapter.send_ui_message(
+        CHANNEL, AGENT, spec, "pick", ROOT, room_wide_mention=False
+    )
     await adapter.settle_card_press(
         InboundInteraction(
             channel_id=CHANNEL,
@@ -441,11 +428,13 @@ async def test_a_card_at_the_size_limit_still_fits_once_answered() -> None:
         ),
         label,
         author=AGENT,
-        spec=card(low),
+        spec=spec,
         body="pick",
     )
 
+    [sent] = connector.sends
     [update] = connector.updates
+    checked_payload("send", sent["activity"])
     checked_payload("update", update["activity"])
 
 

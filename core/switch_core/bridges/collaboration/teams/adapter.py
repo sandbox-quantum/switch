@@ -81,11 +81,14 @@ from switch_core.bridges.collaboration.teams.cards import (
     agent_message_card,
     answer_actions,
     card_attachment,
+    fit_card,
     interrupt_action,
     notice_card,
+    preview,
     read_press,
     settle_card,
     ui_spec_elements,
+    utf16_size,
 )
 from switch_core.bridges.collaboration.teams.connector import (
     BotConnectorClient,
@@ -2107,21 +2110,13 @@ class TeamsAdapter(PlatformAdapter):
         if self._connector is None:
             raise RuntimeError("Cannot send card: Teams adapter not started")
         activity = await self._ui_activity(sender_name, spec, fallback_text)
-        labels = [b.label for b in card_buttons(spec)]
-        if labels:
+        widest = self._widest_settled_line(spec)
+        if widest is not None:
             # Refused now, as an over-size card is, if the redraw naming who
-            # answered could not be sent.
+            # answered could not be sent. `_ui_activity` fits the card so this
+            # does not happen; it is the guard on that.
             try:
-                checked_payload(
-                    "A card",
-                    _settled(
-                        activity,
-                        self._settled_line(
-                            "@" * ANSWERER_NAME_MAX,
-                            max(labels, key=lambda label: len(self._card_text(label))),
-                        ),
-                    ),
-                )
+                checked_payload("A card", _settled(activity, widest))
             except BotConnectorRefused as error:
                 raise CardRejectedError(str(error)) from error
         thread_root_id = await self._post_to_answer_in(channel_id, thread_root_id)
@@ -2144,16 +2139,36 @@ class TeamsAdapter(PlatformAdapter):
     async def _ui_activity(
         self, sender_name: str, spec: UISpec, body: str
     ) -> dict[str, Any]:
+        """The card's activity, fitted (`fit_card`) so that neither it nor the
+        redraw naming who answered is over what the connector accepts."""
         agent = await self.agent_rendering(sender_name)
-        return {
-            "type": "message",
-            "summary": f"{agent.field_label}: {body}",
-            "attachments": [
-                card_attachment(
-                    agent_card(agent, body, [], ui_spec_elements(spec, self._card_text))
-                )
-            ],
-        }
+        widest = self._widest_settled_line(spec)
+
+        def activity(content: list[dict[str, Any]]) -> dict[str, Any]:
+            return {
+                "type": "message",
+                "summary": preview(f"{agent.field_label}: {body}"),
+                "attachments": [card_attachment(agent_card(agent, body, [], content))],
+            }
+
+        def size(content: list[dict[str, Any]]) -> int:
+            posted = activity(content)
+            if widest is None:
+                return utf16_size(posted)
+            return max(utf16_size(posted), utf16_size(_settled(posted, widest)))
+
+        return activity(fit_card(ui_spec_elements(spec, self._card_text), size))
+
+    def _widest_settled_line(self, spec: UISpec) -> str | None:
+        """The longest line a redraw of this card can name who answered it
+        with, or None for a card with nothing to answer."""
+        labels = [b.label for b in card_buttons(spec)]
+        if not labels:
+            return None
+        return self._settled_line(
+            "@" * ANSWERER_NAME_MAX,
+            max(labels, key=lambda label: len(self._card_text(label))),
+        )
 
     def _settled_line(self, name: str, label: str) -> str:
         return f"✅ {self.escape_label_for_body(name)} chose {self._card_text(label)}"
@@ -2282,7 +2297,7 @@ class TeamsAdapter(PlatformAdapter):
         buttons of `spec` (none when None) under it."""
         return {
             "type": "message",
-            "summary": body,
+            "summary": preview(body),
             "attachments": [
                 card_attachment(
                     notice_card(

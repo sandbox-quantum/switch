@@ -19,6 +19,7 @@ from switch_core.bridges.collaboration.session.renderers import (
 from switch_core.bridges.collaboration.teams.connector import ACTIVITY_SIZE_LIMIT
 from switch_core.ui_spec import (
     UI_ACTION_PREFIX,
+    UI_POSITION_PREFIX,
     ActionsProps,
     ButtonProps,
     CardProps,
@@ -33,6 +34,7 @@ from switch_core.ui_spec import (
     TextProps,
     UISpec,
     button_action,
+    card_buttons,
 )
 
 logger = logging.getLogger(__name__)
@@ -151,6 +153,25 @@ _RICH_BUDGET = 16 * 1024
 # the activity around it — allowed for when working out what is left.
 _CARD_SHELL = 2 * 1024
 
+# How much of a message Teams is given beside its card, as the notification
+# preview (`summary`) and as what a surface that cannot draw the card shows
+# (`fallbackText`). Both count toward the activity's size limit.
+PREVIEW_MAX = 1000
+
+# How long a card button's value may be and still travel in the press. A
+# longer one is named by its position on the card instead, which core
+# resolves against the room's copy of the card just the same
+# (`pressed_button`), so the value is not paid for in the card's size.
+_VALUE_IN_PRESS_MAX = 100
+
+# What a card is fitted to: the connector's limit, less what wraps the
+# activity when it opens a thread of its own.
+_FIT_LIMIT = ACTIVITY_SIZE_LIMIT - 1024
+
+# The shortest a long text is cut to while fitting a card, before parts of
+# the card are left off instead.
+_SHORTEST_CUT = 80
+
 # Where a table row's cells divide: a pipe not escaped by a backslash.
 _CELL_DIVIDER = re.compile(r"(?<!\\)\|")
 # One cell of the row under a table's header: hyphens, with a colon at either
@@ -160,6 +181,20 @@ _DELIMITER_CELL = re.compile(r":?-+:?")
 
 def _as_written(text: str) -> str:
     return text
+
+
+def preview(text: str) -> str:
+    """`text` as a card's notification preview or `fallbackText`: whole up to
+    `PREVIEW_MAX` characters, cut short with "…" past that.
+
+    Teams carries both beside the card on every activity and counts them
+    toward its size limit, so a message only the card has room for is not
+    repeated whole twice more."""
+    return _shortened(text, PREVIEW_MAX)
+
+
+def _shortened(text: str, longest: int) -> str:
+    return text if len(text) <= longest else text[: longest - 1].rstrip() + "…"
 
 
 def body_blocks(body: str, text: Callable[[str], str]) -> list[dict[str, Any]]:
@@ -239,13 +274,13 @@ def body_blocks(body: str, text: Callable[[str], str]) -> list[dict[str, Any]]:
         _RICH_BUDGET,
         ACTIVITY_SIZE_LIMIT
         - _CARD_SHELL
-        - 3 * _measure(body)
+        - 3 * utf16_size(body)
         - (len(prose) if collapse else lines) * _BLOCK_OVERHEAD,
     )
     out: list[dict[str, Any]] = []
     for group in groups:
         if isinstance(group, _Drawn):
-            cost = _measure(group.element) - _measure(group.plain)
+            cost = utf16_size(group.element) - utf16_size(group.plain)
             if cost <= room:
                 room -= cost
                 out.append(group.element)
@@ -287,8 +322,9 @@ class _Drawn:
     plain: str
 
 
-def _measure(value: object) -> int:
-    """What `value` adds to an activity, by the metric the connector applies."""
+def utf16_size(value: object) -> int:
+    """What `value` adds to an activity, by the metric the connector applies
+    (`checked_payload`)."""
     return len(json.dumps(value, ensure_ascii=False).encode("utf-16-le"))
 
 
@@ -787,7 +823,7 @@ def _card(
         # Plain-text representation for surfaces that can't render the card
         # inline (mobile, notification toasts, copy-link/search previews); its
         # absence is what makes Teams show the "cards.unsupported" placeholder.
-        "fallbackText": fallback_text,
+        "fallbackText": preview(fallback_text),
         "body": body,
     }
     if mentions:
@@ -873,10 +909,18 @@ def _chart(props: ChartProps, text: Callable[[str], str]) -> dict[str, Any]:
     return element
 
 
-def _card_action(props: ButtonProps | LinkButtonProps) -> dict[str, Any]:
+def _card_action(
+    props: ButtonProps | LinkButtonProps, positions: dict[str, int]
+) -> dict[str, Any]:
+    """A card's button. `positions` say where `card_buttons` puts each
+    button, which names it in its press when its value is too long to
+    carry."""
     if isinstance(props, LinkButtonProps):
         return {"type": "Action.OpenUrl", "title": props.label, "url": props.url}
     action_id, value = button_action(props)
+    if len(value) > _VALUE_IN_PRESS_MAX:
+        position = positions[props.id]
+        action_id, value = f"{UI_POSITION_PREFIX}{position}", str(position)
     action: dict[str, Any] = {
         "type": "Action.Execute",
         "title": props.label,
@@ -901,6 +945,7 @@ def ui_spec_elements(spec: UISpec, text: Callable[[str], str]) -> list[dict[str,
     written. A Divider draws as a separator above the element after it."""
     out: list[dict[str, Any]] = []
     separate = False
+    positions = {b.id: n for n, b in enumerate(card_buttons(spec), 1)}
 
     def add(*elements: dict[str, Any]) -> None:
         nonlocal separate
@@ -991,7 +1036,7 @@ def ui_spec_elements(spec: UISpec, text: Callable[[str], str]) -> list[dict[str,
                 {
                     "type": "ActionSet",
                     "actions": [
-                        _card_action(b)
+                        _card_action(b, positions)
                         for c in element.children
                         if isinstance(
                             b := spec.elements[c].props, ButtonProps | LinkButtonProps
@@ -1005,6 +1050,201 @@ def ui_spec_elements(spec: UISpec, text: Callable[[str], str]) -> list[dict[str,
 
     walk(spec.root)
     return out
+
+
+def fit_card(
+    content: list[dict[str, Any]], size: Callable[[list[dict[str, Any]]], int]
+) -> list[dict[str, Any]]:
+    """`content` cut down until the activity `size` measures it in fits what
+    the connector accepts, each cut shown to the reader and named in a
+    warning, so a card is never refused for its size.
+
+    In order, stopping as soon as it fits: a chart's fallback table becomes a
+    line naming the chart; the table keeps the rows that fit, with a line
+    under it saying how many more there are; long text is cut short with
+    "…"; and last, the parts of the card that still do not fit are left off
+    its end, with a line saying how many.
+
+    `size` measures the whole activity the content goes in — the settled
+    redraw too, for a card that has one — by the connector's own metric."""
+    if size(content) <= _FIT_LIMIT:
+        return content
+    charts = [_without_chart_table(element) for element in content]
+    if charts != content:
+        logger.warning(
+            "A Teams card is over the size limit: the table behind each chart, "
+            "for clients that draw no charts, is left off"
+        )
+        content = charts
+        if size(content) <= _FIT_LIMIT:
+            return content
+    table = next(
+        (at for at, element in enumerate(content) if element["type"] == "Table"),
+        None,
+    )
+    if table is not None and len(content[table]["rows"]) > 1:
+        rows = len(content[table]["rows"]) - 1
+        kept = _most(rows, lambda n: size(_table_rows(content, table, n)))
+        content = _table_rows(content, table, kept)
+        logger.warning(
+            "A Teams card is over the size limit: its table shows %d of %d rows",
+            kept,
+            rows,
+        )
+        if size(content) <= _FIT_LIMIT:
+            return content
+    longest = max(map(_longest_text, content), default=0)
+    if longest > _SHORTEST_CUT:
+        cut = _SHORTEST_CUT + _most(
+            longest - _SHORTEST_CUT,
+            lambda n: size([_cut(e, _SHORTEST_CUT + n) for e in content]),
+        )
+        content = [_cut(element, cut) for element in content]
+        logger.warning(
+            "A Teams card is over the size limit: its text is cut to %d "
+            "characters a block",
+            cut,
+        )
+        if size(content) <= _FIT_LIMIT:
+            return content
+    # Buttons are what make the card worth posting as a card, so they are the
+    # last thing left off.
+    for spared in ({"ActionSet"}, set()):
+        parts = sum(element["type"] not in spared for element in content)
+        kept = _most(parts, lambda n: size(_first_parts(content, n, spared)))
+        if size(_first_parts(content, kept, spared)) <= _FIT_LIMIT:
+            break
+    logger.warning(
+        "A Teams card is over the size limit: %d of its %d parts are left off",
+        parts - kept,
+        parts,
+    )
+    return _first_parts(content, kept, spared)
+
+
+def _most(top: int, size: Callable[[int], int]) -> int:
+    """The largest n from 0 to `top` whose `size(n)` fits, `size` growing
+    with n; 0 when none does."""
+    low, high = 0, top
+    while low < high:
+        middle = (low + high + 1) // 2
+        if size(middle) <= _FIT_LIMIT:
+            low = middle
+        else:
+            high = middle - 1
+    return low
+
+
+def _note(text: str) -> dict[str, Any]:
+    return {
+        "type": "TextBlock",
+        "text": text,
+        "isSubtle": True,
+        "wrap": True,
+        "spacing": "Small",
+    }
+
+
+def _without_chart_table(element: dict[str, Any]) -> dict[str, Any]:
+    if not element["type"].startswith("Chart.") or not isinstance(
+        element.get("fallback"), dict
+    ):
+        return element
+    return {
+        **element,
+        "fallback": _note(f"{element['title']} (a chart this client cannot draw)"),
+    }
+
+
+def _table_rows(
+    content: list[dict[str, Any]], at: int, kept: int
+) -> list[dict[str, Any]]:
+    """`content` with the table at `at` showing its first `kept` rows below
+    its header, and saying how many more there are."""
+    table = content[at]
+    more = len(table["rows"]) - 1 - kept
+    if more == 0:
+        return content
+    return [
+        *content[:at],
+        {**table, "rows": table["rows"][: kept + 1]},
+        _note(f"… {more} more row{'s' if more != 1 else ''} in Switch"),
+        *content[at + 1 :],
+    ]
+
+
+def _first_parts(
+    content: list[dict[str, Any]], kept: int, spared: set[str]
+) -> list[dict[str, Any]]:
+    """`content` with only its first `kept` parts, besides those of the
+    `spared` types, which all stay; a line where the first part left off
+    was says how many are."""
+    more = sum(element["type"] not in spared for element in content) - kept
+    if more == 0:
+        return content
+    note: dict[str, Any] | None = _note(
+        f"… {more} more part{'s' if more != 1 else ''} of this card "
+        f"{'are' if more != 1 else 'is'} in Switch"
+    )
+    out: list[dict[str, Any]] = []
+    for element in content:
+        if element["type"] in spared:
+            out.append(element)
+        elif kept:
+            out.append(element)
+            kept -= 1
+        elif note is not None:
+            out.append(note)
+            note = None
+    return out
+
+
+def _longest_text(element: dict[str, Any]) -> int:
+    """The longest of the texts `_cut` would shorten in `element`."""
+    kind = element["type"]
+    if kind == "TextBlock":
+        return len(element["text"])
+    if kind == "CodeBlock":
+        return len(element["codeSnippet"])
+    if kind == "RichTextBlock":
+        return max((len(run["text"]) for run in element["inlines"]), default=0)
+    if kind == "FactSet":
+        return max(
+            (len(fact[key]) for fact in element["facts"] for key in ("title", "value")),
+            default=0,
+        )
+    if kind == "Image":
+        return len(element.get("altText", ""))
+    return 0
+
+
+def _cut(element: dict[str, Any], longest: int) -> dict[str, Any]:
+    """`element` with each text in it longer than `longest` cut short."""
+    kind = element["type"]
+    if kind == "TextBlock":
+        return {**element, "text": _shortened(element["text"], longest)}
+    if kind == "CodeBlock":
+        code = _shortened(element["codeSnippet"], longest)
+        return {**element, "codeSnippet": code, "fallback": _monospace(code)}
+    if kind == "RichTextBlock":
+        return {
+            **element,
+            "inlines": [
+                {**run, "text": _shortened(run["text"], longest)}
+                for run in element["inlines"]
+            ],
+        }
+    if kind == "FactSet":
+        return {
+            **element,
+            "facts": [
+                {key: _shortened(value, longest) for key, value in fact.items()}
+                for fact in element["facts"]
+            ],
+        }
+    if kind == "Image" and "altText" in element:
+        return {**element, "altText": _shortened(element["altText"], longest)}
+    return element
 
 
 def settle_card(card: dict[str, Any], line: str) -> dict[str, Any]:
