@@ -134,3 +134,15 @@ export function allOf(...rules: Rule[]): Rule {
     return ALLOWED;
   };
 }
+
+/** Whether switch-buddy can be set up here: Get started is on (Switch Cloud's
+ * hosted agents) and Switch runs agents. The `/get-started` route's rule, so
+ * an entry that leads to setting the buddy up never leads to a page the
+ * person cannot open. */
+export const buddySetup: Rule = allOf(gatewayOnboarding, agentManagement);
+
+/** Whether `buddySetup` allows: Home, Agents and Chats offer a switch-buddy
+ * that is not set up yet only when it does. */
+export function buddySetupOffered(caps: Capabilities): boolean {
+  return buddySetup(caps).allowed;
+}

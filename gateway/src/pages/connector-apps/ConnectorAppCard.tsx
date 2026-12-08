@@ -1,14 +1,14 @@
-import { Ellipsis, Square, SquareCheck } from "lucide-react";
+import { Ellipsis } from "lucide-react";
 import {
   Alert,
   Box,
   Button,
   Chip,
   CircularProgress,
-  Dialog,
   DialogActions,
   DialogContent,
   DialogTitle,
+  Drawer,
   IconButton,
   Menu,
   MenuItem,
@@ -48,8 +48,9 @@ import {
   usedBy,
 } from "./connectorApps";
 import RemoveDialog from "./RemoveDialog";
+import { StepCard, StepCards } from "./StepCards";
 import { useConnectorAppScope } from "./scope";
-import SetupDialog, { type SetupMode } from "./SetupDialog";
+import SetupDialog, { SIDE_PANEL_PAPER, type SetupMode } from "./SetupDialog";
 import UpdateSecretDialog from "./UpdateSecretDialog";
 
 const CHIP_COLOR: Record<CardState, "success" | "default" | "warning"> = {
@@ -104,44 +105,57 @@ function ManageHereDialog({
     }
   };
 
+  const firstOpen = items.findIndex((item) => !item.done);
   return (
-    <Dialog open={open} onClose={onClose} fullWidth maxWidth="sm">
-      <DialogTitle>Manage {app.name} here instead</DialogTitle>
-      <DialogContent>
-        <Stack spacing={1.5}>
-          {items.map((item, index) => (
-            <Stack key={item.text} direction="row" spacing={1} alignItems="flex-start">
-              {item.done ? (
-                <SquareCheck role="img" aria-label="Done" size={18} style={{ color: "var(--mui-palette-success-main)" }} />
-              ) : (
-                <Square role="img" aria-label="To do" size={18} />
-              )}
-              <Box sx={{ flexGrow: 1 }}>
-                <Typography variant="body2">{item.text}</Typography>
-                {index === 0 && !item.done && (
-                  <Button
-                    size="small"
-                    variant="outlined"
-                    sx={{ mt: 0.5 }}
-                    disabled={busy}
-                    onClick={() => void copy()}
-                  >
-                    Copy into Switch
-                  </Button>
-                )}
-              </Box>
-            </Stack>
-          ))}
-          <Typography variant="body2" color="text.secondary">
-            Nobody needs to reconnect: Switch keeps using the same app.
-          </Typography>
-          {error && <Alert severity="error">{error}</Alert>}
-        </Stack>
-      </DialogContent>
-      <DialogActions>
-        <Button onClick={onClose}>Close</Button>
-      </DialogActions>
-    </Dialog>
+    <Drawer anchor="right" open={open} onClose={onClose} slotProps={{ paper: { sx: SIDE_PANEL_PAPER } }}>
+      <Box
+        role="region"
+        aria-label={`Move ${app.name} into Switch`}
+        sx={{ display: "flex", flexDirection: "column", minHeight: "100%" }}
+      >
+        <DialogTitle>Move {app.name} into Switch</DialogTitle>
+        <DialogContent>
+          <Stack spacing={2}>
+            <Typography variant="body2">
+              It&apos;s the same app, kept in Switch instead of the configuration, so nobody is
+              disconnected while you move it.
+            </Typography>
+            <StepCards>
+              {items.map((item, index) => (
+                <StepCard
+                  key={item.title}
+                  number={index + 1}
+                  title={item.title}
+                  state={item.done ? "done" : index === firstOpen ? "current" : "later"}
+                  tag={item.onServer ? "Outside Switch" : null}
+                >
+                  <Typography variant="body2" color="text.secondary">
+                    {item.text}
+                  </Typography>
+                  {index === 0 && !item.done && (
+                    <Box>
+                      <Button
+                        size="small"
+                        variant="contained"
+                        disabled={busy}
+                        onClick={() => void copy()}
+                        startIcon={busy ? <CircularProgress size={14} /> : undefined}
+                      >
+                        Copy into Switch
+                      </Button>
+                    </Box>
+                  )}
+                </StepCard>
+              ))}
+            </StepCards>
+            {error && <Alert severity="error">{error}</Alert>}
+          </Stack>
+        </DialogContent>
+        <DialogActions sx={{ mt: "auto", borderTop: "1px solid var(--sw-border)" }}>
+          <Button onClick={onClose}>Close</Button>
+        </DialogActions>
+      </Box>
+    </Drawer>
   );
 }
 
@@ -152,8 +166,8 @@ function ManageHereDialog({
 export default function ConnectorAppCard({
   app,
   publicUrl,
-  openSetup,
   checkFailure,
+  savedChecks,
   onCheckFailure,
   onChecked,
   onChanged,
@@ -161,9 +175,9 @@ export default function ConnectorAppCard({
   app: ConnectorApp;
   /** GATEWAY_PUBLIC_URL; while it is unset the vendor has nowhere to send people back. */
   publicUrl: string | null;
-  /** Open the setup dialog on mount, where setting it up is what the card offers. */
-  openSetup: boolean;
   checkFailure: string | null;
+  /** What the checks said when the app was just saved from outside the card. */
+  savedChecks: ConnectorAppCheck[] | null;
   onCheckFailure: (message: string | null) => void;
   /** After a check: the server keeps what the vendor said of the app, so the apps are read again. */
   onChecked: () => void;
@@ -171,13 +185,11 @@ export default function ConnectorAppCard({
 }) {
   const scope = useConnectorAppScope();
   const [menu, setMenu] = useState<HTMLElement | null>(null);
-  const [setup, setSetup] = useState<SetupMode | null>(() =>
-    openSetup && primaryAction(app, checkFailure) === "set_up" && !changeBlocked(app, publicUrl) ? "set_up" : null,
-  );
+  const [setup, setSetup] = useState<SetupMode | null>(null);
   const [updating, setUpdating] = useState(false);
   const [removing, setRemoving] = useState(false);
   const [managing, setManaging] = useState(false);
-  const [checks, setChecks] = useState<ConnectorAppCheck[] | null>(null);
+  const [checks, setChecks] = useState<ConnectorAppCheck[] | null>(savedChecks);
   const [checking, setChecking] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -235,7 +247,15 @@ export default function ConnectorAppCard({
           <Typography variant="subtitle1" sx={{ flexGrow: 1, fontWeight: 600 }}>
             {app.name}
           </Typography>
-          <Chip size="small" color={CHIP_COLOR[state]} label={stateLabel(state)} />
+          <Chip
+            size="small"
+            color={CHIP_COLOR[state]}
+            label={
+              state === "not_set_up" && app.server_app === true
+                ? "Using Switch's app"
+                : stateLabel(state)
+            }
+          />
         </Stack>
 
         {state === "not_set_up" && (
@@ -341,6 +361,7 @@ export default function ConnectorAppCard({
           open
           onClose={() => setSetup(null)}
           onSaved={(result) => saved(`${app.name} is ready.`, result)}
+          notice={null}
         />
       )}
       {updating && (

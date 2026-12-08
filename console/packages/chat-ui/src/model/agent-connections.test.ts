@@ -5,6 +5,7 @@ import {
   connectionCardBlockedReason,
   connectionCardDetail,
   connectionCardStatus,
+  connectionCardTrouble,
   noConnectorsSetUp,
   ownerOnlyRequest,
   ownerOnlyWarningText,
@@ -161,6 +162,42 @@ describe("an agent's connection cards", () => {
     expect([read.kind, write.kind]).toEqual(['on-off', 'on-off']);
     expect(connectionCardStatus(read)).toBe('Read');
     expect(connectionCardStatus(write)).toBe('Read and write');
+  });
+
+  it('marks a GitHub grant short of its repositories, and one made as another account', () => {
+    const reach = (state: 'ok' | 'partial' | 'no_access', missing: number) => ({
+      state,
+      repositories: [1, 2, 3, 4].map((id) => ({
+        id,
+        state: id <= missing ? ('missing' as const) : ('ok' as const),
+      })),
+    });
+    const [partial, none, ok, changed] = agentConnectionCards(
+      [service('github', { pass_through: false }), service('atlassian')],
+      [
+        grant('github', { reach: reach('partial', 1) }),
+        grant('atlassian', { account_changed: true }),
+      ]
+    ).cards.flatMap((card) =>
+      card.slug === 'github'
+        ? [
+            card,
+            { ...card, grant: grant('github', { reach: reach('no_access', 4) }) },
+            { ...card, grant: grant('github', { reach: reach('ok', 0) }) },
+          ]
+        : [card]
+    );
+    expect(connectionCardTrouble(partial)).toEqual({
+      label: 'Partial access',
+      short: 'It reaches 3 of its 4 repositories.',
+    });
+    expect(connectionCardTrouble(none)).toEqual({
+      label: 'No access',
+      short: "It can't reach any of its repositories now.",
+    });
+    expect(connectionCardTrouble(ok)).toBeNull();
+    // Changed or removed from its grant card, which says why.
+    expect(connectionCardTrouble(changed)).toEqual({ label: 'No access', short: null });
   });
 
   it("says what a grant does, else why it can't be turned on, else what the service is", () => {

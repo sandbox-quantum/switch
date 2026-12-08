@@ -156,10 +156,12 @@ export function AddressingPolicyRow({
   return (
     <div className="flex flex-col gap-2">
       {showName && <span className="text-sm font-medium">{displayName}</span>}
+      {/* Console's agents are the signed-in person's own. */}
       <AddressingPolicySetting
         saved={savedPolicy.data?.policy ?? null}
         host={host}
         readOnly={false}
+        ownedByViewer
         suggestion={suggestion === null ? null : { ok: true, rule: suggestion }}
         onSuggestionDone={suggestionDone}
       />

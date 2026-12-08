@@ -15,7 +15,7 @@ from typing import Any, Literal
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from switch_core.authz import Principal
+from switch_core.authz import Principal, can_oversee
 from switch_core.config import ControllerRelease
 from switch_core.db.models import AgentController, AgentDefinition
 from switch_core.db.stores.hosted_machine_store import machines_of_controllers
@@ -144,7 +144,7 @@ def _device(
         # device (`service.refuse_cloud`).
         "can_edit": owns and not cloud,
         "can_recheck": owns,
-        "can_remove": (owns or viewer.is_admin) and not cloud,
+        "can_remove": can_oversee(viewer, controller.owner_id) and not cloud,
         # Its health, for whoever sees it: when it connected or why it went,
         # whether it runs the release Switch names, and each provider's
         # install and sign-in as it last reported them.
@@ -199,7 +199,7 @@ def _managed_agent(
         # Its owner starts, stops, restarts and edits it; it is stopped being
         # managed, or deleted, by its owner or an admin.
         "can_edit": owns,
-        "can_delete": owns or viewer.is_admin,
+        "can_delete": can_oversee(viewer, row.owner_id),
     }
 
 

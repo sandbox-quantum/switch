@@ -209,6 +209,8 @@ const fromChildSchema = z.discriminatedUnion('kind', [
     reasons: z.array(busyReasonSchema),
     barrier: z.number().int().nonnegative().optional(),
   }),
+  /** A turn failed because the provider refused its sign-in. */
+  z.object({ kind: z.literal('signInRefused') }),
 ]);
 
 /** Raised when a session host is not running, or stopped before it answered. */
@@ -308,6 +310,7 @@ export class SessionLinks {
   private readonly readyListeners = new Set<(root: string) => void>();
   private readonly failureListeners = new Set<(root: string, failure: string) => void>();
   private readonly busyListeners = new Set<(root: string) => void>();
+  private readonly refusedListeners = new Set<(root: string) => void>();
 
   private link(root: string): Link {
     let link = this.links.get(root);
@@ -369,6 +372,8 @@ export class SessionLinks {
             pending.resolve(link.busy);
           }
         }
+      } else if (message.kind === 'signInRefused') {
+        for (const listener of this.refusedListeners) listener(root);
       } else if (message.kind === 'ask') {
         const answer = (outcome: { ok: true; value: unknown } | { ok: false; error: string }) => {
           if (child.connected)
@@ -519,6 +524,12 @@ export class SessionLinks {
   onReady(listener: (root: string) => void): () => void {
     this.readyListeners.add(listener);
     return () => this.readyListeners.delete(listener);
+  }
+
+  /** Hear each turn a host's provider refused for its sign-in. */
+  onSignInRefused(listener: (root: string) => void): () => void {
+    this.refusedListeners.add(listener);
+    return () => this.refusedListeners.delete(listener);
   }
 
   /** Hear each host stop on a failure, with the failure it recorded. */
@@ -763,6 +774,8 @@ export type ParentChannel = {
   onToolAnswered: (listener: (name: string, result: unknown) => void) => () => void;
   /** Say whether the session is busy, and why; `barrier` answers a `busyBarrier`. */
   busy: (state: BusyState, barrier: number | null) => void;
+  /** Say a turn failed because the provider refused its sign-in. */
+  signInRefused: () => void;
   /** Answer each `busyBarrier` with this, once it resolves. */
   onBarrier: (handler: () => Promise<BusyState>) => void;
   /** Take the token values the parent shares, including any sent before this was called. */
@@ -895,6 +908,7 @@ export function connectParent(port: ParentPort): ParentChannel {
     push: (event) => send({ kind: 'event', event }),
     identify: (identity) => send({ kind: 'identity', identity }),
     busy: (state, id) => send({ kind: 'busy', ...state, ...(id === null ? {} : { barrier: id }) }),
+    signInRefused: () => send({ kind: 'signInRefused' }),
     onBarrier: (handler) => {
       barrier = handler;
     },

@@ -2198,7 +2198,7 @@ class Template(TenantScoped, Base):
     kind: Mapped[str] = mapped_column(Text, nullable=False)
     # Who may see and who may change it, as for references and packages
     # (see ``authz.can``). The defaults are a template shared with the
-    # workspace and changed by its owner or an admin.
+    # workspace and changed by its owner.
     read_visibility: Mapped[str] = mapped_column(
         Text, nullable=False, server_default="public"
     )
@@ -4609,10 +4609,10 @@ class ChatOwnerGrant(TenantScoped, Base):
 
 
 class RoomAdmin(TenantScoped, Base):
-    """A person the room's owner, or a workspace admin, made a room admin.
+    """A person the room's owner made a room admin.
 
     A room admin changes the room as its owner does, apart from what stays
-    with the owner and workspace admins: deleting it, handing it to someone
+    with the owner: deleting it, handing it to someone
     else, changing who can see it, and choosing its room admins
     (`room_policy`). Only a person can be one, and only while they take part
     in the room: leaving it, or being handed the room, takes them off.

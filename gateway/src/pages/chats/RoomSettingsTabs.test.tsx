@@ -204,7 +204,7 @@ describe("the room's Configuration tab", () => {
     expect(name.disabled).toBe(true);
     expect(
       screen.getByText(
-        "Only Owner Person, a room admin or a workspace admin can change this room’s settings.",
+        "Only Owner Person or a room admin can change this room’s settings.",
       ),
     ).toBeTruthy();
     expect(screen.getByRole("button", { name: "Save" }).parentElement?.className).toContain(

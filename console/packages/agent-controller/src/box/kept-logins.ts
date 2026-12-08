@@ -22,6 +22,14 @@ export function isKeptLoginProvider(provider: string): provider is KeptLoginProv
 }
 
 /**
+ * Removes the provider's login files from `home` (its sign-out on the box):
+ * the CLI then has no login there. Files already gone are not an error.
+ */
+export async function forgetKeptLogin(home: string, provider: KeptLoginProvider): Promise<void> {
+  for (const path of KEPT_LOGIN_FILES[provider]) await rm(join(home, path), { force: true });
+}
+
+/**
  * Writes `files` (by their path in `KEPT_LOGIN_FILES`) under `home`, each 0600
  * in folders made 0700, replacing any login there. A known file the sign-in
  * didn't write is removed, so nothing of an older login is left beside it.

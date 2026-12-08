@@ -407,6 +407,8 @@ describe('a workspace that cannot be opened', () => {
     expect(gone.getAttribute('aria-disabled')).toBe('true');
     expect(gone.textContent).toContain('No longer a member');
     expect(gone.title).toContain('no longer a member');
+    // Said so it reads right whether an admin removed the account or it left.
+    expect(gone.title).toContain('an admin can invite you back');
   });
 
   /**

@@ -32,6 +32,7 @@ import { removalNotice } from "../../workspace/memberRemoval";
 import { workspaceRoleLabel } from "../../workspace/roles";
 import { useLoad } from "../../workspace/useLoad";
 import UserAvatar from "../../workspace/UserAvatar";
+import LeaveOrganizationDialog from "../../account/LeaveOrganizationDialog";
 import { useMemberChanges } from "../memberChanges";
 import OrganizationUsersNotices from "../OrganizationUsersNotices";
 import DeleteOwnedDialog from "./DeleteOwnedDialog";
@@ -91,6 +92,7 @@ type Pending =
   | { kind: "promote"; member: OrganizationMemberEntry }
   | { kind: "demote"; member: OrganizationMemberEntry }
   | { kind: "remove-organization"; member: OrganizationMemberEntry }
+  | { kind: "leave" }
   | { kind: "add"; member: OrganizationMemberEntry }
   | { kind: "change"; member: OrganizationMemberEntry }
   | { kind: "remove-workspace"; member: OrganizationMemberEntry };
@@ -310,7 +312,14 @@ export default function OrganizationUsersSettings({
         actions.push({
           label: self ? "Leave organization" : "Remove from organization",
           icon: self ? <LogOut size={18} /> : <UserX size={18} />,
-          onClick: () => setPending({ kind: "remove-organization", member: row }),
+          // Leaving a linked organization yourself goes through the leave
+          // flow, which first says what leaving does.
+          onClick: () =>
+            setPending(
+              self && organization.members_from_directory
+                ? { kind: "leave" }
+                : { kind: "remove-organization", member: row },
+            ),
           destructive: true,
           disabledReason:
             row.remove_blocked_reason ??
@@ -548,6 +557,16 @@ export default function OrganizationUsersSettings({
           confirmLabel={pending.member.user_id === selfId ? "Leave" : "Remove"}
           tone="destructive"
           onConfirm={() => changes.act({ userId: pending.member.user_id, remove: true, deleteOwned: false })}
+          onClose={close}
+        />
+      )}
+      {pending?.kind === "leave" && (
+        <LeaveOrganizationDialog
+          organization={{ id: organization.id, name: organization.name }}
+          onLeft={(name) => {
+            close();
+            setDone(`You left ${name}.`);
+          }}
           onClose={close}
         />
       )}

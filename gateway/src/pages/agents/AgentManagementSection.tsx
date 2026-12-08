@@ -15,14 +15,17 @@ import { useAuth } from "../../data/AuthContext";
  * its owner's machines and managed agents and create managed agents on those
  * machines, acting for the owner. Shown only where agent management runs,
  * since the capability does nothing elsewhere, and changeable only by the
- * agent's owner.
+ * agent's owner. Anyone else reads it in words about its owner.
  */
 export default function AgentManagementSection({
   agent,
+  ownedByViewer,
   canEdit,
   onUpdated,
 }: {
   agent: AgentDetail;
+  /** The signed-in person owns the agent, so it speaks of "your devices". */
+  ownedByViewer: boolean;
   canEdit: boolean;
   onUpdated: () => void;
 }) {
@@ -64,8 +67,10 @@ export default function AgentManagementSection({
           label="Can manage agents"
         />
         <Typography variant="body2" color="text.secondary">
-          Lets this agent see your devices and managed agents, and create new agents that run on
-          your devices and belong to you. Agents it creates do not get this permission.
+          {ownedByViewer
+            ? "Lets this agent see your devices and managed agents, and create new agents that run on your devices and belong to you."
+            : "Lets this agent see its owner's devices and managed agents, and create new agents that run on its owner's devices and belong to its owner."}{" "}
+          Agents it creates do not get this permission.
           {!canEdit && " Only the agent's owner can change this."}
         </Typography>
       </Stack>

@@ -1,8 +1,9 @@
+import { Alert, AlertDescription, AlertTitle } from '@switch-console/chat-ui/primitives/alert';
 import { Button } from '@switch-console/chat-ui/primitives/button';
 import { Spinner } from '@switch-console/chat-ui/primitives/spinner';
-import { ExternalLink, Plus, Search, X } from 'lucide-react';
+import { CirclePause, ExternalLink, Plus, Search, TriangleAlert, X } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { agentsStore } from '@renderer/features/locations/stores/agents-store';
 import { localAgentTabStore } from '@renderer/features/locations/stores/local-agent-tabs';
 import { useManagedAgents } from '@renderer/features/managed-agents/use-managed-agents';
@@ -12,6 +13,7 @@ import { agentProviderLabelFor } from '@renderer/lib/components/agent-picker';
 import { failureText } from '@renderer/lib/errors/describe-failure';
 import { rpc } from '@renderer/lib/ipc';
 import { useNavigate } from '@renderer/lib/layout/navigation-provider';
+import { useShowModal } from '@renderer/lib/modal/modal-provider';
 import { useWorkspaceAgents } from '@renderer/lib/stores/use-workspace-agents';
 import {
   InputGroup,
@@ -51,6 +53,8 @@ import {
   staleGrantsText,
   usesService,
 } from './grant-agents';
+import { type GrantTrouble, fixNotice, grantTrouble } from './grant-trouble';
+import { useConnectService } from './use-connect-service';
 
 /** How many repositories a GitHub grant names: "2 repositories"; null where it names none. */
 function grantedRepositories(agent: ConnectionAgent): string | null {
@@ -109,6 +113,68 @@ export const ConnectorAgentsSection = observer(function ConnectorAgentsSection({
     remote.data?.find((agent) => agent.id === agentId)?.iconUrl ?? null;
   const usedBy = agents.data?.filter(usesService) ?? [];
   const stale = agents.data?.filter((agent) => agent.granted && !usesService(agent)) ?? [];
+  const reload = useReloadConnectors(workspaceId);
+  const github = connection.slug === 'github';
+  // GitHub's grants made for another account get cards of their own, with
+  // the way to fix them; any other connector's are named in one line.
+  const cards = github ? (agents.data?.filter((agent) => agent.granted) ?? []) : usedBy;
+  const staleNamed = github ? [] : stale;
+  const connect = useConnectService(serverId, workspaceId);
+  const showFix = useShowModal('fixGitHubAccessModal');
+  const showAccountChanged = useShowModal('accountChangedModal');
+  const githubConnection = useGitHubConnection(workspaceId, github && connected);
+  const login =
+    connectedGitHub(githubConnection.data)?.login ?? connection.external_identity ?? null;
+  const reconnect = () => connect(connection, 'reconnect', () => {});
+  const fixOf = (agent: ConnectionAgent, trouble: GrantTrouble | null): (() => void) | null => {
+    if (!github || !trouble?.fixable) return null;
+    if (agent.account_changed === true)
+      return () =>
+        showAccountChanged({ workspaceId, connection, agent, login, onReconnect: reconnect });
+    const reach = agent.grant?.reach;
+    if (!reach) return null;
+    return () =>
+      showFix({
+        workspaceId,
+        agentId: agent.agent_id,
+        agentName: agent.name,
+        reach,
+        onReconnect: reconnect,
+      });
+  };
+  // One notice, not closable: it stands until every grant it counts is
+  // fixed, and counts only grants whose card offers Fix access.
+  const fixBanner = fixNotice(
+    connection.name,
+    cards
+      .filter((agent) => fixOf(agent, grantTrouble(agent, connection)) !== null)
+      .map((agent) => agent.name)
+  );
+  // The person's GitHub grants are checked with GitHub once as the page
+  // opens, so a repository taken off the App since shows here before an
+  // agent next asks for a token. Switch asks GitHub at most every 30 seconds.
+  const checked = useRef(false);
+  const [checkFailed, setCheckFailed] = useState(false);
+  useEffect(() => {
+    if (checked.current || !connected || !githubThroughApp(connection) || !agents.data) return;
+    checked.current = true;
+    const granted = agents.data.filter(
+      (agent) => agent.granted && agent.account_changed !== true && agent.grant?.reach !== undefined
+    );
+    if (granted.length === 0) return;
+    void Promise.allSettled(
+      granted.map((agent) =>
+        rpc.workspaces.checkServiceGrant({
+          workspaceId,
+          agentId: agent.agent_id,
+          service: connection.slug,
+        })
+      )
+    ).then(async (results) => {
+      if (results.some((result) => result.status === 'rejected')) setCheckFailed(true);
+      await reload();
+    });
+  }, [agents.data, connected, connection, workspaceId, reload]);
   const { navigate } = useNavigate();
   const managed = useManagedAgents(serverId);
   /** What runs the agent ("Codex CLI"), from this Console or its server; null when neither says. */
@@ -121,7 +187,6 @@ export const ConnectorAgentsSection = observer(function ConnectorAgentsSection({
   };
   const local = agentsStore.agentsInWorkspace(workspaceId);
   const canAdd = connected && offersAddAgent(connection) && agents.data != null;
-  const reload = useReloadConnectors(workspaceId);
   const [removingId, setRemovingId] = useState<string | null>(null);
   const [removal, setRemoval] = useState<Removal>(NO_REMOVAL);
   // What turning an agent off said is over once agents are being added
@@ -194,12 +259,29 @@ export const ConnectorAgentsSection = observer(function ConnectorAgentsSection({
       {agents.data && agents.data.length === 0 && (
         <p className="text-sm text-foreground-muted">{noAgentsText(name)}</p>
       )}
-      {agents.data && agents.data.length > 0 && usedBy.length === 0 && (
+      {agents.data && agents.data.length > 0 && cards.length === 0 && (
         <p className="text-sm text-foreground-muted">None of your agents use {name} yet.</p>
       )}
-      {usedBy.length > 0 && (
+      {fixBanner && (
+        <Alert
+          className="border-border *:[svg]:text-foreground-warning"
+          data-testid="grants-fix-banner"
+        >
+          <TriangleAlert aria-hidden />
+          <AlertTitle>{fixBanner}</AlertTitle>
+          <AlertDescription>Use Fix access on each one.</AlertDescription>
+        </Alert>
+      )}
+      {checkFailed && (
+        <p role="status" className="text-xs text-foreground-muted">
+          Couldn&apos;t check with GitHub just now. The cards show what Switch last checked.
+        </p>
+      )}
+      {cards.length > 0 && (
         <div role="list" aria-label="Agents" className="grid grid-cols-2 gap-2.5">
-          {usedBy.map((agent) => {
+          {cards.map((agent) => {
+            const trouble = grantTrouble(agent, connection);
+            const onFix = fixOf(agent, trouble);
             const link = agentLinkFor(agent.agent_id, local, managed.data);
             const body = (
               <>
@@ -232,7 +314,7 @@ export const ConnectorAgentsSection = observer(function ConnectorAgentsSection({
                 role="listitem"
                 title={link.kind === 'elsewhere' ? link.title : undefined}
                 className={cn(
-                  'group relative flex items-center gap-3 rounded-[10px] border border-border bg-[var(--surface-2)] py-3 pr-9 pl-3.5 transition-colors',
+                  'group relative flex flex-wrap items-center gap-x-3 gap-y-2 rounded-[10px] border border-border bg-[var(--surface-2)] py-3 pr-9 pl-3.5 transition-colors',
                   link.kind !== 'elsewhere' && 'hover:bg-[var(--fill)]'
                 )}
               >
@@ -251,6 +333,32 @@ export const ConnectorAgentsSection = observer(function ConnectorAgentsSection({
                     {body}
                   </button>
                 )}
+                {trouble && (
+                  <div
+                    className="relative z-10 flex basis-full items-center gap-2 pl-10"
+                    data-testid={`connector-agent-warning-${agent.agent_id}`}
+                  >
+                    {trouble.tone === 'paused' ? (
+                      <CirclePause
+                        aria-hidden
+                        className="size-3.5 shrink-0 text-foreground-muted"
+                      />
+                    ) : (
+                      <TriangleAlert
+                        aria-hidden
+                        className="size-3.5 shrink-0 text-foreground-warning"
+                      />
+                    )}
+                    <span className="min-w-0 flex-1 truncate text-xs text-foreground-muted">
+                      {trouble.text}
+                    </span>
+                    {onFix && (
+                      <Button size="xs" variant="outline" onClick={onFix}>
+                        Fix access
+                      </Button>
+                    )}
+                  </div>
+                )}
                 <button
                   type="button"
                   aria-label={`Turn ${name} off for ${agent.name}`}
@@ -266,10 +374,10 @@ export const ConnectorAgentsSection = observer(function ConnectorAgentsSection({
           })}
         </div>
       )}
-      {stale.length > 0 && (
+      {staleNamed.length > 0 && (
         <p className="text-xs text-foreground-muted">
           {staleGrantsText(
-            stale.map((agent) => agent.name),
+            staleNamed.map((agent) => agent.name),
             name
           )}
         </p>

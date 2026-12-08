@@ -62,6 +62,7 @@ function AddressingChoice({ form, onOpenMessagingApps }: { form: NewAgentFormSta
       <AddressingPolicyControl
         value={form.addressingPolicy}
         onChange={form.setAddressingPolicy}
+        ownedByViewer
         rooms={rooms}
         roomGroups={roomGroups}
         users={users}

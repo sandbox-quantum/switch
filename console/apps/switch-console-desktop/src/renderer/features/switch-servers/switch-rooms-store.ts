@@ -252,10 +252,12 @@ export class SwitchRoomsStore {
   }
 
   /**
-   * What the signed-in user may do with a room, by the gateway's own rules:
-   * its owner and the workspace's admins manage it — delete it, change who may
-   * see it, name it after its channel — and anyone may also write to a room
-   * whose write access is public.
+   * What the signed-in user may do with a room, by the server's own answer
+   * when it sends one, or else by the gateway's older rule, from before it
+   * did: its owner and the workspace's admins manage it — delete it, change
+   * who may see it, name it after its channel — and anyone may also write to
+   * a room whose write access is public. That older rule is for a server that
+   * predates the per-room answer.
    *
    * This mirrors the server so actions are not offered where they would only be
    * refused. It is not the check that protects anything — the server's is — and

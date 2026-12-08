@@ -1837,6 +1837,35 @@ it('tells the room once, in its thread, that a turn failed without posting', asy
   expect(await roomReplyRecords(root)).toHaveLength(1);
 });
 
+it('says when the provider refused a turn for its sign-in, and only then', async () => {
+  const { host, emit, adapter } = await startReplying(vi.fn(async (_reply: RoomReply) => {}));
+  const refused = vi.fn();
+  host.onSignInRefused(refused);
+  await host.command(roomMessage('slow', null));
+  await until(() => expect(adapter.sendTurn).toHaveBeenCalledOnce());
+  emit({
+    type: 'turn.completed',
+    turnId: 'slow',
+    outcome: 'error',
+    message: 'Overloaded',
+    usage: [],
+  });
+  await host.command(roomMessage('refused', null));
+  await until(() => expect(adapter.sendTurn).toHaveBeenCalledTimes(2));
+  emit({
+    type: 'turn.completed',
+    turnId: 'refused',
+    outcome: 'error',
+    message: 'Google Cloud authentication failed',
+    usage: [],
+  });
+  await until(() =>
+    expect(host.snapshot().turns.map((turn) => turn.status)).toEqual(['error', 'error'])
+  );
+  await until(() => expect(refused).toHaveBeenCalledOnce());
+  await host.shutdown();
+});
+
 it('tells the room to !reset when the provider refused the turn for size', async () => {
   const reply = vi.fn(async (_reply: RoomReply) => {});
   const { host, emit, adapter } = await startReplying(reply);

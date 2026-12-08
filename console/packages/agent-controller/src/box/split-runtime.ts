@@ -17,6 +17,7 @@ import {
   relayCredentialsBody,
   removeOptional,
   writeAtomic,
+  type ProbeOptions,
 } from '../runtime';
 import type { Provider } from '../schemas';
 import type { GivenLogin } from '../sealed-logins';
@@ -242,7 +243,8 @@ export class SplitRuntime implements AgentRuntime {
     provider: Provider,
     binaryPath: string,
     _cwd: string,
-    login: GivenLogin | null
+    login: GivenLogin | null,
+    options: ProbeOptions = {}
   ): Promise<ProviderReadiness> {
     const unknown = (message: string): ProviderReadiness => ({
       status: 'unknown',
@@ -272,6 +274,7 @@ export class SplitRuntime implements AgentRuntime {
         provider,
         binaryPath,
         env: probe?.env ?? {},
+        ...(options.verify ? { verify: true } : {}),
       });
       if (!reply.ok) return unknown(`The sign-in check did not run (${reply.code ?? 'failed'}).`);
       const readiness = providerReadinessSchema.strict().safeParse(reply.readiness);

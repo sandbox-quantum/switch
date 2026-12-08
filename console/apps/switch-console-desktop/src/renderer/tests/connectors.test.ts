@@ -251,6 +251,27 @@ describe('what each person is told about a connector that cannot be used', () =>
     unavailable_code: 'needs_https',
   });
 
+  it("says a key that never expires is disabled by policy, in the server's words", () => {
+    const marketo = entry({
+      slug: 'marketo',
+      name: 'Marketo',
+      auth_type: 'api_key',
+      connectable: false,
+      unavailable_reason:
+        "Marketo only issues keys that never expire, and this Switch server doesn't allow those.",
+      unavailable_code: 'key_never_expires',
+    });
+    for (const viewer of [OPERATOR, ADMIN, MEMBER])
+      expect(connectorCardState(marketo, viewer)).toEqual({
+        kind: 'unavailable',
+        label: 'Disabled by policy',
+        detail:
+          "Marketo only issues keys that never expire, and this Switch server doesn't allow those.",
+        tone: 'muted',
+        fix: null,
+      });
+  });
+
   it('tells the operator to set the public address, and everyone else whom to ask', () => {
     const airtable = entry({
       slug: 'airtable',
@@ -675,7 +696,13 @@ describe('the profile', () => {
       'Sign in at Atlassian'
     );
     expect(signInLabel(entry({ auth_type: 'api_key' }))).toBe('Key');
-    expect(signInLabel(entry({ slug: 'github', pass_through: false }))).toBe('GitHub App');
+    expect(signInLabel(entry({ publisher: 'Google', sign_in_app: 'server' }))).toBe(
+      "Sign in at Google, through Switch's app"
+    );
+    expect(signInLabel(entry({ publisher: 'Google', sign_in_app: 'organization' }))).toBe(
+      "Sign in at Google, through your organization's app"
+    );
+    expect(signInLabel(entry({ slug: 'github', pass_through: false }))).toBe('Sign in with GitHub');
     expect(
       signInLabel(
         entry({
@@ -685,9 +712,9 @@ describe('the profile', () => {
           github_app_slug: 'acme-switch',
         })
       )
-    ).toBe('Your organization’s GitHub App (acme-switch)');
+    ).toBe("Sign in with GitHub, through your organization's app (acme-switch)");
     expect(signInLabel(entry({ slug: 'github', pass_through: false, app_source: 'server' }))).toBe(
-      'Switch’s GitHub App'
+      "Sign in with GitHub, through Switch's app"
     );
     const pat: ServicePasteMethod = {
       method: 'token',
@@ -701,7 +728,7 @@ describe('the profile', () => {
     };
     const github = entry({ slug: 'github', name: 'GitHub', pass_through: false, paste: [pat] });
     expect(signInLabel(github)).toBe('Switch GitHub App, or a personal access token');
-    expect(signInLabel({ ...github, status: 'connected' })).toBe('GitHub App');
+    expect(signInLabel({ ...github, status: 'connected' })).toBe('Sign in with GitHub');
     expect(signInLabel({ ...github, sign_in_unavailable_reason: 'Not set up.' })).toBe(
       'A personal access token (the Switch GitHub App isn’t set up here)'
     );

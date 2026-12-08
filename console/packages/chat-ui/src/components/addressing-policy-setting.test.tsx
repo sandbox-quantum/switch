@@ -38,6 +38,7 @@ function Saving({
         setSaved(policy);
       })}
       readOnly={false}
+      ownedByViewer
       suggestion={null}
       onSuggestionDone={() => {}}
     />
@@ -66,10 +67,17 @@ describe('AddressingPolicySetting', () => {
         saved={ownerAndMyAgentsPolicy()}
         host={hostWith(save)}
         readOnly={false}
+        ownedByViewer
         suggestion={null}
         onSuggestionDone={() => {}}
       />
     );
+    expect(screen.getByText('Who can talk to your agent')).toBeTruthy();
+    expect(
+      screen.getByText(
+        'You, and any agent you own — so one of your agents can hand this one work. Nobody else.'
+      )
+    ).toBeTruthy();
     expect(screen.getByRole('combobox').textContent).toContain('Me and my agents (default)');
     await userEvent.click(screen.getByRole('combobox'));
     expect((await screen.findAllByRole('option')).map((option) => option.textContent)).toEqual([
@@ -112,6 +120,7 @@ describe('AddressingPolicySetting', () => {
         saved={{ rules: [{ rooms: '*', room_groups: '*', users: ['ext-1'], agents: [] }] }}
         host={hostWith(save)}
         readOnly={false}
+        ownedByViewer
         suggestion={null}
         onSuggestionDone={() => {}}
       />
@@ -131,6 +140,7 @@ describe('AddressingPolicySetting', () => {
         saved={ownerOnlyPolicy()}
         host={hostWith(save)}
         readOnly={false}
+        ownedByViewer
         suggestion={null}
         onSuggestionDone={() => {}}
       />
@@ -144,12 +154,89 @@ describe('AddressingPolicySetting', () => {
     expect(screen.getByRole('combobox').textContent).toContain('Anyone');
   });
 
+  it('speaks of its owner to someone who does not own the agent', async () => {
+    render(
+      <AddressingPolicySetting
+        saved={ownerAndMyAgentsPolicy()}
+        // A save still in flight keeps the chosen mode on screen to read its words.
+        host={hostWith(vi.fn(() => new Promise<void>(() => {})))}
+        readOnly={false}
+        ownedByViewer={false}
+        suggestion={null}
+        onSuggestionDone={() => {}}
+      />
+    );
+    expect(screen.getByText('Who can talk to this agent')).toBeTruthy();
+    expect(screen.queryByText('Who can talk to your agent')).toBeNull();
+    expect(
+      screen.getByText(
+        'Its owner, and any agent they own — so one of their agents can hand this one work. Nobody else.'
+      )
+    ).toBeTruthy();
+    expect(screen.getByRole('combobox').textContent).toContain(
+      'Its owner and their agents (default)'
+    );
+    await userEvent.click(screen.getByRole('combobox'));
+    expect((await screen.findAllByRole('option')).map((option) => option.textContent)).toEqual([
+      'Its owner and their agents (default)',
+      'Only its owner',
+      'Anyone',
+      'Custom rules',
+    ]);
+    await userEvent.click(screen.getByRole('option', { name: 'Only its owner' }));
+    expect(
+      screen.getByText('Only its owner, in person. Agents cannot talk to it, including their own.')
+    ).toBeTruthy();
+  });
+
+  it('names the owner in a rule as its owner to someone else, and as them to the owner', () => {
+    const rules: AddressingPolicy = {
+      rules: [
+        {
+          rooms: '*',
+          room_groups: '*',
+          users: ['ext-1'],
+          agents: [],
+          owner: true,
+          owner_agents: true,
+        },
+      ],
+    };
+    const { unmount } = render(
+      <AddressingPolicySetting
+        saved={rules}
+        host={hostWith(vi.fn())}
+        readOnly
+        ownedByViewer={false}
+        suggestion={null}
+        onSuggestionDone={() => {}}
+      />
+    );
+    expect(document.body.textContent).toContain('Users: Its owner, alice');
+    expect(document.body.textContent).toContain('Agents: Its owner’s agents (any they own)');
+    unmount();
+
+    render(
+      <AddressingPolicySetting
+        saved={rules}
+        host={hostWith(vi.fn())}
+        readOnly
+        ownedByViewer
+        suggestion={null}
+        onSuggestionDone={() => {}}
+      />
+    );
+    expect(document.body.textContent).toContain('Users: Me (the agent’s owner), alice');
+    expect(document.body.textContent).toContain('Agents: My agents (anyone I own)');
+  });
+
   it('shows the policy without a way to change it when read-only', () => {
     render(
       <AddressingPolicySetting
         saved={{ rules: [{ rooms: ['r1'], room_groups: '*', users: ['ext-1'], agents: [] }] }}
         host={hostWith(vi.fn())}
         readOnly
+        ownedByViewer
         suggestion={null}
         onSuggestionDone={() => {}}
       />
@@ -181,6 +268,7 @@ describe('AddressingPolicySetting', () => {
         saved={{ rules: [{ rooms: ['r1'], room_groups: '*', users: ['ext-1'], agents: [] }] }}
         host={{ ...hostWith(save), canWiden: false }}
         readOnly={false}
+        ownedByViewer
         suggestion={null}
         onSuggestionDone={() => {}}
       />
@@ -222,6 +310,7 @@ describe('a rule a link suggests', () => {
         saved={ownerAndMyAgentsPolicy()}
         host={{ ...hostWith(save), ...options.host }}
         readOnly={false}
+        ownedByViewer
         suggestion={options.suggestion ?? { ok: true, rule: SUGGESTED }}
         onSuggestionDone={done}
       />

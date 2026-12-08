@@ -281,7 +281,7 @@ describe("AIProvidersPage", () => {
       "GET /management/controllers": [
         200,
         [
-          device("cloud-1", [report("cursor", { auth: "missing" }), report("antigravity")], {
+          device("cloud-1", [report("cursor", { auth: "missing" }), report("antigravity", { auth: "missing" })], {
             kind: "ec2",
             public_key: await sealingKey(),
           }),
@@ -307,6 +307,94 @@ describe("AIProvidersPage", () => {
     expect(screen.getByRole("button", { name: "Start sign-in" })).toBeTruthy();
     expect(screen.queryByLabelText("API key")).toBeNull();
     expect(within(providerRow("Antigravity")).getByRole("button", { name: /^Sign in$/ })).toBeTruthy();
+  });
+
+  it("never replaces a working login: Sign in only while the provider isn't signed in", async () => {
+    answer({
+      "GET /management/controllers": [
+        200,
+        [
+          device("laptop", [report("claude", { auth_source: "sealed" }), report("codex", { auth: "expired", auth_source: "sealed" })], {
+            public_key: await sealingKey(),
+          }),
+        ],
+      ],
+      "GET /management/providers": [200, PROVIDERS],
+      "GET /hosted-machines": [200, { available: false, machines: [] }],
+    });
+    renderPage();
+
+    await waitFor(() => expect(within(providerRow("Codex")).getByRole("button", { name: /^Sign in$/ })).toBeTruthy());
+    expect(within(providerRow("Claude Code")).queryByRole("button", { name: /^Sign in$/ })).toBeNull();
+  });
+
+  it("removes a login Switch gave a device, working or not, once confirmed, offering no Sign in over it, and points elsewhere for one made on the device", async () => {
+    const calls = answer({
+      "GET /management/controllers": [
+        200,
+        [device("laptop", [report("claude", { auth: "expired", auth_source: "sealed" }), report("codex")], { public_key: await sealingKey() })],
+      ],
+      "GET /management/controllers/laptop/provider-logins": [
+        [200, [{ provider: "claude", revision: 2, key_id: "k1", updated_at: "2026-12-01T10:00:00Z" }]],
+        [200, []],
+      ],
+      "DELETE /management/controllers/laptop/provider-logins/claude": [200, { ok: true }],
+      "GET /management/providers": [200, PROVIDERS],
+      "GET /hosted-machines": [200, { available: false, machines: [] }],
+    });
+    renderPage();
+
+    const remove = await screen.findByRole("button", { name: "Remove Claude Code's login from laptop" });
+    expect(within(providerRow("Codex")).queryByRole("button", { name: /Remove/ })).toBeNull();
+    // Switch holds a login for it: removed first, never signed in over.
+    expect(within(providerRow("Claude Code")).queryByRole("button", { name: /^Sign in$/ })).toBeNull();
+    expect(within(providerRow("Codex")).getByText("On the device").getAttribute("title")).toContain(
+      "Signed in on laptop itself",
+    );
+    fireEvent.click(remove);
+    expect(calls.some((call) => call.method === "DELETE")).toBe(false);
+    fireEvent.click(await screen.findByRole("button", { name: "Remove login" }));
+
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "Remove Claude Code's login from laptop" })).toBeNull(),
+    );
+    expect(calls.filter((call) => call.method === "DELETE").map((call) => call.path)).toEqual([
+      "/management/controllers/laptop/provider-logins/claude",
+    ]);
+  });
+
+  it("signs Cursor out on a cloud device, which keeps that sign-in itself", async () => {
+    const calls = answer({
+      "GET /management/controllers": [
+        200,
+        [device("cloud-1", [report("cursor"), report("codex")], { kind: "ec2", public_key: await sealingKey() })],
+      ],
+      "GET /management/controllers/cloud-1/provider-logins": [200, []],
+      "DELETE /management/controllers/cloud-1/provider-logins/cursor": [200, { ok: true }],
+      "GET /management/providers": [
+        200,
+        {
+          providers: [
+            { id: "cursor", label: "Cursor CLI", advanced_fields: [] },
+            { id: "codex", label: "Codex", advanced_fields: [] },
+          ],
+        },
+      ],
+      "GET /hosted-machines": [200, { available: true, machines: [] }],
+    });
+    renderPage();
+
+    const remove = await screen.findByRole("button", { name: "Remove Cursor CLI's login from Switch Cloud" });
+    // Signed in on the device by its own CLI, but nobody signs out there: no pointer to a CLI.
+    expect(within(providerRow("Cursor CLI")).getByText("On the device").getAttribute("title")).toBeNull();
+    expect(within(providerRow("Codex")).queryByRole("button", { name: /Remove/ })).toBeNull();
+    fireEvent.click(remove);
+    fireEvent.click(await screen.findByRole("button", { name: "Remove login" }));
+    await waitFor(() =>
+      expect(calls.filter((call) => call.method === "DELETE").map((call) => call.path)).toEqual([
+        "/management/controllers/cloud-1/provider-logins/cursor",
+      ]),
+    );
   });
 
   it("offers no login where the device keeps no key to seal one to, or is offline", async () => {

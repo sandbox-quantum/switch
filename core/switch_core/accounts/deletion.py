@@ -66,7 +66,7 @@ from switch_core.accounts.workspace_deletion import (
     delete_workspace,
 )
 from switch_core.accounts.workspace_deletion import refusal as workspace_refusal
-from switch_core.authz import ORGANIZATION_ADMIN_ROLE
+from switch_core.authz import ORGANIZATION_ADMIN_ROLE, Principal
 from switch_core.bridges.resource.service import ReferenceTypeInUseError
 from switch_core.connections.broker import ServiceError
 from switch_core.db.audit import (
@@ -1392,19 +1392,25 @@ class AccountDeletion:
             select(Package.id).where(Package.owner_id == user_id)
         ):
             await self.resources.delete_package(
-                session, package_id, user_id=user_id, is_admin=False
+                session,
+                package_id,
+                principal=Principal(user_id, is_admin=False, is_operator=False),
             )
         for document_id in await session.scalars(
             select(Document.id).where(Document.owner_id == user_id)
         ):
             await self.resources.delete_document(
-                session, document_id, user_id=user_id, is_admin=False
+                session,
+                document_id,
+                principal=Principal(user_id, is_admin=False, is_operator=False),
             )
         for reference_id in await session.scalars(
             select(Reference.id).where(Reference.owner_id == user_id)
         ):
             await self.resources.delete_reference(
-                session, reference_id, user_id=user_id, is_admin=False
+                session,
+                reference_id,
+                principal=Principal(user_id, is_admin=False, is_operator=False),
             )
         for slug in list(
             await session.scalars(
@@ -1413,7 +1419,9 @@ class AccountDeletion:
         ):
             try:
                 await self.resources.delete_reference_type(
-                    session, slug, user_id=user_id, is_admin=False
+                    session,
+                    slug,
+                    principal=Principal(user_id, is_admin=False, is_operator=False),
                 )
             except ReferenceTypeInUseError:
                 # Other people's references are of this type: it passes to one

@@ -76,22 +76,23 @@ export interface RoomSummary {
   // servers that predate it.
   is_console_chat?: boolean;
   // What the viewer may do, as the server's room policy decides it.
-  // `can_write` (owner, room admin or workspace admin) covers the room's
-  // settings, roles, group and linked rooms; `can_manage` (owner or workspace
-  // admin) covers its access and deleting it; `can_archive` (owner, room
-  // admin or workspace admin) covers archiving it, and is absent from servers
-  // that predate room admins, which read it from `can_manage`;
-  // `can_manage_admins` (owner or workspace admin) covers choosing its room
-  // admins. `can_attach`, `can_invite_agents` and
+  // `can_write` (owner, room admin or the platform operator) covers the
+  // room's settings, roles, group and linked rooms; `can_manage` (owner or
+  // the platform operator) covers its access and deleting it; `can_archive`
+  // (owner, room admin or the platform operator) covers archiving it, and is
+  // absent from servers that predate room admins, which read it from
+  // `can_manage`; `can_manage_admins` (owner or the platform operator) covers
+  // choosing its room admins. `can_attach`, `can_invite_agents` and
   // `can_add_people` (anyone in the room) cover attaching resources and
   // adding agents and people, though each agent's own "who can address me"
   // setting can still refuse a particular one;
-  // `can_remove_members` (owner, room admin or workspace admin) covers taking
-  // them out, and neither membership flag is set on a direct or group chat. A
-  // person may also take out their own agent. `can_unlink` (owner, room admin
-  // or workspace admin) covers unlinking a reference, document or package; a resource's
-  // own owner may also unlink theirs while in the room. `can_transfer`
-  // (managing it, and never for a chat) covers handing it to someone else.
+  // `can_remove_members` (owner, room admin or the platform operator) covers
+  // taking them out, and neither membership flag is set on a direct or group
+  // chat. A person may also take out their own agent. `can_unlink` (owner,
+  // room admin or the platform operator) covers unlinking a reference,
+  // document or package; a resource's own owner may also unlink theirs while
+  // in the room. `can_transfer` (managing it, and never for a chat) covers
+  // handing it to someone else.
   can_write: boolean;
   can_manage: boolean;
   can_archive?: boolean;
@@ -143,8 +144,10 @@ export interface AgentSummary {
   known_agent_type: string | null;
   known_agent_options: Record<string, unknown> | null;
   // What the caller may do to the agent, as the server decides it.
-  // `can_manage` (its owner or a workspace admin) covers its options, icon,
-  // display name, description, who may address it, and deleting it.
+  // `can_manage` (its owner or the platform operator) covers its options,
+  // icon, display name, description, who may address it, and transferring
+  // it. `can_delete` (its owner, a workspace or org admin, or the platform
+  // operator) covers deleting it.
   can_manage: boolean;
   // Renaming it: managing it, and neither a sub-agent nor a parent of one.
   can_rename: boolean;
@@ -152,6 +155,9 @@ export interface AgentSummary {
   // agent type it knows, which is where its options come from.
   can_edit_options: boolean;
   can_transfer: boolean;
+  // Deleting it: its owner, a workspace or org admin, or the platform
+  // operator.
+  can_delete: boolean;
   // Why it cannot be handed to someone else, for whoever manages it; null
   // when it can, or when they could not anyway.
   transfer_blocked_reason: string | null;
@@ -1570,8 +1576,8 @@ export interface InstalledApp {
   platform: string;
   external_workspace_id: string;
   // What a person calls it — a chat's room, or the workspace an OAuth install
-  // came from — while it still has one. Null once it has ended, and absent
-  // from a server that predates it.
+  // came from — while it still has one. Null once it has ended, and for a chat
+  // whose room the viewer may not see; absent from a server that predates it.
   name?: string | null;
   // "active", "disconnected" (ended here) or "revoked" (ended at the
   // platform). The last two are kept apart because an operator whose
@@ -1708,20 +1714,6 @@ export async function signUp(input: {
 // like a signed-out browser that a reload would sign straight back in.
 export async function logout(): Promise<SignedOut> {
   return signedOut(await jsonRequest<SignOutAnswer>("/auth/logout", "POST"), null);
-}
-
-// Ends every session the account holds, this one included: a copied cookie or
-// a browser left signed in elsewhere stops working at once. A 502 means some
-// sign-ins elsewhere could not be ended at WorkOS; this one is signed out all
-// the same, so it is answered, not thrown.
-export async function signOutEverywhere(): Promise<SignedOut> {
-  const res = await gatewayFetch(`${BASE}/auth/sessions/revoke`, { method: "POST" });
-  if (res.status === 502) {
-    const answer = ((await res.json().catch(() => null)) ?? {}) as SignOutAnswer;
-    return signedOut(answer, errorText(answer.detail ?? null, "Some sign-ins could not be ended."));
-  }
-  if (!res.ok) throw await failure(res);
-  return signedOut((await res.json()) as SignOutAnswer, null);
 }
 
 /** The signed-in account, as Your account shows it. */
@@ -2165,7 +2157,7 @@ export interface OwnershipTransferResult {
   agent_key_reissued: boolean;
 }
 
-// The current owner or a workspace admin, to a current member of the workspace.
+// The current owner or the platform operator, to a current member of the workspace.
 export async function transferOwnership(
   kind: OwnershipKind,
   id: string,
@@ -2466,6 +2458,8 @@ export interface OwnedBelongings {
   cloud_boxes: number;
   service_connections: number;
   handed_over: MemberRemovalResult["handed_over"];
+  /** Rooms they started as chats, which stay with the people in them. */
+  rooms_kept: number;
 }
 
 /** How many of each a removal asked to delete what the person owns deleted. */
@@ -2727,8 +2721,63 @@ export async function fetchOrganizationsWithoutWorkspace(): Promise<
   return jsonRequest<OrganizationWithoutWorkspace[]>("/organizations/without-workspace", "GET");
 }
 
-export async function leaveOrganization(organizationId: string): Promise<void> {
-  await jsonRequest(`/organizations/${encodeURIComponent(organizationId)}/leave`, "POST");
+/** Who receives what the person owns in a workspace they leave with the
+ * organization. */
+export interface LeaveHeir {
+  id: string;
+  name: string;
+  email: string;
+}
+
+/** One of the organization's workspaces the person leaves with it, and who
+ * receives what they own there; null when nobody would. */
+export interface LeaveWorkspace {
+  id: string;
+  name: string;
+  handed_over_to: LeaveHeir | null;
+}
+
+/** What leaving the organization would do now, as the server works it out,
+ * so every client shows the same facts. `linked`: its members come from
+ * WorkOS, so leaving also leaves it in Switch Trust. `refusal`: what leaving
+ * would be refused with now, or null. */
+export interface LeavePreview {
+  organization: { id: string; name: string };
+  linked: boolean;
+  workspaces: LeaveWorkspace[];
+  belongings: OwnedBelongings;
+  refusal: string | null;
+}
+
+/** 404 when the caller is not a member. */
+export async function fetchLeavePreview(organizationId: string): Promise<LeavePreview> {
+  return jsonRequest<LeavePreview>(
+    `/organizations/${encodeURIComponent(organizationId)}/leave`,
+    "GET",
+  );
+}
+
+/** What leaving did: `warning` names sign-ins Switch couldn't revoke at a
+ * vendor, `deleted` counts what `deleteOwned` deleted. */
+export interface LeaveResult {
+  ok: true;
+  warning: string | null;
+  deleted: DeletedBelongings | null;
+}
+
+/** Leave the organization; the answer moves the session to another
+ * organization's workspace, or to none. With `deleteOwned`, the agents,
+ * devices and cloud boxes the caller owns in its workspaces are deleted
+ * first; without, a caller who owns agents there is refused with what they
+ * own (`ownedRefusal`). */
+export async function leaveOrganization(
+  organizationId: string,
+  deleteOwned: boolean,
+): Promise<LeaveResult> {
+  return jsonRequest<LeaveResult>(
+    `/organizations/${encodeURIComponent(organizationId)}/leave?delete_owned=${deleteOwned}`,
+    "POST",
+  );
 }
 
 export interface Invitation {
@@ -3205,6 +3254,9 @@ export interface ReferenceDetail {
   id: string;
   owner_id: string;
   owner_name: string | null;
+  /** Whether the owner is still in the workspace; false once they have left
+   * (or when there is no owner), when only the platform operator can change it. */
+  owner_in_workspace: boolean;
   read_visibility: "public" | "private";
   write_visibility: "public" | "private";
   type: string;
@@ -3263,6 +3315,9 @@ export interface DocumentSummary {
   id: string;
   owner_id: string | null;
   owner_name: string | null;
+  /** Whether the owner is still in the workspace; false once they have left
+   * (or when there is no owner), when only the platform operator can change it. */
+  owner_in_workspace: boolean;
   read_visibility: "public" | "private";
   write_visibility: "public" | "private";
   name: string;
@@ -3299,8 +3354,9 @@ export type PackageDocument = Omit<DocumentSummary, "instructions"> & {
 };
 
 // Whether the viewer may remove a document from a room it is in: delete it if
-// it is room-scoped (its creator, the room's owner, a workspace admin), unlink
-// it if it is attached (those taking part in the room, a workspace admin).
+// it is room-scoped (its creator, the room's owner, a room admin or the
+// platform operator), unlink it if it is attached (those taking part in the
+// room, a room admin or the platform operator).
 
 /** A document as listed in a room it is in. */
 export interface RoomDocumentSummary extends DocumentSummary {
@@ -3334,7 +3390,7 @@ export interface ResourceRoom {
   room_id: string;
   room_name: string;
   // Whether the viewer may unlink the resource from this room: they take part
-  // in it, or are a workspace admin.
+  // in it, or are a room admin or the platform operator.
   can_unlink: boolean;
 }
 
@@ -3629,6 +3685,9 @@ export interface PackageDetail {
   id: string;
   owner_id: string;
   owner_name: string | null;
+  /** Whether the owner is still in the workspace; false once they have left
+   * (or when there is no owner), when only the platform operator can change it. */
+  owner_in_workspace: boolean;
   read_visibility: "public" | "private";
   write_visibility: "public" | "private";
   name: string;
@@ -3825,6 +3884,9 @@ export interface TemplateSummary {
   /** Null for a template that comes with Switch. */
   owner_id: string | null;
   owner_name: string | null;
+  /** Whether the owner is still in the workspace; false once they have left
+   * (or when there is no owner), when only the platform operator can change it. */
+  owner_in_workspace: boolean;
   /** Comes with Switch: on every workspace, and changed by nobody. */
   official: boolean;
   name: string;
@@ -4115,6 +4177,9 @@ export async function deleteBudget(tenantId: string, budgetId: string): Promise<
 
 /** A grant giving an agent access to its owner's connection to a service. */
 export interface ServiceGrant {
+  /** Made for another account than the one connected now, so it gives no
+   * access until it is made again. */
+  account_changed: boolean;
   service: string;
   name: string;
   access: "read" | "write";
@@ -4237,6 +4302,14 @@ export interface ServiceConnection {
   app_source: "organization" | "server";
   /** GitHub only: the App it signs in through, as its URL names it; absent from older servers. */
   github_app_slug?: string | null;
+  /**
+   * Whose registered app a sign-in goes through, for a connector whose app
+   * the server's operator or an organization registers at the vendor; null
+   * for any other, and absent from older servers.
+   */
+  sign_in_app?: "organization" | "server" | null;
+  /** Whether that app is the server's and the vendor is still reviewing it, so its sign-in page warns it is unverified. */
+  app_in_review?: boolean;
   /**
    * Why it can be granted for reading only here (its GitHub App lacks the
    * write permissions), said beside the write choice it disables; null where

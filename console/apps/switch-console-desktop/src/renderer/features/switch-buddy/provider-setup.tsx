@@ -16,7 +16,8 @@ import type { ThisComputerFollowed } from './use-this-computer';
  * follows this computer does not check it a second time, and the providers
  * it already found are not checked again. `handOff`, where set, takes the
  * provider picked to the page that sets buddy up, rather than creating buddy
- * here.
+ * here. `startWith`, where set, is a provider the person already chose to
+ * start with: it is started as soon as it is ready here.
  */
 export const ProviderSetup = observer(function ProviderSetup({
   serverId,
@@ -24,12 +25,14 @@ export const ProviderSetup = observer(function ProviderSetup({
   onCreated,
   handOff,
   thisComputer,
+  startWith,
 }: {
   serverId: string;
   workspaceId: string;
   onCreated: (agent: { agentId: string; name: string }) => void;
   handOff: ((providerId: string) => void) | null;
   thisComputer: ThisComputerFollowed;
+  startWith: string | null;
 }) {
   const computer = thisComputer.state;
   const setup = useProviderSetup({
@@ -41,6 +44,7 @@ export const ProviderSetup = observer(function ProviderSetup({
     known: thisComputer.providers,
     recheck: thisComputer.recheck,
     turnOn: thisComputer.turnOn,
+    startWith,
   });
   // What the selected provider needs, unless this computer cannot be read at all.
   const selected = computer.kind === 'failed' ? null : setup.selected;

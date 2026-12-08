@@ -26,7 +26,7 @@ from switch_core.gateway.dependencies import (
     get_session,
 )
 from switch_core.gateway.template_runs import router as template_runs_router
-from switch_core.tenant_context import tenant_scope
+from switch_core.tenant_context import current_tenant_id, tenant_scope
 
 TENANT_B = "tenant-b"
 
@@ -54,6 +54,17 @@ class _FakeRoomStore:
 
     async def get(self, session: Any, room_id: str) -> Any:
         return self._by_id.get(room_id)
+
+    async def visible_room_ids(
+        self, session: Any, room_ids: list[str], visible: Any
+    ) -> set[str]:
+        # As the tenant policy narrows the query: only the bound tenant's rooms.
+        return {
+            room_id
+            for room_id in room_ids
+            if room_id in self._by_id
+            and self._by_id[room_id].tenant_id == current_tenant_id()
+        }
 
     async def path_to_root(self, session: Any, room_id: str) -> list[Any]:
         path: list[Any] = []
@@ -125,19 +136,19 @@ async def test_may_control_refuses_cross_tenant_admin_and_creator() -> None:
             session,  # type: ignore[arg-type]
             "run-a",
             user_id="u-admin",
-            is_admin=True,
+            is_operator=True,
         )
         assert not await service.may_control(
             session,  # type: ignore[arg-type]
             "run-b",
             user_id="u-admin",
-            is_admin=True,
+            is_operator=True,
         )
         assert not await service.may_control(
             session,  # type: ignore[arg-type]
             "run-b",
             user_id="u-admin",
-            is_admin=False,
+            is_operator=False,
         )
 
 
@@ -182,7 +193,8 @@ async def test_template_run_control_routes_refuse_cross_tenant_admin(
     ) as client:
         response = await client.post(f"/template-runs/run-b/{action}")
 
-    assert response.status_code == 403
+    # Another tenant's run is not there for them, as an unknown id is not.
+    assert response.status_code == 404
     assert state_changes == []
 
 

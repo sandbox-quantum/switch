@@ -97,6 +97,7 @@ describe("a token's expiry", () => {
         expiresAt: Date.parse('2026-11-02T13:59:59Z'),
         useUntil: Date.parse('2026-11-02T13:59:59Z'),
         grantRevision: 3,
+        missingRepositories: [],
       });
     } finally {
       vi.useRealTimers();

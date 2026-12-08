@@ -448,6 +448,11 @@ switchCore:
     # Whether this is one of Flint's own deployments, so staff usage can be
     # told from adoption. Leave it false on any other deployment.
     internal: false
+    # Workspaces whose events are never sent, by name: shell-style patterns,
+    # matched whatever the case, such as ["prod-loadtest-*"]. For a load test
+    # on a live deployment. Anyone who can rename a workspace can name it to
+    # match, so pick a pattern customers would not. Empty leaves nothing out.
+    excludedWorkspaces: []
 
   # Agents and people drawn by outside avatar services. An agent with no icon
   # of its own wears a face from api.dicebear.com seeded with its name, and a
@@ -713,6 +718,14 @@ switchCore:
   # people must reconnect. An unknown service or profile stops switch-core at
   # startup. Empty: full scopes.
   serviceAccessProfiles: {}
+  # Services whose app this server registered is still waiting on the
+  # vendor's review (SERVICE_APPS_IN_REVIEW), e.g. ["google-workspace",
+  # "bigquery"]. Before someone signs in through this server's app, they are
+  # told the vendor will warn that it is unverified, and how to go on. Remove
+  # a service once the vendor passes its app. A name that is not a service
+  # signing in through an app the server registers is ignored, with a
+  # warning in switch-core's log. Empty: none.
+  serviceAppsInReview: []
   # Where a connector's sign-ins from Switch Console come back, for one that
   # can come back either way (SERVICE_SIGN_IN_REDIRECT), e.g.
   # {"atlassian": "core"}. Unset, it comes back the first way the service's

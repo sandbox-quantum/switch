@@ -17,6 +17,19 @@ export type ServiceGrant = {
    * gives no access until it is made again. An older server leaves it out.
    */
   account_changed?: boolean;
+  /**
+   * How much of what a GitHub grant chose its App reaches, as Switch last
+   * checked; null where it has not checked. An app or server that doesn't
+   * say leaves it out.
+   */
+  reach?: GrantReach | null;
+};
+
+/** A GitHub grant's repositories as Switch last checked them. */
+export type GrantReach = {
+  /** ok: every repository is reached; partial: some; no_access: none. */
+  state: 'ok' | 'partial' | 'no_access';
+  repositories: { id: number; state: 'ok' | 'missing' }[];
 };
 
 export type ServiceGrants = {

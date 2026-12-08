@@ -369,7 +369,7 @@ class TestChangeBridge:
             bridge_id="bridge-new",
             channel_type="channel_private",
             acting_user_id=None,
-            acting_is_admin=True,
+            acting_is_operator=True,
         )
 
         # New binding persisted with the requested channel type + new channel id.
@@ -443,7 +443,10 @@ class TestChangeBridge:
         _owner_linked(svc)
 
         await svc.change_bridge(
-            "room-1", bridge_id="bridge-new", acting_user_id=None, acting_is_admin=True
+            "room-1",
+            bridge_id="bridge-new",
+            acting_user_id=None,
+            acting_is_operator=True,
         )
 
         assert room_store.update_bridge_calls[0]["channel_type"] == "channel_private"
@@ -475,7 +478,10 @@ class TestChangeBridge:
         )
 
         await svc.change_bridge(
-            "room-1", bridge_id="bridge-new", acting_user_id=None, acting_is_admin=True
+            "room-1",
+            bridge_id="bridge-new",
+            acting_user_id=None,
+            acting_is_operator=True,
         )
 
         # No bridge to tear down -> no kick, no remove_room_mapping.
@@ -513,7 +519,10 @@ class TestChangeBridge:
         _owner_linked(svc)
 
         await svc.change_bridge(
-            "room-1", bridge_id="bridge-new", acting_user_id=None, acting_is_admin=True
+            "room-1",
+            bridge_id="bridge-new",
+            acting_user_id=None,
+            acting_is_operator=True,
         )
 
         assert room_store.update_bridge_calls[0]["channel_type"] == "channel_private"
@@ -551,7 +560,7 @@ class TestChangeBridge:
             bridge_id="bridge-new",
             external_channel_id="chan-reused",
             acting_user_id=None,
-            acting_is_admin=True,
+            acting_is_operator=True,
         )
 
         # No new channel provisioned; the provided id is vouched for, then
@@ -607,7 +616,7 @@ class TestChangeBridge:
                 bridge_id="bridge-new",
                 external_channel_id="chan-elsewhere",
                 acting_user_id=None,
-                acting_is_admin=True,
+                acting_is_operator=True,
             )
 
         assert events == [("require_bindable", "chan-elsewhere")]
@@ -653,7 +662,7 @@ class TestChangeBridge:
                 bridge_id="bridge-new",
                 external_channel_id="chan-taken",
                 acting_user_id=None,
-                acting_is_admin=True,
+                acting_is_operator=True,
             )
 
         # Asked whose it is first; the platform is not asked about it.
@@ -677,24 +686,28 @@ class TestChangeBridge:
                 bridge_id="bridge-new",
                 external_channel_id="chan-theirs",
                 acting_user_id=None,
-                acting_is_admin=True,
+                acting_is_operator=True,
             )
 
-    async def test_a_private_channel_is_moved_onto_only_by_an_admin(self) -> None:
+    async def test_a_private_channel_is_moved_onto_only_by_the_operator(
+        self,
+    ) -> None:
         """Where the platform cannot say who is in a channel, a private one is
-        bound for a workspace admin and refused for anyone else, before
-        anything is written."""
+        bound for the operator and refused for anyone else, a workspace admin
+        included, before anything is written."""
         events: list[Any] = []
         svc, room_store, new_bridge = self._moving(events)
         new_bridge.adapter.private.add("chan-private")
 
-        with pytest.raises(PrivateChannelBindRefused, match="Only a workspace admin"):
+        with pytest.raises(
+            PrivateChannelBindRefused, match="only the server's operator"
+        ):
             await svc.change_bridge(
                 "room-1",
                 bridge_id="bridge-new",
                 external_channel_id="chan-private",
                 acting_user_id="user-1",
-                acting_is_admin=False,
+                acting_is_operator=False,
             )
         assert room_store.update_bridge_calls == []
 
@@ -703,7 +716,7 @@ class TestChangeBridge:
             bridge_id="bridge-new",
             external_channel_id="chan-private",
             acting_user_id="user-1",
-            acting_is_admin=True,
+            acting_is_operator=True,
         )
         assert [c["external_channel_id"] for c in room_store.update_bridge_calls] == [
             "chan-private"
@@ -754,7 +767,7 @@ class TestChangeBridge:
             channel_type="channel_public",
             external_channel_id="chan-private",
             acting_user_id="user-1",
-            acting_is_admin=True,
+            acting_is_operator=True,
         )
 
         assert room_store.visibility_changes == [("room-1", "private")]
@@ -771,7 +784,7 @@ class TestChangeBridge:
             bridge_id="bridge-new",
             external_channel_id="chan-open",
             acting_user_id="user-1",
-            acting_is_admin=False,
+            acting_is_operator=False,
         )
 
         assert room_store.visibility_changes == []
@@ -787,7 +800,7 @@ class TestChangeBridge:
             bridge_id="bridge-new",
             external_channel_id="chan-mine",
             acting_user_id=None,
-            acting_is_admin=True,
+            acting_is_operator=True,
         )
 
         assert room_store.update_bridge_calls[0]["external_channel_id"] == "chan-mine"
@@ -805,7 +818,7 @@ class TestChangeBridge:
                 bridge_id="bridge-new",
                 external_channel_id="chan-gone",
                 acting_user_id=None,
-                acting_is_admin=True,
+                acting_is_operator=True,
             )
 
         assert events == [
@@ -832,7 +845,7 @@ class TestChangeBridge:
                 bridge_id="bridge-new",
                 external_channel_id="chan-raced",
                 acting_user_id=None,
-                acting_is_admin=True,
+                acting_is_operator=True,
             )
 
     async def test_another_database_refusal_is_not_called_a_conflict(self) -> None:
@@ -848,7 +861,7 @@ class TestChangeBridge:
                 bridge_id="bridge-new",
                 external_channel_id="chan-x",
                 acting_user_id=None,
-                acting_is_admin=True,
+                acting_is_operator=True,
             )
 
     async def test_a_new_private_channel_is_made_with_the_owner_it_needs(
@@ -864,7 +877,7 @@ class TestChangeBridge:
             bridge_id="bridge-new",
             channel_type="channel_private",
             acting_user_id=None,
-            acting_is_admin=True,
+            acting_is_operator=True,
         )
 
         assert (
@@ -893,7 +906,7 @@ class TestChangeBridge:
             bridge_id="bridge-new",
             channel_type="channel_private",
             acting_user_id=None,
-            acting_is_admin=True,
+            acting_is_operator=True,
         )
 
         assert ("create_channel", "Work", "A room", "channel_private") in events
@@ -917,7 +930,7 @@ class TestChangeBridge:
                 bridge_id="bridge-new",
                 channel_type="channel_private",
                 acting_user_id=None,
-                acting_is_admin=True,
+                acting_is_operator=True,
             )
 
         assert room_store.update_bridge_calls[0]["external_channel_id"] == "chan-new"
@@ -940,7 +953,7 @@ class TestChangeBridge:
                 "bridge-new",
                 "channel_private",
                 acting_user_id=None,
-                acting_is_admin=True,
+                acting_is_operator=True,
             )
 
     async def test_the_owner_is_put_in_a_private_channel_given_to_a_room(
@@ -957,7 +970,7 @@ class TestChangeBridge:
             "bridge-new",
             "channel_private",
             acting_user_id=None,
-            acting_is_admin=True,
+            acting_is_operator=True,
         )
 
         assert ("add_users", "chan-new", ["owner-account"]) in events
@@ -976,7 +989,7 @@ class TestChangeBridge:
             bridge_id="bridge-new",
             channel_type="channel_public",
             acting_user_id=None,
-            acting_is_admin=True,
+            acting_is_operator=True,
         )
 
         assert ("create_channel", "Work", "A room", "channel_public") in events
@@ -996,7 +1009,7 @@ class TestChangeBridge:
             bridge_id="bridge-new",
             channel_type="channel_public",
             acting_user_id=None,
-            acting_is_admin=True,
+            acting_is_operator=True,
         )
 
         assert room_store.update_bridge_calls[0]["external_channel_id"] == "chan-new"
@@ -1017,7 +1030,7 @@ class TestChangeBridge:
             bridge_id="bridge-new",
             channel_type="channel_public",
             acting_user_id=None,
-            acting_is_admin=True,
+            acting_is_operator=True,
         )
 
         assert room_store.update_bridge_calls[0]["external_channel_id"] == "chan-new"
@@ -1037,7 +1050,7 @@ class TestChangeBridge:
             "bridge-new",
             "channel_public",
             acting_user_id=None,
-            acting_is_admin=True,
+            acting_is_operator=True,
         )
 
         assert ("add_users", "chan-new", ["owner-account"]) in events
@@ -1058,7 +1071,7 @@ class TestChangeBridge:
             "bridge-new",
             "channel_public",
             acting_user_id=None,
-            acting_is_admin=True,
+            acting_is_operator=True,
         )
 
         assert ("add_users", "chan-new", ["owner-account"]) in events
@@ -1092,7 +1105,10 @@ class TestChangeBridge:
         )
 
         await svc.change_bridge(
-            "room-1", bridge_id="bridge-new", acting_user_id=None, acting_is_admin=True
+            "room-1",
+            bridge_id="bridge-new",
+            acting_user_id=None,
+            acting_is_operator=True,
         )
 
         assert ("ensure_capture", [("chan-new", "channel_public")]) in events
@@ -1123,7 +1139,7 @@ class TestChangeBridge:
                 "room-1",
                 bridge_id="bridge-new",
                 acting_user_id=None,
-                acting_is_admin=True,
+                acting_is_operator=True,
             )
 
     async def test_raises_when_already_on_target_bridge(self) -> None:
@@ -1154,7 +1170,7 @@ class TestChangeBridge:
                 "room-1",
                 bridge_id="bridge-x",
                 acting_user_id=None,
-                acting_is_admin=True,
+                acting_is_operator=True,
             )
 
     async def test_move_refused_when_the_target_may_not_create_channels(self) -> None:
@@ -1195,7 +1211,7 @@ class TestChangeBridge:
                 "room-1",
                 bridge_id="bridge-new",
                 acting_user_id=None,
-                acting_is_admin=True,
+                acting_is_operator=True,
             )
 
         assert room_store.update_bridge_calls == []
@@ -1241,7 +1257,7 @@ class TestChangeBridge:
                 "room-1",
                 bridge_id="bridge-new",
                 acting_user_id=None,
-                acting_is_admin=True,
+                acting_is_operator=True,
             )
 
         assert room_store.update_bridge_calls == []
@@ -1286,7 +1302,7 @@ class TestLinkBridgeToRoom:
             "channel_private",
             external_channel_id="chan-existing",
             acting_user_id=None,
-            acting_is_admin=True,
+            acting_is_operator=True,
         )
 
         assert not any(e[0] == "create_channel" for e in events)
@@ -1317,7 +1333,7 @@ class TestLinkBridgeToRoom:
                 "channel_public",
                 external_channel_id="chan-existing",
                 acting_user_id=None,
-                acting_is_admin=True,
+                acting_is_operator=True,
             )
 
         assert room_store.update_bridge_calls[0]["external_channel_id"] == (
@@ -1349,7 +1365,7 @@ class TestLinkBridgeToRoom:
             "channel_public",
             external_channel_id="chan-existing",
             acting_user_id=None,
-            acting_is_admin=True,
+            acting_is_operator=True,
         )
 
         map_idx = events.index(("add_room_mapping", "room-1", "chan-existing"))
@@ -1382,7 +1398,7 @@ class TestLinkBridgeToRoom:
             "bridge-1",
             "channel_private",
             acting_user_id=None,
-            acting_is_admin=True,
+            acting_is_operator=True,
         )
 
         assert room_store.visibility_changes == [("room-1", "private")]
@@ -1413,7 +1429,7 @@ class TestLinkBridgeToRoom:
             "bridge-1",
             "channel_public",
             acting_user_id=None,
-            acting_is_admin=True,
+            acting_is_operator=True,
         )
 
         assert room_store.visibility_changes == []
@@ -1437,7 +1453,7 @@ class TestLinkBridgeToRoom:
                 "channel_private",
                 external_channel_id="chan-existing",
                 acting_user_id=None,
-                acting_is_admin=True,
+                acting_is_operator=True,
             )
 
         assert room_store.update_bridge_calls == []

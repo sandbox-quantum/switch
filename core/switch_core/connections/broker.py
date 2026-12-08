@@ -525,6 +525,9 @@ class ServiceToken:
     # The grant's revision it was issued under: an agent host holding the
     # token compares it with the grants answer, and asks again once it moves.
     grant_revision: int
+    # The repositories the grant chose that this token does not reach, each
+    # {name, reason}: GitHub's, where the App no longer reaches them.
+    missing_repositories: list[dict[str, Any]]
 
 
 # A pasted key reaches whatever its vendor let it.
@@ -614,18 +617,14 @@ def _server_url(
 
 def _never_expires(name: str) -> str:
     return (
-        f"{name} keys do not expire and only {name} can revoke them, so Switch "
-        "does not hand them to agents."
+        f"{name} only issues keys that never expire, and this Switch server "
+        "doesn't allow those."
     )
 
 
 def _pasted_never_expires(name: str, method: PasteMethodName) -> str:
-    if method == "keys":
-        return _never_expires(name)
-    return (
-        f"These {name} tokens do not expire and only {name} can revoke them, so "
-        "Switch does not hand them to agents."
-    )
+    what = "keys" if method == "keys" else "tokens"
+    return f"{name} {what} never expire, and this Switch server doesn't allow those."
 
 
 def _pasted_token_never_expires(name: str) -> str:
@@ -1432,12 +1431,22 @@ class ServiceBroker:
                 adapter, decision, principal, issued, until, session, error
             )
             raise
+        missing: list[dict[str, Any]] = []
+        if placeable:
+            current = await self._store.get_grant_by_id(session, decision.grant_id)
+            await session.commit()
+            if current is not None:
+                missing = [
+                    {"name": repo.get("name"), "reason": repo.get("reason")}
+                    for repo in missing_repositories(dict(current.chosen_resources))
+                ]
         return ServiceToken(
             issued.token,
             issued.expires_at,
             min(until, now + USE_WITHIN),
             issued.resources,
             decision.grant_revision,
+            missing,
         )
 
     async def _placed_decision(

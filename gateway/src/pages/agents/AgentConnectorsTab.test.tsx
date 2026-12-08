@@ -23,6 +23,8 @@ function mockServer(grants: ServiceGrants | null, services: ServiceConnection[])
       if (path === "/gateway/provider-connections/github") return json({ status: "not_connected", install_url: "" });
       if (path === "/gateway/agents/a1/service-grants/example" && method === "PUT")
         return json({ grant: {}, warning: null });
+      if (path === "/gateway/agents/a1/service-grants/github/check" && method === "POST")
+        return json({ grant: grants?.grants.find((grant) => grant.service === "github") });
       return json({ detail: "Not Found" }, 404);
     }),
   );
@@ -71,6 +73,47 @@ describe("AgentConnectorsTab", () => {
     renderTab();
 
     expect(await screen.findByText(/Example is not enabled in this workspace/)).toBeTruthy();
+  });
+
+  it("marks a GitHub grant short of its repositories, and fixes it from its drawer", async () => {
+    const calls = mockServer(
+      {
+        grants: [
+          {
+            service: "github",
+            name: "GitHub",
+            access: "read",
+            tool_mode: "deny",
+            tools: [],
+            effective_tools: [],
+            account_changed: false,
+            resources: { installation_id: 7, repository_ids: [70, 71] },
+            summary: "helper can read 2 repositories.",
+            reach: {
+              state: "partial",
+              checked_at: null,
+              repositories: [
+                { id: 70, name: "example-org/project", state: "ok", reason: null, fix_url: null },
+                { id: 71, name: "example-org/gone", state: "missing", reason: "unreachable", fix_url: null },
+              ],
+            },
+          },
+        ],
+        addressing_open: false,
+      },
+      [serviceConnection({ slug: "github", name: "GitHub", status: "active", pass_through: false })],
+    );
+    renderTab();
+
+    const card = await screen.findByRole("button", { name: /GitHub/ });
+    expect(card.textContent).toContain("Partial access");
+    fireEvent.click(card);
+    expect(await screen.findByText("It reaches 1 of its 2 repositories.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Fix access" }));
+    expect(await screen.findByTestId("missing-repository-71")).toBeTruthy();
+    await waitFor(() =>
+      expect(calls.some((call) => call.path === "/gateway/agents/a1/service-grants/github/check")).toBe(true),
+    );
   });
 
   it("shows nothing of another person's agent", async () => {

@@ -476,9 +476,7 @@ class TestJourneys:
         )
         assert await room.reached(question) == set()
         # Assigning is a room setting, and bob is not the room's owner.
-        assert refused.startswith(
-            "Only the room's owner, a room admin or a workspace admin"
-        )
+        assert refused.startswith("Only the room's owner or a room admin")
         assert await room.reached(after) == set()
 
 

@@ -1,4 +1,5 @@
-"""How an agent is set up on its owner's machine is its owner's and admins'.
+"""How an agent is set up on its owner's machine is its owner's (and the
+operator's), not a workspace admin's.
 
 A member was handed every agent in the workspace with its options, which hold
 the directory its sessions run in, and its OAuth client, through the agent
@@ -6,9 +7,10 @@ list, an agent's detail and the agent tools; and every agent in the
 ecosystem graph, which the dashboard narrowed only in the browser.
 
 Every agent is still listed to everyone, since people pick others' agents to
-bring into rooms. But to whoever neither owns nor administers it, an agent
-comes without its options, its OAuth client and the device a session runs
-on, and without sessions in rooms they may not read. The ecosystem graph
+bring into rooms. But to whoever does not own it, a workspace admin included,
+an agent comes without its options and its OAuth client, and without sessions
+in rooms they may not read. The device a session runs on is named to its
+owner and the workspace's admins, who see every device. The ecosystem graph
 shows a member only their own agents.
 """
 
@@ -100,7 +102,7 @@ async def _detail(
     )
 
 
-async def test_the_list_shows_everyone_every_agent_but_its_setup_only_to_its_owner_and_admins(
+async def test_the_list_shows_everyone_every_agent_but_its_setup_only_to_its_owner(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     async with session_factory() as session:
@@ -117,10 +119,18 @@ async def test_the_list_shows_everyone_every_agent_but_its_setup_only_to_its_own
             "theirs": theirs,
         }
         admin = await add_user(session, name="admin")
-        assert await _listed(session, admin, True) == {"mine": mine, "theirs": theirs}
+        assert await _listed(session, admin, True) == {
+            "mine": (None, None),
+            "theirs": (None, None),
+        }
+        operator = await add_user(session, name="operator", role="admin")
+        assert await _listed(session, operator, True) == {
+            "mine": mine,
+            "theirs": theirs,
+        }
 
 
-async def test_an_agents_detail_shows_its_setup_only_to_its_owner_and_admins(
+async def test_an_agents_detail_shows_its_setup_only_to_its_owner(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     async with session_factory() as session:
@@ -131,7 +141,10 @@ async def test_an_agents_detail_shows_its_setup_only_to_its_owner_and_admins(
         assert (seen.known_agent_options, seen.oauth_client_id) == (None, None)
         assert REPO_DIR not in seen.model_dump_json()
 
-        for viewer, admin in ((owner, False), (member, True)):
+        seen = await _detail(session, theirs, member, True)
+        assert (seen.known_agent_options, seen.oauth_client_id) == (None, None)
+        operator = await add_user(session, name="operator", role="admin")
+        for viewer, admin in ((owner, False), (operator, True)):
             seen = await _detail(session, theirs, viewer, admin)
             assert seen.known_agent_options == {"repo_dir": REPO_DIR}
 
@@ -172,8 +185,13 @@ async def test_a_session_names_its_room_and_its_device_only_to_who_may_see_them(
             ]
         }
     )
-    for viewer, device in ((member, None), (owner, "owners-laptop")):
-        shown = shown_to(Principal(viewer.id, False), on_device)
+    for viewer, device in (
+        (Principal(member.id, is_admin=False, is_operator=False), None),
+        (Principal(owner.id, is_admin=False, is_operator=False), "owners-laptop"),
+        # A workspace admin sees every device in it, and no more of the agent.
+        (Principal(member.id, is_admin=True, is_operator=False), "owners-laptop"),
+    ):
+        shown = shown_to(viewer, on_device)
         assert [s.controller_id for s in shown.sessions] == [device]
 
 

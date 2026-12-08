@@ -31,6 +31,7 @@ import { ControllerStore } from '../store';
 import { FakeRuntime } from '../testing/fake-runtime';
 import {
   deleteAgentFolders,
+  deleteSessionLoginCopies,
   deleteLoginCopies,
   LEFTOVER_MIN_MISSING_MS,
   LeftoverWatch,
@@ -691,6 +692,28 @@ describe('removing an agent deletes its files', () => {
       await reconcile(assignment(agent()), removalDeps(), { fetched: true });
       expect(existsSync(layout().agentDir('agent-2'))).toBe(true);
     });
+  });
+
+  it("deletes the Codex login its own sessions copied, and nothing else of theirs or another agent's", async () => {
+    const mine = plant('agent-1');
+    const theirs = plant('agent-2');
+    for (const session of [mine, theirs]) {
+      mkdirSync(join(session, 'provider-home', 'abc'), { recursive: true });
+      writeFileSync(join(session, 'provider-home', 'abc', 'auth.json'), '{"tokens":{}}');
+      writeFileSync(join(session, 'provider-home', 'abc', 'config.toml'), 'x');
+    }
+    // A link an agent planted is removed itself, never followed.
+    const outside = join(dir, 'outside');
+    mkdirSync(outside);
+    writeFileSync(join(outside, 'auth.json'), 'keep');
+    symlinkSync(outside, join(mine, 'provider-home', 'linked'));
+    const removal = { layout: layout(), sessionsBase: sessions, log: silentLogger };
+    const result = await deleteSessionLoginCopies(removal, 'agent-1');
+    expect(result.failed).toEqual([]);
+    expect(existsSync(join(mine, 'provider-home', 'abc', 'auth.json'))).toBe(false);
+    expect(existsSync(join(mine, 'provider-home', 'abc', 'config.toml'))).toBe(true);
+    expect(existsSync(join(theirs, 'provider-home', 'abc', 'auth.json'))).toBe(true);
+    expect(existsSync(join(outside, 'auth.json'))).toBe(true);
   });
 
   it('builds no path from an id that is not a safe folder name', async () => {

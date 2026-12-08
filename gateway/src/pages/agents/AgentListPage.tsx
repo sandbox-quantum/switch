@@ -30,8 +30,10 @@ import {
 import { AGENT_MANAGEMENT } from "../../data/featureFlags";
 import { type ListScope, agentsInScope, listScopeOf } from "../../data/listScope";
 import { type RestOf, agentRest, useCloudRests } from "../devices/cloudRests";
+import { useBuddyPending } from "../get-started/buddyPresence";
 import { useLoad } from "../workspace/useLoad";
 import { NewAgentDialog } from "./NewAgentDialog";
+import { PendingBuddyCard } from "./PendingBuddyCard";
 import RegisterAgentDialog from "./RegisterAgentDialog";
 import RenameAgentDialog from "./RenameAgentDialog";
 
@@ -135,11 +137,14 @@ const FILTER_LABEL: Record<FilterField, { label: string; all: string }> = {
 
 function FilterSelect({
   field,
+  leading,
   options,
   value,
   onChange,
 }: {
   field: FilterField;
+  /** Offered above the "All …" option. */
+  leading: FilterOption[];
   options: FilterOption[];
   value: string;
   onChange: (value: string) => void;
@@ -148,9 +153,16 @@ function FilterSelect({
   return (
     <Select value={value} onValueChange={(next) => onChange(next as string)}>
       <SelectTrigger aria-label={label} className="h-9">
-        <SelectValue>{value === ALL ? all : (options.find((o) => o.value === value)?.label ?? value)}</SelectValue>
+        <SelectValue>
+          {value === ALL ? all : ([...leading, ...options].find((o) => o.value === value)?.label ?? value)}
+        </SelectValue>
       </SelectTrigger>
       <SelectContent>
+        {leading.map((option) => (
+          <SelectItem key={option.value} value={option.value}>
+            {option.label}
+          </SelectItem>
+        ))}
         <SelectItem value={ALL}>{all}</SelectItem>
         {options.map((option) => (
           <SelectItem key={option.value} value={option.value}>
@@ -160,6 +172,37 @@ function FilterSelect({
       </SelectContent>
     </Select>
   );
+}
+
+/**
+ * Whether the person's pending switch-buddy card stays through the filters
+ * and search: it is their own top-level agent-to-be, with no type, status or
+ * device yet. So any Type, Status or Device filter hides it, a Parent filter
+ * keeps it only at "Top level", an Owner filter only at the person
+ * themselves, and a search must match its expected name or theirs.
+ */
+export function pendingBuddyMatches({
+  filters,
+  needle,
+  name,
+  userId,
+  userName,
+}: {
+  filters: Partial<Record<FilterField, string>>;
+  /** The search, trimmed and lower-cased; empty for none. */
+  needle: string;
+  /** The name the buddy will have. */
+  name: string;
+  userId: string;
+  userName: string | null;
+}): boolean {
+  const kept = (Object.entries(filters) as [FilterField, string][]).every(([field, value]) => {
+    if (value === ALL) return true;
+    if (field === "parent") return value === TOP_LEVEL;
+    if (field === "owner") return value === userId;
+    return false;
+  });
+  return kept && (needle === "" || [name, userName ?? ""].join("\n").toLocaleLowerCase().includes(needle));
 }
 
 /** The workspace's agents, or a member's own, as cards in Console's design:
@@ -176,6 +219,7 @@ export default function AgentListPage() {
       key={scope}
       scope={scope}
       userId={session.user.id}
+      userName={session.user.name}
       workspace={tenant.name}
       showDevices={capabilities.features[AGENT_MANAGEMENT]}
       capabilities={capabilities}
@@ -186,12 +230,14 @@ export default function AgentListPage() {
 function AgentList({
   scope,
   userId,
+  userName,
   workspace,
   showDevices,
   capabilities,
 }: {
   scope: ListScope;
   userId: string;
+  userName: string | null;
   workspace: string;
   showDevices: boolean;
   capabilities: Capabilities;
@@ -200,6 +246,9 @@ function AgentList({
   const { data, error, loading, refetch } = useLoad(loadAgents);
   const avatars = useLoad(fetchAvatarSettings);
   const restOf = useCloudRests();
+  // The person's own buddy before it exists, from their own managed agents:
+  // with an admin's view of everyone's agents, still only theirs.
+  const buddy = useBuddyPending();
   const [newOpen, setNewOpen] = useState(false);
   const [registerOpen, setRegisterOpen] = useState(false);
   // Switch runs a new agent on one of the person's devices where it manages
@@ -215,10 +264,12 @@ function AgentList({
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [query, setQuery] = useState("");
+  // An admin's list starts on their own agents, so everyone's switch-buddy
+  // does not crowd it; All owners is one choice away.
   const [filters, setFilters] = useState<Record<FilterField, string>>({
     type: ALL,
     parent: ALL,
-    owner: ALL,
+    owner: userId,
     status: ALL,
     device: ALL,
   });
@@ -241,8 +292,15 @@ function AgentList({
         .map((id) => ({ value: id, label: nameById.get(id) ?? id }))
         .sort(byLabel),
     ];
+    // The viewer is "My agents", above All owners, rather than one of them.
     const owners: FilterOption[] = [
-      ...[...new Map(rows.flatMap((agent) => (agent.owner_id ? [[agent.owner_id, agent.owner_name ?? agent.owner_id]] : []))).entries()]
+      ...[
+        ...new Map(
+          rows.flatMap((agent) =>
+            agent.owner_id && agent.owner_id !== userId ? [[agent.owner_id, agent.owner_name ?? agent.owner_id]] : [],
+          ),
+        ).entries(),
+      ]
         .map(([value, label]) => ({ value, label }))
         .sort(byLabel),
       ...(rows.some((agent) => !agent.owner_id) ? [{ value: NO_OWNER, label: "No owner" }] : []),
@@ -269,7 +327,8 @@ function AgentList({
       status: statuses,
       ...(showDevices ? { device: deviceOptions } : {}),
     };
-  }, [rows, nameById, devices, yours, showDevices, restOf]);
+  }, [rows, nameById, devices, yours, showDevices, restOf, userId]);
+  const leading: Partial<Record<FilterField, FilterOption[]>> = yours ? {} : { owner: [{ value: userId, label: "My agents" }] };
 
   const needle = query.trim().toLocaleLowerCase();
   const shown = rows
@@ -293,7 +352,22 @@ function AgentList({
           .includes(needle),
     )
     .sort((a, b) => b.created_at.localeCompare(a.created_at));
-  const filtering = needle !== "" || Object.values(filters).some((value) => value !== ALL);
+  // Only the filters this list offers count; one it does not show is never set.
+  const offeredFilters = Object.fromEntries((Object.keys(options) as FilterField[]).map((field) => [field, filters[field]]));
+  const pendingBuddy =
+    buddy.state === "pending" &&
+    buddy.expectedName !== null &&
+    pendingBuddyMatches({ filters: offeredFilters, needle, name: buddy.expectedName, userId, userName })
+      ? buddy.expectedName
+      : null;
+  // My agents is where an admin starts, so it is not counted as a filter
+  // here: when it hides every agent, the list says what it shows instead.
+  const filtering =
+    needle !== "" ||
+    (Object.keys(options) as FilterField[]).some(
+      (field) => filters[field] !== ALL && !(field === "owner" && filters[field] === userId),
+    );
+  const othersHidden = !yours && filters.owner === userId && !filtering && shown.length === 0 && rows.length > 0;
 
   const actionsFor = (agent: AgentListEntry): ReactNode => {
     const items: ReactNode[] = [];
@@ -318,7 +392,7 @@ function AgentList({
         </DropdownMenuItem>,
       );
     }
-    if (agent.can_manage) {
+    if (agent.can_delete) {
       if (items.length > 0) items.push(<DropdownMenuSeparator key="separator" />);
       items.push(
         <DropdownMenuItem
@@ -410,6 +484,7 @@ function AgentList({
               <FilterSelect
                 key={field}
                 field={field}
+                leading={leading[field] ?? []}
                 options={options[field] ?? []}
                 value={filters[field]}
                 onChange={(value) => setFilters((current) => ({ ...current, [field]: value }))}
@@ -422,8 +497,14 @@ function AgentList({
             {yours ? "None of your agents match these filters." : "No agent here matches these filters."}
           </p>
         )}
+        {othersHidden && (
+          <p className="py-2 text-sm text-foreground-muted">Showing your agents. Choose All owners to see everyone's.</p>
+        )}
         <AgentCardGrid>
           <AddAgentTile onClick={() => (managed ? setNewOpen(true) : setRegisterOpen(true))} />
+          {pendingBuddy !== null && (
+            <PendingBuddyCard name={pendingBuddy} note={yours ? null : userName ? `by ${userName}` : null} />
+          )}
           {shown.map(card)}
         </AgentCardGrid>
       </>
@@ -493,7 +574,7 @@ function AgentList({
             setNotice({
               severity: "success",
               lines: [
-                yours
+                yours || filters.owner === userId
                   ? `Transferred "${transferring.name}". It's no longer yours, so it has left this list.`
                   : `Transferred "${transferring.name}".`,
               ],

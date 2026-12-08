@@ -856,7 +856,7 @@ const UNAVAILABLE_BADGE: Record<WorkspaceUnavailability, string> = {
  */
 const UNAVAILABLE_REASON: Record<WorkspaceUnavailability, (name: string) => string> = {
   withdrawn: (name) =>
-    `This account is no longer a member of ${name}. Its agents are still here; ask an admin to add you back to open it.`,
+    `This account is no longer a member of ${name}, so it can’t be opened. Its agents on this computer are still here; an admin can invite you back.`,
   unmatched: (name) =>
     `${name} was never matched to a workspace on this server, so there is no way to tell which one to ask for. Open one of the others; the agents left here have to be added again in the workspace they belong to.`,
 };

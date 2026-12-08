@@ -106,6 +106,30 @@ even `prod`:
 the reporting process runs, not anything inside the deployment, so it is not
 an identifier in the sense of the rule above.
 
+### Load tests
+
+A load test on a live deployment makes thousands of agents and messages that
+are nobody's usage, and the message events carry no identifier to take them
+out by afterwards. `TELEMETRY_EXCLUDED_WORKSPACES` (Helm
+`switchCore.telemetry.excludedWorkspaces`) names the workspaces whose events
+are never sent: a JSON list of shell-style patterns matched against a
+workspace's name, whatever its case, such as `["prod-loadtest-*"]`. It is empty
+by default.
+
+- An event is left out when the server is working in such a workspace as it
+  reports it: what its people and agents do there, its messages, and what is
+  reported once a change there commits.
+- The daily snapshot, the period counts and `room_became_active` leave those
+  workspaces out of their sums.
+- An event that belongs to no workspace is always sent: the snapshot itself,
+  a deployment's milestones, and what Switch Console and the dashboard report
+  for themselves.
+- A workspace's name is read on its first event and again every five minutes,
+  so one renamed to or from a pattern is taken up within that long.
+
+Anyone who can rename a workspace can name it to match, so use a pattern
+customers would not pick.
+
 ### Internal usage
 
 Staff use the product too, and their usage is real but is not adoption. Three
@@ -1331,9 +1355,9 @@ be a time.
 | `page_viewed` | `page`: the route, every parameter written `:id` (`/chats/agents/:id`), from the dashboard's pages (`gateway/ui.py`, `PAGE_PATHS`), or `other` | a page of the dashboard opened. Never the URL, so no id in it can reach the wire |
 | `onboarding_page` | `page`: `sign_in` / `sign_up` / `password` / `license_read` (the sign-in page and its steps) / `choose_workspace` / `create_workspace` / `accept_invite` / `team_survey` / `license` / `meet_buddy` / `provider_setup` / `provider_login` / `setting_up` (Get started) / `welcome_chat` · `path`: `cloud` / `local` / `none` (how they will run switch-buddy, once the server has said) | a page of the way in opened; the last one a person reaches is where they stopped |
 | `onboarding_action` | `action`: `sign_in` / `sign_up` / `oidc_started` / `mode_switched` / `workspace_created` / `invite_opened` (an invitation link opened, and whether it could still be read) / `invitation_accepted` / `invitation_declined` / `workspace_opened` / `invite_link_entered` / `survey_answered` / `license_accepted` / `sent_to_get_started` / `finish_later` / `start_over` / `session_load_failed` · `outcome`: `success` / `failure` · `failure_reason`: `none` / `invalid_credentials` / `rate_limited` / `disabled` / `country` / `email_taken` / `refused` / `conflict` / `invite_invalid` / `invalid_input` / `server_error` / `timeout` / `network` / `other` | something done on the way in, and how it went, from the server's answer |
-| `buddy_step` | `action`: `start` / `skip` / `setup_opened` / `opened_existing` / `create_failed` (as Console's) / `provider_selected` / `choose_another` / `back` / `add_device` / `device_picked` / `use_console` / `login_given` / `login_failed` / `device_ready` / `device_failed` / `device_retry` / `created` / `try_again` / `long_setup` · `provider` · `path` · `login_kind`: `setup_token` / `api_key` / `auth_json` / `this_computer` / `vertex` / `browser` (the provider's own sign-in, in a browser, for the device) / `already_signed_in` / `none` · `failure_reason`: `none` / `https_required` / `device_not_ready` / `device_stopped_by_admin` / `device_error` / `login_timeout` / `login_refused` / `login_expired` / `invalid_login` (a login the page refused before sending: an unreadable sign-in file, an incomplete Vertex key) / `name_taken` / `template_refused` / `server_error` / `timeout` / `network` / `other` | a step on the way to switch-buddy in Get started |
+| `buddy_step` | `action`: `start` / `skip` / `setup_opened` / `opened_existing` / `create_failed` (as Console's) / `provider_selected` / `choose_another` / `back` / `add_device` / `device_picked` / `use_console` / `login_given` / `login_failed` / `device_ready` / `device_failed` / `device_retry` / `created` / `try_again` / `long_setup` · `provider` · `path` · `login_kind`: `setup_token` / `api_key` / `auth_json` / `this_computer` / `vertex` / `browser` (the provider's own sign-in, in a browser, for the device) / `already_signed_in` / `none` · `opened_from`: `get_started` / `pending_entry` (Get started opened from a pending switch-buddy entry on Home, Agents or Chats, to start with a provider already signed in) · `failure_reason`: `none` / `https_required` / `device_not_ready` / `device_stopped_by_admin` / `device_error` / `login_timeout` / `login_refused` / `login_expired` / `invalid_login` (a login the page refused before sending: an unreadable sign-in file, an incomplete Vertex key) / `name_taken` / `template_refused` / `server_error` / `timeout` / `network` / `other` | a step on the way to switch-buddy in Get started |
 | `buddy_setup_card` | `action`: `shown` / `platform_chosen` / `stayed_in_switch` / `connect_opened` / `link_opened` / `chat_created` / `retry` / `refused` / `opened_app` / `connect_another` · `step`: the card (`loading` … `done`) · `platform`: `slack` / `teams` / `discord` / `telegram` / `none` | something done on the cards in switch-buddy's Welcome chat that move it onto a messaging app |
-| `home_action` | `action`: `chip` / `connect_ai` / `message` / `finish_getting_started` · `chip`, as Console's | something done on Home |
+| `home_action` | `action`: `chip` / `connect_ai` / `start_buddy` / `message` / `finish_getting_started` · `chip`, as Console's | something done on Home (`start_buddy`: started switch-buddy with the provider already signed in on their device) |
 
 What a person does on the web that the server already reports (a room or chat
 made, a message, an agent, a cloud machine, a connector) is the server's own

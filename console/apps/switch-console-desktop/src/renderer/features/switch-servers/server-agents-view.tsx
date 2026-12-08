@@ -4,6 +4,7 @@ import {
   AgentCardGrid,
 } from '@switch-console/chat-ui/components/agent-cards';
 import { ServerPage } from '@switch-console/chat-ui/components/server-page';
+import { expectedBuddyName } from '@switch-console/chat-ui/model/buddy';
 import { BUDDY_ICON_URL } from '@switch-console/chat-ui/model/switch-buddy';
 import { Badge } from '@switch-console/chat-ui/primitives/badge';
 import { Button } from '@switch-console/chat-ui/primitives/button';
@@ -29,9 +30,9 @@ import {
   withoutManaged,
 } from '@renderer/features/managed-agents/use-managed-agents';
 import { refreshSidebarRoomState } from '@renderer/features/sidebar/sidebar-tree-data';
-import { expectedBuddyName } from '@renderer/features/switch-buddy/buddy-identity';
 import { useBuddyPending } from '@renderer/features/switch-buddy/buddy-pending';
 import { buddyPerson } from '@renderer/features/switch-buddy/buddy-person';
+import { useBuddyStartHere } from '@renderer/features/switch-buddy/use-buddy-start-here';
 import { AgentConnectionIndicator } from '@renderer/features/switch-rooms/connection-health';
 import { AgentAvatar } from '@renderer/lib/components/agent-avatar';
 import { failureText } from '@renderer/lib/errors/describe-failure';
@@ -129,6 +130,7 @@ const ServerAgentsPanel = observer(function ServerAgentsPanel() {
 /** A setup entry for switch-buddy, matching the sidebar before the agent exists. */
 function PendingBuddyCard({ serverId, name }: { serverId: string; name: string }) {
   const { navigate } = useNavigate();
+  const start = useBuddyStartHere(serverId, true);
   return (
     <div className="flex min-h-[184px] flex-col rounded-[11px] bg-[var(--surface-2)] p-[14px]">
       <div className="flex flex-1 items-center justify-center py-1 opacity-60 grayscale">
@@ -144,7 +146,14 @@ function PendingBuddyCard({ serverId, name }: { serverId: string; name: string }
         <span className="truncate text-sm font-medium text-foreground">{name}</span>
         <Badge variant="secondary">Not set up</Badge>
       </div>
-      <div className="text-xs text-foreground-muted">Connect an AI provider</div>
+      {/* Blank, at its height, while that is being found out, rather than one line then another. */}
+      <div className="min-h-4 text-xs text-foreground-muted">
+        {start.kind === 'ready'
+          ? `${start.provider.name} is ready`
+          : start.kind === 'none'
+            ? 'Connect an AI provider'
+            : null}
+      </div>
       <Button
         size="sm"
         className="mt-2 w-full"

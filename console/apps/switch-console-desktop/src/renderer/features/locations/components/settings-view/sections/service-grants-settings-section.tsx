@@ -257,7 +257,7 @@ export function GitHubGrantForm({
   onSave,
 }: {
   github: { data: GitHubConnection | undefined; isError: boolean; error: unknown };
-  current: ServiceGrant | null;
+  current: Pick<ServiceGrant, 'access' | 'resources'> | null;
   /** Why the server's App lets agents read only; null where pushing can be granted. */
   readOnlyReason: string | null;
   agentName: string;
