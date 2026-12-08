@@ -61,6 +61,7 @@ describe('who is offered an invitation', () => {
       inviteAccess({
         serverState: 'connected',
         unavailable: null,
+        matched: true,
         mayInvite: true,
         inDirectory: false,
       })
@@ -72,6 +73,7 @@ describe('who is offered an invitation', () => {
       inviteAccess({
         serverState: 'connected',
         unavailable: null,
+        matched: true,
         mayInvite: false,
         inDirectory: false,
       })
@@ -83,6 +85,7 @@ describe('who is offered an invitation', () => {
       inviteAccess({
         serverState: 'connected',
         unavailable: null,
+        matched: true,
         mayInvite: false,
         inDirectory: true,
       })
@@ -93,7 +96,13 @@ describe('who is offered an invitation', () => {
     'hides it on a server that is %s, even for an admin',
     (serverState) => {
       expect(
-        inviteAccess({ serverState, unavailable: null, mayInvite: true, inDirectory: false })
+        inviteAccess({
+          serverState,
+          unavailable: null,
+          matched: true,
+          mayInvite: true,
+          inDirectory: false,
+        })
       ).toEqual({ kind: 'hidden' });
     }
   );
@@ -105,6 +114,7 @@ describe('who is offered an invitation', () => {
         inviteAccess({
           serverState: 'connected',
           unavailable,
+          matched: true,
           mayInvite: true,
           inDirectory: false,
         })
@@ -133,6 +143,12 @@ describe('the invitation offered for a workspace the app holds', () => {
     } finally {
       facts.server = { id: 'srv' };
     }
+  });
+
+  it('hides it for a workspace not matched to the server yet, whose role is not known', () => {
+    expect(inviteAccessFor(workspace({ tenantId: null, slug: null, role: null }), false)).toEqual({
+      kind: 'hidden',
+    });
   });
 
   it('hides it for a workspace no longer a member of', () => {

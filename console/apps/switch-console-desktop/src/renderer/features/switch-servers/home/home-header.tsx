@@ -145,7 +145,7 @@ export const HomeHeader = observer(function HomeHeader({
               onClick={() => showRenameServerModal({ serverId, currentName: server.name })}
             >
               <Pencil className="size-4" />
-              Rename…
+              Rename
             </DropdownMenuItem>
             {!server.managed && (
               <DropdownMenuItem
@@ -158,20 +158,20 @@ export const HomeHeader = observer(function HomeHeader({
                 }
               >
                 <ExternalLink className="size-4" />
-                Edit connection…
+                Edit connection
               </DropdownMenuItem>
             )}
             {inviteAccess.kind === 'allowed' && (
               <DropdownMenuItem onClick={invite}>
                 <UserPlus className="size-4" />
-                Invite members…
+                Invite members
               </DropdownMenuItem>
             )}
             {inviteAccess.kind === 'not-allowed' && (
               <InviteNotAllowedTooltip reason={inviteAccess.reason}>
                 <DropdownMenuItem disabled className="w-full">
                   <UserPlus className="size-4" />
-                  Invite members…
+                  Invite members
                 </DropdownMenuItem>
               </InviteNotAllowedTooltip>
             )}
@@ -190,10 +190,10 @@ export const HomeHeader = observer(function HomeHeader({
                 <Unplug className="size-4" />
               )}
               {!server.managed
-                ? 'Disconnect from server…'
+                ? 'Disconnect from server'
                 : server.managementKind === 'remote'
-                  ? 'Disconnect or delete…'
-                  : 'Delete server…'}
+                  ? 'Disconnect or delete'
+                  : 'Delete server'}
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>

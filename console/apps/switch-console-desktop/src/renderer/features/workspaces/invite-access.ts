@@ -23,8 +23,9 @@ import {
  *   ask rather than ending in an error.
  * - `hidden` — nothing to offer: the server is stopped, signed out or not
  *   answering, where its own Start, Sign in and Retry are already on screen;
- *   the workspace cannot be opened; or the server runs on this computer, where
- *   nobody else could follow an invitation.
+ *   the workspace cannot be opened, or is not matched to the server's yet, so
+ *   the account's role in it is not known; or the server runs on this
+ *   computer, where nobody else could follow an invitation.
  */
 export type InviteAccess =
   | { kind: 'allowed' }
@@ -44,11 +45,15 @@ export const ORGANIZATION_ADMINS_ONLY =
 export function inviteAccess(facts: {
   serverState: ServerState;
   unavailable: WorkspaceUnavailability | null;
+  /** Matched to a workspace on the server, so the account's role in it is known. */
+  matched: boolean;
   mayInvite: boolean;
   /** Its server keeps organizations in the account every Switch product shares. */
   inDirectory: boolean;
 }): InviteAccess {
-  if (facts.serverState !== 'connected' || facts.unavailable !== null) return { kind: 'hidden' };
+  if (facts.serverState !== 'connected' || facts.unavailable !== null || !facts.matched) {
+    return { kind: 'hidden' };
+  }
   if (facts.mayInvite) return { kind: 'allowed' };
   return {
     kind: 'not-allowed',
@@ -66,6 +71,7 @@ export function inviteAccessFor(workspace: Workspace, inDirectory: boolean): Inv
       workspace,
       workspacesStore.onServer(workspace.serverId).length
     ),
+    matched: workspace.tenantId !== null,
     mayInvite: mayInviteToWorkspace(workspace.id, inDirectory),
     inDirectory,
   });
