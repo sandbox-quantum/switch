@@ -250,6 +250,27 @@ describe('what each person is told about a connector that cannot be used', () =>
     unavailable_code: 'needs_https',
   });
 
+  it("says a key that never expires is disabled by policy, in the server's words", () => {
+    const marketo = entry({
+      slug: 'marketo',
+      name: 'Marketo',
+      auth_type: 'api_key',
+      connectable: false,
+      unavailable_reason:
+        "Marketo only issues keys that never expire, and this Switch server doesn't allow those.",
+      unavailable_code: 'key_never_expires',
+    });
+    for (const viewer of [OPERATOR, ADMIN, MEMBER])
+      expect(connectorCardState(marketo, viewer)).toEqual({
+        kind: 'unavailable',
+        label: 'Disabled by policy',
+        detail:
+          "Marketo only issues keys that never expire, and this Switch server doesn't allow those.",
+        tone: 'muted',
+        fix: null,
+      });
+  });
+
   it('tells the operator to set the public address, and everyone else whom to ask', () => {
     const airtable = entry({
       slug: 'airtable',
@@ -674,6 +695,12 @@ describe('the profile', () => {
       'Sign in at Atlassian'
     );
     expect(signInLabel(entry({ auth_type: 'api_key' }))).toBe('Key');
+    expect(signInLabel(entry({ publisher: 'Google', sign_in_app: 'server' }))).toBe(
+      "Sign in at Google, through Switch's app"
+    );
+    expect(signInLabel(entry({ publisher: 'Google', sign_in_app: 'organization' }))).toBe(
+      "Sign in at Google, through your organization's app"
+    );
     expect(signInLabel(entry({ slug: 'github', pass_through: false }))).toBe('GitHub App');
     expect(
       signInLabel(

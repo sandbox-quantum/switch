@@ -52,4 +52,14 @@ describe("a GitHub sign-in through a replaced App", () => {
     expect(replacedAppWarning(replaced, 0)?.description).toBe("Reconnect to keep using GitHub.");
     expect(replacedAppWarning({ ...replaced, reconnect_code: "scopes_changed" }, 2)).toBeNull();
   });
+
+  it("names whose app a sign-in through a registered app goes through", () => {
+    const google = (overrides: Parameters<typeof serviceConnection>[0]) =>
+      serviceConnection({ slug: "google-workspace", name: "Google Workspace", publisher: "Google", ...overrides });
+    expect(signInLabel(google({ sign_in_app: "server" }))).toBe("Sign in at Google, through Switch's app");
+    expect(signInLabel(google({ sign_in_app: "organization" }))).toBe(
+      "Sign in at Google, through your organization's app",
+    );
+    expect(signInLabel(google({ sign_in_app: null }))).toBe("Sign in at Google");
+  });
 });

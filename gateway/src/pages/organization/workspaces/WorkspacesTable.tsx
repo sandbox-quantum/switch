@@ -62,8 +62,8 @@ function StatsCell({ row }: { row: OrganizationWorkspace }) {
       <Stat
         icon={<DoorOpen size={18} />}
         count={row.rooms}
-        singular="room"
-        plural="rooms"
+        singular="room in this workspace"
+        plural="rooms in this workspace"
       />
     </Stack>
   );

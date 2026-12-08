@@ -30,6 +30,8 @@ import { Fragment, type ReactNode, useEffect, useState } from 'react';
 import { ChatsOfflineNote } from '@renderer/features/chats/components/chats-offline-note';
 import { startCloudOnboarding } from '@renderer/features/onboarding/start-cloud-onboarding';
 import type { CreateTarget } from '@renderer/features/workspaces/create-workspace-modal';
+import { inviteAccessFor } from '@renderer/features/workspaces/invite-access';
+import { InviteNotAllowedTooltip } from '@renderer/features/workspaces/invite-not-allowed';
 import {
   addWorkspaceThrough,
   type CreationAnswer,
@@ -58,7 +60,7 @@ import { useNavigate } from '@renderer/lib/layout/navigation-provider';
 import { useShowModal } from '@renderer/lib/modal/modal-provider';
 import { openExternalUrl } from '@renderer/lib/open-external';
 import { cn } from '@renderer/utils/utils';
-import { runsOnThisComputer, type SwitchServer } from '@shared/core/switch-servers/switch-servers';
+import type { SwitchServer } from '@shared/core/switch-servers/switch-servers';
 import type { JoinableWorkspace, PendingInvitation } from '@shared/core/workspaces/invitations';
 import {
   type Workspace,
@@ -82,7 +84,6 @@ import {
 import { cloudOnboardingDone, managedCloudServerId } from './switch-cloud-origin';
 import { isSwitchCloudServer, switchCloudStore } from './switch-cloud-store';
 import { switchServersStore } from './switch-servers-store';
-import { mayInviteToWorkspace } from './workspace-admin';
 
 /**
  * A server this Console does not run, said only when something is wrong with
@@ -889,13 +890,7 @@ const WorkspaceMenuItem = observer(function WorkspaceMenuItem({
   // refuses every call scoped to it — offering it would turn a fact the app
   // already knows into an error after the click.
   const unavailable = workspaceUnavailability(workspace, onServerCount);
-  // Not offered on a server running on this computer: nobody elsewhere can
-  // reach it, so an invitation would lead them nowhere.
-  const canInvite =
-    !dormant &&
-    unavailable === null &&
-    mayInviteToWorkspace(workspace.id, inDirectory) &&
-    !runsOnThisComputer(server);
+  const invite = inviteAccessFor(workspace, inDirectory);
 
   return (
     <DropdownMenuItem
@@ -939,31 +934,55 @@ const WorkspaceMenuItem = observer(function WorkspaceMenuItem({
           {UNAVAILABLE_BADGE[unavailable]}
         </span>
       )}
-      {/* Shown on the open workspace and on the row under the pointer, and only where the gateway would
-          take it: it refuses members, and a button that always ends in a 403
-          is a trap. */}
-      {canInvite && (
-        <button
-          type="button"
-          className={cn(
-            ROW_BUTTON,
-            'bg-[var(--menu-pill)]',
-            !isActive &&
-              'opacity-0 group-hover/ws:opacity-100 group-data-[highlighted]/ws:opacity-100 focus-visible:opacity-100'
-          )}
-          onClick={(event) => {
-            event.stopPropagation();
-            showInvitePeopleModal({ workspaceId: workspace.id });
-          }}
-        >
-          <UserPlus className="size-3" />
-          Invite
-        </button>
+      {/* Always on the open workspace, and on the row under the pointer;
+          greyed out with the reason for someone the gateway would refuse. */}
+      {invite.kind !== 'hidden' && (
+        <WorkspaceInviteButton
+          active={isActive}
+          notAllowedReason={invite.kind === 'not-allowed' ? invite.reason : null}
+          onInvite={() => showInvitePeopleModal({ workspaceId: workspace.id })}
+        />
       )}
-      {isActive && !canInvite && <Check className="size-3.5 shrink-0 text-[var(--fg-icon)]" />}
+      {isActive && <Check className="size-3.5 shrink-0 text-[var(--fg-icon)]" />}
     </DropdownMenuItem>
   );
 });
+
+function WorkspaceInviteButton({
+  active,
+  notAllowedReason,
+  onInvite,
+}: {
+  active: boolean;
+  notAllowedReason: string | null;
+  onInvite: () => void;
+}) {
+  // `aria-disabled` rather than `disabled`: a disabled button takes the row
+  // style's `disabled:` opacity, which would show it on every row, not only
+  // the open one and the one under the pointer.
+  const button = (
+    <button
+      type="button"
+      aria-disabled={notAllowedReason !== null || undefined}
+      className={cn(
+        ROW_BUTTON,
+        'bg-[var(--menu-pill)]',
+        notAllowedReason !== null && 'cursor-not-allowed text-[var(--fg-dim)]',
+        !active &&
+          'opacity-0 group-hover/ws:opacity-100 group-data-[highlighted]/ws:opacity-100 focus-visible:opacity-100'
+      )}
+      onClick={(event) => {
+        event.stopPropagation();
+        if (notAllowedReason === null) onInvite();
+      }}
+    >
+      <UserPlus className="size-3" />
+      Invite
+    </button>
+  );
+  if (notAllowedReason === null) return button;
+  return <InviteNotAllowedTooltip reason={notAllowedReason}>{button}</InviteNotAllowedTooltip>;
+}
 
 /**
  * How many invitations are waiting on the server you are in, on the switcher

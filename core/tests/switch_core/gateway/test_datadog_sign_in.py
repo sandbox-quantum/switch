@@ -113,7 +113,11 @@ def _world(
     harness = build_harness(session_factory)
     harness.gateway_app.state.service_broker = broker
     harness.gateway_app.state.service_flows = ServiceFlows(
-        public_url, redirects, SignInFlows(session_factory, TEST_KEYRING), "auto"
+        public_url,
+        redirects,
+        SignInFlows(session_factory, TEST_KEYRING),
+        "auto",
+        frozenset(),
     )
     harness.gateway_app.include_router(service_connections_router)
     harness.gateway_app.include_router(service_flows_router)
@@ -522,10 +526,7 @@ class TestUse:
         assert entries["github"]["sign_in_choices"] is None
 
 
-NEVER_EXPIRES = (
-    "Datadog keys do not expire and only Datadog can revoke them, so Switch "
-    "does not hand them to agents."
-)
+NEVER_EXPIRES = "Datadog keys never expire, and this Switch server doesn't allow those."
 
 
 CONNECTED_BEFORE = "Datadog was connected before it asked for a site."

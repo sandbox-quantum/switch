@@ -18,6 +18,9 @@ from switch_core.db.models import (
     require_tenant_id,
 )
 from switch_core.db.session_scope import tenant_session
+from switch_core.db.stores.agent_controller_operation_store import (
+    AgentControllerOperationStore,
+)
 from switch_core.db.stores.hosted_machine_store import (
     MACHINE_CONNECT_TIMEOUT,
     MACHINE_MIGRATING,
@@ -82,6 +85,9 @@ from switch_core.visibility.hosted_access import block_reason_in
 from switch_core.visibility.reason_codes import StopReason
 
 logger = logging.getLogger(__name__)
+
+# The operations its owner's provider setup sends a machine, which wait for it.
+PROVIDER_SETUP_KINDS = ("provider.recheck", "provider.login", "provider.check_login")
 
 router = APIRouter(prefix="/hosted-machines")
 
@@ -725,6 +731,20 @@ async def lifecycle(
             emit_after_commit(session, current_telemetry(), "cloud_machine_stopped", {})
             record_machine_event(session, "stopped", "owner", machine.backend)
         machines.stop(machine, "owner", now)
+        if workspace.controller_id is not None:
+            # A sign-in or recheck still waiting for the machine would wait
+            # for a start nobody asked for: each says the machine stopped.
+            await AgentControllerOperationStore().cancel_open_kinds(
+                session,
+                workspace.tenant_id,
+                controller_id=workspace.controller_id,
+                kinds=PROVIDER_SETUP_KINDS,
+                error={
+                    "code": "machine_stopped",
+                    "message": "Switch Cloud was stopped before it got to this. "
+                    "Start it and try again.",
+                },
+            )
     elif body.action == "start":
         if machine.desired_state == "stopped":
             emit_after_commit(

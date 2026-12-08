@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ConnectorApp, ConnectorApps } from "../../data/api";
 import ConnectorAppsPage from "./ConnectorAppsPage";
-import { audienceText, PUBLIC_URL_BANNER } from "./connectorApps";
+import { PUBLIC_URL_BANNER } from "./connectorApps";
 import { app } from "./testFixtures";
 
 const NONE_GOOGLE = app({
@@ -60,7 +60,10 @@ function listOf(...apps: ConnectorApp[]): ConnectorApps {
   };
 }
 
+/** The app's details, opening its side panel from its row first. */
 function card(slug: string) {
+  if (screen.queryByTestId(`connector-app-${slug}`) === null)
+    fireEvent.click(screen.getByTestId(`app-row-${slug}`));
   return within(screen.getByTestId(`connector-app-${slug}`));
 }
 
@@ -74,20 +77,18 @@ describe("ConnectorAppsPage", () => {
     serve(listOf(GITHUB, NONE_GOOGLE));
     render(<ConnectorAppsPage />);
     expect(await screen.findByText("Not set up")).toBeTruthy();
-    const cards = screen.getAllByTestId(/connector-app-/);
-    expect(cards.map((c) => c.dataset.testid)).toEqual([
-      "connector-app-google-workspace",
-      "connector-app-github",
-    ]);
+    const notSetUp = screen.getByRole("region", { name: "Not set up" });
+    expect(within(notSetUp).getByRole("button", { name: "Set up Google Workspace" })).toBeTruthy();
+    const ready = screen.getByRole("region", { name: "Ready" });
+    expect(within(ready).getAllByTestId(/app-row-/).map((row) => row.dataset.testid)).toEqual(["app-row-github"]);
     expect(card("github").getByText("Ready")).toBeTruthy();
-    expect(card("github").getByText(/Secret ends in cd34 · Key SHA256:example/)).toBeTruthy();
+    expect(card("github").getByText(/Ends in cd34 · Key SHA256:example/)).toBeTruthy();
     expect(card("github").getByText("Used by 12 people in 3 workspaces")).toBeTruthy();
-    expect(card("google-workspace").getByRole("button", { name: "Set up Google Workspace" })).toBeTruthy();
     expect(screen.queryByText(PUBLIC_URL_BANNER)).toBeNull();
     expect(screen.getByText(/People are sent back to https:\/\/switch\.example\.test\./)).toBeTruthy();
   });
 
-  it("opens the setup of the app a link named, and only one that still needs setting up", async () => {
+  it("opens the setup of the app a link named, and the panel of one already set up", async () => {
     window.history.pushState({}, "", "/settings/org/connector-apps?set_up=google-workspace");
     serve(listOf(GITHUB, NONE_GOOGLE));
     render(<ConnectorAppsPage />);
@@ -96,8 +97,8 @@ describe("ConnectorAppsPage", () => {
 
     window.history.pushState({}, "", "/settings/org/connector-apps?set_up=github");
     render(<ConnectorAppsPage />);
-    expect(await screen.findByText("Ready")).toBeTruthy();
-    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(await screen.findByRole("region", { name: "GitHub app" })).toBeTruthy();
+    expect(screen.queryByRole("region", { name: "App setup" })).toBeNull();
     window.history.pushState({}, "", "/");
   });
 
@@ -126,7 +127,7 @@ describe("ConnectorAppsPage", () => {
       },
     });
     render(<ConnectorAppsPage />);
-    await screen.findByTestId("connector-app-github");
+    await screen.findByTestId("app-row-github");
     const line =
       "Agents can read only: the App lacks Contents and Pull requests write. Write grants are refused.";
     expect(card("github").getByText(line)).toBeTruthy();
@@ -187,10 +188,10 @@ describe("ConnectorAppsPage", () => {
     });
     render(<ConnectorAppsPage />);
     fireEvent.click(await screen.findByRole("button", { name: "Set up Google Workspace" }));
-    expect(screen.getByText(audienceText("internal"))).toBeTruthy();
+    expect(screen.getByText(/Select Internal\. Google verification/)).toBeTruthy();
     fireEvent.click(screen.getByLabelText("Anyone with a Google account"));
-    expect(screen.getByText(audienceText("external"))).toBeTruthy();
-    expect(screen.queryByText(audienceText("internal"))).toBeNull();
+    expect(screen.getByText(/Select External, and add/)).toBeTruthy();
+    expect(screen.queryByText(/Select Internal\. Google verification/)).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Next" }));
 
     const secret = screen.getByLabelText("Client secret") as HTMLInputElement;
@@ -273,7 +274,7 @@ describe("ConnectorAppsPage", () => {
       ],
     });
     render(<ConnectorAppsPage />);
-    await screen.findByTestId("connector-app-google-workspace");
+    await screen.findByTestId("app-row-google-workspace");
     fireEvent.click(card("google-workspace").getByRole("button", { name: "Check it works" }));
     expect(await card("google-workspace").findByText("Google knows the client.")).toBeTruthy();
     expect(card("google-workspace").getByText("Note:").tagName).toBe("STRONG");
@@ -371,9 +372,11 @@ describe("ConnectorAppsPage", () => {
       ],
     });
     render(<ConnectorAppsPage />);
-    expect(await screen.findByText("GitHub is set up")).toBeTruthy();
-    expect(screen.getByText(/Switch \(example\) was created on example-org and saved/)).toBeTruthy();
-    expect(screen.getByText(/You asked for acme, but GitHub created the App on example-org/)).toBeTruthy();
+    const panel = within(await screen.findByRole("region", { name: "GitHub app" }));
+    expect(await panel.findByText("GitHub is set up")).toBeTruthy();
+    expect(panel.getByRole("link", { name: /View on GitHub/ })).toBeTruthy();
+    expect(panel.getByText(/Switch \(example\) was created on example-org and saved/)).toBeTruthy();
+    expect(panel.getByText(/You asked for acme, but GitHub created the App on example-org/)).toBeTruthy();
     expect(calls.find((c) => c.method === "POST")?.body).toEqual({
       code: "example-code",
       replace: false,
@@ -388,9 +391,11 @@ describe("ConnectorAppsPage", () => {
       JSON.stringify({ state: "example-state", scope: "server", service: "github", organization: null, startedAt: Date.now() }),
     );
     window.history.replaceState(null, "", "/settings/org/connector-apps?code=example-code&state=other");
-    const calls = serve(listOf(app()), {});
+    const calls = serve(listOf(app(), { ...GITHUB, ...NONE_GOOGLE, slug: "github", name: "GitHub", kind: "github_app" }), {});
     render(<ConnectorAppsPage />);
-    expect(await screen.findByText(/different setup from the one started here/)).toBeTruthy();
+    const setup = within(await screen.findByRole("region", { name: "App setup" }));
+    expect(setup.getByText("GitHub isn't set up")).toBeTruthy();
+    expect(setup.getByText(/different setup from the one started here/)).toBeTruthy();
     expect(calls.some((c) => c.method === "POST")).toBe(false);
   });
 
@@ -400,9 +405,10 @@ describe("ConnectorAppsPage", () => {
       JSON.stringify({ state: "example-state", scope: "server", service: "github", organization: null, startedAt: 0 }),
     );
     window.history.replaceState(null, "", "/settings/org/connector-apps?code=example-code&state=example-state");
-    const calls = serve(listOf(app()), {});
+    const calls = serve(listOf(app(), { ...GITHUB, ...NONE_GOOGLE, slug: "github", name: "GitHub", kind: "github_app" }), {});
     render(<ConnectorAppsPage />);
-    expect(await screen.findByText(/over an hour ago/)).toBeTruthy();
+    const setup = within(await screen.findByRole("region", { name: "App setup" }));
+    expect(setup.getByText(/over an hour ago/)).toBeTruthy();
     expect(calls.some((c) => c.method === "POST")).toBe(false);
     expect(window.location.search).toBe("");
   });
@@ -412,7 +418,8 @@ describe("ConnectorAppsPage", () => {
       "PUT /gateway/connector-apps/google-workspace": [200, app()],
     });
     render(<ConnectorAppsPage />);
-    fireEvent.click(await screen.findByRole("button", { name: "More for Google Workspace" }));
+    await screen.findByTestId("app-row-google-workspace");
+    fireEvent.click(card("google-workspace").getByRole("button", { name: "More for Google Workspace" }));
     fireEvent.click(screen.getByRole("menuitem", { name: "Update secret" }));
     expect(screen.getByText("Nobody is disconnected.")).toBeTruthy();
     fireEvent.change(screen.getByLabelText("Client secret"), { target: { value: "example-new-secret" } });
@@ -432,7 +439,8 @@ describe("ConnectorAppsPage", () => {
       "PUT /gateway/connector-apps/google-workspace": [200, app({ client_id: "another-client-id" })],
     });
     render(<ConnectorAppsPage />);
-    fireEvent.click(await screen.findByRole("button", { name: "More for Google Workspace" }));
+    await screen.findByTestId("app-row-google-workspace");
+    fireEvent.click(card("google-workspace").getByRole("button", { name: "More for Google Workspace" }));
     fireEvent.click(screen.getByRole("menuitem", { name: "Use a different app" }));
     expect(screen.getByText(/Everyone connected through the current app \(12 people in 3 workspaces\)/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Continue" }));
@@ -472,7 +480,8 @@ describe("ConnectorAppsPage", () => {
   it("goes back from creating the app to the warning when switching", async () => {
     serve(listOf(app()));
     render(<ConnectorAppsPage />);
-    fireEvent.click(await screen.findByRole("button", { name: "More for Google Workspace" }));
+    await screen.findByTestId("app-row-google-workspace");
+    fireEvent.click(card("google-workspace").getByRole("button", { name: "More for Google Workspace" }));
     fireEvent.click(screen.getByRole("menuitem", { name: "Use a different app" }));
     expect(screen.queryByRole("button", { name: "Back" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Continue" }));
@@ -495,7 +504,8 @@ describe("ConnectorAppsPage", () => {
       },
     });
     render(<ConnectorAppsPage />);
-    const chip = (await screen.findByText("Set in configuration")).closest(".MuiChip-root")!;
+    await screen.findByTestId("app-row-google-workspace");
+    const chip = card("google-workspace").getByText("Set in configuration").closest(".MuiChip-root")!;
     expect(chip.className).toContain("MuiChip-colorSuccess");
     expect(chip.className).toContain("MuiChip-filled");
     expect(
@@ -503,7 +513,7 @@ describe("ConnectorAppsPage", () => {
         "From GOOGLE_WORKSPACE_CLIENT_CONFIG_PATH. Change it there, or remove it to manage it here.",
       ),
     ).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Manage it here instead" }));
+    fireEvent.click(screen.getByRole("button", { name: "Move into Switch" }));
     expect(screen.getAllByLabelText("To do")).toHaveLength(3);
     fireEvent.click(screen.getByRole("button", { name: "Copy into Switch" }));
     await waitFor(() => expect(screen.getAllByLabelText("Done")).toHaveLength(1));

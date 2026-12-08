@@ -281,10 +281,14 @@ class TestTeamSurvey:
 
 
 class TestLicense:
-    async def test_serves_the_repository_license_and_a_digest_of_it_without_a_session(
+    async def test_serves_the_service_agreement_and_a_digest_of_it_without_a_session(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
-        text = (_REPO / "LICENSE").read_text()
+        text = (
+            files("switch_core")
+            .joinpath("SERVICE_AGREEMENT.txt")
+            .read_text(encoding="utf-8")
+        )
         async with _client(_app(session_factory), None) as client:
             response = await client.get("/license")
         assert response.status_code == 200, response.text
@@ -292,7 +296,10 @@ class TestLicense:
             "version": hashlib.sha256(text.encode()).hexdigest()[:16],
             "text": text,
         }
-        assert text.startswith("Software: Agent Switch")
+        assert text.startswith("Switch AI Service Agreement\n\nPLEASE READ THIS SERVICE AGREEMENT")
+        assert text.endswith("\n\nEND OF SERVICE AGREEMENT\n")
+        # Plain text, as the panel shows it: none of the page's Markdown.
+        assert "**" not in text and "](" not in text and "\n#" not in text
 
     async def test_records_who_accepted_which_version_and_when(
         self, session_factory: async_sessionmaker[AsyncSession]
@@ -353,7 +360,7 @@ class TestLicense:
         ).license_accepted_version is None
 
     def test_the_package_ships_the_repository_license_unchanged(self) -> None:
-        # The copy every install reads; the repository's LICENSE is the source.
+        # The source code license, shipped with every install; the repository's LICENSE is the source.
         shipped = files("switch_core").joinpath("LICENSE").read_text(encoding="utf-8")
         assert shipped == (_REPO / "LICENSE").read_text(encoding="utf-8"), (
             "core/switch_core/LICENSE differs from the repository's LICENSE: "
@@ -363,7 +370,7 @@ class TestLicense:
 
 @pytest.fixture
 def license_missing(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[None]:
-    """An install whose switch_core package lacks its LICENSE."""
+    """An install whose switch_core package lacks its service agreement."""
     license_acceptance._read_license.cache_clear()
     monkeypatch.setattr(license_acceptance, "files", lambda _package: tmp_path)
     yield
@@ -387,7 +394,7 @@ class TestLicenseMissing:
             ]
         for response in responses:
             assert response.status_code == 503, response.text
-            assert "switch_core/LICENSE" in response.json()["detail"]
+            assert "switch_core/SERVICE_AGREEMENT.txt" in response.json()["detail"]
         assert "license file shipped with switch_core" in caplog.text
         assert (
             await _stored(session_factory, user_id)

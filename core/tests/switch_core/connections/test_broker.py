@@ -833,7 +833,7 @@ class TestConnectOnly:
         assert unavailable is not None and unavailable.code == "not_fully_set_up"
         assert (await standing(broker, "github")).server_setup_needed is False
         assert await connectable(broker, "github") is True
-        assert await connectable(broker, "monday") is False
+        assert await connectable(broker, "clickup") is False
         refused = await _refused(broker, session_factory, world.agent.id)
         assert (refused.status_code, refused.code, refused.retryable) == (
             503,
@@ -2310,8 +2310,8 @@ class TestWorkspaceSwitch:
             await _connect_key(g, session_factory)
         assert (caught.value.status_code, caught.value.code) == (403, "forbidden")
         assert caught.value.message == (
-            "Telemetry keys do not expire and only Telemetry can revoke them, so "
-            "Switch does not hand them to agents."
+            "Telemetry only issues keys that never expire, and this Switch server "
+            "doesn't allow those."
         )
         assert "telemetry" not in {
             service for service, _, _ in await _all_connections(session_factory)

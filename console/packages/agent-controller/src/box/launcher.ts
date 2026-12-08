@@ -101,6 +101,8 @@ export type LauncherDeps = {
   warm: (agentId: string, roomId: string) => Promise<void>;
   /** Puts a Cursor or Antigravity login's files in the agents' home (`writeKeptLogin`). */
   keepLogin: (provider: 'cursor' | 'antigravity', files: Record<string, string>) => Promise<void>;
+  /** Removes a Cursor or Antigravity login's files from the agents' home (`forgetKeptLogin`). */
+  forgetLogin: (provider: 'cursor' | 'antigravity') => Promise<void>;
   /** The workspaces folder: a launch's `directory` is made only inside it. */
   workspacesRoot?: string;
   /** The agents' data folder: a launch's `directory` may also be an existing one inside it. */
@@ -391,6 +393,9 @@ export class Launcher {
           return this.reply(order.id, true);
         case 'keep-login':
           await this.deps.keepLogin(order.provider, order.files);
+          return this.reply(order.id, true);
+        case 'forget-login':
+          await this.deps.forgetLogin(order.provider);
           return this.reply(order.id, true);
         case 'disk': {
           // The agents' volume, where their workspaces live: the figure Switch

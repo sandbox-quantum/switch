@@ -1710,20 +1710,6 @@ export async function logout(): Promise<SignedOut> {
   return signedOut(await jsonRequest<SignOutAnswer>("/auth/logout", "POST"), null);
 }
 
-// Ends every session the account holds, this one included: a copied cookie or
-// a browser left signed in elsewhere stops working at once. A 502 means some
-// sign-ins elsewhere could not be ended at WorkOS; this one is signed out all
-// the same, so it is answered, not thrown.
-export async function signOutEverywhere(): Promise<SignedOut> {
-  const res = await gatewayFetch(`${BASE}/auth/sessions/revoke`, { method: "POST" });
-  if (res.status === 502) {
-    const answer = ((await res.json().catch(() => null)) ?? {}) as SignOutAnswer;
-    return signedOut(answer, errorText(answer.detail ?? null, "Some sign-ins could not be ended."));
-  }
-  if (!res.ok) throw await failure(res);
-  return signedOut((await res.json()) as SignOutAnswer, null);
-}
-
 /** The signed-in account, as Your account shows it. */
 export interface Me extends UserInfo {
   // False for an account made through single sign-on, which has no password
@@ -4240,6 +4226,14 @@ export interface ServiceConnection {
   app_source: "organization" | "server";
   /** GitHub only: the App it signs in through, as its URL names it; absent from older servers. */
   github_app_slug?: string | null;
+  /**
+   * Whose registered app a sign-in goes through, for a connector whose app
+   * the server's operator or an organization registers at the vendor; null
+   * for any other, and absent from older servers.
+   */
+  sign_in_app?: "organization" | "server" | null;
+  /** Whether that app is the server's and the vendor is still reviewing it, so its sign-in page warns it is unverified. */
+  app_in_review?: boolean;
   /**
    * Why it can be granted for reading only here (its GitHub App lacks the
    * write permissions), said beside the write choice it disables; null where

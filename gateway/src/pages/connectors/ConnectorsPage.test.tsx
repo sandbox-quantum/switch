@@ -199,6 +199,22 @@ describe("the Connectors catalogue", () => {
     expect(calls).toContainEqual({ method: "POST", path: "/service-connections/google-workspace/flows/web" });
   });
 
+  it("says Google will warn of an unverified app before leaving for it, from the card's plus", async () => {
+    signedIn();
+    answer({
+      "GET /service-connections": { connections: [{ ...google, publisher: "Google", app_in_review: true }] },
+      "POST /service-connections/google-workspace/flows/web": { id: "flow-1", url: "https://switch.example.test/authorize?state=flow-1" },
+    });
+    renderPage();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Connect Google Workspace" }));
+    const dialog = await screen.findByRole("dialog", { name: "Connect Google Workspace" });
+    expect(within(dialog).getByText("Google will warn that this app isn't verified")).toBeTruthy();
+    expect(assign).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Continue to Google" }));
+    await waitFor(() => expect(assign).toHaveBeenCalledWith("https://switch.example.test/authorize?state=flow-1"));
+  });
+
   it("asks how to sign in, from the card's plus, where the vendor's admin must approve Switch first", async () => {
     signedIn();
     const calls = answer({

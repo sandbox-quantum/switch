@@ -170,6 +170,7 @@ function LicenseThenOrganization({
         // Someone who has never accepted a license has just signed up: buddy introduces itself first.
         intro={steps && acceptance.accepted_version === null ? buddyIntro(user?.name) : null}
         step="license"
+        wide
         title="Review the license"
         lines={[greeting(user?.name), ...licenseLines("first")]}
       >

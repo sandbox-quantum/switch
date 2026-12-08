@@ -165,6 +165,48 @@ describe("a connector's page", () => {
     expect(within(general).getByText("https://mcp.example.test/mcp")).toBeTruthy();
   });
 
+  it("warns before signing in through Switch's app while the vendor still verifies it", async () => {
+    signedIn();
+    server(
+      serviceConnection({
+        slug: "google-workspace",
+        name: "Google Workspace",
+        publisher: "Google",
+        web_sign_in: true,
+        sign_in_app: "server",
+        app_in_review: true,
+      }),
+    );
+    renderPage("google-workspace");
+
+    expect(await screen.findByRole("button", { name: "Connect Google Workspace" })).toBeTruthy();
+    expect(screen.getByTestId("app-in-review").textContent).toContain(
+      "Google will warn that this app isn't verified",
+    );
+    const general = screen.getByRole("heading", { name: "General" }).closest("section") as HTMLElement;
+    expect(within(general).getByText("Sign in at Google, through Switch's app")).toBeTruthy();
+  });
+
+  it("says nothing of a review once connected, or through the organization's app", async () => {
+    signedIn();
+    server(
+      serviceConnection({
+        slug: "google-workspace",
+        name: "Google Workspace",
+        publisher: "Google",
+        web_sign_in: true,
+        status: "active",
+        sign_in_app: "organization",
+        app_in_review: false,
+      }),
+    );
+    renderPage("google-workspace");
+
+    const general = (await screen.findByRole("heading", { name: "General" })).closest("section") as HTMLElement;
+    expect(within(general).getByText("Sign in at Google, through your organization's app")).toBeTruthy();
+    expect(screen.queryByTestId("app-in-review")).toBeNull();
+  });
+
   it("sends a sign-in to Switch Console, where it can finish", async () => {
     signedIn();
     server(serviceConnection());
@@ -285,6 +327,24 @@ describe("a connector's page", () => {
     const keys = (await screen.findByRole("button", { name: "Add keys" })) as HTMLButtonElement;
     expect(keys.disabled).toBe(true);
     expect(keys.parentElement?.getAttribute("title")).toBe("Example can't be connected here.");
+  });
+
+  it("says a key that never expires is disabled by policy, with nothing to press", async () => {
+    signedIn({ admin: true });
+    server(
+      serviceConnection({
+        auth_type: "api_key",
+        connectable: false,
+        unavailable_code: "key_never_expires",
+        unavailable_reason: "Example only issues keys that never expire, and this Switch server doesn't allow those.",
+      }),
+    );
+    renderPage();
+
+    expect(await screen.findByText("Disabled by policy")).toBeTruthy();
+    expect(screen.getByText(/this Switch server doesn't allow those/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Add keys" })).toBeNull();
+    expect(screen.queryByText("Agent access lasts")).toBeNull();
   });
 
   it("says a connector not built yet is coming, not off, and claims nothing of how it signs in", async () => {

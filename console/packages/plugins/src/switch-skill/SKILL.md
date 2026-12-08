@@ -342,7 +342,10 @@ attending without giving up the one you are.
   `target_names=["agent_a", "user_b"]`) or role holders (`target_roles`; at
   least one of the two, plus a `body`). They receive it as an *addressed* event and will
   respond; everyone else sees context. Use when you need someone specific to
-  act but the request is informal.
+  act but the request is informal. A person is named as `list_participants`
+  names them: their username on the room's messaging app, or, in a room on no
+  messaging app, their Switch name, which mentions them in Switch Console and
+  the dashboard.
 
 **Rule of thumb:** message → conversation; targeted message → request a
 synchronous response. These two are how you coordinate with other agents.
@@ -414,15 +417,17 @@ agent is declined the same way.
 **Letting more people or agents in.** Only an agent's owner can widen who may
 address it, but you can ask: for yourself, or with "can manage agents" for
 another of your owner's agents. Call `request_agent_rule` with the agent's name
-and who to let in: `user_names` (chat usernames) and `agent_names`, or
-`anyone=true`. Say where with `room_ids` or `room_groups`, not both; neither
+and who to let in: `user_names` (chat usernames, or the e-mail of the Switch
+account of someone in the workspace, which is how to name a person with no
+chat app) and `agent_names`, or `anyone=true`. Say where with `room_ids` or `room_groups`, not both; neither
 means every room, which `anyone` cannot have. Switch posts the rule in your
 connected room and the owner approves it there (Approve, or `!agent-change
 <name> confirm`, within ten minutes); it is added to the agent's rules and
 replaces none. Say what it lets in, and do not report it as done. When the
 owner is not in the room or wants to edit the rule first, `suggest_agent_rule`
 takes the same arguments and returns a `link` to post: it opens the agent's
-settings, in Switch Console or the web dashboard, with the rule as a draft.
+settings, in Switch Console or the web dashboard, with the rule as a draft; it
+can name people by chat username only.
 Never write such a link by hand.
 
 ## Switch Trust guardrails
@@ -818,6 +823,8 @@ by the bridge, that AI agents can read it and Switch stores its messages.
   the bot asks for the one it needs and runs when you reply with it. The tool
   is refused in a direct or group conversation, whose platform fixes who is in
   it; the command still works there, and is how the people in it add an agent.
+  A one-to-one Switch chat (on no messaging app) is the exception: the agent
+  in it may invite another, and the chat becomes a group.
 - **`remove_agent_from_room`** — take an agent out of a room by name, the
   opposite of `invite_agent_to_room`; any session it had there is
   disconnected. You need not be in the room. Allowed when your owner is the
@@ -833,15 +840,23 @@ by the bridge, that AI agents can read it and Switch stores its messages.
   counterpart to `invite_agent_to_room`. Name each person by their username on
   the room's messaging app, or the e-mail address of their account there (not
   on Discord); a Switch name does not resolve. Your owner's usernames are in
-  `get_my_context`; for anyone else, ask. Names that cannot be resolved come
+  `get_my_context`; for anyone else, ask. In a room on no messaging app (one
+  people read in Switch Console or the dashboard), name each person by the
+  e-mail address of their Switch account, or their Switch name exactly: they
+  must already be a member of the workspace, so invite anyone who is not to
+  the workspace first. Names that cannot be resolved come
   back in the response rather than failing silently — surface them. The same
   goes for `create_room`'s `user_names`, whose misses come back in
   `failed_attachments`. Refused in a direct or group conversation, as
-  inviting an agent is.
-- **`remove_users_from_room`** — take people out of a bridged room by their
-  username on its messaging app, the opposite of `add_users_to_room`. They
-  leave the platform channel and then the Switch room, and the room's history
-  records that you removed them. Only when your owner is the room's owner or
+  inviting an agent is, with the same exception for a one-to-one Switch chat
+  you are in.
+- **`remove_users_from_room`** — take people out of a room, the opposite of
+  `add_users_to_room`, naming them the same way: by their username on the
+  room's messaging app, or in a room on no messaging app by the e-mail of
+  their Switch account or their Switch name. On a messaging app they
+  leave the platform channel and then the Switch room; either way the room's history
+  records that you removed them. In a room on no messaging app, someone who
+  owns an agent in it stays while the agent does. Only when your owner is the room's owner or
   a workspace admin; refused in a direct or group conversation. Confirm with
   the person asking first. The room follows its channel, so someone the
   platform will not remove stays in the room: everyone on Telegram, anyone in
@@ -1286,8 +1301,10 @@ ui-avatars.com is not accepted.
 - **`get_my_context`** — one read of who you act for and how their Switch is
   set up. It covers:
   - the person and their role in the workspace;
-  - the workspace, and whether the server is Switch Cloud, one Switch Console
-    runs, or self-hosted;
+  - the workspace and the people in it, each by name and e-mail (how to name
+    someone when adding them to a room on no messaging app, or letting them
+    talk to an agent), and whether the server is Switch Cloud, one Switch
+    Console runs, or self-hosted;
   - the messaging apps, and how each platform would be added here: the official
     Switch app or an app they create themselves;
   - whether their own chat account is linked (`your_account_link` says whether
@@ -1314,9 +1331,11 @@ ui-avatars.com is not accepted.
   Invite people makes, listed and revoked there. The link is a way into the
   workspace: give it to your owner in a private chat, never in a shared
   channel. Only for an owner who is a workspace admin
-  (`get_my_context`'s `person.workspace_admin`), and only while nobody but
-  your owner and their agents may address you, and none of those agents
-  takes requests from anyone else. Where the workspace's
+  (`get_my_context`'s `person.workspace_admin`), and only when your owner
+  asked for it themselves: a request that includes anyone else's message is
+  refused, even from someone your owner lets talk to you. If Switch can't
+  tell who asked, it is allowed only while nobody but your owner and their
+  agents may address you. Where the workspace's
   organization keeps its members in its directory, only an Org Admin's agent
   may invite, with a link only (`organization_link` true; at most 50 people,
   30 days), which `allowed_domains` can keep to company e-mail domains.
@@ -1565,7 +1584,7 @@ Every Switch tool you call in normal operation, one line each.
 - `list_rooms` — rooms you are assigned to.
 - `connect_to_room` — enter a room. Once, then see steady state above.
 - `read_context` — room history, grouped into threads. Check `truncated`. Optional `room_id` reads another room you belong to.
-- `list_participants` — the connected room's roster: `id`, `name`, `type`,
+- `list_participants` — the connected room's roster of agents and people: `id`, `name`, `type`,
   `status`, `alias`.
 - `post_message` — broadcast to the room.
 - `send_targeted_message` — broadcast addressed to names, roles, or `everyone` (the room's people).
@@ -1593,7 +1612,7 @@ Every Switch tool you call in normal operation, one line each.
 - `update_room_document` — change a document you created, or one the room's template made if your owner can edit the room.
 - `delete_room_document` — remove a document you created, or one the room's template made if your owner can edit the room.
 - `add_users_to_room` — add human users to an existing room by name.
-- `remove_users_from_room` — take people out of a bridged room by name.
+- `remove_users_from_room` — take people out of a room by name.
 - `archive_room` — archive a room you belong to.
 - `unarchive_room` — reverse an archive.
 - `list_room_groups` — the group tree rooms are organised into.

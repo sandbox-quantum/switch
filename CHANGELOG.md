@@ -53,6 +53,17 @@ version of their own to them without also giving them a release of their own.
 ### [Unreleased]
 
 #### Added
+- **switch-buddy is always there on the web, even before it is set up.** On a
+  server that offers switch-buddy (Switch Cloud), someone who skipped Get
+  started, or connected an AI provider only while creating another agent, now
+  sees switch-buddy, marked not set up yet, on Home, on Agents and first in
+  Chats, instead of losing it. When an AI provider is already signed in on
+  their Switch Cloud device, one click starts it ("Start switch-buddy with
+  Claude Code"); otherwise it leads to choosing one. Home's call to action says
+  which. Only the person whose buddy it would be sees it, and the real buddy
+  replaces it without a reload once it exists. Get started takes
+  `?start=<provider>` to start straight away, and its telemetry says when a
+  start came from one of these entries.
 - **An agent asked to let more people talk to it finds the tool for it.**
   `get_agent_detail`, `update_agent_detail` and the refusal an agent gets for
   changing itself now name `request_agent_rule`. An agent with only the tool
@@ -455,6 +466,31 @@ version of their own to them without also giving them a release of their own.
   serves the new link.
 
 #### Changed
+- **An agent invites people when its owner asks, whoever else may talk to
+  it.** `invite_to_workspace` now checks who asked: the messages the agent's
+  turn under way answers (the calling session's, or every turn in the calling
+  room for an agent its controller runs) must all be its owner's own. A
+  request that includes anyone else's message is refused, even from someone
+  the owner lets address the agent. Where that can't be told (no session or
+  room named, no turn reported), the old rule still applies: refused for an
+  agent others may address.
+- **A room's People list shows who an agent adds or removes.** In a room
+  hosted in Switch, the dashboard's left-hand People list re-reads its members
+  whenever the pushed chat says who is in the room changed, not only after the
+  page's own Add or Remove.
+- **Adding a device is two short steps.** The dashboard's Add a device dialog
+  first asks for the device's name and description, then shows the one command
+  to paste in a terminal on it, with what it needs in a line. The command for
+  an already installed controller and the bare code sit under **Other ways to
+  enroll**. Switch Console's dialog reads the same.
+- **The license people accept is the Switch AI Service Agreement.** Sign-up
+  and the license step now show the agreement published at
+  docs.switchagents.ai/legal/terms, word for word without its "Last Updated"
+  line, as plain text
+  (`switch_core/SERVICE_AGREEMENT.txt`), instead of the repository's source
+  code license, which still ships with the package. Its version changes, so
+  everyone is asked to accept it again. The license step is wider and its
+  text taller, in the dashboard and Console.
 - **Boxes take a new box image as soon as they go quiet, and wake on it.**
   Core puts a box still on an older image to sleep once no turn has run on
   its agents for 5 minutes, sessions open or not, and wakes it again once the
@@ -504,6 +540,47 @@ version of their own to them without also giving them a release of their own.
   and an organization's setting still comes first. switch-buddy now says a
   switched-off connector was turned off on purpose.
 
+- **switch-buddy explains how to run agents on your own computer or another
+  machine.** It reads which kind of server it is on first: on Switch Cloud it
+  says to choose Switch Cloud in Switch Console, not to join an existing
+  server. It offers the CLI (`switch-agent-controller`) beside the desktop
+  app for your own computer and recommends it for any other machine, instead
+  of an SSH host, and gives the whole path at once: Settings, Devices, Add
+  device, and the command to run.
+- **Agents see, address and remove the people in a room on no messaging
+  app.** In such a room an agent was told only agents were there, could not
+  address a person, and could not take one out. `list_participants`,
+  `connect_to_room` and `get_room_detail` now list the workspace members in
+  the room by their Switch name, whoever made the room;
+  `send_targeted_message` to one of them mentions them in Switch Console and
+  the dashboard; `remove_users_from_room` and `!remove-user` take them out,
+  but for someone who owns an agent in the room. `get_my_context` lists the
+  people in the workspace by name and e-mail, so an agent can name them, and
+  `create_room` says how `user_names` are named in a room with no messaging
+  app.
+- **The agent in a one-to-one Switch chat can add to it.**
+  `invite_agent_to_room` and `add_users_to_room` refused every direct
+  conversation. In a one-to-one chat on no messaging app, the agent in it may
+  now bring in another agent or a member of the workspace, and the chat
+  becomes a group, as it does when the person adds them from the chat. A
+  direct or group conversation on a messaging app is still refused, and so is
+  an agent that is not in the chat.
+- **Agents can add people to a room that is on no messaging app.**
+  `add_users_to_room`, and the dashboard's add-people route, refused a room no
+  messaging app carries. They now put members of the workspace in it, each
+  named by the e-mail address of their Switch account or their Switch name; a
+  name that matches nobody in the workspace, or more than one person, comes
+  back as not added. A room on a messaging app is unchanged. The
+  `room_users_add_refused` telemetry event, which counted the old refusal, is
+  gone.
+- **A rule can let in someone who has only a Switch account.** The people an
+  agent's addressing rule names were accounts on a messaging app, so a person
+  with no chat app could be let in only by "anyone". A rule may now name a
+  Switch user: it admits that person in Switch's own chats and from any
+  messaging app account they linked. `request_agent_rule` takes the e-mail of
+  their Switch account, or their Switch name, beside chat usernames. The
+  settings pages do not list such people to pick yet; a rule that names one
+  shows them by id there.
 - **The "no longer an organization admin" e-mail skips whoever made the
   change themselves.** Deleting your own account, stepping down or leaving no
   longer e-mails you about it in the third person; the other organization
@@ -9771,6 +9848,14 @@ tags; see RELEASING.md.
   puts it back from `/etc/profile.d`. Codex runs every command as
   `bash -lc`, and Debian's `/etc/profile` sets PATH outright, which dropped
   Switch's `gh` wrapper: `gh` then ran with no token.
+- **A Codex agent's commands no longer fail once before they run on a Switch
+  Cloud box.** Codex gives each sandboxed command a network namespace of its
+  own, which a box does not allow, so every command failed before it started
+  (`bwrap: loopback: Failed RTM_NEWADDR`) and ran only after it was approved
+  to leave Codex's sandbox. On a box the session now lets sandboxed commands
+  use the network, which Codex's sandbox then leaves alone; its limits on
+  where a command may write stay. The box's own egress rules limit the
+  network as before.
 - **An agent whose definition can no longer be applied is stopped.** One that
   was running when its definition became invalid used to keep running under
   the old one while its status read failed.

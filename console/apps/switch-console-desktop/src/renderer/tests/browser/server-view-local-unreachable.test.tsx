@@ -77,6 +77,9 @@ vi.mock('@renderer/features/remote-hosts/host-reachability-store', () => ({
 vi.mock('@renderer/features/remote-hosts/host-unreachable-panel', () => ({
   HostUnreachablePanel: () => null,
 }));
+vi.mock('@renderer/features/workspaces/invite-access', () => ({
+  useWorkspaceInvite: () => ({ access: { kind: 'hidden' }, invite: () => {} }),
+}));
 vi.mock('@renderer/features/locations/stores/agents-store', () => ({
   agentsStore: { load: () => Promise.resolve() },
 }));
