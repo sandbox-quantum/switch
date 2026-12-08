@@ -666,9 +666,9 @@ describe('ProviderStatuses with logins given to the machine', () => {
         models: [],
       };
       expect((await buildBox(runtime).check('claude')).auth_problem).toBe(
-        "Claude Code isn't signed in on Switch Cloud. Sign in from Settings → AI providers in Switch Console."
+        'Sign in from Settings → AI providers in Switch Console.'
       );
-      expect((await build(runtime).check('claude')).auth_problem).not.toContain('Switch Cloud');
+      expect((await build(runtime).check('claude')).auth_problem).not.toContain('Switch Console');
     });
 
     it('tries a given login with a real request when it is given or rechecked, not on a periodic check', async () => {

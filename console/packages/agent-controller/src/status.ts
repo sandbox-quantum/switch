@@ -7,7 +7,7 @@ import {
   type ProviderReadiness,
   providerUnsupportedReason,
   readCliToolStatuses,
-  notSignedInOnCloud,
+  SIGN_IN_ON_CLOUD,
   verifyClaudeSignIn,
 } from '@switch-console/agent-providers';
 import { pluginRegistry } from '@switch-console/plugins/agents';
@@ -626,7 +626,7 @@ export class ProviderStatuses {
       status.auth_source !== 'sealed' &&
       status.login_helps !== false
     )
-      status = { ...status, auth_problem: notSignedInOnCloud(provider) };
+      status = { ...status, auth_problem: SIGN_IN_ON_CLOUD };
     if (status.reason === undefined) delete status.reason;
     if (status.auth_problem === undefined) delete status.auth_problem;
     // Said of the machine's own login, which a given login now stands in for.

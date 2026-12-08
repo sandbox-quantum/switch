@@ -38,7 +38,13 @@ export function providerName(provider: string): string {
   return PROVIDER_NAMES[provider] ?? provider;
 }
 
-/** A provider's sign-in status on Switch Cloud, as Console and the dashboard show it beside the provider. */
+/**
+ * What to do about a provider not signed in on Switch Cloud, as Console and
+ * the dashboard show it beside the provider, which already says it isn't.
+ */
+export const SIGN_IN_ON_CLOUD = 'Sign in from Settings → AI providers in Switch Console.';
+
+/** That a provider isn't signed in on Switch Cloud, and what to do, where nothing else names it. */
 export function notSignedInOnCloud(provider: string): string {
   return `${providerName(provider)} isn't signed in on Switch Cloud. Sign in from Settings → AI providers in Switch Console.`;
 }

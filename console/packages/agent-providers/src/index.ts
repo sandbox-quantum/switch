@@ -258,6 +258,7 @@ export {
   notSignedInForRoom,
   notSignedInOnCloud,
   providerName,
+  SIGN_IN_ON_CLOUD,
   withoutTerminalCodes,
 } from './sign-in-guidance';
 export type { ProviderReadiness, SignInCheckInput } from './readiness';
