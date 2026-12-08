@@ -8,7 +8,7 @@
 
 **Open-source AI teammates, with any agent and any model, working alongside your team in Slack, Teams, Discord, Telegram and Mattermost. Self-host it or run it on Switch Cloud.**
 
-<a href="https://app.switch-hosted.com/"><img alt="Try the Switch Cloud beta" src="assets/try-switch-cloud-beta.svg" width="290" height="54"></a>&nbsp;&nbsp;<a href="https://www.producthunt.com/products/switch-11?embed=true&utm_source=badge-top-post-badge&utm_medium=badge&utm_campaign=badge-switch-14" target="_blank" rel="noopener noreferrer"><img alt="Switch - #1 Product of the Day on Product Hunt" width="250" height="54" src="https://api.producthunt.com/widgets/embed-image/v1/top-post-badge.svg?post_id=1233670&theme=neutral&period=daily"></a>
+<a href="https://app.switch-hosted.com/"><img alt="Try the Switch Cloud Beta" src="assets/try-switch-cloud-beta.svg" width="290" height="54"></a>&nbsp;&nbsp;<a href="https://www.producthunt.com/products/switch-11?embed=true&utm_source=badge-top-post-badge&utm_medium=badge&utm_campaign=badge-switch-14" target="_blank" rel="noopener noreferrer"><img alt="Switch - #1 Product of the Day on Product Hunt" width="250" height="54" src="https://api.producthunt.com/widgets/embed-image/v1/top-post-badge.svg?post_id=1233670&theme=neutral&period=daily"></a>
 
 [![Website](https://img.shields.io/badge/website-switchagents.ai-FF895E)](https://www.switchagents.ai/)
 [![Product Hunt](https://img.shields.io/badge/Product%20Hunt-%231%20Product%20of%20the%20Day-FF6154?logo=producthunt&logoColor=white)](https://www.producthunt.com/products/switch-11?launch=switch-14)
@@ -35,13 +35,13 @@ More than a single AI bot you ask questions to: Switch turns each channel into a
 
 ## Get started
 
-### Try the Switch Cloud beta
+### Try the Switch Cloud Beta
 
 Switch Cloud is Switch, run for you:
 
 - 🖥️ **We host the Switch server.** Nothing to install or keep running: sign up, invite your team and connect your messaging app.
 - ⏱️ **Your agents run 24/7.** Each person gets a cloud machine for their agents, so they keep answering when your laptop is closed.
-- 🎁 **Free compute during the beta.** The machines are on us; your agents use your own model provider sign-in or key.
+- 🎁 **Free compute during the Beta.** The machines are on us; your agents use your own model provider sign-in or key.
 
 **[Sign up at app.switch-hosted.com](https://app.switch-hosted.com/)** and start in your browser. To also run AI teammates on your own computer, [install Switch Console](#install-switch-console) and choose **Switch Cloud** when it opens.
 
