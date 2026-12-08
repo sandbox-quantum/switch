@@ -84,11 +84,12 @@ function signIn(report: ProviderStatus): { tone: Tone; label: string; detail: st
 
 /**
  * Each provider the device reported, as the table shows it. A login can be
- * given to a provider it has installed and that isn't signed in: a working
- * login is never replaced from here, but removed first (`given` lists the
- * providers Switch holds a login for, which can be removed; a cloud device's
- * own Cursor or Antigravity sign-in can be too, signed out there). Giving one
- * needs the device online, keeping a key to seal it to.
+ * given to a provider it has installed that isn't signed in and holds no
+ * login from Switch: one is never replaced from here, but removed first, so
+ * a new login needs no check before it takes the old one's place. `given`
+ * lists the providers Switch holds a login for, which can be removed; a cloud
+ * device's own Cursor or Antigravity sign-in can be too, signed out there.
+ * Giving one needs the device online, keeping a key to seal it to.
  */
 export function providerRows(
   device: Controller,
@@ -122,6 +123,7 @@ export function providerRows(
       canGive:
         report.installed &&
         report.auth !== "ok" &&
+        !given.includes(report.provider) &&
         online &&
         Boolean(device.public_key) &&
         (browserSignInOffer(report.provider, device.kind === "ec2", device.browser_sign_in).kind !== null ||

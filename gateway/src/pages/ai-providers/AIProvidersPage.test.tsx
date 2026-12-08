@@ -303,11 +303,11 @@ describe("AIProvidersPage", () => {
     expect(within(providerRow("Claude Code")).queryByRole("button", { name: /^Sign in$/ })).toBeNull();
   });
 
-  it("removes a login Switch gave a device, once confirmed, and points elsewhere for one made on the device", async () => {
+  it("removes a login Switch gave a device, working or not, once confirmed, offering no Sign in over it, and points elsewhere for one made on the device", async () => {
     const calls = answer({
       "GET /management/controllers": [
         200,
-        [device("laptop", [report("claude", { auth_source: "sealed" }), report("codex")], { public_key: await sealingKey() })],
+        [device("laptop", [report("claude", { auth: "expired", auth_source: "sealed" }), report("codex")], { public_key: await sealingKey() })],
       ],
       "GET /management/controllers/laptop/provider-logins": [
         [200, [{ provider: "claude", revision: 2, key_id: "k1", updated_at: "2026-12-01T10:00:00Z" }]],
@@ -321,6 +321,8 @@ describe("AIProvidersPage", () => {
 
     const remove = await screen.findByRole("button", { name: "Remove Claude Code's login from laptop" });
     expect(within(providerRow("Codex")).queryByRole("button", { name: /Remove/ })).toBeNull();
+    // Switch holds a login for it: removed first, never signed in over.
+    expect(within(providerRow("Claude Code")).queryByRole("button", { name: /^Sign in$/ })).toBeNull();
     expect(within(providerRow("Codex")).getByText("On the device").getAttribute("title")).toContain(
       "Signed in on laptop itself",
     );

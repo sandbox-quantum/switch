@@ -118,8 +118,9 @@ export function MachineProviders({
 
 /**
  * A provider’s row: Sign in and Recheck only for a provider Console knows, on
- * a machine online, and Sign in only while it isn't signed in (a working login
- * is removed first, never replaced). Remove for a login Switch gave it (`given`).
+ * a machine online, and Sign in only while it isn't signed in and holds no
+ * login Switch gave it: that one is removed first, never replaced. Remove for
+ * a login Switch gave it (`given`).
  */
 function providerRow(
   provider: MachineProviderDetail,
@@ -161,6 +162,7 @@ function providerRow(
       known !== null &&
       installed &&
       !provider.ready &&
+      !given.includes(provider.provider) &&
       online &&
       machine.acceptsLogins &&
       machineLoginKinds(machine, known).kinds.length > 0,
