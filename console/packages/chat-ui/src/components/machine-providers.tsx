@@ -4,6 +4,16 @@ import { type ReactNode, useEffect, useRef, useState } from 'react';
 import type { ProviderAccess } from '../model/cloud-machine-state';
 import { cn } from '../model/cn';
 import { Button } from '../primitives/button';
+import {
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogContentArea,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '../primitives/dialog';
 import { type Tone, TonePill } from '../primitives/tone-pill';
 import type { OperationOutcome } from './give-machine-login';
 
@@ -165,15 +175,13 @@ function ProviderRow({
   const waking = access.kind === 'waking' && (giving || checking);
   const verb = held === 'give' ? `sign in ${name}` : `check ${name}`;
 
-  const failure = start.error
-    ? host.failureText(start.error, `Could not start ${machineName}.`)
-    : recheck.error
-      ? host.failureText(recheck.error, `Could not ask ${machineName} to check ${name}.`)
-      : outcome.error
-        ? host.failureText(outcome.error, `Could not find out how ${machineName} checked ${name}.`)
-        : result?.state === 'failed'
-          ? result.message
-          : null;
+  const failure = recheck.error
+    ? host.failureText(recheck.error, `Could not ask ${machineName} to check ${name}.`)
+    : outcome.error
+      ? host.failureText(outcome.error, `Could not find out how ${machineName} checked ${name}.`)
+      : result?.state === 'failed'
+        ? result.message
+        : null;
 
   return (
     <>
@@ -230,44 +238,9 @@ function ProviderRow({
           </div>
         </td>
       </tr>
-      {(failure || giving || waking || held !== null) && (
+      {(failure || giving || waking) && (
         <tr>
           <td colSpan={6} className="pb-3">
-            {held !== null && access.kind === 'start' && (
-              <div
-                role="alertdialog"
-                aria-label={`Start ${machineName}`}
-                className="mb-2 flex flex-wrap items-center gap-2 text-xs text-foreground"
-              >
-                <span>
-                  {machineName} is stopped. Start it to {verb}? It picks this up once it is running,
-                  which can take a few minutes.
-                </span>
-                <Button size="sm" disabled={start.isPending} onClick={() => start.mutate(held)}>
-                  {start.isPending ? 'Starting…' : 'Start and continue'}
-                </Button>
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  disabled={start.isPending}
-                  onClick={() => setHeld(null)}
-                >
-                  Cancel
-                </Button>
-              </div>
-            )}
-            {held !== null && access.kind === 'blocked' && (
-              <p role="alert" className="mb-2 text-xs text-foreground">
-                Can't {verb} on {machineName}: {access.reason}{' '}
-                <button
-                  type="button"
-                  className="cursor-pointer underline-offset-2 hover:underline"
-                  onClick={() => setHeld(null)}
-                >
-                  Dismiss
-                </button>
-              </p>
-            )}
             {waking && (
               <p role="status" className="mb-2 text-xs text-[var(--fg-dim)]">
                 {machineName} is waking up. It picks this up as soon as it is back, usually in about
@@ -283,6 +256,66 @@ function ProviderRow({
           </td>
         </tr>
       )}
+      <Dialog
+        open={held !== null && (access.kind === 'start' || access.kind === 'blocked')}
+        onOpenChange={(open) => {
+          if (!open && !start.isPending) {
+            setHeld(null);
+            start.reset();
+          }
+        }}
+      >
+        <DialogContent>
+          {access.kind === 'blocked' ? (
+            <>
+              <DialogHeader>
+                <DialogTitle>{machineName} can't be reached</DialogTitle>
+              </DialogHeader>
+              <DialogContentArea>
+                <DialogDescription>
+                  Switch can't {verb} on {machineName}: {access.reason}
+                </DialogDescription>
+              </DialogContentArea>
+              <DialogFooter>
+                <DialogClose render={<Button size="sm" />}>OK</DialogClose>
+              </DialogFooter>
+            </>
+          ) : (
+            <>
+              <DialogHeader>
+                <DialogTitle>Start {machineName}?</DialogTitle>
+              </DialogHeader>
+              <DialogContentArea>
+                <DialogDescription>
+                  {machineName} is stopped. Start it to {verb}: it picks this up once it is running,
+                  which can take a few minutes.
+                </DialogDescription>
+                {start.error && (
+                  <p role="alert" className="text-sm text-foreground-error">
+                    {host.failureText(start.error, `Could not start ${machineName}.`)}
+                  </p>
+                )}
+              </DialogContentArea>
+              <DialogFooter>
+                <DialogClose
+                  render={<Button variant="outline" size="sm" disabled={start.isPending} />}
+                >
+                  Cancel
+                </DialogClose>
+                <Button
+                  size="sm"
+                  disabled={start.isPending || held === null}
+                  onClick={() => held !== null && start.mutate(held)}
+                >
+                  {start.isPending
+                    ? 'Starting…'
+                    : `Start and ${held === 'give' ? 'sign in' : 'recheck'}`}
+                </Button>
+              </DialogFooter>
+            </>
+          )}
+        </DialogContent>
+      </Dialog>
     </>
   );
 }

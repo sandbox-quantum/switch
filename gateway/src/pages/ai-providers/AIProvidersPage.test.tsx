@@ -353,10 +353,12 @@ describe("AIProvidersPage", () => {
     renderPage();
 
     fireEvent.click(await screen.findByRole("button", { name: "Recheck Codex on Switch Cloud" }));
-    expect(screen.getByRole("alertdialog").textContent).toContain("Switch Cloud is stopped. Start it to check Codex?");
+    expect((await screen.findByRole("dialog", { name: "Start Switch Cloud?" })).textContent).toContain(
+      "Switch Cloud is stopped. Start it to check Codex",
+    );
     expect(calls.some((call) => call.method === "POST")).toBe(false);
 
-    fireEvent.click(screen.getByRole("button", { name: "Start and continue" }));
+    fireEvent.click(screen.getByRole("button", { name: "Start and recheck" }));
     await waitFor(() =>
       expect(calls.filter((call) => call.method === "POST").map((call) => [call.path, call.body])).toEqual([
         ["/hosted-machines/m1/lifecycle", { action: "start", revision: 3 }],

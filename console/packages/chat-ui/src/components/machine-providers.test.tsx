@@ -222,19 +222,19 @@ describe('MachineProvidersTable', () => {
       />
     );
     await userEvent.click(screen.getByRole('button', { name: /^Sign in$/ }));
-    const asked = screen.getByRole('alertdialog', { name: 'Start Switch Cloud' });
-    expect(asked).toHaveTextContent('Switch Cloud is stopped. Start it to sign in Claude?');
+    const asked = await screen.findByRole('dialog', { name: 'Start Switch Cloud?' });
+    expect(asked).toHaveTextContent('Switch Cloud is stopped. Start it to sign in Claude');
     expect(screen.queryByRole('button', { name: 'the login form' })).toBeNull();
 
     await userEvent.click(within(asked).getByRole('button', { name: 'Cancel' }));
     expect(start).not.toHaveBeenCalled();
-    expect(screen.queryByRole('alertdialog')).toBeNull();
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
 
     await userEvent.click(screen.getByRole('button', { name: 'Recheck Claude on Switch Cloud' }));
-    await userEvent.click(screen.getByRole('button', { name: 'Start and continue' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Start and recheck' }));
     expect(start).toHaveBeenCalledTimes(1);
     await waitFor(() => expect(app.recheck).toHaveBeenCalledWith('claude'));
-    expect(screen.queryByRole('alertdialog')).toBeNull();
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   });
 
   it('says why Switch Cloud nobody here can start is out of reach, and asks it nothing', async () => {
@@ -248,9 +248,9 @@ describe('MachineProvidersTable', () => {
       />
     );
     await userEvent.click(screen.getByRole('button', { name: 'Recheck Claude on Switch Cloud' }));
-    expect(screen.getByRole('alert')).toHaveTextContent(
-      "Can't check Claude on Switch Cloud: an administrator stopped it."
-    );
+    expect(
+      await screen.findByRole('dialog', { name: "Switch Cloud can't be reached" })
+    ).toHaveTextContent("Switch can't check Claude on Switch Cloud: an administrator stopped it.");
     expect(app.recheck).not.toHaveBeenCalled();
   });
 });
