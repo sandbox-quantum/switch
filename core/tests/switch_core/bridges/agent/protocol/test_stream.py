@@ -555,66 +555,15 @@ async def test_a_ticket_never_covers_an_event_still_to_come(
     assert after_two is not None and after_two[OWN_EVENTS] == second
 
 
-async def test_resuming_from_a_cursor_skips_what_was_already_seen(
-    db_buffer: EventBuffer,
-) -> None:
-    registry = AgentConnectionRegistry()
-    buffer = db_buffer
-    first = await _keep(buffer, _message("seen"))
-    await _keep(buffer, _message("missed"))
-
-    conn = _open(registry, cursor=first)
-    registry.claim_room(conn, ROOM_A)
-
-    stream = event_frames(conn=conn, registry=registry, buffer=buffer, approvals=None)
-    frames = await _take(stream, 2)
-
-    assert frames[1][1]["payload"]["body"] == "missed"
-
-
-async def test_expired_cursor_produces_a_gap_event_rather_than_silence(
-    db_buffer: EventBuffer, session_factory: async_sessionmaker[AsyncSession]
-) -> None:
-    registry = AgentConnectionRegistry()
-    buffer = db_buffer
-    await _keep(buffer, _message("dropped"))
-    await age_events(session_factory, AGENT, seconds=2 * 3600)
-    await buffer.expire(TENANT_ZERO_ID)
-    await _keep(buffer, _message("kept"))
-
-    conn = _open(registry, cursor=0)
-    registry.claim_room(conn, ROOM_A)
-
-    stream = event_frames(conn=conn, registry=registry, buffer=buffer, approvals=None)
-    frames = await _take(stream, 2)
-
-    assert frames[1][0] == "gap"
-    assert "re-read" in frames[1][1]["reason"]
-
-
-async def test_events_for_rooms_the_connection_does_not_cover_are_skipped(
-    db_buffer: EventBuffer,
-) -> None:
-    registry = AgentConnectionRegistry()
-    buffer = db_buffer
-    conn = _open(registry)
-    registry.claim_room(conn, ROOM_A)
-
-    await _keep(buffer, _message("elsewhere", room=ROOM_B))
-    await _keep(buffer, _message("mine"))
-
-    stream = event_frames(conn=conn, registry=registry, buffer=buffer, approvals=None)
-    frames = await _take(stream, 2)
-
-    assert frames[1][1]["payload"]["body"] == "mine"
-
-
 async def test_a_room_claimed_while_a_batch_goes_out_is_not_sent_by_its_old_holder(
-    db_buffer: EventBuffer, session_factory: async_sessionmaker[AsyncSession]
+    monkeypatch: pytest.MonkeyPatch,
+    db_buffer: EventBuffer,
+    session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     """The stream suspends after each event it sends. A session of the same
     agent that claims the room in that moment takes the rest of the batch: the
     connection that covered the room before must not send it too."""
+    monkeypatch.setattr(stream_module, "KEEPALIVE_INTERVAL_SECONDS", 0.05)
     await seed_member(session_factory, AGENT, ROOM_A)
     registry = AgentConnectionRegistry()
     watcher = _open(
@@ -634,11 +583,8 @@ async def test_a_room_claimed_while_a_batch_goes_out_is_not_sent_by_its_old_hold
     )
     registry.claim_room(session, ROOM_A)
 
-    try:
-        after: Frame | None = await asyncio.wait_for(anext(stream), timeout=1.0)
-    except TimeoutError:
-        after = None
-    assert after is None or after is KEEPALIVE
+    assert await asyncio.wait_for(anext(stream), timeout=2.0) is KEEPALIVE
+    await stream.aclose()
     assert watcher.position[OWN_EVENTS] == await db_buffer.head(TENANT_ZERO_ID, AGENT)
 
 
@@ -861,30 +807,6 @@ async def test_events_for_uncovered_rooms_do_not_block_the_cursor(
     assert conn.cursor == last
 
 
-async def test_a_cursor_from_before_a_restart_is_reported_not_ignored(
-    db_buffer: EventBuffer,
-) -> None:
-    """A cursor ahead of everything the agent's events reach is from some other
-    history: the in-memory buffer before them, a restored database.
-
-    A client that comes back with one would otherwise sit quietly at a
-    position that no longer means anything, looking caught up while its
-    history has a hole in it.
-    """
-    registry = AgentConnectionRegistry()
-    buffer = db_buffer
-    await _keep(buffer, _message("after the restart"))
-
-    conn = _open(registry, cursor=4812)  # from a previous life
-    registry.claim_room(conn, ROOM_A)
-
-    stream = event_frames(conn=conn, registry=registry, buffer=buffer, approvals=None)
-    frames = await _take(stream, 2)
-
-    assert frames[1][0] == "gap"
-    assert "restarted" in frames[1][1]["reason"]
-
-
 async def test_stream_reports_restart_below_floor(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
@@ -894,14 +816,14 @@ async def test_stream_reports_restart_below_floor(
     the client keeps its dedupe."""
     registry = AgentConnectionRegistry()
     buffer = db_buffer_on(session_factory, sequence_base=7 << 32)
-    first = await _keep(buffer, _message("after the restart"))
+    sequences = [await _keep(buffer, _message(str(i))) for i in range(3)]
     old_cursor = (6 << 32) + 4812
 
     conn = _open(registry, cursor=old_cursor)
     registry.claim_room(conn, ROOM_A)
 
     stream = event_frames(conn=conn, registry=registry, buffer=buffer, approvals=None)
-    frames = await _take(stream, 3)
+    frames = await _take(stream, 5)
 
     kind, gap = frames[1]
     assert kind == "gap"
@@ -915,7 +837,8 @@ async def test_stream_reports_restart_below_floor(
     }
     assert gap["all_rooms"] is True
     assert "restarted" in gap["reason"]
-    assert frames[2][1]["sequence"] == first == buffer.sequence_floor
+    assert sequences[0] == buffer.sequence_floor
+    assert [frame[1]["sequence"] for frame in frames[2:]] == sequences
 
 
 class TestALapsedHeartbeatStopsDelivery:
@@ -954,25 +877,8 @@ class TestALapsedHeartbeatStopsDelivery:
         assert name == "evicted"
         assert data["code"] == "heartbeat_lapsed"
         assert "heartbeat" in data["reason"]
-
-    async def test_the_connection_is_closed_not_merely_ignored(
-        self, db_buffer: EventBuffer
-    ) -> None:
-        """Otherwise the room slot stays claimed by a connection that is gone."""
-        import time as _time
-
-        registry = AgentConnectionRegistry()
-        buffer = db_buffer
-        conn = _open(registry)
-        registry.claim_room(conn, ROOM_A)
-
-        stream = event_frames(
-            conn=conn, registry=registry, buffer=buffer, approvals=None
-        )
-        await _take(stream, 1)
-        conn.last_beat = _time.monotonic() - (HEARTBEAT_TTL_SECONDS + 1)
-        await _take(stream, 1)
-
+        # Closed, not merely ignored: otherwise the room slot stays claimed by
+        # a connection that is gone.
         assert registry.claimant_of(AGENT, ROOM_A) is None
         assert conn.closure is not None
 
@@ -1435,6 +1341,7 @@ class TestAGapNamesTheRoomsThatLostEvents:
         assert frames[1][0] == "gap"
         assert frames[1][1]["rooms"] == [ROOM_A]
         assert frames[1][1]["all_rooms"] is True
+        assert "restarted" in frames[1][1]["reason"]
 
     async def test_a_restart_says_the_loss_is_not_confined_to_them(
         self, db_buffer: EventBuffer, session_factory: async_sessionmaker[AsyncSession]
@@ -1533,6 +1440,7 @@ class TestAGapNamesTheRoomsThatLostEvents:
 
         assert frames[1][0] == "gap"
         assert frames[1][1]["all_rooms"] is False
+        assert "re-read" in frames[1][1]["reason"]
 
 
 async def test_a_delivered_event_names_no_session(db_buffer: EventBuffer) -> None:
@@ -1548,22 +1456,6 @@ async def test_a_delivered_event_names_no_session(db_buffer: EventBuffer) -> Non
 
     assert name == "message"
     assert "session_id" not in data
-
-
-async def test_new_boot_reports_gap_and_keeps_messages_when_old_cursor_is_below_head(
-    session_factory: async_sessionmaker[AsyncSession],
-) -> None:
-    registry = AgentConnectionRegistry()
-    buffer = db_buffer_on(session_factory, sequence_base=2 << 32)
-    sequences = [await _keep(buffer, _message(str(i))) for i in range(3)]
-    conn = _open(registry, cursor=(1 << 32) + 2)
-    registry.claim_room(conn, ROOM_A)
-    frames = await _take(
-        event_frames(conn=conn, registry=registry, buffer=buffer, approvals=None), 5
-    )
-    assert frames[1][0] == "gap"
-    assert frames[1][1]["resumed_at"] == 2 << 32
-    assert [frame[1]["sequence"] for frame in frames[2:]] == sequences
 
 
 async def test_each_delivered_event_counts_as_an_agent_bridge_event_out(

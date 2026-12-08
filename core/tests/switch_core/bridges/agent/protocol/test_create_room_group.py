@@ -26,33 +26,6 @@ def _bare_service() -> AgentCore:
 
 
 class TestResolveGroupName:
-    async def test_none_returns_none(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        svc = _bare_service()
-        async with session_factory() as session:
-            assert await svc._resolve_group_name(session, None) is None
-
-    async def test_resolves_unique_name(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        svc = _bare_service()
-        store = RoomGroupStore()
-        async with session_factory() as session:
-            g = await store.create(
-                session, name="Eng", description=None, color=None, parent_group_id=None
-            )
-            await session.commit()
-            assert await svc._resolve_group_name(session, "Eng") == g.id
-
-    async def test_unknown_name_raises(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        svc = _bare_service()
-        async with session_factory() as session:
-            with pytest.raises(ValueError, match="No room group named"):
-                await svc._resolve_group_name(session, "Nope")
-
     async def test_ambiguous_name_lists_paths_and_path_resolves(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:

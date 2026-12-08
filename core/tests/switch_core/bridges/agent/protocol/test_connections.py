@@ -84,21 +84,6 @@ def test_another_agent_cannot_attach_to_a_connection_id() -> None:
         _open(registry, "c1", agent_id=OTHER_AGENT)
 
 
-def test_incompatible_protocol_is_refused() -> None:
-    registry = AgentConnectionRegistry()
-    with pytest.raises(ProtocolVersionError):
-        registry.open(
-            agent_id=AGENT,
-            connection_id="c1",
-            scope="single",
-            delivery_filter="all",
-            spawn_capable=False,
-            position={OWN_EVENTS: 0},
-            declaration=ClientDeclaration(speaks=PROTOCOL_VERSION + 1),
-            expected_generation=None,
-        )
-
-
 def _open_declaring(
     registry: AgentConnectionRegistry,
     declaration: ClientDeclaration,
@@ -161,15 +146,20 @@ def test_a_client_whose_ceiling_is_below_the_server_floor_is_refused() -> None:
     assert excinfo.value.remedy == "update the Switch agent runtime"
 
 
-def test_a_client_whose_floor_is_above_the_server_ceiling_is_refused() -> None:
+@pytest.mark.parametrize(
+    "declaration",
+    [
+        ClientDeclaration(speaks=PROTOCOL_VERSION + 1, accepts=PROTOCOL_VERSION + 1),
+        ClientDeclaration(speaks=PROTOCOL_VERSION + 1),
+    ],
+    ids=["range", "speaks-only"],
+)
+def test_a_client_whose_floor_is_above_the_server_ceiling_is_refused(
+    declaration: ClientDeclaration,
+) -> None:
     registry = AgentConnectionRegistry()
     with pytest.raises(ProtocolVersionError) as excinfo:
-        _open_declaring(
-            registry,
-            ClientDeclaration(
-                speaks=PROTOCOL_VERSION + 1, accepts=PROTOCOL_VERSION + 1
-            ),
-        )
+        _open_declaring(registry, declaration)
 
     # The server is behind, so naming the runtime would send the user to
     # downgrade the side that was already right.

@@ -1,6 +1,6 @@
 # Test suite consolidation: from unit tests to properties
 
-Status: in progress. Phase 0 (measurement and tooling) is built. Phases 1 to 4 are done without the property checkers, which are still on an open branch.
+Status: in progress. Phase 0 (measurement and tooling) is built. Phases 1 to 5 are done without the property checkers, which are still on an open branch.
 
 Switch's core test suite has grown one unit test at a time. Property-based
 testing (`docs/design/property-testing-v1.md`, the `testing` skill) now checks
@@ -386,6 +386,43 @@ files in three parts.
 - **What it bought.** 120 fewer tests (5,270 to 5,150), 1,626 fewer lines,
   and about 2 minutes less CI time, almost all of it from the sleeps.
 
+## Phase 5: the agent bridge (done)
+
+Four reviewers covered the area: protocol in two halves, the top-level files
+(mostly in-room commands and the bearer middleware), and `operations/`,
+`api/` and `mcp/`.
+
+- **What went.** 52 collected tests, 78 test functions:
+  - an older block of gap and resume tests in `protocol/test_stream.py`
+    that a later class repeats with stronger checks;
+  - copy-pasted status tests;
+  - `test_connect_to_room_eviction.py` repeating the claim helper's tests
+    through `connect_to_room`;
+  - display-name escaping tests copied per command, now one parametrized
+    test per command;
+  - a bearer-middleware file whose tests the tenant-binding tests already
+    run.
+
+  One reviewer proposed deleting a public-path allowlist check because a
+  pinned set implies it. It stays, as a second guard on a security list.
+- **The parity check.** 3,202 mutants on lines a dropped test runs; the
+  dropped tests kill 923, and the remaining tests kill 922. The one missed
+  mutant was the close when a heartbeat lapses, which a planned fold moved
+  into the kept stream test; a targeted run shows it caught again. Merges
+  were left out of the parity run, since they keep every case.
+- **Tests that could not fail.** Four fixed, each proved by a planted bug:
+  - a limit clamp tested with a single row;
+  - a rename test that read back the room state it had set, which now reads
+    the roster through the core;
+  - two refusal checks written as `all(...)` over replies that could be
+    empty.
+- **Time.** Two waits were cut, about 4 seconds of test time:
+  - template tests sat out a 0.2-second poll for a client the fixture never
+    starts;
+  - a stream test waited out a 1-second timeout.
+- **What it bought.** 902 fewer lines. The area is mostly one claim per
+  test against real Postgres, so the gain is small, as in phases 1 and 3.
+
 ## Steps for each area
 
 1. Run the inventory for the area and group its tests by claim.
@@ -418,6 +455,6 @@ measured when a phase starts.
 | hosted | 43,553 | 43,083 | 247 | about 241 (247 less the dropped tests) | not measured | parity: 4 of the 1,609 mutants the dropped tests killed were missed, and the 4 tests that caught them stay; 17 tests that could not fail now run the sweep |
 | ownership | 5,512 | 5,359 | 67 | about 60 (67 less the dropped tests) | not measured | parity: 3 of the 871 mutants the dropped tests killed were missed, all caught again by a fold; 1 test that could not fail fixed |
 | bridges/collaboration | 100,033 | 98,407 | 241 | about 116 (two real 60-second sleeps patched out) | not measured | parity: 2 of the 2,169 mutants the dropped tests killed were missed, and both are caught again; 10 tests that could not fail fixed |
-| bridges/agent | 38,783 | | 151 | | | |
+| bridges/agent | 38,783 | 37,881 | 151 | about 145 (dropped tests and two waits) | not measured | parity: 1 of the 923 mutants the dropped tests killed was missed, caught again by a fold; 4 tests that could not fail fixed |
 | gateway | 80,143 | | 1,777 | | | |
 | connections | 15,230 | | 89 | | | |

@@ -176,17 +176,6 @@ async def test_asking_for_the_old_stream_is_refused_with_a_remedy(
     assert not protocol.polled
 
 
-async def test_opening_registers_the_connection(db_buffer: EventBuffer) -> None:
-    protocol = _Protocol(db_buffer)
-    conn = await _call(
-        protocol, accept="text/event-stream", connection_id="c1", scope="all"
-    )
-
-    assert protocol.connections.get("c1") is conn
-    assert conn.scope == "all"
-    assert conn.stream_attached
-
-
 async def test_streaming_without_a_connection_id_is_refused(
     db_buffer: EventBuffer,
 ) -> None:
@@ -231,27 +220,12 @@ async def test_bad_scope_or_filter_is_refused(
 async def test_an_incompatible_protocol_version_is_refused(
     db_buffer: EventBuffer,
 ) -> None:
-    protocol = _Protocol(db_buffer)
-    with pytest.raises(HTTPException) as excinfo:
-        await _call(
-            protocol,
-            accept="text/event-stream",
-            connection_id="c1",
-            protocol_version=PROTOCOL_VERSION + 1,
-        )
-
-    assert excinfo.value.status_code == 409
-    # A client ahead of the server means the server is what is behind. The
-    # original wording always blamed the runtime, which would have sent the
-    # user to downgrade the side that was already right.
-    assert excinfo.value.detail["remedy"] == "update switch-core"
-
-
-async def test_the_refusal_body_carries_both_ranges(db_buffer: EventBuffer) -> None:
     """The refused client never gets a connection_state frame.
 
     So the 409 is the only place it can learn what the server speaks, and it
-    is structured rather than a sentence to parse (CHOO-1865).
+    is structured rather than a sentence to parse (CHOO-1865). Recording
+    happens after the connection opens, so a client we refused is not one we
+    record as running.
     """
     protocol = _Protocol(db_buffer)
     with pytest.raises(HTTPException) as excinfo:
@@ -262,7 +236,12 @@ async def test_the_refusal_body_carries_both_ranges(db_buffer: EventBuffer) -> N
             protocol_version=PROTOCOL_VERSION + 1,
         )
 
+    assert excinfo.value.status_code == 409
     detail = excinfo.value.detail
+    # A client ahead of the server means the server is what is behind. The
+    # original wording always blamed the runtime, which would have sent the
+    # user to downgrade the side that was already right.
+    assert detail["remedy"] == "update switch-core"
     assert detail["contract"] == "agent-protocol"
     assert detail["server"]["speaks"] == PROTOCOL_VERSION
     assert detail["server"]["accepts"] == PROTOCOL_ACCEPTS
@@ -271,6 +250,8 @@ async def test_the_refusal_body_carries_both_ranges(db_buffer: EventBuffer) -> N
         "accepts": PROTOCOL_VERSION + 1,
     }
     assert detail["message"]
+    assert protocol.recorded == []
+    assert protocol.connections.get("c1") is None
 
 
 async def test_a_client_that_declares_nothing_connects_and_records_unknown(
@@ -321,24 +302,6 @@ async def test_a_declared_client_is_recorded_in_full(db_buffer: EventBuffer) -> 
     # Also persisted, since connections die with the process and an accepts
     # floor is raised offline against what is actually deployed.
     assert protocol.recorded == [(AGENT_ID, "c1", declared)]
-
-
-async def test_a_refused_client_is_not_recorded(db_buffer: EventBuffer) -> None:
-    """Recording happens after the connection opens.
-
-    A bookkeeping failure must never be why an agent could not connect, and a
-    client we refused is not one we are running.
-    """
-    protocol = _Protocol(db_buffer)
-    with pytest.raises(HTTPException):
-        await _call(
-            protocol,
-            accept="text/event-stream",
-            connection_id="c1",
-            protocol_version=PROTOCOL_VERSION + 1,
-        )
-
-    assert protocol.recorded == []
 
 
 async def test_an_older_client_inside_the_server_range_is_accepted(

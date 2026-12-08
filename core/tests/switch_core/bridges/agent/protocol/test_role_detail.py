@@ -169,46 +169,6 @@ class TestGetRoomRole:
         assert result["held_by"] == []
         assert result["assumable_by_me"] is True
 
-    async def test_includes_holder_presence(self) -> None:
-        role = _role("worker", False, "do the work")
-        leases = {
-            "role-worker": [
-                _lease("role-worker", "a-here", "tx-here", None),
-                _lease("role-worker", "a-elsewhere", "tx-elsewhere", None),
-            ]
-        }
-        svc = _build_service(
-            roles=[role],
-            leases=leases,
-            agents={
-                "a-here": SimpleNamespace(name="alice"),
-                "a-elsewhere": SimpleNamespace(name="bob"),
-            },
-            bindings={
-                "tx-here": ("a-here", "room-1"),
-                "tx-elsewhere": ("a-elsewhere", "room-2"),
-            },
-            rooms={
-                "room-1": _room("room-1", "This Room"),
-                "room-2": _room("room-2", "Other Room"),
-            },
-            members={"room-1": ["viewer"]},
-        )
-
-        result = await svc.get_room_role("viewer", "room-1", "worker")
-
-        by_name = {h["name"]: h for h in result["held_by"]}
-        assert by_name["alice"] == {
-            "name": "alice",
-            "present_here": True,
-            "session_room": None,
-        }
-        assert by_name["bob"] == {
-            "name": "bob",
-            "present_here": False,
-            "session_room": "Other Room",
-        }
-
     async def test_unknown_role_raises(self) -> None:
         svc = _build_service(
             roles=[_role("manager", True, "coordinate")],

@@ -288,17 +288,17 @@ class TestRenameCommand:
         assert "Renamed `notes-taker`" in world.replies[0]
         assert "Meeting Scribe" in world.replies[0]
 
-    async def test_a_given_display_name_is_used_as_written(self, world: _World) -> None:
-        await _rename(
-            world, '@notes-taker meeting-scribe "The Scribe"', world.owner_chat
-        )
-
-        assert world.core.renamed[0]["display_name"] == "The Scribe"
-
-    async def test_an_unquoted_display_name_with_spaces_works(
-        self, world: _World
+    @pytest.mark.parametrize(
+        "args",
+        [
+            pytest.param('@notes-taker meeting-scribe "The Scribe"', id="quoted"),
+            pytest.param("@notes-taker meeting-scribe The Scribe", id="unquoted"),
+        ],
+    )
+    async def test_a_given_display_name_is_used_as_written(
+        self, world: _World, args: str
     ) -> None:
-        await _rename(world, "@notes-taker meeting-scribe The Scribe", world.owner_chat)
+        await _rename(world, args, world.owner_chat)
 
         assert world.core.renamed[0]["display_name"] == "The Scribe"
 
@@ -431,6 +431,7 @@ class TestDeleteCommand:
         await _delete(world, "@notes-taker confirm", world.stranger_chat)
 
         assert world.core.deleted == []
+        assert len(world.replies) == 2
         assert all("Only the agent's owner" in reply for reply in world.replies)
 
     async def test_a_failed_clean_up_is_reported(self, world: _World) -> None:
@@ -594,6 +595,7 @@ class TestConsoleChatUsers:
         await _delete(world, "notes-taker confirm", world.stranger_console)
 
         assert world.core.deleted == []
+        assert len(world.replies) == 2
         assert all("Only the agent's owner" in reply for reply in world.replies)
 
 

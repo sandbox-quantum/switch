@@ -87,16 +87,6 @@ async def test_sequence_numbers_are_monotonic_per_agent(db_buffer: EventBuffer) 
     assert await buf.head(TENANT_ZERO_ID, AGENT) == 3
 
 
-async def test_reading_does_not_consume(db_buffer: EventBuffer) -> None:
-    buf = db_buffer
-    await _keep(buf, _message("one"))
-
-    assert _bodies(await buf.read_from(TENANT_ZERO_ID, AGENT, 0)) == ["one"]
-    # The same event is still there for a second, independent reader — this is
-    # what removes the need for DISABLE_POLL.
-    assert _bodies(await buf.read_from(TENANT_ZERO_ID, AGENT, 0)) == ["one"]
-
-
 async def test_resume_returns_only_events_after_the_cursor(
     db_buffer: EventBuffer,
 ) -> None:
@@ -106,24 +96,6 @@ async def test_resume_returns_only_events_after_the_cursor(
 
     assert _bodies(await buf.read_from(TENANT_ZERO_ID, AGENT, 1)) == ["two", "three"]
     assert _bodies(await buf.read_from(TENANT_ZERO_ID, AGENT, 3)) == []
-
-
-async def test_events_missed_while_disconnected_are_replayed_on_resume(
-    db_buffer: EventBuffer,
-) -> None:
-    buf = db_buffer
-    await _keep(buf, _message("before"))
-    seen = await buf.read_from(TENANT_ZERO_ID, AGENT, 0)
-    cursor = seen[-1].seq
-
-    # Client is gone; events keep arriving.
-    await _keep(buf, _message("during-1"))
-    await _keep(buf, _message("during-2"))
-
-    assert _bodies(await buf.read_from(TENANT_ZERO_ID, AGENT, cursor)) == [
-        "during-1",
-        "during-2",
-    ]
 
 
 async def test_room_and_notifiable_filters_are_independent(
@@ -204,22 +176,6 @@ async def test_retention_window_expires_events_and_flags_a_gap(
     assert await buf.expire(TENANT_ZERO_ID) == 1
 
     assert _bodies(await buf.read_from(TENANT_ZERO_ID, AGENT, 1)) == ["new"]
-    with pytest.raises(CursorExpiredError):
-        await buf.read_from(TENANT_ZERO_ID, AGENT, 0)
-
-
-async def test_a_quiet_agent_stops_serving_an_event_when_its_window_ends(
-    session_factory: async_sessionmaker[AsyncSession],
-) -> None:
-    """Expiry sweeps the tenant rather than riding on an append, so an agent
-    nothing else is queued for loses its old events all the same."""
-    buf = db_buffer_on(session_factory, retention_seconds=60)
-    await _keep(buf, _message("only"))
-    await age_events(session_factory, AGENT, seconds=61)
-
-    await buf.expire(TENANT_ZERO_ID)
-
-    assert await buf.read_from(TENANT_ZERO_ID, AGENT, 1) == []
     with pytest.raises(CursorExpiredError):
         await buf.read_from(TENANT_ZERO_ID, AGENT, 0)
 

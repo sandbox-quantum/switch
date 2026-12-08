@@ -3,6 +3,8 @@ from __future__ import annotations
 import re
 from types import SimpleNamespace
 
+import pytest
+
 from switch_core.bridges.agent.commands import (
     COMMANDS_BY_NAME,
     _format_status_lines,
@@ -117,23 +119,24 @@ class TestFormatStatusLinesDisplayNames:
         assert "**switchdev (AI agent)** — live" in out
         assert "(`switchdev`)" not in out
 
-    def test_a_display_name_cannot_ping_the_channel(self) -> None:
-        agents = [_agent("a", "switchdev", "always_on", display_name="@everyone")]
+    @pytest.mark.parametrize(
+        ("display_name", "forbidden"),
+        [
+            pytest.param("@everyone", _MENTION, id="ping-the-channel"),
+            pytest.param(
+                "[click here](https://example.invalid)",
+                re.compile(re.escape("](https://example.invalid)")),
+                id="forge-a-link",
+            ),
+        ],
+    )
+    def test_a_display_name_is_defused(
+        self, display_name: str, forbidden: re.Pattern[str]
+    ) -> None:
+        agents = [_agent("a", "switchdev", "always_on", display_name=display_name)]
         out = _format_status_lines(agents, {"a": AgentStatus.LIVE}, {})
-        assert _MENTION.search(out) is None
+        assert forbidden.search(out) is None
         assert "switchdev" in out
-
-    def test_a_display_name_cannot_forge_a_link(self) -> None:
-        agents = [
-            _agent(
-                "a",
-                "switchdev",
-                "always_on",
-                display_name="[click here](https://example.invalid)",
-            )
-        ]
-        out = _format_status_lines(agents, {"a": AgentStatus.LIVE}, {})
-        assert "](https://example.invalid)" not in out
 
     def test_order_follows_the_displayed_label(self) -> None:
         # Sorted by identifier this reads zeta, alpha; the reader sees the

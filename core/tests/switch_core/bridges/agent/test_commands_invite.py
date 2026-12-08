@@ -116,24 +116,13 @@ class TestInviteCommand:
         )
         assert added == [("room-1", ["claude-code.alice"])]
         assert len(posted) == 1
-        assert "claude-code.alice" in posted[0]
-        assert "Added" in posted[0]
+        assert posted[0] == "Added **claude-code.alice (AI agent)** to this room."
 
     async def test_unknown_agent_is_reported(self) -> None:
         client, posted, added = _build_client(registry={}, room_agent_ids=[])
         await _cmd_invite(client, _Room(room_id="!m:x"), _event("@nobody"), False)
         assert added == []
         assert "No agent named" in posted[0]
-
-    async def test_agent_already_in_room(self) -> None:
-        client, posted, added = _build_client(
-            registry={"claude-code.alice": _ALICE}, room_agent_ids=["a1"]
-        )
-        await _cmd_invite(
-            client, _Room(room_id="!m:x"), _event("@claude-code.alice"), False
-        )
-        assert added == []
-        assert "already in this room" in posted[0]
 
     async def test_missing_target_shows_usage(self) -> None:
         client, posted, added = _build_client(registry={}, room_agent_ids=[])
@@ -228,24 +217,15 @@ class TestInviteCommandDisplayNames:
 
     async def test_already_present_notice_names_the_agent(self) -> None:
         agent = _agent("a1", "switchdev", "Switch Dev")
-        client, posted, _added = _build_client(
+        client, posted, added = _build_client(
             registry={"switchdev": agent}, room_agent_ids=["a1"]
         )
         await _cmd_invite(client, _Room(room_id="!m:x"), _event("@switchdev"), False)
+        assert added == []
         assert (
             "**Switch Dev (AI agent) (`switchdev`)** is already in this room."
             == posted[0]
         )
-
-    async def test_no_display_name_names_the_identifier_once(self) -> None:
-        client, posted, _added = _build_client(
-            registry={"claude-code.alice": _ALICE}, room_agent_ids=[]
-        )
-        await _cmd_invite(
-            client, _Room(room_id="!m:x"), _event("@claude-code.alice"), False
-        )
-        assert "Added **claude-code.alice (AI agent)** to this room." == posted[0]
-        assert "(`claude-code.alice`)" not in posted[0]
 
     async def test_display_name_cannot_ping_the_channel(self) -> None:
         agent = _agent("a1", "switchdev", "@everyone")

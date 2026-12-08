@@ -217,13 +217,6 @@ class TestUpdateRoomAliases:
         with pytest.raises(RoomPermissionError, match="agent's own owner"):
             await svc.update_room("a1", "room-1", aliases={"moderator": "mod"})
 
-    async def test_set_alias_via_update_room(self) -> None:
-        svc = _build_service(agent_ids=["a1", "a2"], agents=_AGENTS)
-        detail = await svc.update_room(
-            "a1", "room-1", aliases={"claude-code.alice": "boss"}
-        )
-        assert detail.aliases == {"claude-code.alice": "boss"}
-
     async def test_clear_alias_with_empty_string(self) -> None:
         svc = _build_service(
             agent_ids=["a1", "a2"], agents=_AGENTS, aliases={"a1": "boss"}

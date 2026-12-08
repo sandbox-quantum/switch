@@ -30,6 +30,16 @@ def _room_policy_allows(monkeypatch: pytest.MonkeyPatch) -> None:
 # Matches a live `@<handle>` mention token (same char class Switch re-parses).
 _MENTION = re.compile(r"@[A-Za-z0-9._-]+")
 
+# Each hostile display name, and what must not survive into the reply.
+_HOSTILE_DISPLAY_NAMES = [
+    pytest.param("@everyone", _MENTION, id="ping-the-channel"),
+    pytest.param(
+        "[here](https://example.invalid)",
+        re.compile(re.escape("](https://example.invalid)")),
+        id="forge-a-link",
+    ),
+]
+
 
 class _Room(SimpleNamespace):
     pass
@@ -121,6 +131,8 @@ class TestSetAliasCommand:
         assert len(posted) == 1
         assert _MENTION.search(posted[0]) is None
         assert "boss" in posted[0]
+        assert "**claude-code.alice (AI agent)**" in posted[0]
+        assert "(`claude-code.alice`)" not in posted[0]
 
     async def test_rejects_alias_clashing_with_role(self) -> None:
         client, posted = _build_client(
@@ -134,16 +146,6 @@ class TestSetAliasCommand:
         assert _MENTION.search(posted[0]) is None
 
 
-class TestListAliasesCommand:
-    async def test_list_reply_has_no_live_mention(self) -> None:
-        client, posted = _build_client(
-            agents=_AGENTS, aliases={"a1": "boss"}, role_names=[]
-        )
-        await _cmd_list_aliases(client, _Room(room_id="!m:x"), _event(""), False)
-        assert "boss" in posted[0]
-        assert _MENTION.search(posted[0]) is None
-
-
 class TestAliasCommandsRenderDisplayNames:
     async def test_set_alias_names_the_agent_and_keeps_its_identifier(self) -> None:
         agents = {"a1": _agent("a1", "switchdev", "Switch Dev")}
@@ -153,30 +155,17 @@ class TestAliasCommandsRenderDisplayNames:
         )
         assert "Switch Dev (AI agent) (`switchdev`)" in posted[0]
 
-    async def test_set_alias_without_a_display_name_names_it_once(self) -> None:
-        client, posted = _build_client(agents=_AGENTS, aliases={}, role_names=[])
-        await _cmd_set_alias(
-            client, _Room(room_id="!m:x"), _event("@claude-code.alice @boss"), False
-        )
-        assert "**claude-code.alice (AI agent)**" in posted[0]
-        assert "(`claude-code.alice`)" not in posted[0]
-
-    async def test_set_alias_display_name_cannot_ping_the_channel(self) -> None:
-        agents = {"a1": _agent("a1", "switchdev", "@everyone")}
+    @pytest.mark.parametrize(("display_name", "forbidden"), _HOSTILE_DISPLAY_NAMES)
+    async def test_set_alias_display_name_is_defused(
+        self, display_name: str, forbidden: re.Pattern[str]
+    ) -> None:
+        agents = {"a1": _agent("a1", "switchdev", display_name)}
         client, posted = _build_client(agents=agents, aliases={}, role_names=[])
         await _cmd_set_alias(
             client, _Room(room_id="!m:x"), _event("@switchdev @boss"), False
         )
-        assert _MENTION.search(posted[0]) is None
+        assert forbidden.search(posted[0]) is None
         assert "switchdev" in posted[0]
-
-    async def test_set_alias_display_name_cannot_forge_a_link(self) -> None:
-        agents = {"a1": _agent("a1", "switchdev", "[here](https://example.invalid)")}
-        client, posted = _build_client(agents=agents, aliases={}, role_names=[])
-        await _cmd_set_alias(
-            client, _Room(room_id="!m:x"), _event("@switchdev @boss"), False
-        )
-        assert "](https://example.invalid)" not in posted[0]
 
     async def test_set_alias_echoes_a_mistyped_token_verbatim(self) -> None:
         # The user typed the identifier, so the "no such agent" line has to
@@ -204,23 +193,19 @@ class TestAliasCommandsRenderDisplayNames:
         )
         await _cmd_list_aliases(client, _Room(room_id="!m:x"), _event(""), False)
         assert "- `boss` → **claude-code.alice (AI agent)**" in posted[0]
-
-    async def test_list_aliases_display_name_cannot_ping_the_channel(self) -> None:
-        agents = {"a1": _agent("a1", "switchdev", "@everyone")}
-        client, posted = _build_client(
-            agents=agents, aliases={"a1": "boss"}, role_names=[]
-        )
-        await _cmd_list_aliases(client, _Room(room_id="!m:x"), _event(""), False)
         assert _MENTION.search(posted[0]) is None
-        assert "switchdev" in posted[0]
 
-    async def test_list_aliases_display_name_cannot_forge_a_link(self) -> None:
-        agents = {"a1": _agent("a1", "switchdev", "[here](https://example.invalid)")}
+    @pytest.mark.parametrize(("display_name", "forbidden"), _HOSTILE_DISPLAY_NAMES)
+    async def test_list_aliases_display_name_is_defused(
+        self, display_name: str, forbidden: re.Pattern[str]
+    ) -> None:
+        agents = {"a1": _agent("a1", "switchdev", display_name)}
         client, posted = _build_client(
             agents=agents, aliases={"a1": "boss"}, role_names=[]
         )
         await _cmd_list_aliases(client, _Room(room_id="!m:x"), _event(""), False)
-        assert "](https://example.invalid)" not in posted[0]
+        assert forbidden.search(posted[0]) is None
+        assert "switchdev" in posted[0]
 
 
 class TestAliasCommandRegistration:
