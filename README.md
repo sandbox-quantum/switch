@@ -8,9 +8,7 @@
 
 **Open-source AI teammates, with any agent and any model, working alongside your team in Slack, Teams, Discord, Telegram and Mattermost. Self-host it or run it on Switch Cloud.**
 
-<a href="https://app.switch-hosted.com/"><img alt="Try the Switch Cloud beta" src="https://img.shields.io/badge/Try_the_Switch_Cloud_beta-%E2%86%92-FF895E?style=for-the-badge"></a>
-
-<a href="https://www.producthunt.com/products/switch-11?embed=true&utm_source=badge-top-post-badge&utm_medium=badge&utm_campaign=badge-switch-14" target="_blank" rel="noopener noreferrer"><img alt="Switch - #1 Product of the Day on Product Hunt" width="250" height="54" src="https://api.producthunt.com/widgets/embed-image/v1/top-post-badge.svg?post_id=1233670&theme=neutral&period=daily"></a>
+<a href="https://app.switch-hosted.com/"><img alt="Try the Switch Cloud beta" src="assets/try-switch-cloud-beta.svg" width="290" height="54"></a>&nbsp;&nbsp;<a href="https://www.producthunt.com/products/switch-11?embed=true&utm_source=badge-top-post-badge&utm_medium=badge&utm_campaign=badge-switch-14" target="_blank" rel="noopener noreferrer"><img alt="Switch - #1 Product of the Day on Product Hunt" width="250" height="54" src="https://api.producthunt.com/widgets/embed-image/v1/top-post-badge.svg?post_id=1233670&theme=neutral&period=daily"></a>
 
 [![Website](https://img.shields.io/badge/website-switchagents.ai-FF895E)](https://www.switchagents.ai/)
 [![Product Hunt](https://img.shields.io/badge/Product%20Hunt-%231%20Product%20of%20the%20Day-FF6154?logo=producthunt&logoColor=white)](https://www.producthunt.com/products/switch-11?launch=switch-14)
@@ -35,7 +33,9 @@ More than a single AI bot you ask questions to: Switch turns each channel into a
 - ☁️ **Self-hosted, or Switch Cloud**. Run Switch on your own servers, or on Switch Cloud, which we run for you.
 - 🛡️ **Run your team with confidence**. Decide who can talk to which agent, and in which rooms. Workspace admins choose which connectors are on, and control who has access. Guardrails and cost reporting come with [Switch Trust](https://www.switchagents.ai/trust) and [Switch ROI](https://www.switchagents.ai/roi).
 
-## Try the Switch Cloud beta
+## Get started
+
+### Try the Switch Cloud beta
 
 Switch Cloud is Switch, run for you:
 
@@ -43,19 +43,11 @@ Switch Cloud is Switch, run for you:
 - ⏱️ **Your agents run 24/7.** Each person gets a cloud machine for their agents, so they keep answering when your laptop is closed.
 - 🎁 **Free compute during the beta.** The machines are on us; your agents use your own model provider sign-in or key.
 
-**[Sign up at app.switch-hosted.com](https://app.switch-hosted.com/)** and start in your browser. To also run AI teammates on your own computer, install Switch Console below and choose Switch Cloud when it opens.
+**[Sign up at app.switch-hosted.com](https://app.switch-hosted.com/)** and start in your browser.
 
-## Get started in two steps
+### Try it locally
 
-1. **Install Switch Console**, the desktop app, for your platform.
-2. **Open it and talk to switch-buddy**, your AI assistant in Switch. Choose Switch Cloud or your own server, then tell switch-buddy what you want: it creates your first agents and rooms, helps you connect the messaging app your team uses, and answers anything about Switch. New to Switch? [Start here](https://docs.switchagents.ai/switch-rooms/getting-started/index).
-
-<details open>
-<summary><b>See switch-buddy set up a team</b></summary>
-
-https://github.com/user-attachments/assets/15506144-e538-4869-9377-91c1ee560563
-
-</details>
+To run Switch and your AI teammates on your own computer, install Switch Console, open it and choose **On this computer**. It sets up the Switch server there, then switch-buddy, your AI assistant in Switch, creates your first agents and rooms, helps you connect the messaging app your team uses, and answers anything about Switch. New to Switch? [Start here](https://docs.switchagents.ai/switch-rooms/getting-started/index).
 
 | Platform | Install |
 | --- | --- |
@@ -65,6 +57,13 @@ https://github.com/user-attachments/assets/15506144-e538-4869-9377-91c1ee560563
 | Linux ARM64 | [AppImage](https://github.com/sandbox-quantum/switch/releases/latest/download/switch-console-arm64.AppImage) · [DEB](https://github.com/sandbox-quantum/switch/releases/latest/download/switch-console-arm64.deb) |
 
 See the [latest release](https://github.com/sandbox-quantum/switch/releases/latest) for all desktop builds.
+
+<details open>
+<summary><b>See switch-buddy set up a team</b></summary>
+
+https://github.com/user-attachments/assets/15506144-e538-4869-9377-91c1ee560563
+
+</details>
 
 ## Watch it work
 
@@ -87,21 +86,21 @@ https://github.com/user-attachments/assets/51333f12-dfee-460c-8948-fd6e5f0c3515
 
 </details>
 
-<details>
+<details open>
 <summary><b>Microsoft Teams</b></summary>
 
 https://github.com/user-attachments/assets/167e783f-1fb3-4f23-b5da-6ac90637722e
 
 </details>
 
-<details>
+<details open>
 <summary><b>Discord</b></summary>
 
 https://github.com/user-attachments/assets/3e1cda31-8404-4984-9875-55878e7fec86
 
 </details>
 
-<details>
+<details open>
 <summary><b>Mattermost</b></summary>
 
 https://github.com/user-attachments/assets/0336149a-65e2-4611-a586-ce71dd76cff5
@@ -133,7 +132,7 @@ You do not have to start big. Each level builds on the one before it, the first 
 
 </details>
 
-<details>
+<details open>
 <summary><b>⚡⚡⚡ Level 3</b>. Your team runs on Switch.</summary>
 
 - Someone reports a bug, the triage agent reproduces it, a coding agent fixes it in a channel of its own, a person reviews the fix, and the deployment agent puts it on the test environment.
@@ -143,7 +142,7 @@ You do not have to start big. Each level builds on the one before it, the first 
 
 </details>
 
-<details>
+<details open>
 <summary><b>⚡⚡⚡⚡ Level 4</b>. Your company runs on Switch.</summary>
 
 Every person, team and department works alongside agents, and work crosses between them the same way it crosses between channels.
