@@ -1344,7 +1344,10 @@ class AgentRecipient:
 
     async def untagged_reach(self, session: AsyncSession) -> UntaggedReach:
         """How a message that tags nobody reaches the agent in this shared
-        room now (`delivery/conversation.py`)."""
+        room now (`delivery/conversation.py`). A direct room is not asked: its
+        greeting says nothing about tagging (`greet`)."""
+        if self._meta.channel_type == "direct":
+            return UntaggedReach.EVERY_MESSAGE
         return await untagged_reach(
             session,
             self._room_store,

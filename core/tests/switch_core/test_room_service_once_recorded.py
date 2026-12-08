@@ -187,3 +187,28 @@ async def test_it_does_not_run_for_an_agent_already_in_the_room(
 
     assert added == 0
     assert steps == []
+
+
+async def test_the_agent_is_invited_even_when_saying_so_fails(
+    session_factory: SessionFactory,
+) -> None:
+    """A recorded agent left uninvited could not be added again: a retry
+    finds it already in the room."""
+    room_id, agent = await _room_and_agent(session_factory)
+    steps: list[str] = []
+
+    async def once_recorded() -> None:
+        raise RuntimeError("the room line could not be posted")
+
+    service = _room_service(
+        session_factory,
+        room_store=RoomStore(),
+        clients=_Clients(agent, "@helper:test"),
+        steps=steps,
+    )
+    added = await service.add_agents_to_room(
+        room_id, agent_ids=[agent.id], once_recorded=once_recorded
+    )
+
+    assert added == 1
+    assert steps == ["invite @helper:test"]

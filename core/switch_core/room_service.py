@@ -2181,7 +2181,18 @@ class RoomService:
                 await session.commit()
 
             if inserted and once_recorded is not None:
-                await once_recorded()
+                # Best effort, as the room's other notices are: the agent is
+                # recorded, so it is invited whether or not this was said.
+                try:
+                    await once_recorded()
+                except Exception:
+                    logger.warning(
+                        "Could not say agents %s were added to room %s; "
+                        "inviting them anyway",
+                        new_agent_ids,
+                        room.id,
+                        exc_info=True,
+                    )
             await self._invite_clients(room.transport_room_id, agent_clients)
 
             async with self._session_factory() as session:
