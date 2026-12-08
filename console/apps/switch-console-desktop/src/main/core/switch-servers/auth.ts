@@ -873,6 +873,17 @@ function originOf(url: string): string | null {
   }
 }
 
+function isServerCookie(
+  cookie: { domain?: string; hostOnly?: boolean },
+  serverUrl: string
+): boolean {
+  if (!cookie.domain) return true;
+  const host = new URL(serverUrl).hostname.toLowerCase();
+  const domain = cookie.domain.toLowerCase().replace(/^\./, '');
+  if (!domain) return false;
+  return cookie.hostOnly ? host === domain : host === domain || host.endsWith(`.${domain}`);
+}
+
 /** Keep the host a sign-in was followed to as the server's dashboard address.
  * Signed in either way, so a failure to record it is only noted. */
 async function keepCallbackHost(server: SwitchServer, callbackOrigin: string): Promise<void> {
@@ -948,9 +959,11 @@ async function oidcWindowLogin(
     // itself, failure included, rather than leaving the window to time out.
     const tryCapture = async () => {
       if (settled) return;
+      const url = callbackOrigin ?? startUrl;
       let jwt: string | undefined;
       try {
-        jwt = (await ses.cookies.get({ name: SWITCH_AUTH_COOKIE }))[0]?.value;
+        const cookies = await ses.cookies.get({ url, name: SWITCH_AUTH_COOKIE });
+        jwt = cookies.find((cookie) => isServerCookie(cookie, url))?.value;
       } catch (cause) {
         finish(
           err({
