@@ -52,6 +52,12 @@ version of their own to them without also giving them a release of their own.
 
 ### [Unreleased]
 
+### [0.33.2] - 2026-12-08
+
+#### Changed
+- **Chats list only your own agents.** The Chats surface no longer shows other
+  people's agents, matching the private-scoping of rooms and devices.
+
 ### [0.33.1] - 2026-12-08
 
 #### Added
