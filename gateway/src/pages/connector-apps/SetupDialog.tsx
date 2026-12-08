@@ -11,6 +11,7 @@ import {
   Drawer,
   FormControlLabel,
   IconButton,
+  Link,
   Radio,
   RadioGroup,
   Stack,
@@ -386,18 +387,16 @@ export default function SetupDialog({
                       </Typography>
                     )}
                     {instruction.link && (
-                      <Box>
-                        <Button
-                          variant="outlined"
-                          size="small"
-                          href={instruction.link.href}
-                          target="_blank"
-                          rel="noreferrer"
-                          endIcon={<ExternalLink size="0.9em" aria-hidden="true" />}
-                        >
-                          {instruction.link.label}
-                        </Button>
-                      </Box>
+                      <Link
+                        href={instruction.link.href}
+                        target="_blank"
+                        rel="noreferrer"
+                        variant="body2"
+                        sx={{ display: "inline-flex", alignItems: "center", gap: 0.5, alignSelf: "flex-start" }}
+                      >
+                        {instruction.link.label}
+                        <ExternalLink size="0.9em" aria-hidden="true" />
+                      </Link>
                     )}
                     {instruction.items.length > 0 && (
                       <Box component="ul" sx={{ pl: 2.5, my: 0 }}>
@@ -494,7 +493,7 @@ export default function SetupDialog({
           )}
         </Stack>
       </DialogContent>
-      <DialogActions>
+      <DialogActions sx={{ borderTop: "1px solid var(--sw-border)" }}>
         <Button onClick={onClose} disabled={busy}>
           Cancel
         </Button>

@@ -394,21 +394,19 @@ export function ConnectorAppSetupDialog({
                 >
                   {instruction.title && <p className="text-foreground-muted">{instruction.text}</p>}
                   {instruction.link && (
-                    <div>
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        onClick={() =>
-                          void openExternalUrl(
-                            instruction.link!.href,
-                            `Could not open ${instruction.link!.label}`
-                          )
-                        }
-                      >
-                        {instruction.link.label}
-                        <ExternalLink className="size-3" />
-                      </Button>
-                    </div>
+                    <button
+                      type="button"
+                      className="flex items-center gap-1 text-foreground underline underline-offset-2"
+                      onClick={() =>
+                        void openExternalUrl(
+                          instruction.link!.href,
+                          `Could not open ${instruction.link!.label}`
+                        )
+                      }
+                    >
+                      {instruction.link.label}
+                      <ExternalLink className="size-3" />
+                    </button>
                   )}
                   {instruction.items.length > 0 && (
                     <ul className="list-disc space-y-0.5 pl-5 font-mono text-xs">
