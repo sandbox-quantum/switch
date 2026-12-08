@@ -74,7 +74,7 @@ const ASANA = "asana";
 
 export function vendorName(app: Pick<ConnectorApp, "slug" | "kind" | "name">): string {
   if (app.kind === "github_app") return "GitHub";
-  if (app.slug === GOOGLE) return "Google";
+  if (app.slug === GOOGLE || app.slug === BIGQUERY) return "Google";
   return app.name;
 }
 
@@ -283,7 +283,7 @@ export function readOnlySentence(app: Pick<ConnectorApp, "read_only" | "lacks_wr
 
 /** Google's choice of who may connect; it changes only the instructions. */
 export function asksWhoConnects(app: Pick<ConnectorApp, "slug">): boolean {
-  return app.slug === GOOGLE;
+  return app.slug === GOOGLE || app.slug === BIGQUERY;
 }
 
 /** Whether step 1 offers to turn its Setup steps into links to the person's own org. */
@@ -327,7 +327,9 @@ export function audienceStep(audience: Audience, allOfDrive: boolean): Instructi
 
 /** Step 1's heading: what is made at the vendor. */
 export function createStepTitle(app: Pick<ConnectorApp, "slug" | "name" | "kind">): string {
-  return app.slug === GOOGLE ? "Create an OAuth app" : `Create the app at ${vendorName(app)}`;
+  return app.slug === GOOGLE || app.slug === BIGQUERY
+    ? "Create an OAuth app"
+    : `Create the app at ${vendorName(app)}`;
 }
 
 const GOOGLE_CLOUD = "https://console.cloud.google.com";
@@ -478,32 +480,49 @@ export function setupInstructions(
   if (app.slug === BIGQUERY)
     return [
       {
-        text: "In Google Cloud, create a project for Switch, or pick one. The BigQuery API is on in a new project.",
+        title: "Select a Google Cloud project",
+        text:
+          audience === "internal"
+            ? "Create or select a project under your organization. The BigQuery API is on in a new project."
+            : "Create or select a project. The BigQuery API is on in a new project.",
         copy: [],
-        link: { label: "Create a project", href: `${GOOGLE_CLOUD}/projectcreate` },
-        items: [], fields: [],
+        link: { label: "Open Google Cloud", href: `${GOOGLE_CLOUD}/home/dashboard` },
+        items: [],
+        fields: [],
       },
       {
-        text: "In Google Auth Platform, under Branding, enter an app name people will recognise and a support email. Under Audience, choose who can sign in: Internal for your organization only, or External with each person added as a test user until the app is published. Until then, Google ends each sign-in after 7 days. Internal is offered only when the project belongs to your Google Workspace organization.",
+        title: "Configure branding",
+        text: "Enter an app name and support email.",
         copy: [],
         link: { label: "Open Branding", href: `${GOOGLE_CLOUD}/auth/branding` },
-        items: [], fields: [],
+        items: [],
+        fields: [],
       },
+      audienceStep(audience, false),
       {
-        text: "Under Clients, create a client of type Web application.",
+        title: "Create an OAuth client",
+        text: "Select Web application as the application type.",
         copy: [],
         link: { label: "Open Clients", href: `${GOOGLE_CLOUD}/auth/clients` },
-        items: [], fields: [],
+        items: [],
+        fields: [],
       },
-      redirectStep(
-        "Under Authorized redirect URIs, add each of these, create the client, and copy its Client ID and Client secret:",
-        app.redirect_uris,
-      ),
       {
+        title: "Add the redirect URIs",
+        text: "Paste each of these under Authorized redirect URIs.",
+        after: "Create the client and save its Client ID and Client secret.",
+        copy: app.redirect_uris,
+        link: null,
+        items: [],
+        fields: [],
+      },
+      {
+        title: "Give people BigQuery roles",
         text: "Give each person who connects the roles BigQuery MCP Tool User, BigQuery Job User and BigQuery Data Viewer on the project, or more where agents should change data.",
         copy: [],
         link: null,
-        items: [], fields: [],
+        items: [],
+        fields: [],
       },
     ];
   if (app.slug === AIRTABLE)

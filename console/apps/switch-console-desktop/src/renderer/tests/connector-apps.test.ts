@@ -653,16 +653,28 @@ const BIGQUERY = app({
 describe('BigQuery', () => {
   it('walks Google Cloud and Google Auth Platform, with every redirect URI', () => {
     const steps = setupInstructions(BIGQUERY, 'internal', PUBLIC_URL);
+    expect(steps.map((s) => s.title)).toEqual([
+      'Select a Google Cloud project',
+      'Configure branding',
+      'Set the audience',
+      'Create an OAuth client',
+      'Add the redirect URIs',
+      'Give people BigQuery roles',
+    ]);
     expect(steps.map((s) => s.link?.href ?? null)).toEqual([
-      'https://console.cloud.google.com/projectcreate',
+      'https://console.cloud.google.com/home/dashboard',
       'https://console.cloud.google.com/auth/branding',
+      'https://console.cloud.google.com/auth/audience',
       'https://console.cloud.google.com/auth/clients',
       null,
       null,
     ]);
     expect(steps.flatMap((s) => s.copy)).toEqual([...LOOPBACK_REDIRECTS, BIGQUERY_CALLBACK]);
-    expect(steps.map((s) => s.text).join(' ')).toMatch(/type Web application/);
-    expect(steps[1]!.text).toMatch(/ends each sign-in after 7 days/);
+    expect(steps[3]!.text).toMatch(/Web application/);
+    expect(steps[2]!.after).toMatch(/Greyed out\?/);
+    expect(setupInstructions(BIGQUERY, 'external', PUBLIC_URL)[2]!.after).toMatch(
+      /reconnect every 7 days/
+    );
     expect(steps.at(-1)!.text).toMatch(
       /BigQuery MCP Tool User, BigQuery Job User and BigQuery Data Viewer/
     );
