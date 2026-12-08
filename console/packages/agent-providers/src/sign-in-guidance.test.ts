@@ -15,14 +15,14 @@ describe('startFailure', () => {
     const { message, signedOut } = startFailure(codexSignedOut, codex, false);
     expect(signedOut).toBe(true);
     expect(message).toBe(
-      `Codex isn't signed in on the computer I run on. Sign in from Settings → AI providers in Switch Console (${AI_PROVIDERS_LINK}), or run \`codex login\` on that computer.`
+      `Codex isn't signed in on the computer I run on. Sign it in from Settings → [AI providers](${AI_PROVIDERS_LINK}), or run \`codex login\` on that computer.`
     );
   });
 
   it('on Switch Cloud, never offers a command nobody can run there', () => {
     const { message } = startFailure(codexSignedOut, codex, true);
     expect(message).toBe(
-      "Codex isn't signed in on Switch Cloud. Sign in from Settings → AI providers in Switch Console."
+      `Codex isn't signed in on Switch Cloud. Sign it in from Settings → [AI providers](${AI_PROVIDERS_LINK}).`
     );
   });
 

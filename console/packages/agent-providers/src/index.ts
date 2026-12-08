@@ -255,6 +255,7 @@ export {
 export { verifyClaudeSignIn } from './claude/sign-in';
 export {
   AI_PROVIDERS_LINK,
+  AI_PROVIDERS_PAGE,
   notSignedInForRoom,
   notSignedInOnCloud,
   providerName,

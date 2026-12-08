@@ -666,7 +666,7 @@ describe('ProviderStatuses with logins given to the machine', () => {
         models: [],
       };
       expect((await buildBox(runtime).check('claude')).auth_problem).toBe(
-        'Sign in from Settings → AI providers in Switch Console.'
+        'Sign in from Settings → AI providers.'
       );
       expect((await build(runtime).check('claude')).auth_problem).not.toContain('Switch Console');
     });

@@ -8,11 +8,11 @@ import { SIGNED_OUT_ERROR } from './readiness';
  * on the device, with tips about keyrings and environment variables. On
  * Switch Cloud nobody can run a command there, and on a person's own computer
  * the message reaches a chat, far from that device. Both
- * point at Settings → AI providers in Switch Console, which lists every
+ * point at Settings → AI providers, in Switch Console or the dashboard, which lists every
  * device's providers and signs them in.
  */
 
-/** Settings → AI providers in Switch Console, as a link Switch makes clickable in a room. */
+/** Settings → AI providers , as a Switch Console link Switch makes clickable in a room. */
 export const AI_PROVIDERS_LINK = 'switchdash://open/settings?tab=clis-models';
 
 /** The names Switch Console shows for each provider, for the sentences below. */
@@ -42,11 +42,19 @@ export function providerName(provider: string): string {
  * What to do about a provider not signed in on Switch Cloud, as Console and
  * the dashboard show it beside the provider, which already says it isn't.
  */
-export const SIGN_IN_ON_CLOUD = 'Sign in from Settings → AI providers in Switch Console.';
+export const SIGN_IN_ON_CLOUD = 'Sign in from Settings → AI providers.';
+
+/**
+ * Settings → AI providers, as a Markdown link: it opens the page in Switch
+ * Console, and Switch rewrites it for a chat app to the web dashboard's.
+ * "Switch Console" is never named: the reader may be in the dashboard or a
+ * chat app, and both have the page.
+ */
+export const AI_PROVIDERS_PAGE = `Settings → [AI providers](${AI_PROVIDERS_LINK})`;
 
 /** That a provider isn't signed in on Switch Cloud, and what to do, where nothing else names it. */
 export function notSignedInOnCloud(provider: string): string {
-  return `${providerName(provider)} isn't signed in on Switch Cloud. Sign in from Settings → AI providers in Switch Console.`;
+  return `${providerName(provider)} isn't signed in on Switch Cloud. Sign it in from ${AI_PROVIDERS_PAGE}.`;
 }
 
 /**
@@ -60,8 +68,8 @@ export function notSignedInForRoom(
 ): string {
   const name = providerName(provider);
   return where.cloud
-    ? `${name} isn't signed in on Switch Cloud. Sign in from Settings → AI providers in Switch Console: ${AI_PROVIDERS_LINK}`
-    : `${name} isn't signed in on the computer I run on. Sign in from Settings → AI providers in Switch Console (${AI_PROVIDERS_LINK}), or run \`${where.loginCommand}\` on that computer.`;
+    ? `${name} isn't signed in on Switch Cloud. Sign it in from ${AI_PROVIDERS_PAGE}.`
+    : `${name} isn't signed in on the computer I run on. Sign it in from ${AI_PROVIDERS_PAGE}, or run \`${where.loginCommand}\` on that computer.`;
 }
 
 /**
