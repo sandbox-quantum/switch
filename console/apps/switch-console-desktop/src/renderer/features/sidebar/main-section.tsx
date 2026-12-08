@@ -1,6 +1,7 @@
 import { RoomRow } from '@switch-console/chat-ui/components/chat-row';
 import { MessagingAppBanner } from '@switch-console/chat-ui/components/messaging-app-banner';
 import { NewRoomRow } from '@switch-console/chat-ui/components/new-room-row';
+import { expectedBuddyName } from '@switch-console/chat-ui/model/buddy';
 import { inAppRooms } from '@switch-console/chat-ui/model/room-apps';
 import {
   byActivity,
@@ -18,7 +19,6 @@ import { chatsStore } from '@renderer/features/chats/stores/chats';
 import { ManagedAgentList } from '@renderer/features/managed-agents/managed-agent-list';
 import { useManagedAgents } from '@renderer/features/managed-agents/use-managed-agents';
 import { BuddyAvatar } from '@renderer/features/switch-buddy/buddy-avatar';
-import { expectedBuddyName } from '@renderer/features/switch-buddy/buddy-identity';
 import { useBuddyPending } from '@renderer/features/switch-buddy/buddy-pending';
 import { buddyPerson } from '@renderer/features/switch-buddy/buddy-person';
 import { switchServersStore } from '@renderer/features/switch-servers/switch-servers-store';
