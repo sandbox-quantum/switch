@@ -199,6 +199,9 @@ function AgentCard({
   const count = repositoryCount(entry.grant);
   // Only through the App: on a pasted token the grant gives no access at all.
   const warning = cardWarning(entry.grant, connection);
+  // Only a card with something to fix changes: Fix access takes the corner and
+  // Manage and Remove move into its menu. Every other card keeps its buttons.
+  const fixing = Boolean(warning?.fixable && onFix);
   // The menu's items can't be greyed without a reason, so the reason is the save under way.
   const busyReason = busy ? "Saving a change…" : null;
   const detail = [
@@ -225,15 +228,17 @@ function AgentCard({
       </Box>
       <Box sx={{ flex: 1, minWidth: 0 }}>
         {/* Clear of the buttons, which the line below may run under. */}
-        <Stack
-          direction="row"
-          spacing={1}
-          sx={{ alignItems: "center", minWidth: 0, pr: (warning?.fixable && onFix ? 14 : 0) + (onManage || onRemove ? 5 : 0) }}
+        <Typography
+          variant="body2"
+          sx={{
+            fontWeight: 600,
+            pr: fixing ? 14 + (onManage || onRemove ? 5 : 0) : (onManage ? 10 : 0) + (onRemove ? 10 : 0),
+          }}
+          noWrap
+          title={entry.name}
         >
-          <Typography variant="body2" sx={{ fontWeight: 600, minWidth: 0 }} noWrap title={entry.name}>
-            {entry.name}
-          </Typography>
-        </Stack>
+          {entry.name}
+        </Typography>
         <Typography variant="body2" color="text.secondary" noWrap title={entry.grant.summary}>
           {detail.join(" · ")}
         </Typography>
@@ -256,23 +261,36 @@ function AgentCard({
           </Typography>
         )}
       </Box>
-      <Stack direction="row" spacing={0.5} sx={{ position: "absolute", top: 10, right: 8, alignItems: "center" }}>
-        {warning?.fixable && onFix && (
+      {fixing && onFix ? (
+        <Stack direction="row" spacing={0.5} sx={{ position: "absolute", top: 10, right: 8, alignItems: "center" }}>
           <Button size="small" variant="outlined" disabled={busy} onClick={onFix}>
             Fix access
           </Button>
-        )}
-        <RowActionsMenu
-          label={`${entry.name} actions`}
-          tabIndex={0}
-          actions={[
-            ...(onManage ? [{ label: "Change repositories", onClick: onManage, disabledReason: busyReason }] : []),
-            ...(onRemove
-              ? [{ label: `Remove from ${connection.name}`, onClick: onRemove, destructive: true, disabledReason: busyReason }]
-              : []),
-          ]}
-        />
-      </Stack>
+          {(onManage || onRemove) && (
+            <RowActionsMenu
+              label={`${entry.name} actions`}
+              tabIndex={0}
+              actions={[
+                ...(onManage ? [{ label: "Manage", onClick: onManage, disabledReason: busyReason }] : []),
+                ...(onRemove ? [{ label: "Remove", onClick: onRemove, destructive: true, disabledReason: busyReason }] : []),
+              ]}
+            />
+          )}
+        </Stack>
+      ) : (
+        <Stack direction="row" spacing={0.5} sx={{ position: "absolute", top: 6, right: 28 }}>
+          {onManage && (
+            <Button size="small" disabled={busy} onClick={onManage}>
+              Manage
+            </Button>
+          )}
+          {onRemove && (
+            <Button size="small" color="error" disabled={busy} onClick={onRemove}>
+              Remove
+            </Button>
+          )}
+        </Stack>
+      )}
     </Stack>
   );
 }

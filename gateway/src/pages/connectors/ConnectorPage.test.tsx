@@ -390,6 +390,9 @@ describe("a connector's page", () => {
     expect(within(card).getByText("Codex CLI · On").getAttribute("title")).toContain(
       "builder can read and write Example.",
     );
+    // A card with nothing to fix keeps its Remove button, with no menu.
+    expect(within(card).getByRole("button", { name: "Remove" })).toBeTruthy();
+    expect(within(card).queryByRole("button", { name: "builder actions" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Add agent" }));
     const dialog = await screen.findByRole("dialog");
     fireEvent.mouseDown(within(dialog).getByLabelText("Your agent"));
@@ -457,6 +460,9 @@ describe("a connector's page", () => {
 
     const card = await screen.findByTestId("connector-agent-a1");
     expect(await within(card).findByText("1 repository · Read")).toBeTruthy();
+    expect(within(card).getByRole("button", { name: "Manage" })).toBeTruthy();
+    expect(within(card).getByRole("button", { name: "Remove" })).toBeTruthy();
+    expect(within(card).queryByRole("button", { name: "builder actions" })).toBeNull();
     expect(await screen.findByText("2 repositories on example-org")).toBeTruthy();
     expect(screen.getByRole("link", { name: /Manage on GitHub/ }).getAttribute("href")).toBe(
       "https://github.com/apps/example/installations/new",
@@ -691,6 +697,14 @@ describe("a connector's page", () => {
     expect(within(card).getByTitle("example-org/project")).toBeTruthy();
     expect(within(card).getByTitle("example-org/third-one, example-org/fourth")).toBeTruthy();
     expect(within(card).getByTestId("connector-agent-warning-a1").textContent).toBe("Partial access · 3 of 4 repositories");
+    // Only a card with something to fix changes: Fix access, with Manage and Remove in its menu.
+    expect(within(card).queryByRole("button", { name: "Manage" })).toBeNull();
+    expect(within(card).queryByRole("button", { name: "Remove" })).toBeNull();
+    fireEvent.click(within(card).getByRole("button", { name: "builder actions" }));
+    expect(await screen.findByRole("menuitem", { name: "Manage" })).toBeTruthy();
+    expect(screen.getByRole("menuitem", { name: "Remove" })).toBeTruthy();
+    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
     expect((await screen.findByTestId("grants-fix-banner")).textContent).toBe(
       "builder can't reach everything it was granted on GitHub.Use Fix access on each one.",
     );
