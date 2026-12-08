@@ -463,7 +463,9 @@ def test_the_monday_skill_keeps_safe_defaults():
     # delete needs a confirmation that names it, even after a loose "clean up".
     assert "needs a confirmation that names it" in text
     assert "even if you offered to clean up earlier" in text
-    assert "Only after that confirmation" in text
+    assert "Only after that\n  confirmation" in text
+    assert "Prefer archiving to deleting" in text
+    assert "to change users, teams,\n  account settings or permissions" in text
 
 
 def test_the_linear_skill_keeps_safe_defaults():

@@ -54,9 +54,15 @@ the `monday` MCP server; there is nothing to set up or renew.
   agree to that list, even if you offered to clean up earlier or they said
   "clean up" or "get rid of it". Never delete a whole board when the user
   meant the items on it.
-- No named tool deletes a board or an item. Only after that confirmation,
-  delete exactly what the user agreed to with `all_api_write`, one board or
-  item at a time, and never anything else in the same call.
+- Prefer archiving to deleting, and items to a whole board. monday.com keeps
+  deleted and archived boards and items in its trash for a while, so say
+  where the user can restore them.
+- No named tool deletes or archives a board or an item. Only after that
+  confirmation, use `all_api_write` for exactly what the user agreed to
+  (`archive_item`, `delete_item`, `archive_board` or `delete_board`), one at
+  a time, and nothing else in the same call.
+- Never use `all_api_write` or `all_monday_api` to change users, teams,
+  account settings or permissions.
 - Change one item at a time when several are involved, and say what you
   changed when you are done.
 
