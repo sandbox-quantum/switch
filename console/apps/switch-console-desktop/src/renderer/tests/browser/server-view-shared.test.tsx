@@ -111,6 +111,9 @@ vi.mock('@renderer/features/switch-servers/MessagingAppsCard', () => ({
 vi.mock('@renderer/features/switch-servers/home/use-ai-connected', () => ({
   useAiConnected: () => ({ connected: null, buddy: null }),
 }));
+vi.mock('@renderer/features/switch-buddy/use-buddy-start-here', () => ({
+  useBuddyStartHere: () => ({ kind: 'none' }),
+}));
 // The pill reads connection and Docker state these tests do not model; the menu is what they check.
 vi.mock('@renderer/features/switch-servers/server-presentation', () => ({
   ServerStatusPill: () => null,
