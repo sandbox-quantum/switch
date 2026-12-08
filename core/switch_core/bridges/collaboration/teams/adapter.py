@@ -593,10 +593,10 @@ _TEAM_RECHECK_SECONDS = 15 * 60
 
 # Why a channel cannot be created on a connection with no default team.
 _NO_DEFAULT_TEAM = (
-    "No default team is set for this Teams messaging app, so Switch does not "
-    "know which team to create the channel in. Choose one in the messaging "
-    "app's Microsoft Teams settings, or add Switch to a team there: a team it "
-    "joins with no default set becomes the default."
+    "No default team is set for this Teams messaging app, so Switch cannot "
+    "create channels for new rooms. A workspace admin can add Switch to a "
+    "team, or choose the default team, under Manage Microsoft Teams… on this "
+    "messaging app; the first team Switch joins becomes the default."
 )
 # The least time between readings of Graph's subscriptions prompted by a
 # notification for one the bridge does not know.
@@ -623,6 +623,8 @@ def activity_tenant(activity: dict[str, Any]) -> str | None:
 
 
 _CHANNEL_ID = re.compile(r"19:[^\s/?#%@]+@thread\.(?:tacv2|skype)")
+# How a chat's `19:` id ends: a group chat, or a one-to-one chat between people.
+_CHAT_ID_SUFFIXES = ("@thread.v2", "@unq.gbl.spaces")
 
 
 def _is_channel_id(channel_id: str) -> bool:
@@ -3067,10 +3069,20 @@ class TeamsAdapter(PlatformAdapter):
         return results
 
     async def channel_deeplink(self, external_channel_id: str) -> str | None:
-        """`https://teams.microsoft.com/l/channel/...` opening the channel in the
-        Teams client. Built from the channel id, its team, and the tenant."""
-        if not external_channel_id:
+        """The Teams link that opens a conversation, from its id.
+
+        A channel's is `/l/channel/…`, which needs its team. A group chat's is
+        `/l/chat/<chat id>/conversations`. A one-to-one chat with the bot has
+        an `a:` id, which Teams' links do not take, so it has none.
+        """
+        if not external_channel_id or external_channel_id.startswith("a:"):
             return None
+        if external_channel_id.endswith(_CHAT_ID_SUFFIXES):
+            return (
+                f"https://teams.microsoft.com/l/chat/"
+                f"{quote(external_channel_id, safe='')}/conversations"
+                f"?tenantId={self._config.tenant_id}"
+            )
         team_id = self._team_of_channel.get(external_channel_id) or self._config.team_id
         if not team_id:
             return None
