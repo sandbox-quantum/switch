@@ -5,6 +5,7 @@ import type { BridgeDetail, LinkedIdentity, PendingIdentity } from "../../data/a
 import { bridgeDetail, linkedIdentity, pendingIdentity } from "../collaborations/testFixtures";
 import type { MyAccounts } from "./useMyAccounts";
 import YourAccountsSection, { type LinkOffer } from "./YourAccountsSection";
+import { takeLinkStart } from "./linkReturn";
 
 vi.mock("../../data/AuthContext", () => ({
   useAuth: () => ({
@@ -94,6 +95,24 @@ describe("YourAccountsSection", () => {
       expect(screen.queryByRole("dialog")).toBeNull();
     } finally {
       vi.unstubAllGlobals();
+    }
+  });
+
+  it("drops a stored link start that could send the browser to another site", () => {
+    for (const path of [
+      "https://evil.example/",
+      "//evil.example/x",
+      "/\\evil.example",
+      "/\\\\evil.example",
+      "/\t/evil.example",
+      "/..//evil.example",
+      "chats",
+    ]) {
+      localStorage.setItem(
+        "switch.link-started-from.b1",
+        JSON.stringify({ path, at: Date.now() }),
+      );
+      expect(takeLinkStart("b1")).toBeNull();
     }
   });
 
