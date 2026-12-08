@@ -1,6 +1,6 @@
 # Test suite consolidation: from unit tests to properties
 
-Status: in progress. Phase 0 (measurement and tooling) is built. Phases 1 to 3 are done without the property checkers, which are still on an open branch.
+Status: in progress. Phase 0 (measurement and tooling) is built. Phases 1 to 4 are done without the property checkers, which are still on an open branch.
 
 Switch's core test suite has grown one unit test at a time. Property-based
 testing (`docs/design/property-testing-v1.md`, the `testing` skill) now checks
@@ -339,6 +339,53 @@ against real Postgres.
   multi-process boots and fixed sleeps, which this kind of cleanup does not
   touch.
 
+## Phase 4: the collaboration bridges (done)
+
+The largest area by lines (about 100k in 230 files), reviewed by platform:
+Slack, Teams, Discord, Telegram with Mattermost, and the platform-neutral
+files in three parts.
+
+- **Where the time was.** Two Slack tests took 120 of the area's 241
+  seconds. Each waited out a real rate limit (two 30-second sleeps), because
+  it did not patch `asyncio.sleep`. One repeated a faster test, so its one
+  extra check moved there. The other is the only test of its path, so it
+  stays with the sleep patched out. Slack's files now take about 3 seconds.
+  When a file's time is far out of line with its test count, look for a real
+  sleep before looking for duplicates.
+- **What went.** 120 tests:
+  - per-platform interrupt-control tests that repeated the card-press tests
+    (the press handling is shared after the action id is parsed);
+  - early adapter unit tests that the outbound golden tests now pin byte for
+    byte;
+  - plain-name display-name tests beside the stronger escaping tests on the
+    same send path;
+  - a `TestProposals` block in `test_install_claim.py` that repeated the
+    claim tests, since a claim proposes first;
+  - layers of `test_telegram_adapter.py` that repeated earlier blocks with
+    weaker checks.
+
+  Near-identical tests became parametrized cases, and a dropped test's extra
+  assertion moved into the kept test first.
+- **The parity check.** 19,201 mutants. The dropped tests kill 2,169,
+  and the remaining tests kill 2,167. The two missed mutants each named a
+  test that had to stay:
+  - a notice-button check that only the press-by-position case reaches, now
+    one case of a merged test;
+  - the admin check on turning a platform on from a member's link, a
+    security check the reviewers had paired with the wrong test.
+
+  Targeted runs show both are caught again.
+- **Tests that could not fail.** Ten were fixed, each proved by planting the
+  bug it guards:
+  - assertions inside a loop over elements that might not be drawn;
+  - a "nothing updated" check against a fake that records only successes;
+  - a test with no assertion at all;
+  - a "settled card" test that passed an open card;
+  - a team check that read back the value the test had just set;
+  - two answer tests whose failures a broad `except Exception` swallowed.
+- **What it bought.** 120 fewer tests (5,270 to 5,150), 1,626 fewer lines,
+  and about 2 minutes less CI time, almost all of it from the sleeps.
+
 ## Steps for each area
 
 1. Run the inventory for the area and group its tests by claim.
@@ -370,7 +417,7 @@ measured when a phase starts.
 | delivery-bus | 20,726 | 20,328 | 129 | about 126 (129 less the dropped tests) | not measured: the kill matrix was stopped | parity: 0 failures over the 1,050 mutants the dropped tests killed |
 | hosted | 43,553 | 43,083 | 247 | about 241 (247 less the dropped tests) | not measured | parity: 4 of the 1,609 mutants the dropped tests killed were missed, and the 4 tests that caught them stay; 17 tests that could not fail now run the sweep |
 | ownership | 5,512 | 5,359 | 67 | about 60 (67 less the dropped tests) | not measured | parity: 3 of the 871 mutants the dropped tests killed were missed, all caught again by a fold; 1 test that could not fail fixed |
-| bridges/collaboration | 100,033 | | 241 | | | |
+| bridges/collaboration | 100,033 | 98,407 | 241 | about 116 (two real 60-second sleeps patched out) | not measured | parity: 2 of the 2,169 mutants the dropped tests killed were missed, and both are caught again; 10 tests that could not fail fixed |
 | bridges/agent | 38,783 | | 151 | | | |
 | gateway | 80,143 | | 1,777 | | | |
 | connections | 15,230 | | 89 | | | |

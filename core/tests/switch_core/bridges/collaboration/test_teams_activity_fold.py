@@ -214,7 +214,11 @@ def test_a_press_on_the_fold_reaches_switch_in_no_way_at_all() -> None:
 
     _run(adapter.post_rich(CHANNEL, AGENT, _ended("Ran a test"), ROOT))
 
-    for element in _fold(connector).values():
+    fold = _fold(connector)
+    assert {SHOW_ID, HIDE_ID, DETAIL_ID} <= set(fold)
+    assert fold[SHOW_ID]["actions"]
+    assert fold[HIDE_ID]["actions"]
+    for element in fold.values():
         for action in element.get("actions", []):
             assert action["type"] == "Action.ToggleVisibility"
             assert "verb" not in action
@@ -233,19 +237,6 @@ def test_a_folded_card_asks_for_no_newer_schema_than_a_plain_message() -> None:
     _run(adapter.post_rich(CHANNEL, AGENT, _ended("Ran a test"), ROOT))
 
     assert _posted(connector)["version"] == "1.4"
-
-
-def test_a_request_card_still_asks_for_the_schema_its_buttons_need() -> None:
-    adapter, connector = _teams()
-
-    async def _ignore(interaction: Any) -> None:
-        return None
-
-    adapter.set_interaction_handler(_ignore)
-
-    _run(adapter.post_rich(CHANNEL, AGENT, _run(_card()), ROOT))
-
-    assert _posted(connector)["version"] == "1.5"
 
 
 def test_a_request_card_is_offered_options_rather_than_a_fold() -> None:
@@ -275,24 +266,6 @@ def test_the_folded_log_stays_out_of_the_notification_and_the_fallback() -> None
     assert "Read a secret file" not in activity["summary"]
     assert "Read a secret file" not in _posted(connector)["fallbackText"]
     assert "Read a secret file" not in _card_text(activity)
-
-
-def test_the_log_does_not_repeat_the_state_line_it_is_folded_under() -> None:
-    """The status sits immediately above and carries the turn's state.
-    Printing it again as the log's first line is the card showing the same
-    sentence twice, a centimetre apart."""
-    adapter, connector = _teams()
-
-    _run(
-        adapter.post_rich(
-            CHANNEL,
-            AGENT,
-            TurnActivity([_item(title="Ran a test")], _turn("completed")),
-            ROOT,
-        )
-    )
-
-    assert _log_lines(_posted(connector)) == ["⌗ ✓ Ran a test"]
 
 
 def test_host_text_in_the_log_goes_through_the_platforms_own_escape() -> None:

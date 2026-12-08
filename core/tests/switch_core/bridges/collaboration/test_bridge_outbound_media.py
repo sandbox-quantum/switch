@@ -250,24 +250,20 @@ async def test_threaded_media_resolves_external_root() -> None:
     assert bridge._adapter.attachments[0]["thread_root_id"] == "ext-root"
 
 
-async def test_human_actor_media_is_skipped() -> None:
-    # Media a human actor posted originated on the platform — relaying it back
-    # would echo it.
+@pytest.mark.parametrize(
+    "event",
+    [
+        # Media a human actor posted originated on the platform — relaying it
+        # back would echo it.
+        pytest.param({"sender": "@human actor:s"}, id="human-actor"),
+        pytest.param({"sender_name": None}, id="no-sender-name"),
+    ],
+)
+async def test_human_actor_media_is_skipped(event: dict[str, Any]) -> None:
     bridge = _fake_bridge()
 
     await CollaborationCore.handle_outbound_media(
-        bridge, _room(), _media_event(sender="@human actor:s"), bridge.client
-    )
-
-    assert bridge._adapter.attachments == []
-    assert bridge._adapter.messages == []
-
-
-async def test_media_without_sender_name_is_skipped() -> None:
-    bridge = _fake_bridge()
-
-    await CollaborationCore.handle_outbound_media(
-        bridge, _room(), _media_event(sender_name=None), bridge.client
+        bridge, _room(), _media_event(**event), bridge.client
     )
 
     assert bridge._adapter.attachments == []
@@ -295,8 +291,17 @@ async def test_non_image_file_relays_natively() -> None:
     assert bridge.recorded[0]["external_post_id"] == "ext-ref-1"
 
 
-async def test_download_failure_posts_disclosed_fallback() -> None:
-    bridge = _fake_bridge(download=TransportError("boom"))
+@pytest.mark.parametrize(
+    ("download", "max_bytes"),
+    [
+        pytest.param(TransportError("boom"), 1024, id="download-failed"),
+        pytest.param(DownloadResult(body=b"too big"), 3, id="oversize"),
+    ],
+)
+async def test_download_failure_posts_disclosed_fallback(
+    download: DownloadResult | TransportError, max_bytes: int
+) -> None:
+    bridge = _fake_bridge(download=download, max_bytes=max_bytes)
 
     await CollaborationCore.handle_outbound_media(
         bridge, _room(), _media_event(), bridge.client
@@ -304,17 +309,6 @@ async def test_download_failure_posts_disclosed_fallback() -> None:
 
     assert bridge._adapter.attachments == []
     assert len(bridge._adapter.messages) == 1
-    assert "couldn't be relayed" in bridge._adapter.messages[0]["content"]
-
-
-async def test_oversize_media_posts_disclosed_fallback() -> None:
-    bridge = _fake_bridge(download=DownloadResult(body=b"too big"), max_bytes=3)
-
-    await CollaborationCore.handle_outbound_media(
-        bridge, _room(), _media_event(), bridge.client
-    )
-
-    assert bridge._adapter.attachments == []
     assert "couldn't be relayed" in bridge._adapter.messages[0]["content"]
 
 

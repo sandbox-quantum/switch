@@ -233,8 +233,9 @@ def test_add_users_standard_channel_adds_team_members() -> None:
     adapter._graph = fake  # type: ignore[assignment]
     adapter._channel_type["19:c@thread.tacv2"] = "channel_public"
 
-    _run(adapter.add_users_to_channel("19:c@thread.tacv2", ["bob"], ["aad-b"]))
+    failed = _run(adapter.add_users_to_channel("19:c@thread.tacv2", ["bob"], ["aad-b"]))
 
+    assert failed == []
     assert fake.team_members == [{"team_id": "team-7", "user": "aad-b"}]
     assert fake.channel_members == []
 
@@ -268,16 +269,3 @@ def test_add_users_reports_partial_failure_without_raising() -> None:
     assert failed == ["aad-bad"]
     # The user that could be added was added rather than abandoned partway.
     assert fake.team_members == [{"team_id": "team-7", "user": "aad-good"}]
-
-
-def test_add_users_reports_nothing_when_all_succeed() -> None:
-    adapter = _adapter()
-    fake = _FakeGraph()
-    adapter._graph = fake  # type: ignore[assignment]
-    adapter._channel_type["19:c@thread.tacv2"] = "channel_public"
-
-    failed = _run(
-        adapter.add_users_to_channel("19:c@thread.tacv2", ["good"], ["aad-good"])
-    )
-
-    assert failed == []

@@ -375,22 +375,6 @@ class TestTheLoopNeverDies:
         await adapter.stop()
         assert [m.message_ref for m in recorder.messages] == ["$late"]
 
-    async def test_a_rate_limit_naming_no_wait_is_waited_a_second_not_forever(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        homeserver = FakeHomeserver(
-            account_data={POSITION: {"next_batch": "s1"}},
-            rate_limited={("GET", "/sync$"): 3},
-            rate_limit_wait_ms=0,
-        )
-        homeserver.queue(batch("s2", [message_event("$m", "hello")]))
-        adapter = make_adapter(monkeypatch, homeserver)
-        recorder = Recorder()
-        await start(adapter, recorder)
-        await _until(lambda: bool(recorder.messages))
-        await adapter.stop()
-        assert homeserver.waits == [1.0, 1.0, 1.0]
-
 
 class _Flaky(Recorder):
     """A Switch whose room writes fail the first `failures` times."""

@@ -293,6 +293,8 @@ async def test_single_attachment_carries_no_group_marker(
     assert len(bridge.human_actor.media) == 1
     assert bridge.human_actor.media[0]["group"] is None
     assert bridge.human_actor.media[0]["caption"] == "here you go"
+    assert bridge.human_actor.media[0]["extra_content"] is None
+    assert bridge.notices == []
 
 
 async def test_attachment_failures_are_disclosed_alongside_text(
@@ -402,18 +404,6 @@ async def test_a_file_name_cannot_mention_anyone_in_the_senders_notice(
     assert "@\u200beveryone.zip" in body
 
 
-async def test_a_message_whose_files_all_arrived_tells_its_sender_nothing(
-    session_factory: async_sessionmaker[AsyncSession],
-) -> None:
-    bridge = _fake_bridge(session_factory)
-
-    await CollaborationCore._handle_inbound_message(
-        bridge, _msg(attachments=[_attachment("cat.png", "image/png")])
-    )
-
-    assert bridge.notices == []
-
-
 async def test_files_past_the_file_limits_are_told_and_the_words_still_go(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
@@ -496,18 +486,6 @@ async def test_files_an_app_posts_are_marked_too(
         {SENDER_IS_APP_MARKER: True},
         {SENDER_IS_APP_MARKER: True},
     ]
-
-
-async def test_files_a_person_posts_carry_no_app_marker(
-    session_factory: async_sessionmaker[AsyncSession],
-) -> None:
-    bridge = _fake_bridge(session_factory)
-
-    await CollaborationCore._handle_inbound_message(
-        bridge, _msg(attachments=[_attachment("cat.png", "image/png")])
-    )
-
-    assert [m["extra_content"] for m in bridge.human_actor.media] == [None]
 
 
 # ── Files downloaded after the post is admitted ──────────────────────────────

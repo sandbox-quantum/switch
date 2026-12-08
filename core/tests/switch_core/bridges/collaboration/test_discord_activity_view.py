@@ -351,18 +351,6 @@ async def test_a_status_offers_the_way_into_the_log_it_does_not_print() -> None:
     assert _buttons(webhook.sent[0]) == [(_ACTIVITY_LABEL, _ACTIVITY_VIEW_ID, None)]
 
 
-async def test_no_button_where_nothing_can_answer_the_press() -> None:
-    """A bridge publishing no sessions has nothing that knows which turn a
-    message is showing, so a button on it would be a question with no reader."""
-    adapter, _channel, _thread, webhook = _guild_setup()
-
-    await adapter.post_rich(
-        str(CHANNEL_ID), "my-agent", _activity(), f"{CHANNEL_ID}:{ROOT_MESSAGE_ID}"
-    )
-
-    assert _buttons(webhook.sent[0]) == []
-
-
 async def test_the_attention_slot_is_the_one_that_most_needs_the_log() -> None:
     """The sentence says something needs attention; it does not say what the
     session was doing when it did. Without this button, the one message a

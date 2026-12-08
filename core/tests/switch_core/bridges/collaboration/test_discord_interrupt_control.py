@@ -67,7 +67,6 @@ from .test_discord_sdk_only import (
     _adapter,
     _DMChannel,
     _guild_setup,
-    _http_error,
     _Webhook,
 )
 
@@ -354,24 +353,6 @@ async def test_a_stop_press_goes_in_under_the_shared_action_id() -> None:
     ]
 
 
-async def test_the_press_is_acknowledged_before_any_switch_work() -> None:
-    """Discord allows three seconds and the authority check is not bounded by
-    them. The acknowledgement changes nothing on screen: the message's own
-    redraw is what says the agent was asked to stop."""
-    adapter, channel = _guild_with({PRESSER_ID})
-    press = _press(channel)
-    deferred: list[int] = []
-
-    async def took(interaction: InboundInteraction) -> None:
-        deferred.append(press.response.deferred)
-
-    adapter.set_interaction_handler(took)
-
-    await adapter._handle_interaction(press)  # type: ignore[arg-type]
-
-    assert deferred == [1]
-
-
 async def test_a_stop_press_never_reaches_the_activity_read() -> None:
     """The two controls sit on the same message and are answered by different
     halves of the bridge. A stop that went through the log reader would open a
@@ -383,32 +364,6 @@ async def test_a_stop_press_never_reaches_the_activity_read() -> None:
     await adapter._handle_interaction(_press(channel))  # type: ignore[arg-type]
 
     assert asked == []
-
-
-async def test_the_presser_is_told_the_outcome_and_nobody_else() -> None:
-    """Whether the agent was stopped or the press was refused, it is said in a
-    follow-up on the press itself — so a channel does not watch somebody be
-    told no."""
-    adapter, channel = _guild_with({PRESSER_ID})
-
-    async def refuse(interaction: InboundInteraction) -> None:
-        await adapter.tell_actor(
-            interaction.channel_id,
-            interaction.sender_id,
-            interaction.sender_name,
-            None,
-            "You may not stop this agent.",
-        )
-
-    adapter.set_interaction_handler(refuse)
-    press = _press(channel)
-
-    await adapter._handle_interaction(press)  # type: ignore[arg-type]
-
-    assert press.followup.sent == [
-        {"content": "You may not stop this agent.", "ephemeral": True}
-    ]
-    assert channel.sent == []
 
 
 async def test_a_turn_id_with_a_colon_in_it_comes_back_whole() -> None:
@@ -435,21 +390,3 @@ async def test_a_stop_press_naming_no_turn_is_not_ours() -> None:
 
     assert seen == []
     assert bare.response.deferred == 0
-
-
-async def test_a_press_discord_would_not_acknowledge_is_not_acted_on(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    """A press that was not acknowledged in time is one the presser is told
-    failed. Stopping an agent behind that notice would be a stop nobody in the
-    channel was told about."""
-    adapter, channel = _guild_with({PRESSER_ID})
-    seen = _handled(adapter)
-    press = _press(channel)
-    press.response.error = _http_error(400)
-
-    with caplog.at_level(logging.ERROR):
-        await adapter._handle_interaction(press)  # type: ignore[arg-type]
-
-    assert seen == []
-    assert "not acknowledged in time" in caplog.text

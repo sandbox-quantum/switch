@@ -442,6 +442,7 @@ class TestWhatTheCallbackWillNotDo:
                 platform="slack", code="the-code", state_token=state
             )
         assert len(fixture.installer.redeem_calls) == 1
+        assert len(fixture.lifecycle.registered) == 1
 
     async def test_a_state_naming_a_tenant_it_does_not_own_is_refused(
         self, rls_harness: RLSHarness
@@ -645,17 +646,6 @@ class TestTheCallbackConnects:
         assert row.consumed_at is not None
         assert row.decided_at is None
 
-    async def test_a_second_callback_with_the_same_state_connects_nothing(
-        self, rls_harness: RLSHarness
-    ) -> None:
-        fixture = await _fixture(rls_harness)
-        state = await _begin(rls_harness.restricted, fixture, fixture.tenant_a)
-        await _land(fixture, state)
-
-        with pytest.raises(MessagingInstallStateError):
-            await _land(fixture, state)
-        assert len(fixture.lifecycle.registered) == 1
-
     async def test_a_stale_state_is_refused(self, rls_harness: RLSHarness) -> None:
         fixture = await _fixture(rls_harness)
         state = await _begin(rls_harness.restricted, fixture, fixture.tenant_a)
@@ -710,27 +700,6 @@ class TestDisconnecting:
         assert ended.encrypted_bot_token is None
         assert ended.bridge_id is None
         assert fixture.lifecycle.removed == [bridge_id]
-
-    async def test_the_workspace_can_be_installed_again(
-        self, rls_harness: RLSHarness
-    ) -> None:
-        """The reason the uniqueness index is partial.
-
-        A customer who disconnects and changes their mind must be able to
-        click Add to Slack again, and a row that went on occupying the
-        workspace would mean nobody ever could.
-        """
-        fixture = await _fixture(rls_harness)
-        first = await _installed(rls_harness.restricted, fixture, fixture.tenant_a)
-        await fixture.service.disconnect(
-            tenant_id=fixture.tenant_a, install_id=first.id
-        )
-
-        second = await _installed(rls_harness.restricted, fixture, fixture.tenant_a)
-
-        assert second.id != first.id
-        assert second.status == INSTALL_ACTIVE
-        assert second.bridge_id is not None
 
     async def test_disconnecting_twice_is_success(
         self, rls_harness: RLSHarness
@@ -821,22 +790,6 @@ class TestThePlatformEndingIt:
 
         assert fixture.installer.revoked_tokens == []
 
-    async def test_a_retried_event_is_not_an_error(
-        self, rls_harness: RLSHarness
-    ) -> None:
-        """Slack redelivers, so the second one arrives after the workspace is free."""
-        fixture = await _fixture(rls_harness)
-        await _installed(rls_harness.restricted, fixture, fixture.tenant_a)
-        await fixture.service.revoked(
-            platform="slack", workspace_id=fixture.workspace, reason="removed"
-        )
-
-        await fixture.service.revoked(
-            platform="slack", workspace_id=fixture.workspace, reason="removed"
-        )
-
-        assert len(fixture.lifecycle.removed) == 1
-
     async def test_a_workspace_nobody_installed_is_ignored(
         self, rls_harness: RLSHarness
     ) -> None:
@@ -865,6 +818,7 @@ class TestWhatTheOperatorSees:
         async with tenant_session(rls_harness.restricted, fixture.tenant_a) as session:
             listed = await MessagingInstallStore().list_for_tenant(session)
 
+        assert second.bridge_id is not None
         assert {install.id for install in listed} == {first.id, second.id}
         assert {install.status for install in listed} == {
             INSTALL_ACTIVE,

@@ -278,15 +278,6 @@ def test_a_publication_ignores_the_post_the_relay_last_spoke_in() -> None:
     assert [t["channel_id"] for t in connector.threads] == [CHANNEL]
 
 
-def test_a_redraw_is_addressed_by_the_thread_it_was_given() -> None:
-    adapter, connector = _teams()
-
-    _run(adapter.update_rich(CHANNEL, AGENT, "MSG1", _activity(), ROOT))
-
-    assert connector.updates[0]["conversation_id"] == f"{CHANNEL};messageid={ROOT}"
-    assert connector.updates[0]["activity_id"] == "MSG1"
-
-
 def test_a_redraw_survives_the_restart_that_empties_the_sent_map() -> None:
     """The address used to come from `_sent`, which a process holds and a
     restart drops. A status posted before the restart was then addressed as its
@@ -298,6 +289,7 @@ def test_a_redraw_survives_the_restart_that_empties_the_sent_map() -> None:
     _run(adapter.update_rich(CHANNEL, AGENT, "MSG1", _activity(), ROOT))
 
     assert connector.updates[0]["conversation_id"] == f"{CHANNEL};messageid={ROOT}"
+    assert connector.updates[0]["activity_id"] == "MSG1"
 
 
 def test_a_publication_that_is_its_own_post_is_addressed_by_itself() -> None:
@@ -440,23 +432,15 @@ def test_a_refused_edit_is_reported_rather_than_logged_and_forgotten() -> None:
 # ── A finished status stays, in both layouts ─────────────────────────────────
 
 
-def test_a_finished_status_is_edited_to_its_final_state_in_a_posts_channel() -> None:
-    """Teams substitutes "This message has been deleted." and keeps it in the
-    post, so deleting would leave one tombstone per turn per agent."""
-    adapter, connector = _teams("post")
-
-    _run(adapter.update_rich(CHANNEL, AGENT, "MSG1", _ended(), ROOT))
-
-    assert connector.deletes == []
-    assert ENDED_LINE in _card_text(connector.updates[0]["activity"])
-
-
-def test_a_chat_layout_channel_keeps_the_finished_status_too() -> None:
-    """A bot's own message goes from a chat-layout channel without trace, which
-    is why the status used to be deleted there. What went with it was the
-    record of the turn: that it ran, how long it took, and the link to open
-    it."""
-    adapter, connector = _teams("chat")
+@pytest.mark.parametrize("layout", ["post", "chat"])
+def test_a_finished_status_is_edited_to_its_final_state(layout: str) -> None:
+    """In a posts channel Teams substitutes "This message has been deleted."
+    and keeps it in the post, so deleting would leave one tombstone per turn
+    per agent. In a chat-layout channel a bot's own message goes without
+    trace, which is why the status used to be deleted there; what went with it
+    was the record of the turn: that it ran, how long it took, and the link to
+    open it."""
+    adapter, connector = _teams(layout)
 
     _run(adapter.update_rich(CHANNEL, AGENT, "MSG1", _ended(), ROOT))
 
@@ -495,18 +479,6 @@ def test_a_status_still_reporting_a_problem_outlives_its_turn() -> None:
     )
 
     assert connector.deletes == []
-    assert "Disk full." in _card_text(connector.updates[0]["activity"])
-
-
-def test_the_message_a_problem_gets_is_the_warning() -> None:
-    adapter, connector = _teams("chat")
-
-    _run(
-        adapter.update_rich(
-            CHANNEL, AGENT, "MSG1", _ended(error_summary="Disk full."), ROOT
-        )
-    )
-
     text = _card_text(connector.updates[0]["activity"])
     assert "Disk full." in text
     assert "Console" not in text
@@ -555,19 +527,6 @@ def test_a_publication_into_a_carried_reference_keeps_its_region() -> None:
     assert ref.startswith(
         _publication_ref(SERVICE_URL, "19:confirmed@thread.tacv2", "")
     )
-
-
-def test_a_chat_redraw_after_a_restart_does_not_become_a_channel_thread() -> None:
-    """`_channel_type` empties on restart and an unknown id reads as a channel,
-    so a chat's card was edited at `chat;messageid=card` — a conversation that
-    does not exist, and every later edit of that card was refused."""
-    adapter, connector = _teams(chat=True)
-    ref = _run(adapter.post_rich(CHAT, AGENT, _activity(), None))
-
-    _restart(adapter)
-    _run(adapter.update_rich(CHAT, AGENT, ref, _activity(), None))
-
-    assert connector.updates[0]["conversation_id"] == CHAT
 
 
 def test_a_chat_status_reaches_its_final_state_after_a_restart() -> None:

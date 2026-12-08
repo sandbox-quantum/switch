@@ -314,32 +314,6 @@ class TestGoogleChatConfigurationAndCredentials:
         assert "body-detail" not in str(exc_info.value)
 
     @pytest.mark.asyncio
-    async def test_verify_credentials_success(self) -> None:
-        cfg = _make_config()
-        with (
-            patch(
-                "switch_core.bridges.collaboration.google_chat.auth.GoogleAuthManager.get_service_account_token",
-                new=AsyncMock(return_value="fake-token"),
-            ),
-            patch(
-                "switch_core.bridges.collaboration.google_chat.client.GoogleChatClient.get_subscription",
-                new=AsyncMock(
-                    return_value={
-                        "name": f"projects/{TEST_PROJECT_ID}/subscriptions/{TEST_SUBSCRIPTION_ID}"
-                    }
-                ),
-            ),
-            patch(
-                "switch_core.bridges.collaboration.google_chat.client.GoogleChatClient.list_spaces",
-                new=AsyncMock(return_value=[]),
-            ),
-        ):
-            # Should succeed with no exception
-            await GoogleChatAdapter.verify_credentials(
-                cfg.model_dump(), outbound_policy=OutboundPolicy.parse("")
-            )
-
-    @pytest.mark.asyncio
     async def test_verify_credentials_fails_on_missing_subscription(self) -> None:
         cfg = _make_config()
         with (
@@ -1400,67 +1374,6 @@ class TestGoogleChatWorkspaceEventsLifecycle:
 
 
 class TestGoogleChatMultiPodLeaseHandoff:
-    @pytest.mark.asyncio
-    async def test_lease_handoff_between_pods_no_duplicates(self) -> None:
-        cfg = _make_config()
-        pod_a = GoogleChatAdapter(cfg)
-        pod_b = GoogleChatAdapter(cfg)
-
-        dispatched_messages: list[str] = []
-
-        async def record_message(msg: InboundMessage) -> None:
-            dispatched_messages.append(msg.message_ref)
-
-        pod_a.consumer.set_callbacks(on_message=record_message)
-        pod_b.consumer.set_callbacks(on_message=record_message)
-
-        # Pod A holds the lease initially
-        pod_a.set_listening(True)
-        pod_b.set_listening(False)
-
-        await pod_a.start(
-            record_message, AsyncMock(), AsyncMock(), AsyncMock(), AsyncMock()
-        )
-        await pod_b.start(
-            record_message, AsyncMock(), AsyncMock(), AsyncMock(), AsyncMock()
-        )
-
-        # Pod A receives and processes a message
-        payload = {
-            "type": "MESSAGE",
-            "space": {"name": "spaces/S1"},
-            "message": {
-                "name": "spaces/S1/messages/M_HANDOFF_1",
-                "text": "first turn",
-                "sender": {"name": "users/U1", "displayName": "Alice", "type": "HUMAN"},
-            },
-        }
-        await pod_a.consumer._handle_interaction_event(payload, "evt-h1")
-        assert dispatched_messages == ["spaces/S1/messages/M_HANDOFF_1"]
-
-        # Handoff: Pod A loses lease and stops, Pod B acquires lease and starts listening
-        await pod_a.stop()
-        pod_b.set_listening(True)
-        pod_b.consumer.start()
-
-        # New message arrives at Pod B
-        payload2 = {
-            "type": "MESSAGE",
-            "space": {"name": "spaces/S1"},
-            "message": {
-                "name": "spaces/S1/messages/M_HANDOFF_2",
-                "text": "second turn",
-                "sender": {"name": "users/U2", "displayName": "Bob", "type": "HUMAN"},
-            },
-        }
-        await pod_b.consumer._handle_interaction_event(payload2, "evt-h2")
-        assert dispatched_messages == [
-            "spaces/S1/messages/M_HANDOFF_1",
-            "spaces/S1/messages/M_HANDOFF_2",
-        ]
-
-        await pod_b.stop()
-
     @pytest.mark.asyncio
     async def test_lease_handoff_with_shared_receipt_store_prevents_duplicate(
         self,

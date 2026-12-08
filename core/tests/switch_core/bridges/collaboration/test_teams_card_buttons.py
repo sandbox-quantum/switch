@@ -131,7 +131,9 @@ async def test_a_press_carries_the_card_and_the_place_and_nothing_else() -> None
 
     await adapter.post_rich(CHANNEL, AGENT, await _card(), ROOT)
 
-    for _title, data in _buttons(_posted(connector)):
+    buttons = _buttons(_posted(connector))
+    assert len(buttons) == 2
+    for _title, data in buttons:
         assert set(data) == {"switchAnswer"}
         assert set(data["switchAnswer"]) == {"token", "position"}
     assert "allow-once" not in str(_buttons(_posted(connector)))
@@ -291,6 +293,7 @@ async def test_the_card_and_the_press_agree_on_the_option() -> None:
 
     assert await adapter._dispatch_activity(_press(2)) is None
 
+    assert len(seen) == 1
     interaction = seen[0]
     assert interaction.value == card.reference.token
     assert interaction.message_ref == reference
@@ -323,15 +326,6 @@ async def test_a_press_is_attributed_to_the_account_that_sent_it() -> None:
 
     assert seen[0].sender_id == PRESSER
     assert seen[0].sender_name == "kim"
-
-
-async def test_a_press_taken_without_a_refusal_shows_the_presser_nothing() -> None:
-    """The card's own redraw is what says an answer was taken. Saying so here
-    would be saying it before the redraw that proves it."""
-    adapter, _connector, seen = _handled()
-
-    assert await adapter._dispatch_activity(_press(1)) is None
-    assert len(seen) == 1
 
 
 async def test_a_refused_press_is_told_to_the_presser_and_to_nobody_else() -> None:

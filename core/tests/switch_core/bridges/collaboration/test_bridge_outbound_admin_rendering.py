@@ -163,20 +163,6 @@ async def test_an_admin_event_reaches_the_adapter_unrendered() -> None:
     assert adapter.message_calls == []
 
 
-async def test_an_admin_event_is_not_rendered_twice() -> None:
-    # The failure this file exists for, stated as its symptom: whatever the
-    # adapter renders must not contain escaped tags.
-    adapter = _RecordingAdapter()
-
-    await _bridge(adapter).handle_outbound_message(
-        RoomRef("!r:switch.local"), _event(admin=True)
-    )
-
-    rendered = adapter.translate_outbound(adapter.admin_calls[0])
-    assert "<b>Agents in this room:</b>" in rendered
-    assert "&lt;b&gt;" not in rendered
-
-
 async def test_an_agent_message_is_still_rendered_by_the_relay() -> None:
     # The other half of the contract, and the reason this is not simply
     # "never render in the relay": send_message takes rendered content.

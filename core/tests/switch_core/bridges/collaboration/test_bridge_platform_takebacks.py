@@ -339,26 +339,6 @@ class TestEdited:
         assert EDITED_AT_KEY in after.content
         assert mapping is not None
 
-    async def test_an_edit_never_writes_a_new_message(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        core, _, _ = await _setup(session_factory)
-
-        await core._handle_message_edited(
-            InboundMessageEdited(
-                channel_id=CHANNEL, message_ref="p-unknown", content="x"
-            )
-        )
-        await core._handle_message_edited(
-            InboundMessageEdited(channel_id=CHANNEL, message_ref="p-agent", content="x")
-        )
-
-        assert await _bodies(session_factory) == {
-            "$person": "$person",
-            "$agent": "$agent",
-            "$switch-only": "$switch-only",
-        }
-
     async def test_an_edit_of_a_post_not_written_there_never_reaches_trust(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
@@ -543,18 +523,26 @@ class TestChannelRemoved:
 
 
 def test_the_handlers_are_installed_before_the_adapter_starts() -> None:
+    """The halves are tested apart from each other, so without this the lines
+    in `start` that connect them could be deleted and every other test would
+    still pass, while the adapter reported into handlers that are None."""
     installed: dict[str, Any] = {}
+    started: list[str] = []
 
     class _StartAdapter:
-        def set_channel_migration_handler(self, handler: Any) -> None: ...
         def set_channel_type_handler(self, handler: Any) -> None: ...
         def set_channel_rename_handler(self, handler: Any) -> None: ...
-        def set_agent_presentation_resolver(self, resolver: Any) -> None: ...
         def set_interaction_handler(self, handler: Any) -> None: ...
         def set_user_left_handler(self, handler: Any) -> None: ...
         def set_member_sync_hooks(self, **hooks: Any) -> None: ...
         def set_activity_resolver(self, resolver: Any) -> None: ...
         def set_on_attached(self, callback: Any) -> None: ...
+
+        def set_channel_migration_handler(self, handler: Any) -> None:
+            installed["on_channel_migrated"] = handler
+
+        def set_agent_presentation_resolver(self, resolver: Any) -> None:
+            installed["agent_presentation"] = resolver
 
         def set_takeback_handlers(self, **handlers: Any) -> None:
             installed.update(handlers)
@@ -563,7 +551,10 @@ def test_the_handlers_are_installed_before_the_adapter_starts() -> None:
             installed["on_reaction"] = handler
 
         async def start(self, **kwargs: Any) -> None:
+            started.append("started")
             assert set(installed) == {
+                "on_channel_migrated",
+                "agent_presentation",
                 "on_message_deleted",
                 "on_message_edited",
                 "on_channel_removed",
@@ -583,7 +574,12 @@ def test_the_handlers_are_installed_before_the_adapter_starts() -> None:
     core._provision_identities_on_attach = lambda: None  # type: ignore[method-assign]
     asyncio.run(CollaborationCore.start(core))
 
+    assert started == ["started"]
+    assert installed["on_channel_migrated"] == core._handle_channel_migrated
+    assert installed["agent_presentation"] == core._agent_presentation
     assert set(installed) == {
+        "on_channel_migrated",
+        "agent_presentation",
         "on_message_deleted",
         "on_message_edited",
         "on_channel_removed",

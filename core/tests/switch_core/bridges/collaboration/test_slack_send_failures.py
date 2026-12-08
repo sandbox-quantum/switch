@@ -165,6 +165,7 @@ async def test_a_rate_limit_that_does_not_lift_is_a_refusal(
     assert isinstance(raised.value, PlatformThrottled)
     assert raised.value.retry_after == 2.0
     assert raised.value.response["error"] == "ratelimited"
+    assert SlackAdapter.classify_refusal(raised.value) == "transient"
 
 
 async def test_a_rate_limit_that_does_not_lift_part_way_is_a_partial_send(

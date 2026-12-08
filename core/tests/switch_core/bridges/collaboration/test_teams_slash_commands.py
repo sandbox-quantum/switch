@@ -18,6 +18,8 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
+import pytest
+
 from switch_core.bridges.collaboration.models import InboundCommand, InboundMessage
 from switch_core.bridges.collaboration.teams.adapter import (
     TeamsAdapter,
@@ -122,31 +124,35 @@ def test_a_bare_command_word_in_ordinary_chat_is_left_alone() -> None:
 # ── prefixes still work, and no longer swallow everything ─────────────────────
 
 
-def test_a_slash_prefixed_command_still_works() -> None:
+@pytest.mark.parametrize("prefix", ["/", "!"])
+def test_a_prefixed_command_still_works(prefix: str) -> None:
     adapter, commands, _ = _adapter()
 
-    _deliver(adapter, "/list-agents")
+    _deliver(adapter, f"{prefix}list-agents")
 
     assert [c.command for c in commands] == ["list-agents"]
 
 
-def test_a_bang_prefixed_command_still_works() -> None:
-    adapter, commands, _ = _adapter()
-
-    _deliver(adapter, "!list-agents")
-
-    assert [c.command for c in commands] == ["list-agents"]
-
-
-def test_a_pasted_path_is_a_message_not_an_unknown_command() -> None:
+@pytest.mark.parametrize(
+    "text",
+    [
+        "/Users/ada/notes.md is the file",
+        "/deploy the thing",
+        "/2 of the rows are wrong",
+    ],
+    ids=["pasted-path", "unknown-slash-word", "fraction"],
+)
+def test_text_opening_with_a_slash_is_a_message_not_a_command(text: str) -> None:
     # The reported hole: anything opening with a slash was taken as a command,
-    # so this came back "unknown command" instead of reaching the agent.
+    # so a pasted path came back "unknown command" instead of reaching the
+    # agent. `/` is not Switch's prefix — it opens paths, dates and fractions —
+    # so an unknown one is read as what it looks like.
     adapter, commands, messages = _adapter()
 
-    _deliver(adapter, "/Users/ada/notes.md is the file")
+    _deliver(adapter, text)
 
     assert commands == []
-    assert [m.content for m in messages] == ["/Users/ada/notes.md is the file"]
+    assert [m.content for m in messages] == [text]
 
 
 def test_a_misspelled_bang_command_still_gets_the_unknown_command_reply() -> None:
@@ -158,23 +164,3 @@ def test_a_misspelled_bang_command_still_gets_the_unknown_command_reply() -> Non
 
     assert [c.command for c in commands] == ["list-agent"]
     assert messages == []
-
-
-def test_an_unknown_slash_word_is_a_message_not_a_command() -> None:
-    # `/` is not Switch's prefix — it opens paths, dates and fractions — so an
-    # unknown one is read as what it looks like.
-    adapter, commands, messages = _adapter()
-
-    _deliver(adapter, "/deploy the thing")
-
-    assert commands == []
-    assert [m.content for m in messages] == ["/deploy the thing"]
-
-
-def test_a_fraction_beginning_with_a_slash_is_left_alone() -> None:
-    adapter, commands, messages = _adapter()
-
-    _deliver(adapter, "/2 of the rows are wrong")
-
-    assert commands == []
-    assert len(messages) == 1

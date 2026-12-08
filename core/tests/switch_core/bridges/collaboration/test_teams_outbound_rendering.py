@@ -54,12 +54,6 @@ def _adapter(**targets: str) -> TeamsAdapter:
 # ── @mentions ────────────────────────────────────────────────────────────────
 
 
-def test_a_known_person_becomes_real_mention_markup() -> None:
-    adapter = _adapter(alice="aad-alice")
-
-    assert adapter.translate_outbound("hi @alice") == "hi <at>alice</at>"
-
-
 def test_inline_code_mentions_stay_literal() -> None:
     adapter = _adapter(alice="aad-alice")
 

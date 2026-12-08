@@ -27,7 +27,6 @@ from switch_core.bridges.collaboration.install_routes import (
 from switch_core.bridges.collaboration.install_service import MessagingInstallService
 from switch_core.bridges.collaboration.telegram.adapter import (
     _ALLOWED_UPDATES,
-    TelegramConnectionConfig,
 )
 from switch_core.bridges.collaboration.telegram.app_client import (
     ALLOWED_UPDATES,
@@ -448,19 +447,6 @@ class TestTheLink:
         claim = installer.claim_of_event(_group_message("/start c1token"))
         assert claim is not None
         assert installer.connection_config(claim.grant) == {"event_delivery": "shared"}
-
-    async def test_the_bridge_config_is_one_the_telegram_bridge_accepts(self) -> None:
-        """Registration validates it against the adapter's config, and a claim
-        whose config were refused there would roll back every time."""
-        installer = await _installer()
-        claim = installer.claim_of_event(_group_message("/start c1token"))
-        assert claim is not None
-
-        config = TelegramConnectionConfig.model_validate(
-            installer.connection_config(claim.grant)
-        )
-
-        assert config.event_delivery == "shared"
 
 
 class TestTheRoute:

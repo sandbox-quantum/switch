@@ -111,20 +111,6 @@ async def test_start_returns_without_waiting_for_provisioning() -> None:
     await core.stop()
 
 
-async def test_provisioning_still_runs_after_start_returns() -> None:
-    done = asyncio.Event()
-
-    async def _provision() -> None:
-        done.set()
-
-    core, _ = _core(_provision)
-
-    await core.start()
-    await asyncio.wait_for(done.wait(), timeout=1)
-
-    await core.stop()
-
-
 async def test_stop_cancels_provisioning_in_flight() -> None:
     """A bridge being torn down must not leave work running against the
     platform on its behalf."""

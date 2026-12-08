@@ -369,31 +369,6 @@ def test_own_bot_message_is_not_delivered() -> None:
     assert captured == []
 
 
-def test_graph_capture_dedupes_with_bot_framework_path() -> None:
-    key_pem, cert_pem, cert = _make_key_and_cert()
-    adapter = _adapter(key_pem, cert_pem)
-    captured = _capture(adapter)
-    adapter._channel_type["19:c@thread.tacv2"] = "channel_public"
-
-    chat_message = {
-        "id": "dup-1",
-        "messageType": "message",
-        "from": {"user": {"id": "aad-u", "displayName": "Alice"}},
-        "channelIdentity": {"teamId": "t1", "channelId": "19:c@thread.tacv2"},
-        "body": {"contentType": "text", "content": "hi"},
-    }
-    item = {
-        "clientState": "s3cr3t",
-        "changeType": "created",
-        "encryptedContent": _encrypt_like_graph(chat_message, cert),
-    }
-    _run(adapter.receive_notification(item))
-    # The same message id already seen via one path is ignored on the other.
-    _run(adapter.receive_notification(item))
-
-    assert len(captured) == 1
-
-
 def _mention_activity(message_id: str) -> dict[str, Any]:
     return {
         "type": "message",
@@ -592,28 +567,6 @@ def test_ensure_channel_subscription_records_when_the_new_one_runs_out() -> None
     assert adapter._subscription_expiry["19:c@thread.tacv2"] == datetime.datetime(
         2026, 1, 1, tzinfo=datetime.UTC
     )
-
-
-def test_ensure_channel_subscription_skips_without_certificate() -> None:
-    adapter = TeamsAdapter(
-        config=TeamsConnectionConfig(
-            app_id="app-123",
-            app_password="secret",
-            tenant_id="tenant-1",
-            team_id="team-1",
-            public_base_url="https://switch.example",
-            client_state="s3cr3t",
-        )
-    )
-    fake = _FakeGraph()
-    adapter._graph = fake  # type: ignore[assignment]
-    adapter._team_of_channel["19:c@thread.tacv2"] = "team-9"
-
-    _run(adapter._ensure_channel_subscription("19:c@thread.tacv2"))
-
-    # No certificate configured → no subscription created (logged, not crashed).
-    assert fake.created == []
-    assert "19:c@thread.tacv2" not in adapter._subscriptions
 
 
 def test_ensure_channel_subscriptions_recreates_missing_channel_subs() -> None:

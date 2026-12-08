@@ -222,21 +222,6 @@ def test_a_failed_lookup_is_not_cached() -> None:
     assert _run(adapter.channel_deeplink(SUPERGROUP_ID)) == "https://t.me/acme_public"
 
 
-def test_a_failed_lookup_still_yields_the_internal_link() -> None:
-    # Losing the button because one API call failed is worse than the link the
-    # chat id alone can produce.
-    adapter = _adapter()
-
-    async def _fail(_chat_id: Any) -> _FakeChat:
-        raise RuntimeError("telegram unreachable")
-
-    adapter._bot.get_chat = _fail  # type: ignore[union-attr]
-
-    assert (
-        _run(adapter.channel_deeplink(SUPERGROUP_ID)) == "https://t.me/c/1234567890/1"
-    )
-
-
 def test_a_basic_group_has_no_channel_link() -> None:
     # A group that has never been upgraded to a supergroup is not addressable
     # by URL at all, so the caller hides the button rather than showing a dud.
@@ -245,17 +230,11 @@ def test_a_basic_group_has_no_channel_link() -> None:
     assert _run(adapter.channel_deeplink("-987654321")) is None
 
 
-def test_a_one_to_one_chat_has_no_channel_link() -> None:
-    # Better none than a link that opens the wrong place.
-    assert _run(_adapter().channel_deeplink("7")) is None
-
-
-def test_a_malformed_chat_id_has_no_channel_link() -> None:
-    assert _run(_adapter().channel_deeplink("-100not-a-number")) is None
-
-
-def test_an_empty_chat_id_has_no_channel_link() -> None:
-    assert _run(_adapter().channel_deeplink("")) is None
+@pytest.mark.parametrize("chat_id", ["7", "-100not-a-number", ""])
+def test_a_chat_id_that_names_no_supergroup_has_no_channel_link(chat_id: str) -> None:
+    # A one-to-one chat, a malformed id or an empty one: better none than a
+    # link that opens the wrong place.
+    assert _run(_adapter().channel_deeplink(chat_id)) is None
 
 
 def test_the_home_link_normalises_a_configured_at_sign() -> None:

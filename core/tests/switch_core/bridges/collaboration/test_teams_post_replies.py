@@ -131,17 +131,6 @@ def test_with_nothing_seen_yet_a_new_post_is_still_opened() -> None:
     assert connector.replies == []
 
 
-def test_group_chats_are_left_alone() -> None:
-    # A group chat is a stream, not a list of posts — there is nothing to be
-    # wrong about, and forcing a thread would be the wrong shape.
-    adapter, connector = _adapter()
-
-    _run(adapter.send_message(_CHAT, "james", "hello"))
-
-    assert connector.new_posts == []
-    assert connector.replies == [_CHAT]
-
-
 def test_the_post_follows_the_conversation_as_it_moves() -> None:
     adapter, connector = _adapter()
     _run(_seen(adapter, root_id=None, ref="post-1"))

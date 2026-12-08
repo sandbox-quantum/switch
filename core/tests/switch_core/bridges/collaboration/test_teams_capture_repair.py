@@ -150,6 +150,7 @@ async def test_a_missing_certificate_is_recorded_without_calling_graph() -> None
     await adapter._ensure_channel_subscription(_CHANNEL)
 
     assert graph.attempts == 0
+    assert _CHANNEL not in adapter._subscriptions
     assert "encryption certificate" in adapter._capture_failures[_CHANNEL]
 
 

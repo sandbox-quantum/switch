@@ -692,21 +692,31 @@ async def test_a_card_at_the_size_limit_still_fits_once_answered() -> None:
     assert sum(len(e) for e in redraw) <= EMBED_TOTAL_MAX
 
 
-async def test_settling_with_no_press_held_leaves_the_card_alone() -> None:
-    adapter, _channel, _thread, _ = _guild_setup()
+async def test_settling_with_no_press_held_leaves_the_card_alone(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    adapter, channel, thread, _ = _guild_setup()
 
-    await adapter.settle_card_press(
-        InboundInteraction(
-            channel_id=str(CHANNEL_ID),
-            sender_id="1",
-            sender_name="kim",
-            sender_display_name="kim",
-            action_id="switch.ui:stop",
-            value="halt now",
-            message_ref=f"{CHANNEL_ID}:901",
-        ),
-        "Stop",
-        author="my-agent",
-        spec=FULL,
-        body="text",
-    )
+    with caplog.at_level("WARNING"):
+        await adapter.settle_card_press(
+            InboundInteraction(
+                channel_id=str(CHANNEL_ID),
+                sender_id="1",
+                sender_name="kim",
+                sender_display_name="kim",
+                action_id="switch.ui:stop",
+                value="halt now",
+                message_ref=f"{CHANNEL_ID}:901",
+            ),
+            "Stop",
+            author="my-agent",
+            spec=FULL,
+            body="text",
+        )
+
+    assert f"no press is held for message {CHANNEL_ID}:901" in caplog.text
+    assert channel.sent == []
+    assert thread.sent == []
+    for webhook in channel.existing_webhooks:
+        assert webhook.sent == []
+        assert webhook.edits == []
