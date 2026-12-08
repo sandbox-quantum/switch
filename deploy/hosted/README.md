@@ -362,11 +362,16 @@ its controllers stop reporting for the minute or two the reboot takes.
 | Setting | Default | Meaning |
 |---|---|---|
 | `HOSTED_LAUNCH_CAPACITY` | 0 | Boxes at once. 0 disables. v1 machines are not counted. |
-| `HOSTED_IDLE_STOP_MINUTES` | 30 | Idle minutes before a machine sleeps. 0 disables. At most 1440. |
+| `HOSTED_IDLE_STOP_MINUTES` | 120 | Idle minutes before a machine sleeps. 0 disables. At most 1440. |
 | `HOSTED_DISK_RETENTION_DAYS` | 7 | Days a disk is kept after its last agent leaves. 1–90. |
 
 A machine that does not start, or whose controller does not report, within 10
-minutes goes to error. Use Retry in Switch Console.
+minutes goes to error. Use Retry in Switch Console. A box in error whose
+controller never enrolled holds nothing worth keeping: 30 minutes after it
+failed, whatever `HOSTED_IDLE_STOP_MINUTES` is, it is released and deleted,
+unless its person is still setting it up (no agent yet, claimed less than
+`HOSTED_ONBOARDING_GRACE_HOURS` ago, a day by default) or
+`HOSTED_IDLE_STOP_MINUTES` is 0.
 
 ## Moving to one machine per user
 

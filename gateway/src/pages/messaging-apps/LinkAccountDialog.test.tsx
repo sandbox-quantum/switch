@@ -132,7 +132,37 @@ describe("LinkAccountDialog", () => {
     await act(async () => fireEvent.click(thisIsMe));
 
     expect(live.isConnected).toBe(true);
-    expect(live.textContent).toBe("We sent @ada a message in Acme Slack. Tap 42 there.");
+    expect(live.textContent).toBe("We sent @ada a direct message on Slack. Tap 42 there.");
+  });
+
+  it("opens the direct message in the app, with the code folded away until asked for", async () => {
+    vi.mocked(api.claimBridgeIdentity).mockResolvedValue({
+      id: "acct-1",
+      bridge_id: "b1",
+      external_user_id: "U-ada",
+      external_username: "ada",
+      claimed_by: [],
+      link_request: {
+        user_id: "u-ada",
+        code: {
+          ...code,
+          prompt: { number: 42, sent: true, unavailable_reason: null, link: "https://slack.com/app_redirect?channel=D1&team=T1" },
+        },
+      },
+    });
+    open({ app, confirm: null });
+    fireEvent.change(screen.getByLabelText("Search Acme Slack"), { target: { value: "ada" } });
+    const thisIsMe = await screen.findByRole("button", { name: "This is me: Ada Lovelace, @ada" });
+    await act(async () => fireEvent.click(thisIsMe));
+
+    expect(screen.getByText("We sent @ada a direct message on Slack. Tap 42 there to finish linking.")).toBeTruthy();
+    expect(screen.queryByTestId("link-code")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Open Slack" }));
+    expect(openChannelLink).toHaveBeenCalledWith("https://slack.com/app_redirect?channel=D1&team=T1");
+
+    fireEvent.click(screen.getByRole("button", { name: "Didn't get the message? Use a code instead" }));
+    expect(screen.getByTestId("link-code").textContent).toBe("ABCD-EFGH");
   });
 
   it("closes when a link opened from its row is cancelled", async () => {

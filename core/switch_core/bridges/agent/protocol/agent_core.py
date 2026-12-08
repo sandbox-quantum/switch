@@ -89,6 +89,7 @@ from switch_core.bridges.collaboration.adapter import (
 from switch_core.bridges.collaboration.models import BridgeOperationError
 from switch_core.bridges.resource.service import ResourceService
 from switch_core.budgets import BudgetGuard
+from switch_core.channel_links import channel_web_url
 from switch_core.chats import people_are_members
 from switch_core.chats.service import ChatError
 from switch_core.clients.actor import AgentActor, SystemActor
@@ -5253,30 +5254,8 @@ class AgentCore:
             )
 
     async def channel_web_url(self, room: Room) -> str | None:
-        """An https link to the room's channel on its app, or None.
-
-        Only a web address: a native scheme (`slack://`, `mattermost://`) is
-        not something a chat message can be trusted to open, so adapters that
-        use a native scheme for `channel_deeplink` expose their web address via
-        `channel_web_url`.
-        """
-        if not room.bridge_id or not room.external_channel_id:
-            return None
-        adapter = self.collab_lifecycle.get_adapter(room.bridge_id)
-        if adapter is None:
-            return None
-        web_url_fn = getattr(adapter, "channel_web_url", None)
-        try:
-            if web_url_fn is not None:
-                url = await web_url_fn(room.external_channel_id)
-            else:
-                url = await adapter.channel_deeplink(room.external_channel_id)
-        except Exception:
-            logger.warning(
-                "Could not build a channel link for room %s", room.id, exc_info=True
-            )
-            return None
-        return url if url is not None and url.startswith("https://") else None
+        """An https link to the room's channel on its app, or None."""
+        return await channel_web_url(self.collab_lifecycle, room)
 
     async def get_room_detail(
         self, agent_id: str, room_id: str

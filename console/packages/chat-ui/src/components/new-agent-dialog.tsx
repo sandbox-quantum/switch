@@ -8,6 +8,11 @@ import {
 } from 'react';
 import type { AddressingPolicy } from '../contracts/switch-servers';
 import { newAgentMessage } from '../model/ask-buddy-messages';
+import {
+  MACHINE_REST_BADGE,
+  type MachineRest,
+  machineRestSentence,
+} from '../model/cloud-machine-state';
 import { failureText } from '../model/failures';
 import {
   type NewAgentFormDeps,
@@ -52,6 +57,8 @@ export type NewAgentDevice = {
   /** The person's Switch Cloud device: it runs every agent as a user of its own. */
   cloud: boolean;
   online: boolean;
+  /** Why the Switch Cloud device is not connected when that is no trouble (`deviceRest`); null otherwise. */
+  rest: MachineRest | null;
   /** What sort of device it is, said on the right of the list. */
   tag: string;
   icon: RunLocationIconKind;
@@ -371,7 +378,9 @@ export function NewAgentDialog({ host }: { host: NewAgentHost }) {
             : `Choose a ${word}.`
           : device.online
             ? null
-            : `${device.name} is offline. Start its controller, or choose another ${word}.`;
+            : device.rest
+              ? machineRestSentence(device.name, device.rest)
+              : `${device.name} is offline. Start its controller, or choose another ${word}.`;
 
   const canSubmit =
     form.isValid &&
@@ -456,7 +465,9 @@ export function NewAgentDialog({ host }: { host: NewAgentHost }) {
 
   const entries: RunLocationEntry[] = (devices ?? []).map((candidate) => ({
     value: candidate.id,
-    label: candidate.online ? candidate.name : `${candidate.name} (offline)`,
+    label: candidate.online
+      ? candidate.name
+      : `${candidate.name} (${candidate.rest ? MACHINE_REST_BADGE[candidate.rest].label.toLowerCase() : 'offline'})`,
     tag: candidate.tag,
     icon: candidate.icon,
     disabled: !candidate.online,

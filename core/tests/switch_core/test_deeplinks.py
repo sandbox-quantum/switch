@@ -7,6 +7,10 @@ from pathlib import Path
 import pytest
 
 from switch_core.deeplinks import (
+    _RULE_MAX_PER_KEY,
+    _RULE_ROOM,
+    _RULE_SUBJECTS,
+    _RULE_USERNAME_MAX,
     CONSOLE_PAGES,
     DEEPLINK_REDIRECT_PATH,
     deeplink_for_platform,
@@ -228,6 +232,13 @@ def _console_catalogue() -> dict[str, tuple[bool, list[str]]]:
     return catalogue
 
 
+def _console_number(source: str, name: str) -> int:
+    """A numeric constant of Switch Console's link catalogue, by its name."""
+    found = re.search(rf"^const {name} = (\d+);$", source, flags=re.MULTILINE)
+    assert found is not None, f"console-links.ts has no constant {name}"
+    return int(found.group(1))
+
+
 class TestConsoleCatalogue:
     """The pages the server hands off to are the pages Switch Console opens."""
 
@@ -240,6 +251,18 @@ class TestConsoleCatalogue:
         } == {
             page: (has_id, sorted(tabs)) for page, (has_id, tabs) in catalogue.items()
         }
+
+    def test_a_suggested_rule_is_read_by_the_keys_and_caps_console_reads_it_by(
+        self,
+    ) -> None:
+        source = _CONSOLE_LINKS_TS.read_text()
+        params = re.search(r"export const RULE_SUGGESTION_PARAMS = \{([^}]*)\}", source)
+        assert params is not None
+        assert sorted(re.findall(r"'([a-z_]+)'", params.group(1))) == sorted(
+            [*_RULE_SUBJECTS, _RULE_ROOM]
+        )
+        assert _console_number(source, "RULE_MAX_PER_KEY") == _RULE_MAX_PER_KEY
+        assert _console_number(source, "USERNAME_MAX") == _RULE_USERNAME_MAX
 
 
 class TestParseConsoleLink:
@@ -260,6 +283,38 @@ class TestParseConsoleLink:
         assert link.switchdash_url == (
             "switchdash://open/agent/a-1?tab=settings&server=x"
         )
+
+    def test_reads_a_suggested_rule(self) -> None:
+        url = (
+            "switchdash://open/agent-rule/a-1"
+            "?allow_username=sam%20lee&allow_user=x-1&allow_user=x-2"
+            "&allow_agent=b-2&in_room=r-1"
+        )
+        link = parse_console_link(url)
+        assert link is not None
+        assert (link.page, link.id, link.tab) == ("agent-rule", "a-1", None)
+        assert link.switchdash_url == url
+        assert link.page_name == (
+            "your agent's settings, with a suggested change to who can talk to it"
+        )
+
+    @pytest.mark.parametrize(
+        "query",
+        [
+            "",
+            "in_room=r-1",
+            "allow_user=%3Cx%3E",
+            "allow_agent=b&in_room=",
+            "allow_username=%20",
+            "allow_username=" + "x" * 201,
+            "allow_agent=a&in_room=" + "&in_room=".join(["r"] * 21),
+            "allow_agent=a&tab=settings",
+        ],
+    )
+    def test_refuses_a_suggested_rule_that_names_nobody_or_is_malformed(
+        self, query: str
+    ) -> None:
+        assert parse_console_link(f"switchdash://open/agent-rule/a-1?{query}") is None
 
     def test_reads_a_page_whose_name_has_a_slash(self) -> None:
         link = parse_console_link("switchdash://open/messaging-apps/connect")
@@ -304,6 +359,16 @@ class TestRewriteConsoleLinks:
         body = "[A](switchdash://open/home) and [B](switchdash://open/invite)"
         assert rewrite_console_links(body, "https://gw") == (
             "[A](https://gw/deeplink/open/home) and [B](https://gw/deeplink/open/invite)"
+        )
+
+    def test_a_suggested_rule_keeps_its_query(self) -> None:
+        body = (
+            "[Review it](switchdash://open/agent-rule/a-1"
+            "?allow_username=sam&in_room=r-1)"
+        )
+        assert rewrite_console_links(body, "https://gw") == (
+            "[Review it](https://gw/deeplink/open/agent-rule/a-1"
+            "?allow_username=sam&in_room=r-1)"
         )
 
     def test_a_fenced_block_is_left_as_written(self) -> None:

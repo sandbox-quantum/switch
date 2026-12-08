@@ -187,6 +187,7 @@ import type { ServiceGrants } from '@shared/core/switch-servers/service-grants';
 import type {
   BridgeInstallState,
   AddressingPolicy,
+  AgentAddressing,
   AgentRenameOutcome,
   AddTeamsTeamResult,
   AgentIconBackfill,
@@ -1873,7 +1874,7 @@ export const workspacesController = createRPCController({
   getAddressingPolicy: (params: {
     workspaceId: string;
     agentId: string;
-  }): Promise<AddressingPolicy | null> =>
+  }): Promise<AgentAddressing> =>
     withWorkspaceSession(params.workspaceId, (server) =>
       fetchAddressingPolicy(server, params.agentId)
     ),

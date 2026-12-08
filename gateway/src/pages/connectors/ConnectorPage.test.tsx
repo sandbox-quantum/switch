@@ -206,6 +206,34 @@ describe("a connector's page", () => {
     expect(await screen.findByText("Connected Datadog.")).toBeTruthy();
   });
 
+  it("names the saved keys in one line, and replaces them from the page's actions", async () => {
+    signedIn();
+    server(
+      serviceConnection({
+        slug: "marketo",
+        name: "Marketo",
+        auth_type: "api_key",
+        status: "active",
+        can_revoke: true,
+        method: "keys",
+        key: {
+          fields: [
+            { name: "munchkin_id", label: "Munchkin ID", secret: false, help: null, choices: null },
+            { name: "client_id", label: "Client ID", secret: true, help: null, choices: null },
+            { name: "client_secret", label: "Client secret", secret: true, help: null, choices: null },
+          ],
+          help_url: null,
+        },
+      }),
+    );
+    renderPage("marketo");
+
+    expect(await screen.findByText("Client ID and Client secret saved. Switch never shows them again.")).toBeTruthy();
+    expect(screen.queryByRole("textbox")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Replace keys" }));
+    expect(await screen.findByRole("dialog")).toBeTruthy();
+  });
+
   it("says the organization turned it off, and only its admins can change that", async () => {
     signedIn({ admin: true, orgAdmin: true });
     server(
