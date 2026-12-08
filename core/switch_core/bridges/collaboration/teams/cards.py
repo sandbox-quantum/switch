@@ -5,6 +5,7 @@ import logging
 import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any
 
 from switch_core.bridges.collaboration.adapter import AgentRendering
@@ -715,37 +716,79 @@ def agent_card(
 ) -> dict[str, Any]:
     """The agent's header with `content` under it, and `body` as the text a
     surface that cannot draw the card shows instead."""
+    header = {
+        "type": "ColumnSet",
+        "columns": [
+            *_avatar_column(agent),
+            {
+                "type": "Column",
+                "width": "stretch",
+                "verticalContentAlignment": "Center",
+                "items": [
+                    {
+                        "type": "TextBlock",
+                        "text": agent.body_label,
+                        "weight": "Bolder",
+                        "wrap": True,
+                        "spacing": "None",
+                    }
+                ],
+            },
+        ],
+    }
+    return _card(f"{agent.body_label}: {body}", mentions, [header, *content])
+
+
+def notice_card(
+    body: str,
+    fallback_text: str,
+    mentions: list[dict[str, Any]],
+    expires_at: datetime | None,
+    buttons: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """A notice in the bridge's own voice, with `buttons` under it: no agent
+    header, since the bot's own name and picture already head the message.
+
+    `body` is already rendered. When it `expires_at` is written for Teams to
+    show in each reader's own time zone; nothing outside the card reads that
+    form, so it is not in `fallback_text`, which is what a surface that cannot
+    draw the card shows instead."""
+    expiry = (
+        []
+        if expires_at is None
+        else [
+            {
+                "type": "TextBlock",
+                "text": "Expires at {{TIME("
+                + expires_at.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+                + ")}}",
+                "isSubtle": True,
+                "wrap": True,
+                "spacing": "Small",
+            }
+        ]
+    )
+    return _card(
+        fallback_text,
+        mentions,
+        [*body_blocks(body, _as_written), *expiry, *buttons],
+    )
+
+
+def _card(
+    fallback_text: str,
+    mentions: list[dict[str, Any]],
+    body: list[dict[str, Any]],
+) -> dict[str, Any]:
     card: dict[str, Any] = {
         "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
         "type": "AdaptiveCard",
-        "version": _schema_version(content),
+        "version": _schema_version(body),
         # Plain-text representation for surfaces that can't render the card
         # inline (mobile, notification toasts, copy-link/search previews); its
         # absence is what makes Teams show the "cards.unsupported" placeholder.
-        "fallbackText": f"{agent.body_label}: {body}",
-        "body": [
-            {
-                "type": "ColumnSet",
-                "columns": [
-                    *_avatar_column(agent),
-                    {
-                        "type": "Column",
-                        "width": "stretch",
-                        "verticalContentAlignment": "Center",
-                        "items": [
-                            {
-                                "type": "TextBlock",
-                                "text": agent.body_label,
-                                "weight": "Bolder",
-                                "wrap": True,
-                                "spacing": "None",
-                            }
-                        ],
-                    },
-                ],
-            },
-            *content,
-        ],
+        "fallbackText": fallback_text,
+        "body": body,
     }
     if mentions:
         card["msteams"] = {"entities": mentions}

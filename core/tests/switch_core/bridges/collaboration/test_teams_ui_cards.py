@@ -4,10 +4,13 @@ settled."""
 
 from __future__ import annotations
 
+import logging
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
 
+from switch_core.bridges.agent.agent_change_requests import again_card, notice_card
 from switch_core.bridges.collaboration.adapter import CardRejectedError
 from switch_core.bridges.collaboration.models import InboundInteraction
 from switch_core.bridges.collaboration.teams.adapter import TeamsAdapter
@@ -17,11 +20,13 @@ from switch_core.bridges.collaboration.teams.cards import (
 )
 from switch_core.bridges.collaboration.teams.connector import (
     BotConnectorRefused,
+    BotConnectorThrottled,
     BotConnectorUnavailable,
     checked_payload,
 )
 from switch_core.ui_spec import UISpec, answerer_name, parse_ui_spec
 
+from .test_teams_card_buttons import PRESS_TAKEN
 from .test_teams_sdk_only import AGENT, CHANNEL, ROOT, SERVICE_URL, _Connector, _teams
 
 CONVERSATION = f"{CHANNEL};messageid={ROOT}"
@@ -318,7 +323,7 @@ async def test_a_press_names_the_card_by_the_ref_it_was_posted_under() -> None:
         CHANNEL, AGENT, BUTTONS, "pick", ROOT, room_wide_mention=False
     )
 
-    assert await adapter.receive_activity(_press()) is None
+    assert await adapter.receive_activity(_press()) == PRESS_TAKEN
 
     [press] = seen
     assert press.action_id == "switch.ui:go"
@@ -376,7 +381,7 @@ async def test_a_settled_card_is_redrawn_with_who_chose_and_only_its_links(
     press = _press()
     press["conversation"]["id"] = conversation
 
-    assert await adapter.receive_activity(press) is None
+    assert await adapter.receive_activity(press) == PRESS_TAKEN
 
     [update] = connector.updates
     assert update["activity_id"] == "MSG1"
@@ -442,3 +447,169 @@ async def test_a_card_at_the_size_limit_still_fits_once_answered() -> None:
 
     [update] = connector.updates
     checked_payload("update", update["activity"])
+
+
+# ── Notices with buttons ─────────────────────────────────────────────────────
+
+NOTICE = parse_ui_spec(notice_card("n-1"))
+NOTICE_TEXT = "**helper** wants to change **builder**\n\nOnly @ada can approve"
+TYPED = "ada can reply `!agent-change builder confirm` or `… drop` within 10 minutes."
+EXPIRES = datetime(2027, 1, 15, 8, 0, tzinfo=UTC)
+
+
+async def _notice(adapter: TeamsAdapter) -> str | None:
+    return await adapter.admin_card(
+        CHANNEL, NOTICE_TEXT, NOTICE, ROOT, fallback=TYPED, expires_at=EXPIRES
+    )
+
+
+async def test_a_notice_with_buttons_is_a_card_in_the_bots_own_voice() -> None:
+    """No agent header, its buttons pressable, the owner really mentioned,
+    and when it expires in each reader's own time. A client that cannot draw
+    the card shows what to type instead."""
+    adapter, connector, _ = _handled()
+    adapter.prime_mention_targets({"ada": "aad-ada"})
+
+    ref = await _notice(adapter)
+
+    assert ref == "MSG1"
+    [sent] = connector.sends
+    assert sent["conversation_id"] == CONVERSATION
+    activity = sent["activity"]
+    assert activity["summary"] == adapter.translate_outbound(NOTICE_TEXT)
+    card = _card(activity)
+    assert card["version"] == "1.5"
+    assert card["fallbackText"] == adapter.translate_outbound(TYPED)
+    heading, owner, expiry, buttons = card["body"]
+    assert heading["text"] == "**helper** wants to change **builder**"
+    assert owner["text"] == "Only <at>ada</at> can approve"
+    assert expiry["text"] == "Expires at {{TIME(2027-01-15T08:00:00Z)}}"
+    assert expiry["isSubtle"] is True
+    assert [
+        (a["type"], a["title"], a["verb"], a["data"]) for a in buttons["actions"]
+    ] == [
+        (
+            "Action.Execute",
+            "Approve",
+            CARD_BUTTON_VERB,
+            {"switchCard": {"action": "switch.ui:confirm", "value": "n-1"}},
+        ),
+        (
+            "Action.Execute",
+            "Drop",
+            CARD_BUTTON_VERB,
+            {"switchCard": {"action": "switch.ui:drop", "value": "n-1"}},
+        ),
+    ]
+    assert card["msteams"]["entities"] == [
+        {
+            "type": "mention",
+            "text": "<at>ada</at>",
+            "mentioned": {"id": "aad-ada", "name": "ada"},
+        }
+    ]
+
+
+async def test_a_notice_where_presses_go_nowhere_is_its_typed_text() -> None:
+    adapter, connector = _teams()
+
+    await _notice(adapter)
+
+    [sent] = connector.sends
+    assert sent["activity"] == {"type": "message", "text": TYPED}
+
+
+class _RefusesCards(_Connector):
+    async def send_to_conversation(
+        self, *, service_url: str, conversation_id: str, activity: dict[str, Any]
+    ) -> str:
+        if "attachments" in activity:
+            raise BotConnectorRefused("bad card", status=400, retry_after=None)
+        return await super().send_to_conversation(
+            service_url=service_url,
+            conversation_id=conversation_id,
+            activity=activity,
+        )
+
+
+async def test_a_notice_whose_card_teams_refuses_is_its_typed_text(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    adapter, _, _ = _handled()
+    connector = _RefusesCards()
+    adapter._connector = connector  # type: ignore[assignment]
+
+    with caplog.at_level(logging.WARNING):
+        await _notice(adapter)
+
+    [sent] = connector.sends
+    assert sent["activity"]["text"] == TYPED
+    assert sent["conversation_id"] == CONVERSATION
+    assert "Teams refused the buttons on a notice" in caplog.text
+
+
+async def test_a_throttled_notice_is_raised_rather_than_posted_as_text() -> None:
+    """The text would be throttled too; the relay retries it as a whole."""
+    adapter, connector, _ = _handled()
+    connector.fail_send = BotConnectorThrottled("slow", status=429, retry_after=1.0)
+
+    with pytest.raises(BotConnectorThrottled):
+        await _notice(adapter)
+
+
+async def test_updating_a_notice_to_how_it_ended_takes_its_buttons_off() -> None:
+    adapter, connector, _ = _handled()
+    ref = await _notice(adapter)
+    assert ref is not None
+
+    await adapter.update_admin_card(
+        CHANNEL, ref, "asks\n\n✅ Approved by ada", None, None
+    )
+
+    [update] = connector.updates
+    assert (update["activity_id"], update["conversation_id"]) == (ref, CONVERSATION)
+    card = _card(update["activity"])
+    assert [e["text"] for e in card["body"]] == ["asks", "✅ Approved by ada"]
+    assert all(e["type"] == "TextBlock" for e in card["body"])
+    assert card["version"] == "1.4"
+
+
+async def test_updating_a_notice_draws_the_buttons_of_its_new_state() -> None:
+    adapter, connector, _ = _handled()
+    ref = await _notice(adapter)
+    assert ref is not None
+
+    await adapter.update_admin_card(
+        CHANNEL, ref, "Expired", parse_ui_spec(again_card("n-1")), None
+    )
+    await adapter.update_admin_card(CHANNEL, ref, "Waiting", NOTICE, EXPIRES)
+
+    expired, waiting = (_card(u["activity"])["body"] for u in connector.updates)
+    assert [a["title"] for a in expired[-1]["actions"]] == ["Ask again"]
+    assert [e["type"] for e in waiting] == ["TextBlock", "TextBlock", "ActionSet"]
+    assert waiting[1]["text"] == "Expires at {{TIME(2027-01-15T08:00:00Z)}}"
+    assert [a["title"] for a in waiting[2]["actions"]] == ["Approve", "Drop"]
+
+
+async def test_a_notice_teams_will_not_update_stays_as_it_was(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The room has already been answered, so the update never raises."""
+    adapter, connector, _ = _handled()
+    ref = await _notice(adapter)
+    assert ref is not None
+    connector.fail_update = BotConnectorRefused("no", status=400, retry_after=None)
+
+    with caplog.at_level(logging.WARNING):
+        await adapter.update_admin_card(CHANNEL, ref, "done", None, None)
+
+    assert connector.updates == []
+    assert "so it stays as it was" in caplog.text
+
+
+def test_notices_draw_buttons_only_where_presses_go_somewhere() -> None:
+    adapter, _ = _teams()
+    assert adapter.draws_admin_cards() is False
+
+    adapter, _, _ = _handled()
+    assert adapter.draws_admin_cards() is True
