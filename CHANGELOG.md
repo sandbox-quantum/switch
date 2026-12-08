@@ -1016,7 +1016,8 @@ version of their own to them without also giving them a release of their own.
   are each said in one notice under the page header, with the way back in
   the header beside Disconnect. Notices are plain cards with a small warning
   mark. Before, the only sign of another account was a notice that could be
-  closed. The GitHub App is named once, in its own row. A card shows one row
+  closed. The sign-in line says whose GitHub App it is,
+  as other connectors' do, with the App's name linked after it. A card shows one row
   of repositories, those not reached first, and the rest as "+N more".
   Only a card with something to fix moves Manage and Remove into its ⋯
   menu; every other card, on every connector, keeps its buttons.
