@@ -307,10 +307,10 @@ describe('buddyResumeBridges', () => {
       )
     ).toEqual([slack, teams, discord]);
     expect(
-      buddyResumeBridges([teamlessTeams, telegram], [
-        { bridgeId: 'b-3' } as LinkedIdentity,
-        { bridgeId: 'b-4' } as LinkedIdentity,
-      ])
+      buddyResumeBridges(
+        [teamlessTeams, telegram],
+        [{ bridgeId: 'b-3' } as LinkedIdentity, { bridgeId: 'b-4' } as LinkedIdentity]
+      )
     ).toEqual([teamlessTeams]);
   });
 });

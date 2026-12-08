@@ -174,7 +174,9 @@ describe('BuddySetupCards', () => {
       );
 
       const dialog = await screen.findByRole('dialog');
-      fireEvent.click(within(dialog).getByRole('button', { name: 'Manage Microsoft Teams…' }));
+      fireEvent.click(
+        await within(dialog).findByRole('button', { name: 'Manage Microsoft Teams…' })
+      );
 
       expect(manageTeams).toHaveBeenCalledWith(TEAMS);
       expect(screen.queryByRole('dialog')).toBeNull();
@@ -191,7 +193,9 @@ describe('BuddySetupCards', () => {
         null
       );
 
-      expect(await screen.findByText('Continue in Microsoft Teams')).toBeTruthy();
+      // Teams hands off to the person's chat with the Switch app instead.
+      expect(await screen.findByText('Continue in a Microsoft Teams chat')).toBeTruthy();
+      expect(screen.queryByText(NO_TEAM)).toBeNull();
       expect(screen.queryByRole('button', { name: 'Manage Microsoft Teams…' })).toBeNull();
     });
   });

@@ -80,9 +80,7 @@ function renderCards(given: BuddySetupServices, openOnBridgeId: string | null = 
 
 describe('BuddySetupCards on Microsoft Teams', () => {
   it('offers to open a chat with the Switch app, not a private channel', async () => {
-    renderCards(
-      services({ bridge: TEAMS, resume: async () => null, handOff: async () => CHAT })
-    );
+    renderCards(services({ bridge: TEAMS, resume: async () => null, handOff: async () => CHAT }));
 
     expect(await screen.findByText('Continue in a Microsoft Teams chat')).toBeTruthy();
     expect(
