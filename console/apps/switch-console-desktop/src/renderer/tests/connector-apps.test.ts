@@ -310,7 +310,7 @@ describe('wording', () => {
       'Select Internal. Google verification is not required for internal apps.'
     );
     expect(step.after).toBe(
-      'Internal is only available for projects within a Google organization.'
+      'Internal is only available for projects within a Google organization. Greyed out? Use a project in your organization, or choose Anyone with a Google account above.'
     );
   });
 

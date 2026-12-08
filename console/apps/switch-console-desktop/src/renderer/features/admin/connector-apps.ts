@@ -306,7 +306,8 @@ export function audienceStep(audience: Audience, allOfDrive: boolean): Instructi
     return {
       title: 'Set the audience',
       text: 'Select Internal. Google verification is not required for internal apps.',
-      after: 'Internal is only available for projects within a Google organization.',
+      after:
+        'Internal is only available for projects within a Google organization. Greyed out? Use a project in your organization, or choose Anyone with a Google account above.',
       copy: [],
       link,
       items: [],

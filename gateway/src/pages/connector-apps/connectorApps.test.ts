@@ -271,7 +271,7 @@ describe("wording", () => {
     const step = audienceStep("internal", false);
     expect(step.title).toBe("Set the audience");
     expect(step.text).toBe("Select Internal. Google verification is not required for internal apps.");
-    expect(step.after).toBe("Internal is only available for projects within a Google organization.");
+    expect(step.after).toBe("Internal is only available for projects within a Google organization. Greyed out? Use a project in your organization, or choose Anyone with a Google account above.");
   });
 
   it("says External needs test users, and a security assessment only where Switch reads all of Drive", () => {
