@@ -512,6 +512,16 @@ def _hands_out_keys(entry: Connection) -> bool:
     )
 
 
+def _handed_out_for_good(entry: Connection, method: str | None) -> bool:
+    """Whether what `entry`'s agents were handed, connected by `method`,
+    never expires: a key handed out (Marketo's), or a credential pasted a way
+    that never expires (Datadog's API and application keys)."""
+    if _hands_out_keys(entry):
+        return True
+    paste = None if method is None else entry.definition.auth.paste_method(method)
+    return paste is not None and paste.expires == "never"
+
+
 def _issued_to_agents(entry: Connection, allow_non_expiring_keys: bool) -> bool:
     """Whether `entry`'s credential may be handed to an agent: one that
     expires, or an api_key entry's key, which never does, where its entry
@@ -2673,7 +2683,9 @@ class ServiceBroker:
         # disconnect already said.
         ended: frozenset[str] = (
             frozenset({service})
-            if _hands_out_keys(self._entry(service))
+            if _handed_out_for_good(
+                self._entry(service), None if replaced is None else replaced.method
+            )
             else frozenset()
         )
         if (
@@ -3183,7 +3195,7 @@ class ServiceBroker:
                     ended.add(service)
             except ConnectionNotRevocable as error:
                 to_do.append(str(error))
-                if _hands_out_keys(self._entry(service)):
+                if _handed_out_for_good(self._entry(service), signed_in.method):
                     # Its note already says the keys stay valid at the vendor.
                     ended.add(service)
             except Exception as error:
@@ -3257,11 +3269,14 @@ class ServiceBroker:
             warnings.append(UNREVOCABLE_UNKNOWN)
             return " ".join(warnings)
         keys = {
-            slug: until
-            for slug, until in withdrawn.items()
-            if _hands_out_keys(self._catalog[slug])
+            slug
+            for slug, method in withdrawn
+            if _handed_out_for_good(self._catalog[slug], method)
         }
-        tokens = {slug: until for slug, until in withdrawn.items() if slug not in keys}
+        tokens: dict[str, datetime] = {}
+        for (slug, method), until in withdrawn.items():
+            if not _handed_out_for_good(self._catalog[slug], method):
+                tokens[slug] = max(until, tokens.get(slug, until))
         if tokens:
             names = " and ".join(
                 self._catalog[slug].definition.name for slug in sorted(tokens)
@@ -3273,7 +3288,7 @@ class ServiceBroker:
                 "will no longer use it."
             )
         for slug in sorted(keys):
-            # A key handed out never expires: no date would be true.
+            # A key that never expires: no date would be true.
             name = self._catalog[slug].definition.name
             warnings.append(
                 f"Agents no longer have access. Your {name} credentials stay "
