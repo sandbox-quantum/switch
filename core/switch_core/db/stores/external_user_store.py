@@ -96,7 +96,7 @@ class ExternalUserStore:
         so claims and room membership are untouched; this is only the label —
         which matters because it is what agents address them by.
         """
-        user = await session.get(ExternalUser, user_id)
+        user = await self.get(session, user_id)
         if user is not None:
             user.external_username = external_username
 
@@ -690,13 +690,16 @@ class ExternalUserStore:
         await session.flush()
 
     async def delete(self, session: AsyncSession, user_id: str) -> None:
-        user = await session.get(ExternalUser, user_id)
+        user = await self.get(session, user_id)
         if user:
             await session.delete(user)
             await session.flush()
 
     async def delete_by_bridge(self, session: AsyncSession, bridge_id: str) -> None:
         await session.execute(
-            delete(ExternalUser).where(ExternalUser.bridge_id == bridge_id)
+            delete(ExternalUser).where(
+                ExternalUser.bridge_id == bridge_id,
+                ExternalUser.tenant_id == require_tenant_id(),
+            )
         )
         await session.flush()

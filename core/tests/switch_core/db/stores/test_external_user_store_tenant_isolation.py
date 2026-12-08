@@ -161,3 +161,116 @@ async def test_request_link_requires_bound_tenant_when_external_user_has_no_tena
                 "switch-user-1",
                 requested_by_user_id="switch-user-1",
             )
+
+
+@pytest.mark.asyncio
+async def test_rename_requires_bound_tenant() -> None:
+    store = ExternalUserStore()
+    mock_session = AsyncMock()
+
+    with no_tenant():
+        with pytest.raises(TenantNotBoundError):
+            await store.rename(mock_session, "ext-user-1", "new-name")
+
+    mock_session.get.assert_not_called()
+    mock_session.execute.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_rename_queries_scoped_to_bound_tenant() -> None:
+    store = ExternalUserStore()
+    mock_session = AsyncMock()
+    mock_result = MagicMock()
+    external_user = ExternalUser(
+        id="ext-user-1",
+        tenant_id="tenant-abc",
+        bridge_id="bridge-1",
+        external_user_id="U123",
+        external_username="old-name",
+        client_id="client-1",
+    )
+    mock_result.scalar_one_or_none.return_value = external_user
+    mock_session.execute.return_value = mock_result
+
+    with tenant_scope("tenant-abc"):
+        await store.rename(mock_session, "ext-user-1", "new-name")
+
+    assert external_user.external_username == "new-name"
+    mock_session.get.assert_not_called()
+    assert mock_session.execute.call_count == 1
+    stmt = mock_session.execute.call_args[0][0]
+    compiled = str(stmt.compile(compile_kwargs={"literal_binds": True}))
+    assert "external_users.id = 'ext-user-1'" in compiled
+    assert "external_users.tenant_id = 'tenant-abc'" in compiled
+
+
+@pytest.mark.asyncio
+async def test_rename_does_not_rename_when_user_belongs_to_other_tenant() -> None:
+    store = ExternalUserStore()
+    mock_session = AsyncMock()
+    mock_result = MagicMock()
+    mock_result.scalar_one_or_none.return_value = None
+    mock_session.execute.return_value = mock_result
+
+    with tenant_scope("tenant-abc"):
+        await store.rename(mock_session, "ext-user-other-tenant", "attacker-name")
+
+    mock_session.get.assert_not_called()
+    assert mock_session.execute.call_count == 1
+    stmt = mock_session.execute.call_args[0][0]
+    compiled = str(stmt.compile(compile_kwargs={"literal_binds": True}))
+    assert "external_users.id = 'ext-user-other-tenant'" in compiled
+    assert "external_users.tenant_id = 'tenant-abc'" in compiled
+
+
+@pytest.mark.asyncio
+async def test_delete_queries_scoped_to_bound_tenant() -> None:
+    store = ExternalUserStore()
+    mock_session = AsyncMock()
+    mock_result = MagicMock()
+    external_user = ExternalUser(
+        id="ext-user-1",
+        tenant_id="tenant-abc",
+        bridge_id="bridge-1",
+        external_user_id="U123",
+        external_username="alice",
+        client_id="client-1",
+    )
+    mock_result.scalar_one_or_none.return_value = external_user
+    mock_session.execute.return_value = mock_result
+
+    with no_tenant():
+        with pytest.raises(TenantNotBoundError):
+            await store.delete(mock_session, "ext-user-1")
+
+    with tenant_scope("tenant-abc"):
+        await store.delete(mock_session, "ext-user-1")
+
+    mock_session.get.assert_not_called()
+    assert mock_session.execute.call_count == 1
+    stmt = mock_session.execute.call_args[0][0]
+    compiled = str(stmt.compile(compile_kwargs={"literal_binds": True}))
+    assert "external_users.id = 'ext-user-1'" in compiled
+    assert "external_users.tenant_id = 'tenant-abc'" in compiled
+    mock_session.delete.assert_awaited_once_with(external_user)
+    mock_session.flush.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_delete_by_bridge_queries_scoped_to_bound_tenant() -> None:
+    store = ExternalUserStore()
+    mock_session = AsyncMock()
+
+    with no_tenant():
+        with pytest.raises(TenantNotBoundError):
+            await store.delete_by_bridge(mock_session, "bridge-1")
+
+    with tenant_scope("tenant-abc"):
+        await store.delete_by_bridge(mock_session, "bridge-1")
+
+    assert mock_session.execute.call_count == 1
+    stmt = mock_session.execute.call_args[0][0]
+    compiled = str(stmt.compile(compile_kwargs={"literal_binds": True}))
+    assert "external_users.bridge_id = 'bridge-1'" in compiled
+    assert "external_users.tenant_id = 'tenant-abc'" in compiled
+    mock_session.flush.assert_awaited_once()
