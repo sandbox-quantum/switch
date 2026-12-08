@@ -194,7 +194,11 @@ export function providerAccess(
   cloud: MachineAtRest | undefined,
   now: number
 ): ProviderAccess {
-  if (online) return { kind: 'online' };
+  // A machine still connected while it stops counts as stopped: a request
+  // sent to it now would wait until it runs again.
+  const stopping =
+    cloud !== undefined && cloud.desired_state !== 'running' && !isMachineAsleep(cloud, now);
+  if (online && !stopping) return { kind: 'online' };
   if (cloud === undefined) return { kind: 'offline' };
   if (isAdminStopped(cloud))
     return {

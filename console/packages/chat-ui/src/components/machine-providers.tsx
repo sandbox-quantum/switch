@@ -54,7 +54,12 @@ export type MachineProvidersHost = {
   /** Asks the machine to check the provider again; answers the operation. */
   recheck: (provider: string) => Promise<string>;
   recheckOutcome: (operationId: string) => Promise<OperationOutcome>;
-  giveLogin: (provider: string, onClose: () => void) => ReactNode;
+  /**
+   * The Sign in form for a provider. `ready` is awaited before the form sends
+   * anything to the machine: it asks to start Switch Cloud its owner stopped,
+   * and fails, saying so, when they decline.
+   */
+  giveLogin: (provider: string, onClose: () => void, ready: () => Promise<void>) => ReactNode;
   failureText: (error: unknown, fallback: string) => string;
 };
 
@@ -105,7 +110,8 @@ export function MachineProvidersTable({
   );
 }
 
-type ProviderAction = 'give' | 'recheck';
+/** What a start goes on with: a login the form is about to send, a recheck, or nothing (a request already sent). */
+type ProviderAction = 'give' | 'recheck' | 'resume';
 
 function ProviderRow({
   machineName,
@@ -123,6 +129,10 @@ function ProviderRow({
   const [giving, setGiving] = useState(false);
   // An action held back: Switch Cloud must be started first, or can't be.
   const [held, setHeld] = useState<ProviderAction | null>(null);
+  // The form's send, waiting on the person to start Switch Cloud.
+  const waitingLogin = useRef<{ resolve: () => void; reject: (error: Error) => void } | null>(null);
+  const accessNow = useRef(access);
+  accessNow.current = access;
   const announced = useRef<string | null>(null);
   const { name, installed } = row;
 
@@ -153,8 +163,17 @@ function ProviderRow({
   const checking = recheck.isPending || (operationId !== null && !done);
 
   const go = (action: ProviderAction) => {
-    if (action === 'give') setGiving(true);
-    else recheck.mutate();
+    if (action === 'give') {
+      waitingLogin.current?.resolve();
+      waitingLogin.current = null;
+    } else if (action === 'recheck') recheck.mutate();
+  };
+  const ready = (): Promise<void> => {
+    if (accessNow.current.kind !== 'start') return Promise.resolve();
+    return new Promise((resolve, reject) => {
+      waitingLogin.current = { resolve, reject };
+      setHeld('give');
+    });
   };
   const start = useMutation({
     mutationFn: async (action: ProviderAction) => {
@@ -167,13 +186,21 @@ function ProviderRow({
       go(action);
     },
   });
+  const decline = () => {
+    waitingLogin.current?.reject(new Error(`${machineName} was not started, so nothing was sent.`));
+    waitingLogin.current = null;
+    setHeld(null);
+    start.reset();
+  };
   const ask = (action: ProviderAction) => {
     if (access.kind === 'start' || access.kind === 'blocked') setHeld(action);
     else go(action);
   };
   const actionable = access.kind !== 'offline';
   const waking = access.kind === 'waking' && (giving || checking);
-  const verb = held === 'give' ? `sign in ${name}` : `check ${name}`;
+  // A recheck sent just before the machine stopped waits for it to run again.
+  const stranded = access.kind === 'start' && checking && held === null;
+  const verb = held === 'give' ? `sign in ${name}` : held === 'resume' ? 'finish' : `check ${name}`;
 
   const failure = recheck.error
     ? host.failureText(recheck.error, `Could not ask ${machineName} to check ${name}.`)
@@ -217,7 +244,11 @@ function ProviderRow({
                 size="sm"
                 variant="ghost"
                 aria-pressed={giving}
-                onClick={() => (giving ? setGiving(false) : ask('give'))}
+                onClick={() => {
+                  if (giving) setGiving(false);
+                  else if (access.kind === 'blocked') setHeld('give');
+                  else setGiving(true);
+                }}
               >
                 <KeyRound className="size-3.5" />
                 Sign in
@@ -238,9 +269,22 @@ function ProviderRow({
           </div>
         </td>
       </tr>
-      {(failure || giving || waking) && (
+      {(failure || giving || waking || stranded) && (
         <tr>
           <td colSpan={6} className="pb-3">
+            {stranded && (
+              <p role="status" className="mb-2 text-xs text-foreground">
+                {machineName} stopped before it checked {name}.{' '}
+                <button
+                  type="button"
+                  className="cursor-pointer underline underline-offset-2"
+                  onClick={() => setHeld('resume')}
+                >
+                  Start {machineName}
+                </button>{' '}
+                to finish.
+              </p>
+            )}
             {waking && (
               <p role="status" className="mb-2 text-xs text-[var(--fg-dim)]">
                 {machineName} is waking up. It picks this up as soon as it is back, usually in about
@@ -252,17 +296,22 @@ function ProviderRow({
                 {failure}
               </p>
             )}
-            {giving && host.giveLogin(row.provider, () => setGiving(false))}
+            {giving &&
+              host.giveLogin(
+                row.provider,
+                () => {
+                  decline();
+                  setGiving(false);
+                },
+                ready
+              )}
           </td>
         </tr>
       )}
       <Dialog
         open={held !== null && (access.kind === 'start' || access.kind === 'blocked')}
         onOpenChange={(open) => {
-          if (!open && !start.isPending) {
-            setHeld(null);
-            start.reset();
-          }
+          if (!open && !start.isPending) decline();
         }}
       >
         <DialogContent>
@@ -309,7 +358,11 @@ function ProviderRow({
                 >
                   {start.isPending
                     ? 'Starting…'
-                    : `Start and ${held === 'give' ? 'sign in' : 'recheck'}`}
+                    : held === 'give'
+                      ? 'Start and sign in'
+                      : held === 'resume'
+                        ? 'Start'
+                        : 'Start and recheck'}
                 </Button>
               </DialogFooter>
             </>

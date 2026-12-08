@@ -18,9 +18,15 @@ function box(extra: Partial<MachineAtRest> = {}): MachineAtRest {
 }
 
 describe('providerAccess', () => {
-  it('goes ahead at once on a machine online, whatever its box says', () => {
-    expect(providerAccess(true, box(), NOW)).toEqual({ kind: 'online' });
+  it('goes ahead at once on a machine online', () => {
+    expect(providerAccess(true, box({ desired_state: 'running', state: 'ready' }), NOW)).toEqual({
+      kind: 'online',
+    });
     expect(providerAccess(true, undefined, NOW)).toEqual({ kind: 'online' });
+  });
+
+  it('asks to start Switch Cloud its owner is stopping, though it is still connected', () => {
+    expect(providerAccess(true, box({ state: 'stopping' }), NOW)).toEqual({ kind: 'start' });
   });
 
   it('offers nothing on a computer that is not connected', () => {

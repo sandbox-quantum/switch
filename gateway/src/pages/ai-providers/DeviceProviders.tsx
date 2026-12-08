@@ -152,6 +152,17 @@ export function browserSignInHost(device: Controller, provider: string): Browser
   };
 }
 
+/** `host`, starting its browser sign-in only once `ready` lets it. */
+function readyFirst(host: BrowserSignInHost, ready: () => Promise<void>): BrowserSignInHost {
+  return {
+    ...host,
+    start: async () => {
+      await ready();
+      return host.start();
+    },
+  };
+}
+
 /**
  * Gives the device a login for `provider`: signed in through a browser on
  * the device itself where it can be (first), or sealed in this browser for
@@ -163,11 +174,14 @@ export function DeviceLoginForm({
   provider,
   providerName,
   onClose,
+  ready,
 }: {
   device: Controller;
   provider: string;
   providerName: string;
   onClose: () => void;
+  /** Awaited before anything is sent to the device: Switch Cloud stopped is started first, after asking. */
+  ready: () => Promise<void>;
 }) {
   const { kind: browser, note: browserNote } = browserSignInOffer(
     provider,
@@ -185,10 +199,13 @@ export function DeviceLoginForm({
       providerName={providerName}
       kinds={browser ? [browser, ...pasted] : pasted}
       thisComputer={false}
-      browser={browser ? browserSignInHost(device, provider) : null}
+      browser={browser ? readyFirst(browserSignInHost(device, provider), ready) : null}
       browserNote={browserNote}
       queryKey={PROVIDERS_KEY}
-      give={(login) => giveMachineLogin(device, provider, providerLogin(login))}
+      give={async (login) => {
+        await ready();
+        return giveMachineLogin(device, provider, providerLogin(login));
+      }}
       outcome={(operationId) =>
         operationOutcome(device.id, operationId, {
           expired: `${name} did not take the login up in time. Try again.`,
@@ -226,8 +243,14 @@ export function DeviceProviders({ device, label }: { device: Controller; label: 
         expired: `${name} did not check the provider in time. Is it online?`,
         failed: `${name} could not check the provider.`,
       }),
-    giveLogin: (provider, onClose) => (
-      <DeviceLoginForm device={device} provider={provider} providerName={label(provider)} onClose={onClose} />
+    giveLogin: (provider, onClose, ready) => (
+      <DeviceLoginForm
+        device={device}
+        provider={provider}
+        providerName={label(provider)}
+        onClose={onClose}
+        ready={ready}
+      />
     ),
     failureText,
   };

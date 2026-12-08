@@ -74,12 +74,13 @@ export function MachineProviders({
               machineId: machine.id,
               operationId,
             }),
-          giveLogin: (provider, onClose) => (
+          giveLogin: (provider, onClose, ready) => (
             <GiveMachineLogin
               serverId={serverId}
               machine={machine}
               provider={provider as AgentProviderId}
               onClose={onClose}
+              ready={ready}
             />
           ),
           failureText,

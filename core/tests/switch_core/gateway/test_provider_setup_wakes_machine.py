@@ -83,3 +83,47 @@ async def test_a_recheck_wakes_a_sleeping_machine_and_no_stopped_one(
         after = await _machine(harness.session_factory, machine.id)
         assert (after.desired_state, after.stop_reason) == ("stopped", "admin")
     assert reported.events("cloud_machine_woken") == [{"trigger": "provider_setup"}]
+
+
+async def test_its_owner_stopping_it_cancels_the_sign_ins_and_rechecks_waiting_for_it(
+    harness: Harness,
+) -> None:
+    owner = await add_member(harness.session_factory, "ada")
+    machine = await _claim(harness.session_factory, owner)
+    async with _hosted_app(harness.session_factory, owner) as hosted:
+        code = (await _prepare(hosted, machine.id))["controllers"][0]["enrollment_code"]
+        async with harness.client() as client:
+            enrolled = await _enroll(client, code)
+            await _update(
+                harness.session_factory,
+                machine.id,
+                state="ready",
+                desired_state="running",
+                stop_reason=None,
+            )
+            created = await client.post(
+                "/gateway/management/operations",
+                json={
+                    "controller_id": enrolled["controller_id"],
+                    "kind": "provider.recheck",
+                    "params": {"provider": "claude"},
+                },
+                cookies=cookies_for(owner),
+            )
+            assert created.status_code == 201, created.text
+
+            revision = (await _machine(harness.session_factory, machine.id)).revision
+            stopped = await hosted.post(
+                f"/hosted-machines/{machine.id}/lifecycle",
+                json={"action": "stop", "revision": revision},
+            )
+            assert stopped.status_code == 200, stopped.text
+
+            listed = await client.get(
+                "/gateway/management/operations",
+                params={"controller_id": enrolled["controller_id"]},
+                cookies=cookies_for(owner),
+            )
+            (operation,) = [o for o in listed.json() if o["id"] == created.json()["id"]]
+            assert operation["state"] == "cancelled"
+            assert operation["result"]["error"]["code"] == "machine_stopped"

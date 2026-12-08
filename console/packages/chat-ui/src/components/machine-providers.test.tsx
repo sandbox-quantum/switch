@@ -1,6 +1,7 @@
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
 import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import { userEvent } from '@testing-library/user-event';
+import { useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { BrowserSignInState } from '../contracts/machine-logins';
 import { GiveMachineLogin, type OperationOutcome } from './give-machine-login';
@@ -50,16 +51,53 @@ function renderWith(node: React.ReactNode, read = vi.fn(() => 'read')) {
   return read;
 }
 
+/** Stands in for the app's Sign in form: sends only once `ready` lets it, and says how that went. */
+function LoginForm({ onClose, ready }: { onClose: () => void; ready: () => Promise<void> }) {
+  const [said, setSaid] = useState<string | null>(null);
+  return (
+    <div>
+      <button type="button" onClick={onClose}>
+        the login form
+      </button>
+      <button
+        type="button"
+        onClick={() =>
+          ready().then(
+            () => setSaid('login sent'),
+            (error: Error) => setSaid(error.message)
+          )
+        }
+      >
+        send the login
+      </button>
+      {said && <p>{said}</p>}
+    </div>
+  );
+}
+
+/** The table on Switch Cloud, with `access` changeable afterwards. */
+function renderTable(access: MachineProvidersAccess, app: MachineProvidersHost) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const node = (current: MachineProvidersAccess) => (
+    <QueryClientProvider client={client}>
+      <MachineProvidersTable
+        access={current}
+        machineName="Switch Cloud"
+        rows={[row()]}
+        host={app}
+      />
+    </QueryClientProvider>
+  );
+  const view = render(node(access));
+  return { rerender: (next: MachineProvidersAccess) => view.rerender(node(next)) };
+}
+
 function host(extra: Partial<MachineProvidersHost> = {}): MachineProvidersHost {
   return {
     queryKey: KEY,
     recheck: vi.fn(async () => 'op-1'),
     recheckOutcome: vi.fn(async (): Promise<OperationOutcome> => ({ state: 'succeeded' })),
-    giveLogin: (_provider, onClose) => (
-      <button type="button" onClick={onClose}>
-        the login form
-      </button>
-    ),
+    giveLogin: (_provider, onClose, ready) => <LoginForm onClose={onClose} ready={ready} />,
     failureText: (error, fallback) => `${fallback} ${(error as Error).message}`,
     ...extra,
   };
@@ -210,7 +248,7 @@ describe('MachineProvidersTable', () => {
     expect(screen.getByRole('button', { name: 'the login form' })).toBeInTheDocument();
   });
 
-  it('asks before starting Switch Cloud its owner stopped, then goes on with what was asked', async () => {
+  it('asks before starting Switch Cloud its owner stopped, then goes on with the recheck', async () => {
     const start = vi.fn(async () => undefined);
     const app = host();
     renderWith(
@@ -221,13 +259,13 @@ describe('MachineProvidersTable', () => {
         host={app}
       />
     );
-    await userEvent.click(screen.getByRole('button', { name: /^Sign in$/ }));
+    await userEvent.click(screen.getByRole('button', { name: 'Recheck Claude on Switch Cloud' }));
     const asked = await screen.findByRole('dialog', { name: 'Start Switch Cloud?' });
-    expect(asked).toHaveTextContent('Switch Cloud is stopped. Start it to sign in Claude');
-    expect(screen.queryByRole('button', { name: 'the login form' })).toBeNull();
+    expect(asked).toHaveTextContent('Switch Cloud is stopped. Start it to check Claude');
 
     await userEvent.click(within(asked).getByRole('button', { name: 'Cancel' }));
     expect(start).not.toHaveBeenCalled();
+    expect(app.recheck).not.toHaveBeenCalled();
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
 
     await userEvent.click(screen.getByRole('button', { name: 'Recheck Claude on Switch Cloud' }));
@@ -235,6 +273,49 @@ describe('MachineProvidersTable', () => {
     expect(start).toHaveBeenCalledTimes(1);
     await waitFor(() => expect(app.recheck).toHaveBeenCalledWith('claude'));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  });
+
+  it('opens the Sign in form at once on Switch Cloud stopped, and asks to start it only when it sends', async () => {
+    const start = vi.fn(async () => undefined);
+    renderWith(
+      <MachineProvidersTable
+        access={{ kind: 'start', start }}
+        machineName="Switch Cloud"
+        rows={[row()]}
+        host={host()}
+      />
+    );
+    await userEvent.click(screen.getByRole('button', { name: /^Sign in$/ }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+
+    await userEvent.click(screen.getByRole('button', { name: 'send the login' }));
+    const asked = await screen.findByRole('dialog', { name: 'Start Switch Cloud?' });
+    expect(asked).toHaveTextContent('Start it to sign in Claude');
+    await userEvent.click(within(asked).getByRole('button', { name: 'Cancel' }));
+    expect(
+      await screen.findByText('Switch Cloud was not started, so nothing was sent.')
+    ).toBeInTheDocument();
+    expect(start).not.toHaveBeenCalled();
+
+    await userEvent.click(screen.getByRole('button', { name: 'send the login' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Start and sign in' }));
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(await screen.findByText('login sent')).toBeInTheDocument();
+  });
+
+  it('says so when Switch Cloud stopped under a recheck, and starts it to finish', async () => {
+    const start = vi.fn(async () => undefined);
+    const app = host({ recheckOutcome: () => new Promise<OperationOutcome>(() => {}) });
+    const { rerender } = renderTable({ kind: 'online' }, app);
+    await userEvent.click(screen.getByRole('button', { name: 'Recheck Claude on Switch Cloud' }));
+    rerender({ kind: 'start', start });
+    expect(
+      await screen.findByText(/Switch Cloud stopped before it checked Claude/)
+    ).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Start Switch Cloud' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Start' }));
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(app.recheck).toHaveBeenCalledTimes(1);
   });
 
   it('says why Switch Cloud nobody here can start is out of reach, and asks it nothing', async () => {
