@@ -1,5 +1,5 @@
 {
-  "revision": 11,
+  "revision": 12,
   "bodies": {
     "switch_core.gateway.agent_sessions.AnswerBody": [
       "answer",
@@ -69,6 +69,7 @@
       "replace"
     ],
     "switch_core.gateway.connector_apps.StartManifest": [
+      "name_tag",
       "only_owner",
       "organization",
       "redirect_url"
@@ -167,6 +168,9 @@
     ],
     "switch_core.gateway.schemas.UpdateMeRequest": [
       "name"
+    ],
+    "switch_core.gateway.service_connections.DropBody": [
+      "repository_ids"
     ],
     "switch_core.gateway.service_connections.GrantBody": [
       "access",

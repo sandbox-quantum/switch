@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { serviceConnection } from "../../test/serviceConnection";
-import { prefilledAccess, signInLabel } from "./connectorProfile";
+import { brokenLine, prefilledAccess, replacedAppWarning, signInLabel } from "./connectorProfile";
 
 describe("prefilledAccess", () => {
   it("names each permission the form asks for, then how long it lasts", () => {
@@ -22,14 +22,38 @@ describe("signInLabel", () => {
   const github = (overrides: Parameters<typeof serviceConnection>[0]) =>
     serviceConnection({ slug: "github", name: "GitHub", auth_type: "oauth", pass_through: false, status: "active", ...overrides });
 
-  it("names whose GitHub App the sign-in goes through", () => {
+  it("says whose App GitHub signs in through, as other connectors do", () => {
     expect(signInLabel(github({ app_source: "organization", github_app_slug: "acme-switch" }))).toBe(
-      "Sign in with GitHub, through your organization's App (acme-switch)",
+      "Sign in with GitHub, through your organization's app",
     );
-    expect(signInLabel(github({ app_source: "server", github_app_slug: "switch-example" }))).toBe(
-      "Sign in with GitHub, through Switch's App (switch-example)",
+    expect(signInLabel(github({ app_source: "server" }))).toBe("Sign in with GitHub, through Switch's app");
+  });
+
+  it("says a pasted token when GitHub is on one", () => {
+    expect(signInLabel(github({ method: "token", app_source: "organization", github_app_slug: "acme-switch" }))).toBe(
+      "A token you pasted",
     );
-    expect(signInLabel(github({ app_source: "server" }))).toBe("Sign in with GitHub, through Switch's App");
+  });
+});
+
+describe("a GitHub sign-in through a replaced App", () => {
+  it("says so in a short title, and how many agents reconnecting restores", () => {
+    const replaced = serviceConnection({
+      slug: "github",
+      name: "GitHub",
+      status: "needs_reauthorization",
+      web_sign_in: true,
+      method: "oauth",
+      reconnect_code: "client_replaced",
+      app_source: "organization",
+    });
+    expect(brokenLine(replaced)).toBe("Your organization changed its GitHub App. Reconnect to keep using it.");
+    expect(replacedAppWarning(replaced, 2)).toEqual({
+      title: "Your organization changed its GitHub App",
+      description: "Reconnect to restore access for 2 agents. Their repositories stay as they were.",
+    });
+    expect(replacedAppWarning(replaced, 0)?.description).toBe("Reconnect to keep using GitHub.");
+    expect(replacedAppWarning({ ...replaced, reconnect_code: "scopes_changed" }, 2)).toBeNull();
   });
 
   it("names whose app a sign-in through a registered app goes through", () => {

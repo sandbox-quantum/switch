@@ -163,6 +163,27 @@ it('offers to change a GitHub grant nothing stops', async () => {
   expect(drawer.textContent).toContain('Change which repositories helper reaches');
 });
 
+it('marks a GitHub grant short of its repositories, and says where it is fixed', async () => {
+  const short: ServiceGrant = {
+    ...GITHUB_GRANT,
+    resources: { installation_id: 7, repository_ids: [70, 72] },
+    reach: {
+      state: 'partial',
+      repositories: [
+        { id: 70, state: 'ok' },
+        { id: 72, state: 'missing' },
+      ],
+    },
+  };
+  const el = await render([github({})], [short]);
+  await vi.waitFor(() => expect(card(el, 'GitHub')!.textContent).toContain('Partial access'));
+  const drawer = await openDrawer(el, 'GitHub');
+  expect(drawer.textContent).toContain(
+    "It reaches 1 of its 2 repositories. Fix it from GitHub's page under Connectors on the web dashboard."
+  );
+  expect(button(drawer, 'Fix access')).toBeUndefined();
+});
+
 it('says why a GitHub the workspace switched off does nothing, as its card does, and offers only Remove', async () => {
   const el = await render([github({ workspace_enabled: false })], [GITHUB_GRANT]);
   const drawer = await openDrawer(el, 'GitHub');

@@ -160,7 +160,7 @@ export function brokenLine(
   // A GitHub sign-in through an App replaced here: its agents' grants are
   // kept, and move to the new App once its owner signs in through it.
   if (connection.slug === "github" && connection.reconnect_code === "client_replaced")
-    return `${connection.app_source === "organization" ? "Your organization" : "Switch"} changed its GitHub App. Reconnect GitHub: your agents keep their grants, and their repositories move with you wherever the new App is installed.`;
+    return `${connection.app_source === "organization" ? "Your organization" : "Switch"} changed its GitHub App. Reconnect to keep using it.`;
   // Signed in through an app this server no longer has: no sign-in can mend
   // it, only a pasted token.
   if (connection.reconnect_code === "sign_in_unavailable" && connection.reconnect_reason)
@@ -175,6 +175,23 @@ export function brokenLine(
   return connection.web_sign_in || connection.manual_sign_in
     ? "It needs a fresh sign-in before agents can use it again."
     : "It needs a fresh sign-in, from Switch Console, before agents can use it again.";
+}
+
+/** The warning under a GitHub page whose App was replaced here, with how
+ * many of the viewer's agents it holds up; null for any other connection. */
+export function replacedAppWarning(
+  connection: Pick<ServiceConnection, "slug" | "status" | "reconnect_code" | "app_source">,
+  agents: number,
+): { title: string; description: string } | null {
+  if (connection.status === "active" || connection.status === "not_connected") return null;
+  if (connection.slug !== "github" || connection.reconnect_code !== "client_replaced") return null;
+  return {
+    title: `${connection.app_source === "organization" ? "Your organization" : "Switch"} changed its GitHub App`,
+    description:
+      agents === 0
+        ? "Reconnect to keep using GitHub."
+        : `Reconnect to restore access for ${agents === 1 ? "1 agent" : `${agents} agents`}. ${agents === 1 ? "Its" : "Their"} repositories stay as they were.`,
+  };
 }
 
 /** What the connector's page says when the browser comes back from a
@@ -229,12 +246,6 @@ export function offNotice(
   return { text: `${why} ${after} A workspace admin can turn it on.`, fixedIn: "workspace" };
 }
 
-/** "your organization's App (acme-switch)", "Switch's App (switch-example)". */
-function githubAppLabel(connection: Pick<ServiceConnection, "app_source" | "github_app_slug">): string {
-  const whose = connection.app_source === "organization" ? "your organization's App" : "Switch's App";
-  return connection.github_app_slug ? `${whose} (${connection.github_app_slug})` : whose;
-}
-
 export function signInLabel(
   connection: Pick<
     ServiceConnection,
@@ -247,9 +258,8 @@ export function signInLabel(
     | "status"
     | "paste"
     | "sign_in_unavailable_reason"
-    | "app_source"
-    | "github_app_slug"
     | "sign_in_app"
+    | "app_source"
   >,
 ): string {
   if (connection.auth_type === "api_key") return "A key you paste";
@@ -260,7 +270,7 @@ export function signInLabel(
       ? "A personal access token (the Switch GitHub App isn't set up here)"
       : connection.status !== "active" && connection.paste.some((way) => way.method === "token")
       ? "The Switch GitHub App, or a personal access token"
-      : `Sign in with GitHub, through ${githubAppLabel(connection)}`;
+      : `Sign in with GitHub, ${throughApp(connection.app_source)}`;
   const at = `Sign in at ${connection.publisher ?? connection.name}`;
   return connection.sign_in_app ? `${at}, ${throughApp(connection.sign_in_app)}` : at;
 }

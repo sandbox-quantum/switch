@@ -996,6 +996,37 @@ version of their own to them without also giving them a release of their own.
 #### Fixed
 - **The dashboard's Create room button is the same size as Create template.**
   It was drawn smaller than the other pages' header buttons.
+- **GitHub can move between its App and a token without losing grants.**
+  A working GitHub connector page offers "Use a token instead", or "Sign in
+  with the GitHub App instead" when it is on a token. Agents' App grants are
+  kept either way, and an App grant on a token says it gives no access until
+  the App sign-in is back. Before, the only way was Disconnect, which
+  removed every grant.
+- **A grant that needs fixing says so on its card, until it is fixed.** A
+  grant made for another account than the one connected now, or one that
+  reaches only some or none of its repositories, gets a short status line
+  on its agent's card ("Partial access · 3 of 4 repositories") and one Fix
+  access button, on the connector page and the agent's page; the agent's
+  Connectors tab marks its GitHub card the same way. One notice over the
+  cards counts them and stays until each is fixed. Fix access lists each
+  missing repository with why, where on GitHub to fix it, and Drop, which
+  asks in the row first; on a grant made for another account it offers to
+  reconnect as that account or to choose repositories for this one. A
+  replaced GitHub App, and App grants paused while GitHub is on a token,
+  are each said in one notice under the page header, with the way back in
+  the header beside Disconnect. Notices are plain cards with a small warning
+  mark. Before, the only sign of another account was a notice that could be
+  closed. The sign-in line says whose GitHub App it is,
+  as other connectors' do, with the App's name linked after it. A card shows one row
+  of repositories, those not reached first, and the rest as "+N more".
+  Only a card with something to fix moves Manage and Remove into its ⋯
+  menu; every other card, on every connector, keeps its buttons.
+- **A GitHub token says which granted repositories it can't reach.** Its
+  answer names each one with why, and the session tells the agent that a
+  repository git or gh reached for is in its grant but can't be reached
+  now, and that its owner fixes it in Switch, rather than calling it
+  ungranted. Dropping a repository from a grant asks first, and the
+  GitHub page stops saying what GitHub reaches once it is disconnected.
 - **A GitHub grant follows its owner to another GitHub App, repository by
   repository.** A grant now keeps every repository its owner chose, apart
   from where it is placed: the installation of the App in use that reaches
@@ -6484,6 +6515,15 @@ version of their own to them without also giving them a release of their own.
 
 #### Added
 
+- **An agent's GitHub card says when its grant falls short.** In an
+  agent's Connectors, the GitHub card is marked Partial access or No access
+  when the grant reaches only some or none of its repositories, and its
+  drawer says how many it reaches and that it is fixed from GitHub's page
+  under Connectors on the web dashboard.
+- **A session says when a granted GitHub repository can't be reached.**
+  When git or gh reaches for a repository that is in the agent's GitHub grant
+  but that Switch can't reach now, the session tells the agent so, and that
+  its owner fixes it in Switch, rather than calling it ungranted.
 - **Connect Marketo.** Connectors offers Marketo where the server allows it,
   with a form for the Munchkin ID, client ID and client secret. Connecting says
   the credentials do not expire and are passed to each granted agent's device,
@@ -10189,6 +10229,10 @@ published on its own.
 ### [Unreleased]
 
 #### Added
+- **A session says when a granted GitHub repository can't be reached.**
+  When git or gh reaches for a repository that is in the agent's GitHub grant
+  but that Switch can't reach now, the session tells the agent so, and that
+  its owner fixes it in Switch, rather than calling it ungranted.
 - Serves the session-side half of service grants: granted skills in each
   session, the GitHub credential helper and `gh` wrapper, and scrubbing of
   issued tokens, as Switch Console does.
