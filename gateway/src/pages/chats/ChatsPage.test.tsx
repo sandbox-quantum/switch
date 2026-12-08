@@ -40,7 +40,10 @@ const api = vi.hoisted(() => ({
     ],
   },
 }));
-vi.mock("../../data/api", () => api);
+vi.mock("../../data/api", async (importOriginal) => ({
+  ...api,
+  ApiError: (await importOriginal<typeof import("../../data/api")>()).ApiError,
+}));
 const features = vi.hoisted(() => ({ value: {} as Record<string, boolean> }));
 const auth = vi.hoisted(() => ({ canAdminTenant: false }));
 vi.mock("../../data/AuthContext", () => ({
@@ -244,6 +247,7 @@ function firstRoomsButton(): string | null {
 beforeEach(() => {
   localStorage.clear();
   features.value = {};
+  api.fetchRoom.mockResolvedValue(null);
   auth.canAdminTenant = false;
   ready.value = { state: "none", provider: null };
   managed.fetchManagedAgents.mockResolvedValue([]);
@@ -324,8 +328,20 @@ describe("ChatsPage", () => {
   it("says a room the person is not in is not one of their chats", async () => {
     renderAt("/chats/agents/a1", storeWith([chat("c1", "a1")]));
     fireEvent.click(await screen.findByText("Ops room"));
-    expect(screen.getByText("This room isn't one of your chats")).toBeTruthy();
+    expect(await screen.findByText("This room isn't one of your chats")).toBeTruthy();
     expect(screen.getByTestId("where").textContent).toBe("/chats/agents/a1?room=ops");
+  });
+
+  it("says a room the server will not show them is not found, rather than someone else's", async () => {
+    const { ApiError } = await import("../../data/api");
+    api.fetchRoom.mockRejectedValue(new ApiError(404, { detail: "Room not found" }, "Room not found"));
+    renderAt("/chats/rooms/private-room", storeWith([]));
+    expect(screen.queryByText("This room isn't one of your chats")).toBeNull();
+    expect(await screen.findByText("Room not found")).toBeTruthy();
+    expect(screen.queryByText("This room isn't one of your chats")).toBeNull();
+    expect(screen.queryByRole("link", { name: "Open the room's page" })).toBeNull();
+    // Not asked again: a room that isn't there stays that way.
+    expect(api.fetchRoom).toHaveBeenCalledTimes(1);
   });
 
   it("starts an agent with no direct chat on an unsaved one, made only on its first message", async () => {
@@ -755,8 +771,17 @@ describe("ChatsPage", () => {
     describe("on someone else's agent", () => {
       const runForBob = { ...managedA1, agent_id: "a3", owner_id: "u2", owner_name: "Bob", can_edit: false, can_delete: true };
 
-      function theirAgent(canManage: boolean, device: AgentListEntry["device"]) {
-        const a3 = { ...agent("a3", "someone-elses", "u2"), can_manage: canManage, device };
+      function theirAgent(
+        canManage: boolean,
+        device: AgentListEntry["device"],
+        canDelete: boolean = canManage,
+      ) {
+        const a3 = {
+          ...agent("a3", "someone-elses", "u2"),
+          can_manage: canManage,
+          can_delete: canDelete,
+          device,
+        };
         api.loadAgents.mockResolvedValue([a3]);
         api.fetchAgent.mockResolvedValue({ ...a3, rooms: [] });
         features.value = { agent_management: true };
@@ -772,12 +797,22 @@ describe("ChatsPage", () => {
         );
       }
 
-      it("names its owner, and shows a workspace admin who runs it, with no owner's action", async () => {
+      it("names its owner, and shows the platform operator who runs it, with no owner's action", async () => {
         theirAgent(true, { id: "m2", name: "bob-laptop", owner_name: "Bob", removed: false });
         renderAt("/chats/agents/a3?section=settings", storeWith([]));
         expect(await screen.findByText("Agent Settings run for Bob")).toBeTruthy();
         expect(screen.getByText("Owned by Bob")).toBeTruthy();
         expect(screen.queryByText("Your agent")).toBeNull();
+        expect(fetch).not.toHaveBeenCalledWith("/gateway/management/agents", expect.anything());
+        expect(screen.queryByRole("button", { name: /Turn (on|off) agent/ })).toBeNull();
+        expect(screen.queryByRole("button", { name: "Move to another device…" })).toBeNull();
+      });
+
+      it("finds a workspace admin the managed agent they may delete, and nothing more", async () => {
+        theirAgent(false, { id: "m2", name: "bob-laptop", owner_name: "Bob", removed: false }, true);
+        renderAt("/chats/agents/a3?section=settings", storeWith([]));
+        expect(await screen.findByText("Agent Settings run for Bob")).toBeTruthy();
+        expect(fetch).toHaveBeenCalledWith("/gateway/management/workspace", expect.anything());
         expect(fetch).not.toHaveBeenCalledWith("/gateway/management/agents", expect.anything());
         expect(screen.queryByRole("button", { name: /Turn (on|off) agent/ })).toBeNull();
         expect(screen.queryByRole("button", { name: "Move to another device…" })).toBeNull();

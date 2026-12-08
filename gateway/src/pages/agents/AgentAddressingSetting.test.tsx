@@ -80,6 +80,7 @@ afterEach(() => {
 describe("AgentAddressingSetting", () => {
   it("offers Switch Console's four answers, not Open and Restricted", async () => {
     show({}, true);
+    expect(screen.getByText("Who can talk to your agent")).toBeTruthy();
     expect(screen.getByRole("combobox").textContent).toContain("Only me");
     await userEvent.click(screen.getByRole("combobox"));
     expect((await screen.findAllByRole("option")).map((option) => option.textContent)).toEqual([
@@ -156,6 +157,31 @@ describe("AgentAddressingSetting", () => {
     expect(screen.queryByRole("button", { name: "Edit" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Add rule" })).toBeNull();
     expect(screen.queryByText(/you have not linked a messaging account/)).toBeNull();
+  });
+
+  it("speaks of its owner to someone viewing another person's agent", async () => {
+    // A workspace admin may open anyone's agent; "Only me" would read as the admin.
+    show({ owner_id: "u2" }, true);
+    expect(screen.getByText("Who can talk to this agent")).toBeTruthy();
+    expect(screen.queryByText("Who can talk to your agent")).toBeNull();
+    expect(screen.getByRole("combobox").textContent).toContain("Only its owner");
+    expect(
+      screen.getByText("Only its owner, in person. Agents cannot talk to it, including their own."),
+    ).toBeTruthy();
+    await userEvent.click(screen.getByRole("combobox"));
+    expect((await screen.findAllByRole("option")).map((option) => option.textContent)).toEqual([
+      "Its owner and their agents (default)",
+      "Only its owner",
+      "Anyone",
+      "Custom rules",
+    ]);
+  });
+
+  it("names the owner in someone else's agent's rules as its owner", async () => {
+    show({ owner_id: "u2", addressing_policy: { rules: [{ ...OWNER_ONLY_POLICY.rules[0]!, agents: ["a2"] }] } }, false);
+    expect(await screen.findByText("planner")).toBeTruthy();
+    expect(document.body.textContent).toContain("Users: Its owner");
+    expect(document.body.textContent).not.toContain("Me (the agent’s owner)");
   });
 
   it("says when a list to choose from could not be loaded", async () => {

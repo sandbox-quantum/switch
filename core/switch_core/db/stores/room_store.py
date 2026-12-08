@@ -24,7 +24,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import InstrumentedAttribute
 
-from switch_core.authz import require_group_filing
+from switch_core.authz import Principal, require_group_filing
 from switch_core.chats import MEMBER_CLIENT_TYPE
 from switch_core.db.audit import AuditAction, record_audit_event, request_actor
 from switch_core.db.fingerprint import Fingerprint, row_hash
@@ -371,22 +371,17 @@ class RoomStore:
         name_contains: str | None,
         limit: int,
         after: tuple[datetime, str] | None,
-        reader_id: str | None,
-        reader_is_admin: bool,
+        reader: Principal,
         member_agent_id: str,
     ) -> list[Room]:
         """Up to `limit` rooms after the `(created_at, id)` position `after`,
         oldest first, whose name contains `name_contains` (any case).
 
-        Only rooms an agent may see are returned: those its owner `reader_id`
-        may read (as `list_readable`; every room for a workspace admin) and
+        Only rooms an agent may see are returned: those its owner `reader`
+        may read (as `list_readable`; every room for the operator) and
         those `member_agent_id` is in. An agent with no owner sees public
         rooms and its own."""
-        stmt = select(Room).where(
-            visible_to_agent(
-                reader_id, reader_is_admin=reader_is_admin, agent_id=member_agent_id
-            )
-        )
+        stmt = select(Room).where(visible_to_agent(reader, agent_id=member_agent_id))
         if not include_archived:
             stmt = stmt.where(Room.archived_at.is_(None))
         if name_contains:
@@ -403,17 +398,12 @@ class RoomStore:
         self,
         session: AsyncSession,
         *,
-        reader_id: str | None,
-        reader_is_admin: bool,
+        reader: Principal,
         member_agent_id: str,
         include_archived: bool,
     ) -> list[Room]:
         """Every room an agent may see, as `page_all` filters them, unpaged."""
-        stmt = select(Room).where(
-            visible_to_agent(
-                reader_id, reader_is_admin=reader_is_admin, agent_id=member_agent_id
-            )
-        )
+        stmt = select(Room).where(visible_to_agent(reader, agent_id=member_agent_id))
         if not include_archived:
             stmt = stmt.where(Room.archived_at.is_(None))
         return list((await session.execute(stmt)).scalars().all())
@@ -421,15 +411,13 @@ class RoomStore:
     async def list_readable(
         self,
         session: AsyncSession,
-        user_id: str,
+        reader: Principal,
         *,
-        is_admin: bool,
         include_archived: bool = False,
     ) -> list[Room]:
-        """Return rooms the user may read: publicly readable, ones they take
-        part in (`involves`), or all if admin. Archived rooms are excluded
-        unless `include_archived`."""
-        stmt = select(Room).where(readable_by(user_id, is_admin=is_admin))
+        """Return rooms `reader` may read (`readable_by`). Archived rooms are
+        excluded unless `include_archived`."""
+        stmt = select(Room).where(readable_by(reader))
         if not include_archived:
             stmt = stmt.where(Room.archived_at.is_(None))
         result = await session.execute(stmt)
@@ -438,9 +426,8 @@ class RoomStore:
     async def page_readable(
         self,
         session: AsyncSession,
-        user_id: str,
+        reader: Principal,
         *,
-        is_admin: bool,
         include_archived: bool,
         search: str | None,
         after: tuple[datetime, str] | None,
@@ -450,7 +437,7 @@ class RoomStore:
         holds `search` (any case), past `after` (a room's creation and id):
         `limit` rooms and one more, so the caller knows whether a page
         follows."""
-        stmt = select(Room).where(readable_by(user_id, is_admin=is_admin))
+        stmt = select(Room).where(readable_by(reader))
         if not include_archived:
             stmt = stmt.where(Room.archived_at.is_(None))
         if search:
@@ -1709,16 +1696,17 @@ class AttachedRooms(NamedTuple):
     readable: int
 
 
-def readable_by(user_id: str | None, *, is_admin: bool) -> ColumnElement[bool]:
-    """True for a `Room` row the user may read: open to the workspace
+def readable_by(reader: Principal) -> ColumnElement[bool]:
+    """True for a `Room` row `reader` may read: open to the workspace
     (`open_to_workspace`), or one they take part in (`involves`). Every room,
-    for a tenant admin; only open ones for a reader with no user (an agent
-    nobody owns), who takes part in none."""
-    if is_admin:
+    for the operator; only open ones for a reader with no user (an agent
+    nobody owns), who takes part in none. Administering the workspace adds
+    nothing: an admin reads the rooms any member would."""
+    if reader.is_operator:
         return true()
-    if user_id is None:
+    if reader.id is None:
         return open_to_workspace()
-    return or_(open_to_workspace(), involves(user_id))
+    return or_(open_to_workspace(), involves(reader.id))
 
 
 def open_to_workspace() -> ColumnElement[bool]:
@@ -1736,19 +1724,17 @@ def open_to_workspace() -> ColumnElement[bool]:
     )
 
 
-def visible_to_agent(
-    reader_id: str | None, *, reader_is_admin: bool, agent_id: str
-) -> ColumnElement[bool]:
+def visible_to_agent(reader: Principal, *, agent_id: str) -> ColumnElement[bool]:
     """True for a `Room` row an agent may see: every room when its owner
-    `reader_id` is a workspace admin, otherwise as `_visible_to_agent`."""
-    if reader_is_admin:
+    `reader` is the operator, otherwise as `_visible_to_agent`."""
+    if reader.is_operator:
         return true()
-    return _visible_to_agent(reader_id, agent_id)
+    return _visible_to_agent(reader.id, agent_id)
 
 
 def _visible_to_agent(reader_id: str | None, agent_id: str) -> ColumnElement[bool]:
-    """True for a `Room` row an agent may see when its owner is not a
-    workspace admin: open to the workspace, one the owner takes part in, or one
+    """True for a `Room` row an agent may see when its owner is not the
+    operator: open to the workspace, one the owner takes part in, or one
     the agent is in. An agent with no owner sees open rooms and its own."""
     visible = [
         open_to_workspace(),

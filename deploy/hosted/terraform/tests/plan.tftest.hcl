@@ -50,8 +50,8 @@ run "rendered_permissions" {
   assert {
     condition = alltrue([for statement in jsondecode(aws_iam_role_policy.controller.policy).Statement :
       statement.Condition.Null[startswith(statement.Sid, "CreateManaged") || statement.Sid == "TagOnCreate" ? "aws:RequestTag/switch:machine-id" : "ec2:ResourceTag/switch:machine-id"] == "false"
-      if contains(["CreateManagedLaunchResources", "CreateManagedRoot", "CreateManagedData", "TagOnCreate", "ManageOwned", "PreserveAttachedData"], statement.Sid)
-    ]) && length([for statement in jsondecode(aws_iam_role_policy.controller.policy).Statement : statement if contains(["CreateManagedLaunchResources", "CreateManagedRoot", "CreateManagedData", "TagOnCreate", "ManageOwned", "PreserveAttachedData"], statement.Sid)]) == 6
+      if contains(["CreateManagedLaunchResources", "CreateManagedNetworkInterface", "CreateManagedRoot", "CreateManagedData", "TagOnCreate", "ManageOwned", "PreserveAttachedData"], statement.Sid)
+    ]) && length([for statement in jsondecode(aws_iam_role_policy.controller.policy).Statement : statement if contains(["CreateManagedLaunchResources", "CreateManagedNetworkInterface", "CreateManagedRoot", "CreateManagedData", "TagOnCreate", "ManageOwned", "PreserveAttachedData"], statement.Sid)]) == 7
     error_message = "Managed resources must carry a machine id tag."
   }
   assert {
@@ -67,7 +67,7 @@ run "rendered_permissions" {
     error_message = "The controller needs no secrets: a machine's bundle is its user data."
   }
   assert {
-    condition     = var.data_volume_gib == 200 && one([for statement in jsondecode(aws_iam_role_policy.controller.policy).Statement : statement if statement.Sid == "DenyUnapprovedType"]).Condition.StringNotEquals["ec2:InstanceType"] == ["c7i.2xlarge"]
+    condition     = var.data_volume_gib == 200 && one([for statement in jsondecode(aws_iam_role_policy.controller.policy).Statement : statement if statement.Sid == "CreateManagedLaunchResources"]).Condition.StringEquals["ec2:InstanceType"] == ["c7i.2xlarge"]
     error_message = "Defaults must allow c7i.2xlarge workers with 200 GiB data disks."
   }
   assert {
@@ -112,5 +112,16 @@ run "rendered_permissions" {
   assert {
     condition     = output.isolation_security_group_id == aws_security_group.isolation.id && aws_security_group.isolation.id != aws_security_group.worker.id
     error_message = "The isolation group must be its own group, and an output for the runbook."
+  }
+}
+
+run "multiple_allowed_instance_types" {
+  command = apply
+  variables {
+    allowed_instance_types = ["c7i.2xlarge", "c7i.4xlarge"]
+  }
+  assert {
+    condition     = toset(one([for statement in jsondecode(aws_iam_role_policy.controller.policy).Statement : statement if statement.Sid == "CreateManagedLaunchResources"]).Condition.StringEquals["ec2:InstanceType"]) == toset(["c7i.2xlarge", "c7i.4xlarge"])
+    error_message = "Multiple approved worker instance types must be allowed via StringEquals."
   }
 }

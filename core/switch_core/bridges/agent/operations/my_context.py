@@ -141,7 +141,8 @@ async def get_my_context() -> dict[str, Any]:
 
         `services`: what agents can be given access to (GitHub and the like),
         each {slug, name, link, url, available, unavailable_reason,
-        unavailable_code, workspace_enabled, connection, agents_using}. `link`
+        unavailable_code, workspace_enabled, connection, access_levels,
+        on_or_off_gives, agents_using}. `link`
         is the link to write in a message for that connector's page
         (`switchdash://open/connector/<slug>`): Switch Console opens it in
         the app, the web chat on its own Connectors page, and a messaging app
@@ -164,7 +165,16 @@ async def get_my_context() -> dict[str, Any]:
         `connection` is your owner's: "not_connected", "active",
         "needs_reauthorization" (including one made through an app this server
         no longer uses) or "error"; only an "active" one can be given to an
-        agent. `agents_using` names your owner's agents granted it. Empty
+        agent. `access_levels` is what `set_agent_service`'s `access` may be
+        for this service on your owner's connection: ["read", "write"],
+        ["read"] where writing would be refused, or [] where a grant is on or
+        off and takes no `access` at all (most services, and any connected
+        with a pasted token or keys). Never offer a level that is not listed.
+        For an on-or-off service, `on_or_off_gives` is what a grant reaches:
+        "read" or "write" as your owner allowed when connecting, "credential"
+        for whatever their pasted token or keys allow, null until they
+        connect; to narrow it they reconnect the service with less.
+        `agents_using` names your owner's agents granted it. Empty
         when this server has service connections off.
 
         `agents`: your owner's agents, each {id, name, display_name,
@@ -475,6 +485,9 @@ async def _services(
         standing = await broker.standing(session, definition.slug)
         unavailable = standing.unavailable
         workspace_enabled = definition.slug not in switched_off
+        choices = broker.grant_choices(
+            standing, definition.slug, connections.get(definition.slug)
+        )
         entries.append(
             {
                 "slug": definition.slug,
@@ -494,6 +507,8 @@ async def _services(
                 "connection": broker.connection_status(
                     standing, connections.get(definition.slug)
                 ),
+                "access_levels": list(choices.levels),
+                "on_or_off_gives": choices.gives,
                 "agents_using": sorted(
                     names[agent_id]
                     for agent_id, services in grants.items()

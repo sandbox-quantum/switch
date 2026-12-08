@@ -1,4 +1,5 @@
-"""`!remove-user`: the room's owner or an admin takes a person out (CHOO-4255)."""
+"""`!remove-user`: the room's owner, a room admin or the operator takes a
+person out (CHOO-4255)."""
 
 from __future__ import annotations
 
@@ -34,6 +35,7 @@ def _harness(
     *,
     misses: list[RemovalMiss] | None = None,
     admins: set[str] = frozenset(),  # type: ignore[assignment]
+    operators: set[str] = frozenset(),  # type: ignore[assignment]
 ) -> tuple[_Harness, _People]:
     h = _Harness(
         monkeypatch,
@@ -42,6 +44,7 @@ def _harness(
         agents={},
         room_agent_ids=[],
         admins=admins,
+        operators=operators,
     )
     people = _People(misses or [])
     h.client._room_service = people
@@ -81,14 +84,24 @@ async def test_the_rooms_owner_removes_a_person(
     assert h.posted == ["Removed **bob**."]
 
 
-async def test_a_workspace_admin_removes_a_person(
+async def test_the_operator_removes_a_person(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    h, people = _harness(monkeypatch, _ALICE, operators={_ALICE})
+
+    await _run(h, "@bob")
+
+    assert [names for _, names, _ in people.calls] == [["bob"]]
+
+
+async def test_a_workspace_admin_may_not(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     h, people = _harness(monkeypatch, _ALICE, admins={_ALICE})
 
     await _run(h, "@bob")
 
-    assert [names for _, names, _ in people.calls] == [["bob"]]
+    assert people.calls == []
 
 
 async def test_someone_else_in_the_room_may_not(

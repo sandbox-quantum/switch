@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from switch_core.authz import Principal
 from switch_core.bridges.resource.service import ResourceService
 from switch_core.db.models import User
 from switch_core.db.stores.document_store import DocumentStore
@@ -46,8 +47,7 @@ async def test_a_packaged_reference_is_deleted_and_leaves_its_package(
         ref = await svc.create_reference(
             session,
             created_by_kind="user",
-            owner_id=owner.id,
-            is_admin=False,
+            owner=Principal(owner.id, is_admin=False, is_operator=False),
             read_visibility="public",
             write_visibility="private",
             type="github",
@@ -66,16 +66,25 @@ async def test_a_packaged_reference_is_deleted_and_leaves_its_package(
             instructions="",
         )
         await svc.add_reference_to_package(
-            session, pkg.id, ref.id, user_id=owner.id, is_admin=False
+            session,
+            pkg.id,
+            ref.id,
+            principal=Principal(owner.id, is_admin=False, is_operator=False),
         )
         await session.commit()
 
         assert await svc.list_packages_for_reference(session, ref.id) == [pkg.id]
-        await svc.delete_reference(session, ref.id, user_id=owner.id, is_admin=False)
+        await svc.delete_reference(
+            session,
+            ref.id,
+            principal=Principal(owner.id, is_admin=False, is_operator=False),
+        )
         await session.commit()
 
         assert await svc.list_package_references(session, pkg.id) == []
-        assert await svc.get_package_for_user(session, pkg.id, owner.id, is_admin=False)
+        assert await svc.get_package_for_user(
+            session, pkg.id, Principal(owner.id, is_admin=False, is_operator=False)
+        )
 
 
 async def test_a_packaged_document_is_deleted_and_leaves_its_package(
@@ -104,11 +113,18 @@ async def test_a_packaged_document_is_deleted_and_leaves_its_package(
             instructions="",
         )
         await svc.add_document_to_package(
-            session, pkg.id, doc.id, user_id=owner.id, is_admin=False
+            session,
+            pkg.id,
+            doc.id,
+            principal=Principal(owner.id, is_admin=False, is_operator=False),
         )
         await session.commit()
 
-        await svc.delete_document(session, doc.id, user_id=owner.id, is_admin=False)
+        await svc.delete_document(
+            session,
+            doc.id,
+            principal=Principal(owner.id, is_admin=False, is_operator=False),
+        )
         await session.commit()
 
         assert await svc.list_package_documents(session, pkg.id) == []

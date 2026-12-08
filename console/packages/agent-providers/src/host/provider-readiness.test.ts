@@ -144,3 +144,42 @@ describe("Cursor's check when agent about gives no answer", () => {
     }
   );
 });
+
+describe('verifying a Claude login', () => {
+  // A login `claude auth status` reports as signed in, which Google then refuses:
+  // a Vertex AI key for a project it can't use.
+  it.skipIf(process.platform === 'win32')(
+    'takes the test prompt’s refusal over the status check, and only when asked to',
+    async () => {
+      const dir = await mkdtemp(join(tmpdir(), 'claude-verify-'));
+      try {
+        const claude = join(dir, 'claude');
+        await writeFile(
+          claude,
+          [
+            '#!/bin/sh',
+            'if [ "$1" = auth ]; then echo \'{"loggedIn":true}\'; exit 0; fi',
+            'echo \'{"type":"result","is_error":true,"result":"Google Cloud authentication failed"}\'',
+            'exit 1',
+          ].join('\n')
+        );
+        await chmod(claude, 0o755);
+        const check = (verify: boolean) =>
+          checkProviderReadiness({
+            provider: 'claude',
+            binaryPath: claude,
+            cwd: dir,
+            env: {},
+            verify,
+          });
+        expect((await check(false)).status).toBe('authenticated');
+        expect(await check(true)).toMatchObject({
+          status: 'unauthenticated',
+          message: expect.stringContaining('Google Cloud authentication failed'),
+        });
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    }
+  );
+});

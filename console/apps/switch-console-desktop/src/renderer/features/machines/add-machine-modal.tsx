@@ -95,8 +95,8 @@ export const AddMachineModal = observer(function AddMachineModal({ serverId, onC
         ) : naming ? (
           <>
             <p className="text-sm text-foreground-muted">
-              Add a computer, server or VM to run your agents on. Your devices connect to Switch via
-              the agent controller CLI.
+              Add a computer or VM to run your agents on. Your devices connect to Switch via the
+              agent controller CLI.
             </p>
             <FieldGroup>
               <Field>

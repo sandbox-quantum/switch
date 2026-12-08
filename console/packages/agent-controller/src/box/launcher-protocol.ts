@@ -111,6 +111,8 @@ export const launcherOrderSchema = z.discriminatedUnion('kind', [
       provider: z.string().regex(/^[a-z][a-z0-9_-]{0,31}$/),
       binaryPath: z.string().min(1).max(4096),
       env: z.record(z.string().regex(/^[A-Z][A-Z0-9_]{0,127}$/), z.string().max(4096)),
+      /** Also try the login with one real request (`ProbeOptions`). */
+      verify: z.literal(true).optional(),
     })
     .strict(),
   /**

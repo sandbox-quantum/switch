@@ -1636,6 +1636,8 @@ describe('GitHub connection transport', () => {
         // A server without the workspace switch: no workspace layer.
         workspace_enabled: null,
         organization_locked: false,
+        sign_in_app: null,
+        app_in_review: false,
       },
       expect.objectContaining({ slug: 'jira', status: 'coming_soon', unavailable_reason: null }),
       expect.objectContaining({
@@ -1845,6 +1847,8 @@ describe('GitHub connection transport', () => {
         consent: null,
         workspace_enabled: null,
         organization_locked: false,
+        sign_in_app: null,
+        app_in_review: false,
       },
     ]);
     const [url] = fetchMock.mock.calls.at(-1) as unknown as [string];

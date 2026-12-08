@@ -42,6 +42,7 @@ import {
   relayCredentialsBody,
   removeOptional,
   writeAtomic,
+  type ProbeOptions,
 } from './runtime';
 import type { Provider } from './schemas';
 import type { GivenLogin } from './sealed-logins';
@@ -285,8 +286,10 @@ export class SystemdRuntime implements AgentRuntime {
     provider: Provider,
     binaryPath: string,
     cwd: string,
-    login: GivenLogin | null
+    login: GivenLogin | null,
+    options: ProbeOptions = {}
   ): Promise<ProviderReadiness> {
+    const verify = options.verify === true;
     const home = homeRootOf(binaryPath, []);
     if (home)
       return {
@@ -305,21 +308,28 @@ export class SystemdRuntime implements AgentRuntime {
     if (!login) {
       const probeHome = join(this.deps.config.dataDir, 'probe-home-local');
       await mkdir(probeHome, { recursive: true, mode: 0o700 });
-      return probeProvider(this.deps.config.bundle, provider, binaryPath, cwd, {
-        ...env,
-        HOME: probeHome,
-      });
+      return probeProvider(
+        this.deps.config.bundle,
+        provider,
+        binaryPath,
+        cwd,
+        { ...env, HOME: probeHome },
+        { box: false, verify }
+      );
     }
     const dir = join(this.deps.config.dataDir, 'login-check', provider);
     return probeWithLogin(dir, this.deps.log, provider, async () => {
       const given = await loginProbeEnvironment(dir, login, binaryPath);
       const probeHome = join(dir, 'home');
       await mkdir(probeHome, { recursive: true, mode: 0o700 });
-      return probeProvider(this.deps.config.bundle, provider, binaryPath, cwd, {
-        ...env,
-        HOME: probeHome,
-        ...given,
-      });
+      return probeProvider(
+        this.deps.config.bundle,
+        provider,
+        binaryPath,
+        cwd,
+        { ...env, HOME: probeHome, ...given },
+        { box: false, verify }
+      );
     });
   }
 

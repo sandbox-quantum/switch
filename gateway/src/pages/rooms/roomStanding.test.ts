@@ -16,7 +16,7 @@ const room = {
   can_add_people: false,
 };
 
-const me = { id: "u-me", administersOrganization: false, isOperator: false, adminMember: false };
+const me = { id: "u-me" };
 
 const inRoom = {
   ...room,
@@ -31,15 +31,9 @@ describe("roomStanding", () => {
     expect(roomStanding({ ...room, owner_id: "u-me", can_manage: true }, me)).toBe("owner");
   });
 
-  it("takes anyone else the server lets delete the room for an admin, and says of what", () => {
+  it("takes anyone else the server lets delete the room for the operator", () => {
     const manages = { ...room, can_manage: true };
-    expect(roomStanding(manages, { ...me, adminMember: true })).toBe("workspace_admin");
-    expect(roomStanding(manages, { ...me, administersOrganization: true })).toBe("org_admin");
-    // The operator bit alone makes an admin of a workspace they aren't in.
-    expect(roomStanding(manages, { ...me, isOperator: true })).toBe("operator");
-    expect(roomStanding(manages, { ...me, isOperator: true, adminMember: true })).toBe(
-      "workspace_admin",
-    );
+    expect(roomStanding(manages, me)).toBe("operator");
   });
 
   it("puts a room admin above taking part", () => {
@@ -52,14 +46,14 @@ describe("roomStanding", () => {
   });
 
   it("owns nothing for a viewer it doesn't know, in a room with no owner", () => {
-    expect(roomStanding({ ...room, owner_id: null }, { ...me, id: null })).toBe("view_only");
+    expect(roomStanding({ ...room, owner_id: null }, { id: null })).toBe("view_only");
   });
 });
 
 describe("roomStandingText", () => {
   it("tells someone in the room what they may add, as the server allows it", () => {
     expect(roomStandingText(inRoom, "in_room")).toBe(
-      "You can add agents, people and resources. Changing the room is for its owner, its room admins and workspace admins.",
+      "You can add agents, people and resources. Changing the room is for its owner and its room admins.",
     );
     // A group chat's members are its platform's to change.
     expect(
@@ -68,7 +62,7 @@ describe("roomStandingText", () => {
         "in_room",
       ),
     ).toBe(
-      "You can add resources. Changing the room is for its owner, its room admins and workspace admins.",
+      "You can add resources. Changing the room is for its owner and its room admins.",
     );
   });
 
@@ -91,7 +85,7 @@ describe("roomStandingText", () => {
 
   it("says what stays with the owner for a room admin", () => {
     expect(roomStandingText(inRoom, "room_admin")).toContain(
-      "Deleting it, changing who can see it and choosing room admins stay with its owner and workspace admins.",
+      "Deleting it, changing who can see it and choosing room admins stay with its owner.",
     );
   });
 });

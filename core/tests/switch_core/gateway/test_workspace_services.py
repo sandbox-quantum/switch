@@ -266,6 +266,7 @@ class TestResults:
             "sentry",
             "salesforce",
             "snowflake",
+            "stripe",
             "supabase",
             "trello",
         }

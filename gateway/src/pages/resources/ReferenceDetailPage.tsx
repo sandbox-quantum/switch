@@ -82,7 +82,7 @@ export default function ReferenceDetailPage() {
         <CategoryChip label={referenceTypeLabel(ref)} />
         <AccessChip pair={ref} />
       </Stack>
-      {!ref.can_edit && <ReadOnlyBanner whose={ownerCanChange("reference", ref.owner_id, ref.owner_name)} />}
+      {!ref.can_edit && <ReadOnlyBanner whose={ownerCanChange("reference", ref.owner_id, ref.owner_name, ref.owner_in_workspace)} />}
 
       <Stack spacing={4}>
         <RefInfoSection ref_={ref} />

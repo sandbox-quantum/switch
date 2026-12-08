@@ -67,9 +67,10 @@ export function givenLoginKind(login: { kind: string } | "browser" | null): Logi
   return loginKindOf(login.kind);
 }
 
-/** A step on the way to switch-buddy. `source` says where Get started was
- * opened from: `pending_entry` when a pending switch-buddy entry asked it to
- * start with a provider (`?start=<provider>`), else `get_started`. */
+/** A step on the way to switch-buddy. `opened_from` says where Get started
+ * was opened from: `pending_entry` when a pending switch-buddy entry asked it
+ * to start with a provider (`?start=<provider>`), else `get_started`. Not
+ * `source`, which the telemetry service sets on every event itself. */
 export function reportBuddyStep(
   action: BuddyAction,
   details: {
@@ -85,7 +86,7 @@ export function reportBuddyStep(
     provider: providerOf(details.provider),
     path: details.path,
     login_kind: details.loginKind ?? "none",
-    source: details.source,
+    opened_from: details.source,
     failure_reason: details.failure ?? "none",
   });
 }

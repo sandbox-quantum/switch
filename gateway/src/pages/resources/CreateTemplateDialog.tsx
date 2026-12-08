@@ -35,8 +35,8 @@ const EMPTY: TemplateDraft = {
   description: "",
   kind: "room",
   use_case: null,
-  // Read-only, the registry's own default: the workspace can use it, the
-  // owner or an admin changes it.
+  // Read-only, the registry's own default: the workspace can use it, only
+  // its owner changes it.
   access: "read_only",
   content: "",
 };

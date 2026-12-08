@@ -337,7 +337,7 @@ it('counts only the sign-ins Cline uses over ACP', () => {
   const path = '/x/providers.json';
   expect(parseClineSignIn(undefined, path)).toMatchObject({
     status: 'unauthenticated',
-    message: 'Sign in on the execution machine with cline auth.',
+    message: 'Run cline auth on this device to sign in.',
   });
   for (const [id, settings] of [
     ['cline', { auth: { accessToken: 'workos:synthetic' } }],

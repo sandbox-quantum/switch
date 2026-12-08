@@ -46,6 +46,7 @@ import { SHARED_UI_CLASS } from "@switch-console/chat-ui/model/scope";
 import { Dialog, DialogContent } from "@switch-console/chat-ui/primitives/dialog";
 import { SegmentedControl } from "@switch-console/chat-ui/primitives/segmented-control";
 import { SidebarMenuRow } from "@switch-console/chat-ui/primitives/sidebar";
+import { Spinner } from "@switch-console/chat-ui/primitives/spinner";
 import type { ChatsStore } from "@switch-console/chat-ui/stores/chats-store";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Laptop, MessageCircle, Plug, Settings, UserRound } from "lucide-react";
@@ -61,6 +62,7 @@ import {
 } from "react-router";
 import {
   type AgentListEntry,
+  ApiError,
   type RoomSummary,
   fetchAgent,
   fetchRoom,
@@ -74,6 +76,7 @@ import { chatsScope, forgetChatsLocation, rememberChatsLocation } from "../../da
 import { linkTargetFor } from "../../data/channelLinks";
 import type { RoomsNotice } from "../rooms/RoomDetailPage";
 import { agentsClient, useManagedAgent, useWorkspaceManagedAgent } from "../../data/useManagedAgent";
+import { mayBeInAnotherWorkspace } from "../../data/workspaceLink";
 import { NewRoomDialog } from "./NewRoomDialog";
 import { RoomChat } from "./RoomChat";
 import { useWorkspaceBridges, WebBuddySetupCards } from "./WebBuddySetupCards";
@@ -485,13 +488,20 @@ function useAgentRooms(agentId: string) {
 /**
  * A room that is not one of the person's chats: named, and pointed at its
  * own page. Whoever manages a room on no messaging app may join its
- * conversation from here, as they could from Console.
+ * conversation from here, as they could from Console. A room the server
+ * answers 404 for is one they may not see at all, or one that is gone, so it
+ * is not found rather than named as someone else's.
  */
 function NotYourChat({ roomId }: { roomId: string }) {
   const host = useChatHost();
   const { chats } = host;
   const userId = useAuth().user?.id ?? null;
-  const room = useQuery({ queryKey: ["chat-room", roomId], queryFn: () => fetchRoom(roomId) });
+  const room = useQuery({
+    queryKey: ["chat-room", roomId],
+    queryFn: () => fetchRoom(roomId),
+    // A room that isn't there, or isn't one to see, stays that way: asking again only delays saying so.
+    retry: (failures, caught) => !(caught instanceof ApiError && caught.status === 404) && failures < 3,
+  });
   const [joining, setJoining] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const joinable =
@@ -500,6 +510,24 @@ function NotYourChat({ roomId }: { roomId: string }) {
   const app = room.data?.bridge_id ? host.bridgePlatformLabel(room.data.bridge_type ?? null) : null;
   const channelUrl = room.data?.external_channel_url ?? null;
   const channelLinks = channelUrl ? webPageChannelLinks(channelUrl) : null;
+  // Until the server answers, it isn't known whether the room is someone else's or not there at all.
+  if (room.isPending) {
+    return (
+      <Stack sx={{ flex: 1, alignItems: "center", justifyContent: "center", p: 4 }}>
+        <Spinner className="size-5" aria-label="Loading the room" />
+      </Stack>
+    );
+  }
+  if (room.error instanceof ApiError && room.error.status === 404) {
+    return (
+      <Stack sx={{ flex: 1, alignItems: "center", justifyContent: "center", gap: 1.5, p: 4 }}>
+        <Typography sx={{ fontWeight: 600 }}>Room not found</Typography>
+        <Typography color="text.secondary" sx={{ maxWidth: 420, textAlign: "center" }}>
+          {mayBeInAnotherWorkspace(404)}
+        </Typography>
+      </Stack>
+    );
+  }
   const join = async () => {
     setJoining(true);
     setError(null);
@@ -595,9 +623,13 @@ const AgentPage = observer(function AgentPage({ agent }: { agent: AgentListEntry
   const agentRooms = useAgentRooms(agentId);
   const own = agent.owner_id === userId;
   const managedAgent = useManagedAgent(own ? agentId : null);
-  // Only a workspace admin may manage someone else's agent, and only they see the workspace's managed agents.
+  // Someone else's agent Switch runs, for whoever may manage it (the platform
+  // operator) or delete it (a workspace admin too): both see the workspace's
+  // managed agents, and an admin is offered deleting it and nothing else.
   const runForOwner = useWorkspaceManagedAgent(
-    !own && agent.can_manage && capabilities.features.agent_management ? agentId : null,
+    !own && (agent.can_manage || agent.can_delete) && capabilities.features.agent_management
+      ? agentId
+      : null,
   );
   const managementError = managedAgent.error ?? runForOwner.error;
   const [updating, setUpdating] = useState(false);

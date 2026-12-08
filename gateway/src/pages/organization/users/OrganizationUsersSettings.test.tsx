@@ -520,8 +520,10 @@ describe("OrganizationUsersSettings", () => {
       fireEvent.click(screen.getByRole("button", { name: "Invite users" }));
       const dialog = await screen.findByRole("dialog", { name: "Invite users to Acme" });
       expect(screen.queryByRole("combobox", { name: "Workspace" })).toBeNull();
-      // A link there is the organization's own, for Members.
-      expect(within(dialog).getByRole("button", { name: "Get a shareable link" })).toBeTruthy();
+      // It opens on a link, the organization's own, for Members; an e-mail
+      // invitation is the other way.
+      expect(within(dialog).getByRole("button", { name: "Create link" })).toBeTruthy();
+      expect(within(dialog).getByRole("button", { name: "Invite by email" })).toBeTruthy();
     });
 
     it("says a removal also removes the person from Switch Trust", async () => {
@@ -709,7 +711,9 @@ describe("OrganizationUsersSettings", () => {
     const ACCEPTED = { ...PENDING, id: "invitation_2", email: "old@example.com", state: "accepted" };
     const recently = () => new Date(Date.now() - 3 * 86_400_000).toISOString();
 
+    // The dialog opens on the shareable link there; e-mail is one press away.
     function typeEmails(dialog: HTMLElement, text: string) {
+      fireEvent.click(within(dialog).getByRole("button", { name: "Invite by email" }));
       const box = within(dialog).getByRole("combobox", { name: "Emails" });
       fireEvent.change(box, { target: { value: text } });
       fireEvent.blur(box);
@@ -808,7 +812,6 @@ describe("OrganizationUsersSettings", () => {
 
       fireEvent.click(screen.getByRole("button", { name: "Invite users" }));
       const dialog = await screen.findByRole("dialog", { name: "Invite users to Acme" });
-      fireEvent.click(within(dialog).getByRole("button", { name: "Get a shareable link" }));
       expect(within(dialog).getByText(/joins Acme as a Member/)).toBeTruthy();
       expect(within(dialog).queryByRole("combobox", { name: "Role" })).toBeNull();
       fireEvent.mouseDown(within(dialog).getByRole("combobox", { name: "Link expires after" }));
@@ -825,7 +828,7 @@ describe("OrganizationUsersSettings", () => {
       ).toBe(true);
       fireEvent.change(within(dialog).getByLabelText("Uses"), { target: { value: "10" } });
 
-      const domains = within(dialog).getByRole("combobox", { name: "Only for emails at" });
+      const domains = within(dialog).getByRole("combobox", { name: "Limit to email domains (optional)" });
       fireEvent.change(domains, { target: { value: "not a domain" } });
       fireEvent.blur(domains);
       expect(within(dialog).getByText(/Not an email domain/)).toBeTruthy();

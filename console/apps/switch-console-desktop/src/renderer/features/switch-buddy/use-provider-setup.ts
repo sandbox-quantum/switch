@@ -47,9 +47,10 @@ export type SetupBusy = 'install' | 'check' | 'create' | null;
  * person's say-so.
  *
  * `startWith` is a provider the person already chose to start with, as from
- * Home's "Start switch-buddy with …": it is picked, and started once as soon
- * as it is ready here. One that turns out not to be ready is left picked, so
- * the card says what it needs, and nothing starts.
+ * Home's "Start switch-buddy with …": it is picked, checked again, and
+ * started once if that check finds it ready here. One that turns out not to
+ * be ready is left picked, so the card says what it needs, and nothing
+ * starts.
  */
 export function useProviderSetup({
   serverId,
@@ -241,12 +242,21 @@ export function useProviderSetup({
       handOff(provider.id);
       return;
     }
-    if (computer.kind === 'off') {
-      reportBuddyStep('computer_turned_on', provider.id, serverId);
-      void turnOn();
-    }
     started.start(provider.id);
   };
+
+  // A start waits for this computer to run agents, and turns it on if it is
+  // off: pressing Start is the person's say-so. Watched rather than checked
+  // at the click, as whether this computer runs agents may not be known yet
+  // then (the one-click start, as the dialog opens), and a start left waiting
+  // on a computer nobody turns on would wait for ever.
+  const waitingOnComputer = started.starting !== null && computer.kind === 'off';
+  const startingProvider = started.starting;
+  useEffect(() => {
+    if (!waitingOnComputer) return;
+    reportBuddyStep('computer_turned_on', startingProvider, serverId);
+    void turnOn();
+  }, [waitingOnComputer, startingProvider, serverId, turnOn]);
 
   const sendSignInCode = async (code: string) => {
     if (!login) return;
@@ -268,14 +278,34 @@ export function useProviderSetup({
     setChecked(null);
   };
 
-  // Decided once, as soon as where it stands here is known: a start that
-  // fails is tried again with Start, and one signed in to later in this
-  // dialog is started by the person, not by itself.
+  // The provider to start with is checked again first: what the page that
+  // offered it saw may be old, and one signed out since must not be started.
+  const startWithChecked = useRef(false);
+  const [startWithFresh, setStartWithFresh] = useState(false);
+  useEffect(() => {
+    if (startWith === null || startWithChecked.current) return;
+    startWithChecked.current = true;
+    setWorking('check');
+    recheck()
+      .catch((cause: unknown) =>
+        log.warn('switch-buddy: checking the provider to start with failed', {
+          error: String(cause),
+        })
+      )
+      .finally(() => {
+        setWorking(null);
+        setStartWithFresh(true);
+      });
+  }, [startWith, recheck]);
+
+  // Then decided once, on that fresh check: a start that fails is tried again
+  // with Start, and one signed in to later in this dialog is started by the
+  // person, not by itself.
   const startWithDecided = useRef(false);
   const toStartWith = providers.find((provider) => provider.id === startWith) ?? null;
   useEffect(() => {
-    if (startWithDecided.current || toStartWith === null || toStartWith.state === 'checking')
-      return;
+    if (!startWithFresh || startWithDecided.current) return;
+    if (toStartWith === null || toStartWith.state === 'checking') return;
     startWithDecided.current = true;
     if (toStartWith.state === 'ready' && computer.kind !== 'failed') start(toStartWith);
   });

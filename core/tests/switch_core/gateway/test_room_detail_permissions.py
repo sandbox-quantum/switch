@@ -108,20 +108,21 @@ async def test_room_detail_reports_what_the_caller_may_do(
     async with session_factory() as session:
         owner = await _user(session, "owner")
         admin = await _user(session, "admin")
+        operator = await _user(session, "operator")
+        operator.role = "admin"
         member = await _user(session, "member")
         public = await _room(session, "public", owner, write_visibility="public")
         read_only = await _room(session, "read-only", owner, write_visibility="private")
         await session.commit()
 
         # Public write no longer lets anyone change the room: that is its
-        # owner's and admins' (`room_policy`).
-        assert await _permissions(session, public, owner, False) == (True, True)
-        assert await _permissions(session, public, admin, True) == (True, True)
-        assert await _permissions(session, public, member, False) == (False, False)
-
-        assert await _permissions(session, read_only, owner, False) == (True, True)
-        assert await _permissions(session, read_only, admin, True) == (True, True)
-        assert await _permissions(session, read_only, member, False) == (False, False)
+        # owner's and the operator's (`room_policy`). A workspace admin is a
+        # member like any other here.
+        for room in (public, read_only):
+            assert await _permissions(session, room, owner, False) == (True, True)
+            assert await _permissions(session, room, operator, True) == (True, True)
+            assert await _permissions(session, room, admin, True) == (False, False)
+            assert await _permissions(session, room, member, False) == (False, False)
 
 
 async def test_taking_part_in_a_private_room_grants_reading_it_only(

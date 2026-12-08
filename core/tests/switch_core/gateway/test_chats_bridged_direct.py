@@ -701,8 +701,9 @@ async def test_announcing_in_a_chat_the_caller_is_not_in_is_refused(
 
     response = await _create(chats, [agent], bridge_id, announce_room_id=bobs_chat)
 
-    assert response.status_code == 403
-    assert _code(response) == "NOT_A_MEMBER"
+    # Bob's chat is private, so it isn't there for Alice, as an unknown id isn't.
+    assert response.status_code == 404
+    assert _code(response) == "ROOM_NOT_FOUND"
     assert core.dm_calls == []
     assert posts.calls == []
 

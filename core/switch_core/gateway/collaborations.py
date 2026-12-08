@@ -61,6 +61,7 @@ from switch_core.db.stores.messaging_install_store import MessagingInstallStore
 from switch_core.db.stores.room_store import RoomStore
 from switch_core.db.stores.user_store import UserStore
 from switch_core.gateway.auth import (
+    caller_principal,
     get_current_user,
     get_tenant_is_admin,
     require_tenant_admin,
@@ -686,7 +687,7 @@ async def list_bridge_users(
             display_name=labels[u.id].display_name,
             has_handle=labels[u.id].has_handle,
             claimed_by=_claimants(
-                claims.get(u.id, []), names, Principal(user.id, is_admin)
+                claims.get(u.id, []), names, caller_principal(user, is_admin)
             ),
         )
         for u in users
@@ -761,7 +762,7 @@ async def search_bridge_directory(
     outright would leave owner-only addressing unusable on those platforms even
     for someone Switch knows perfectly well.
     """
-    viewer = Principal(user.id, is_admin)
+    viewer = caller_principal(user, is_admin)
     bridge = await bridge_store.get(session, bridge_id)
     if bridge is None:
         raise HTTPException(status_code=404, detail="Bridge not found")
@@ -961,6 +962,7 @@ async def claim_bridge_identity(
     # session holds, the caller included, and an expired row cannot be
     # reloaded from synchronous attribute access.
     caller_id = user.id
+    caller = caller_principal(user, is_admin)
     # A prompt only for a client that can show its number: one from before
     # confirmation is answered with the code in a 409 and nothing else.
     wants_prompt = payload.wants_prompt and payload.expects_confirmation
@@ -1052,7 +1054,7 @@ async def claim_bridge_identity(
             user_store,
             external_user,
             None,
-            Principal(caller_id, is_admin),
+            caller,
         )
 
     if older_client_for_someone_else:
@@ -1077,7 +1079,7 @@ async def claim_bridge_identity(
             user_store,
             external_user,
             None,
-            Principal(caller_id, is_admin),
+            caller,
         )
     issued = (
         await _issue_code(
@@ -1120,7 +1122,7 @@ async def claim_bridge_identity(
         user_store,
         external_user,
         LinkRequestSummary(user_id=target_user_id, code=code),
-        Principal(caller_id, is_admin),
+        caller,
     )
 
 
@@ -1310,7 +1312,7 @@ def _require_self_or_admin(
     """The Switch user a request acts for: the caller, or anyone for an
     admin."""
     target_user_id = user_id or caller.id
-    if not _may_act_for(Principal(caller.id, is_admin), target_user_id):
+    if not _may_act_for(caller_principal(caller, is_admin), target_user_id):
         raise HTTPException(
             status_code=403,
             detail=f"Only an admin may {doing} for another user",
@@ -1464,6 +1466,7 @@ async def verify_identity_with_session(
     post, since the platform says whose it is. Mattermost only.
     """
     caller_id = user.id
+    caller = caller_principal(user, is_admin)
     if await bridge_store.get(session, bridge_id) is None:
         raise HTTPException(status_code=404, detail="Bridge not found")
     external_user = await _identity_on_bridge(
@@ -1561,7 +1564,7 @@ async def verify_identity_with_session(
         user_store,
         external_user,
         None,
-        Principal(caller_id, is_admin),
+        caller,
     )
 
 
@@ -1660,7 +1663,7 @@ async def cancel_identity_link_request(
     links needed confirming leaves that link working. Unlinking is
     `release_bridge_identity`.
     """
-    viewer = Principal(user.id, is_admin)
+    viewer = caller_principal(user, is_admin)
     if await bridge_store.get(session, bridge_id) is None:
         raise HTTPException(status_code=404, detail="Bridge not found")
     external_user = await _identity_on_bridge(
@@ -1721,7 +1724,7 @@ async def release_bridge_identity(
     """Drop a claim on a platform account, and any link to it still waiting to
     be confirmed — your own, or someone else's if you are an admin. Anyone
     else's claim on the same account is left standing."""
-    viewer = Principal(user.id, is_admin)
+    viewer = caller_principal(user, is_admin)
     if await bridge_store.get(session, bridge_id) is None:
         raise HTTPException(status_code=404, detail="Bridge not found")
     external_user = await _identity_on_bridge(

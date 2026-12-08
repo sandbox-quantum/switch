@@ -83,7 +83,9 @@ async def _organization_of(
 async def _owned_things(
     session_factory: async_sessionmaker[AsyncSession], tenant_id: str, owner_id: str
 ) -> list[tuple[type[Room | Package | Template], str]]:
-    """A room, a package and a template of `owner_id`'s in `tenant_id`."""
+    """A room, a package and a template of `owner_id`'s in `tenant_id`, each
+    open to the workspace: what passes to an heir. What they keep private
+    never does (`test_admin_privacy.py`'s `TestRemovingAMember`)."""
     async with tenant_session(session_factory, tenant_id) as session:
         room = Room(
             transport_room_id=f"!{_name('room')}:test",
@@ -91,14 +93,14 @@ async def _owned_things(
             description="",
             owner_id=owner_id,
             created_by=owner_id,
-            read_visibility="private",
+            read_visibility="public",
         )
         package = Package(
             owner_id=owner_id,
             name="kit",
             description="",
             instructions="",
-            read_visibility="private",
+            read_visibility="public",
             write_visibility="private",
         )
         template = Template(
@@ -107,6 +109,8 @@ async def _owned_things(
             description="",
             kind="room",
             content="x",
+            read_visibility="public",
+            write_visibility="private",
         )
         session.add_all([room, package, template])
         await session.commit()

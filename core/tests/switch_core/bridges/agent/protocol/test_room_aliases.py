@@ -64,6 +64,12 @@ class _FakeRoomStore:
     async def get_client_ids(self, session: Any, room_id: str) -> list[str]:
         return []
 
+    async def member_users_by_room(
+        self, session: Any, room_ids: list[str]
+    ) -> dict[str, list[tuple[str, str]]]:
+        # Nobody is in these rooms through a member client.
+        return {}
+
     async def get_join_event_listeners(self, session: Any, room_id: str) -> list[str]:
         return []
 
@@ -149,6 +155,8 @@ def _build_service(
     svc.bridge_store = SimpleNamespace()  # type: ignore[assignment]
     svc.external_user_store = SimpleNamespace(get_by_bridge=_noop_get_by_bridge)  # type: ignore[assignment]
     svc.room_role_store = _FakeRoleStore(role_names or [])  # type: ignore[assignment]
+    # The room is on no messaging app, so it has no channel to link to.
+    svc.collab_lifecycle = SimpleNamespace(get_adapter=lambda bridge_id: None)  # type: ignore[assignment]
 
     async def _fake_statuses(room_id: str, ids: list[str]) -> dict[str, AgentStatus]:
         return {aid: AgentStatus.NO_SESSION for aid in ids}

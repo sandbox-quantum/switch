@@ -107,7 +107,7 @@ pseudonym for the person, described in §5.
 | `location` | `local`, `remote`, `cloud` (a managed agent on the person's Switch Cloud machine), `unknown`. **Never a path, directory or project name.** |
 | `server_kind` | `local`, `remote_managed`, `external`, `cloud` (Switch Cloud: a server that says so on its sign-in settings, or before it has said, the address this build names for it), `unknown` (a server that has not said, added by address while this build's own Switch Cloud address cannot be read, or one the event could not find). **Never a server name or URL.** |
 | `bridge_platform` | A platform key the server lists as one of its registered platforms (`slack`, `mattermost`, `discord`, `teams`, `telegram`, and any platform added since), else `other`, or `unknown` when it cannot be read. Always a short lowercase key. **Never a workspace or channel name.** |
-| `entry_point` | `command_palette`, `sidebar`, `server_page`, `onboarding`, `agent_page`, `machine_page`, `session_list`, `room_row`, `link`, `template`, `switch_buddy`, `unknown` |
+| `entry_point` | `command_palette`, `sidebar`, `server_page`, `onboarding`, `agent_page`, `machine_page`, `ai_providers`, `session_list`, `room_row`, `link`, `template`, `switch_buddy`, `unknown` |
 | `target` | `local`, `remote` |
 
 ### 3.3 Every event and its fields

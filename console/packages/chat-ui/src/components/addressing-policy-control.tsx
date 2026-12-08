@@ -20,18 +20,36 @@ import { AddressingPolicyEditor, type OptionItem } from './addressing-policy-edi
 
 const MODE_ORDER: AddressingMode[] = ['ownerAndAgents', 'owner', 'anyone', 'custom'];
 
-const MODE_LABELS: Record<AddressingMode, string> = {
-  ownerAndAgents: 'Me and my agents (default)',
-  owner: 'Only me',
-  anyone: 'Anyone',
-  custom: 'Custom rules',
+// Each choice in the owner's words, and in words about its owner for anyone
+// else who sees the agent's settings (a workspace admin, say).
+const MODE_LABELS: Record<'owner' | 'other', Record<AddressingMode, string>> = {
+  owner: {
+    ownerAndAgents: 'Me and my agents (default)',
+    owner: 'Only me',
+    anyone: 'Anyone',
+    custom: 'Custom rules',
+  },
+  other: {
+    ownerAndAgents: 'Its owner and their agents (default)',
+    owner: 'Only its owner',
+    anyone: 'Anyone',
+    custom: 'Custom rules',
+  },
 };
 
-const MODE_HINTS: Record<Exclude<AddressingMode, 'custom'>, string> = {
-  ownerAndAgents:
-    'You, and any agent you own — so one of your agents can hand this one work. Nobody else.',
-  owner: 'Only you, in person. Agents cannot talk to it, including your own.',
-  anyone: 'Anyone in this agent’s rooms can talk to it.',
+const MODE_HINTS: Record<'owner' | 'other', Record<Exclude<AddressingMode, 'custom'>, string>> = {
+  owner: {
+    ownerAndAgents:
+      'You, and any agent you own — so one of your agents can hand this one work. Nobody else.',
+    owner: 'Only you, in person. Agents cannot talk to it, including your own.',
+    anyone: 'Anyone in this agent’s rooms can talk to it.',
+  },
+  other: {
+    ownerAndAgents:
+      'Its owner, and any agent they own — so one of their agents can hand this one work. Nobody else.',
+    owner: 'Only its owner, in person. Agents cannot talk to it, including their own.',
+    anyone: 'Anyone in this agent’s rooms can talk to it.',
+  },
 };
 
 const CUSTOM_HINT = 'Rules say exactly who can talk to it, and in which rooms.';
@@ -55,6 +73,7 @@ function customHint(canWiden: boolean, readOnly: boolean): string {
 export function AddressingPolicyControl({
   value,
   onChange,
+  ownedByViewer,
   rooms,
   roomGroups,
   users,
@@ -70,6 +89,9 @@ export function AddressingPolicyControl({
 }: {
   value: AddressingPolicy | null;
   onChange: (next: AddressingPolicy | null) => void;
+  /** The signed-in person owns the agent, so the choices speak to them ("Only
+   * me"); otherwise they speak of its owner ("Only its owner"). */
+  ownedByViewer: boolean;
   rooms: OptionItem[];
   roomGroups: OptionItem[];
   users: OptionItem[];
@@ -108,6 +130,8 @@ export function AddressingPolicyControl({
   const [customDraft, setCustomDraft] = useState<AddressingPolicy | null>(null);
 
   const mode: AddressingMode = customChosen ? 'custom' : addressingModeOf(value);
+  const labels = MODE_LABELS[ownedByViewer ? 'owner' : 'other'];
+  const hints = MODE_HINTS[ownedByViewer ? 'owner' : 'other'];
 
   // Custom starts from the rules last in the editor; with none, from what the
   // choice being left lets in, so choosing it lets nobody new in and shuts
@@ -125,7 +149,7 @@ export function AddressingPolicyControl({
   };
 
   const chooser = readOnly ? (
-    <span className="shrink-0 text-sm font-medium">{MODE_LABELS[mode]}</span>
+    <span className="shrink-0 text-sm font-medium">{labels[mode]}</span>
   ) : (
     <Select
       value={mode}
@@ -136,12 +160,12 @@ export function AddressingPolicyControl({
         {/* The label, not the value. Left to itself the trigger renders what
           is stored — "ownerAndAgents" — so the box contradicted the option
           just picked from it. */}
-        <SelectValue>{MODE_LABELS[mode]}</SelectValue>
+        <SelectValue>{labels[mode]}</SelectValue>
       </SelectTrigger>
       <SelectContent>
         {MODE_ORDER.map((option) => (
           <SelectItem key={option} value={option}>
-            {MODE_LABELS[option]}
+            {labels[option]}
           </SelectItem>
         ))}
       </SelectContent>
@@ -150,7 +174,7 @@ export function AddressingPolicyControl({
 
   const hint = (
     <span className={cn('text-foreground-muted', inlineLabel === null ? 'text-xs' : 'text-sm')}>
-      {mode === 'custom' ? customHint(canWiden, readOnly) : MODE_HINTS[mode]}
+      {mode === 'custom' ? customHint(canWiden, readOnly) : hints[mode]}
     </span>
   );
 
@@ -173,12 +197,15 @@ export function AddressingPolicyControl({
 
       {notice}
 
-      {policyNamesOwner(value) && unlinkedApps !== null && unlinkedApps.length > 0 && (
-        <OwnerUnreachableWarning
-          unlinkedApps={unlinkedApps}
-          onOpenMessagingApps={onOpenMessagingApps}
-        />
-      )}
+      {ownedByViewer &&
+        policyNamesOwner(value) &&
+        unlinkedApps !== null &&
+        unlinkedApps.length > 0 && (
+          <OwnerUnreachableWarning
+            unlinkedApps={unlinkedApps}
+            onOpenMessagingApps={onOpenMessagingApps}
+          />
+        )}
 
       {mode === 'custom' && value !== null && (
         <AddressingPolicyEditor
@@ -188,6 +215,7 @@ export function AddressingPolicyControl({
           roomGroups={roomGroups}
           users={users}
           agents={agents}
+          ownedByViewer={ownedByViewer}
           canWiden={canWiden}
           suggestedIndex={suggestedIndex}
           disabled={disabled || readOnly}

@@ -46,7 +46,7 @@ from switch_core.accounts.member_belongings import (
     belongings_in,
     owns_agents_refusal,
 )
-from switch_core.authz import ORGANIZATION_ADMIN_ROLE, administers_tenant
+from switch_core.authz import ORGANIZATION_ADMIN_ROLE, Principal, administers_tenant
 from switch_core.bridges.agent.protocol.agent_core import AgentCore
 from switch_core.bridges.agent.registration_bootstrap import (
     SERVICE_ACCOUNT_ADMIN_REFUSAL,
@@ -1105,8 +1105,9 @@ async def list_organization_workspaces(
     for the platform operator, who may enter any. Each with what the
     Workspaces page shows of it: when it was made, its counts, and its admins
     by membership. A workspace's agents and rooms are counted as the caller's
-    own lists there would hold them: all of them where they administer it,
-    else their own agents and the rooms they may read."""
+    own lists there would hold them: its agents, all of them where they
+    administer it, else their own; and the rooms they may read, which
+    administering it does not widen."""
     organization_id = await _current_organization_id(session)
     current_id = require_tenant_id()
     administers = (
@@ -1164,7 +1165,14 @@ async def list_organization_workspaces(
                         else await agent_store.count_owned_by(bound, user.id)
                     ),
                     rooms=await room_store.count(
-                        bound, readable_by(user.id, is_admin=administers_it)
+                        bound,
+                        readable_by(
+                            Principal(
+                                user.id,
+                                is_admin=administers_it,
+                                is_operator=is_operator,
+                            )
+                        ),
                     ),
                     admins=await user_store.admin_names(bound, tenant),
                     can_archive=tenant.archived_at is None and blocked is None,

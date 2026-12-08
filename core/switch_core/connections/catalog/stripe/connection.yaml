@@ -1,7 +1,72 @@
 slug: stripe
 name: Stripe
 category: Payments
-description: Look up Stripe customers, payments and subscriptions.
-enabled: false
+description: Look up and manage Stripe customers, payments and subscriptions, as you. Connect one account, and try it in a sandbox first. Pick Write on Stripe's page to let agents make changes.
+enabled: true
+publisher: Stripe
+links:
+  documentation: https://docs.stripe.com/mcp
+  support: https://support.stripe.com/
+  privacy: https://stripe.com/privacy
+adapter: oauth
 auth:
   type: oauth
+  # Measured 2026-12-07: a refresh answers with a new refresh token, and the
+  # previous one is then refused with invalid_grant. The access token it
+  # replaced stops working at once (401). Stripe's docs say a sign-in lasts
+  # 14 days from consent whatever the refreshes, so the person then
+  # reconnects.
+  refresh: rotating
+  oauth:
+    # mcp.stripe.com points to access.stripe.com/mcp, whose metadata offers a
+    # registration endpoint, public clients and PKCE with S256 only. Core
+    # registers its own client: the server needs no setup. The registration
+    # takes `mcp` as its only scope; `openid` and `email` are refused
+    # (measured).
+    registration: dynamic
+    # Stripe compares a loopback redirect's port exactly (another port gets
+    # invalid_redirect_uri, measured), so Console listens on these fixed ones.
+    redirect: [loopback]
+    loopback_ports: [39231, 39232, 39233, 39234, 39235]
+    # Revocation is advertised in the metadata. A revoke on disconnect ends
+    # the whole sign-in: the access token answers 401, the refresh token
+    # invalid_grant, and the session leaves the person's OAuth sessions list
+    # in Stripe's user settings (measured 2026-12-07). There, or an
+    # administrator under Team and security, can also end it by hand.
+    revocation_discovered: true
+    revocation_ends_tokens: true
+    # No `prompt`: Stripe's consent page, with its account picker, shows on
+    # every sign-in anyway.
+  identity:
+    # The MCP token is accepted nowhere else: api.stripe.com answers 401, and
+    # the userinfo endpoint 403 ("OpenID Connect is not enabled for this
+    # client"). So the account comes from the server's own tool, which is
+    # annotated readOnlyHint, takes no arguments and returns every account
+    # the consent page granted. The `0` index refuses a sign-in that granted
+    # more than one (measured).
+    mcp_tool: list_available_accounts_or_orgs
+    account_id: accounts.0.stripe_context
+    label: accounts.0.name
+# Measured: expires_in is 3600, at sign-in and after every refresh.
+token: { kind: pass_through, max_lifetime: 3600 }
+mcp:
+  servers:
+    # The whole API sits behind one server: stripe_api_read takes the GET
+    # methods it supports, stripe_api_write the POST, PATCH, PUT and DELETE
+    # ones. Some actions, refunds among them, wait for the person to approve
+    # them at a Dashboard link.
+    - { name: stripe, url: "https://mcp.stripe.com" }
+access:
+  # `mcp` is Stripe's one scope. Read or Write is chosen per account on the
+  # consent page, yet the token says `mcp` in both cases, and a Read sign-in
+  # still lists stripe_api_write; Stripe then refuses each write with 403
+  # insufficient_scope (measured 2026-12-07). Switch cannot tell the two
+  # apart, so the entry has a write level only and no Stripe connection is
+  # shown as read-only.
+  # A new account or sandbox has MCP access switched off. An administrator
+  # turns on "Allow MCP access through OAuth" under Settings, Team and
+  # security, MCP and CLI access, once for live mode and once per sandbox
+  # (seen 2026-12-06).
+  write:
+    scopes: [mcp]
+tools: { mode: pass_through }

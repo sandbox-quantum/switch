@@ -657,6 +657,47 @@ describe('ProviderStatuses with logins given to the machine', () => {
     });
   });
 
+  describe('signing in on Switch Cloud', () => {
+    it('says to sign in from Switch Console, not with a command nobody can run there', async () => {
+      const runtime = new FakeRuntime();
+      runtime.readiness = {
+        status: 'unauthenticated',
+        message: 'Run claude auth login on this device to sign in.',
+        models: [],
+      };
+      expect((await buildBox(runtime).check('claude')).auth_problem).toBe(
+        'Sign in from Settings → AI providers.'
+      );
+      expect((await build(runtime).check('claude')).auth_problem).not.toContain('Switch Console');
+    });
+
+    it('tries a given login with a real request when it is given or rechecked, not on a periodic check', async () => {
+      const runtime = new FakeRuntime();
+      runtime.readiness = { status: 'unauthenticated', message: 'Not signed in.', models: [] };
+      answer = sealedAnswer('sk-ant-given', 1, 'api-key', 'claude');
+      const statuses = buildBox(runtime);
+      await statuses.check('claude', { verify: true });
+      await statuses.check('claude');
+      expect(runtime.loginProbeVerifies).toEqual([true, false]);
+    });
+
+    it('checks a login again for real when an agent’s turn is refused, once per refusal and not too often', async () => {
+      const runtime = new FakeRuntime();
+      runtime.readiness = { status: 'unauthenticated', message: 'Not signed in.', models: [] };
+      answer = sealedAnswer('sk-ant-given', 1, 'api-key', 'claude');
+      const statuses = buildBox(runtime);
+      const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
+      statuses.signInRefused('agent-1', 'claude', '2026-12-08T10:00:00Z');
+      statuses.signInRefused('agent-1', 'claude', '2026-12-08T10:00:00Z');
+      await settle();
+      expect(runtime.loginProbeVerifies).toEqual([true]);
+      // Another refusal within the gap: the check just made stands.
+      statuses.signInRefused('agent-2', 'claude', '2026-12-08T10:01:00Z');
+      await settle();
+      expect(runtime.loginProbeVerifies).toEqual([true]);
+    });
+  });
+
   describe('a login this machine cannot use (the provider gateway cannot front it)', () => {
     // As the box controller wires it with the gateway on: only gateway-backed logins.
     const gatewayOnly = (login: GivenLogin) =>

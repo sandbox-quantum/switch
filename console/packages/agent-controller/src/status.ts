@@ -7,6 +7,7 @@ import {
   type ProviderReadiness,
   providerUnsupportedReason,
   readCliToolStatuses,
+  SIGN_IN_ON_CLOUD,
   verifyClaudeSignIn,
 } from '@switch-console/agent-providers';
 import { pluginRegistry } from '@switch-console/plugins/agents';
@@ -16,7 +17,7 @@ import type { MeminfoReading } from './box/meminfo';
 import type { RestState } from './box/rest';
 import { bypassWithheldDetail, type DefinitionContext } from './device-policy';
 import { errorMessage, type Logger } from './log';
-import type { AgentObservation, AgentRuntime } from './runtime';
+import type { AgentObservation, AgentRuntime, ProbeOptions } from './runtime';
 import {
   type AgentAssignment,
   type AgentStatus,
@@ -315,6 +316,9 @@ function loginNotChecked(provider: Provider): string {
     : "Couldn't reach Google to check this key. It will be checked again.";
 }
 
+/** The least time between two checks of one provider prompted by refused turns. */
+export const REFUSAL_RECHECK_GAP_MS = 5 * 60 * 1000;
+
 /**
  * Each provider's installation and login, checked at most every ten minutes
  * unless a recheck is forced. A check that finds something different calls
@@ -334,6 +338,10 @@ export class ProviderStatuses {
   >();
   private givenDisabled = false;
   private checks = 0;
+  /** The last refusal each agent reported (`signInRefused`), so each is acted on once. */
+  private readonly refusalsSeen = new Map<string, string>();
+  /** When each provider was last checked again after a refusal. */
+  private readonly refusalRechecks = new Map<Provider, number>();
 
   constructor(
     private readonly deps: {
@@ -504,7 +512,11 @@ export class ProviderStatuses {
           auth_problem: message,
         };
       } else if (given && 'login' in given) {
-        let signedIn = await this.probe(provider, located.path, given.login);
+        // A login given or rechecked is also tried with a real request
+        // (Claude's test prompt): the CLI's own check only says it is there.
+        let signedIn = await this.probe(provider, located.path, given.login, {
+          verify: options.verify === true,
+        });
         let verdict: LoginVerdict = 'ok';
         if (this.deps.box && signedIn?.status === 'authenticated') {
           verdict = await this.loginVerdict(provider, given.login, options.verify === true);
@@ -606,6 +618,15 @@ export class ProviderStatuses {
           };
       }
     }
+    // On Switch Cloud nobody can run the CLI's login command, which is what
+    // its own check advises: the person signs in from Switch Console.
+    if (
+      this.deps.box &&
+      status.auth === 'missing' &&
+      status.auth_source !== 'sealed' &&
+      status.login_helps !== false
+    )
+      status = { ...status, auth_problem: SIGN_IN_ON_CLOUD };
     if (status.reason === undefined) delete status.reason;
     if (status.auth_problem === undefined) delete status.auth_problem;
     // Said of the machine's own login, which a given login now stands in for.
@@ -700,6 +721,32 @@ export class ProviderStatuses {
     return { verdict };
   }
 
+  /**
+   * An agent's turn failed because `provider` refused its sign-in, at `at` (its
+   * watcher's word): what the last check said may no longer hold, so the login
+   * is checked again for real (`verify`), and the next report says what it
+   * found. Once per refusal an agent reports, and at most every
+   * `REFUSAL_RECHECK_GAP_MS` per provider, since each check spends a request.
+   */
+  signInRefused(agentId: string, provider: Provider, at: string): void {
+    if (this.refusalsSeen.get(agentId) === at) return;
+    this.refusalsSeen.set(agentId, at);
+    const now = this.deps.now();
+    const last = this.refusalRechecks.get(provider);
+    if (last !== undefined && now - last < REFUSAL_RECHECK_GAP_MS) return;
+    this.refusalRechecks.set(provider, now);
+    this.deps.log.info('An agent’s provider refused its sign-in; checking the login again', {
+      provider,
+      agentId,
+    });
+    void this.check(provider, { verify: true }).catch((error: unknown) =>
+      this.deps.log.warn('Could not check a provider’s login again after a refusal', {
+        provider,
+        error: errorMessage(error),
+      })
+    );
+  }
+
   /** Why the login given to the machine for `provider` is not used, as last checked. */
   loginProblem(provider: Provider): ProviderEntry['problem'] {
     return this.entries.get(provider)?.problem ?? null;
@@ -752,10 +799,11 @@ export class ProviderStatuses {
   private async probe(
     provider: Provider,
     path: string,
-    login: GivenLogin | null
+    login: GivenLogin | null,
+    options: ProbeOptions = {}
   ): Promise<ProviderReadiness | null> {
     try {
-      return await this.deps.runtime.probe(provider, path, this.deps.probeCwd, login);
+      return await this.deps.runtime.probe(provider, path, this.deps.probeCwd, login, options);
     } catch (error) {
       this.deps.log.warn('Could not check a provider’s login', {
         provider,
@@ -1084,6 +1132,11 @@ export class StatusCollector {
       seen.add(entry.agent_id);
       const row = this.deps.store.agent(entry.agent_id);
       const observation = await this.deps.runtime.observe(entry.agent_id);
+      const refusedAt = observation.health?.current
+        ? observation.health.signInRefusedAt
+        : undefined;
+      if (refusedAt && isProvider(entry.definition.provider))
+        this.deps.providers.signInRefused(entry.agent_id, entry.definition.provider, refusedAt);
       const rest = box ? (this.deps.rest?.(entry.agent_id) ?? null) : null;
       const mapped = mapAgentProcess({
         assignment: entry,
