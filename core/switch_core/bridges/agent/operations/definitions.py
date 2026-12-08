@@ -1694,8 +1694,10 @@ async def invite_agent_to_room(
 ) -> dict[str, bool]:
     """Invite an agent into an existing room by name.
 
-    A direct or group conversation is refused: its platform fixes who is in
-    it, and the people in it add agents with `!invite-agent` there.
+    A direct or group conversation on a messaging app is refused: its
+    platform fixes who is in it, and the people in it add agents with
+    `!invite-agent` there. A one-to-one Switch chat you are in takes the
+    agent, and becomes a group chat.
 
     Args:
         room_id: The Switch room id (UUID string).
@@ -1762,7 +1764,9 @@ async def add_users_to_room(room_id: str, user_names: list[str]) -> dict[str, An
       e-mail address of their Switch account, or their Switch name exactly.
       Someone not in the workspace yet has to be invited to it first.
 
-    A direct or group conversation is refused: who is in it is fixed.
+    A direct or group conversation on a messaging app is refused: who is in
+    it is fixed there. A one-to-one Switch chat you are in takes people, and
+    becomes a group chat.
 
     Args:
         room_id: The Switch room id (UUID string).

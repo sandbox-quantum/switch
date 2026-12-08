@@ -504,6 +504,13 @@ version of their own to them without also giving them a release of their own.
   and an organization's setting still comes first. switch-buddy now says a
   switched-off connector was turned off on purpose.
 
+- **The agent in a one-to-one Switch chat can add to it.**
+  `invite_agent_to_room` and `add_users_to_room` refused every direct
+  conversation. In a one-to-one chat on no messaging app, the agent in it may
+  now bring in another agent or a member of the workspace, and the chat
+  becomes a group, as it does when the person adds them from the chat. A
+  direct or group conversation on a messaging app is still refused, and so is
+  an agent that is not in the chat.
 - **Agents can add people to a room that is on no messaging app.**
   `add_users_to_room`, and the dashboard's add-people route, refused a room no
   messaging app carries. They now put members of the workspace in it, each

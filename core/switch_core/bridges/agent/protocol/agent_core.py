@@ -165,6 +165,7 @@ from switch_core.room_schedules import (
     report_schedule_removed,
 )
 from switch_core.room_service import (
+    MembershipFixed,
     RemovalMiss,
     names_the_owner,
     require_membership_changeable_from_outside,
@@ -3753,7 +3754,8 @@ class AgentCore:
         """Invite an agent to a room, by the invite rule every path shares
         (`room_invites`): judged as the caller's owner, who must be in the
         room and allowed to address the agent — or the agent itself must be.
-        Never in a direct or group conversation.
+        Never in a direct or group conversation, but for a Switch chat the
+        caller is in (`_becomes_group_by_adding`).
 
         When ``include_subagents`` is set, the invited agent's subagents
         (child agents) are added alongside it.
@@ -3766,7 +3768,7 @@ class AgentCore:
             room = await self.room_store.get(session, room_id)
             if room is None:
                 raise ValueError(f"Room not found: {room_id}")
-            require_membership_changeable_from_outside(room)
+            becomes_group = await self._becomes_group_by_adding(session, agent_id, room)
             target = await self.agent_store.get_by_name(session, agent_name)
             if target is None:
                 raise ValueError(f"Failed to invite agent: unknown agent {agent_name}")
@@ -3792,9 +3794,36 @@ class AgentCore:
                 agent_names=[agent_name],
                 include_subagents_for=include_for,
                 added_by_kind="agent",
+                with_agents=(
+                    (
+                        lambda session: self.room_service.chats.group_if_several_agents(
+                            session, room
+                        )
+                    )
+                    if becomes_group
+                    else None
+                ),
             )
         except ValueError as e:
             raise ValueError(f"Failed to invite agent: {str(e)}") from e
+
+    async def _becomes_group_by_adding(
+        self, session: AsyncSession, agent_id: str, room: Room
+    ) -> bool:
+        """Whether `room` is a one-to-one Switch chat the calling agent is in,
+        which an addition turns into a group, as adding from the chat itself
+        does. Raises `MembershipFixed` for every other direct or group
+        conversation: a messaging app fixes who is in its own, and a Switch
+        chat is added to from inside it."""
+        if room.channel_type != "direct" or not people_are_members(room):
+            require_membership_changeable_from_outside(room)
+            return False
+        if agent_id not in await self.room_store.get_agent_ids(session, room.id):
+            raise MembershipFixed(
+                "This is a direct chat: only the person and the agent in it "
+                "can add to it."
+            )
+        return True
 
     async def add_users_to_room(
         self,
@@ -3811,8 +3840,10 @@ class AgentCore:
         skipped); an empty list means everyone named was added.
         """
         async with self.session_factory() as session:
-            require_membership_changeable_from_outside(
-                await self._require_room_roster_change(session, agent_id, room_id)
+            await self._becomes_group_by_adding(
+                session,
+                agent_id,
+                await self._require_room_roster_change(session, agent_id, room_id),
             )
         try:
             return await self.room_service.add_users_to_room(room_id, user_names)

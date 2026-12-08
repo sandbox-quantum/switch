@@ -818,6 +818,8 @@ by the bridge, that AI agents can read it and Switch stores its messages.
   the bot asks for the one it needs and runs when you reply with it. The tool
   is refused in a direct or group conversation, whose platform fixes who is in
   it; the command still works there, and is how the people in it add an agent.
+  A one-to-one Switch chat (on no messaging app) is the exception: the agent
+  in it may invite another, and the chat becomes a group.
 - **`remove_agent_from_room`** — take an agent out of a room by name, the
   opposite of `invite_agent_to_room`; any session it had there is
   disconnected. You need not be in the room. Allowed when your owner is the
@@ -841,7 +843,8 @@ by the bridge, that AI agents can read it and Switch stores its messages.
   back in the response rather than failing silently — surface them. The same
   goes for `create_room`'s `user_names`, whose misses come back in
   `failed_attachments`. Refused in a direct or group conversation, as
-  inviting an agent is.
+  inviting an agent is, with the same exception for a one-to-one Switch chat
+  you are in.
 - **`remove_users_from_room`** — take people out of a bridged room by their
   username on its messaging app, the opposite of `add_users_to_room`. They
   leave the platform channel and then the Switch room, and the room's history

@@ -1459,9 +1459,7 @@ class ChatService:
             added = await self._room_service.add_agents_to_room(
                 room.id,
                 agent_ids=[agent_id],
-                with_agents=lambda session: self._group_if_several_agents(
-                    session, room
-                ),
+                with_agents=lambda session: self.group_if_several_agents(session, room),
             )
         async with tenant_session(self.session_factory, tenant_id) as session:
             room = await self._room(session, tenant_id, room_id)
@@ -1487,7 +1485,7 @@ class ChatService:
         assert locked is not None
         return locked
 
-    async def _group_if_several_agents(self, session: AsyncSession, room: Room) -> None:
+    async def group_if_several_agents(self, session: AsyncSession, room: Room) -> None:
         """`_make_group` once the room holds more than one agent, in the
         transaction that added the agent. The room row is locked before counting, so a
         concurrent add counts this one's agent once this one commits."""
