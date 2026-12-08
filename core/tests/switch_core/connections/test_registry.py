@@ -218,7 +218,11 @@ def test_console_first_entries_sign_in_on_the_web_and_in_console(
 
     def flows(public_url: str | None, named: dict) -> ServiceFlows:
         return ServiceFlows(
-            public_url, named, SignInFlows(async_sessionmaker(), TEST_KEYRING), "auto"
+            public_url,
+            named,
+            SignInFlows(async_sessionmaker(), TEST_KEYRING),
+            "auto",
+            frozenset(),
         )
 
     # With a public URL, one client lists Console's listener and Core's
@@ -554,8 +558,8 @@ async def test_a_key_that_never_expires_is_neither_connected_nor_granted(
     assert example is not None
     assert (example.code, example.reason) == (
         "key_never_expires",
-        "Example keys do not expire and only Example can revoke them, so Switch "
-        "does not hand them to agents.",
+        "Example only issues keys that never expire, and this Switch server "
+        "doesn't allow those.",
     )
     assert await connectable(broker, "example") is False
     assert (await standing(broker, "example")).server_setup_needed is False
@@ -767,6 +771,7 @@ class TestServiceSignInRedirect:
             config.service_sign_in_redirect,
             SignInFlows(async_sessionmaker(), TEST_KEYRING),
             "auto",
+            frozenset(),
         )
         assert flows.mode(CATALOG["atlassian"].definition) == "loopback"
         adapter = build_adapters(
@@ -816,6 +821,7 @@ def test_manual_sign_in_is_left_out_on_a_loopback_server(
         {},
         SignInFlows(async_sessionmaker(), TEST_KEYRING),
         setting,  # type: ignore[arg-type]
+        frozenset(),
     )
     assert flows.offers_manual(CATALOG["atlassian"].definition) is offered
     assert flows.offers_manual(CATALOG["notion"].definition) is False

@@ -13,6 +13,8 @@ switchCore:
     datadog: "Not offered on this server."
   serviceAccessProfiles:
     google-workspace: drive-file
+  serviceAppsInReview:
+    - google-workspace
   serviceSignInRedirect:
     atlassian: core
   allowNonExpiringKeys: true

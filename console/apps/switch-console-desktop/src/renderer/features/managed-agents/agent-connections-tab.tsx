@@ -87,6 +87,7 @@ export function AgentConnectionsTab({
       renderGitHubForm={(form) => (
         <GitHubGrantForm github={github} agentName={agentName} {...form} />
       )}
+      fixAccess={null}
     />
   );
 }

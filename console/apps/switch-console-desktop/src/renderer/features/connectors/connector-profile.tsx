@@ -186,10 +186,14 @@ export function ConnectorProfile({
 
       <ConnectorGeneral
         category={connection.category}
-        facts={[
-          { label: 'Sign-in', value: signInLabel(connection) },
-          { label: 'Agent access lasts', value: tokenLifetimeLabel(connection) },
-        ]}
+        facts={
+          connection.unavailable_code === 'key_never_expires'
+            ? []
+            : [
+                { label: 'Sign-in', value: signInLabel(connection) },
+                { label: 'Agent access lasts', value: tokenLifetimeLabel(connection) },
+              ]
+        }
         note={connection.agent_access_note}
         more={
           <>

@@ -237,8 +237,12 @@ class ServiceFlows:
         redirects: Mapping[str, RedirectMode],
         flows: SignInFlows,
         manual_sign_in: ManualSignIn,
+        apps_in_review: frozenset[str],
     ) -> None:
         self._public_url = public_url
+        # Services whose server-registered app awaits the vendor's review
+        # (`SERVICE_APPS_IN_REVIEW`).
+        self._apps_in_review = apps_in_review
         # Where the dashboard offers a manual-step sign-in
         # (`SERVICE_MANUAL_SIGN_IN`).
         self._manual_sign_in = manual_sign_in
@@ -256,6 +260,11 @@ class ServiceFlows:
             self._redirects.get(definition.slug),
             self._public_url,
         )
+
+    def app_in_review(self, slug: str) -> bool:
+        """Whether the server's own app for the service awaits the vendor's
+        review, so the vendor's consent page warns it is unverified."""
+        return slug in self._apps_in_review
 
     @property
     def public_url(self) -> str | None:

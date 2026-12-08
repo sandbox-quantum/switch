@@ -4120,6 +4120,9 @@ export async function deleteBudget(tenantId: string, budgetId: string): Promise<
 
 /** A grant giving an agent access to its owner's connection to a service. */
 export interface ServiceGrant {
+  /** Made for another account than the one connected now, so it gives no
+   * access until it is made again. */
+  account_changed: boolean;
   service: string;
   name: string;
   access: "read" | "write";
@@ -4242,6 +4245,14 @@ export interface ServiceConnection {
   app_source: "organization" | "server";
   /** GitHub only: the App it signs in through, as its URL names it; absent from older servers. */
   github_app_slug?: string | null;
+  /**
+   * Whose registered app a sign-in goes through, for a connector whose app
+   * the server's operator or an organization registers at the vendor; null
+   * for any other, and absent from older servers.
+   */
+  sign_in_app?: "organization" | "server" | null;
+  /** Whether that app is the server's and the vendor is still reviewing it, so its sign-in page warns it is unverified. */
+  app_in_review?: boolean;
   /**
    * Why it can be granted for reading only here (its GitHub App lacks the
    * write permissions), said beside the write choice it disables; null where

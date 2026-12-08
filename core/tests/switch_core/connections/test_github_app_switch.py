@@ -357,6 +357,10 @@ async def test_a_repository_taken_off_the_app_is_marked_when_a_token_is_asked_fo
     issued = await _issue(broker, session_factory, agent.id)
 
     assert issued.resources["repository_ids"] == [789]
+    # The token says what it is short of, so the session can say why.
+    assert issued.missing_repositories == [
+        {"name": "acme/other", "reason": "not_in_installation"}
+    ]
     (grant,) = await _grants(session_factory, agent)
     assert grant.resources["repository_ids"] == [789]
     missing = [

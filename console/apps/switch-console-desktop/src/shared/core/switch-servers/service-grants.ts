@@ -13,6 +13,17 @@ export const serviceGrantSchema = z.object({
    * gives no access until it is made again. An older server leaves it out.
    */
   account_changed: z.boolean().optional(),
+  /**
+   * How much of what a GitHub grant chose its App reaches, as Switch last
+   * checked; null where it has not checked. An older server leaves it out.
+   */
+  reach: z
+    .object({
+      state: z.enum(['ok', 'partial', 'no_access']),
+      repositories: z.array(z.object({ id: z.number(), state: z.enum(['ok', 'missing']) })),
+    })
+    .nullable()
+    .optional(),
 });
 export type ServiceGrant = z.infer<typeof serviceGrantSchema>;
 

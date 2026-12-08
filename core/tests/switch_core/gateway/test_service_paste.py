@@ -49,10 +49,7 @@ SITE = "eu.example.test"
 TOKEN = "expat_ab12_SYNTHETICTOKENVALUE"
 KEYS = {"api_key": "SYNTHETIC-API-KEY", "application_key": "SYNTHETIC-APP-KEY"}
 PASTE = "/gateway/service-connections/example/paste"
-NEVER_EXPIRES = (
-    "Example keys do not expire and only Example can revoke them, so Switch "
-    "does not hand them to agents."
-)
+NEVER_EXPIRES = "Example keys never expire, and this Switch server doesn't allow those."
 
 
 class World:
