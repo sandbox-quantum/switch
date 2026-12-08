@@ -5446,13 +5446,17 @@ export async function checkConnectorApp(
   return connectorAppCheckResultSchema.parse(await response.json());
 }
 
-/** Who would have to reconnect if the app `clientId` names replaced the one in use. */
+/**
+ * Who would have to reconnect if the app `clientId` names replaced the one in
+ * use, or, with `newPins`, if it pinned another account: everyone connected.
+ */
 export async function fetchConnectorAppImpact(
   server: SwitchServer,
   service: string,
-  clientId: string
+  clientId: string,
+  newPins: boolean
 ): Promise<ConnectorAppImpact> {
-  const query = new URLSearchParams({ client_id: clientId });
+  const query = new URLSearchParams({ client_id: clientId, new_pins: String(newPins) });
   const response = await gatewayFetch(server, connectorAppPath(service, `/impact?${query}`), {
     authenticated: true,
   });

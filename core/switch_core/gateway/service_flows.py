@@ -238,16 +238,15 @@ async def start_web(
     comes back to the connector's page with the flow's id."""
     try:
         await broker.require_workspace_enabled(session, service)
-        definition, _ = await broker.sign_in(session, service)
+        definition, adapter = await broker.sign_in(session, service)
     except ServiceError as error:
         return service_refusal(error)
     if flows.public_url is not None:
         elsewhere = opened_elsewhere(request, flows.public_url, definition.name)
         if elsewhere is not None:
             raise HTTPException(409, elsewhere)
-    oauth = definition.auth.oauth
     try:
-        choices = {} if oauth is None else oauth.checked_choices(body.choices)
+        choices = adapter.checked_choices(body.choices)
     except ChoicesError as error:
         raise HTTPException(422, str(error)) from None
     tenant = await session.get(Tenant, require_tenant_id())
@@ -283,9 +282,8 @@ async def start_paste(
         definition, adapter = await broker.sign_in(session, service)
     except ServiceError as error:
         return service_refusal(error)
-    oauth = definition.auth.oauth
     try:
-        choices = {} if oauth is None else oauth.checked_choices(body.choices)
+        choices = adapter.checked_choices(body.choices)
     except ChoicesError as error:
         raise HTTPException(422, str(error)) from None
     tenant = await session.get(Tenant, require_tenant_id())
@@ -394,10 +392,8 @@ async def start(
         definition, adapter = await broker.sign_in(session, service)
     except ServiceError as error:
         return service_refusal(error)
-    oauth = definition.auth.oauth
-    assert oauth is not None
     try:
-        choices = oauth.checked_choices(body.choices or {})
+        choices = adapter.checked_choices(body.choices or {})
     except ChoicesError as error:
         raise HTTPException(422, str(error)) from None
     tenant = await session.get(Tenant, require_tenant_id())

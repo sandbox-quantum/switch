@@ -105,6 +105,15 @@ class SaveApp(BaseModel):
     client_secret: str | None = Field(default=None, min_length=1, max_length=4096)
     private_key: str | None = Field(default=None, min_length=1, max_length=16384)
     replace: bool
+    # The choices the app pins (the account it was made in), for an entry
+    # with any; left out, the saved ones stay.
+    choices: (
+        dict[
+            Annotated[str, Field(min_length=1, max_length=64)],
+            Annotated[str, Field(max_length=255)],
+        ]
+        | None
+    ) = Field(default=None, max_length=16)
 
 
 @dataclass(frozen=True)
@@ -197,6 +206,10 @@ class Usage:
                 if row.status == "active" and (row.client_id or current) != proposed
             ]
         )
+
+    def live(self) -> Reach:
+        """Every live connection, whatever app it went through."""
+        return Reach.of([row for row in self.rows if row.status == "active"])
 
     def stale(self, current: str | None) -> int:
         """Connections made through an app this server no longer uses."""
@@ -482,6 +495,23 @@ async def saved_app(
     )
 
 
+def pinned_fields(apps: ConnectorApps, spec: AppSpec) -> list[dict[str, Any]]:
+    """The choices `spec`'s app pins, as its form asks for them."""
+    oauth = apps.definition(spec.service).auth.oauth
+    if spec.kind != "oauth_client" or oauth is None:
+        return []
+    return [
+        {
+            "name": field.name,
+            "label": field.label,
+            "help": field.help,
+            "pattern": field.pattern,
+        }
+        for field in oauth.choices
+        if field.pattern is not None
+    ]
+
+
 def entry_body(
     apps: ConnectorApps,
     spec: AppSpec,
@@ -525,6 +555,10 @@ def entry_body(
         ),
         "saved_client_id": None if saved is None else saved.client_id,
         "fields": {"slug": slug} if spec.kind == "github_app" else {},
+        # What the app pins, for an entry that has the account it was made
+        # in typed when it is saved: each field, and the values saved.
+        "choice_fields": pinned_fields(apps, spec),
+        "choices": dict(settings.get("choices", {})),
         "secrets": secret_views(
             spec, None if shown is None else shown.secrets, saved is not None
         ),
@@ -731,6 +765,15 @@ class CheckedSave:
         return details
 
 
+def pins_changed(stored: StoredApp | None, body: SaveApp) -> bool:
+    """Whether `body` pins other choices than the saved app does, which ends
+    every connection made for the saved ones."""
+    if stored is None or body.choices is None:
+        return False
+    saved = stored.settings.get("choices")
+    return isinstance(saved, dict) and bool(saved) and saved != body.choices
+
+
 async def checked_save(
     apps: ConnectorApps,
     spec: AppSpec,
@@ -759,6 +802,13 @@ async def checked_save(
             "This is a different app: everyone connected through the current one "
             "would have to reconnect. Use a different app to switch on purpose.",
         )
+    if pins_changed(stored, body) and not body.replace:
+        raise HTTPException(
+            409,
+            "Everyone connected through this app connected for the account and "
+            "server it pins now, and would have to reconnect. Confirm the change "
+            "to save it.",
+        )
     previous: AppValues | None = None
     if stored is not None:
         try:
@@ -783,14 +833,13 @@ async def checked_save(
     if missing:
         names = " and ".join(name.replace("_", " ") for name in sorted(missing))
         raise HTTPException(422, f"Enter the {names}.")
+    settings = {} if previous is None else dict(previous.settings)
+    if body.choices is not None:
+        settings["choices"] = body.choices
     result = await check_values(
         apps,
         spec,
-        AppValues(
-            body.client_id,
-            {} if previous is None else previous.settings,
-            candidate_secrets,
-        ),
+        AppValues(body.client_id, settings, candidate_secrets),
         redirects,
     )
     if not result.ok:
@@ -1243,11 +1292,15 @@ async def connector_app_impact(
     apps: Annotated[ConnectorApps, Depends(get_connector_apps)],
     organization_apps: Annotated[bool, Depends(organization_apps_on)],
     _manager: Annotated[DeploymentManager, Depends(require_deployment_manager)],
+    new_pins: Annotated[bool, Query()] = False,
 ) -> dict[str, Any]:
-    """Who would have to reconnect if `client_id` replaced the app in use."""
+    """Who would have to reconnect if `client_id` replaced the app in use,
+    or, with `new_pins`, pinned other choices (another account): everyone."""
     app_spec(apps, service)
     values = apps.effective(service).values
     usage = (await _usages(session_factory, organization_apps)).of(service)
+    if new_pins:
+        return usage.live().body()
     return usage.not_through(
         client_id, None if values is None else values.client_id
     ).body()

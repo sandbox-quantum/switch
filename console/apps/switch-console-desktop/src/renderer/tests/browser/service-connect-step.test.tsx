@@ -283,6 +283,41 @@ it('asks for the site first, and signs in at the one picked', async () => {
   expect(dialog().querySelector('[aria-label="Datadog site"]')).toBeNull();
 });
 
+it('shows the account an app pins as fixed, and signs in there', async () => {
+  switchServers.getServiceFlow.mockResolvedValue({
+    status: 'pending',
+    account: null,
+    error: null,
+    warning: null,
+  });
+  switchServers.startServiceConnection.mockResolvedValue({ id: 'flow-1', callbackUrl: null });
+  await render(
+    connectStep(() => {}, {
+      ...EXAMPLE,
+      sign_in_choices: [
+        {
+          name: 'account',
+          label: 'Account',
+          secret: false,
+          help: null,
+          choices: ['myorg-myaccount'],
+          pinned: true,
+        },
+      ],
+    })
+  );
+
+  await vi.waitFor(() => expect(button(/^connect example/i, dialog())!.disabled).toBe(false));
+  expect(dialog().querySelector('[aria-label="Account"]')).toBeNull();
+  expect(dialog().textContent).toContain('myorg-myaccount');
+  await act(async () => button(/^connect example/i, dialog())!.click());
+  expect(switchServers.startServiceConnection).toHaveBeenCalledExactlyOnceWith(
+    'server',
+    'example',
+    { account: 'myorg-myaccount' }
+  );
+});
+
 it('starts on the site the person connected at when they connect again', async () => {
   switchServers.startServiceConnection.mockResolvedValue({ id: 'flow-1', callbackUrl: null });
   switchServers.getServiceFlow.mockResolvedValue({

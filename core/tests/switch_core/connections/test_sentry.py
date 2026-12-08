@@ -125,7 +125,9 @@ class _SentryMcp:
 def _adapter(http: httpx.AsyncClient) -> OAuthAdapter:
     return OAuthAdapter(
         SENTRY,
-        StaticClient(OAuthClientCredentials("synthetic-client", None, None)),
+        StaticClient(
+            OAuthClientCredentials("synthetic-client", None, None, pinned_choices={})
+        ),
         http,
     )
 
@@ -321,7 +323,7 @@ async def test_a_sentry_flow_cannot_fall_back_to_read_consent(session_factory):
         return flows.consent(
             Exchange(
                 flow.stored,
-                SignIn(ConnectionSecret({}), scopes, "synthetic-client"),
+                SignIn(ConnectionSecret({}), scopes, "synthetic-client", {}),
                 Identity("123", "ada@example.test"),
                 {},
             )

@@ -1226,6 +1226,34 @@ describe("connecting from a connector's page", () => {
     expect(JSON.parse(String(posted?.[1]?.body))).toEqual({ choices: { site: "eu.example.test" } });
   });
 
+  it("shows the account an app pins as fixed, not as a choice", async () => {
+    signedIn();
+    server(
+      serviceConnection({
+        web_sign_in: true,
+        sign_in_choices: [
+          { name: "account", label: "Account", secret: false, help: null, choices: ["myorg-myaccount"], pinned: true },
+        ],
+      }),
+      [],
+      null,
+      { "POST /service-connections/example/flows/web": { id: "flow-1", url: "https://switch.example.test/authorize?state=flow-1" } },
+    );
+    renderPage();
+
+    fireEvent.click(await screen.findByRole("button", { name: /^Connect / }));
+    const dialog = await screen.findByRole("dialog", { name: "Connect Example" });
+    expect(within(dialog).queryByRole("combobox")).toBeNull();
+    expect((within(dialog).getByRole("textbox", { name: "Account" }) as HTMLInputElement).readOnly).toBe(true);
+    expect(within(dialog).getByText(/Your administrator set up where Example signs in/)).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Sign in at Example" }));
+    await waitFor(() => expect(assign).toHaveBeenCalledWith("https://switch.example.test/authorize?state=flow-1"));
+    const posted = vi
+      .mocked(fetch)
+      .mock.calls.find(([input, init]) => String(input).endsWith("/example/flows/web") && init?.method === "POST");
+    expect(JSON.parse(String(posted?.[1]?.body))).toEqual({ choices: { account: "myorg-myaccount" } });
+  });
+
   it("signs in to GitHub through its own App's flow", async () => {
     signedIn();
     const calls = server(serviceConnection({ slug: "github", name: "GitHub", web_sign_in: true }), [], null, {

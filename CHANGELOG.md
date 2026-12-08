@@ -301,6 +301,28 @@ version of their own to them without also giving them a release of their own.
   includes one removed since its move. An operator from before sends nothing,
   and then no rollout metrics are reported. Adds a `rollout` column to
   `hosted_operator_reports` (expand only).
+- **The Snowflake connection.** A person connects Snowflake from Switch
+  Console, or from the web dashboard, and a granted agent uses the tools of
+  their account's Snowflake-managed MCP server (SQL, Cortex Analyst, Cortex
+  Search, Cortex agents) as that person, under the role their administrator
+  set up. An administrator creates the MCP server and an OAuth security
+  integration in the account, and saves its client with the account,
+  database, schema and server under Connector apps. Members never type the
+  account. The role decides whether agents can write. Snowflake has no
+  revocation endpoint, so an administrator removes sign-ins in Snowflake.
+- **Choices an app pins.** An OAuth entry's choice may be typed to a pattern
+  instead of picked from a list. Whoever saves the entry's static client sets
+  it, the operator or an organization admin, and people who sign in never
+  type it. It may fill only a whole host label of a fixed domain or a whole
+  path segment, and is checked when the app is saved, when it is loaded and
+  before every URL is rendered; an `xn--` label is refused. The account id
+  holds the account's host. `PUT /gateway/connector-apps/{service}` takes
+  `choices`, and the list answers `choice_fields` and `choices`. A save that
+  changes the pinned values needs `replace`, and every connection made for
+  the old ones must reconnect (`choices_changed`).
+- **A key field's pattern value refuses an `xn--` host label**, which can
+  spell a look-alike of another name, and a URL template with user info or a
+  port before the host holds no pattern value in its host.
 - **The Bitbucket connection.** A person connects Bitbucket Cloud from Switch
   Console, and a granted agent reads repositories, files, commits, pull
   requests and pipelines, and at the write level comments on, creates,
@@ -6723,6 +6745,16 @@ version of their own to them without also giving them a release of their own.
   opens a new chat with your switch-buddy, its first message asking for help
   with what you were doing and carrying what you had typed. It is offered once
   you have a switch-buddy on that server.
+- **Setting up an app that is made in one account asks for that account.**
+  Connector apps asks for each value the app pins (Snowflake's account,
+  database, schema and MCP server) beside its client ID and secret, holds
+  each to the form the vendor uses as it is typed, and shows them on the
+  app's page. A member connecting takes the one account the app pins without
+  picking it.
+- **Switch Console checks a vendor's address again before a session calls
+  it**: HTTPS, the default port, no user, and a host name that is not an IP
+  address or an `xn--` label. This applies to every vendor, so a local test
+  vendor at `https://localhost:PORT` is refused at session start.
 - **Choosing a workspace says when the account's e-mail address isn't
   confirmed yet**, which a server now needs before it shows invitations to
   that address or workspaces open to its domain, and sends the link that

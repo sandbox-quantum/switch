@@ -104,7 +104,10 @@ def _world(
         oauth_clients=(
             {
                 SERVICE: OAuthClientCredentials(
-                    STATIC_CLIENT_ID, STATIC_CLIENT_SECRET, authentication=None
+                    STATIC_CLIENT_ID,
+                    STATIC_CLIENT_SECRET,
+                    authentication=None,
+                    pinned_choices={},
                 )
             }
             if client_settings
@@ -208,7 +211,10 @@ def _another_client(world: World, session_factory) -> OAuthAdapter:
         github_app=None,
         oauth_clients={
             SERVICE: OAuthClientCredentials(
-                "other-client-id", "example-secret-1111", authentication=None
+                "other-client-id",
+                "example-secret-1111",
+                authentication=None,
+                pinned_choices={},
             )
         },
         http=world.google.client(),

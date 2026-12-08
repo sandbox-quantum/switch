@@ -56,7 +56,9 @@ class Vendor:
 def _adapter(vendor: Vendor, entry: str = PASTE_ENTRY) -> OAuthAdapter:
     return OAuthAdapter(
         ConnectionDefinition.model_validate(yaml.safe_load(entry)),
-        StaticClient(OAuthClientCredentials("synthetic-client", None, None)),
+        StaticClient(
+            OAuthClientCredentials("synthetic-client", None, None, pinned_choices={})
+        ),
         httpx.AsyncClient(transport=httpx.MockTransport(vendor)),
     )
 

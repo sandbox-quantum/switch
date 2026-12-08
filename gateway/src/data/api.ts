@@ -4406,6 +4406,8 @@ export interface ServiceKeyField {
   secret: boolean;
   help: string | null;
   choices: string[] | null;
+  /** On a sign-in choice: the app pins it, so `choices` holds its one value. */
+  pinned?: boolean;
 }
 
 export interface ServiceKeyForm {
@@ -4622,7 +4624,7 @@ export async function updateDefaultRouting(mode: DefaultRoutingMode | null): Pro
 // ── Connector app credentials (the server's operator only) ───────────────
 
 export type ConnectorAppKind = "github_app" | "oauth_client";
-export type ConnectorAppField = "client_id" | "client_secret" | "private_key";
+export type ConnectorAppField = "client_id" | "client_secret" | "private_key" | "choices";
 
 /** Whether a secret is set, and how the operator recognises it; never the secret. */
 export interface ConnectorAppSecret {
@@ -4647,6 +4649,13 @@ export interface ConnectorApp {
   /** The client saved here, when there is one. */
   saved_client_id: string | null;
   fields: { slug?: string | null };
+  /**
+   * What the app pins, for a vendor whose app is made in one account (its
+   * host): each value asked for when the app is saved. Empty for most.
+   */
+  choice_fields?: ConnectorAppChoiceField[];
+  /** The values saved for `choice_fields`. */
+  choices?: Record<string, string>;
   secrets: Record<string, ConnectorAppSecret>;
   /** Saved here, but configuration is set, so Switch uses that. */
   saved_ignored: boolean;
@@ -4692,6 +4701,14 @@ export interface ConnectorApp {
   server_app?: boolean;
 }
 
+/** One value an app pins, typed when it is saved and held to `pattern` (in full). */
+export interface ConnectorAppChoiceField {
+  name: string;
+  label: string;
+  help: string | null;
+  pattern: string;
+}
+
 /** The server's connector apps; a service that needs no app of the operator's is not listed. */
 export interface ConnectorApps {
   public_url: string | null;
@@ -4713,6 +4730,8 @@ export interface SaveConnectorAppInput {
   private_key?: string;
   /** Switching to another app on purpose: everyone connected must reconnect. */
   replace: boolean;
+  /** The values the app pins (`ConnectorApp.choice_fields`); left out, the saved ones stay. */
+  choices?: Record<string, string>;
 }
 
 /** A GitHub account agents' grants name repositories on: how many, and in how many grants. */
@@ -4838,8 +4857,9 @@ export async function fetchConnectorAppImpact(
   scope: ConnectorAppScope,
   service: string,
   clientId: string,
+  newPins: boolean,
 ): Promise<ConnectorAppImpact> {
-  const params = new URLSearchParams({ client_id: clientId });
+  const params = new URLSearchParams({ client_id: clientId, new_pins: String(newPins) });
   return jsonRequest<ConnectorAppImpact>(
     `${CONNECTOR_APPS_PATH[scope]}/${service}/impact?${params}`,
     "GET",

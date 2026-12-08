@@ -265,6 +265,7 @@ class TestResults:
             "pendo",
             "sentry",
             "salesforce",
+            "snowflake",
             "stripe",
             "supabase",
             "trello",

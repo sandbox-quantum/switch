@@ -316,7 +316,9 @@ def test_airtable_is_set_up_by_its_operators_own_client() -> None:
         CATALOG,
         github_app=None,
         oauth_clients={
-            "airtable": OAuthClientCredentials("c", "SYNTHETIC", authentication=None)
+            "airtable": OAuthClientCredentials(
+                "c", "SYNTHETIC", authentication=None, pinned_choices={}
+            )
         },
         http=HTTP,
         registration=REG,
@@ -335,7 +337,9 @@ def test_bigquery_is_set_up_by_its_operators_own_client() -> None:
         CATALOG,
         github_app=None,
         oauth_clients={
-            "bigquery": OAuthClientCredentials("c", "SYNTHETIC", authentication=None)
+            "bigquery": OAuthClientCredentials(
+                "c", "SYNTHETIC", authentication=None, pinned_choices={}
+            )
         },
         http=HTTP,
         registration=REG,
@@ -354,7 +358,9 @@ def test_salesforce_is_set_up_by_its_operators_own_app() -> None:
         CATALOG,
         github_app=None,
         oauth_clients={
-            "salesforce": OAuthClientCredentials("c", "SYNTHETIC", authentication=None)
+            "salesforce": OAuthClientCredentials(
+                "c", "SYNTHETIC", authentication=None, pinned_choices={}
+            )
         },
         http=HTTP,
         registration=REG,
@@ -369,7 +375,9 @@ def test_a_static_oauth_client_gets_the_generic_adapter(tmp_path: Path) -> None:
         _catalog(tmp_path, STATIC),
         github_app=None,
         oauth_clients={
-            "example": OAuthClientCredentials("c", "SYNTHETIC", authentication=None)
+            "example": OAuthClientCredentials(
+                "c", "SYNTHETIC", authentication=None, pinned_choices={}
+            )
         },
         http=HTTP,
         registration=REG,
@@ -383,7 +391,9 @@ def test_a_cli_entry_gets_the_generic_adapter_with_its_client(tmp_path: Path) ->
         catalog,
         github_app=None,
         oauth_clients={
-            "example": OAuthClientCredentials("c", "SYNTHETIC", authentication=None)
+            "example": OAuthClientCredentials(
+                "c", "SYNTHETIC", authentication=None, pinned_choices={}
+            )
         },
         http=HTTP,
         registration=REG,
@@ -575,7 +585,9 @@ async def test_a_replaced_adapter_is_used_at_once(
         catalog,
         github_app=None,
         oauth_clients={
-            "example": OAuthClientCredentials("c", "SYNTHETIC", authentication=None)
+            "example": OAuthClientCredentials(
+                "c", "SYNTHETIC", authentication=None, pinned_choices={}
+            )
         },
         http=HTTP,
         registration=REG,

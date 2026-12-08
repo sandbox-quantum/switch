@@ -78,6 +78,7 @@ async def test_every_google_app_offers_the_profile_the_server_chose(
             client_id="organization-client",
             client_secret="example-secret",
             authentication=None,
+            pinned_choices={},
         ),
     )
     assert organization_adapter is not None

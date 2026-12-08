@@ -22,8 +22,10 @@ from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from switch_core.addressing import parse_policy
+from switch_core.connections.adapters import ServiceAdapter
 from switch_core.connections.adapters.github import GitHubAdapter
 from switch_core.connections.adapters.github_placement import grant_state
+from switch_core.connections.adapters.oauth import OAuthAdapter
 from switch_core.connections.broker import (
     KEY_CONSENT,
     CheckedKey,
@@ -299,7 +301,7 @@ async def list_service_connections(
                 # What a person picks before signing in, for an OAuth entry
                 # that asks (a vendor's site), each from its fixed list; null
                 # for any other.
-                "sign_in_choices": _sign_in_choices(definition),
+                "sign_in_choices": _sign_in_choices(definition, standing.adapter),
                 # What a person may paste in place of signing in (a token,
                 # or keys), each with its fields; picked choices (a site) are
                 # the sign-in's. Empty for a service that takes none here.
@@ -565,11 +567,25 @@ def _key_form(definition: ConnectionDefinition) -> dict[str, Any] | None:
     }
 
 
-def _sign_in_choices(definition: ConnectionDefinition) -> list[dict[str, Any]] | None:
+def _sign_in_choices(
+    definition: ConnectionDefinition, adapter: ServiceAdapter | None
+) -> list[dict[str, Any]] | None:
+    """What a person picks before signing in. A choice the app pins (the
+    account it was made in) is offered as its one value, `pinned`, and left
+    out where no app pins it yet, since nothing can be signed in to then."""
     oauth = definition.auth.oauth
     if definition.adapter != "oauth" or oauth is None or not oauth.choices:
         return None
-    return [_field(field) for field in oauth.choices]
+    pinned = adapter.pinned_choices if isinstance(adapter, OAuthAdapter) else {}
+    fields: list[dict[str, Any]] = []
+    for field in oauth.choices:
+        if field.pattern is None:
+            fields.append({**_field(field), "pinned": False})
+        elif field.name in pinned:
+            fields.append(
+                {**_field(field), "choices": [pinned[field.name]], "pinned": True}
+            )
+    return fields
 
 
 class KeyBody(BaseModel):

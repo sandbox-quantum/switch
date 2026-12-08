@@ -34,6 +34,7 @@ import {
   asksForOrgAddress,
   asksWhoConnects,
   confirmBeforeCheck,
+  fitsChoice,
   peopleIn,
   type SecretField,
   secretFields,
@@ -240,6 +241,7 @@ export default function SetupDialog({
   const [orgAddress, setOrgAddress] = useState("");
   const [clientId, setClientId] = useState(mode === "enter_again" ? (app.saved_client_id ?? "") : "");
   const [secrets, setSecrets] = useState<Record<string, string>>({});
+  const [choices, setChoices] = useState<Record<string, string>>(app.choices ?? {});
   const [error, setError] = useState<string | null>(null);
   const [field, setField] = useState<ConnectorAppField | null>(null);
   const [busy, setBusy] = useState(false);
@@ -254,21 +256,30 @@ export default function SetupDialog({
     setConfirmed(false);
     setClientId(mode === "enter_again" ? (app.saved_client_id ?? "") : "");
     setSecrets({});
+    setChoices(app.choices ?? {});
     setError(null);
     setField(null);
     setImpact(null);
-  }, [open, first, mode, app.saved_client_id]);
+  }, [open, first, mode, app.saved_client_id, app.choices]);
 
   const fields = secretFields(app);
+  const choiceFields = app.choice_fields ?? [];
   const confirmation = confirmBeforeCheck(app);
   const complete =
     clientId.trim() !== "" &&
     fields.every((f) => (secrets[f.name] ?? "") !== "") &&
+    choiceFields.every((f) => fitsChoice(f, (choices[f.name] ?? "").trim())) &&
     (confirmation === null || confirmed);
   const replacing = app.saved_client_id !== null && clientId.trim() !== app.saved_client_id;
   // An organization taking its own app over from the server's moves everyone
   // connected through that, as switching does.
-  const movesPeople = mode === "switch" || (mode === "set_up" && app.server_app === true);
+  // Another pinned account or server ends every connection made for the saved one.
+  const pinsChanged = choiceFields.some((f) => {
+    const saved = app.choices?.[f.name] ?? "";
+    return saved !== "" && saved !== (choices[f.name] ?? "").trim();
+  });
+  const movesPeople =
+    mode === "switch" || (mode === "set_up" && app.server_app === true) || pinsChanged;
   // On the last stage once nothing is left to check but saving.
   const saving = impact !== null || (busy && !movesPeople);
 
@@ -278,14 +289,21 @@ export default function SetupDialog({
     setField(null);
     try {
       if (movesPeople && impact === null) {
-        setImpact(await fetchConnectorAppImpact(scope, app.slug, clientId.trim()));
+        setImpact(await fetchConnectorAppImpact(scope, app.slug, clientId.trim(), pinsChanged));
         setBusy(false);
         return;
       }
       const saved = await saveConnectorApp(scope, app.slug, {
         client_id: clientId.trim(),
         ...secrets,
-        replace: mode === "switch",
+        replace: mode === "switch" || pinsChanged,
+        ...(choiceFields.length > 0
+          ? {
+              choices: Object.fromEntries(
+                choiceFields.map((f) => [f.name, (choices[f.name] ?? "").trim()]),
+              ),
+            }
+          : {}),
       });
       onSaved(saved);
     } catch (err) {
@@ -439,6 +457,23 @@ export default function SetupDialog({
               <Typography variant="subtitle1" sx={{ fontWeight: 600 }}>
                 {saving ? "Step 3 of 3 · Check and save" : "Step 2 of 3 · Paste its values"}
               </Typography>
+              {choiceFields.map((choice) => {
+                const value = choices[choice.name] ?? "";
+                const wrong = value.trim() !== "" && !fitsChoice(choice, value.trim());
+                return (
+                  <TextField
+                    key={choice.name}
+                    label={choice.label}
+                    value={value}
+                    autoComplete="off"
+                    error={wrong || field === "choices"}
+                    helperText={wrong ? `${choice.label} is not in the form ${app.name} uses.` : choice.help}
+                    onChange={(event) => {
+                      setChoices((current) => ({ ...current, [choice.name]: event.target.value }));
+                    }}
+                  />
+                );
+              })}
               <TextField
                 label="Client ID"
                 value={clientId}

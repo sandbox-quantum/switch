@@ -48,11 +48,14 @@ class ServiceSetupError(RuntimeError):
 
 
 class OAuthClientSettings(BaseModel):
-    """An OAuth client the operator registered at the vendor."""
+    """An OAuth client the operator registered at the vendor, and the
+    choices it pins (`OAuthClient.pinned_names`: the account it was made in),
+    for an entry that has them."""
 
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
     client_id: str = Field(min_length=1)
     client_secret: str = Field(min_length=1, repr=False)
+    choices: dict[str, str] = Field(default_factory=dict)
 
 
 def client_settings_variable(prefix: str) -> str:
@@ -79,7 +82,8 @@ def load_client_settings(
     except (json.JSONDecodeError, ValidationError):
         raise ServiceSetupError(
             f"{variable} must name a JSON file holding a non-empty client_id and "
-            "client_secret, and nothing else."
+            "client_secret, the choices its entry pins if it has any, and "
+            "nothing else."
         ) from None
 
 
