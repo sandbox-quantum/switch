@@ -53,6 +53,8 @@ function CopyBlock({ text, label }: { text: string; label: string }) {
   );
 }
 
+const START_COMMAND = "switch-agent-controller install-service";
+
 /** Said when Switch refuses other devices without giving its reason. */
 const NO_REMOTE_DEVICES = "Other devices can't reach this Switch, so none can be added here.";
 
@@ -130,7 +132,8 @@ export default function AddMachineDialog({
           {step === "name" ? (
             <>
               <DialogContentText>
-                Add a computer, server or VM to run your agents on.
+                Add a computer, server or VM to run your agents on. Your devices connect to
+                Switch via the agent controller CLI.
               </DialogContentText>
               <TextField
                 label="Name (optional)"
@@ -162,7 +165,7 @@ export default function AddMachineDialog({
                     Paste this in a terminal on the device you&apos;re adding.
                   </DialogContentText>
                   <Typography variant="subtitle2" gutterBottom>
-                    Install, enroll and start
+                    Install CLI, enroll and start
                   </Typography>
                   <CopyBlock
                     text={installCommand(enrollment.server_url, enrollment.code, machine)}
@@ -170,8 +173,7 @@ export default function AddMachineDialog({
                   />
                   <Typography variant="caption" color="text.secondary">
                     Installs the controller and runs it as a background service. Needs Linux or
-                    macOS, Node 22.13+, and your agents&apos; CLIs (such as <code>claude</code> or{" "}
-                    <code>codex</code>) signed in.
+                    macOS and Node 22.13+.
                   </Typography>
                 </Box>
               ) : (
@@ -199,14 +201,17 @@ export default function AddMachineDialog({
                     {enrollment.server_url && (
                       <Box>
                         <Typography variant="subtitle2" gutterBottom>
-                          Already installed
+                          CLI already installed
                         </Typography>
                         <CopyBlock
                           text={enrollCommand(enrollment.server_url, enrollment.code, machine)}
                           label="Copy enroll command"
                         />
+                        <Typography variant="caption" color="text.secondary" component="p" sx={{ my: 0.5 }}>
+                          Then start it:
+                        </Typography>
+                        <CopyBlock text={START_COMMAND} label="Copy start command" />
                         <Typography variant="caption" color="text.secondary">
-                          Then start it with <code>switch-agent-controller install-service</code>.
                           If the device reaches Switch at another address, change{" "}
                           <code>--server</code>.
                         </Typography>

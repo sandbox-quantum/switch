@@ -95,7 +95,8 @@ export const AddMachineModal = observer(function AddMachineModal({ serverId, onC
         ) : naming ? (
           <>
             <p className="text-sm text-foreground-muted">
-              Add a computer, server or VM to run your agents on.
+              Add a computer, server or VM to run your agents on. Your devices connect to Switch via
+              the agent controller CLI.
             </p>
             <FieldGroup>
               <Field>
@@ -151,9 +152,9 @@ export const AddMachineModal = observer(function AddMachineModal({ serverId, onC
             )}
 
             <CommandBlock
-              title="Install, enroll and start"
+              title="Install CLI, enroll and start"
               command={installCommand(issued.serverUrl, issued.code, machine)}
-              note="Installs the controller and runs it as a background service. Needs Linux or macOS, Node 22.13+, and your agents' CLIs signed in."
+              note="Installs the controller and runs it as a background service. Needs Linux or macOS and Node 22.13+."
             />
 
             <div>
@@ -166,12 +167,13 @@ export const AddMachineModal = observer(function AddMachineModal({ serverId, onC
                 {otherWays ? 'Hide other ways to enroll' : 'Other ways to enroll'}
               </Button>
               {otherWays && (
-                <div className="mt-2 space-y-4">
+                <div className="mt-2 space-y-2">
                   <CommandBlock
-                    title="Already installed"
+                    title="CLI already installed"
                     command={enrollCommand(issued.serverUrl, issued.code, machine)}
-                    note="Then start it with switch-agent-controller install-service."
+                    note="Then start it:"
                   />
+                  <CommandBlock command="switch-agent-controller install-service" />
                   <CommandBlock
                     title="Code only"
                     command={issued.code}
@@ -224,17 +226,25 @@ export const AddMachineModal = observer(function AddMachineModal({ serverId, onC
   );
 });
 
-function CommandBlock({ title, command, note }: { title: string; command: string; note: string }) {
+function CommandBlock({
+  title,
+  command,
+  note,
+}: {
+  title?: string;
+  command: string;
+  note?: string;
+}) {
   return (
     <div>
-      <h4 className="mb-1 text-sm font-medium text-foreground">{title}</h4>
+      {title && <h4 className="mb-1 text-sm font-medium text-foreground">{title}</h4>}
       <div className="flex items-start gap-1 rounded-md bg-background-1 px-3 py-2">
         <code className="min-w-0 flex-1 font-mono text-xs break-all text-foreground select-all">
           {command}
         </code>
         <CopyButton value={command} />
       </div>
-      <p className="mt-1 text-xs text-foreground-muted">{note}</p>
+      {note && <p className="mt-1 text-xs text-foreground-muted">{note}</p>}
     </div>
   );
 }
