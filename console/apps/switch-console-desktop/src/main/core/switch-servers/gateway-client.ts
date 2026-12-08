@@ -2624,6 +2624,9 @@ type BridgeJson = {
   // could be asked to create a channel, and none had it withheld.
   channel_creation_supported?: boolean;
   channel_creation_enabled?: boolean;
+  // Absent on a server predating it, which said nothing about a Teams
+  // connection in no team until a room on it was refused.
+  channel_creation_blocker?: string | null;
   // Absent on a server predating Telegram, where every bridge had a directory.
   directory_search_supported?: boolean;
   // Absent on a server predating it; see `RemoteBridge.directorySearchHint`.
@@ -2660,6 +2663,7 @@ function mapBridge(b: BridgeJson): RemoteBridge {
     homeUrl: b.home_url ?? null,
     channelCreationSupported,
     canCreateChannels: channelCreationSupported && channelCreationEnabled,
+    channelCreationBlocker: b.channel_creation_blocker ?? null,
     directorySearchSupported: b.directory_search_supported ?? true,
     directorySearchHint: b.directory_search_hint ?? DEFAULT_DIRECTORY_SEARCH_HINT,
     attention: b.attention ?? null,
