@@ -53,6 +53,7 @@ import {
   CONSOLE_CONNECT_NOTE,
   accessLastsLabel,
   brokenLine,
+  brokenNote,
   cardViewer,
   connectWay,
   connectedAsLine,
@@ -565,6 +566,7 @@ export default function ConnectorPage() {
         {connectedAs && <p className="text-sm">{connectedAs}</p>}
         {/* The workspace's own notice below says it, with the switch for whoever may. */}
         {broken && <p className="text-sm text-foreground-warning">{broken}</p>}
+        {brokenNote(connection) && <p className="text-sm text-foreground-muted">{brokenNote(connection)}</p>}
         {state.detail && state.detail !== broken && !off && (
           <p className="text-sm text-foreground-muted">{state.detail}</p>
         )}

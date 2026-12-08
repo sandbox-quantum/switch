@@ -160,7 +160,7 @@ export function brokenLine(
   // A GitHub sign-in through an App replaced here: its agents' grants are
   // kept, and move to the new App once its owner signs in through it.
   if (connection.slug === "github" && connection.reconnect_code === "client_replaced")
-    return `${connection.app_source === "organization" ? "Your organization" : "Switch"} changed its GitHub App. Reconnect GitHub: your agents keep their grants, and their repositories move with you wherever the new App is installed.`;
+    return `${connection.app_source === "organization" ? "Your organization" : "Switch"} changed its GitHub App. Reconnect to keep using it.`;
   // Signed in through an app this server no longer has: no sign-in can mend
   // it, only a pasted token.
   if (connection.reconnect_code === "sign_in_unavailable" && connection.reconnect_reason)
@@ -175,6 +175,17 @@ export function brokenLine(
   return connection.web_sign_in || connection.manual_sign_in
     ? "It needs a fresh sign-in before agents can use it again."
     : "It needs a fresh sign-in, from Switch Console, before agents can use it again.";
+}
+
+/** What reconnecting keeps, said quietly under `brokenLine`; null where
+ * there is nothing to add. */
+export function brokenNote(
+  connection: Pick<ServiceConnection, "slug" | "status" | "reconnect_code">,
+): string | null {
+  if (connection.status === "active" || connection.status === "not_connected") return null;
+  if (connection.slug === "github" && connection.reconnect_code === "client_replaced")
+    return "Your agents keep their grants, and their repositories move to the new App wherever it is installed.";
+  return null;
 }
 
 /** What the connector's page says when the browser comes back from a

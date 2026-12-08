@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { serviceConnection } from "../../test/serviceConnection";
-import { prefilledAccess, signInLabel } from "./connectorProfile";
+import { brokenLine, brokenNote, prefilledAccess, signInLabel } from "./connectorProfile";
 
 describe("prefilledAccess", () => {
   it("names each permission the form asks for, then how long it lasts", () => {
@@ -30,5 +30,24 @@ describe("signInLabel", () => {
       "Sign in with GitHub, through Switch's App (switch-example)",
     );
     expect(signInLabel(github({ app_source: "server" }))).toBe("Sign in with GitHub, through Switch's App");
+  });
+});
+
+describe("a GitHub sign-in through a replaced App", () => {
+  it("says so in one short line, and what reconnecting keeps beside it", () => {
+    const replaced = serviceConnection({
+      slug: "github",
+      name: "GitHub",
+      status: "needs_reauthorization",
+      web_sign_in: true,
+      method: "oauth",
+      reconnect_code: "client_replaced",
+      app_source: "organization",
+    });
+    expect(brokenLine(replaced)).toBe("Your organization changed its GitHub App. Reconnect to keep using it.");
+    expect(brokenNote(replaced)).toBe(
+      "Your agents keep their grants, and their repositories move to the new App wherever it is installed.",
+    );
+    expect(brokenNote({ ...replaced, reconnect_code: "scopes_changed" })).toBeNull();
   });
 });
