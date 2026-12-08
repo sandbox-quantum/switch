@@ -4384,6 +4384,8 @@ export interface ServiceKeyField {
   secret: boolean;
   help: string | null;
   choices: string[] | null;
+  /** On a sign-in choice: the app pins it, so `choices` holds its one value. */
+  pinned?: boolean;
 }
 
 export interface ServiceKeyForm {

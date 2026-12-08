@@ -405,6 +405,9 @@ export function snowflakeIntegration(redirect: string | null): string {
     "  TYPE = OAUTH ENABLED = TRUE",
     "  OAUTH_CLIENT = CUSTOM OAUTH_CLIENT_TYPE = 'CONFIDENTIAL'",
     `  OAUTH_REDIRECT_URI = '${redirect ?? "<Switch's callback URL>"}'`,
+    // Snowflake refuses an http redirect unless the integration allows it,
+    // as a local server's is.
+    ...(redirect?.startsWith("http://") ? ["  OAUTH_ALLOW_NON_TLS_REDIRECT_URI = TRUE"] : []),
     "  OAUTH_ISSUE_REFRESH_TOKENS = TRUE",
     "  OAUTH_USE_SECONDARY_ROLES = NONE",
     "  ALLOWED_ROLES_LIST = ('<role>');",

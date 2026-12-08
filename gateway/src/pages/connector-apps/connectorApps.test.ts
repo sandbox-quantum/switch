@@ -689,6 +689,17 @@ describe("Snowflake's app", () => {
     );
     expect(steps[1]!.copy[0]).toContain("OAUTH_USE_SECONDARY_ROLES = NONE");
     expect(steps[2]!.copy).toEqual(["SELECT SYSTEM$SHOW_OAUTH_CLIENT_SECRETS('SWITCH');"]);
+    expect(steps[1]!.copy[0]).not.toContain("OAUTH_ALLOW_NON_TLS_REDIRECT_URI");
+  });
+
+  it("allows an http callback, which Snowflake refuses otherwise", () => {
+    const local = app({
+      slug: "snowflake",
+      name: "Snowflake",
+      redirect_uri: "http://localhost:8000/gateway/service-connections/snowflake/flows/callback",
+    });
+    const steps = setupInstructions(local, "internal", "http://localhost:8000");
+    expect(steps[1]!.copy[0]).toContain("OAUTH_ALLOW_NON_TLS_REDIRECT_URI = TRUE");
   });
 });
 

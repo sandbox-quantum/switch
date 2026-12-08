@@ -34,6 +34,7 @@ export default function SignInChoicesDialog({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const vendor = connection.publisher ?? connection.name;
+  const allPinned = fields.length > 0 && fields.every((field) => field.pinned);
 
   const proceed = async () => {
     setBusy(true);
@@ -51,23 +52,37 @@ export default function SignInChoicesDialog({
       <DialogTitle>Connect {connection.name}</DialogTitle>
       <DialogContent>
         <Stack spacing={2}>
-          <DialogContentText>Choose where your account is, then sign in at {vendor}.</DialogContentText>
-          {fields.map((field) => (
-            <TextField
-              key={field.name}
-              select
-              label={field.label}
-              helperText={field.help ?? undefined}
-              value={choices[field.name] ?? ""}
-              onChange={(event) => setChoices({ ...choices, [field.name]: event.target.value })}
-            >
-              {(field.choices ?? []).map((choice) => (
-                <MenuItem key={choice} value={choice}>
-                  {choice}
-                </MenuItem>
-              ))}
-            </TextField>
-          ))}
+          <DialogContentText>
+            {allPinned
+              ? `Your administrator set up where ${connection.name} signs in. Sign in at ${vendor} to connect.`
+              : `Choose where your account is, then sign in at ${vendor}.`}
+          </DialogContentText>
+          {fields.map((field) =>
+            field.pinned ? (
+              <TextField
+                key={field.name}
+                label={field.label}
+                helperText={field.help ?? undefined}
+                value={choices[field.name] ?? ""}
+                slotProps={{ input: { readOnly: true } }}
+              />
+            ) : (
+              <TextField
+                key={field.name}
+                select
+                label={field.label}
+                helperText={field.help ?? undefined}
+                value={choices[field.name] ?? ""}
+                onChange={(event) => setChoices({ ...choices, [field.name]: event.target.value })}
+              >
+                {(field.choices ?? []).map((choice) => (
+                  <MenuItem key={choice} value={choice}>
+                    {choice}
+                  </MenuItem>
+                ))}
+              </TextField>
+            ),
+          )}
           {error && <Alert severity="error">{error}</Alert>}
         </Stack>
       </DialogContent>
