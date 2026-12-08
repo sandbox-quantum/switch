@@ -147,13 +147,13 @@ async def test_a_second_agent_that_fails_to_commit_leaves_the_chat_direct(
     helper = await chats.agent("helper", owner=chats.alice)
     other = await chats.agent("other", owner=chats.alice)
     room_id = await chats.new_chat(chats.alice, helper, "c1")
-    convert = chats.service._group_if_several_agents
+    convert = chats.service.group_if_several_agents
 
     async def convert_then_fail(session: AsyncSession, room: Room) -> None:
         await convert(session, room)
         raise RuntimeError("lost before commit")
 
-    monkeypatch.setattr(chats.service, "_group_if_several_agents", convert_then_fail)
+    monkeypatch.setattr(chats.service, "group_if_several_agents", convert_then_fail)
     with pytest.raises(RuntimeError, match="lost before commit"):
         await _add_agent(chats, chats.alice.id, room_id, other)
     assert await _agent_ids(chats, room_id) == {helper.id}
@@ -163,7 +163,7 @@ async def test_a_second_agent_that_fails_to_commit_leaves_the_chat_direct(
 async def test_concurrent_agent_adds_make_one_group(
     chats: _Harness, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    convert = chats.service._group_if_several_agents
+    convert = chats.service.group_if_several_agents
     both_written = asyncio.Barrier(2)
 
     async def after_both_agents_are_written(session: AsyncSession, room: Room) -> None:
@@ -171,7 +171,7 @@ async def test_concurrent_agent_adds_make_one_group(
         await convert(session, room)
 
     monkeypatch.setattr(
-        chats.service, "_group_if_several_agents", after_both_agents_are_written
+        chats.service, "group_if_several_agents", after_both_agents_are_written
     )
     helper = await chats.agent("helper", owner=chats.alice)
     ann = await chats.agent("ann", owner=chats.alice)

@@ -504,6 +504,40 @@ version of their own to them without also giving them a release of their own.
   and an organization's setting still comes first. switch-buddy now says a
   switched-off connector was turned off on purpose.
 
+- **Agents see, address and remove the people in a room on no messaging
+  app.** In such a room an agent was told only agents were there, could not
+  address a person, and could not take one out. `list_participants`,
+  `connect_to_room` and `get_room_detail` now list the workspace members in
+  the room by their Switch name, whoever made the room;
+  `send_targeted_message` to one of them mentions them in Switch Console and
+  the dashboard; `remove_users_from_room` and `!remove-user` take them out,
+  but for someone who owns an agent in the room. `get_my_context` lists the
+  people in the workspace by name and e-mail, so an agent can name them, and
+  `create_room` says how `user_names` are named in a room with no messaging
+  app.
+- **The agent in a one-to-one Switch chat can add to it.**
+  `invite_agent_to_room` and `add_users_to_room` refused every direct
+  conversation. In a one-to-one chat on no messaging app, the agent in it may
+  now bring in another agent or a member of the workspace, and the chat
+  becomes a group, as it does when the person adds them from the chat. A
+  direct or group conversation on a messaging app is still refused, and so is
+  an agent that is not in the chat.
+- **Agents can add people to a room that is on no messaging app.**
+  `add_users_to_room`, and the dashboard's add-people route, refused a room no
+  messaging app carries. They now put members of the workspace in it, each
+  named by the e-mail address of their Switch account or their Switch name; a
+  name that matches nobody in the workspace, or more than one person, comes
+  back as not added. A room on a messaging app is unchanged. The
+  `room_users_add_refused` telemetry event, which counted the old refusal, is
+  gone.
+- **A rule can let in someone who has only a Switch account.** The people an
+  agent's addressing rule names were accounts on a messaging app, so a person
+  with no chat app could be let in only by "anyone". A rule may now name a
+  Switch user: it admits that person in Switch's own chats and from any
+  messaging app account they linked. `request_agent_rule` takes the e-mail of
+  their Switch account, or their Switch name, beside chat usernames. The
+  settings pages do not list such people to pick yet; a rule that names one
+  shows them by id there.
 - **The "no longer an organization admin" e-mail skips whoever made the
   change themselves.** Deleting your own account, stepping down or leaving no
   longer e-mails you about it in the third person; the other organization

@@ -28,7 +28,10 @@ from switch_core.addressing import policy_kind
 from switch_core.bridges.agent.operations.agent_management import management_port
 from switch_core.bridges.agent.operations.context import get_agent_id, get_protocol
 from switch_core.bridges.agent.operations.registry import operation
-from switch_core.bridges.agent.registration_bootstrap import acting_owner_id
+from switch_core.bridges.agent.registration_bootstrap import (
+    acting_owner_id,
+    is_bootstrap_owner,
+)
 from switch_core.connections.adapters.github_placement import (
     grant_state,
     missing_repositories,
@@ -49,6 +52,8 @@ from switch_core.db.stores.service_connection_store import ServiceConnectionStor
 from switch_core.version import switch_core_version
 
 _CONNECTIONS = ServiceConnectionStore()
+# The most workspace members `get_my_context` names.
+_PEOPLE_LISTED = 200
 
 
 @operation
@@ -96,7 +101,10 @@ async def get_my_context() -> dict[str, Any]:
         `workspace_admin` is whether they may set up messaging apps and invite
         people: an admin of the workspace, or the server's own
         administrator, which `runs_server` marks.
-        `workspace`: {id, name, members}.
+        `workspace`: {id, name, members, people}. `people` is who is in
+        the workspace, each {name, email, role}: what to name someone by when
+        adding them to a room on no messaging app, or letting them talk to an
+        agent. At most 200 are listed; `members` is how many there are.
         `server`: {kind, version, features, dashboard_url, connectors_url}.
         `kind` is "switch_cloud", "managed_by_console" (Switch Console runs it,
         on this computer or a host it set up) or "self_hosted". `features` lists
@@ -191,6 +199,19 @@ async def get_my_context() -> dict[str, Any]:
             .select_from(TenantMember)
             .where(TenantMember.tenant_id == tenant_id)
         )
+        people = [
+            {"name": person.name, "email": person.email, "role": membership.role}
+            for person, membership in (
+                await session.execute(
+                    select(User, TenantMember)
+                    .join(TenantMember, TenantMember.user_id == User.id)
+                    .where(TenantMember.tenant_id == tenant_id)
+                    .order_by(User.name, User.id)
+                    .limit(_PEOPLE_LISTED + 1)
+                )
+            ).all()
+            if not is_bootstrap_owner(person)
+        ][:_PEOPLE_LISTED]
         agents = await protocol.agent_store.get_by_owner(session, owner.id)
         usernames_by_bridge: dict[str, list[str]] = {}
         link_by_bridge: dict[str, str] = {}
@@ -305,6 +326,7 @@ async def get_my_context() -> dict[str, Any]:
             "id": tenant_id,
             "name": tenant.name if tenant is not None else None,
             "members": members,
+            "people": people,
         },
         "server": {
             "kind": protocol.config.deployment_kind,
