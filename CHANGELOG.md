@@ -53,6 +53,17 @@ version of their own to them without also giving them a release of their own.
 ### [Unreleased]
 
 #### Added
+- **switch-buddy is always there on the web, even before it is set up.** On a
+  server that offers switch-buddy (Switch Cloud), someone who skipped Get
+  started, or connected an AI provider only while creating another agent, now
+  sees switch-buddy, marked not set up yet, on Home, on Agents and first in
+  Chats, instead of losing it. When an AI provider is already signed in on
+  their Switch Cloud device, one click starts it ("Start switch-buddy with
+  Claude Code"); otherwise it leads to choosing one. Home's call to action says
+  which. Only the person whose buddy it would be sees it, and the real buddy
+  replaces it without a reload once it exists. Get started takes
+  `?start=<provider>` to start straight away, and its telemetry says when a
+  start came from one of these entries.
 - **An agent asked to let more people talk to it finds the tool for it.**
   `get_agent_detail`, `update_agent_detail` and the refusal an agent gets for
   changing itself now name `request_agent_rule`. An agent with only the tool

@@ -192,6 +192,10 @@ WEB_CATALOGUE: dict[str, dict[str, PropertyType]] = {
             "already_signed_in",
             "none",
         ),
+        # Where Get started was opened from: on its own, or from a pending
+        # switch-buddy entry (Home, Agents or Chats) asking it to start with a
+        # provider already signed in (`/get-started?start=<provider>`).
+        "source": one_of("get_started", "pending_entry"),
         "failure_reason": one_of(
             "none",
             "https_required",
@@ -244,7 +248,9 @@ WEB_CATALOGUE: dict[str, dict[str, PropertyType]] = {
     },
     # Something done on Home, as Console reports it.
     "home_action": {
-        "action": one_of("chip", "connect_ai", "message", "finish_getting_started"),
+        "action": one_of(
+            "chip", "connect_ai", "start_buddy", "message", "finish_getting_started"
+        ),
         "chip": one_of(
             "connect_chat_app",
             "first_agent",

@@ -1,3 +1,4 @@
+import { expectedBuddyName } from '@switch-console/chat-ui/model/buddy';
 import { BUDDY_PRESET_CHATS } from '@switch-console/chat-ui/model/buddy-welcome-message';
 import { BUDDY_ICON_URL } from '@switch-console/chat-ui/model/switch-buddy';
 import { Button } from '@switch-console/chat-ui/primitives/button';
@@ -15,7 +16,7 @@ import { Titlebar } from '@renderer/lib/components/titlebar/Titlebar';
 import { useFeatureFlags } from '@renderer/lib/hooks/useFeatureFlags';
 import { useParams } from '@renderer/lib/layout/navigation-provider';
 import { showModal } from '@renderer/lib/modal/modal-provider';
-import { expectedBuddyName, findBuddy, firstNameOf } from './buddy-identity';
+import { findBuddy, firstNameOf } from './buddy-identity';
 import { buddyPerson } from './buddy-person';
 import { reportBuddyStep } from './buddy-telemetry';
 import { BuddyWelcome } from './buddy-welcome';
