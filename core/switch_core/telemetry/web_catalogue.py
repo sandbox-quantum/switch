@@ -244,7 +244,9 @@ WEB_CATALOGUE: dict[str, dict[str, PropertyType]] = {
     },
     # Something done on Home, as Console reports it.
     "home_action": {
-        "action": one_of("chip", "connect_ai", "message", "finish_getting_started"),
+        "action": one_of(
+            "chip", "connect_ai", "start_buddy", "message", "finish_getting_started"
+        ),
         "chip": one_of(
             "connect_chat_app",
             "first_agent",
