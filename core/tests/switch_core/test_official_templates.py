@@ -509,7 +509,9 @@ def test_switch_buddy_links_console_pages_rather_than_web_dashboard_addresses():
     `switchdash://open/…` link opens the right page either way, so buddy never
     hands out a dashboard address there, connectors included."""
     text = _buddy_and_playbook_words()
-    assert "Link Switch pages as `switchdash://open/…`, never a web dashboard URL" in text
+    assert (
+        "Link Switch pages as `switchdash:` links, never a web dashboard URL" in text
+    )
     assert "`services[].link`" in text
     assert "[Connect GitHub](switchdash://open/connector/github)" in text
     assert "services[].url` from `get_my_context`" not in text
@@ -581,8 +583,7 @@ def test_switch_buddy_joins_introduces_and_links_the_rooms_it_creates():
     assert "Come back to this chat any time to tweak it or ask about Switch." in text
     assert "confirm their time zone rather than assuming UTC" in text
     assert (
-        "On a messaging app, don't assume Switch Console: use a web URL if any."
-        in text
+        "On a messaging app, don't assume Switch Console: use a web URL if any." in text
     )
     assert "this might take a few minutes." in text
     assert "Friendly, like a buddy." in text
