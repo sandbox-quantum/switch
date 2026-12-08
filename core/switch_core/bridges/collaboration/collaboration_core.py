@@ -130,6 +130,7 @@ from switch_core.db.stores.room_store import (
 from switch_core.db.stores.user_store import UserStore
 from switch_core.db.tenant_lookup import tenant_of_room
 from switch_core.delivery.send_limits import MessageRefused, SendRateLimited
+from switch_core.events import typed_command
 from switch_core.logging_context import log_context
 from switch_core.observability.catalogue import (
     BRIDGE_CALL_DURATION,
@@ -5433,7 +5434,7 @@ class CollaborationCore:
                     if threaded
                     else {}
                 ),
-                body=f"!{event.command} {event.args}".strip(),
+                body=typed_command(event.command, event.args),
                 sender_name=event.user_name,
                 thread_root_id=event.thread_id if threaded else None,
             ),
