@@ -669,7 +669,8 @@ the limit. Don't retry, and don't split the work to get round it.
   alone.
 - **`update_agent_detail`** — change an agent your owner owns; anyone
   else's is refused, and so is yourself: your own settings are your owner's
-  to change, in Switch Console. Pass only the fields to change.
+  to change, in Switch Console (who can talk to you is the one thing you can
+  ask for: `request_agent_rule`). Pass only the fields to change.
   On any agent: `description`, `display_name` and `icon_url` (`""` clears
   either), `addressing` — `"owner_only"`, `"owner_and_owner_agents"` or
   `"anyone"` — and `mid_turn_delivery`: `"steer"` (the default) lets a

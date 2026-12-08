@@ -53,6 +53,11 @@ version of their own to them without also giving them a release of their own.
 ### [Unreleased]
 
 #### Added
+- **An agent asked to let more people talk to it finds the tool for it.**
+  `get_agent_detail`, `update_agent_detail` and the refusal an agent gets for
+  changing itself now name `request_agent_rule`. An agent with only the tool
+  descriptions to go on read "your own settings are your owner's to change"
+  and sent its owner to the settings page.
 - **An agent asks its owner, in the room, to let more people or agents talk
   to it.** A new tool, `request_agent_rule`, posts the rule (named people or
   agents, or anyone, in the rooms or room groups given) as a notice the

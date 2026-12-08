@@ -2666,9 +2666,11 @@ async def get_agent_detail(agent_id: str) -> dict[str, Any]:
         `can_manage_agents` is whether the agent's owner lets it list their
         machines and create agents on them, where agent management runs.
         `addressing` is who may address the agent, and so who may answer
-        its questions and approvals in a room (outside one, only its owner):
-        {policy} for another agent, {policy, rules} when you look yourself
-        up. `policy` is "owner_only" (its owner alone),
+        its questions and approvals in a room (outside one, only its owner).
+        To let more people or agents address an agent, yourself included,
+        call `request_agent_rule`: its owner approves it in the room.
+        It is {policy} for another agent, {policy, rules} when you look
+        yourself up. `policy` is "owner_only" (its owner alone),
         "owner_and_owner_agents" (its owner and any agent they own),
         "anyone" or "custom". `rules` are the policy's rules, empty for
         "anyone"; a sender is let in when any rule matches. Each is {rooms,
@@ -2750,7 +2752,9 @@ async def update_agent_detail(
 
     Owner-only: the agent's owner must be your own owner (a permission error
     otherwise), and never yourself: your own settings are your owner's to
-    change, in Switch Console. Omit a field to leave it unchanged.
+    change, in Switch Console. The one thing you may ask for yourself is who
+    can talk to you: call `request_agent_rule`, and your owner approves it
+    in the room. Omit a field to leave it unchanged.
 
     Any agent:
         name: Rename it: the identifier people type and mention (lowercase
@@ -2771,7 +2775,9 @@ async def update_agent_detail(
         addressing: Who can address it: "owner_only" (your owner alone, not
             even their other agents, you included), "owner_and_owner_agents"
             (your owner and any agent they own) or "anyone". Opening it wider
-            than it is waits for your owner to confirm (below).
+            than it is waits for your owner to confirm (below). To let in
+            particular people or agents, or anyone in some rooms only, call
+            `request_agent_rule` instead.
         mid_turn_delivery: What a message sent while it is working does:
             "steer" (the default) hands it to the running turn, whoever sent
             it and from wherever; "queue" always runs it as a turn of its own
