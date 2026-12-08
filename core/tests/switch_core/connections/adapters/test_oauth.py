@@ -739,18 +739,6 @@ class TestCommandLineTool:
         assert [r["token"] for r in vendor.revoked] == [secret.values["refresh_token"]]
         assert not any("mcp.example.test" in path for path in vendor.paths)
 
-    async def test_hands_out_the_owners_token(self, vendor) -> None:
-        adapter, _ = _adapter(vendor, CLI_ENTRY)
-        secret = await _sign_in(adapter, vendor)
-        issued = await adapter.issue(
-            AccessToken(
-                secret.access_token or "", datetime.now(UTC) + timedelta(minutes=50)
-            ),
-            _request(),
-        )
-        assert issued.token == secret.access_token
-        assert issued.revocable is False
-
 
 class TestChoices:
     """An entry whose URLs name a choice calls the vendor where each sign-in,

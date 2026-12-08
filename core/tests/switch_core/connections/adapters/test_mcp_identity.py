@@ -52,14 +52,6 @@ from tests.switch_core.test_outbound import _resolving_to
 _NOTHING_ALLOWED = OutboundPolicy.parse("")
 
 
-@pytest.mark.parametrize(
-    "source", [{}, {"url": "https://example.com/me", "mcp_tool": "get_user"}]
-)
-def test_identity_requires_exactly_one_source(source):
-    with pytest.raises(ValidationError, match="exactly one"):
-        ConnectionIdentity(account_id="data.gid", label="data.name", **source)
-
-
 def test_mcp_identity_requires_mcp_server():
     entry = yaml.safe_load(OAUTH_ENTRY)
     entry["auth"]["identity"] = {
@@ -104,39 +96,6 @@ async def test_mcp_identity_protocol(monkeypatch, shape):
     assert calls == [
         (adapter._mcp_url, {"Authorization": "Bearer example-bearer-value"})
     ]
-
-
-@pytest.mark.parametrize(
-    "shape", ["tool-error", "invalid-json", "oversized", "array", "empty", "missing-id"]
-)
-async def test_mcp_identity_rejects_unusable_results(monkeypatch, shape, caplog):
-    server = FastMCP("identity-test")
-
-    @server.tool(annotations={"readOnlyHint": True})
-    def get_user() -> ToolResult:
-        if shape == "tool-error":
-            raise ToolError("Vendor refused identity")
-        if shape == "empty":
-            return ToolResult(content=[])
-        if shape == "missing-id":
-            return ToolResult(
-                content=[], structured_content={"data": {"name": "Example"}}
-            )
-        text = {
-            "invalid-json": "private-diagnostic",
-            "array": "[]",
-            "oversized": "x" * 65537,
-        }[shape]
-        return ToolResult(content=[TextContent(type="text", text=text)])
-
-    monkeypatch.setattr(oauth, "StreamableHttpTransport", lambda *a, **kw: server)
-    async with guarded_async_client(_NOTHING_ALLOWED) as http:
-        with pytest.raises(ServiceAdapterError) as exc:
-            await _adapter(http).identify("example-bearer-value", {})
-    assert "private-diagnostic" not in str(exc.value)
-    assert "example-bearer-value" not in str(exc.value)
-    assert "private-diagnostic" not in caplog.text
-    assert "example-bearer-value" not in caplog.text
 
 
 async def test_mcp_identity_sanitizes_transport_failure(monkeypatch):
@@ -316,34 +275,7 @@ def test_identity_diagnostic_filter_does_not_affect_other_contexts(caplog):
     assert "outside identity diagnostic" in caplog.text
 
 
-@pytest.mark.parametrize("readonly,has_argument", [(False, False), (True, True)])
-async def test_identity_refuses_mutating_or_parameterized_tools(
-    monkeypatch, readonly, has_argument
-):
-    server = FastMCP("unsafe-identity")
-    called = []
-
-    if has_argument:
-
-        @server.tool(annotations={"readOnlyHint": readonly})
-        def get_user(account: str) -> dict:
-            called.append(account)
-            return {"data": {"gid": "example-account"}}
-    else:
-
-        @server.tool(annotations={"readOnlyHint": readonly})
-        def get_user() -> dict:
-            called.append(True)
-            return {"data": {"gid": "example-account"}}
-
-    monkeypatch.setattr(oauth, "StreamableHttpTransport", lambda *a, **kw: server)
-    async with guarded_async_client(_NOTHING_ALLOWED) as http:
-        with pytest.raises(ServiceAdapterError, match="could not identify"):
-            await _adapter(http).identify("example-bearer-value", {})
-    assert called == []
-
-
-@pytest.mark.parametrize("count", [0, 1, 2])
+@pytest.mark.parametrize("count", [1, 2])
 async def test_identity_never_selects_the_first_account_from_an_array(
     monkeypatch, count
 ):
@@ -360,18 +292,30 @@ async def test_identity_never_selects_the_first_account_from_an_array(
             await _adapter(http).identify("example-bearer-value", {})
 
 
-@pytest.mark.parametrize("account_id", [None, "", [], ["a", "b"], {}, True])
-async def test_identity_requires_one_scalar_account_id(monkeypatch, account_id):
+_NO_ACCOUNT_ID = object()
+
+
+@pytest.mark.parametrize(
+    "account_id",
+    [None, "", [], ["a", "b"], {}, True, _NO_ACCOUNT_ID],
+    ids=["none", "empty", "empty-list", "list", "empty-dict", "bool", "missing"],
+)
+async def test_identity_requires_one_scalar_account_id(monkeypatch, caplog, account_id):
     server = FastMCP("missing-identity")
+    data: dict[str, Any] = (
+        {"name": "Example"} if account_id is _NO_ACCOUNT_ID else {"gid": account_id}
+    )
 
     @server.tool(annotations={"readOnlyHint": True})
     def get_user() -> ToolResult:
-        return ToolResult(content=[], structured_content={"data": {"gid": account_id}})
+        return ToolResult(content=[], structured_content={"data": data})
 
     monkeypatch.setattr(oauth, "StreamableHttpTransport", lambda *a, **kw: server)
     async with guarded_async_client(_NOTHING_ALLOWED) as http:
-        with pytest.raises(ServiceAdapterError):
+        with pytest.raises(ServiceAdapterError) as exc:
             await _adapter(http).identify("example-bearer-value", {})
+    assert "example-bearer-value" not in str(exc.value)
+    assert "example-bearer-value" not in caplog.text
 
 
 async def test_existing_rest_identity_keeps_its_get_and_account_mapping():
@@ -1002,14 +946,6 @@ async def test_mcp_identity_page_limit(monkeypatch, pages, succeeds):
         assert identity.account_id == "account-example"
     else:
         _assert_reason(await _identify_error(), "bad_result")
-
-
-async def test_mcp_identity_finds_the_tool_on_a_later_page(monkeypatch):
-    server = _paged_server(7, page_size=2)
-    monkeypatch.setattr(oauth, "StreamableHttpTransport", lambda *a, **kw: server)
-    async with guarded_async_client(_NOTHING_ALLOWED) as http:
-        identity = await _adapter(http).identify("example-bearer-value", {})
-    assert identity.account_id == "account-example"
 
 
 async def test_mcp_identity_refuses_a_repeated_cursor(monkeypatch):

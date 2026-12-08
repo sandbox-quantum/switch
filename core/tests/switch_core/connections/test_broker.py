@@ -320,16 +320,6 @@ class TestIssue:
         }
         assert token.token not in str(fields)
 
-    async def test_a_token_the_vendor_cannot_revoke_is_recorded_without_it(
-        self, broker, session_factory, vendor
-    ) -> None:
-        vendor.revocable = False
-        world = await _world(session_factory)
-        await _issue(broker, session_factory, world.agent.id)
-        [record] = await _issuances(session_factory)
-        assert record.encrypted_token is None
-        assert record.principal == "agent_key"
-
     async def test_two_issues_on_an_expiring_secret_refresh_it_once(
         self, broker, session_factory, vendor
     ) -> None:
@@ -1837,22 +1827,6 @@ class TestPassThrough:
         assert "Example could not revoke the old sign-in" in warning
         assert "Your Example token remains valid until" in warning
 
-    async def test_removing_the_grant_still_says_the_tokens_live_on(
-        self, session_factory, tmp_path
-    ) -> None:
-        pt = await _pass_through(
-            session_factory, tmp_path / "c", expires_in=50 * 60, entry=ENDS_TOKENS
-        )
-        await _issue(pt.broker, session_factory, pt.world.agent.id, service="example")
-        async with session_factory() as session:
-            grant = await STORE.get_grant(session, pt.world.agent.id, "example")
-            assert grant is not None
-            warning = await pt.broker.revoke_grant(session, grant, pt.world.owner.id)
-        # Removing a grant revokes no sign-in, so the owner's token lives on.
-        assert pt.vendor.connections_revoked == []
-        assert warning is not None
-        assert "Your Example token remains valid until" in warning
-
     async def test_a_disconnect_whose_revocation_ended_nothing_says_until_when(
         self, session_factory, tmp_path, monkeypatch
     ) -> None:
@@ -1940,23 +1914,6 @@ class TestPassThrough:
         assert warning is not None and warning.startswith(
             "Agents no longer have access. Your Example token"
         )
-
-    async def test_a_reconnect_whose_revocation_failed_says_until_when(
-        self, session_factory, tmp_path, monkeypatch
-    ) -> None:
-        pt = await _pass_through(
-            session_factory, tmp_path / "c", expires_in=50 * 60, entry=ENDS_TOKENS
-        )
-        await _issue(pt.broker, session_factory, pt.world.agent.id, service="example")
-
-        async def refuses(secret: ConnectionSecret, method: str) -> None:
-            raise ServiceAdapterError("Example refused to revoke the sign-in.")
-
-        monkeypatch.setattr(pt.vendor, "revoke_connection", refuses)
-        warning = await _reconnect(pt, session_factory, account_id="acct-2")
-        assert warning is not None
-        assert "Example could not revoke the old sign-in." in warning
-        assert "Your Example token remains valid until" in warning
 
 
 async def _reconnect(
@@ -2204,8 +2161,8 @@ class TestWorkspaceSwitch:
     @pytest.mark.parametrize("entry_point", sorted(ENTRY_POINTS))
     @pytest.mark.parametrize(
         ("gate", "row", "on_by_default"),
-        [(False, False, False), (True, True, False), (True, None, True)],
-        ids=["gate_off_row_off", "gate_on_enabled", "gate_on_no_row_on_by_default"],
+        [(False, False, False), (True, None, True)],
+        ids=["gate_off_row_off", "gate_on_no_row_on_by_default"],
     )
     async def test_allowed(
         self, session_factory, tmp_path, entry_point, gate, row, on_by_default

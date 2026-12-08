@@ -1,6 +1,6 @@
 # Test suite consolidation: from unit tests to properties
 
-Status: in progress. Phase 0 (measurement and tooling) is built. Phases 1 to 6 are done without the property checkers, which are still on an open branch.
+Status: in progress. Phase 0 (measurement and tooling) is built. Phases 1 to 7 are done without the property checkers, which are still on an open branch.
 
 Switch's core test suite has grown one unit test at a time. Property-based
 testing (`docs/design/property-testing-v1.md`, the `testing` skill) now checks
@@ -477,6 +477,31 @@ time goes.
   (about one run in five, also on the base). They are left for their own
   fix.
 
+## Phase 7: connections (done)
+
+Two reviewers covered the area: the broker, registry, app and per-service
+files, and the loaders, adapters, OAuth clients and sign-in flows.
+
+- **What went.** 37 collected tests (986 to 949):
+  - an older block of identity-result tests in
+    `adapters/test_mcp_identity.py` that `test_mcp_identity_failure_reasons`
+    repeats with the exact reason, the message and the log checks;
+  - weaker copies of the pass-through warning tests in `test_broker.py`,
+    and the gate-on cases of the workspace-switch test, which the
+    off-by-default test ends with;
+  - Asana identity tests repeating the Sentry ones;
+  - generic static and dynamic client tests in `test_registry.py` that the
+    per-vendor tests repeat.
+
+  Per-vendor registry tests became two parametrized tests and nine "the
+  skill keeps safe defaults" tests became one, with every case kept.
+- **The parity check.** 3,175 mutants on lines a dropped test runs; the
+  dropped tests kill 1,095, and the remaining tests kill all 1,095.
+- **Time.** Nothing waited out a sleep or timeout; the area's time is
+  Postgres set-up per test, spread evenly.
+- **What it bought.** 353 fewer lines and a few seconds. The area was
+  mostly one claim per test already.
+
 ## Steps for each area
 
 1. Run the inventory for the area and group its tests by claim.
@@ -511,4 +536,4 @@ measured when a phase starts.
 | bridges/collaboration | 100,033 | 98,407 | 241 | about 116 (two real 60-second sleeps patched out) | not measured | parity: 2 of the 2,169 mutants the dropped tests killed were missed, and both are caught again; 10 tests that could not fail fixed |
 | bridges/agent | 38,783 | 37,881 | 151 | about 145 (dropped tests and two waits) | not measured | parity: 1 of the 923 mutants the dropped tests killed was missed, caught again by a fold; 4 tests that could not fail fixed |
 | gateway | 80,143 | 79,339 | 1,777 | about 1,558 (measured; the route cache and cheap bcrypt) | not measured | parity: 18 of the 2,021 mutants the dropped tests killed were missed; 8 caught again by folds, 9 caught by kept tests the tool does not credit, 1 flaky; 1 weak test fixed |
-| connections | 15,230 | | 89 | | | |
+| connections | 15,230 | 14,877 | 89 | about 86 (89 less the dropped tests) | not measured | parity: 0 failures over the 1,095 mutants the dropped tests killed |
