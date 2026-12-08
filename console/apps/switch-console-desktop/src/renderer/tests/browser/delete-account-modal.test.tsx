@@ -91,9 +91,9 @@ async function render(mode: 'delete' | 'reset' = 'delete') {
 
 function button(name: string): HTMLButtonElement {
   // Not the header's corner X, whose screen-reader text is "Close" too.
-  const found = [...document.querySelectorAll('button:not([data-slot="dialog-close"])')].find(
-    (each) => each.textContent?.trim() === name
-  );
+  const found = [
+    ...document.querySelectorAll<HTMLButtonElement>('button:not([data-slot="dialog-close"])'),
+  ].find((each) => each.textContent?.trim() === name);
   if (!found) throw new Error(`no button ${name}`);
   return found;
 }
