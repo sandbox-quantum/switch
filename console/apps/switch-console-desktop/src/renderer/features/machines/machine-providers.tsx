@@ -37,16 +37,19 @@ import {
 
 /**
  * The providers a machine reported, installed ones first, each in the row
- * Settings → Agent providers uses for this computer. What Switch can do from
+ * Settings → AI providers uses for this computer. What Switch can do from
  * here is ask the machine to check one again and give it a login; installing
  * a provider still happens on the machine, which the section says.
  */
 export function MachineProviders({
   serverId,
   machine,
+  title = 'AI providers',
 }: {
   serverId: string;
   machine: MachineDetail;
+  /** The card's heading: the machine's name where several machines' cards are listed together. */
+  title?: React.ReactNode;
 }) {
   const { navigate } = useNavigate();
   const missing = machine.providers.some((p) => p.problem === 'not installed');
@@ -62,7 +65,7 @@ export function MachineProviders({
   const access = useMachineAccess(serverId, machine);
 
   return (
-    <Card title="AI providers">
+    <Card title={title}>
       <MachineProvidersTable
         machineName={machine.name}
         access={access}
@@ -112,7 +115,7 @@ export function MachineProviders({
               className="cursor-pointer text-foreground underline-offset-2 hover:underline"
               onClick={() => navigate('settings', { tab: 'clis-models' })}
             >
-              Settings → Agent providers
+              Settings → AI providers
             </button>
             .
           </p>

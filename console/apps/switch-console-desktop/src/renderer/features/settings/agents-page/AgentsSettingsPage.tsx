@@ -10,6 +10,7 @@ import { recheckThisComputer } from '@renderer/lib/stores/use-this-computer-repo
 import { SearchInput } from '@renderer/lib/ui/search-input';
 import { settingsServer } from '../pages/settings-server';
 import { CliAgentsList, type AgentFilter } from './CliAgentsList';
+import { DevicesProviders } from './devices-providers';
 
 export const AgentsSettingsPage = observer(function AgentsSettingsPage() {
   const { server } = settingsServer();
@@ -38,8 +39,8 @@ export const AgentsSettingsPage = observer(function AgentsSettingsPage() {
     <>
       <PageHeader
         sticky
-        title="Agent providers"
-        description={`Configure the providers available for creating agents on ${server?.name ?? 'this Switch server'}.`}
+        title="AI providers"
+        description={`The AI providers on this computer and on your other devices, for the agents you run on ${server?.name ?? 'this Switch server'}: install, sign in and check them here.`}
       >
         {/* <DefaultAgentSelector /> */}
         <div className="flex items-center justify-between gap-2">
@@ -73,9 +74,12 @@ export const AgentsSettingsPage = observer(function AgentsSettingsPage() {
           </div>
         </div>
       </PageHeader>
+      <DevicesProviders group="cloud" />
       <div className="flex flex-col gap-3">
+        <h2 className="px-3 pt-4 text-[13px] font-semibold text-foreground">This computer</h2>
         <CliAgentsList searchQuery={searchQuery} filter={filter} onFilterChange={setFilter} />
       </div>
+      <DevicesProviders group="others" />
     </>
   );
 });
