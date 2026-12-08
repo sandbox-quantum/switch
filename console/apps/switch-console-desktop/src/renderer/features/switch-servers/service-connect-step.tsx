@@ -1,4 +1,4 @@
-import { appInReviewNote } from '@switch-console/chat-ui/contracts/connectors';
+import { AppInReviewNotice } from '@switch-console/chat-ui/components/connector-profile';
 import { Button } from '@switch-console/chat-ui/primitives/button';
 import {
   DialogContentArea,
@@ -210,9 +210,7 @@ export function ServiceConnectStep({
   // Signing in through the server's app while the vendor still reviews it:
   // what its sign-in page will warn, and how to go on.
   const inReview =
-    connection.app_in_review === true && !connected
-      ? appInReviewNote(connection.publisher ?? name)
-      : null;
+    connection.app_in_review === true && !connected ? (connection.publisher ?? name) : null;
   return (
     <>
       <DialogHeader showCloseButton={closable}>
@@ -233,7 +231,7 @@ export function ServiceConnectStep({
                 </p>
               )}
               {hint && <p className="text-sm text-foreground-muted">{hint}</p>}
-              {inReview && <p className="text-sm text-foreground-muted">{inReview}</p>}
+              {inReview && <AppInReviewNotice vendor={inReview} />}
             </>
           )
         ) : showsPaste && pasteMethod ? (
@@ -294,11 +292,7 @@ export function ServiceConnectStep({
                   : `Disconnecting removes the sign-in Switch keeps, and every agent's access to ${name}.`}
               </p>
             )}
-            {offersConnect && inReview && (
-              <p role="note" className="rounded-md border p-3 text-sm text-foreground-muted">
-                {inReview}
-              </p>
-            )}
+            {offersConnect && inReview && <AppInReviewNotice vendor={inReview} />}
             {offersConnect && pickers}
             {offersConnect && choosing && (
               <ConnectWayList service={name} ways={ways} picked={way} busy={busy} onPick={setWay} />

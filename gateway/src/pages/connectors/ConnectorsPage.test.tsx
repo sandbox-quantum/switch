@@ -209,9 +209,9 @@ describe("the Connectors catalogue", () => {
 
     fireEvent.click(await screen.findByRole("button", { name: "Connect Google Workspace" }));
     const dialog = await screen.findByRole("dialog", { name: "Connect Google Workspace" });
-    expect(within(dialog).getByText(/Google is still verifying Switch's app/)).toBeTruthy();
+    expect(within(dialog).getByText("Google will warn that this app isn't verified")).toBeTruthy();
     expect(assign).not.toHaveBeenCalled();
-    fireEvent.click(within(dialog).getByRole("button", { name: "Continue" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Continue to Google" }));
     await waitFor(() => expect(assign).toHaveBeenCalledWith("https://switch.example.test/authorize?state=flow-1"));
   });
 

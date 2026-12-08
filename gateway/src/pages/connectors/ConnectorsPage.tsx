@@ -2,7 +2,8 @@ import "@switch-console/chat-ui/theme.css";
 import { ConnectorsCatalog } from "@switch-console/chat-ui/components/connectors-catalog";
 import { LIST_PAGE_WIDTH } from "@switch-console/chat-ui/components/list-toolbar";
 import { ServerPage } from "@switch-console/chat-ui/components/server-page";
-import { type ConnectorsHost, type ConnectorsTab, appInReviewNote } from "@switch-console/chat-ui/contracts/connectors";
+import { AppInReviewNotice } from "@switch-console/chat-ui/components/connector-profile";
+import { type ConnectorsHost, type ConnectorsTab } from "@switch-console/chat-ui/contracts/connectors";
 import { failureText } from "@switch-console/chat-ui/model/failures";
 import { SHARED_UI_CLASS } from "@switch-console/chat-ui/model/scope";
 import { Alert, AlertAction, AlertDescription } from "@switch-console/chat-ui/primitives/alert";
@@ -277,8 +278,12 @@ export default function ConnectorsPage() {
         <ConfirmDialog
           open
           title={`Connect ${reviewFor.name}`}
-          description={appInReviewNote(reviewFor.publisher ?? reviewFor.name)}
-          confirmLabel="Continue"
+          description={
+            <div className={SHARED_UI_CLASS}>
+              <AppInReviewNotice vendor={reviewFor.publisher ?? reviewFor.name} />
+            </div>
+          }
+          confirmLabel={`Continue to ${reviewFor.publisher ?? reviewFor.name}`}
           tone="plain"
           onConfirm={() => leave(reviewFor.slug, null, {})}
           onClose={() => setReviewFor(null)}

@@ -1,6 +1,7 @@
-import { ArrowLeft } from 'lucide-react';
+import { ArrowLeft, TriangleAlert } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { type ConnectorIcon, type ConnectorTone, TONE_BADGE } from '../contracts/connectors';
+import { Alert, AlertDescription, AlertTitle } from '../primitives/alert';
 import { Badge } from '../primitives/badge';
 import { Button } from '../primitives/button';
 
@@ -106,5 +107,32 @@ export function Fact({ label, children }: { label: string; children: ReactNode }
       <h3 className="text-xs font-medium tracking-wide text-foreground-muted uppercase">{label}</h3>
       <div className="mt-1.5 text-sm text-foreground">{children}</div>
     </div>
+  );
+}
+
+/**
+ * Before someone signs in through the server's own app while the vendor is
+ * still reviewing it: the vendor's consent page will warn that the app is
+ * unverified, so this names the warning and the two clicks past it.
+ */
+export function AppInReviewNotice({ vendor }: { vendor: string }) {
+  return (
+    <Alert variant="warning" data-testid="app-in-review">
+      <TriangleAlert aria-hidden />
+      <AlertTitle className="font-medium">
+        {vendor} will warn that this app isn&apos;t verified
+      </AlertTitle>
+      <AlertDescription className="text-sm text-foreground">
+        <div>{vendor} is still reviewing Switch&apos;s app. You can continue past the warning:</div>
+        <ol className="mt-1.5 list-decimal space-y-0.5 pl-5">
+          <li>
+            Choose <span className="font-medium">Advanced</span>.
+          </li>
+          <li>
+            Choose <span className="font-medium">Go to … (unsafe)</span> under it.
+          </li>
+        </ol>
+      </AlertDescription>
+    </Alert>
   );
 }

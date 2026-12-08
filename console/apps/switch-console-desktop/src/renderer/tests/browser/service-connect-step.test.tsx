@@ -208,15 +208,13 @@ it('says before the sign-in that the vendor will warn of an app it is still veri
     />
   );
 
-  expect(dialog().textContent).toContain(
-    "Google is still verifying Switch's app, so its sign-in page will say Google hasn't verified this app."
-  );
+  expect(dialog().textContent).toContain("Google will warn that this app isn't verified");
 });
 
 it('says nothing of a review for an app the vendor has verified', async () => {
   await render(connectStep());
 
-  expect(dialog().textContent).not.toContain('still verifying');
+  expect(dialog().textContent).not.toContain("isn't verified");
 });
 
 it('says nothing more for a service without such a limit', async () => {

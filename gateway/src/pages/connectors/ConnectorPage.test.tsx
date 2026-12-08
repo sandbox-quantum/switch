@@ -176,7 +176,7 @@ describe("a connector's page", () => {
 
     expect(await screen.findByRole("button", { name: "Connect Google Workspace" })).toBeTruthy();
     expect(screen.getByTestId("app-in-review").textContent).toContain(
-      "Google is still verifying Switch's app, so its sign-in page will say Google hasn't verified this app.",
+      "Google will warn that this app isn't verified",
     );
     const general = screen.getByRole("heading", { name: "General" }).closest("section") as HTMLElement;
     expect(within(general).getByText("Sign in at Google, through Switch's app")).toBeTruthy();

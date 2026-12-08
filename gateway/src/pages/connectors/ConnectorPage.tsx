@@ -3,11 +3,12 @@ import { CircularProgress } from "@mui/material";
 import {
   ConnectorGeneral,
   ConnectorNotice,
+  AppInReviewNotice,
   ConnectorProfileHeader,
   Fact,
 } from "@switch-console/chat-ui/components/connector-profile";
 import { ConnectorReach, reachSummary } from "@switch-console/chat-ui/components/github-repositories";
-import { FIX_LABEL, appInReviewNote } from "@switch-console/chat-ui/contracts/connectors";
+import { FIX_LABEL } from "@switch-console/chat-ui/contracts/connectors";
 import { SHARED_UI_CLASS } from "@switch-console/chat-ui/model/scope";
 import { Alert, AlertAction, AlertDescription } from "@switch-console/chat-ui/primitives/alert";
 import { Badge } from "@switch-console/chat-ui/primitives/badge";
@@ -456,7 +457,7 @@ export default function ConnectorPage() {
   // Said wherever the next step is signing in through the server's app.
   const inReview =
     connection.app_in_review === true && way === "web" && (!connected || broken !== null)
-      ? appInReviewNote(connection.publisher ?? connection.name)
+      ? (connection.publisher ?? connection.name)
       : null;
   const dismissable = (variant: "destructive" | "info", text: ReactNode, onClose: () => void) => (
     <Alert variant={variant}>
@@ -576,11 +577,7 @@ export default function ConnectorPage() {
           )}
         </ConnectorNotice>
       )}
-      {inReview && (
-        <Alert variant="info" data-testid="app-in-review">
-          <AlertDescription>{inReview}</AlertDescription>
-        </Alert>
-      )}
+      {inReview && <AppInReviewNotice vendor={inReview} />}
       {error && (
         <Alert variant="destructive">
           <AlertDescription>{error}</AlertDescription>
