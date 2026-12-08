@@ -40,6 +40,7 @@ import { useState } from "react";
 import { useNavigate } from "react-router";
 import { useAuth } from "../../data/AuthContext";
 import { loadAgents, loadRooms } from "../../data/api";
+import { ROOMS_LIST_PATH } from "../rooms/roomsListPath";
 import { callGateway, webFailures } from "./webChatClient";
 
 export const webRoomSettingsClient = createRoomSettingsClient({ call: callGateway });
@@ -255,7 +256,7 @@ const FullRoomConfiguration = observer(function FullRoomConfiguration({
           onDeleted={() => {
             void chatHost.chats.refreshSummaries();
             void queryClient.invalidateQueries({ queryKey: ["chat-rooms"] });
-            navigate("/chats?tab=rooms");
+            navigate(ROOMS_LIST_PATH);
           }}
         />
       )}

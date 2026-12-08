@@ -5,6 +5,9 @@ const showModal = vi.hoisted(() => vi.fn());
 const toastError = vi.hoisted(() => vi.fn());
 const list = vi.hoisted(() => vi.fn());
 const administers = vi.hoisted(() => vi.fn(() => true));
+const suggestRule = vi.hoisted(() => vi.fn());
+const openServerPage = vi.hoisted(() => vi.fn(async () => {}));
+const servesWebGateway = vi.hoisted(() => vi.fn(() => true));
 const servers = vi.hoisted(() => ({
   activeServerId: 'srv-1' as string | null,
   servers: [
@@ -23,11 +26,19 @@ const servers = vi.hoisted(() => ({
 }));
 
 vi.mock('sonner', () => ({ toast: { error: toastError } }));
-// A method that needs its store, as the real one does: called detached, it throws.
+// Methods that need their store, as the real ones do: called detached, they throw.
+// `tryNavigate` moves the window as `navigate` does, and answers what the leave
+// guard did: `went` false is the person staying where they were.
 const navigation = vi.hoisted(() => ({
+  went: true,
   navigate(this: unknown, ...args: unknown[]) {
     if (this !== navigation) throw new Error('navigate was called without its store');
     navigate(...args);
+  },
+  tryNavigate(this: unknown, ...args: unknown[]) {
+    if (this !== navigation) throw new Error('tryNavigate was called without its store');
+    navigate(...args);
+    return Promise.resolve(navigation.went);
   },
 }));
 vi.mock('@renderer/lib/stores/app-state', () => ({ appState: { navigation } }));
@@ -39,6 +50,9 @@ vi.mock('@renderer/features/switch-servers/switch-servers-store', () => ({
 vi.mock('@renderer/features/switch-servers/workspace-admin', () => ({
   administersWorkspaceInScope: administers,
 }));
+vi.mock('@renderer/features/managed-agents/rule-suggestions', () => ({ suggestRule }));
+vi.mock('@renderer/features/switch-servers/open-server-page', () => ({ openServerPage }));
+vi.mock('@renderer/features/switch-servers/server-gateway', () => ({ servesWebGateway }));
 const WORKSPACES = [
   { id: 'ws-1', serverId: 'srv-1', name: 'Home', tenantId: 't-1' as string | null },
   { id: 'ws-2', serverId: 'srv-1', name: 'Sales', tenantId: 't-2' as string | null },
@@ -47,6 +61,8 @@ const workspaces = vi.hoisted(() => ({
   activeId: 'ws-1' as string | null,
   list: [] as { id: string; serverId: string; name: string; tenantId: string | null }[],
   idOnServerInScope: () => 'ws-1',
+  onServerInScope: (serverId: string) =>
+    workspaces.list.find((w) => w.serverId === serverId && w.id === workspaces.activeId) ?? null,
   onServer: (serverId: string) => workspaces.list.filter((w) => w.serverId === serverId),
   refresh: vi.fn(async () => {}),
   setActive: vi.fn(async (id: string) => {
@@ -61,6 +77,7 @@ const { openConsoleLink } = await import('./open-console-link');
 
 beforeEach(() => {
   vi.clearAllMocks();
+  navigation.went = true;
   servers.activeServerId = 'srv-1';
   workspaces.activeId = 'ws-1';
   workspaces.list = WORKSPACES.map((w) => ({ ...w }));
@@ -220,11 +237,100 @@ describe('openConsoleLink', () => {
     });
   });
 
-  it('says so for an agent that has no page here', async () => {
+  it("offers an agent Console doesn't manage on the web dashboard, on the section named", async () => {
     list.mockResolvedValueOnce([]);
+    await openConsoleLink('switchdash://open/agent/someone-elses?tab=connections');
+    expect(navigate).not.toHaveBeenCalled();
+    const [title, options] = toastError.mock.calls[0] as [
+      string,
+      { action: { label: string; onClick(): void } },
+    ];
+    expect(title).toBe('That agent has no page in Switch Console');
+    expect(options.action.label).toBe('Open on the web dashboard');
+    options.action.onClick();
+    expect(openServerPage).toHaveBeenCalledWith(
+      'srv-1',
+      'http://localhost:8000/agents/someone-elses?workspace=t-1&section=connectors'
+    );
+  });
+
+  it('says there is no page for an agent where the server has no web dashboard', async () => {
+    list.mockResolvedValueOnce(null);
+    servesWebGateway.mockReturnValueOnce(false);
     await openConsoleLink('switchdash://open/agent/someone-elses');
     expect(navigate).not.toHaveBeenCalled();
-    expect(toastError).toHaveBeenCalled();
+    expect(toastError).toHaveBeenCalledWith('Could not open that agent', {
+      description: expect.stringMatching(/no web dashboard/),
+    });
+  });
+
+  it('says the agents could not be read, rather than that the agent is not yours', async () => {
+    list.mockRejectedValueOnce(new Error('The server did not answer.'));
+    await openConsoleLink('switchdash://open/agent/a-1?tab=settings');
+    expect(navigate).not.toHaveBeenCalled();
+    expect(toastError).toHaveBeenCalledWith('Could not open that agent', {
+      description: expect.stringContaining('The server did not answer.'),
+    });
+  });
+
+  it("opens an agent's settings with the rule a link suggests waiting there", async () => {
+    list.mockResolvedValueOnce([{ agentId: 'a-1', name: 'reviewer' }]);
+    await openConsoleLink(
+      'switchdash://open/agent-rule/a-1?allow_username=sam&allow_agent=b-2&in_room=r-1'
+    );
+    expect(suggestRule).toHaveBeenCalledWith(
+      'srv-1',
+      'a-1',
+      {
+        users: [],
+        usernames: ['sam'],
+        agents: ['b-2'],
+        rooms: ['r-1'],
+        anyone: false,
+        roomGroups: [],
+      },
+      navigation
+    );
+    expect(navigate).toHaveBeenCalledWith('managedAgent', {
+      serverId: 'srv-1',
+      agentId: 'a-1',
+      name: 'reviewer',
+      section: 'settings',
+    });
+  });
+
+  it('leaves no suggested rule behind when the person stays at the prompt about unsaved changes', async () => {
+    list.mockResolvedValueOnce([{ agentId: 'a-1', name: 'reviewer' }]);
+    navigation.went = false;
+    await openConsoleLink('switchdash://open/agent-rule/a-1?allow_username=sam');
+    expect(navigate).toHaveBeenCalledWith('managedAgent', {
+      serverId: 'srv-1',
+      agentId: 'a-1',
+      name: 'reviewer',
+      section: 'settings',
+    });
+    expect(suggestRule).not.toHaveBeenCalled();
+  });
+
+  it('offers a suggested rule for an agent Console does not manage on the web dashboard', async () => {
+    list.mockResolvedValueOnce([]);
+    await openConsoleLink('switchdash://open/agent-rule/a-9?allow_user=u-1&allow_user=u-2');
+    expect(suggestRule).not.toHaveBeenCalled();
+    const [, options] = toastError.mock.calls[0] as [string, { action: { onClick(): void } }];
+    options.action.onClick();
+    expect(openServerPage).toHaveBeenCalledWith(
+      'srv-1',
+      'http://localhost:8000/agents/a-9?workspace=t-1&section=settings&allow_user=u-1&allow_user=u-2'
+    );
+  });
+
+  it('opens nothing for a suggested rule that names nobody', async () => {
+    await openConsoleLink('switchdash://open/agent-rule/a-1?in_room=r-1');
+    expect(list).not.toHaveBeenCalled();
+    expect(navigate).not.toHaveBeenCalled();
+    expect(toastError).toHaveBeenCalledWith('Could not open that link', {
+      description: 'This link suggests letting nobody talk to the agent.',
+    });
   });
 
   it("opens switch-buddy's own page on the tab the link names", async () => {

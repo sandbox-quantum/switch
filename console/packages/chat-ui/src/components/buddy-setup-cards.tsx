@@ -3,20 +3,24 @@ import { ArrowRight, CheckCircle2 } from 'lucide-react';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
 import type { ChatSummary } from '../contracts/chats';
 import {
+  BUDDY_PLATFORMS,
   type BuddyPlatform,
   type BuddyRefusal,
   type BuddyResume,
   type BuddySetupStep,
+  type BuddyTiles,
   buddyHandedOffPlatform,
   buddyHandoffRequestId,
   buddyPlatform,
   buddyRestartedHandoffRequestId,
   buddyResumeBridges,
   buddySetupStep,
+  buddyTiles,
   type LinkedIdentity,
   type RemoteBridge,
 } from '../model/buddy-setup-step';
 import { cn } from '../model/cn';
+import { wordList } from '../model/word-list';
 import { Button } from '../primitives/button';
 import {
   Dialog,
@@ -38,6 +42,12 @@ import { Spinner } from '../primitives/spinner';
 export type BuddySetupServices<B extends RemoteBridge = RemoteBridge> = {
   /** Keys the cards' cached reads, so two workspaces never share them. */
   scope: string;
+  /**
+   * Whether the person may connect a chat app to the workspace, as the server
+   * decides it: an admin of it, or the operator running the server. Anyone
+   * else is offered only the apps already connected.
+   */
+  canConnect: boolean;
   /** The workspace's chat-app connections; `refetch` reads them again. */
   useBridges: () => {
     data: B[] | null;
@@ -84,6 +94,8 @@ export type BuddySetupServices<B extends RemoteBridge = RemoteBridge> = {
   onStay: () => void;
   /** A chat app's icon, drawn as the app draws it. */
   bridgeIcon: (bridgeType: string, size: number) => ReactNode;
+  /** A chat app's name, as the app names it, for one with no setup tile (Mattermost). */
+  platformLabel: (bridgeType: string) => string;
   /** Beside the heading: what a messaging app is, where the app explains it. */
   info: ReactNode;
   /** The command to invite the buddy into a chat on `bridge`, ready to copy. */
@@ -172,10 +184,17 @@ export function BuddySetupCards<B extends RemoteBridge>({
   services,
   agentId,
   agentName,
+  openOnBridgeId,
 }: {
   services: BuddySetupServices<B>;
   agentId: string;
   agentName: string;
+  /**
+   * A connection the person just linked their account on elsewhere and came
+   * back from: in `dialog` mode the walk-through opens on it once the link
+   * shows, as it would have had they linked in place. Null for none.
+   */
+  openOnBridgeId: string | null;
 }) {
   const queryClient = useQueryClient();
   const [picked, setPicked] = useState<BuddyPlatform | null>(null);
@@ -226,7 +245,9 @@ export function BuddySetupCards<B extends RemoteBridge>({
   // With nothing picked, open on the app a hand-off was already made in, once every app has answered.
   const handedOff = buddyHandedOffPlatform(resumeBridges, resumes);
   const waiting = picked === null && handedOff === undefined;
-  const platform = waiting ? null : buddyPlatform(picked ?? handedOff ?? null, bridgesQuery.data);
+  const platform = waiting
+    ? null
+    : buddyPlatform(picked ?? handedOff ?? null, bridgesQuery.data, services.canConnect);
   const label = platform ? PLATFORM_NAMES[platform] : '';
   const failed = bridgesQuery.isError || ids.error != null;
   const step: BuddySetupStep<B> =
@@ -239,7 +260,10 @@ export function BuddySetupCards<B extends RemoteBridge>({
           resumes,
           chosenBridgeId,
           failed,
+          canConnect: services.canConnect,
         });
+  // Null until the connections are read: an unread list is never "nothing connected".
+  const tiles = bridgesQuery.data ? buddyTiles(bridgesQuery.data, services.canConnect) : null;
   // Every connected one of the app is a choice, linked or not; the cards follow the one chosen.
   const connectedBridges = (bridgesQuery.data ?? []).filter(
     (bridge) => bridge.type === platform && bridge.status === 'active'
@@ -271,6 +295,8 @@ export function BuddySetupCards<B extends RemoteBridge>({
     linked: (ids.identities ?? []).some((identity) => identity.bridgeId === checklistBridge?.id),
     channelRoomId: doneRoomId,
   });
+  // Someone who may not connect an app can only move to another one already connected.
+  const anotherConnected = tiles !== null && tiles.connected.some((app) => app !== platform);
   const settled =
     !connectAnother &&
     ((checklistBridge !== null && talking.inGroup) || (doneRoomId !== null && talking.inChannel));
@@ -303,6 +329,19 @@ export function BuddySetupCards<B extends RemoteBridge>({
   };
 
   const walk = (app: BuddyPlatform) => setWalking(app);
+  const openedOn = useRef<string | null>(null);
+  useEffect(() => {
+    if (openOnBridgeId === null || openedOn.current === openOnBridgeId) return;
+    if (services.steps.kind !== 'dialog') return;
+    const bridge = bridgesQuery.data?.find((each) => each.id === openOnBridgeId);
+    if (!bridge || !BUDDY_PLATFORMS.includes(bridge.type as BuddyPlatform)) return;
+    if (!ids.identities?.some((identity) => identity.bridgeId === bridge.id)) return;
+    openedOn.current = openOnBridgeId;
+    const app = bridge.type as BuddyPlatform;
+    setPicked(app);
+    setChosenBridgeId(bridge.id);
+    setWalking(app);
+  }, [openOnBridgeId, services.steps.kind, bridgesQuery.data, ids.identities]);
   const openLink = (bridge: B) => {
     if (services.steps.kind === 'dialog') walk(bridge.type as BuddyPlatform);
     else services.steps.linkAccount(bridge);
@@ -324,6 +363,7 @@ export function BuddySetupCards<B extends RemoteBridge>({
     }
   };
 
+  // First in each of the layouts below, so it stays mounted as they change.
   const walkThrough =
     services.steps.kind === 'dialog' && walking !== null && walking === platform ? (
       <Dialog
@@ -371,16 +411,38 @@ export function BuddySetupCards<B extends RemoteBridge>({
   const pressed = (app: BuddyPlatform) =>
     platform === app && (picked !== null || (step.kind !== 'loading' && step.kind !== 'unknown'));
 
-  if (settled)
+  // Before anything is picked, the picker waits for the reads, so a channel
+  // already made never shows it on the way.
+  if (picked === null && !connectAnother && (step.kind === 'loading' || step.kind === 'resuming'))
     return (
       <div className="mt-4 flex flex-col gap-3" data-testid="buddy-setup-cards">
+        {walkThrough}
+        <StatusRow>
+          <Spinner size="sm" />
+          {step.kind === 'resuming' ? 'Finishing setup…' : 'Checking your messaging apps…'}
+        </StatusRow>
+      </div>
+    );
+
+  // The channel made, or talking to the buddy there: the picker and cards
+  // fold into one line, and open again for connecting another app.
+  if (settled || (doneRoomId !== null && !connectAnother))
+    return (
+      <div className="mt-4 flex flex-col gap-3" data-testid="buddy-setup-cards">
+        {walkThrough}
         <StatusRow>
           <CheckCircle2 className="size-4 shrink-0 text-foreground-success" />
-          <span className="min-w-0 flex-1">
-            <span className="font-semibold">{label} is set up.</span> You’re talking to {agentName}{' '}
-            there.
-          </span>
-          {doneRoomId && channelUrl && (
+          {settled ? (
+            <span className="min-w-0 flex-1">
+              <span className="font-semibold">{label} is set up.</span> You’re talking to{' '}
+              {agentName} there.
+            </span>
+          ) : (
+            <span className="min-w-0 flex-1 truncate text-foreground-success">
+              {roomQuery.data?.channelName ?? `Private ${label} channel`} ready
+            </span>
+          )}
+          {doneRoomId && channelUrl ? (
             <OpenChannel
               size="sm"
               label={label}
@@ -391,66 +453,103 @@ export function BuddySetupCards<B extends RemoteBridge>({
               }}
               onOpenInBrowser={() => told('opened_app')}
             />
+          ) : doneRoomId && !settled ? (
+            <span className="text-foreground-muted">
+              {roomQuery.isPending
+                ? `Looking up the ${label} channel…`
+                : `Couldn’t get a link to the ${label} channel. Find it in ${label}.`}
+            </span>
+          ) : null}
+          {(services.canConnect || anotherConnected) && (
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                told('connect_another');
+                setConnectAnother(true);
+                setPicked(null);
+              }}
+            >
+              {services.canConnect ? 'Connect another app' : 'Use another app'}
+            </Button>
           )}
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={() => {
-              told('connect_another');
-              setConnectAnother(true);
-              setPicked(null);
-            }}
-          >
-            Connect another app
-          </Button>
         </StatusRow>
+        {doneRoomId && !settled && (
+          <div className="self-start rounded-full border bg-background-1 px-3 py-1 text-sm text-foreground-muted">
+            💡 <span className="font-semibold text-foreground">Private channel</span> — only you and{' '}
+            {agentName} can see it. Just reply, no @ needed.
+          </div>
+        )}
         {doneRoomId && roomQuery.data?.createdAt && services.createdSince(roomQuery.data.createdAt)}
-        {walkThrough}
       </div>
     );
 
+  const tile = (app: BuddyPlatform) => (
+    <button
+      key={app}
+      type="button"
+      aria-pressed={pressed(app)}
+      onClick={() => {
+        services.report?.('platform_chosen', step.kind, app);
+        setPicked(app);
+      }}
+      className={cn(
+        TILE_CLASS,
+        pressed(app) && 'border-foreground/40 shadow-sm ring-1 ring-foreground/20'
+      )}
+    >
+      {services.bridgeIcon(app, 28)}
+      <TileText name={TILES[app].name} subtitle={TILES[app].subtitle} />
+    </button>
+  );
+  // The apps connected come first, beside staying here; the rest follow on a
+  // row of their own, or make the first row when none is connected yet.
+  const firstRow =
+    tiles === null ? [] : tiles.connected.length > 0 ? tiles.connected : tiles.toConnect;
+  const secondRow = tiles !== null && tiles.connected.length > 0 ? tiles.toConnect : [];
+  const tilesNote =
+    tiles === null
+      ? null
+      : nothingOnTiles(tiles, services.canConnect, agentName, services.platformLabel);
+
   return (
     <div className="@container mt-4 flex flex-col gap-3" data-testid="buddy-setup-cards">
+      {walkThrough}
       <div className="flex items-center gap-2 font-semibold">
         Where does your team chat?
         {services.info}
       </div>
-      <div className="grid grid-cols-2 gap-3 @md:grid-cols-3 @2xl:grid-cols-5">
-        {TILES.map((app) => (
+      {(tiles !== null || bridgesQuery.isError) && (
+        <div className={TILE_GRID_CLASS}>
+          {firstRow.map(tile)}
           <button
-            key={app.bridgeType}
             type="button"
-            aria-pressed={pressed(app.bridgeType)}
             onClick={() => {
-              services.report?.('platform_chosen', step.kind, app.bridgeType);
-              setPicked(app.bridgeType);
+              told('stayed_in_switch');
+              services.onStay();
             }}
-            className={cn(
-              TILE_CLASS,
-              pressed(app.bridgeType) && 'border-foreground/40 shadow-sm ring-1 ring-foreground/20'
-            )}
+            className={TILE_CLASS}
           >
-            {services.bridgeIcon(app.bridgeType, 28)}
-            <TileText name={app.name} subtitle={app.subtitle} />
+            {services.stay.icon}
+            <TileText
+              name={services.stay.name}
+              subtitle={services.canConnect ? 'Connect an app later' : 'Use an app later'}
+            />
           </button>
-        ))}
-        <button
-          type="button"
-          onClick={() => {
-            told('stayed_in_switch');
-            services.onStay();
-          }}
-          className={TILE_CLASS}
-        >
-          {services.stay.icon}
-          <TileText name={services.stay.name} subtitle="Connect an app later" />
-        </button>
-      </div>
+        </div>
+      )}
+      {secondRow.length > 0 && (
+        <>
+          <div className="text-sm text-foreground-muted">Or connect another app</div>
+          <div className={TILE_GRID_CLASS}>{secondRow.map(tile)}</div>
+        </>
+      )}
+      {tilesNote && <p className="text-sm text-foreground-muted">{tilesNote}</p>}
 
-      {platform && step.kind === 'loading' && (
+      {step.kind === 'loading' && (
         <StatusRow>
           <Spinner size="sm" />
-          Checking {label}…
+          Checking {label || 'your messaging apps'}…
         </StatusRow>
       )}
 
@@ -728,7 +827,6 @@ export function BuddySetupCards<B extends RemoteBridge>({
           {roomQuery.data?.createdAt && services.createdSince(roomQuery.data.createdAt)}
         </>
       )}
-      {walkThrough}
     </div>
   );
 }
@@ -769,15 +867,54 @@ const PLATFORM_NAMES: Record<BuddyPlatform, string> = {
   telegram: 'Telegram',
 };
 
+/**
+ * What the tiles leave unsaid when none of them is an app connected and
+ * working: for someone who may not connect one, why, and who can change it;
+ * for anyone, that an app with no tile (Mattermost) is connected all the
+ * same. Null when there is nothing to add, as for an admin with nothing
+ * connected, whose tiles are every app to connect.
+ */
+function nothingOnTiles(
+  tiles: BuddyTiles,
+  canConnect: boolean,
+  agentName: string,
+  platformLabel: (bridgeType: string) => string
+): string | null {
+  if (tiles.connected.length > 0) return null;
+  if (!canConnect && tiles.inactive.length > 0) {
+    const names = wordList(
+      tiles.inactive.map((app) => PLATFORM_NAMES[app]),
+      'and'
+    );
+    return tiles.inactive.length === 1
+      ? `${names} is connected to this workspace but isn’t working right now. Ask a workspace admin to check it.`
+      : `${names} are connected to this workspace but aren’t working right now. Ask a workspace admin to check them.`;
+  }
+  if (tiles.outsideSetup.length > 0) {
+    const names = wordList(tiles.outsideSetup.map(platformLabel), 'and');
+    const covered = wordList(
+      BUDDY_PLATFORMS.map((app) => PLATFORM_NAMES[app]),
+      'and'
+    );
+    const connected = `${names} ${tiles.outsideSetup.length === 1 ? 'is' : 'are'} connected to this workspace, but ${agentName}’s setup here covers ${covered}.`;
+    return canConnect ? connected : `${connected} Ask a workspace admin to connect one of those.`;
+  }
+  return canConnect
+    ? null
+    : 'No messaging app is connected to this workspace yet. Ask a workspace admin to connect one.';
+}
+
 const TILE_CLASS =
   'flex flex-col items-start gap-3 rounded-lg border bg-background p-3 text-left transition-colors hover:bg-background-1 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none';
 
-const TILES = [
-  { bridgeType: 'slack', name: 'Slack', subtitle: 'Channels & DMs' },
-  { bridgeType: 'teams', name: 'Microsoft Teams', subtitle: 'Teams & chats' },
-  { bridgeType: 'discord', name: 'Discord', subtitle: 'Servers & channels' },
-  { bridgeType: 'telegram', name: 'Telegram', subtitle: 'Groups & chats' },
-] as const;
+const TILE_GRID_CLASS = 'grid grid-cols-2 gap-3 @md:grid-cols-3 @2xl:grid-cols-5';
+
+const TILES: Record<BuddyPlatform, { name: string; subtitle: string }> = {
+  slack: { name: 'Slack', subtitle: 'Channels & DMs' },
+  teams: { name: 'Microsoft Teams', subtitle: 'Teams & chats' },
+  discord: { name: 'Discord', subtitle: 'Servers & channels' },
+  telegram: { name: 'Telegram', subtitle: 'Groups & chats' },
+};
 
 /** Which of the app's connections, when there is more than one to choose from. */
 function BridgeChoice({

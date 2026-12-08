@@ -10,9 +10,9 @@ export const SWITCH_CLOUD_NAME = 'Switch Cloud';
  * The Cloud row is registered under {@link SWITCH_CLOUD_NAME}, but which
  * server is the Cloud is decided by address when it is drawn. Once the Cloud
  * is somewhere else — a newer build, a launch without `SWITCH_CLOUD_URL` —
- * the old row is an ordinary server, and calling it "Switch Cloud" would
- * claim otherwise and sit beside the new row that adding the Cloud again
- * makes. It is shown with its own address instead. Nothing is renamed: the
+ * the old row is an ordinary server, and calling it "Switch Cloud" in any
+ * form would put a second Switch Cloud beside the real one. It is shown
+ * under its own address instead. Nothing is renamed: the
  * stored name comes back if the Cloud does, and a build that names no Cloud
  * has nothing to tell the row apart from, so the name stands.
  */
@@ -22,7 +22,7 @@ export function shownServerName(
 ): string {
   if (server.managed || cloudUrl === null || server.name !== SWITCH_CLOUD_NAME) return server.name;
   if (sameApiEndpoint(cloudUrl, server.url)) return server.name;
-  return `${SWITCH_CLOUD_NAME} (${urlHost(server.url)})`;
+  return urlHost(server.url);
 }
 
 /**

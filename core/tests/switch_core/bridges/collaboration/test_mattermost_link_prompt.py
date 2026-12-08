@@ -35,8 +35,8 @@ from .test_mattermost_sdk_only import _posts
 DM = "dm-bot-admin-user-abc"
 PROMPT = DirectPrompt(
     text=(
-        "**Ada** (ada@example.com) is linking this Mattermost account to their "
-        "Switch account.\n\nTap the number Switch is showing you to finish."
+        "Someone is linking this Mattermost account to a Switch account.\n\n"
+        "Tap the number Switch is showing you to finish, or **Not me**."
     ),
     token="lnk.prompt-token",
     labels=("12", "47", "83", "Not me"),

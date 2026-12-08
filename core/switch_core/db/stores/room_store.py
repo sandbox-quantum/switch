@@ -1514,6 +1514,18 @@ class RoomStore:
             room.admin_mode = admin_mode
         if read_visibility is not None:
             room.read_visibility = read_visibility
+            if (
+                room.bridge_id is None
+                and room.external_channel_id is None
+                and room.channel_type in ("channel_public", "channel_private")
+                and "chat_operation_id" not in (room.metadata_ or {})
+                and "retired_bridge" not in (room.metadata_ or {})
+            ):
+                room.channel_type = (
+                    "channel_public"
+                    if read_visibility == "public"
+                    else "channel_private"
+                )
         await session.flush()
 
     async def set_platform_name(

@@ -14,12 +14,13 @@ import { log } from '@main/lib/logger';
 import { registerServerPageLinkHandlers } from '@main/utils/externalLinks';
 import {
   dashboardOrigin,
+  type SignInViewBounds,
   type SignupResult,
   type SwitchServer,
   type SwitchUser,
 } from '@shared/core/switch-servers/switch-servers';
 import type { BrowserHandOff } from './authkit-navigation';
-import { authKitWindowPage, type SignInPage } from './authkit-window';
+import { authKitViewPage, type SignInPage } from './authkit-view';
 import { CLIENT_HEADERS } from './client-header';
 import { consoleIdentityHeaders } from './console-identity';
 import { describeNetworkFailure } from './network-failure';
@@ -481,14 +482,18 @@ async function signInWithStoredPassword(server: SwitchServer): Promise<string | 
  * Where a browser sign-in is done:
  * - `browser`: the system browser, handed back to this computer
  *   (`oidcBrowserLogin`), on a server that can hand one back;
- * - `authKitWindow`: WorkOS AuthKit's hosted page in a window of Console's own,
- *   handed back the same way, any identity provider picked there going on in
- *   the system browser (`authKitWindowLogin`), on a server signing in through
- *   AuthKit;
+ * - `authKitView`: WorkOS AuthKit's hosted page on the app's own sign-in page,
+ *   over the place that page keeps for it, handed back the same way; an
+ *   identity provider picked there goes on in the system browser
+ *   (`authKitViewLogin`), and `movedToBrowser` is told when it does. On a
+ *   server signing in through AuthKit;
  * - `window`: a window of Console's own reading the session cookie the server
  *   sets (`oidcWindowLogin`), on a server predating the hand-back.
  */
-export type OidcSignInPlace = 'browser' | 'authKitWindow' | 'window';
+export type OidcSignInPlace =
+  | 'browser'
+  | 'window'
+  | { authKitView: SignInViewBounds; movedToBrowser: () => void };
 
 /**
  * OIDC login: the gateway is the OIDC client, so we ride its server-mediated
@@ -509,7 +514,7 @@ export async function oidcLogin(
     });
   });
   if (place === 'window') return oidcWindowLogin(server, provider);
-  if (place === 'authKitWindow') return authKitWindowLogin(server);
+  if (place !== 'browser') return authKitViewLogin(server, place.authKitView, place.movedToBrowser);
   return oidcBrowserLogin(server, provider === null ? {} : { provider }, systemBrowser);
 }
 
@@ -520,17 +525,21 @@ const systemBrowser: SignInPage = {
 };
 
 /**
- * WorkOS AuthKit's hosted sign-in in a window of Console's own
- * (`authKitWindowPage`), handed back to this computer as the browser's is.
+ * WorkOS AuthKit's hosted sign-in on the app's own sign-in page
+ * (`authKitViewPage`), handed back to this computer as the browser's is.
  *
  * Someone who picks Google, GitHub, Microsoft or their organization's own
  * sign-in there is sent to the system browser instead, where those providers
- * let them sign in: the window's sign-in is given up and a new one starts,
+ * let them sign in: the page's sign-in is given up and a new one starts,
  * straight to the provider when WorkOS has a name for it, or on AuthKit's page
- * from the address they typed when the page passed it on. The window's own
+ * from the address they typed when the page passed it on. The page's own
  * half-done sign-in is not carried over, which WorkOS would refuse.
  */
-async function authKitWindowLogin(server: SwitchServer): Promise<Result<true, LoginError>> {
+async function authKitViewLogin(
+  server: SwitchServer,
+  bounds: SignInViewBounds,
+  movedToBrowser: () => void
+): Promise<Result<true, LoginError>> {
   const handedOff: { to: BrowserHandOff | null } = { to: null };
   const serverOrigins = [originOf(server.url), originOf(dashboardOrigin(server))].filter(
     (origin): origin is string => origin !== null
@@ -538,12 +547,13 @@ async function authKitWindowLogin(server: SwitchServer): Promise<Result<true, Lo
   const result = await oidcBrowserLogin(
     server,
     {},
-    authKitWindowPage(server, serverOrigins, (handOff) => {
+    authKitViewPage(server, serverOrigins, bounds, (handOff) => {
       handedOff.to = handOff;
     })
   );
   const handOff = handedOff.to;
   if (handOff === null) return result;
+  movedToBrowser();
   const start: Record<string, string> =
     handOff.provider !== null
       ? { authkit_provider: handOff.provider }

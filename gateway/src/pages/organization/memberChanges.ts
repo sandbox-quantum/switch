@@ -2,20 +2,28 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useAuth } from "../../data/AuthContext";
 import {
   type OrganizationRole,
+  type OwnedBelongings,
   needsOrganizationSignIn,
   organizationToSignInTo,
+  ownedRefusal,
   removeOrganizationMember,
   signInAfterAccessEnded,
   updateOrganizationRole,
 } from "../../data/api";
 import { signInThenMake, takeKeptChange } from "./afterSignIn";
 
-export type MemberChange = { userId: string; role: OrganizationRole } | { userId: string; remove: true };
+/** `deleteOwned`: the admin has seen what the person owns and asked for their
+ * agents, devices and cloud boxes to be deleted with the removal. */
+export type MemberChange =
+  | { userId: string; role: OrganizationRole }
+  | { userId: string; remove: true; deleteOwned: boolean };
+/** A removal refused because the person owns agents, with what they own. */
+export type OwnedRemoval = { change: MemberChange & { remove: true }; owned: OwnedBelongings };
 const PENDING_CHANGE_KEY = "switch.pendingOrganizationMemberChange";
 
 function make(change: MemberChange): Promise<{ warning: string | null }> {
   return "remove" in change
-    ? removeOrganizationMember(change.userId)
+    ? removeOrganizationMember(change.userId, change.deleteOwned === true)
     : updateOrganizationRole(change.userId, change.role);
 }
 
@@ -49,6 +57,9 @@ export function useMemberChanges({
   // that sign-in is to.
   const [toFinish, setToFinish] = useState<MemberChange | null>(null);
   const [finishSigningInTo, setFinishSigningInTo] = useState<string | null>(null);
+  // A removal refused because the person owns agents, for the admin to
+  // confirm again knowing what goes with them.
+  const [ownedRemoval, setOwnedRemoval] = useState<OwnedRemoval | null>(null);
   const { refresh } = useAuth();
 
   const act = useCallback(
@@ -58,7 +69,9 @@ export function useMemberChanges({
       setActionWarning(null);
       setToFinish(null);
       try {
-        const { warning } = await make(change);
+        // Cleared once the change settles, so the confirmation that asked
+        // again stays open, busy, until then.
+        const { warning } = await make(change).finally(() => setOwnedRemoval(null));
         setActionWarning(warning);
         onChanged();
         if (change.userId === selfId) {
@@ -70,6 +83,11 @@ export function useMemberChanges({
         }
         await reload();
       } catch (err) {
+        const owned = "remove" in change && !change.deleteOwned ? ownedRefusal(err) : null;
+        if (owned !== null && "remove" in change) {
+          setOwnedRemoval({ change, owned });
+          return;
+        }
         // Once only: a change made again after the sign-in that still asks
         // for one is shown as the failure it is, not sent round again.
         if (needsOrganizationSignIn(err) && !replayed && !asOperator) {
@@ -101,6 +119,8 @@ export function useMemberChanges({
     busy,
     actionError,
     actionWarning,
+    ownedRemoval,
+    dismissOwnedRemoval: () => setOwnedRemoval(null),
     toFinish,
     /** Send the admin to sign in, then finish the change on coming back. */
     finish: () =>

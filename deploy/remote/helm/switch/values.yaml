@@ -278,7 +278,7 @@ switchCore:
   # them. The "hosted_agents" flag is what offers them in Switch Console.
   hostedLaunchCapacity: 0
   hostedDiskRetentionDays: 7
-  hostedIdleStopMinutes: 30
+  hostedIdleStopMinutes: 120
   # No longer read: switch-core runs hosted agents (a box per person on a
   # shared cluster) only when the hosted controller config carries the box
   # operator's provisioner_token. Kept so values that set it still render.
@@ -288,6 +288,15 @@ switchCore:
   # and 50).
   hostedProvisionsPerMinute: ""
   hostedBoxCeiling: ""
+  # The box image update rolling out, when it isn't the default: boxes
+  # behind the operator's target take it at their first 5-minute quiet spell,
+  # and are made to within 2 days (`low`). Set for one image only:
+  #   {image: "<registry>/box@sha256:<digest>", urgency: critical|high|low,
+  #    published_at: "<ISO 8601 with a zone>"}
+  # `critical` makes every box take it at once (a running turn is cut off
+  # after 15 minutes), `high` within 4 hours. Ignored once the operator's
+  # target is another image. Empty: the operator's target, as `low`.
+  hostedBoxUpdate: {}
   # Passed only with hostedControllerSecret set. The warm pool: how
   # many boxes wait, made ahead, for the next person's first start (0-50).
   # 0 by default, so a server sets its pool on purpose.
@@ -704,15 +713,16 @@ switchCore:
   # people must reconnect. An unknown service or profile stops switch-core at
   # startup. Empty: full scopes.
   serviceAccessProfiles: {}
-  # Where a connector's sign-ins come back, for one that can come back either
-  # way (Atlassian, Datadog, Linear) (SERVICE_SIGN_IN_REDIRECT), e.g.
+  # Where a connector's sign-ins from Switch Console come back, for one that
+  # can come back either way (SERVICE_SIGN_IN_REDIRECT), e.g.
   # {"atlassian": "core"}. Unset, it comes back the first way the service's
-  # entry lists: "loopback" for Atlassian and Datadog, "core" for Linear where
+  # entry lists: "loopback" for Atlassian, Datadog, Notion, Sentry and the
+  # other connectors Console signed in alone before, "core" for Linear where
   # GATEWAY_PUBLIC_URL is set. "loopback" is Switch Console on the person's
   # computer; "core" is <GATEWAY_PUBLIC_URL>/gateway/service-connections/<service>/flows/callback,
-  # which an Atlassian or Datadog admin must allow-list first. Changing it registers a new
-  # client at the vendor, so everyone reconnects that service once. A service
-  # or way the catalog does not list stops switch-core at startup. Restart all
+  # which an Atlassian, Pendo or Datadog admin must allow first. Sign-ins
+  # started in the dashboard always come back to "core". A service or way the
+  # catalog does not list stops switch-core at startup. Restart all
   # replicas together to change it. With more than one replica, a chart
   # upgrade is a rolling update, so upgrade with replicaCount 0, then upgrade
   # again with your count; otherwise people may have to reconnect more than
@@ -724,7 +734,9 @@ switchCore:
   # offered, and a connection made with one while this was on must be
   # reconnected another way. A never-expiring key can only be revoked at the
   # vendor: disconnecting it or removing a grant forgets it in Switch but
-  # leaves it working.
+  # leaves it working. It also decides whether connectors that take only such
+  # keys (Marketo's client ID and secret) can be connected at all. true allows
+  # them for every connector; a list of connectors ([marketo]) only for those.
   allowNonExpiringKeys: false
   # Invitation e-mails. When enabled, an invitation addressed to an e-mail is
   # sent there through this SMTP relay (SES SMTP, Postmark, a company relay —
@@ -1249,7 +1261,7 @@ decision:
         file: Qwen3.5-4B-Q4_K_M.gguf
         # Hex SHA-256 of the file. Empty skips the check (not recommended).
         sha256: 00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4
-        downloaderImage: curlimages/curl:8.11.1@sha256:c1fe1679c34d9784c1b0d1e5f62ac0a79fca01fb6377cdd33e90473c6f9f9a69
+        downloaderImage: curlimages/curl:8.23.0@sha256:3fb7e13e5d179a845c97d78204f3f1064d1907037f26a3ebf91710571151fd93
       # llama.cpp's /health is 503 until the model is loaded (seconds).
       startupProbe:
         periodSeconds: 5

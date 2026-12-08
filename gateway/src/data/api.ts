@@ -2438,14 +2438,54 @@ export async function previewOrganizationWorkspaceRemoval(
   );
 }
 
+/** With `deleteOwned`, the agents, devices and cloud box the person owns
+ * there are deleted first; without, a person who owns agents there is
+ * refused with what they own (`ownedRefusal`). */
 export async function removeFromOrganizationWorkspace(
   workspaceId: string,
   userId: string,
-): Promise<MemberRemovalResult> {
+  deleteOwned: boolean,
+): Promise<MemberRemovalResult & { deleted: DeletedBelongings | null }> {
   return jsonRequest(
-    organizationWorkspacePath(workspaceId, `/members/${encodeURIComponent(userId)}`),
+    organizationWorkspacePath(
+      workspaceId,
+      `/members/${encodeURIComponent(userId)}${deleteOwned ? "?delete_owned=true" : ""}`,
+    ),
     "DELETE",
   );
+}
+
+/** What someone owns in an organization's workspaces, as a removal refused
+ * for their agents lists it. Deleted by a removal asked to: `agents` (by
+ * name), `machines` (devices they connected) and `cloud_boxes`. Removed by any
+ * removal: `service_connections`. Handed to another admin by any removal:
+ * `handed_over`, by kind. */
+export interface OwnedBelongings {
+  agents: string[];
+  machines: number;
+  cloud_boxes: number;
+  service_connections: number;
+  handed_over: MemberRemovalResult["handed_over"];
+}
+
+/** How many of each a removal asked to delete what the person owns deleted. */
+export interface DeletedBelongings {
+  agents: number;
+  machines: number;
+  cloud_boxes: number;
+}
+
+/** What the person owns, when `err` is a removal refused because they own
+ * agents; null for any other failure. */
+export function ownedRefusal(err: unknown): OwnedBelongings | null {
+  if (!(err instanceof ApiError) || err.status !== 409) return null;
+  const detail = err.detail;
+  if (detail === null || typeof detail !== "object") return null;
+  const record = detail as Record<string, unknown>;
+  if (record.error !== "owns_agents" || record.owned === null || typeof record.owned !== "object") {
+    return null;
+  }
+  return record.owned as OwnedBelongings;
 }
 
 /** An invite link to one of the organization's workspaces. */
@@ -2535,12 +2575,16 @@ export async function updateOrganizationRole(
   );
 }
 
-/** The warning names sign-ins that could not be revoked at a vendor, if any. */
+/** The warning names sign-ins that could not be revoked at a vendor, if any.
+ * With `deleteOwned`, the agents, devices and cloud boxes the person owns in
+ * the organization's workspaces are deleted first; without, a person who owns
+ * agents there is refused with what they own (`ownedRefusal`). */
 export async function removeOrganizationMember(
   userId: string,
-): Promise<{ warning: string | null }> {
-  return jsonRequest<{ warning: string | null }>(
-    `/organizations/current/members/${encodeURIComponent(userId)}`,
+  deleteOwned: boolean,
+): Promise<{ warning: string | null; deleted: DeletedBelongings | null }> {
+  return jsonRequest<{ warning: string | null; deleted: DeletedBelongings | null }>(
+    `/organizations/current/members/${encodeURIComponent(userId)}${deleteOwned ? "?delete_owned=true" : ""}`,
     "DELETE",
   );
 }
@@ -2556,6 +2600,10 @@ export interface OrganizationInvitation {
   state: string;
   created_at: string;
   expires_at: string;
+  /** The link the email carries, while the invitation is pending, for the
+   * admin to send themselves when the email is slow or lands in spam. Absent
+   * where the account settings give none. */
+  accept_url?: string | null;
 }
 
 export async function fetchOrganizationInvitations(): Promise<OrganizationInvitation[]> {
@@ -2581,6 +2629,52 @@ export async function resendOrganizationInvitation(id: string): Promise<void> {
 
 export async function revokeOrganizationInvitation(id: string): Promise<void> {
   await noContentRequest(`/organizations/current/invitations/${encodeURIComponent(id)}`, "DELETE");
+}
+
+/** A link that adds whoever opens it to an organization whose members come
+ * from its account settings (WorkOS), as a Member: several people, until it
+ * expires, runs out of uses or is revoked. `allowed_domains`, when set, are
+ * the email domains it is good for. Never its token, which is shown once. */
+export interface OrganizationInviteLink {
+  id: string;
+  uses_remaining: number;
+  allowed_domains: string[] | null;
+  created_by: string;
+  created_by_name: string | null;
+  created_at: string;
+  expires_at: string;
+  revoked_at: string | null;
+}
+
+export interface CreatedOrganizationInviteLink extends OrganizationInviteLink {
+  token: string;
+}
+
+export interface OrganizationInviteLinkInput {
+  expires_in_hours: number;
+  uses_remaining: number;
+  allowed_domains: string[] | null;
+}
+
+export async function fetchOrganizationInviteLinks(): Promise<OrganizationInviteLink[]> {
+  return jsonRequest<OrganizationInviteLink[]>("/organizations/current/invitation-links", "GET");
+}
+
+export async function createOrganizationInviteLink(
+  input: OrganizationInviteLinkInput,
+): Promise<CreatedOrganizationInviteLink> {
+  return jsonRequest<CreatedOrganizationInviteLink>(
+    "/organizations/current/invitation-links",
+    "POST",
+    input,
+  );
+}
+
+export async function revokeOrganizationInviteLink(id: string): Promise<void> {
+  await noContentRequest(
+    `/organizations/current/invitation-links/${encodeURIComponent(id)}`,
+    "DELETE",
+  );
 }
 
 // Mirrors `OrganizationIssueKind` in core/switch_core/db/audit.py, by hand.
@@ -4028,8 +4122,39 @@ export interface ServiceGrant {
   tools: string[];
   effective_tools: string[];
   resources: Record<string, unknown>;
+  /** For a grant that names repositories (GitHub's), each one its owner
+   * chose and whether it is reached now; null for one that names none, or
+   * was made before Switch kept them. */
+  reach: GrantReach | null;
   /** What the grant lets the agent do, in a sentence. */
   summary: string;
+}
+
+/** Why a repository a grant chose is not reached now, each with its own fix. */
+export type MissingReason =
+  | "not_in_installation"
+  | "app_not_installed"
+  | "sso_hidden"
+  | "suspended"
+  | "other_account"
+  | "not_writable"
+  | "unreachable";
+
+export interface GrantRepository {
+  id: number;
+  /** "owner/name"; null for one Switch has not seen the name of. */
+  name: string | null;
+  state: "ok" | "missing";
+  reason: MissingReason | null;
+  /** Where on GitHub a missing one is fixed, where there is such a place. */
+  fix_url: string | null;
+}
+
+export interface GrantReach {
+  /** ok: every repository is reached; partial: some; no_access: none. */
+  state: "ok" | "partial" | "no_access";
+  repositories: GrantRepository[];
+  checked_at: string | null;
 }
 
 export interface ServiceGrants {
@@ -4057,6 +4182,23 @@ export async function setServiceGrant(
   return jsonRequest(`/agents/${agentId}/service-grants/${service}`, "PUT", body);
 }
 
+/** Check the grant with its service now: a repository added back on GitHub
+ * is reached again. Switch asks the service at most every 30 seconds. */
+export async function checkServiceGrant(agentId: string, service: string): Promise<{ grant: ServiceGrant }> {
+  return jsonRequest(`/agents/${agentId}/service-grants/${service}/check`, "POST");
+}
+
+/** Forget repositories the grant chose and no longer reaches; at least one stays. */
+export async function dropServiceGrantRepositories(
+  agentId: string,
+  service: string,
+  repositoryIds: number[],
+): Promise<{ grant: ServiceGrant }> {
+  return jsonRequest(`/agents/${agentId}/service-grants/${service}/drop`, "POST", {
+    repository_ids: repositoryIds,
+  });
+}
+
 /** A catalog service, with the signed-in person's connection to it. */
 /**
  * Whether the service is GitHub reached through the Switch GitHub App, whose
@@ -4066,6 +4208,15 @@ export async function setServiceGrant(
  */
 export function githubThroughApp(service: Pick<ServiceConnection, "slug" | "pass_through">): boolean {
   return service.slug === "github" && !service.pass_through;
+}
+
+/** Who allows Switch's address at the vendor, where, the vendor's page on it,
+ * and the address itself. */
+export interface WebAllowList {
+  admin: string;
+  steps: string;
+  docs: string;
+  callback_url: string;
 }
 
 export interface ServiceConnection {
@@ -4122,6 +4273,12 @@ export interface ServiceConnection {
   /** Whether a sign-in can start and finish here in the browser; false where
    * it returns only to Switch Console, and for a key. */
   web_sign_in: boolean;
+  /** What the vendor's admin must allow before a web sign-in comes back
+   * here, with this server's address to allow; null where nothing is. */
+  web_allow_list: WebAllowList | null;
+  /** Whether the dashboard can also sign in with a manual step (paste the
+   * address back), which needs no admin approval at the vendor. */
+  manual_sign_in: boolean;
   /** What a person picks before signing in or pasting (a vendor's site),
    * each from its fixed list; null where nothing is asked. */
   sign_in_choices: ServiceKeyField[] | null;
@@ -4282,10 +4439,20 @@ export interface GitHubInstallation {
 }
 
 /** The signed-in person's GitHub connection, and the repositories the App lets them reach. */
+/** The GitHub App a workspace signs in through: its organization's own, or
+ * Switch's (the server's). */
+export interface GitHubAppUsed {
+  slug: string;
+  url: string;
+  source: "organization" | "server";
+}
+
 export type GitHubConnection =
-  | { status: "not_connected"; install_url: string | null }
+  | { status: "not_connected"; install_url: string | null; app?: GitHubAppUsed | null }
   | {
       status: "connected";
+      /** The App in use; null where none is (a pasted token only). */
+      app?: GitHubAppUsed | null;
       /** `oauth` through the App; a pasted token reaches no installations. */
       method: "oauth" | "token" | "keys";
       login: string;
@@ -4437,6 +4604,8 @@ export interface ConnectorApp {
   workspaces: number;
   /** Agents' grants on the connections made through the app in use. */
   agent_grants: number;
+  /** A GitHub App's: the GitHub accounts those grants name repositories on. Absent from older servers. */
+  grant_accounts?: GrantAccount[];
   /** Connections made through an app this server no longer uses. */
   stale_connections: number;
   /** The server's page only: organizations that use an app of their own,
@@ -4470,10 +4639,19 @@ export interface SaveConnectorAppInput {
   replace: boolean;
 }
 
+/** A GitHub account agents' grants name repositories on: how many, and in how many grants. */
+export interface GrantAccount {
+  account: string;
+  repositories: number;
+  grants: number;
+}
+
 export interface ConnectorAppImpact {
   connected_members: number;
   workspaces: number;
   agent_grants: number;
+  /** A GitHub App's: where the new App must be installed for grants to move to it. Absent from older servers. */
+  grant_accounts?: GrantAccount[];
 }
 
 /** A save the vendor refused: what it said, and the value to look at again. */
@@ -4550,7 +4728,7 @@ export interface GitHubAppManifestForm {
 export async function startGitHubAppManifest(
   scope: ConnectorAppScope,
   service: string,
-  input: { redirect_url: string; organization: string | null; only_owner: boolean },
+  input: { redirect_url: string; organization: string | null; only_owner: boolean; name_tag: string },
 ): Promise<GitHubAppManifestForm> {
   return jsonRequest<GitHubAppManifestForm>(
     `${CONNECTOR_APPS_PATH[scope]}/${service}/manifest`,
@@ -4677,6 +4855,20 @@ export async function startWebSignIn(
   choices: Record<string, string>,
 ): Promise<{ id: string; url: string }> {
   return jsonRequest(`${signInFlows(service)}/web`, "POST", { choices });
+}
+
+/** Begin a manual-step sign-in: the vendor's page to open, which comes back
+ * to an address on this computer that the person pastes back. */
+export async function startManualSignIn(
+  service: string,
+  choices: Record<string, string>,
+): Promise<{ id: string; url: string }> {
+  return jsonRequest(`${signInFlows(service)}/paste`, "POST", { choices });
+}
+
+/** Finish a manual-step sign-in with the address the browser landed on. */
+export async function finishManualSignIn(service: string, id: string, address: string): Promise<unknown> {
+  return jsonRequest(`${signInFlows(service)}/${encodeURIComponent(id)}/paste`, "POST", { address });
 }
 
 /** How a sign-in ended, as the connector's page reads it on the way back:

@@ -12,8 +12,10 @@ from switch_core.connections.loader import (
     MAX_SKILL_BYTES,
     CatalogError,
     ChoicesError,
+    ConnectionDefinition,
     choice_key,
     load_catalog,
+    url_placements,
     with_access_profiles,
 )
 
@@ -28,7 +30,6 @@ PLACEHOLDERS = {
     "hubspot",
     "intercom",
     "launchdarkly",
-    "marketo",
     "microsoft-365",
     "miro",
     "new-relic",
@@ -62,6 +63,7 @@ def test_shipped_catalog_enables_its_live_connectors():
         "sentry",
         "linear",
         "monday",
+        "marketo",
         "salesforce",
         "supabase",
         "trello",
@@ -79,6 +81,7 @@ def test_shipped_catalog_enables_its_live_connectors():
         "gitlab",
         "google-workspace",
         "linear",
+        "marketo",
         "monday",
         "notion",
         "pendo",
@@ -326,7 +329,7 @@ def test_the_shipped_sentry_entry_signs_in_as_its_mcp_server_requires():
     assert (definition.adapter, oauth.registration, oauth.redirect) == (
         "oauth",
         "dynamic",
-        ["loopback"],
+        ["loopback", "core"],
     )
     assert oauth.loopback_ports == [39231, 39232, 39233, 39234, 39235]
     assert oauth.revocation_discovered is True
@@ -680,7 +683,7 @@ def test_the_shipped_trello_entry_asks_for_the_whole_groups_trello_grants():
     # nothing to set up on the server.
     assert (definition.adapter, oauth.registration) == ("oauth", "dynamic")
     assert oauth.client_settings is None
-    assert oauth.redirect == ["loopback"]
+    assert oauth.redirect == ["loopback", "core"]
     # A client registered without a port signed in on one it never named.
     assert oauth.loopback_ports is None
     assert oauth.prompt == "consent"
@@ -862,7 +865,7 @@ def test_the_shipped_notion_entry_signs_in_as_the_spike_found_it_must():
     assert (definition.adapter, oauth.registration, oauth.redirect) == (
         "oauth",
         "dynamic",
-        ["loopback"],
+        ["loopback", "core"],
     )
     assert oauth.loopback_ports is None
     assert (oauth.authorization_url, oauth.token_url) == (None, None)
@@ -899,7 +902,7 @@ def test_the_shipped_supabase_entry_signs_in_as_the_spike_found_it_must():
     assert (definition.adapter, oauth.registration, oauth.redirect) == (
         "oauth",
         "dynamic",
-        ["loopback"],
+        ["loopback", "core"],
     )
     # Supabase matches a loopback redirect's port, so the ports are fixed.
     assert oauth.loopback_ports == [39231, 39232, 39233, 39234, 39235]
@@ -1187,7 +1190,7 @@ def test_the_shipped_cloudflare_entry_signs_in_as_its_mcp_server_requires():
     assert (definition.adapter, oauth.registration, oauth.redirect) == (
         "oauth",
         "dynamic",
-        ["loopback"],
+        ["loopback", "core"],
     )
     assert oauth.loopback_ports is None
     assert oauth.revocation_discovered is True
@@ -1801,6 +1804,19 @@ def test_rejects_revocation_ending_tokens_on_an_entry_that_passes_none_through(
             "    redirect: [loopback, core]\n    unchecked: Publish it.\n",
             "unchecked is for a static client",
         ),
+        (
+            "    redirect: [loopback, core]\n",
+            "    redirect: [loopback]\n    allow_list:\n"
+            "      admin: An Example admin\n"
+            "      steps: Allow it.\n"
+            "      docs: https://docs.example.test/allow\n",
+            "allow_list is for an entry that lists core",
+        ),
+        (
+            "    redirect: [loopback, core]\n",
+            "    redirect: [core]\n    manual_sign_in: true\n",
+            "manual_sign_in is for an entry that lists loopback",
+        ),
     ],
 )
 def test_rejects_an_incomplete_or_inconsistent_oauth_entry(
@@ -1810,6 +1826,42 @@ def test_rejects_an_incomplete_or_inconsistent_oauth_entry(
     _write_example(catalog_copy, OAUTH_ENTRY.replace(old, new))
     with pytest.raises(CatalogError, match=f"(?s)example is invalid.*{message}"):
         load_catalog(catalog_copy)
+
+
+def test_an_oauth_entry_may_say_what_its_vendors_admin_allows(catalog_copy):
+    _write_example(
+        catalog_copy,
+        OAUTH_ENTRY.replace(
+            "    redirect: [loopback, core]\n",
+            "    redirect: [loopback, core]\n    allow_list:\n"
+            "      admin: An Example admin\n"
+            "      steps: In Example, open Settings and add Switch's address.\n"
+            "      docs: https://docs.example.test/allow\n",
+        ),
+    )
+    oauth = load_catalog(catalog_copy)["example"].definition.auth.oauth
+    assert oauth is not None and oauth.allow_list is not None
+    assert oauth.allow_list.admin == "An Example admin"
+    assert oauth.allow_list.docs == "https://docs.example.test/allow"
+
+
+def test_the_vendors_whose_admin_allows_the_web_callback_say_so():
+    """Atlassian, Bitbucket, Pendo and Datadog refuse a web sign-in until an
+    admin allows Core's callback; the others need nothing."""
+    allowing = {
+        slug
+        for slug, connection in CATALOG.items()
+        if connection.definition.auth.oauth is not None
+        and connection.definition.auth.oauth.allow_list is not None
+    }
+    assert allowing == {"atlassian", "bitbucket", "pendo", "datadog"}
+    manual = {
+        slug
+        for slug, connection in CATALOG.items()
+        if connection.definition.auth.oauth is not None
+        and connection.definition.auth.oauth.manual_sign_in
+    }
+    assert manual == allowing
 
 
 GET_IDENTITY = (
@@ -1980,7 +2032,7 @@ def test_rejects_an_identity_that_is_not_one_clear_source(
             CHOICES_ENTRY,
             "        choices: [example.test, eu.example.test]\n",
             "",
-            "one of the two",
+            "exactly one of those",
         ),
         (
             CHOICES_ENTRY,
@@ -2842,13 +2894,19 @@ def test_loads_an_api_key_entry_whose_tool_is_a_cli(catalog_copy):
         (
             "        secret: false\n",
             "        secret: true\n",
-            "one of the two",
+            "exactly one of those",
+        ),
+        (
+            "        choices: [us.example.test, eu.example.test]\n",
+            "        choices: [us.example.test, eu.example.test]\n"
+            '        pattern: "[a-z]+"\n',
+            "exactly one of those",
         ),
         ("  refresh: none\n", "  refresh: rotating\n", "refresh is none"),
         (
             "token: { kind: pass_through, max_lifetime: null }",
-            "token: { kind: pass_through, max_lifetime: 3600 }",
-            "never handed to an agent",
+            "token: { kind: pass_through, max_lifetime: 7200 }",
+            "a key is handed out as it is",
         ),
         (
             "tools: { mode: pass_through }",
@@ -2867,6 +2925,67 @@ def test_rejects_an_inconsistent_api_key_entry(catalog_copy, old, new, message):
     _write_example(catalog_copy, API_KEY_ENTRY.replace(old, new))
     with pytest.raises(CatalogError, match=message):
         load_catalog(catalog_copy)
+
+
+PATTERN_ENTRY = API_KEY_ENTRY.replace(
+    "        choices: [us.example.test, eu.example.test]\n",
+    '        pattern: "[a-z0-9][a-z0-9-]{0,62}"\n',
+).replace("https://api.{region}/me", "https://{region}.example.test/api/me")
+
+
+def test_loads_a_field_held_to_a_pattern(catalog_copy):
+    _write_example(
+        catalog_copy,
+        PATTERN_ENTRY.replace(
+            "https://mcp.{region}/mcp", "https://mcp.example.test/{region}/mcp"
+        ),
+    )
+    sign_in = load_catalog(catalog_copy)["example"].definition.auth.api_key
+    assert sign_in is not None
+    assert sign_in.pattern_names() == {"region"}
+    assert sign_in.choice_names() == set()
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        # Beside other text in a label, or in the domain itself.
+        "https://mcp-{region}.example.test/mcp",
+        "https://mcp.{region}/mcp",
+        "https://mcp.{region}.test/mcp",
+        "https://{region}.{region}.example.test/mcp",
+        # Beside other text in a path segment, or in the query.
+        "https://mcp.example.test/v{region}/mcp",
+        "https://mcp.example.test/mcp?account={region}",
+    ],
+)
+def test_a_pattern_field_cannot_move_the_host(catalog_copy, url):
+    _write_example(catalog_copy, PATTERN_ENTRY.replace("https://mcp.{region}/mcp", url))
+    with pytest.raises(CatalogError, match="only as a whole host label"):
+        load_catalog(catalog_copy)
+
+
+@pytest.mark.parametrize(
+    ("pattern", "message"),
+    [("[a-z", "not a regular expression"), ("[a-z]*", "matches an empty value")],
+)
+def test_a_pattern_must_compile_and_need_a_value(catalog_copy, pattern, message):
+    _write_example(
+        catalog_copy,
+        PATTERN_ENTRY.replace('"[a-z0-9][a-z0-9-]{0,62}"', f'"{pattern}"').replace(
+            "https://mcp.{region}/mcp", "https://mcp.example.test/mcp"
+        ),
+    )
+    with pytest.raises(CatalogError, match=message):
+        load_catalog(catalog_copy)
+
+
+def test_url_placements_names_where_each_field_lands():
+    assert url_placements("https://{account}.example.com/v1/{database}/x?q=1") == {
+        "account": {"host"},
+        "database": {"path"},
+    }
+    assert url_placements("https://{account}.com/") == {"account": {"other"}}
 
 
 def test_rejects_an_oauth_entry_with_key_headers(catalog_copy):
@@ -2965,3 +3084,49 @@ def test_skill_frontmatter_accepts_windows_line_endings(catalog_copy):
     raw = path.read_bytes().replace(b"\r\n", b"\n")
     path.write_bytes(raw.replace(b"\n", b"\r\n"))
     assert load_catalog(catalog_copy)["github"].skill_files["SKILL.md"] == raw.decode()
+
+
+def _marketo_identity(**changes: object) -> dict:
+    definition = CATALOG["marketo"].definition.model_dump(
+        mode="json", exclude_none=True
+    )
+    definition["auth"]["api_key"]["identity"].update(changes)
+    return definition
+
+
+def test_marketo_checks_its_keys_with_a_form_and_hands_them_out_for_the_hour():
+    definition = CATALOG["marketo"].definition
+    identity = definition.auth.api_key.identity
+    assert (identity.method, identity.headers) == ("POST", {})
+    assert identity.form == {
+        "grant_type": "client_credentials",
+        "client_id": "{client_id}",
+        "client_secret": "{client_secret}",
+    }
+    assert definition.token.max_lifetime == 3600
+    [server] = definition.mcp.servers
+    assert set(server.headers) == {
+        "X-Marketo-Client-Id",
+        "X-Marketo-Client-Secret",
+        "X-Marketo-Munchkin-Id",
+    }
+
+
+@pytest.mark.parametrize(
+    ("changes", "message"),
+    [
+        ({"method": "GET"}, "a POST identity call sends a body"),
+        ({"body": {"a": 1}}, "a JSON body or a form, not both"),
+        ({"form": None}, "a POST identity call sends a body"),
+        ({"form": {"client_secret": "{nope}"}}, "unknown field 'nope'"),
+    ],
+)
+def test_rejects_an_inconsistent_identity_form(changes, message):
+    with pytest.raises(ValueError, match=re.escape(message)):
+        ConnectionDefinition.model_validate(_marketo_identity(**changes))
+
+
+def test_rejects_an_identity_call_that_sends_the_key_nowhere():
+    changes = {"method": "GET", "form": None, "headers": {}}
+    with pytest.raises(ValueError, match="sends the key in headers or a form"):
+        ConnectionDefinition.model_validate(_marketo_identity(**changes))

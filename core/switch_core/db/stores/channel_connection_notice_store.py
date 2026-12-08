@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from sqlalchemy import ColumnElement, and_, func, select
+from sqlalchemy import ColumnElement, and_, func, or_, select
 from sqlalchemy.dialects.postgresql import insert
 
 from switch_core.db.models import ChannelConnectionNotice, Room
@@ -17,8 +17,11 @@ if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
 # A one-to-one conversation with an agent is not told: the person in it chose
-# to talk to the agent, and there is nobody else there to warn.
+# to talk to the agent, and there is nobody else there to warn. A chat a
+# person opened with an agent from Switch is the same, though on a platform
+# that gives it a private channel its room is a private one.
 _UNANNOUNCED_TYPE = "direct"
+_OPENED_AS_CHAT = "chat_operation_id"
 
 
 def _announceable(bridge_id: str) -> ColumnElement[bool]:
@@ -27,6 +30,10 @@ def _announceable(bridge_id: str) -> ColumnElement[bool]:
         Room.external_channel_id.is_not(None),
         Room.archived_at.is_(None),
         func.coalesce(Room.channel_type, "") != _UNANNOUNCED_TYPE,
+        or_(
+            Room.metadata_.is_(None),
+            ~Room.metadata_.has_key(_OPENED_AS_CHAT),
+        ),
     )
 
 

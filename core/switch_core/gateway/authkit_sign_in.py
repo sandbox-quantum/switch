@@ -27,6 +27,7 @@ from switch_core.keys import Keyring
 from switch_core.workos_authkit import (
     DIRECT_PROVIDERS,
     AuthKit,
+    AuthKitError,
     AuthKitOrganization,
     AuthKitRefused,
     AuthKitUnavailable,
@@ -61,7 +62,39 @@ def forwarded_from(request: Request) -> dict[str, str]:
         if not _FORWARDED_VALUE[name].match(value):
             raise HTTPException(status_code=400, detail=f"Malformed {name}")
         found[name] = value
+    # Names only: which of these WorkOS sends, after an invitation say, is
+    # what decides whether a sign-in can skip AuthKit's organization chooser.
+    logger.info(
+        "Sign-in started with %s from WorkOS",
+        ", ".join(sorted(found)) or "nothing",
+    )
     return found
+
+
+async def with_invited_organization(
+    request: Request, forwarded: dict[str, str]
+) -> dict[str, str]:
+    """`forwarded`, naming the organization its invitation is to when WorkOS
+    sent the invitation alone: AuthKit then signs the person in to that
+    organization rather than asking which of theirs to continue with.
+
+    An invitation that can't be read leaves `forwarded` as it is, logged:
+    AuthKit still accepts it, and asks the person to choose."""
+    token = forwarded.get("invitation_token")
+    if token is None or "organization_id" in forwarded:
+        return forwarded
+    try:
+        organization_id = await _authkit_of(request).invitation_organization(token)
+    except AuthKitError as error:
+        logger.warning(
+            "Could not read which organization a WorkOS invitation is to, so "
+            "AuthKit asks the person to choose one: %s",
+            error.message,
+        )
+        return forwarded
+    if organization_id is None:
+        return forwarded
+    return {**forwarded, "organization_id": organization_id}
 
 
 def authorize_provider(value: str | None) -> str:
@@ -314,4 +347,5 @@ async def authkit_identity(
             session_id=signed_in.session_id,
             refresh_token=signed_in.refresh_token,
         ),
+        workos_organization_id=signed_in.organization_id,
     )

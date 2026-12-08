@@ -46,6 +46,7 @@ from switch_core.db.stores.revoked_session_store import RevokedSessionStore
 from switch_core.db.stores.room_store import RoomStore
 from switch_core.db.stores.user_store import UserStore
 from switch_core.db.tenant_lookup import (
+    directory_organizations_of_user,
     only_organization_id,
     tenant_of_invitation,
     tenants_bindable_by_user,
@@ -1479,6 +1480,41 @@ async def initial_tenant_claim(
     if len(memberships) == 1:
         return memberships[0]
     return None
+
+
+async def signed_in_tenant_claim(
+    session_factory: async_sessionmaker[AsyncSession],
+    user_store: UserStore,
+    user: User,
+    workos_organization_id: str | None,
+) -> str | None:
+    """`initial_tenant_claim`, except that a sign-in for one WorkOS
+    organization (an invitation to it, or the one picked on AuthKit's page)
+    lands in that organization's workspace, where the person may enter it,
+    rather than where they were last or on the workspace picker, which would
+    ask them to choose again."""
+    if workos_organization_id is not None:
+        bindable = set(await tenants_bindable_by(session_factory, user.id))
+        # The lookup also returns the organizations following WorkOS that the
+        # person is already in, so keep only the one this sign-in was for.
+        for organization_id in await directory_organizations_of_user(
+            session_factory, user.id, [workos_organization_id]
+        ):
+            async with organization_session(
+                session_factory, organization_id
+            ) as session:
+                organization = await session.get(Organization, organization_id)
+            if (
+                organization is None
+                or organization.workos_organization_id != workos_organization_id
+            ):
+                continue
+            for tenant_id in sorted(
+                await tenants_of_organization(session_factory, organization_id)
+            ):
+                if tenant_id in bindable:
+                    return tenant_id
+    return await initial_tenant_claim(session_factory, user_store, user)
 
 
 async def rebind_if_left(

@@ -23,7 +23,9 @@ function isAppLink(href: string): boolean {
  */
 export function linkTargetFor(href: string): { href?: string; target?: "_blank"; rel?: string } {
   if (/^https?:\/\//i.test(href)) return { href, target: "_blank", rel: "noopener noreferrer" };
-  return isAppLink(href) ? { href } : {};
+  if (isAppLink(href)) return { href };
+  console.warn("Not linking to a channel link with an unrecognised scheme:", href.split(":", 1)[0]);
+  return {};
 }
 
 /**
@@ -33,7 +35,7 @@ export function linkTargetFor(href: string): { href?: string; target?: "_blank";
  */
 export function openChannelLink(link: string): void {
   const { href, target } = linkTargetFor(webPageChannelLinks(link).primary);
-  if (!href) return;
+  if (!href) throw new Error("Switch was given a channel link it does not recognise, so it was not opened.");
   if (target) window.open(href, target, "noopener,noreferrer");
   else window.location.assign(href);
 }

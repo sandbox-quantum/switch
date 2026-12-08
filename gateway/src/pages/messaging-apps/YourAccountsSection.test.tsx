@@ -6,6 +6,16 @@ import { bridgeDetail, linkedIdentity, pendingIdentity } from "../collaborations
 import type { MyAccounts } from "./useMyAccounts";
 import YourAccountsSection, { type LinkOffer } from "./YourAccountsSection";
 
+vi.mock("../../data/AuthContext", () => ({
+  useAuth: () => ({
+    user: { id: "u-ada", name: "Ada Lovelace", email: "ada@example.com", is_operator: false },
+    capabilities: { features: {} },
+  }),
+}));
+vi.mock("../../data/hooks", () => ({
+  useBridgeTypes: () => ({ data: [], loading: false, error: null, refetch: () => {} }),
+}));
+
 vi.mock("../../data/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../data/api")>()),
   cancelLinkRequest: vi.fn(),
@@ -58,6 +68,33 @@ describe("YourAccountsSection", () => {
   afterEach(() => {
     cleanup();
     vi.clearAllMocks();
+  });
+
+  it("says the account is linked on coming back from the app's link, and only once", () => {
+    window.history.replaceState(null, "", "/settings/messaging-apps?linked=b1");
+    section([slack], accounts([linkedIdentity({ id: "a1", external_username: "ada" })], []));
+
+    const dialog = screen.getByRole("dialog", { name: "Your Slack account is linked" });
+    expect(within(dialog).getByTestId("link-succeeded").textContent).toContain(
+      "Linked @ada to your Switch account.",
+    );
+    expect(window.location.search).toBe("");
+  });
+
+  it("goes back to where linking started, coming back from the app's link", () => {
+    localStorage.setItem(
+      "switch.link-started-from.b1",
+      JSON.stringify({ path: "/chats/agents/a1?chat=r1#end", at: Date.now() }),
+    );
+    const replace = vi.fn();
+    vi.stubGlobal("location", { ...window.location, pathname: "/settings/messaging-apps", search: "?linked=b1", replace });
+    try {
+      section([slack], accounts([linkedIdentity({ id: "a1", external_username: "ada" })], []));
+      expect(replace).toHaveBeenCalledWith("/chats/agents/a1?chat=r1&linked=b1#end");
+      expect(screen.queryByRole("dialog")).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("offers to link an app with no account linked", () => {

@@ -719,7 +719,7 @@ then rolls back is never reported.
 | `cloud_machine_requested` | `change`: `new` / `joined_workspace` (the owner's machine now serves another workspace) / `unretained` (a machine kept after its agents left, running again) / `restarted` (a stopped machine started by a claim) | a claim changed something; a claim on a machine already running is not reported. One event per claim, naming the first of these that applies, so a retained machine joined from another workspace is `joined_workspace` though it also runs again |
 | `cloud_machine_ready` | `new_machine` (boolean): the machine has never been ready before, however many attempts that took · `provisioning_seconds`: from the claim to the first controller report for a new machine, left out for a later start · `backend`: `vm` (hosted agents v1) / `box` | the machine's controller reported at its current revision |
 | `cloud_machine_failed` | `backend`, as above · `reason`: `not_scheduled` / `never_started` / `never_connected` (each after 10 minutes) / `owner_left` (its owner is in none of its workspaces) / `needs_attention` / `reported` (any other error the machine reported) | the machine went into error; not again while it stays there |
-| `cloud_machine_woken` | `trigger`: `message` (its agent was addressed) / `agent_placed` | Switch started a machine it had put to sleep when idle |
+| `cloud_machine_woken` | `trigger`: `message` (its agent was addressed) / `agent_placed` / `returned` (its owner came back to an app) | Switch started a machine it had put to sleep when idle |
 | `cloud_machine_idle_stopped` | — | Switch put a running machine to sleep because it was idle |
 | `cloud_machine_started` | `stopped_by`: `idle` / `owner` / `unknown` (how it came to be stopped) | its owner started a stopped machine |
 | `cloud_machine_stopped` | — | its owner stopped a running machine |
@@ -1251,7 +1251,6 @@ How an agent's work goes once it is asked, reported as the agent's owner's
 | `approval_requested` | `kind`: `approval` (a permission request) / `questions` (a question form) · `known_agent_type` · `agent_origin` · `model_family` · `in_room` (boolean): it was shown in a room, not only in Switch Console | an agent's session asked a person for a decision |
 | `approval_answered` | `kind` · `decision`: `accept` / `accept_for_session` / `decline` / `cancel` (an approval) / `answered` (a question form) / `expired` (nobody answered in time) / `closed` (the session took it back) · `answered_via`: `room` / `console_chat` / `web` / `console_session` (Switch Console's session view) / `none` · `known_agent_type` · `model_family` · `seconds_to_answer` (number, left out when unknown) | the request was settled, by a person or not. An answer from a room's card is the chat account's that answered, and its linked person's when one is |
 | `provider_login_changed` | `provider` · `auth`: `ok` / `missing` / `expired` / `unknown` · `placement` | a device reported its login for an AI provider changed state. `missing` and `expired` are a provider failure someone has to fix; reported as the device's owner's |
-| `room_users_add_refused` | `reason`: `not_bridged` · `via`: `person` / `agent` | adding people to a room was refused because no messaging app carries the room, so it can never gain a person |
 
 `outcome` and `error_kind` together are the provider failures: a run of
 `rate_limited` or `overloaded` on one `model_family` is that provider's
@@ -1783,7 +1782,6 @@ and `management/`
   `expired`.
 - `provider_login_changed` — sign a device's provider CLI out, or let its login
   expire, and wait for the device to report.
-- `room_users_add_refused` — add a person to a room with no messaging app.
 
 **Reactions** — `bridges/collaboration/`
 

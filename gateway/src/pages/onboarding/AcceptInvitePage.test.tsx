@@ -65,6 +65,42 @@ describe("joinSentence", () => {
 });
 
 describe("AcceptInvitePage", () => {
+  it("says why an invite link refuses this account's address", async () => {
+    answer({
+      "POST /invitations/preview": [
+        403,
+        {
+          detail:
+            "This invite link is only for certain email addresses. Sign in with your work email address, or ask an admin of the organization to invite you.",
+        },
+      ],
+    });
+    render(<AcceptInvitePage token="tok" />);
+
+    expect(await screen.findByText(/only for certain email addresses/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Continue" })).toBeTruthy();
+  });
+
+  it("says when an organization removed you, as accepting a link is refused", async () => {
+    answer({
+      "POST /invitations/preview": [
+        200,
+        { workspace_name: "Acme", organization_name: "Acme", role: "member" },
+      ],
+      "POST /invitations/accept": [
+        409,
+        {
+          detail:
+            "You were removed from this organization. Ask an admin to invite you again. Nothing was changed.",
+        },
+      ],
+    });
+    render(<AcceptInvitePage token="tok" />);
+    fireEvent.click(await screen.findByRole("button", { name: "Accept invitation" }));
+
+    expect(await screen.findByText(/You were removed from this organization/)).toBeTruthy();
+  });
+
   it("says what the invitation is to before accepting", async () => {
     answer({
       "POST /invitations/preview": [

@@ -5,6 +5,7 @@ import {
 } from '@switch-console/chat-ui/components/buddy-frame';
 import type { GetStartedFrameProps } from '@switch-console/chat-ui/components/get-started';
 import { Button } from '@switch-console/chat-ui/primitives/button';
+import { Spinner } from '@switch-console/chat-ui/primitives/spinner';
 import type { ReactNode } from 'react';
 import { useWizardExit, type WizardExit } from '@renderer/lib/ui/wizard-frame';
 
@@ -22,19 +23,24 @@ import { useWizardExit, type WizardExit } from '@renderer/lib/ui/wizard-frame';
 export function FirstRunFrame({
   actions,
   ...props
-}: Pick<BuddyFrameProps, 'step' | 'title' | 'lines' | 'children'> & {
+}: Pick<BuddyFrameProps, 'step' | 'title' | 'lines' | 'intro' | 'children' | 'wide'> & {
   /** Buttons for the step, such as Back, above the foot of the page; null for none. */
   actions: ReactNode;
 }) {
   return (
-    <GetStartedWindowFrame
-      {...props}
-      carriedLineId={null}
-      lastLineId={null}
-      cardDelay={0}
-      actions={actions}
-      leaving={false}
-    />
+    <FirstRunWindow>
+      <BuddyFrame
+        {...props}
+        carriedLineId={null}
+        lastLineId={null}
+        cardDelay={0}
+        actions={actions}
+        leaving={false}
+        exit={null}
+        header={null}
+        footer={null}
+      />
+    </FirstRunWindow>
   );
 }
 
@@ -46,7 +52,7 @@ export function FirstRunFrame({
 export function GetStartedWindowFrame(props: GetStartedFrameProps) {
   return (
     <FirstRunWindow>
-      <BuddyFrame {...props} exit={null} header={null} footer={null} />
+      <BuddyFrame {...props} exit={null} header={null} footer={null} intro={null} />
     </FirstRunWindow>
   );
 }
@@ -57,6 +63,23 @@ export function FirstRunBackdrop() {
     <FirstRunWindow>
       <BuddyFrameBackdrop header={null} />
     </FirstRunWindow>
+  );
+}
+
+/**
+ * The window with a spinner and nothing of the first run on it, while the
+ * server says where someone who just signed in stands. Whoever is already set
+ * up goes on to the app from here without a first-run page drawn for the
+ * moment that takes.
+ */
+export function FirstRunWaiting() {
+  return (
+    <div
+      data-testid="first-run-waiting"
+      className="flex h-full items-center justify-center bg-background [-webkit-app-region:drag]"
+    >
+      <Spinner className="size-4" />
+    </div>
   );
 }
 

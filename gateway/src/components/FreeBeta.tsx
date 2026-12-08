@@ -7,8 +7,8 @@ import { useAuth } from "../data/AuthContext";
 import { SWITCH_CLOUD } from "../data/featureFlags";
 
 const PERKS = [
-  "Your Switch server, hosted and kept up to date",
-  "A cloud machine for your agents, running 24/7",
+  "Your Switch, hosted and kept up to date",
+  "A cloud device for your agents, running 24/7",
   "Unlimited rooms",
   "Free until 9 Mar 2027",
   "Rather host it yourself? Switch is open source",
@@ -139,10 +139,10 @@ function FreeBetaContent({ titleId }: { titleId: string }) {
             component="h2"
             sx={{ fontSize: "23px", fontWeight: 500, lineHeight: 1.25, letterSpacing: "-0.02em", color: "text.primary" }}
           >
-            Your server and your agents, always on.
+            Switch and your agents, always on.
           </Typography>
           <Typography sx={TEXT}>
-            Switch Cloud hosts your Switch server for you and gives you a cloud machine for your agents, so they keep working 24/7, even when your computer is off.
+            Switch Cloud hosts Switch for you and gives you a cloud device for your agents, so they keep working 24/7, even when your computer is off.
           </Typography>
         </Stack>
         <Stack component="ul" sx={{ gap: 2, m: 0, p: 0, listStyle: "none" }}>

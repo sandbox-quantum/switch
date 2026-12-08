@@ -340,6 +340,7 @@ function Devices({
           />
           <ManagedAgentsTable
             rows={agentRows}
+            restOf={data.restOf}
             showOwner={showOwner}
             providerLabel={label}
             actionsFor={agentActions}

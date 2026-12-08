@@ -1,5 +1,6 @@
 """What Core did about a box's pending image update (`box_update_records`):
-when its owner was told and when the box was stopped for it.
+when its owner was told, when the box was stopped for it, and when it was
+woken again on the new image.
 
 The update sweep (`visibility.box_updates`) calls these with a session bound
 to no workspace, as it reads every box at once: the table is global, as the
@@ -17,15 +18,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from switch_core.db.models import BoxUpdateRecord as BoxUpdateRow
 
-SEVERITIES = frozenset({"critical", "high", "medium", "low"})
+SEVERITIES = frozenset({"critical", "high", "low"})
 
 
 @dataclass(frozen=True)
 class BoxUpdateRecord:
     severity: str
-    notified_at: datetime
-    stop_at: datetime
+    notified_at: datetime | None
+    stop_at: datetime | None
     stopped_at: datetime | None
+    woken_at: datetime | None
 
 
 async def update_record(
@@ -44,6 +46,7 @@ async def update_record(
         notified_at=row.notified_at,
         stop_at=row.stop_at,
         stopped_at=row.stopped_at,
+        woken_at=row.woken_at,
     )
 
 
@@ -57,36 +60,74 @@ async def record_notified(
 ) -> bool:
     """Record that the owner was told of `machine_id`'s update to `image`, to
     be stopped at `stop_at`. False when it was already recorded (another Core
-    process, or an earlier pass), so the owner is told once."""
+    process, or an earlier pass), so the owner is told once. A row a quiet
+    stop left, with no notice on it yet, takes the notice."""
     if severity not in SEVERITIES:
         raise ValueError("not an update severity")
+    statement = insert(BoxUpdateRow).values(
+        machine_id=machine_id,
+        image=image,
+        severity=severity,
+        notified_at=now,
+        stop_at=stop_at,
+    )
     inserted = await session.scalar(
-        insert(BoxUpdateRow)
-        .values(
-            machine_id=machine_id,
-            image=image,
-            severity=severity,
-            notified_at=now,
-            stop_at=stop_at,
-        )
-        .on_conflict_do_nothing(index_elements=["machine_id", "image"])
-        .returning(BoxUpdateRow.machine_id)
+        statement.on_conflict_do_update(
+            index_elements=["machine_id", "image"],
+            set_={
+                "severity": statement.excluded.severity,
+                "notified_at": statement.excluded.notified_at,
+                "stop_at": statement.excluded.stop_at,
+            },
+            where=BoxUpdateRow.notified_at.is_(None),
+        ).returning(BoxUpdateRow.machine_id)
     )
     return inserted is not None
 
 
 async def record_stopped(
+    session: AsyncSession, machine_id: str, image: str, severity: str, now: datetime
+) -> None:
+    """Record that `machine_id` was stopped for its update to `image`, so it
+    is woken once it runs that image: the latest stop, its wake still owed."""
+    if severity not in SEVERITIES:
+        raise ValueError("not an update severity")
+    statement = insert(BoxUpdateRow).values(
+        machine_id=machine_id, image=image, severity=severity, stopped_at=now
+    )
+    await session.execute(
+        statement.on_conflict_do_update(
+            index_elements=["machine_id", "image"],
+            set_={"stopped_at": now, "woken_at": None},
+        )
+    )
+
+
+async def owed_wakes(session: AsyncSession, image: str) -> list[str]:
+    """The boxes stopped for their update to `image` and not woken since."""
+    return list(
+        await session.scalars(
+            select(BoxUpdateRow.machine_id).where(
+                BoxUpdateRow.image == image,
+                BoxUpdateRow.stopped_at.is_not(None),
+                BoxUpdateRow.woken_at.is_(None),
+            )
+        )
+    )
+
+
+async def record_woken(
     session: AsyncSession, machine_id: str, image: str, now: datetime
 ) -> None:
-    """Record that `machine_id` was stopped for its update to `image`: the
-    first stop stands. Nothing when the owner was never recorded as told."""
+    """Record that `machine_id`, stopped for its update to `image`, was woken
+    on it, or found awake already: its wake is no longer owed."""
     await session.execute(
         update(BoxUpdateRow)
         .where(
             BoxUpdateRow.machine_id == machine_id,
             BoxUpdateRow.image == image,
-            BoxUpdateRow.stopped_at.is_(None),
+            BoxUpdateRow.woken_at.is_(None),
         )
-        .values(stopped_at=now)
+        .values(woken_at=now)
         .execution_options(synchronize_session=False)
     )

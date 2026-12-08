@@ -10,8 +10,8 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import and_, delete, exists, func, or_, select, text, update
-from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy import and_, case, cast, delete, exists, func, or_, select, text, update
+from sqlalchemy.dialects.postgresql import JSONB, insert
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -218,6 +218,19 @@ class ServiceConnectionStore:
         )
         return result.scalar_one_or_none()
 
+    async def get_grant_by_id(
+        self, session: AsyncSession, grant_id: str
+    ) -> ServiceGrant | None:
+        result = await session.execute(
+            select(ServiceGrant)
+            .where(
+                ServiceGrant.tenant_id == require_tenant_id(),
+                ServiceGrant.id == grant_id,
+            )
+            .execution_options(populate_existing=True)
+        )
+        return result.scalar_one_or_none()
+
     async def get_grant_to_record(
         self, session: AsyncSession, agent_id: str, service: str
     ) -> ServiceGrant | None:
@@ -274,6 +287,60 @@ class ServiceConnectionStore:
             )
         )
 
+    async def list_connection_grants(
+        self, session: AsyncSession, owner_id: str, service: str
+    ) -> list[ServiceGrant]:
+        """Every grant on the owner's connection to `service`."""
+        return list(
+            await session.scalars(
+                select(ServiceGrant)
+                .where(
+                    ServiceGrant.tenant_id == require_tenant_id(),
+                    ServiceGrant.owner_id == owner_id,
+                    ServiceGrant.service == service,
+                )
+                .order_by(ServiceGrant.agent_id)
+            )
+        )
+
+    async def apply_placement(
+        self,
+        session: AsyncSession,
+        grant_id: str,
+        expected_revision: int,
+        resources: dict[str, Any],
+        chosen_resources: dict[str, Any],
+    ) -> bool:
+        """Place the grant again, if it is still at `expected_revision`:
+        what it reaches (`resources`) and what was chosen of it, checked now.
+        Moves its revision only where what it reaches changed, so agent
+        hosts drop the tokens they hold. Whether it was still there to place."""
+        values: dict[str, Any] = {
+            "resources": resources,
+            "chosen_resources": chosen_resources,
+            "reach_checked_at": func.now(),
+        }
+        result = await session.execute(
+            update(ServiceGrant)
+            .where(
+                ServiceGrant.tenant_id == require_tenant_id(),
+                ServiceGrant.id == grant_id,
+                ServiceGrant.revision == expected_revision,
+            )
+            .values(
+                **values,
+                revision=case(
+                    (
+                        ServiceGrant.resources == cast(resources, JSONB),
+                        ServiceGrant.revision,
+                    ),
+                    else_=service_grant_revision_sequence.next_value(),
+                ),
+            )
+            .returning(ServiceGrant.id)
+        )
+        return result.scalar_one_or_none() is not None
+
     async def list_grants(
         self, session: AsyncSession, agent_id: str
     ) -> list[ServiceGrant]:
@@ -299,6 +366,7 @@ class ServiceConnectionStore:
         tool_mode: str,
         tools: list[str],
         resources: dict[str, Any],
+        chosen_resources: dict[str, Any],
         account_id: str,
         created_by: str,
     ) -> ServiceGrant:
@@ -309,6 +377,8 @@ class ServiceConnectionStore:
             "tool_mode": tool_mode,
             "tools": tools,
             "resources": resources,
+            "chosen_resources": chosen_resources,
+            "reach_checked_at": func.now() if chosen_resources else None,
             "account_id": account_id,
         }
         await session.execute(
@@ -393,13 +463,24 @@ class ServiceConnectionStore:
 
     async def withdrawn_until(
         self, session: AsyncSession, services: list[str], conditions: tuple[Any, ...]
-    ) -> dict[str, datetime]:
+    ) -> dict[tuple[str, str | None], datetime]:
         """For each of `services`, whose tokens no vendor can revoke alone, when
         the last token matching `conditions` that was withdrawn but is still
-        valid expires. A service with none is left out."""
+        valid expires, by the way its owner is connected now (None where the
+        owner is no longer connected). A service with none is left out."""
         rows = await session.execute(
             select(
-                ServiceTokenIssuance.service, func.max(ServiceTokenIssuance.expires_at)
+                ServiceTokenIssuance.service,
+                ServiceConnection.method,
+                func.max(ServiceTokenIssuance.expires_at),
+            )
+            .outerjoin(
+                ServiceConnection,
+                and_(
+                    ServiceConnection.tenant_id == ServiceTokenIssuance.tenant_id,
+                    ServiceConnection.user_id == ServiceTokenIssuance.owner_id,
+                    ServiceConnection.service == ServiceTokenIssuance.service,
+                ),
             )
             .where(
                 ServiceTokenIssuance.tenant_id == require_tenant_id(),
@@ -409,9 +490,9 @@ class ServiceConnectionStore:
                 ServiceTokenIssuance.expires_at > func.now(),
                 *conditions,
             )
-            .group_by(ServiceTokenIssuance.service)
+            .group_by(ServiceTokenIssuance.service, ServiceConnection.method)
         )
-        return {service: until for service, until in rows.tuples()}
+        return {(service, method): until for service, method, until in rows.tuples()}
 
     async def queue_orphaned(self, session: AsyncSession) -> None:
         """Queue every live token whose grant, or owner's membership, is gone,

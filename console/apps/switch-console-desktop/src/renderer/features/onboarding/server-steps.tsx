@@ -2,7 +2,12 @@ import { firstRunShown } from '@switch-console/chat-ui/components/buddy-frame';
 import { LicenseStep } from '@switch-console/chat-ui/components/license-step';
 import { TeamSurveyStep } from '@switch-console/chat-ui/components/team-survey-step';
 import type { TeamSurvey } from '@switch-console/chat-ui/contracts/onboarding';
-import { greeting, licenseLines, TEAM_SURVEY_LINES } from '@switch-console/chat-ui/model/first-run';
+import {
+  buddyIntro,
+  greeting,
+  licenseLines,
+  TEAM_SURVEY_LINES,
+} from '@switch-console/chat-ui/model/first-run';
 import { Button } from '@switch-console/chat-ui/primitives/button';
 import { Spinner } from '@switch-console/chat-ui/primitives/spinner';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -15,7 +20,7 @@ import { OnboardingSurface, useWizardExit } from '@renderer/lib/ui/wizard-frame'
 import type { OnboardingLicense, TeamSurveyChoices } from '@shared/core/switch-servers/onboarding';
 import type { SwitchServer } from '@shared/core/switch-servers/switch-servers';
 import { RpcError } from '@shared/lib/ipc/rpc-error';
-import { FirstRunBackdrop, FirstRunFrame } from './first-run-frame';
+import { FirstRunBackdrop, FirstRunFrame, FirstRunWaiting } from './first-run-frame';
 import { onboardingStepTelemetry } from './onboarding-telemetry';
 import { prefetchWorkspaceChoices } from './pick-workspace-page';
 
@@ -90,7 +95,7 @@ export const ServerSteps = observer(function ServerSteps({
         onRetry={recheck}
       />
     );
-  if (query.data === undefined) return <StepsChecking server={server} place={place} />;
+  if (query.data === undefined) return <StepsChecking place={place} />;
 
   const { license, teamSurvey } = query.data;
   if (license !== null)
@@ -136,7 +141,9 @@ function LicenseGateStep({
       // A new version is a new step: buddy says so, and the new text replaces the old.
       step={`license:${license.version}`}
       title="Review the license"
+      wide
       lines={changed ? licenseLines('changed') : [greeting(user?.name), ...licenseLines('first')]}
+      intro={license.reason === 'first' && !changed ? buddyIntro(user?.name) : null}
       actions={null}
     >
       <LicenseStep
@@ -146,7 +153,10 @@ function LicenseGateStep({
         readLicense={() => Promise.resolve({ version: license.version, text: license.text })}
         acceptLicense={async (version) => {
           try {
-            await rpc.switchServers.acceptLicense({ serverId: server.id, version });
+            await rpc.switchServers.acceptLicense({
+              serverId: server.id,
+              version,
+            });
           } catch (cause) {
             if (isConflict(cause)) onSuperseded();
             throw new DescribedFailure(cause, `${server.name} refused it.`);
@@ -184,6 +194,7 @@ function SurveyGateStep({
       step="team"
       title="Tell us about your team"
       lines={TEAM_SURVEY_LINES}
+      intro={null}
       actions={null}
     >
       <TeamSurveyStep
@@ -216,16 +227,17 @@ function SurveyGateStep({
  * frame with nothing said yet; otherwise the window's own page, saying what
  * the page after it would.
  */
-function StepsChecking({ server, place }: { server: SwitchServer; place: StepsPlace }) {
+function StepsChecking({ place }: { place: StepsPlace }) {
   const exit = useWizardExit();
+  // Right after signing in, nothing is known yet of whether there is a first
+  // run to go through at all.
+  if (place === 'organization') return <FirstRunWaiting />;
   if (firstRunShown()) return <FirstRunBackdrop />;
   return (
     <OnboardingSurface exit={exit} footer={null}>
       <p className="flex items-center justify-center gap-2 text-sm text-foreground-muted">
         <Spinner className="size-3.5" />
-        {place === 'organization'
-          ? `Checking what ${server.name} needs first…`
-          : 'Getting your workspace ready…'}
+        Getting your workspace ready…
       </p>
     </OnboardingSurface>
   );

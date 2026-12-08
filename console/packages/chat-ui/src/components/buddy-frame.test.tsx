@@ -18,6 +18,7 @@ function frame(overrides: Partial<BuddyFrameProps>) {
       leaving={false}
       header={<p>The app's header</p>}
       footer={<p>The app's footer</p>}
+      intro={null}
       {...overrides}
     >
       {overrides.children === undefined ? <p>The first card</p> : overrides.children}
@@ -27,12 +28,18 @@ function frame(overrides: Partial<BuddyFrameProps>) {
 
 // Without `matchMedia`, motion takes it that the person wants motion: buddy
 // types. `buddy-frame-reduced-motion.test.tsx` covers reduced motion.
+const INTRO = {
+  eyebrow: 'Welcome to Switch, Ada',
+  heading: 'Meet Switch Buddy',
+  text: 'Your personal assistant.',
+};
+
 describe('BuddyFrame', () => {
-  it('draws the backdrop with the app’s header and counts as a frame shown', () => {
+  it('draws only the background while the first page loads, so that page makes its own entrance', () => {
     expect(firstRunShown()).toBe(false);
     render(<BuddyFrameBackdrop header={<p>The app's header</p>} />);
-    expect(screen.getByText("The app's header")).toBeInTheDocument();
-    expect(firstRunShown()).toBe(true);
+    expect(screen.queryByText("The app's header")).toBeNull();
+    expect(firstRunShown()).toBe(false);
   });
 
   it('has buddy say its lines in turn, then shows the card, between the app’s header and footer', async () => {
@@ -42,11 +49,21 @@ describe('BuddyFrame', () => {
     expect(screen.getByText("The app's footer")).toBeInTheDocument();
     expect(screen.queryByText('The first card')).toBeNull();
     expect(
-      await screen.findByText('Here is the first step.', undefined, { timeout: 3000 })
+      await screen.findByText('Here is the first step.', undefined, {
+        timeout: 3000,
+      })
     ).toBeInTheDocument();
     expect(
       await screen.findByText('The first card', undefined, { timeout: 3000 })
     ).toBeInTheDocument();
+  });
+
+  it('draws the backdrop with the app’s header once a frame has been on screen', () => {
+    render(frame({}));
+    cleanup();
+    expect(firstRunShown()).toBe(true);
+    render(<BuddyFrameBackdrop header={<p>The app's header</p>} />);
+    expect(screen.getByText("The app's header")).toBeInTheDocument();
   });
 
   it('swaps the lines and the card when the step changes', async () => {
@@ -81,4 +98,17 @@ describe('BuddyFrame', () => {
     expect(onExit).toHaveBeenCalledTimes(1);
     expect(screen.getByRole('button', { name: 'Back' })).toBeInTheDocument();
   });
+
+  it('introduces buddy centre stage, then has it say its lines and shows the card', async () => {
+    render(frame({ intro: INTRO }));
+    expect(screen.getByText('Meet Switch Buddy')).toBeInTheDocument();
+    expect(screen.getByText('Welcome to Switch, Ada')).toBeInTheDocument();
+    expect(screen.queryByText('Hello there!')).toBeNull();
+    expect(screen.queryByText('The first card')).toBeNull();
+    expect(
+      await screen.findByText('The first card', undefined, { timeout: 10000 })
+    ).toBeInTheDocument();
+    expect(screen.getByText('Hello there!')).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByText('Meet Switch Buddy')).toBeNull());
+  }, 15000);
 });

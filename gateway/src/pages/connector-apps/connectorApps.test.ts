@@ -8,6 +8,7 @@ import {
   changeBlocked,
   configuredSentence,
   githubAppName,
+  githubAppNameTag,
   isGitHubLogin,
   organizationHint,
   ownerMismatch,
@@ -222,7 +223,20 @@ describe("wording", () => {
       "If the old app's secret leaked, also delete it at Google: tokens already handed to agents stay valid until they expire.",
     ]);
     expect(switchWarning(GITHUB, { connected_members: 2, workspaces: 1, agent_grants: 0 })).toContain(
-      "They will also need to choose their repositories again.",
+      "Their agents keep their grants, which move to the new App as each person reconnects, for the repositories it is installed on.",
+    );
+    expect(
+      switchWarning(GITHUB, {
+        connected_members: 2,
+        workspaces: 1,
+        agent_grants: 3,
+        grant_accounts: [
+          { account: "acme", repositories: 12, grants: 2 },
+          { account: "ada", repositories: 1, grants: 1 },
+        ],
+      }),
+    ).toContain(
+      "Agents' grants name repositories on acme (12 repositories in 2 grants), ada (1 repository in 1 grant). Install the new App on each of these, with those repositories, before people reconnect, and no agent loses one.",
     );
   });
 
@@ -234,10 +248,20 @@ describe("wording", () => {
         "12 connected accounts stop working. They can still be disconnected.",
         "5 agent grants stop working until their owners reconnect. The grants themselves are kept.",
       ],
+      onGitHub: null,
     });
     expect(removeImpact(NONE, "server").lines).toEqual([
       "Nobody is connected through it, so nobody has to reconnect.",
     ]);
+  });
+
+  it("says a removed GitHub App stays on GitHub, and where to delete it", () => {
+    const github = app({ ...GITHUB, fields: { slug: "switch-for-acme" }, agent_grants: 2 });
+    const impact = removeImpact(github, "organization");
+    expect(impact.onGitHub).toBe("https://github.com/apps/switch-for-acme");
+    expect(impact.lines).toContain(
+      "2 agent grants stop working until their owners reconnect. On reconnecting, a grant moves to the new App where that App reaches the same repositories. Any other is kept, with no access until the App reaches them or its owner grants it again.",
+    );
   });
 
   it("says when an app was set up, and who changed it since", () => {
@@ -452,6 +476,7 @@ describe("an organization's apps", () => {
         "1 connected account must reconnect before it works again.",
         "1 agent grant stops working until its owner reconnects. The grants themselves are kept.",
       ],
+      onGitHub: null,
     });
     expect(removeImpact(app({ server_app: false, connected_members: 0 }), "organization").lead).toBe(
       "Nobody in your organization can connect Google Workspace until your organization sets up an app again.",
@@ -621,11 +646,21 @@ describe("Asana", () => {
 
 describe("one-click GitHub setup", () => {
   it("names the App after the server it belongs to, within GitHub's limit", () => {
-    expect(githubAppName("https://switch.example.com")).toBe("Switch (switch.example.com)");
-    expect(githubAppName("http://localhost:8000/")).toBe("Switch (localhost:8000)");
-    const long = githubAppName("https://a-very-long-switch-host.example.com");
+    expect(githubAppName("https://switch.example.com", null, "a1b2c3")).toBe("Switch (switch.example.com)");
+    expect(githubAppName("http://localhost:8000/", null, "a1b2c3")).toBe("Switch (localhost:8000)");
+    const long = githubAppName("https://a-very-long-switch-host.example.com", null, "a1b2c3");
     expect(long).toHaveLength(34);
     expect(long.endsWith("…")).toBe(true);
+  });
+
+  it("names an organization's App for the organization and its tag, as the server does", () => {
+    const acme = { name: "Acme" };
+    expect(githubAppName("http://localhost:8000/", acme, "1a2b3c")).toBe("Switch for Acme (1a2b3c)");
+    expect(githubAppNameTag()).toMatch(/^[0-9a-f]{6}$/);
+    expect(githubAppNameTag()).not.toBe(githubAppNameTag());
+    const long = githubAppName("http://localhost:8000/", { name: "A very long organization name indeed" }, "1a2b3c");
+    expect(long).toHaveLength(34);
+    expect(long).toBe("Switch for A very long o… (1a2b3c)");
   });
 
   it("takes only an organization name GitHub could have", () => {

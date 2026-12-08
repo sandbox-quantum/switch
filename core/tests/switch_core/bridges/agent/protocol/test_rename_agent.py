@@ -13,10 +13,12 @@ from dataclasses import dataclass, field
 
 import pytest
 from sqlalchemy import select
+from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.agent_icon import generated_icon_url
 from switch_core.bridges.agent.protocol.agent_core import (
+    AgentCore,
     AgentExistsError,
     AgentRenameRefused,
 )
@@ -25,10 +27,17 @@ from switch_core.bridges.collaboration.adapter import (
     AgentIdentityConflict,
 )
 from switch_core.clients.actor import AgentActor
-from switch_core.db.models import Agent, Client, Room, Template
+from switch_core.db.models import (
+    Agent,
+    Client,
+    Room,
+    Template,
+    Tenant,
+    TenantNotBoundError,
+)
 from switch_core.db.stores.room_role_store import RoomRoleStore
 from switch_core.db.stores.room_store import RoomStore
-from switch_core.tenant_context import no_tenant
+from switch_core.tenant_context import no_tenant, tenant_scope
 from tests.switch_core.bridges.agent.protocol.registration_harness import (
     FakeClientLifecycle,
     make_owner,
@@ -273,6 +282,49 @@ class TestRename:
                 "state": "paused",
                 "paused_agent_name": "flint-scout",
             }
+
+    async def test_another_tenants_paused_runs_and_templates_are_left_alone(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        svc = _service(session_factory, _FakeAdapter())
+        owner = await make_owner(session_factory)
+        agent_id = await register(svc, "flint-tracker", owner)
+        other_tenant = "rename-agent-other-tenant"
+        async with session_factory() as session:
+            session.add(Tenant(id=other_tenant, slug=other_tenant, name=other_tenant))
+            await session.commit()
+        with tenant_scope(other_tenant):
+            other_room_id = await _room(
+                session_factory,
+                "other-run-root",
+                [],
+                run_control={"state": "paused", "paused_agent_name": "flint-tracker"},
+            )
+            async with session_factory() as session:
+                session.add(
+                    Template(
+                        owner_id=owner,
+                        name="other-tenant-template",
+                        description="other-tenant-template",
+                        kind="room",
+                        content="agents:\n  - flint-tracker\n",
+                    )
+                )
+                await session.commit()
+
+        result = await svc.rename_agent(
+            agent_id=agent_id, new_name="flint-scout", display_name=None
+        )
+
+        assert result.templates_mentioning_old_name == []
+        with tenant_scope(other_tenant):
+            async with session_factory() as session:
+                other_room = await session.get(Room, other_room_id)
+                assert other_room is not None
+                assert other_room.run_control == {
+                    "state": "paused",
+                    "paused_agent_name": "flint-tracker",
+                }
 
     async def test_templates_still_naming_the_old_name_are_listed(
         self, session_factory: async_sessionmaker[AsyncSession]
@@ -557,3 +609,85 @@ class TestRefusals:
         async with session_factory() as session:
             names = (await session.execute(select(Agent.name))).scalars().all()
         assert "flint-scout" not in names
+
+
+class _RecordingSession:
+    def __init__(self, rows: list[object]) -> None:
+        self.rows = rows
+        self.statements: list[object] = []
+
+    async def execute(self, statement: object) -> object:
+        self.statements.append(statement)
+
+        class _Result:
+            def __init__(self, rows: list[object]) -> None:
+                self._rows = rows
+
+            def scalars(self) -> _Result:
+                return self
+
+            def all(self) -> list[object]:
+                return self._rows
+
+        return _Result(self.rows)
+
+
+class TestRenameTenantQueryScope:
+    async def test_rename_in_run_controls_filters_by_bound_tenant(self) -> None:
+
+        svc = object.__new__(AgentCore)
+        room = Room(
+            tenant_id="tenant-a",
+            transport_room_id="!r:test",
+            name="r",
+            description="r",
+            run_control={"state": "paused", "paused_agent_name": "old-bot"},
+        )
+        session = _RecordingSession([room])
+        with tenant_scope("tenant-a"):
+            await svc._rename_in_run_controls(
+                session,  # type: ignore[arg-type]
+                "old-bot",
+                "new-bot",
+            )
+        assert room.run_control == {"state": "paused", "paused_agent_name": "new-bot"}
+        compiled = session.statements[0].compile(  # type: ignore[attr-defined]
+            dialect=postgresql.dialect()
+        )
+        assert "rooms.tenant_id =" in str(compiled)
+        assert "tenant-a" in compiled.params.values()
+
+    async def test_rename_in_run_controls_requires_bound_tenant(self) -> None:
+        svc = object.__new__(AgentCore)
+        session = _RecordingSession([])
+        with no_tenant(), pytest.raises(TenantNotBoundError):
+            await svc._rename_in_run_controls(
+                session,  # type: ignore[arg-type]
+                "old-bot",
+                "new-bot",
+            )
+
+    async def test_templates_mentioning_filters_by_bound_tenant(self) -> None:
+
+        svc = object.__new__(AgentCore)
+        session = _RecordingSession([("ops", "agents:\n  - old-bot\n")])
+        with tenant_scope("tenant-a"):
+            found = await svc._templates_mentioning(
+                session,  # type: ignore[arg-type]
+                "old-bot",
+            )
+        assert found == ["ops"]
+        compiled = session.statements[0].compile(  # type: ignore[attr-defined]
+            dialect=postgresql.dialect()
+        )
+        assert "templates.tenant_id =" in str(compiled)
+        assert "tenant-a" in compiled.params.values()
+
+    async def test_templates_mentioning_requires_bound_tenant(self) -> None:
+        svc = object.__new__(AgentCore)
+        session = _RecordingSession([])
+        with no_tenant(), pytest.raises(TenantNotBoundError):
+            await svc._templates_mentioning(
+                session,  # type: ignore[arg-type]
+                "old-bot",
+            )

@@ -7,7 +7,7 @@ import {
 } from "@switch-console/chat-ui/components/first-run";
 import { JoinWithInvite as SharedJoinWithInvite } from "@switch-console/chat-ui/components/join-with-invite";
 import type { LicenseAcceptance } from "@switch-console/chat-ui/contracts/onboarding";
-import { greeting, licenseLines } from "@switch-console/chat-ui/model/first-run";
+import { buddyIntro, greeting, licenseLines } from "@switch-console/chat-ui/model/first-run";
 import { Alert } from "@switch-console/chat-ui/primitives/alert";
 import { Button } from "@switch-console/chat-ui/primitives/button";
 import { SHARED_UI_CLASS } from "@switch-console/chat-ui/model/scope";
@@ -167,7 +167,10 @@ function LicenseThenOrganization({
   if (needsLicense)
     return (
       <BuddyFrame carriedLineId={null} lastLineId={null} cardDelay={0} exit={null} actions={null} leaving={false}
+        // Someone who has never accepted a license has just signed up: buddy introduces itself first.
+        intro={steps && acceptance.accepted_version === null ? buddyIntro(user?.name) : null}
         step="license"
+        wide
         title="Review the license"
         lines={[greeting(user?.name), ...licenseLines("first")]}
       >
@@ -175,7 +178,7 @@ function LicenseThenOrganization({
       </BuddyFrame>
     );
   return (
-    <BuddyFrame carriedLineId={null} lastLineId={null} cardDelay={0} exit={null} actions={null} leaving={false} step="organization" title={title} lines={lines(askedForLicense)}>
+    <BuddyFrame carriedLineId={null} lastLineId={null} cardDelay={0} exit={null} actions={null} leaving={false} intro={null} step="organization" title={title} lines={lines(askedForLicense)}>
       {steps && <SignUpSteps active={2} />}
       {children}
     </BuddyFrame>

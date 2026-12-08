@@ -30,14 +30,16 @@ import { Fragment, type ReactNode, useEffect, useState } from 'react';
 import { ChatsOfflineNote } from '@renderer/features/chats/components/chats-offline-note';
 import { startCloudOnboarding } from '@renderer/features/onboarding/start-cloud-onboarding';
 import type { CreateTarget } from '@renderer/features/workspaces/create-workspace-modal';
+import { inviteAccessFor } from '@renderer/features/workspaces/invite-access';
+import { InviteNotAllowedTooltip } from '@renderer/features/workspaces/invite-not-allowed';
 import {
   addWorkspaceThrough,
   type CreationAnswer,
+  joinableRowName,
+  type SwitcherSection,
   switcherSections,
 } from '@renderer/features/workspaces/organization-groups';
 import {
-  ConfirmEmailNotice,
-  emailUnverifiedMessage,
   InvitedBadge,
   joinableWorkspacesKey,
   pendingInvitationsKey,
@@ -58,7 +60,7 @@ import { useNavigate } from '@renderer/lib/layout/navigation-provider';
 import { useShowModal } from '@renderer/lib/modal/modal-provider';
 import { openExternalUrl } from '@renderer/lib/open-external';
 import { cn } from '@renderer/utils/utils';
-import { runsOnThisComputer, type SwitchServer } from '@shared/core/switch-servers/switch-servers';
+import type { SwitchServer } from '@shared/core/switch-servers/switch-servers';
 import type { JoinableWorkspace, PendingInvitation } from '@shared/core/workspaces/invitations';
 import {
   type Workspace,
@@ -82,7 +84,6 @@ import {
 import { cloudOnboardingDone, managedCloudServerId } from './switch-cloud-origin';
 import { isSwitchCloudServer, switchCloudStore } from './switch-cloud-store';
 import { switchServersStore } from './switch-servers-store';
-import { mayInviteToWorkspace } from './workspace-admin';
 
 /**
  * A server this Console does not run, said only when something is wrong with
@@ -198,7 +199,7 @@ const WorkspaceMenu = observer(function WorkspaceMenu({
     store.servers.some(
       (server) =>
         matchesQuery(server.name, query) ||
-        workspacesStore.onServer(server.id).some((w) => matchesQuery(w.name, query))
+        workspacesStore.onServer(server.id).some((w) => workspaceMatches(w, query))
     );
 
   return (
@@ -239,10 +240,10 @@ const WorkspaceMenu = observer(function WorkspaceMenu({
           className="w-80 rounded-[var(--radius-elevated)] bg-[var(--menu-surface)] p-1.5 shadow-[var(--menu-shadow)] ring-[0.5px] ring-[var(--hair)]"
         >
           <WorkspaceSearch value={query} onChange={setQuery} />
-          {store.servers.map((server) => (
+          <SwitchCloudToSetUp query={query} />
+          {cloudFirst(store.servers).map((server) => (
             <ServerWorkspaceGroup key={server.id} server={server} query={query} />
           ))}
-          <SwitchCloudToSetUp query={query} />
           {!anyMatch && (
             <div className="px-2 py-3 text-center text-xs text-foreground-muted">
               No workspace or server matches “{query.trim()}”.
@@ -273,6 +274,14 @@ const WorkspaceMenu = observer(function WorkspaceMenu({
 });
 
 const SWITCH_CLOUD_NAME = 'Switch Cloud';
+
+/** `servers` with Switch Cloud's first, the rest in the order they were added. */
+function cloudFirst(servers: readonly SwitchServer[]): SwitchServer[] {
+  return [
+    ...servers.filter((server) => isSwitchCloudServer(server)),
+    ...servers.filter((server) => !isSwitchCloudServer(server)),
+  ];
+}
 
 /** Whether this build can reach Switch Cloud and no entry for it is here yet. */
 function cloudToSetUp(): boolean {
@@ -354,6 +363,14 @@ export function matchesQuery(name: string, query: string): boolean {
   return q === '' || name.toLowerCase().includes(q);
 }
 
+/** Whether the search finds a workspace, by its own name or its organization's. */
+function workspaceMatches(workspace: Workspace, query: string): boolean {
+  return (
+    matchesQuery(workspace.name, query) ||
+    (!!workspace.organizationName && matchesQuery(workspace.organizationName, query))
+  );
+}
+
 /**
  * The search box at the top of the menu.
  *
@@ -431,7 +448,6 @@ const ServerWorkspaceGroup = observer(function ServerWorkspaceGroup({
       creation={NO_CREATION}
       invitations={NO_OFFERS.invitations}
       joinable={NO_OFFERS.joinable}
-      unconfirmed={null}
       invitationsFailed={false}
       joinableFailed={false}
     />
@@ -503,7 +519,6 @@ function AvailableServerWorkspaceGroup({ server, query }: { server: SwitchServer
       creation={creation}
       invitations={listedInvitations(invitations.data)}
       joinable={listedJoinable(joinable.data)}
-      unconfirmed={emailUnverifiedMessage(invitations.data, joinable.data)}
       invitationsFailed={invitations.isError}
       joinableFailed={joinable.isError}
     />
@@ -516,7 +531,6 @@ const ServerWorkspaceGroupBody = observer(function ServerWorkspaceGroupBody({
   creation,
   invitations,
   joinable,
-  unconfirmed,
   invitationsFailed,
   joinableFailed,
 }: {
@@ -525,9 +539,6 @@ const ServerWorkspaceGroupBody = observer(function ServerWorkspaceGroupBody({
   creation: Creation;
   invitations: PendingInvitation[];
   joinable: JoinableWorkspace[];
-  /** The server's message while it won't list what the account's address
-   * opens until the address is confirmed, or null. */
-  unconfirmed: string | null;
   invitationsFailed: boolean;
   joinableFailed: boolean;
 }) {
@@ -554,7 +565,16 @@ const ServerWorkspaceGroupBody = observer(function ServerWorkspaceGroupBody({
   const placeholder = all.find((w) => w.tenantId === null) ?? null;
   const hidePlaceholder = signedOut || noMembership;
   const listed = hidePlaceholder ? all.filter((w) => w.tenantId !== null) : all;
-  const workspaces = whole ? listed : listed.filter((w) => matchesQuery(w.name, query));
+  // Grouped before the search narrows them, so a row keeps the name and the
+  // heading it has in the whole list.
+  const sections: SwitcherSection[] = switcherSections(listed)
+    .map((section) =>
+      whole
+        ? section
+        : { ...section, rows: section.rows.filter((r) => workspaceMatches(r.workspace, query)) }
+    )
+    .filter((section) => section.rows.length > 0);
+  const shownWorkspaces = sections.reduce((count, section) => count + section.rows.length, 0);
   const signInTarget = placeholder ?? all[0] ?? null;
   // Never onboarded on, Switch Cloud offers its onboarding rather than a
   // sign-in: there is no account behind it here to sign back in to.
@@ -578,7 +598,11 @@ const ServerWorkspaceGroupBody = observer(function ServerWorkspaceGroupBody({
     : invitations.filter((i) => matchesQuery(i.workspaceName, query));
   const shownJoinable = whole
     ? joinable
-    : joinable.filter((j) => matchesQuery(j.workspaceName, query));
+    : joinable.filter(
+        (j) =>
+          matchesQuery(j.workspaceName, query) ||
+          (!!j.organizationName && matchesQuery(j.organizationName, query))
+      );
   const extraRows = (signedOut && signInTarget) || noMembership;
   const dormant = server.managed && availability === 'dormant';
   // Collapsed to one row, a server not usable here is found by its own name.
@@ -586,7 +610,7 @@ const ServerWorkspaceGroupBody = observer(function ServerWorkspaceGroupBody({
   if (
     searching &&
     !(whole && extraRows) &&
-    workspaces.length + shownInvitations.length + shownJoinable.length === 0
+    shownWorkspaces + shownInvitations.length + shownJoinable.length === 0
   ) {
     return null;
   }
@@ -597,7 +621,51 @@ const ServerWorkspaceGroupBody = observer(function ServerWorkspaceGroupBody({
       target,
       onSuccess: (workspace) => navigate('server', { serverId: workspace.serverId }),
     });
-  const { sections, headed } = switcherSections(workspaces);
+  const sectionRows = (dimmed: boolean) =>
+    sections.map((section) => {
+      const through =
+        whole && !dimmed ? addWorkspaceThrough(section.group, all, creation.answer) : null;
+      return (
+        <Fragment key={section.group.organizationId ?? 'none'}>
+          {section.heading !== null && (
+            <div
+              data-org-heading
+              className="truncate px-[9px] pt-1.5 pb-0.5 text-[11px] font-medium text-[var(--fg-dim)]"
+            >
+              {section.heading}
+            </div>
+          )}
+          {section.rows.map((row) => (
+            <WorkspaceMenuItem
+              key={row.workspace.id}
+              workspace={row.workspace}
+              name={row.name}
+              server={server}
+              onServerCount={all.length}
+              dormant={dimmed}
+              inDirectory={creation.inDirectory}
+            />
+          ))}
+          {through && (
+            <DropdownMenuItem
+              onClick={() =>
+                create({
+                  kind: 'organization-workspace',
+                  through: through.id,
+                  organizationName: section.group.name,
+                })
+              }
+              className={cn(ACTION_ROW, 'text-[var(--fg-dim)]')}
+            >
+              <Plus className="size-4" />
+              {section.heading !== null || section.group.name === null
+                ? 'Add workspace'
+                : `Add workspace to ${section.group.name}`}
+            </DropdownMenuItem>
+          )}
+        </Fragment>
+      );
+    });
 
   return (
     <DropdownMenuGroup>
@@ -618,16 +686,7 @@ const ServerWorkspaceGroupBody = observer(function ServerWorkspaceGroupBody({
         // Workspaces on a server this Console runs stay listed while it is not
         // running — dimmed, and opening onto the server's page, where it can be
         // started.
-        workspaces.map((workspace) => (
-          <WorkspaceMenuItem
-            key={workspace.id}
-            workspace={workspace}
-            server={server}
-            onServerCount={all.length}
-            dormant
-            inDirectory={creation.inDirectory}
-          />
-        ))
+        sectionRows(true)
       ) : !available ? (
         whole && (
           <UnavailableServerRow
@@ -660,57 +719,8 @@ const ServerWorkspaceGroupBody = observer(function ServerWorkspaceGroupBody({
               No workspace yet — this server has not finished being set up.
             </div>
           ) : (
-            sections.map((group) => {
-              const through = whole ? addWorkspaceThrough(group, all, creation.answer) : null;
-              return (
-                <Fragment key={group.organizationId ?? 'none'}>
-                  {headed && (
-                    <div
-                      data-org-heading
-                      className="truncate px-[9px] pt-1.5 pb-0.5 text-[11px] font-medium text-[var(--fg-dim)]"
-                    >
-                      {group.name ?? 'Other workspaces'}
-                    </div>
-                  )}
-                  {group.workspaces.map((workspace) => (
-                    <WorkspaceMenuItem
-                      key={workspace.id}
-                      workspace={workspace}
-                      server={server}
-                      onServerCount={all.length}
-                      dormant={false}
-                      inDirectory={creation.inDirectory}
-                    />
-                  ))}
-                  {through && (
-                    <DropdownMenuItem
-                      onClick={() =>
-                        create({
-                          kind: 'organization-workspace',
-                          through: through.id,
-                          organizationName: group.name,
-                        })
-                      }
-                      className={cn(ACTION_ROW, 'text-[var(--fg-dim)]')}
-                    >
-                      <Plus className="size-4" />
-                      {headed || group.name === null
-                        ? 'Add workspace'
-                        : `Add workspace to ${group.name}`}
-                    </DropdownMenuItem>
-                  )}
-                </Fragment>
-              );
-            })
+            sectionRows(false)
           )}
-          {unconfirmed !== null &&
-            whole && (
-              // Not a menu item: its button sends the link, and the menu stays
-              // open to say it went.
-              <div className="px-2 py-1.5">
-                <ConfirmEmailNotice serverId={server.id} message={unconfirmed} compact />
-              </div>
-            )}
           {invitationsFailed && (
             <div className="px-2 py-1.5 text-xs text-foreground-muted">
               Could not check for invitations to your address.
@@ -729,7 +739,12 @@ const ServerWorkspaceGroupBody = observer(function ServerWorkspaceGroupBody({
             </div>
           )}
           {shownJoinable.map((offer) => (
-            <JoinableWorkspaceMenuItem key={offer.tenantId} offer={offer} server={server} />
+            <JoinableWorkspaceMenuItem
+              key={offer.tenantId}
+              offer={offer}
+              name={joinableRowName(offer, joinable, listed)}
+              server={server}
+            />
           ))}
           {whole && creation.canCreate && (
             <DropdownMenuItem
@@ -848,12 +863,15 @@ const UNAVAILABLE_REASON: Record<WorkspaceUnavailability, (name: string) => stri
 
 const WorkspaceMenuItem = observer(function WorkspaceMenuItem({
   workspace,
+  name,
   server,
   onServerCount,
   dormant,
   inDirectory,
 }: {
   workspace: Workspace;
+  /** What its row is called: its organization's name or its own (`switcherSections`). */
+  name: string;
   server: SwitchServer;
   onServerCount: number;
   /** Its server is managed here and not running: dimmed, and opens the
@@ -872,13 +890,7 @@ const WorkspaceMenuItem = observer(function WorkspaceMenuItem({
   // refuses every call scoped to it — offering it would turn a fact the app
   // already knows into an error after the click.
   const unavailable = workspaceUnavailability(workspace, onServerCount);
-  // Not offered on a server running on this computer: nobody elsewhere can
-  // reach it, so an invitation would lead them nowhere.
-  const canInvite =
-    !dormant &&
-    unavailable === null &&
-    mayInviteToWorkspace(workspace.id, inDirectory) &&
-    !runsOnThisComputer(server);
+  const invite = inviteAccessFor(workspace, inDirectory);
 
   return (
     <DropdownMenuItem
@@ -888,7 +900,7 @@ const WorkspaceMenuItem = observer(function WorkspaceMenuItem({
       aria-current={isActive ? 'true' : undefined}
       className={cn('group/ws', WORKSPACE_ROW, isActive && 'bg-[var(--sel-soft)]')}
       disabled={unavailable !== null}
-      title={unavailable ? UNAVAILABLE_REASON[unavailable](workspace.name) : undefined}
+      title={unavailable ? UNAVAILABLE_REASON[unavailable](name) : undefined}
       onClick={() => {
         void workspacesStore
           .setActive(workspace.id)
@@ -899,14 +911,14 @@ const WorkspaceMenuItem = observer(function WorkspaceMenuItem({
             // you picked.
             toast({
               title: 'Could not switch workspace',
-              description: `${workspace.name} is still there; the app stayed where it was.`,
+              description: `${name} is still there; the app stayed where it was.`,
               variant: 'destructive',
             });
           });
       }}
     >
       <span className={cn('flex shrink-0', dormant && 'opacity-50')}>
-        <WorkspaceAvatar name={workspace.name} size="tile" active={isActive && !dormant} />
+        <WorkspaceAvatar name={name} size="tile" active={isActive && !dormant} />
       </span>
       <span
         data-row-name
@@ -915,38 +927,62 @@ const WorkspaceMenuItem = observer(function WorkspaceMenuItem({
           dormant ? 'text-[var(--fg-dim)]' : 'text-[var(--fg-name)]'
         )}
       >
-        {workspace.name}
+        {name}
       </span>
       {unavailable && (
         <span className="shrink-0 rounded bg-background-tertiary px-1 py-px text-[10px] font-medium tracking-wide text-foreground-muted uppercase">
           {UNAVAILABLE_BADGE[unavailable]}
         </span>
       )}
-      {/* Shown on the open workspace and on the row under the pointer, and only where the gateway would
-          take it: it refuses members, and a button that always ends in a 403
-          is a trap. */}
-      {canInvite && (
-        <button
-          type="button"
-          className={cn(
-            ROW_BUTTON,
-            'bg-[var(--menu-pill)]',
-            !isActive &&
-              'opacity-0 group-hover/ws:opacity-100 group-data-[highlighted]/ws:opacity-100 focus-visible:opacity-100'
-          )}
-          onClick={(event) => {
-            event.stopPropagation();
-            showInvitePeopleModal({ workspaceId: workspace.id });
-          }}
-        >
-          <UserPlus className="size-3" />
-          Invite
-        </button>
+      {/* Always on the open workspace, and on the row under the pointer;
+          greyed out with the reason for someone the gateway would refuse. */}
+      {invite.kind !== 'hidden' && (
+        <WorkspaceInviteButton
+          active={isActive}
+          notAllowedReason={invite.kind === 'not-allowed' ? invite.reason : null}
+          onInvite={() => showInvitePeopleModal({ workspaceId: workspace.id })}
+        />
       )}
-      {isActive && !canInvite && <Check className="size-3.5 shrink-0 text-[var(--fg-icon)]" />}
+      {isActive && <Check className="size-3.5 shrink-0 text-[var(--fg-icon)]" />}
     </DropdownMenuItem>
   );
 });
+
+function WorkspaceInviteButton({
+  active,
+  notAllowedReason,
+  onInvite,
+}: {
+  active: boolean;
+  notAllowedReason: string | null;
+  onInvite: () => void;
+}) {
+  // `aria-disabled` rather than `disabled`: a disabled button takes the row
+  // style's `disabled:` opacity, which would show it on every row, not only
+  // the open one and the one under the pointer.
+  const button = (
+    <button
+      type="button"
+      aria-disabled={notAllowedReason !== null || undefined}
+      className={cn(
+        ROW_BUTTON,
+        'bg-[var(--menu-pill)]',
+        notAllowedReason !== null && 'cursor-not-allowed text-[var(--fg-dim)]',
+        !active &&
+          'opacity-0 group-hover/ws:opacity-100 group-data-[highlighted]/ws:opacity-100 focus-visible:opacity-100'
+      )}
+      onClick={(event) => {
+        event.stopPropagation();
+        if (notAllowedReason === null) onInvite();
+      }}
+    >
+      <UserPlus className="size-3" />
+      Invite
+    </button>
+  );
+  if (notAllowedReason === null) return button;
+  return <InviteNotAllowedTooltip reason={notAllowedReason}>{button}</InviteNotAllowedTooltip>;
+}
 
 /**
  * How many invitations are waiting on the server you are in, on the switcher
@@ -964,18 +1000,6 @@ const PendingInvitationCount = observer(function PendingInvitationCount({
 
 function PendingInvitationCountBadge({ serverId }: { serverId: string }) {
   const invitations = usePendingInvitations(serverId).data;
-  if (invitations?.kind === 'email_unverified') {
-    // Invitations to the address may be waiting, but the server won't say
-    // until it is confirmed: the menu says how.
-    return (
-      <span
-        aria-label="Confirm your email address to see invitations"
-        className="bg-primary text-primary-foreground flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full px-1 text-[10px] font-semibold"
-      >
-        !
-      </span>
-    );
-  }
   const count = listedInvitations(invitations).length;
   if (count === 0) return null;
   return (
@@ -1032,9 +1056,12 @@ function PendingInvitationMenuItem({
 
 function JoinableWorkspaceMenuItem({
   offer,
+  name,
   server,
 }: {
   offer: JoinableWorkspace;
+  /** What its row is called (`joinableRowName`). */
+  name: string;
   server: SwitchServer;
 }) {
   const { navigate } = useNavigate();
@@ -1053,7 +1080,7 @@ function JoinableWorkspaceMenuItem({
           .then(() => navigate('server', { serverId: server.id }))
           .catch((cause: unknown) => {
             toast({
-              title: `Could not join ${offer.workspaceName}`,
+              title: `Could not join ${name}`,
               description: failureText(cause, 'Joining failed.'),
               variant: 'destructive',
             });
@@ -1063,9 +1090,9 @@ function JoinableWorkspaceMenuItem({
           );
       }}
     >
-      <WorkspaceAvatar name={offer.workspaceName} size="tile" />
+      <WorkspaceAvatar name={name} size="tile" />
       <span data-row-name className="min-w-0 flex-1 truncate text-[var(--fg-name)]">
-        {offer.workspaceName}
+        {name}
       </span>
       <span className="shrink-0 text-xs font-medium text-foreground-muted">Join</span>
     </DropdownMenuItem>

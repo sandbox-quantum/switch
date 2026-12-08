@@ -24,6 +24,7 @@ import ConnectorIcon from "./ConnectorIcon";
 import { cardViewer, catalogueMeta, connectWay, connectorCardView, isConnected, setUpPath } from "./connectorProfile";
 import KeyDialog from "./KeyDialog";
 import PasteDialog from "./PasteDialog";
+import ConnectWayDialog from "./ConnectWayDialog";
 import SignInChoicesDialog from "./SignInChoicesDialog";
 import { useLeaveToSignIn } from "./signIn";
 
@@ -74,6 +75,8 @@ export default function ConnectorsPage() {
   const [keyFor, setKeyFor] = useState<ServiceConnection | null>(null);
   const [pasteFor, setPasteFor] = useState<ServiceConnection | null>(null);
   const [choosingFor, setChoosingFor] = useState<ServiceConnection | null>(null);
+  // How to sign in, for a vendor whose admin must approve Switch first.
+  const [wayFor, setWayFor] = useState<ServiceConnection | null>(null);
   const [turningOn, setTurningOn] = useState<ReadonlySet<string>>(new Set());
   const { leaving, leave } = useLeaveToSignIn();
   const [toast, setToast] = useState<string | null>(null);
@@ -113,6 +116,10 @@ export default function ConnectorsPage() {
     }
     if (way === "paste") {
       setPasteFor(connection);
+      return;
+    }
+    if (connection.manual_sign_in || connection.web_allow_list) {
+      setWayFor(connection);
       return;
     }
     if (connection.sign_in_choices?.length) {
@@ -263,6 +270,27 @@ export default function ConnectorsPage() {
           connection={choosingFor}
           onClose={() => setChoosingFor(null)}
           onContinue={(choices) => leave(choosingFor.slug, null, choices)}
+        />
+      )}
+      {wayFor && (
+        <ConnectWayDialog
+          connection={wayFor}
+          workspaceId={session?.tenant?.id ?? null}
+          onClose={() => setWayFor(null)}
+          onDirect={(choices) => leave(wayFor.slug, null, choices)}
+          onUseToken={
+            wayFor.paste.length > 0
+              ? () => {
+                  setWayFor(null);
+                  setPasteFor(wayFor);
+                }
+              : null
+          }
+          onConnected={() => {
+            setToast(`${wayFor.name} is connected.`);
+            setWayFor(null);
+            void load();
+          }}
         />
       )}
       {pasteFor && (

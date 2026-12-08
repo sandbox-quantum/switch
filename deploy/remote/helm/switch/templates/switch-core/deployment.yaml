@@ -144,6 +144,10 @@ spec:
             - name: HOSTED_BOX_CEILING
               value: {{ . | quote }}
             {{- end }}
+            {{- with .Values.switchCore.hostedBoxUpdate }}
+            - name: HOSTED_BOX_UPDATE
+              value: {{ toJson . | quote }}
+            {{- end }}
             {{- with .Values.switchCore.hostedLaunchCapacityPerWorkspace }}
             - name: HOSTED_LAUNCH_CAPACITY_PER_WORKSPACE
               value: {{ . | quote }}

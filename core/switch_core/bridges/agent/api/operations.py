@@ -34,6 +34,9 @@ from switch_core.bridges.agent.operations.callctx import (
     CallerSession,
     call_context,
 )
+from switch_core.bridges.agent.operations.workspace_invites import (
+    InvitationLimitReached,
+)
 from switch_core.bridges.agent.protocol.agent_connections import (
     MAX_ID_LENGTH,
     UnknownConnectionError,
@@ -79,7 +82,7 @@ def refusal_status(exc: Exception) -> int | None:
         return 404
     if isinstance(exc, BadArgumentsError):
         return 400
-    if isinstance(exc, BudgetExceeded | SendRateLimited):
+    if isinstance(exc, BudgetExceeded | SendRateLimited | InvitationLimitReached):
         return 429
     if isinstance(exc, MessageTooLong | ReachRefused):
         return 422

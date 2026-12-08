@@ -39,6 +39,7 @@ const grant = (overrides: Partial<ServiceGrant> = {}): ServiceGrant => ({
   tools: [],
   effective_tools: [],
   resources: {},
+  reach: null,
   summary: "builder can read and write Example.",
   ...overrides,
 });
@@ -96,6 +97,7 @@ function server(
   return answer({
     "GET /service-connections": { connections: [connection] },
     "GET /agents": [],
+    "GET /agents/avatar-settings": { third_party_avatars_enabled: false },
     [`GET /service-connections/${connection.slug}/agents`]: agents,
     ...(workspace ? { [`GET /service-connections/${connection.slug}/workspace`]: workspace } : {}),
     ...extra,
@@ -203,6 +205,34 @@ describe("a connector's page", () => {
       }),
     );
     expect(await screen.findByText("Connected Datadog.")).toBeTruthy();
+  });
+
+  it("names the saved keys in one line, and replaces them from the page's actions", async () => {
+    signedIn();
+    server(
+      serviceConnection({
+        slug: "marketo",
+        name: "Marketo",
+        auth_type: "api_key",
+        status: "active",
+        can_revoke: true,
+        method: "keys",
+        key: {
+          fields: [
+            { name: "munchkin_id", label: "Munchkin ID", secret: false, help: null, choices: null },
+            { name: "client_id", label: "Client ID", secret: true, help: null, choices: null },
+            { name: "client_secret", label: "Client secret", secret: true, help: null, choices: null },
+          ],
+          help_url: null,
+        },
+      }),
+    );
+    renderPage("marketo");
+
+    expect(await screen.findByText("Client ID and Client secret saved. Switch never shows them again.")).toBeTruthy();
+    expect(screen.queryByRole("textbox")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Replace keys" }));
+    expect(await screen.findByRole("dialog")).toBeTruthy();
   });
 
   it("says the organization turned it off, and only its admins can change that", async () => {
@@ -342,19 +372,31 @@ describe("a connector's page", () => {
         agent({ agent_id: "a3", name: "standalone", grantable: false }),
       ],
       null,
-      { "PUT /agents/a2/service-grants/example": { grant: grant(), warning: null } },
+      {
+        "PUT /agents/a2/service-grants/example": { grant: grant(), warning: null },
+        "GET /agents": [
+          { id: "a1", connector_type: "Codex CLI", icon_url: "https://example.com/builder.png" },
+          { id: "a2", connector_type: "Claude Code", icon_url: "https://example.com/planner.png" },
+        ],
+      },
     );
     renderPage();
 
     const card = await screen.findByTestId("connector-agent-a1");
-    expect(within(card).getByText("On")).toBeTruthy();
-    expect(within(card).getByText("On").getAttribute("title")).toContain("builder can read and write Example.");
+    expect(card.querySelector("img")?.getAttribute("src")).toBe("https://example.com/builder.png");
+    expect(within(card).getByText("Codex CLI · On").getAttribute("title")).toContain(
+      "builder can read and write Example.",
+    );
     fireEvent.click(screen.getByRole("button", { name: "Add agent" }));
     const dialog = await screen.findByRole("dialog");
     fireEvent.mouseDown(within(dialog).getByLabelText("Your agent"));
     // An agent on its own runtime can't be granted a connector, so isn't offered.
     expect(screen.queryByRole("option", { name: "standalone" })).toBeNull();
-    fireEvent.click(await screen.findByRole("option", { name: "planner" }));
+    const planner = await screen.findByRole("option", { name: "planner" });
+    expect(planner.querySelector("img")?.getAttribute("src")).toBe("https://example.com/planner.png");
+    fireEvent.click(planner);
+    // The chosen agent's picture stays in the field.
+    expect(dialog.querySelector("img")?.getAttribute("src")).toBe("https://example.com/planner.png");
     fireEvent.click(within(dialog).getByRole("button", { name: "Add" }));
 
     await waitFor(() =>
@@ -592,6 +634,111 @@ describe("a connector's page", () => {
     expect(within(bob).getByText("Suspended")).toBeTruthy();
   });
 
+  it("marks a grant short of repositories, and fixes it from its card", async () => {
+    signedIn();
+    const reach = {
+      state: "partial" as const,
+      checked_at: "2026-12-01T09:00:00Z",
+      repositories: [
+        {
+          id: 72,
+          name: "example-org/gone",
+          state: "missing" as const,
+          reason: "not_in_installation" as const,
+          fix_url: "https://github.com/organizations/example-org/settings/installations/7",
+        },
+        { id: 70, name: "example-org/project", state: "ok" as const, reason: null, fix_url: null },
+        { id: 71, name: "example-org/third-one", state: "ok" as const, reason: null, fix_url: null },
+      ],
+    };
+    const short = grant({
+      service: "github",
+      resources: { installation_id: 7, repository_ids: [70, 71], repository_names: ["example-org/project", "example-org/third-one"] },
+      reach,
+    });
+    const dropped = { ...short, reach: { ...reach, state: "ok" as const, repositories: reach.repositories.slice(1) } };
+    const calls = server(
+      serviceConnection({ slug: "github", name: "GitHub", pass_through: false, status: "active", consent: "write" }),
+      [agent({ agent_id: "a1", name: "builder", granted: true, grant: short })],
+      null,
+      {
+        "GET /provider-connections/github": {
+          status: "connected",
+          method: "oauth",
+          login: "ada-gh",
+          install_url: "https://github.com/apps/example/installations/new",
+          sso_hidden_organizations: [],
+          installations: [{ id: 7, account: "example-org", repositories: [{ id: 70, name: "example-org/project" }] }],
+        },
+        "POST /agents/a1/service-grants/github/check": { grant: short },
+        "POST /agents/a1/service-grants/github/drop": { grant: dropped },
+      },
+    );
+    renderPage("github");
+
+    const card = await screen.findByTestId("connector-agent-a1");
+    // Two repositories, then the rest behind "+1 more".
+    expect(within(card).getByText("example-org/gone")).toBeTruthy();
+    expect(within(card).getByText("example-org/project")).toBeTruthy();
+    expect(within(card).queryByText("example-org/third-one")).toBeNull();
+    expect(within(card).getByText("+1 more")).toBeTruthy();
+    expect(within(card).getByText("Partial access")).toBeTruthy();
+    expect((await screen.findByTestId("grants-short-banner")).textContent).toContain(
+      "builder no longer reaches every repository granted.",
+    );
+
+    fireEvent.click(within(card).getByRole("button", { name: "Fix access" }));
+    const dialog = await screen.findByRole("dialog");
+    await waitFor(() => expect(calls.some((c) => c.path === "/agents/a1/service-grants/github/check")).toBe(true));
+    const missing = within(dialog).getByTestId("missing-repository-72");
+    expect(missing.textContent).toContain("The App is installed on example-org, but not given this repository.");
+    expect(within(missing).getByRole("link", { name: "Add on GitHub" }).getAttribute("href")).toBe(
+      "https://github.com/organizations/example-org/settings/installations/7",
+    );
+    fireEvent.click(within(missing).getByRole("button", { name: "Drop" }));
+    await waitFor(() =>
+      expect(calls.find((c) => c.path === "/agents/a1/service-grants/github/drop")?.body).toEqual({
+        repository_ids: [72],
+      }),
+    );
+    expect(await within(dialog).findByText("builder reaches every repository it was granted.")).toBeTruthy();
+  });
+
+  it("tells an admin who can fix someone else's grant short of repositories", async () => {
+    signedIn({ admin: true });
+    server(serviceConnection({ slug: "github", name: "GitHub", pass_through: false }), [], {
+      people: [],
+      agents: [
+        {
+          agent_id: "b1",
+          name: "bobs-agent",
+          owner_id: "u2",
+          owner_name: "Bob",
+          grant: grant({
+            service: "github",
+            resources: { installation_id: null, repository_ids: [], repository_names: [] },
+            reach: {
+              state: "no_access",
+              checked_at: null,
+              repositories: [
+                { id: 90, name: "bob-org/app", state: "missing", reason: "app_not_installed", fix_url: null },
+              ],
+            },
+          }),
+          addressing_open: false,
+        },
+      ],
+    });
+    renderPage("github");
+
+    const card = await screen.findByTestId("connector-agent-b1");
+    expect(within(card).getByText("No access")).toBeTruthy();
+    expect(within(card).getByText("Only Bob can fix this.")).toBeTruthy();
+    expect(within(card).queryByRole("button", { name: "Fix access" })).toBeNull();
+    // The banner is for the viewer's own agents.
+    expect(screen.queryByTestId("grants-short-banner")).toBeNull();
+  });
+
   it("counts the repositories of someone else's GitHub grant rather than listing their numbers", async () => {
     signedIn({ admin: true });
     server(
@@ -760,6 +907,7 @@ describe("connecting from a connector's page", () => {
   afterEach(() => {
     cleanup();
     vi.unstubAllGlobals();
+    sessionStorage.clear();
     assign.mockClear();
     Object.defineProperty(window, "location", { configurable: true, writable: true, value: originalLocation });
   });
@@ -865,6 +1013,137 @@ describe("connecting from a connector's page", () => {
     renderPage("example", null, "?sign_in=flow-1");
 
     expect(await screen.findByText(/already linked to another Switch user/)).toBeTruthy();
+  });
+
+  const allowList = {
+    admin: "An Example admin",
+    steps: "In Example, open Settings and add Switch's address.",
+    docs: "https://docs.example.test/allow",
+    callback_url: "https://switch.example.test/gateway/service-connections/example/flows/callback",
+  };
+
+  it("offers a manual step or a direct sign-in, with the admin's steps on request", async () => {
+    signedIn();
+    server(serviceConnection({ web_sign_in: true, manual_sign_in: true, web_allow_list: allowList }), [], null, {
+      "POST /service-connections/example/flows/web": { id: "flow-1", url: "https://switch.example.test/authorize?state=flow-1" },
+    });
+    renderPage();
+
+    fireEvent.click(await screen.findByRole("button", { name: /^Connect / }));
+    const dialog = await screen.findByRole("dialog", { name: "Connect Example" });
+    expect((within(dialog).getByRole("radio", { name: /Sign in with a manual step/ }) as HTMLInputElement).checked).toBe(true);
+    expect(within(dialog).getByRole("link", { name: "Connect in Switch Console" }).getAttribute("href")).toMatch(
+      /^switchdash:\/\/open\/connections\?server=.*&workspace=t1$/,
+    );
+    expect(within(dialog).queryByLabelText("Switch's address")).toBeNull();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Admin approval instructions" }));
+    expect((within(dialog).getByLabelText("Switch's address") as HTMLInputElement).value).toBe(allowList.callback_url);
+    expect(within(dialog).getByRole("link", { name: "Example's instructions" }).getAttribute("href")).toBe(allowList.docs);
+
+    fireEvent.click(within(dialog).getByRole("radio", { name: /Sign in directly/ }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Sign in at Example" }));
+    await waitFor(() => expect(assign).toHaveBeenCalledWith("https://switch.example.test/authorize?state=flow-1"));
+  });
+
+  it("connects with the address pasted back from a manual step", async () => {
+    signedIn();
+    const calls = server(serviceConnection({ manual_sign_in: true }), [], null, {
+      "POST /service-connections/example/flows/paste": { id: "flow-7", url: "https://vendor.example.test/authorize?state=flow-7" },
+      "POST /service-connections/example/flows/flow-7/paste": { status: "connected" },
+    });
+    renderPage();
+
+    fireEvent.click(await screen.findByRole("button", { name: /^Connect / }));
+    const choose = await screen.findByRole("dialog", { name: "Connect Example" });
+    expect((within(choose).getByRole("radio", { name: /Sign in directly/ }) as HTMLInputElement).disabled).toBe(true);
+    fireEvent.click(within(choose).getByRole("button", { name: "Sign in at Example" }));
+
+    const step = await screen.findByText("Complete these three steps to connect your account.").then(() => screen.getByRole("dialog"));
+    expect(within(step).getByRole("link", { name: /Sign in to Example/ }).getAttribute("href")).toBe(
+      "https://vendor.example.test/authorize?state=flow-7",
+    );
+    expect(assign).not.toHaveBeenCalled();
+    fireEvent.change(within(step).getByLabelText("Paste the address"), {
+      target: { value: "http://127.0.0.1:39231/callback?code=abc&state=flow-7" },
+    });
+    fireEvent.click(within(step).getByRole("button", { name: "Connect" }));
+
+    expect(await screen.findByText("Example is connected.")).toBeTruthy();
+    const pasted = calls.find((call) => call.method === "POST" && call.path.endsWith("/flow-7/paste"));
+    expect(pasted?.body).toEqual({ address: "http://127.0.0.1:39231/callback?code=abc&state=flow-7" });
+  });
+
+  it("comes back to the paste step after a reload, until it is closed", async () => {
+    signedIn();
+    server(serviceConnection({ manual_sign_in: true }), [], null, {
+      "POST /service-connections/example/flows/paste": { id: "flow-7", url: "https://vendor.example.test/authorize?state=flow-7" },
+    });
+    renderPage();
+    fireEvent.click(await screen.findByRole("button", { name: /^Connect / }));
+    fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Sign in at Example" }));
+    await screen.findByText("Complete these three steps to connect your account.").then(() => screen.getByRole("dialog"));
+
+    cleanup();
+    renderPage();
+    const step = await screen.findByText("Complete these three steps to connect your account.").then(() => screen.getByRole("dialog"));
+    expect(within(step).getByRole("link", { name: /Sign in to Example/ }).getAttribute("href")).toBe(
+      "https://vendor.example.test/authorize?state=flow-7",
+    );
+    fireEvent.click(within(step).getByRole("button", { name: "Cancel" }));
+
+    cleanup();
+    renderPage();
+    await screen.findByRole("button", { name: /^Connect / });
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  async function pasteInto(reply: Reply) {
+    signedIn();
+    server(serviceConnection({ manual_sign_in: true }), [], null, {
+      "POST /service-connections/example/flows/paste": { id: "flow-7", url: "https://vendor.example.test/authorize?state=flow-7" },
+      "POST /service-connections/example/flows/flow-7/paste": reply,
+    });
+    renderPage();
+
+    fireEvent.click(await screen.findByRole("button", { name: /^Connect / }));
+    fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Sign in at Example" }));
+    const step = await screen.findByText("Complete these three steps to connect your account.").then(() => screen.getByRole("dialog"));
+    fireEvent.change(within(step).getByLabelText("Paste the address"), { target: { value: "127.0.0.1:39231/x?code=a" } });
+    fireEvent.click(within(step).getByRole("button", { name: "Connect" }));
+    return step;
+  }
+
+  it("asks to start again when a pasted sign-in has ended", async () => {
+    const step = await pasteInto(
+      new Reply(410, { detail: "This sign-in has ended. It expired, was declined, or a newer one replaced it. Start again." }),
+    );
+    expect(await within(step).findByText(/This sign-in has ended/)).toBeTruthy();
+    expect(within(step).getByRole("button", { name: "Start again" })).toBeTruthy();
+  });
+
+  it("says why the vendor refused, and asks to start again, rather than wait for another paste", async () => {
+    const step = await pasteInto(new Reply(410, { detail: "Example sign-in was cancelled." }));
+    expect(await within(step).findByText("Example sign-in was cancelled.")).toBeTruthy();
+    expect(within(step).getByRole("button", { name: "Start again" })).toBeTruthy();
+  });
+
+  it("keeps the paste step open for another try when only the address was wrong", async () => {
+    const step = await pasteInto(new Reply(400, { detail: "That isn't the address Example sent you to." }));
+    expect(await within(step).findByText("That isn't the address Example sent you to.")).toBeTruthy();
+    expect(within(step).queryByRole("button", { name: "Start again" })).toBeNull();
+  });
+
+  it("says again what the vendor's admin must allow when a sign-in fails", async () => {
+    signedIn();
+    server(serviceConnection({ web_sign_in: true, web_allow_list: allowList }), [], null, {
+      "GET /service-connections/example/flows/flow-1": { status: "pending", account: null, error: null, warning: null },
+      "DELETE /service-connections/example/flows/flow-1": {},
+    });
+    renderPage("example", null, "?sign_in=flow-1");
+
+    expect(await screen.findByText("The Example sign-in didn't finish. Connect again.")).toBeTruthy();
+    expect(screen.getByText(/An Example admin must allow Switch's address/)).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Open Switch Console" })).toBeTruthy();
   });
 
   it("says a sign-in that never came back didn't finish, and one that expired has", async () => {

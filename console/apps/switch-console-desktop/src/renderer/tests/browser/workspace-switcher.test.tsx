@@ -313,6 +313,8 @@ describe('the workspaces the switcher offers', () => {
   // A workspace only means anything on its server — two servers can each have a
   // "Default" — so a flat list would offer two rows that read identically.
   it('lists the workspaces on a server under that server', async () => {
+    // Without the Switch Cloud heading offered to a build that reaches it.
+    state.cloud = 'closed';
     await openSwitcher(
       [server('srv-1', 'Acme'), server('srv-2', 'Local dev')],
       [workspace('ws-a', 'srv-1'), workspace('ws-b', 'srv-1'), workspace('ws-c', 'srv-2')],
@@ -490,8 +492,34 @@ describe('inviting people from the switcher', () => {
     expect(document.body.textContent).not.toContain('Invite people to');
   });
 
-  it('is not offered to a member, whom the server would refuse', async () => {
+  it('is greyed out for a member, whom the server would refuse, and opens nothing', async () => {
     await openSwitcher([server('srv-1', 'Acme')], [workspace('ws-a', 'srv-1')], 'ws-a');
+
+    const invite = inviteButton('ws-a');
+    expect(invite?.getAttribute('aria-disabled')).toBe('true');
+    await act(async () => invite!.click());
+    expect(state.showModal).not.toHaveBeenCalled();
+    expect(state.setActive).not.toHaveBeenCalled();
+  });
+
+  it('opens the invitation dialog for the row it is on', async () => {
+    await openSwitcher(
+      [server('srv-1', 'Acme')],
+      [workspace('ws-a', 'srv-1', { role: 'admin' })],
+      'ws-a'
+    );
+
+    await act(async () => inviteButton('ws-a')!.click());
+    expect(state.showModal).toHaveBeenCalledWith({ workspaceId: 'ws-a' });
+  });
+
+  it('is not offered on a server it is signed out of', async () => {
+    state.unavailable.add('srv-1');
+    await openSwitcher(
+      [server('srv-1', 'Acme')],
+      [workspace('ws-a', 'srv-1', { role: 'admin' })],
+      'ws-a'
+    );
 
     expect(inviteButton('ws-a')).toBeUndefined();
   });
@@ -514,13 +542,16 @@ describe('inviting people from the switcher', () => {
       'ws-a'
     );
 
-    expect(inviteButton('ws-a')).toBeUndefined();
-    expect(inviteButton('ws-b')).toBeDefined();
+    // Each is the only workspace in its organization, so its row goes by the organization's name.
+    expect(inviteButton('A')?.getAttribute('aria-disabled')).toBe('true');
+    expect(inviteButton('B')?.getAttribute('aria-disabled')).toBeNull();
   });
 });
 
 describe('new workspaces from the switcher', () => {
   it('is not offered on a server that says you cannot create one there', async () => {
+    // Without the Switch Cloud heading offered to a build that reaches it.
+    state.cloud = 'closed';
     state.noCreate.add('srv-2');
     await openSwitcher(
       [server('srv-1', 'Acme'), server('srv-2', 'Local dev')],
@@ -581,9 +612,42 @@ describe('organizations in the switcher', () => {
     await settle();
 
     const text = menuRows().join(' | ');
-    expect(text.indexOf('Acme')).toBeLessThan(text.indexOf('ws-c'));
+    expect(text.indexOf('Acme')).toBeLessThan(text.indexOf('ws-a'));
+    expect(text.indexOf('ws-a')).toBeLessThan(text.indexOf('ws-c'));
     expect(text.indexOf('ws-c')).toBeLessThan(text.indexOf('Globex'));
-    expect(text.indexOf('Globex')).toBeLessThan(text.indexOf('ws-b'));
+    // Globex has one workspace: one row named after it, with no heading over it.
+    expect(text).not.toContain('ws-b');
+    expect([...document.querySelectorAll('[data-org-heading]')].map((h) => h.textContent)).toEqual([
+      'Acme',
+    ]);
+  });
+
+  it('lists an organization with one workspace as one row named after it', async () => {
+    state.organizations.add('srv-1');
+    const inOrganization = (id: string, organization: { id: string; name: string }) => ({
+      ...workspace(id, 'srv-1', { organization: { ...organization, role: 'member' } }),
+      name: 'Default',
+    });
+    await openSwitcher(
+      [server('srv-1', 'Switch Cloud')],
+      [
+        inOrganization('ws-a', { id: 'o-1', name: 'sxaq org' }),
+        inOrganization('ws-b', { id: 'o-2', name: 'Globex' }),
+      ],
+      'ws-a'
+    );
+    await settle();
+
+    expect(document.querySelectorAll('[data-org-heading]')).toHaveLength(0);
+    const names = [...document.querySelectorAll('[role="menuitem"] [data-row-name]')].map(
+      (el) => el.textContent
+    );
+    expect(names).toEqual(['sxaq org', 'Globex']);
+    expect(row('sxaq org').getAttribute('aria-current')).toBe('true');
+    const trigger = container!.querySelector<HTMLElement>('[aria-label="Switch workspace"]')!;
+    expect(trigger.textContent).toContain('sxaq org');
+    expect(trigger.textContent).toContain('Switch Cloud');
+    expect(trigger.textContent).not.toContain('Default');
   });
 
   it('lists everything unheaded where an organization could not be named', async () => {
@@ -615,9 +679,9 @@ describe('organizations in the switcher', () => {
     await settle();
 
     const adds = menuRows().filter((text) => text.startsWith('Add workspace'));
-    expect(adds).toEqual(['Add workspace']);
+    expect(adds).toEqual(['Add workspace to Acme']);
     const add = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
-      (item) => item.textContent === 'Add workspace'
+      (item) => item.textContent === 'Add workspace to Acme'
     )!;
     await act(async () => add.click());
 
@@ -742,37 +806,21 @@ describe('invitations to your address in the switcher', () => {
     expect(document.body.textContent).toContain('Could not check for invitations to your address.');
   });
 
-  it('asks an unconfirmed address to confirm itself instead of showing none', async () => {
+  it('says nothing about an unconfirmed address in the switcher', async () => {
     const unconfirmed = {
       kind: 'email_unverified',
       message: 'Confirm your email address first.',
     };
     state.listPendingInvitations.mockResolvedValue(unconfirmed);
     state.listJoinableWorkspaces.mockResolvedValue(unconfirmed);
-    state.requestEmailConfirmation.mockResolvedValue({
-      status: 'already_sent',
-      email: 'ada@example.invalid',
-      retryAfterSeconds: 240,
-    });
 
     await openSwitcher([server('srv-1', 'Acme')], [workspace('ws-a', 'srv-1')], 'ws-a');
 
     expect(
       container!.querySelector('[aria-label="Confirm your email address to see invitations"]')
-    ).not.toBeNull();
-    const notices = document.querySelectorAll('[data-testid="confirm-email-notice"]');
-    expect(notices).toHaveLength(1);
-    expect(notices[0]!.textContent).toContain('Confirm your email address first.');
-    const send = [...notices[0]!.querySelectorAll('button')].find(
-      (b) => b.textContent === 'Send confirmation link'
-    );
-    await act(async () => send!.click());
-    await settle();
-
-    expect(state.requestEmailConfirmation).toHaveBeenCalledWith('srv-1');
-    expect(document.querySelector('[data-testid="confirm-email-sent"]')?.textContent).toContain(
-      'We sent a link to ada@example.invalid; you can send another in 4 minutes.'
-    );
+    ).toBeNull();
+    expect(document.querySelector('[data-testid="confirm-email-notice"]')).toBeNull();
+    expect(document.body.textContent).not.toContain('Confirm your email address first.');
   });
 
   it('does not ask a server you are not signed in to', async () => {
@@ -954,6 +1002,21 @@ describe('finding a workspace in the menu', () => {
     await type('acme');
 
     expect(names()).toEqual(['platform', 'docs']);
+  });
+
+  it('finds a workspace by its organization’s name', async () => {
+    await openSwitcher(
+      [server('srv-1', 'Cloud')],
+      [
+        workspace('ws-a', 'srv-1', { organization: { id: 'o-1', name: 'Acme', role: 'member' } }),
+        workspace('ws-b', 'srv-1', { organization: { id: 'o-2', name: 'Globex', role: 'member' } }),
+      ],
+      'ws-a'
+    );
+
+    await type('glob');
+
+    expect(names()).toEqual(['Globex']);
   });
 
   it('says so when nothing matches', async () => {

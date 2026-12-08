@@ -1825,7 +1825,8 @@ class OrganizationInvitationCreateRequest(BaseModel):
 class OrganizationInvitationResponse(BaseModel):
     """An invitation to the organization, as the directory has it: `role` in
     Switch's terms, `state` the directory's (pending, accepted, revoked,
-    expired)."""
+    expired). `accept_url` is the link the directory's e-mail carries, while
+    the invitation is pending, for the admin to share themselves."""
 
     id: str
     email: str
@@ -1833,6 +1834,46 @@ class OrganizationInvitationResponse(BaseModel):
     state: str
     created_at: datetime
     expires_at: datetime
+    accept_url: str | None = None
+
+
+# An organization invite link (`gateway/organization_invite_links.py`): fewer
+# uses and a shorter life than a workspace link, since redeeming one adds the
+# person to the organization's directory, and Switch Trust with it.
+MAX_ORGANIZATION_LINK_USES = 50
+MAX_ORGANIZATION_LINK_HOURS = 24 * 30
+MAX_ORGANIZATION_LINK_DOMAINS = 10
+
+
+class OrganizationInviteLinkCreateRequest(BaseModel):
+    """A link that adds whoever redeems it to an organization whose members
+    its directory keeps, as a Member. `allowed_domains`, when given, are the
+    email domains it is good for."""
+
+    expires_in_hours: int = Field(default=168, gt=0, le=MAX_ORGANIZATION_LINK_HOURS)
+    uses_remaining: int = Field(default=10, ge=1, le=MAX_ORGANIZATION_LINK_USES)
+    allowed_domains: list[str] | None = Field(
+        default=None, max_length=MAX_ORGANIZATION_LINK_DOMAINS
+    )
+
+
+class OrganizationInviteLinkResponse(BaseModel):
+    """An organization invite link as its admins see it: never its token."""
+
+    id: str
+    uses_remaining: int
+    allowed_domains: list[str] | None
+    created_by: str
+    # The maker's name, or None for an account since deleted.
+    created_by_name: str | None
+    created_at: datetime
+    expires_at: datetime
+    revoked_at: datetime | None
+
+
+class OrganizationInviteLinkCreateResponse(OrganizationInviteLinkResponse):
+    # The plaintext token, here only (`InvitationStore.create`).
+    token: str
 
 
 class InvitationCreateRequest(BaseModel):
@@ -1966,6 +2007,8 @@ class JoinableTenant(BaseModel):
     tenant_id: str
     tenant_slug: str
     tenant_name: str
+    # None only for a workspace from before organizations.
+    organization_name: str | None
     domain: str
 
 

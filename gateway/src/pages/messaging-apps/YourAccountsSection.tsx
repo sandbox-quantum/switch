@@ -11,12 +11,14 @@ import { linkTargetFor } from "../../data/channelLinks";
 import { formatDate, platformLabel, sentenceCase } from "../../theme/format";
 import {
   type AccountLine,
+  accountHandle,
   accountsByApp,
   findableNote,
   statusColor,
   unavailableReason,
 } from "./chatAccounts";
 import LinkAccountDialog, { type LinkDialogOpen, type LinkOutcome } from "./LinkAccountDialog";
+import { LINKED_PARAM, takeLinkStart, withLinkedMarker } from "./linkReturn";
 import type { MyAccounts } from "./useMyAccounts";
 
 /** Beside a link made before links had to be confirmed. */
@@ -85,6 +87,38 @@ export default function YourAccountsSection({
   // top of the page.
   const [focusApp, setFocusApp] = useState<string | null>(null);
   const { linked, pending, refresh } = accounts;
+
+  // Back from a messaging app's link once it is confirmed there
+  // (`?linked=<app>`): to where linking started, if elsewhere in this
+  // browser; otherwise this page says so, from the person's own accounts.
+  const [linkedIn, setLinkedIn] = useState(() =>
+    new URLSearchParams(window.location.search).get(LINKED_PARAM),
+  );
+  useEffect(() => {
+    if (linkedIn === null) return;
+    const startedFrom = takeLinkStart(linkedIn);
+    if (startedFrom !== null && !startedFrom.startsWith(window.location.pathname)) {
+      window.location.replace(withLinkedMarker(startedFrom, linkedIn));
+      return;
+    }
+    if (apps === null || linked === null) return;
+    const app = apps.find((each) => each.bridge_id === linkedIn);
+    const account = linked.find((each) => each.bridge_id === linkedIn);
+    if (standsHere && app !== undefined && account !== undefined) {
+      const outcome: LinkOutcome = {
+        app,
+        handle: accountHandle(account.external_username),
+        externalUserId: account.external_user_id,
+        kind: "linked",
+      };
+      setDialog((open) => open ?? { app, confirm: null, linked: outcome });
+    }
+    // Taken from the address, so a refresh or Back does not open it again.
+    const url = new URL(window.location.href);
+    url.searchParams.delete(LINKED_PARAM);
+    window.history.replaceState(window.history.state, "", url);
+    setLinkedIn(null);
+  }, [linkedIn, apps, linked, standsHere]);
 
   useEffect(() => {
     if (linkOffer === null) return;
