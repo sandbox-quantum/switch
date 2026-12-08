@@ -24,7 +24,7 @@ from fastapi import FastAPI
 from sqlalchemy import delete, insert, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from switch_core.accounts.transfer import hand_over_everything
+from switch_core.accounts.transfer import count_handed_over, hand_over_everything
 from switch_core.db.models import (
     Document,
     Package,
@@ -669,6 +669,11 @@ class TestRemovingAMember:
                 )
                 await session.flush()
 
+                # What the admin is told beforehand counts what reaches them,
+                # and so names nothing the leaver kept private.
+                counted = await count_handed_over(
+                    session, tenant_id=TENANT, owner_id=leaver
+                )
                 handed = await hand_over_everything(
                     session,
                     tenant_id=TENANT,
@@ -678,6 +683,7 @@ class TestRemovingAMember:
                     reason="member_removed",
                 )
                 await session.commit()
+                assert counted == handed
 
                 owners = {
                     room.name: room.owner_id
