@@ -30,7 +30,8 @@ from switch_core.bridges.agent.operations.context import (
     require_connected_room,
 )
 from switch_core.bridges.agent.operations.registry import operation
-from switch_core.db.models import ExternalUser
+from switch_core.bridges.agent.registration_bootstrap import is_bootstrap_owner
+from switch_core.db.models import ExternalUser, TenantMember, User
 from switch_core.db.stores.room_group_store import group_path
 from switch_core.deeplinks import ConsoleLink, agent_rule_link
 
@@ -142,11 +143,27 @@ def _bare(username: str) -> str:
     return username.strip().removeprefix("@").lower()
 
 
-async def _chat_accounts(usernames: list[str], room_id: str) -> list[_Named]:
-    """The one chat account each username names: the only one in the
-    workspace, or the only one in the room when the workspace has several.
+def _member_named(members: list[User], written: str) -> list[User]:
+    """The workspace members `written` names: by the email of their Switch
+    account, or their Switch name, in any case."""
+    wanted = written.strip().casefold()
+    return [
+        member
+        for member in members
+        if wanted in (member.email.casefold(), member.name.casefold())
+    ]
 
-    Raises ValueError naming every username that is nobody's, or several
+
+async def _people(
+    written_names: list[str], room_id: str, tenant_id: str
+) -> list[_Named]:
+    """The one person each name is: a chat account by its username (the only
+    one in the workspace, or the only one in the room when the workspace has
+    several), or a member of the workspace by the email of their Switch
+    account or their Switch name. A chat username is tried first, and an
+    email is only ever a member's.
+
+    Raises ValueError naming every name that is nobody's, or several
     people's."""
     protocol = get_protocol()
     people: list[_Named] = []
@@ -158,7 +175,27 @@ async def _chat_accounts(usernames: list[str], room_id: str) -> list[_Named]:
                 session, room_id
             )
         }
-        for written in usernames:
+        members = [
+            member
+            for member in (
+                await session.execute(
+                    select(User)
+                    .join(TenantMember, TenantMember.user_id == User.id)
+                    .where(TenantMember.tenant_id == tenant_id)
+                )
+            ).scalars()
+            if not is_bootstrap_owner(member)
+        ]
+        for written in written_names:
+            if "@" in written.strip().removeprefix("@"):
+                named = _member_named(members, written)
+                if len(named) == 1:
+                    people.append(_Named(named[0].id, named[0].email))
+                else:
+                    problems.append(
+                        f"nobody in this workspace has the email {written!r}"
+                    )
+                continue
             matches = list(
                 (
                     await session.execute(
@@ -178,15 +215,27 @@ async def _chat_accounts(usernames: list[str], room_id: str) -> list[_Named]:
                         "not clear which one is meant"
                     )
                     continue
-            if not matches:
-                problems.append(f"no chat account is named {written!r}")
+            if matches:
+                people.append(_Named(matches[0].id, matches[0].external_username))
                 continue
-            people.append(_Named(matches[0].id, matches[0].external_username))
+            named = _member_named(members, written)
+            if len(named) == 1:
+                people.append(_Named(named[0].id, named[0].name))
+            elif named:
+                problems.append(
+                    f"several people in this workspace are named {written!r}; "
+                    "use the email of their Switch account"
+                )
+            else:
+                problems.append(
+                    f"no chat account and nobody in this workspace is named {written!r}"
+                )
     if problems:
         raise ValueError(
             "Nothing was asked: "
             + "; ".join(problems)
-            + ". Use each person's username on the chat app."
+            + ". Use each person's username on the chat app, or the email of "
+            "their Switch account."
         )
     return people
 
@@ -216,7 +265,12 @@ async def request_agent_rule(
 
     Args:
         agent_name: The agent the rule is for; your own name for yourself.
-        user_names: People to let in, by their username on the chat app.
+        user_names: People to let in, each by their username on the chat
+            app, or by the email of their Switch account (or their Switch
+            name) for someone in the workspace, which is how to name a
+            person with no chat app. A person named by their Switch account
+            is let in from Switch's own chats and from any chat account they
+            linked.
         agent_names: Agents to let in, by name.
         anyone: Let in anyone, person or agent, in the rooms or room groups
             given; name nobody with it.
@@ -232,7 +286,7 @@ async def request_agent_rule(
         {status: "awaiting_confirmation", agent_name, owner, fields,
         needs_confirmation_for, confirm_with, expires_in_seconds, message}.
         Everything is checked first, so a name, room or group that does not
-        exist, a username that is nobody's or several people's, or a rule
+        exist, a person's name that is nobody's or several people's, or a rule
         that says nobody is refused with the reason and nothing is posted.
     """
     caller_id = get_agent_id()
@@ -252,7 +306,7 @@ async def request_agent_rule(
             f"Anyone in {agent.name}'s rooms can already talk to it, so a rule "
             "would add nothing."
         )
-    people = await _chat_accounts(_unique(user_names), room_id)
+    people = await _people(_unique(user_names), room_id, agent.tenant_id)
     rule.link(users=[person.id for person in people], usernames=[])
     return await hold_addressing_rule(
         protocol,
@@ -297,7 +351,9 @@ async def suggest_agent_rule(
 
     Args:
         agent_name: The agent the rule is for; your own name for yourself.
-        user_names: People to let in, by their username on the chat app.
+        user_names: People to let in, by their username on the chat app. A
+            person with only a Switch account cannot be named in a link:
+            use `request_agent_rule` for them.
         agent_names: Agents to let in, by name.
         anyone: Let in anyone, person or agent, in the rooms or room groups
             given; name nobody with it.

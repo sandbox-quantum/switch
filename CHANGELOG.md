@@ -519,6 +519,14 @@ version of their own to them without also giving them a release of their own.
   back as not added. A room on a messaging app is unchanged. The
   `room_users_add_refused` telemetry event, which counted the old refusal, is
   gone.
+- **A rule can let in someone who has only a Switch account.** The people an
+  agent's addressing rule names were accounts on a messaging app, so a person
+  with no chat app could be let in only by "anyone". A rule may now name a
+  Switch user: it admits that person in Switch's own chats and from any
+  messaging app account they linked. `request_agent_rule` takes the e-mail of
+  their Switch account, or their Switch name, beside chat usernames. The
+  settings pages do not list such people to pick yet; a rule that names one
+  shows them by id there.
 - **The "no longer an organization admin" e-mail skips whoever made the
   change themselves.** Deleting your own account, stepping down or leaving no
   longer e-mails you about it in the third person; the other organization
