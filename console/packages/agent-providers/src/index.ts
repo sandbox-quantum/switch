@@ -253,6 +253,13 @@ export {
   MAX_SESSIONS_PER_REQUEST,
 } from './host/cli-conversations';
 export { verifyClaudeSignIn } from './claude/sign-in';
+export {
+  AI_PROVIDERS_LINK,
+  notSignedInForRoom,
+  notSignedInOnCloud,
+  providerName,
+  withoutTerminalCodes,
+} from './sign-in-guidance';
 export type { ProviderReadiness, SignInCheckInput } from './readiness';
 export {
   acpProviderRuntime,

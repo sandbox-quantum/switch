@@ -1938,7 +1938,7 @@ export async function runAgentHost(
           root: sharedSessionRoot(sessionId),
           cwd: config.start.input.cwd,
           threadId: threadOf(event.event),
-          line: (owner) => bx!.keptLine(kind, owner),
+          line: (owner) => bx!.keptLine(kind, owner, config.start.provider),
         });
         return true;
       })().catch((error: unknown) => {
