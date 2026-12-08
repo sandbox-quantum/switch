@@ -11,8 +11,9 @@ import { useEffect } from "react";
 import { useNavigate } from "react-router";
 import { useAuth } from "../../data/AuthContext";
 import { fetchBridges, loadAgents, loadRooms } from "../../data/api";
-import { useOwnManagedAgents } from "../get-started/buddyPresence";
+import { useBuddyPending, useOwnManagedAgents } from "../get-started/buddyPresence";
 import { GET_STARTED } from "../get-started/paths";
+import { useReadyProvider } from "../get-started/readyProvider";
 import { askBuddy, buddyChatPath } from "../chats/askBuddy";
 import { warn } from "../chats/webChatClient";
 import type { WebChats } from "../chats/webChats";
@@ -88,6 +89,12 @@ export const BuddyHome = observer(function BuddyHome({
   const managed = useOwnManagedAgents(managementOffered);
   const buddy = findBuddy(managed.data);
   const chips = useHomeChips(web, buddy?.agent_id ?? null, userId, capabilities.administersWorkspace);
+  // With no buddy yet and a provider already signed in on their device, one
+  // click starts it with that provider; otherwise (none, or the device could
+  // not be read or is still being read) Get started has them choose one.
+  const pending = useBuddyPending().state === "pending";
+  const ready = useReadyProvider();
+  const startWith = pending && ready.state === "ready" ? ready.provider : null;
 
   const state =
     managementOffered && managed.isPending ? "loading" : !buddy ? "connectAi" : chips === null ? "loading" : "askBuddy";
@@ -113,17 +120,29 @@ export const BuddyHome = observer(function BuddyHome({
       <Spinner className="size-6 text-foreground-muted" />
     ) : state === "connectAi" ? (
       <>
-        <ConnectAiPanel
-          onConnect={
-            setupOffered
-              ? () => {
-                  report("home_action", { action: "connect_ai", chip: "none" });
-                  navigate(GET_STARTED);
-                }
-              : null
-          }
-          unavailableReason={setupOffered ? null : "Switch does not offer switch-buddy here."}
-        />
+        {startWith !== null ? (
+          <ConnectAiPanel
+            label={`Start switch-buddy with ${startWith.label}`}
+            actionLabel="Start"
+            onConnect={() => {
+              report("home_action", { action: "start_buddy", chip: "none" });
+              navigate(`${GET_STARTED}?start=${encodeURIComponent(startWith.id)}`);
+            }}
+            unavailableReason={null}
+          />
+        ) : (
+          <ConnectAiPanel
+            onConnect={
+              setupOffered
+                ? () => {
+                    report("home_action", { action: "connect_ai", chip: "none" });
+                    navigate(GET_STARTED);
+                  }
+                : null
+            }
+            unavailableReason={setupOffered ? null : "Switch does not offer switch-buddy here."}
+          />
+        )}
         {managed.isError && (
           <p className="mt-4 text-sm text-destructive">
             Couldn't look for your switch-buddy: {failureText(managed.error, "Switch did not answer.")}

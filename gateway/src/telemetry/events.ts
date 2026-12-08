@@ -168,7 +168,7 @@ export const WEB_EVENTS = {
     platform: ["slack", "teams", "discord", "telegram", "none"]
   },
   home_action: {
-    action: ["chip", "connect_ai", "message", "finish_getting_started"],
+    action: ["chip", "connect_ai", "start_buddy", "message", "finish_getting_started"],
     chip: [
       "connect_chat_app",
       "first_agent",
