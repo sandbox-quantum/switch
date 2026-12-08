@@ -146,6 +146,7 @@ function ProvidersCard({ device, label }: { device: WebDevice; label: (provider:
           giveLogin: () => null,
           failureText,
         }}
+        access={{ kind: "online" }}
       />
     </Card>
   );
