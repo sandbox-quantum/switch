@@ -53,6 +53,27 @@ version of their own to them without also giving them a release of their own.
 ### [Unreleased]
 
 #### Added
+- **switch-buddy's setup card hands off on Microsoft Teams, as on Slack and
+  Discord.** Once Teams is connected and your Teams account is linked, Switch
+  opens your one-to-one chat with the Switch app, with your buddy's first
+  question in it, and the card's Open button takes you there. Until Switch is
+  in a team on that connection, the card keeps the invite steps. Agents can
+  open such a chat too (`create_room` with `channel_type` "direct"); it needs
+  Switch to be in a team the person is in, and the refusal says how to add it.
+- **Images pasted into a Microsoft Teams message reach agents.** A file Teams
+  cannot hand to Switch (a document shared in a channel or group chat, or a
+  file in a chat) is no longer silently missing: the sender is told in Teams
+  and the room's copy says so.
+- **Teams draws code blocks, tables and approval buttons.** Code blocks in
+  agent messages show as code (highlighted on desktop and web, monospace on a
+  phone) and Markdown tables as tables. The notice asking an owner to approve
+  an agent change has Approve and Drop buttons, with its expiry in each
+  reader's local time.
+- **A Teams messaging app that is in no team says so, with the fix.** The
+  messaging apps page, in the dashboard and in Switch Console, and
+  switch-buddy's Teams setup step show that Switch is in no Microsoft Teams
+  team yet, with Manage Microsoft Teams… for admins, until a default team is
+  set. New room leaves the app out until then, and says why.
 - **A room in Switch says who was put in it.** A room no messaging app
   carries gets a line when an agent makes it for people ("switch-buddy
   created this room with Ada and Bea"), when someone makes a group with other
@@ -69,6 +90,51 @@ version of their own to them without also giving them a release of their own.
   give it.
 
 #### Changed
+- **When a messaging app refuses one of Switch's messages, the room and the
+  agent are told.** If the app refuses a message, or cannot take it at all (a
+  Teams private channel the Switch app hasn't been added to, say), the Switch
+  room gets a notice under that message saying why, and the agent that sent
+  it is told, once per channel until a message gets through. Where the
+  channel still takes posts, a short note marks where the message would have
+  been, so replies to it still have somewhere to go. A card shown only as its
+  text gets the same notice.
+- **Long messages are split on Microsoft Teams.** A message longer than Teams
+  accepts is posted in several parts instead of disappearing, and a Teams
+  rate limit is waited out and the message posted later instead of dropped.
+- **A rich card too large for Teams is trimmed to fit.** It shows what was
+  left out (for example "… 12 more rows in Switch") instead of arriving as
+  plain text.
+- **A private Teams channel made from Switch says what it still needs.** The
+  room is told to add the Switch app to the channel in Teams (the channel's ⋯
+  menu › Manage channel › Apps), and the connection's status lists the
+  channels Switch cannot post in until it is.
+- **`send_attachment` says when files didn't reach the messaging app.** On
+  Microsoft Teams and Google Chat the result now says the files were not
+  delivered there, instead of reporting them as sent. Teams gets one plain
+  notice per send naming each file and its size.
+- **A Switch Trust note about a file an agent sends is shown once,** in the
+  file's caption, instead of again as a separate notice.
+- **A Teams `/` menu command is answered privately.** A command picked from
+  Teams' `/` menu in a channel or group chat is answered to the person who
+  picked it, and a change it makes to the room (an agent added or removed, an
+  alias, the routing, room admins) is told to everyone, naming who made it.
+  The no-agents notice offers the `/` menu only in channels and group chats.
+  The Teams app's description tells people to type `!help` (app version
+  1.2.0, which organisations get when their admin approves the app again).
+- **An agent's welcome says whether you need to tag it.** In a room with just
+  you and it, or a One agent room, it tells you to just write. In a Teams
+  group chat, and in a Teams channel Switch cannot read in full yet, the
+  welcome and the no-agents notice say to mention the Switch app together
+  with the agent.
+- **Links to Switch pages work in chat apps.** An agent's `switchdash://`
+  link becomes a web link on Teams, Slack, Discord and Telegram whether it is
+  written as a Markdown link or bare, including inside Teams cards. A link to
+  a page the server doesn't know is named in words instead of posted dead. On
+  a server with a web dashboard these links open the matching dashboard page,
+  and offer Switch Console for a page only Console has.
+- **"On behalf of" mentions the person by their account on that app.** A
+  message Switch posts for someone mentions them by their handle on that
+  messaging app, or names them without an @ when they have none there.
 - **Inviting to an organization kept in its account settings opens on the
   shareable link.** An e-mail invitation there shows no link to pass on, so
   the link is now what Invite users offers first, with Invite by email one
@@ -92,6 +158,22 @@ version of their own to them without also giving them a release of their own.
   see every device under Organization › Devices.
 
 #### Fixed
+- **Agents see the commands people typed.** A room's history read as an
+  empty message where someone typed a command; it now reads as typed, for
+  example `!invite-agent @helper`.
+- **"Added … to this room" comes before the agent's greeting.**
+- **Open in Microsoft Teams works without the Teams app.** The dashboard
+  opens Teams through Teams' own link again, which opens the app where there
+  is one and Teams on the web where there is not. A group chat's Open link
+  opens the chat.
+- **Teams notices land in the right place, and chats keep working after a
+  restart.** A notice under an agent's reply lands in the same Teams post as
+  the reply, and 1:1 and group chats are no longer addressed as channels
+  after Switch restarts.
+- **Pressing a button on a Switch card in Teams no longer shows an error**
+  after the press is handled.
+- **A name inside a fenced code block is no longer turned into a mention** on
+  any platform.
 - **An invite link works for someone who was also invited by e-mail.** In an
   organization kept in its account settings, a person holding an e-mailed
   invitation they had not accepted yet was refused by an invite link and told
@@ -6677,6 +6759,18 @@ version of their own to them without also giving them a release of their own.
 ## switch-console
 
 ### [Unreleased]
+
+#### Added
+- **switch-buddy's setup card hands off on Microsoft Teams**, opening your
+  chat with the Switch app, as it does on Slack and Discord.
+- **A Teams messaging app that is in no team says so**, on Messaging apps and
+  on switch-buddy's Teams step, with Manage Microsoft Teams… for admins. New
+  room leaves it out until a default team is set, and says why.
+
+#### Changed
+- **`send_attachment` tells the agent when files didn't reach the messaging
+  app** (Microsoft Teams and Google Chat), with a "Not delivered to …" line,
+  instead of reporting them as sent.
 
 ### [0.42.0] - 2026-12-08
 
