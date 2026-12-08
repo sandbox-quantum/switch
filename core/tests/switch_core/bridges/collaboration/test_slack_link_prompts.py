@@ -29,7 +29,7 @@ from switch_core.bridges.collaboration.slack.adapter import (
 
 _RESPONSE_URL = "https://hooks.slack.com/commands/T123/1/abc"
 _PROMPT = DirectPrompt(
-    text="**Ada** (ada@example.com) is linking this Slack account.",
+    text="Someone is linking this Slack account. Tap **Not me** if it isn't you.",
     token="lnk.abcdefghijklmnop",
     labels=("23", "71", "48", "Not me"),
 )
@@ -260,7 +260,7 @@ class TestDirectPrompts:
         section, actions = posted["blocks"]
         assert (
             section["text"]["text"]
-            == "*Ada* (ada@example.com) is linking this Slack account."
+            == "Someone is linking this Slack account. Tap *Not me* if it isn't you."
         )
         buttons = actions["elements"]
         assert [b["text"]["text"] for b in buttons] == list(_PROMPT.labels)

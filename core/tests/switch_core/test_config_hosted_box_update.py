@@ -1,7 +1,7 @@
 """`HOSTED_BOX_UPDATE`: the box image update Core enforces deadlines for.
 
 A setting that would misread the update fails Core at start, never quietly:
-an image named by a tag (whose content can change under it) or a severity
+an image named by a tag (whose content can change under it) or an urgency
 Core doesn't know.
 """
 
@@ -21,7 +21,7 @@ def _setting(**over: object) -> str:
     return json.dumps(
         {
             "image": f"registry.example/box@{DIGEST}",
-            "severity": "high",
+            "urgency": "high",
             "published_at": "2026-12-01T12:00:00Z",
             **over,
         }
@@ -32,7 +32,7 @@ def test_a_pinned_update_loads(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("HOSTED_BOX_UPDATE", _setting())
     update = _config().hosted_box_update
     assert update is not None
-    assert (update.image, update.severity) == (f"registry.example/box@{DIGEST}", "high")
+    assert (update.image, update.urgency) == (f"registry.example/box@{DIGEST}", "high")
 
 
 def test_none_set_means_no_update(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -56,11 +56,11 @@ def test_an_image_by_tag_fails_at_start(
         _config()
 
 
-@pytest.mark.parametrize("severity", ["urgent", "CRITICAL", ""])
-def test_an_unknown_severity_fails_at_start(
-    monkeypatch: pytest.MonkeyPatch, severity: str
+@pytest.mark.parametrize("urgency", ["urgent", "CRITICAL", "medium", "now", ""])
+def test_an_unknown_urgency_fails_at_start(
+    monkeypatch: pytest.MonkeyPatch, urgency: str
 ) -> None:
-    monkeypatch.setenv("HOSTED_BOX_UPDATE", _setting(severity=severity))
+    monkeypatch.setenv("HOSTED_BOX_UPDATE", _setting(urgency=urgency))
     with pytest.raises(ValidationError, match="hosted_box_update"):
         _config()
 

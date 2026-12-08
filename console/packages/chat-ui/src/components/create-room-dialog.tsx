@@ -492,7 +492,6 @@ export const CreateRoomDialog = observer(function CreateRoomDialog({
               autoFocus={false}
               busy={isSubmitting || switchingApp}
               busyLabel={switchingApp ? 'Matching people…' : 'Adding…'}
-              overlay={false}
               candidates={candidates}
               picked={shownPicked}
               onChange={changePicks}

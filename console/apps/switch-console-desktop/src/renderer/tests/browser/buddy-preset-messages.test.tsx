@@ -115,6 +115,7 @@ async function renderPresetChat(name: string, body: string, dark = false) {
             activities={[]}
             onReply={() => {}}
             entrance={NO_ENTRANCE}
+            direct={false}
           />
         </ChatHostProvider>
       </QueryClientProvider>

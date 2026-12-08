@@ -7,6 +7,11 @@ import type {
   DevicesHost,
   DeviceWords,
 } from "@switch-console/chat-ui/contracts/devices";
+import {
+  type MachineRest,
+  cloudMachineRest,
+  deviceRest,
+} from "@switch-console/chat-ui/model/cloud-machine-state";
 import type { Tone } from "@switch-console/chat-ui/primitives/tone-pill";
 import { useQuery } from "@tanstack/react-query";
 import { Alert, AlertTitle } from "@mui/material";
@@ -34,6 +39,7 @@ import {
 } from "../../data/management";
 import { PROVIDERS_KEY, REFRESH_MS, providerReport } from "../ai-providers/DeviceProviders";
 import EditMachineDialog from "../machines/EditMachineDialog";
+import { type RestOf, agentDeviceRest, withListedRests } from "./cloudRests";
 import { actualState } from "./ManagedAgentsTable";
 
 /** Where a device's own page is. */
@@ -67,8 +73,8 @@ function deviceProvider(report: ProviderStatus): DeviceProvider {
   };
 }
 
-/** One of the person's own devices, with all it last reported. */
-export function controllerDetail(controller: Controller): DeviceDetail {
+/** One of the person's own devices, with all it last reported; `rest` as `deviceRest` says. */
+export function controllerDetail(controller: Controller, rest: MachineRest | null): DeviceDetail {
   const status = controller.status;
   const cloud = controller.kind === "ec2";
   return {
@@ -79,6 +85,7 @@ export function controllerDetail(controller: Controller): DeviceDetail {
     kind: controller.kind,
     state: controller.state,
     cloud,
+    rest,
     local: null,
     acceptsLogins: Boolean(controller.public_key),
     workspacesDir: controller.workspaces_dir ?? null,
@@ -121,8 +128,12 @@ export function controllerDetail(controller: Controller): DeviceDetail {
   };
 }
 
-/** Someone else's device in the workspace, as much of it as an admin is shown. */
-export function workspaceDeviceDetail(device: WorkspaceDevice): DeviceDetail {
+/**
+ * A device in the workspace's list, as much of it as an admin is shown.
+ * `rest` as `deviceRest` says, from the machine the list says a cloud device
+ * runs on, whoever's it is (`withListedRests`).
+ */
+export function workspaceDeviceDetail(device: WorkspaceDevice, rest: MachineRest | null): DeviceDetail {
   const cloud = device.type === "cloud";
   return {
     id: device.id,
@@ -131,6 +142,7 @@ export function workspaceDeviceDetail(device: WorkspaceDevice): DeviceDetail {
     kind: device.kind,
     state: device.state,
     cloud,
+    rest,
     local: null,
     acceptsLogins: false,
     workspacesDir: null,
@@ -160,7 +172,7 @@ export function workspaceDeviceDetail(device: WorkspaceDevice): DeviceDetail {
 }
 
 /** The person's cloud device before it has enrolled here: Switch is still setting it up. */
-function unenrolledCloud(machine: CloudMachine): DeviceDetail {
+function unenrolledCloud(machine: CloudMachine, now: number): DeviceDetail {
   return {
     id: `cloud:${machine.machine_id}`,
     name: "Switch Cloud",
@@ -168,6 +180,7 @@ function unenrolledCloud(machine: CloudMachine): DeviceDetail {
     kind: "ec2",
     state: "unknown",
     cloud: true,
+    rest: cloudMachineRest(machine, now),
     local: null,
     acceptsLogins: false,
     workspacesDir: null,
@@ -188,9 +201,17 @@ function unenrolledCloud(machine: CloudMachine): DeviceDetail {
 
 const AGENT_TONE: Record<string, Tone> = { success: "ok", warning: "warning", error: "problem", default: "idle" };
 
-/** A managed agent as a device's page lists it, with its folder and picture when it is the person's own. */
-function deviceAgent(agent: WorkspaceManagedAgent, own: ManagedAgent | undefined, label: (id: string) => string): DeviceAgent {
-  const state = actualState(agent);
+/**
+ * A managed agent as a device's page lists it, with its folder and picture
+ * when it is the person's own. `rest` is why its device rests (`deviceRest`).
+ */
+function deviceAgent(
+  agent: WorkspaceManagedAgent,
+  own: ManagedAgent | undefined,
+  label: (id: string) => string,
+  rest: MachineRest | null,
+): DeviceAgent {
+  const state = actualState(agent, rest);
   return {
     agentId: agent.agent_id,
     name: agent.display_name ?? agent.name,
@@ -255,15 +276,20 @@ export function useDevicesData(user: { id: string; name: string }) {
     await Promise.all([refetchWorkspace(), refetchControllers(), refetchClouds(), refetchOwnAgents()]);
   }, [refetchWorkspace, refetchControllers, refetchClouds, refetchOwnAgents]);
 
+  const ownRestOf: RestOf = useCallback((device) => deviceRest(device, clouds.data, Date.now()), [clouds.data]);
+  const restOf = useMemo(() => withListedRests(workspace.data?.devices, ownRestOf), [workspace.data, ownRestOf]);
+
   const devices = useMemo((): WebDevice[] | undefined => {
     if (workspace.data === undefined) return undefined;
     const mine = controllers.data ?? [];
     const machines = clouds.data ?? [];
+    const now = Date.now();
     const listed: WebDevice[] = workspace.data.devices.map((row) => {
       const controller = row.owner_id === user.id ? (mine.find((each) => each.id === row.id) ?? null) : null;
       const cloud = row.owner_id === user.id ? (machines.find((each) => each.controller_id === row.id) ?? null) : null;
+      const rest = restOf(row);
       return {
-        detail: controller ? controllerDetail(controller) : workspaceDeviceDetail(row),
+        detail: controller ? controllerDetail(controller, rest) : workspaceDeviceDetail(row, rest),
         row,
         controller,
         cloud,
@@ -272,12 +298,12 @@ export function useDevicesData(user: { id: string; name: string }) {
     });
     const removed: WebDevice[] = mine
       .filter((controller) => controller.state === "revoked")
-      .map((controller) => ({ detail: controllerDetail(controller), row: null, controller, cloud: null, owner: user.name }));
+      .map((controller) => ({ detail: controllerDetail(controller, null), row: null, controller, cloud: null, owner: user.name }));
     const settingUp: WebDevice[] = machines
       .filter((machine) => !listed.some((each) => each.row?.id === machine.controller_id))
-      .map((machine) => ({ detail: unenrolledCloud(machine), row: null, controller: null, cloud: machine, owner: user.name }));
+      .map((machine) => ({ detail: unenrolledCloud(machine, now), row: null, controller: null, cloud: machine, owner: user.name }));
     return [...listed, ...removed, ...settingUp];
-  }, [workspace.data, controllers.data, clouds.data, user.id, user.name]);
+  }, [workspace.data, controllers.data, clouds.data, restOf, user.id, user.name]);
 
   const agents = useMemo((): DeviceAgent[] | undefined => {
     if (workspace.data === undefined) return undefined;
@@ -286,14 +312,16 @@ export function useDevicesData(user: { id: string; name: string }) {
         agent,
         ownAgents.data?.find((own) => own.agent_id === agent.agent_id),
         label,
+        agentDeviceRest(agent, restOf),
       ),
     );
-  }, [workspace.data, ownAgents.data, label]);
+  }, [workspace.data, ownAgents.data, label, restOf]);
 
   return {
     workspace,
     devices,
     agents,
+    restOf,
     label,
     providers: catalogue ?? null,
     errors: {

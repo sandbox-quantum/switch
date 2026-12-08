@@ -87,6 +87,7 @@ export const PAGES: readonly MatrixPage[] = [
   page("/chats/agents/:agentId", EVERYONE),
   page("/chats/rooms/:roomId", EVERYONE),
   page("/chats/:roomId", EVERYONE),
+  page("/rooms", EVERYONE),
   page("/rooms/:roomId/manage", EVERYONE),
   page("/rooms/:roomId/documents/:documentId", EVERYONE),
   page("/resources", EVERYONE),
@@ -144,8 +145,7 @@ export const REDIRECTS: readonly MatrixRedirect[] = [
   { from: "/workspace", to: "/settings/users" },
   { from: "/workspace/private-channel-rooms", to: "/settings/general/private-channel-rooms" },
   { from: "/organization", to: "/settings/org" },
-  { from: "/rooms", to: "/chats?tab=rooms" },
-  { from: "/rooms/new", to: "/chats?tab=rooms&new=room" },
+  { from: "/rooms/new", to: "/rooms?new=room" },
   { from: "/rooms/:roomId", to: "/chats/rooms/:roomId" },
   { from: "/agents/:agentId", to: "/chats/agents/:agentId" },
   { from: "/rooms/groups", to: "/settings/room-groups" },
@@ -159,13 +159,13 @@ export const REDIRECTS: readonly MatrixRedirect[] = [
   { from: "/platform/connectors", to: "/settings/org/connector-apps" },
 ];
 
-// The ecosystem graph has no rail item of its own: Home links to it. Nor do
-// rooms: they are opened from Chats. Nor does Get
+// The ecosystem graph has no rail item of its own: Home links to it. Nor does Get
 // started: a first visit opens it, and Home leads back while setup is unfinished.
 const RAIL_EVERYONE = [
   "Home",
   "Chats",
   "Agents",
+  "Rooms",
   "Templates",
   "Connectors",
   "Resources",

@@ -22,6 +22,7 @@ import {
   managedAgentLabel,
   managedAgentState,
 } from '@renderer/features/managed-agents/managed-agent-state';
+import { useMachineRest } from '@renderer/features/managed-agents/use-machine-rest';
 import {
   useMachineLabel,
   useManagedAgents,
@@ -160,7 +161,7 @@ function PendingBuddyCard({ serverId, name }: { serverId: string; name: string }
 function ManagedAgentCard({ agent }: { agent: ManagedAgentView }) {
   const { navigate } = useNavigate();
   const label = managedAgentLabel(agent);
-  const state = managedAgentState(agent);
+  const state = managedAgentState(agent, useMachineRest(agent));
   const provider = providerDisplayName(agent.definition.provider) ?? agent.definition.provider;
   const machine = useMachineLabel(agent);
   return (
@@ -181,7 +182,7 @@ function ManagedAgentCard({ agent }: { agent: ManagedAgentView }) {
         <div
           className={`pointer-events-none px-3.5 pb-3 text-xs ${state.tone === 'problem' ? 'text-destructive' : 'text-foreground-muted'}`}
         >
-          {state.label}
+          {state.tone === 'idle' && state.detail ? `${state.label} — ${state.detail}` : state.label}
         </div>
       }
       actions={null}

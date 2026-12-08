@@ -19,7 +19,9 @@ describe('OpenCodeKeySteps', () => {
       'href',
       OPENCODE_KEYS_DOC_URL
     );
-    expect(screen.getByText('Personal API keys')).toBeInTheDocument();
+    // Account sits under Settings, in its Personal section.
+    const path = screen.getByText('Personal API keys').closest('li')!;
+    expect(path.textContent).toMatch(/^Settings\s*Account\s*Personal API keys\s*Add API key/);
     expect(screen.getByText(/only shown once/)).toBeInTheDocument();
   });
 

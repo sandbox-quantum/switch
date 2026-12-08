@@ -144,11 +144,23 @@ export const CONSOLE_CONNECT_NOTE =
 export function brokenLine(
   connection: Pick<
     ServiceConnection,
-    "status" | "auth_type" | "web_sign_in" | "manual_sign_in" | "method" | "reconnect_code" | "reconnect_reason"
+    | "slug"
+    | "status"
+    | "auth_type"
+    | "web_sign_in"
+    | "manual_sign_in"
+    | "method"
+    | "reconnect_code"
+    | "reconnect_reason"
+    | "app_source"
   >,
 ): string | null {
   if (connection.status === "active" || connection.status === "not_connected") return null;
   if (connection.auth_type === "api_key") return "Its key needs replacing before agents can use it again.";
+  // A GitHub sign-in through an App replaced here: its agents' grants are
+  // kept, and move to the new App once its owner signs in through it.
+  if (connection.slug === "github" && connection.reconnect_code === "client_replaced")
+    return `${connection.app_source === "organization" ? "Your organization" : "Switch"} changed its GitHub App. Reconnect GitHub: your agents keep their grants, and their repositories move with you wherever the new App is installed.`;
   // Signed in through an app this server no longer has: no sign-in can mend
   // it, only a pasted token.
   if (connection.reconnect_code === "sign_in_unavailable" && connection.reconnect_reason)

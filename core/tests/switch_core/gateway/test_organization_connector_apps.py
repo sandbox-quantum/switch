@@ -416,6 +416,7 @@ class TestRemoving:
             "connected_members": 0,
             "workspaces": 0,
             "agent_grants": 0,
+            "grant_accounts": [],
         }
         assert again.status_code == 404
         assert after["app_source"] == "server"
@@ -490,6 +491,7 @@ class TestTheServersAppAlongside:
             "connected_members": 1,
             "workspaces": 1,
             "agent_grants": 0,
+            "grant_accounts": [],
         }
         [own] = [a for a in organizations.json()["apps"] if a["slug"] == GOOGLE]
         assert (own["connected_members"], own["workspaces"]) == (1, 1)
@@ -606,12 +608,16 @@ class TestGitHubManifest:
                 json={
                     "redirect_url": f"{PUBLIC}/settings/connectors",
                     "only_owner": True,
+                    "name_tag": "a1b2c3",
                 },
                 cookies=cookies,
             )
             assert started.status_code == 200, started.text
             assert started.json()["action"] == "https://github.com/settings/apps/new"
             assert started.json()["manifest"]["public"] is False
+            # Named for the organization, with the page's tag: GitHub keeps
+            # App names unique across GitHub, so no two Apps can share one.
+            assert started.json()["manifest"]["name"].endswith(" (a1b2c3)")
             converted = await client.post(
                 f"{ORGANIZATION_APPS}/github/manifest/conversion",
                 json={"code": FakeGitHub.MANIFEST_CODE, "replace": False},
@@ -634,6 +640,7 @@ class TestGitHubManifest:
                 json={
                     "redirect_url": f"{PUBLIC}/settings/connectors",
                     "only_owner": True,
+                    "name_tag": "a1b2c3",
                 },
                 cookies=cookies_for(member),
             )

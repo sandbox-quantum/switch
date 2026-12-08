@@ -267,14 +267,18 @@ export class GatewayUi {
             ? 'app'
             : null;
     await expect.poll(step, { timeout: 30_000 }).not.toBeNull();
-    for (const done = new Set<string>(); ; ) {
+    for (const done = new Set<string>(); ;) {
       const now = await step();
       if (now !== 'survey' && now !== 'license') return;
       if (done.has(now)) throw new Error(`The ${now} step came back after it was done.`);
       done.add(now);
       if (now === 'survey') {
         for (const question of ['Company size', 'Your role']) {
-          await this.page.getByRole('radiogroup', { name: question }).getByRole('radio').first().click();
+          await this.page
+            .getByRole('radiogroup', { name: question })
+            .getByRole('radio')
+            .first()
+            .click();
         }
         await this.page.getByRole('button', { name: 'Next', exact: true }).click();
         await this.page
@@ -318,12 +322,18 @@ export class GatewayUi {
   async open(path: string): Promise<void> {
     await this.quiet();
     await this.goto(path);
-    // The page's own surface; the rail is not on every page.
+    // The page's own surface; the rail is not on every page, and a modal dialog
+    // opened on arrival (such as `/rooms/new`) hides `main` from the a11y tree.
     await expect
-      .poll(() => this.page.getByRole('main').isVisible(), {
-        timeout: 15_000,
-        message: `the dashboard did not open ${path}`,
-      })
+      .poll(
+        async () =>
+          (await this.page.getByRole('main').isVisible()) ||
+          (await this.page.getByRole('dialog').isVisible()),
+        {
+          timeout: 15_000,
+          message: `the dashboard did not open ${path}`,
+        }
+      )
       .toBe(true);
     await this.settled();
   }

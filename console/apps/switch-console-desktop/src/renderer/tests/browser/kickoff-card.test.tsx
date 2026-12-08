@@ -145,6 +145,7 @@ it('draws a kickoff as a card from the agent that sent it', async () => {
             activities={[]}
             onReply={() => {}}
             entrance={NO_ENTRANCE}
+            direct={false}
           />
         </ChatHostProvider>
       </QueryClientProvider>

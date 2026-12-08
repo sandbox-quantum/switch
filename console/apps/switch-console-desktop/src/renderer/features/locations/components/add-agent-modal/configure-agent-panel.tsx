@@ -131,6 +131,11 @@ export const AgentSettingsSection = observer(function AgentSettingsSection({
           unlinkedApps={unlinkedApps}
           onOpenMessagingApps={onOpenMessagingApps}
           inlineLabel={null}
+          notice={null}
+          // The agent is registered to whoever adds it, managed or not, and
+          // its owner may let anyone in.
+          canWiden
+          suggestedIndex={null}
         />
       }
     >

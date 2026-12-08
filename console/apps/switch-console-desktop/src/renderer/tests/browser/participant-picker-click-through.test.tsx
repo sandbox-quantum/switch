@@ -51,7 +51,6 @@ it.each(['Cancel', 'Create'])(
             autoFocus={false}
             busy={false}
             // As in the New room dialog: the list pushes the buttons down.
-            overlay={false}
           />
           <button type="button" onClick={onCancel}>
             Cancel
@@ -65,7 +64,7 @@ it.each(['Cancel', 'Create'])(
     const input = container.querySelector('input')!;
     await userEvent.click(input);
     await userEvent.type(input, 'helper');
-    expect(container.querySelector('[role="listbox"]')).not.toBeNull();
+    expect(document.querySelector('[role="listbox"]')).not.toBeNull();
 
     const button = [...container.querySelectorAll('button')].find((b) => b.textContent === label)!;
     await userEvent.click(button);
@@ -73,6 +72,6 @@ it.each(['Cancel', 'Create'])(
 
     expect((label === 'Cancel' ? onCancel : onCreate).mock.calls).toHaveLength(1);
     expect((label === 'Cancel' ? onCreate : onCancel).mock.calls).toHaveLength(0);
-    expect(container.querySelector('[role="listbox"]')).toBeNull();
+    expect(document.querySelector('[role="listbox"]')).toBeNull();
   }
 );

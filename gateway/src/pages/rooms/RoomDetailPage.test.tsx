@@ -562,7 +562,7 @@ describe("RoomDetailPage archive, delete and roles", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Delete room" }));
 
     await waitFor(() => expect(api.deleteRoom).toHaveBeenCalledWith("r1", true));
-    expect(navigate).toHaveBeenCalledWith("/chats?tab=rooms", undefined);
+    expect(navigate).toHaveBeenCalledWith("/rooms", undefined);
   });
 
   it("says what is left to clean up when the channel could not be retired", async () => {
@@ -577,7 +577,7 @@ describe("RoomDetailPage archive, delete and roles", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Delete room" }));
 
     await waitFor(() =>
-      expect(navigate).toHaveBeenCalledWith("/chats?tab=rooms", {
+      expect(navigate).toHaveBeenCalledWith("/rooms", {
         state: {
           notice:
             "The room was deleted, but its Slack channel could not be archived (missing scope). Archive it in Slack by hand.",

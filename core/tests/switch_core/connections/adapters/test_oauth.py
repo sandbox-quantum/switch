@@ -1171,6 +1171,7 @@ class TestThroughTheBroker:
                     tool_mode="deny",
                     tools=[],
                     resources={},
+                    chosen_resources={},
                     account_id="acct-1",
                     created_by=owner.id,
                 )

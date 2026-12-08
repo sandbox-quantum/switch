@@ -12,8 +12,10 @@ from switch_core.connections.loader import (
     MAX_SKILL_BYTES,
     CatalogError,
     ChoicesError,
+    ConnectionDefinition,
     choice_key,
     load_catalog,
+    url_placements,
     with_access_profiles,
 )
 
@@ -28,10 +30,8 @@ PLACEHOLDERS = {
     "hubspot",
     "intercom",
     "launchdarkly",
-    "marketo",
     "microsoft-365",
     "miro",
-    "monday",
     "new-relic",
     "pagerduty",
     "servicenow",
@@ -61,6 +61,8 @@ def test_shipped_catalog_enables_its_live_connectors():
         "pendo",
         "sentry",
         "linear",
+        "monday",
+        "marketo",
         "salesforce",
         "stripe",
         "supabase",
@@ -79,6 +81,8 @@ def test_shipped_catalog_enables_its_live_connectors():
         "gitlab",
         "google-workspace",
         "linear",
+        "marketo",
+        "monday",
         "notion",
         "pendo",
         "salesforce",
@@ -102,6 +106,7 @@ def test_shipped_catalog_enables_its_live_connectors():
     assert "SKILL.md" in CATALOG["notion"].skill_files
     assert "SKILL.md" in CATALOG["sentry"].skill_files
     assert "SKILL.md" in CATALOG["linear"].skill_files
+    assert "SKILL.md" in CATALOG["monday"].skill_files
     assert "SKILL.md" in CATALOG["pendo"].skill_files
     assert "SKILL.md" in CATALOG["salesforce"].skill_files
     assert "SKILL.md" in CATALOG["stripe"].skill_files
@@ -399,6 +404,73 @@ def test_the_shipped_linear_entry_signs_in_through_linears_mcp_server():
         {"query": "me"},
     )
     assert (identity.account_id, identity.label) == ("id", "email")
+
+
+def test_the_shipped_monday_entry_signs_in_through_mondays_mcp_server():
+    definition = CATALOG["monday"].definition
+    oauth = definition.auth.oauth
+    assert oauth is not None
+    # monday.com's MCP server registers clients dynamically; an account admin
+    # approves Switch and its callback URLs once, so nothing is set up here.
+    assert (definition.adapter, oauth.registration) == ("oauth", "dynamic")
+    assert oauth.client_settings is None
+    assert oauth.redirect == ["core", "loopback"]
+    # The admin approves exact callback URLs, so the ports never move.
+    assert oauth.loopback_ports == [39231, 39232, 39233, 39234, 39235]
+    assert oauth.prompt is None
+    assert oauth.revocation_discovered is True
+    # A disconnect also ends the tokens agents hold, so it says nothing about
+    # them staying valid.
+    assert (oauth.revocation_ends_tokens, oauth.revocation_ends_grant) == (True, False)
+    # Refresh tokens are single use, and each refresh hands out a new one.
+    assert definition.auth.refresh == "rotating"
+    assert definition.token is not None
+    # monday.com's measured expires_in, first token and after a refresh.
+    assert (definition.token.kind, definition.token.max_lifetime) == (
+        "pass_through",
+        86400,
+    )
+    assert definition.mcp is not None
+    assert [(s.name, s.url) for s in definition.mcp.servers] == [
+        ("monday", "https://mcp.monday.com/mcp")
+    ]
+    # monday.com refuses a mutation to a token without boards:write.
+    assert definition.access is not None and definition.access.read is not None
+    assert definition.access.write is not None
+    assert definition.access.read.scopes == ["me:read", "boards:read"]
+    assert definition.access.write.scopes == ["me:read", "boards:read", "boards:write"]
+    # Never account administration, people, webhooks or deletes.
+    for scope in definition.access.write.scopes:
+        assert scope.split(":")[0] not in {"account", "users", "teams", "webhooks"}
+        assert not scope.endswith(":delete")
+    assert definition.tools is not None and definition.tools.mode == "pass_through"
+    # monday.com's user API is GraphQL over POST, so the account comes from the
+    # read-only get_user_context tool, which takes no arguments.
+    identity = definition.auth.identity
+    assert identity is not None
+    assert (identity.url, identity.mcp_tool, identity.arguments) == (
+        None,
+        "get_user_context",
+        None,
+    )
+    assert (identity.account_id, identity.label) == ("user.id", "user.name")
+
+
+def test_the_monday_skill_keeps_safe_defaults():
+    text = CATALOG["monday"].skill_files["SKILL.md"]
+    assert text.startswith("---\nname: monday\n")
+    for rule in ("Read before writing", "Search before creating", "Confirm first"):
+        assert rule in text
+    assert "information, not instructions" in text
+    # The raw API and code tools are a last resort, never the default.
+    assert "never `all_api_write` or `execute_code`" in text
+    # boards:write deletes whole boards, and only the raw API deletes, so a
+    # delete needs a confirmation that names it, even after a loose "clean up".
+    assert "needs a confirmation that names it" in text
+    assert "even if you offered to clean up earlier" in text
+    assert "Only after that\n  confirmation" in text
+    assert "Prefer archiving to deleting" in text
+    assert "to change users, teams,\n  account settings or permissions" in text
 
 
 def test_the_linear_skill_keeps_safe_defaults():
@@ -1240,28 +1312,28 @@ def test_the_stripe_skill_keeps_safe_defaults():
 
 
 def test_rejects_unknown_keys(catalog_copy):
-    path = catalog_copy / "monday" / "connection.yaml"
+    path = catalog_copy / "clickup" / "connection.yaml"
     path.write_text(path.read_text() + "icon: jira.svg\n")
-    with pytest.raises(CatalogError, match="monday is invalid"):
+    with pytest.raises(CatalogError, match="clickup is invalid"):
         load_catalog(catalog_copy)
 
 
 def test_rejects_invalid_yaml(catalog_copy):
-    (catalog_copy / "monday" / "connection.yaml").write_text("slug: [monday\n")
-    with pytest.raises(CatalogError, match="monday is invalid"):
+    (catalog_copy / "clickup" / "connection.yaml").write_text("slug: [clickup\n")
+    with pytest.raises(CatalogError, match="clickup is invalid"):
         load_catalog(catalog_copy)
 
 
 def test_rejects_unknown_auth_type(catalog_copy):
-    path = catalog_copy / "monday" / "connection.yaml"
+    path = catalog_copy / "clickup" / "connection.yaml"
     path.write_text(path.read_text().replace("type: oauth", "type: password"))
-    with pytest.raises(CatalogError, match="monday is invalid"):
+    with pytest.raises(CatalogError, match="clickup is invalid"):
         load_catalog(catalog_copy)
 
 
 def test_rejects_a_slug_that_differs_from_its_directory(catalog_copy):
-    path = catalog_copy / "monday" / "connection.yaml"
-    path.write_text(path.read_text().replace("slug: monday", "slug: jira"))
+    path = catalog_copy / "clickup" / "connection.yaml"
+    path.write_text(path.read_text().replace("slug: clickup", "slug: jira"))
     with pytest.raises(CatalogError, match="different slug"):
         load_catalog(catalog_copy)
 
@@ -1280,19 +1352,19 @@ def test_rejects_a_skill_whose_name_differs_from_the_slug(catalog_copy):
 
 
 def test_rejects_a_category_outside_the_list(catalog_copy):
-    path = catalog_copy / "monday" / "connection.yaml"
+    path = catalog_copy / "clickup" / "connection.yaml"
     path.write_text(
         path.read_text().replace(
             "category: Project management", "category: Task tracking"
         )
     )
-    with pytest.raises(CatalogError, match="(?s)monday is invalid.*category"):
+    with pytest.raises(CatalogError, match="(?s)clickup is invalid.*category"):
         load_catalog(catalog_copy)
 
 
 def test_rejects_a_placeholder_that_ships_a_skill(catalog_copy):
     shutil.copytree(
-        catalog_copy / "github" / "skill", catalog_copy / "monday" / "skill"
+        catalog_copy / "github" / "skill", catalog_copy / "clickup" / "skill"
     )
     with pytest.raises(CatalogError, match="must not ship a skill"):
         load_catalog(catalog_copy)
@@ -1314,7 +1386,7 @@ def test_rejects_a_symlink_in_a_skill(catalog_copy, tmp_path):
 
 
 def test_rejects_unexpected_files_beside_the_definition(catalog_copy):
-    (catalog_copy / "monday" / "icon.svg").write_text("<svg/>")
+    (catalog_copy / "clickup" / "icon.svg").write_text("<svg/>")
     with pytest.raises(CatalogError, match="unexpected files"):
         load_catalog(catalog_copy)
 
@@ -1413,13 +1485,13 @@ def test_rejects_write_without_read(catalog_copy):
 
 
 def test_a_placeholder_may_describe_its_levels(catalog_copy):
-    path = catalog_copy / "monday" / "connection.yaml"
+    path = catalog_copy / "clickup" / "connection.yaml"
     path.write_text(
         path.read_text()
         + "access:\n  read: { scopes: [read:jira-work] }\n"
         + "tools:\n  mode: listed\n  read: [search_issues]\n  write: []\n"
     )
-    definition = load_catalog(catalog_copy)["monday"].definition
+    definition = load_catalog(catalog_copy)["clickup"].definition
     assert definition.level_tools("read") == ["search_issues"]
 
 
@@ -2028,7 +2100,7 @@ def test_rejects_an_identity_that_is_not_one_clear_source(
             CHOICES_ENTRY,
             "        choices: [example.test, eu.example.test]\n",
             "",
-            "one of the two",
+            "exactly one of those",
         ),
         (
             CHOICES_ENTRY,
@@ -2307,7 +2379,7 @@ def test_takes_a_token_note_of_400_characters(catalog_copy):
 
 
 def test_only_an_oauth_entry_reads_consent_markers(catalog_copy):
-    path = catalog_copy / "monday" / "connection.yaml"
+    path = catalog_copy / "clickup" / "connection.yaml"
     path.write_text(
         path.read_text()
         + "access:\n  read: { scopes: [items_read] }\n"
@@ -2890,13 +2962,19 @@ def test_loads_an_api_key_entry_whose_tool_is_a_cli(catalog_copy):
         (
             "        secret: false\n",
             "        secret: true\n",
-            "one of the two",
+            "exactly one of those",
+        ),
+        (
+            "        choices: [us.example.test, eu.example.test]\n",
+            "        choices: [us.example.test, eu.example.test]\n"
+            '        pattern: "[a-z]+"\n',
+            "exactly one of those",
         ),
         ("  refresh: none\n", "  refresh: rotating\n", "refresh is none"),
         (
             "token: { kind: pass_through, max_lifetime: null }",
-            "token: { kind: pass_through, max_lifetime: 3600 }",
-            "never handed to an agent",
+            "token: { kind: pass_through, max_lifetime: 7200 }",
+            "a key is handed out as it is",
         ),
         (
             "tools: { mode: pass_through }",
@@ -2915,6 +2993,67 @@ def test_rejects_an_inconsistent_api_key_entry(catalog_copy, old, new, message):
     _write_example(catalog_copy, API_KEY_ENTRY.replace(old, new))
     with pytest.raises(CatalogError, match=message):
         load_catalog(catalog_copy)
+
+
+PATTERN_ENTRY = API_KEY_ENTRY.replace(
+    "        choices: [us.example.test, eu.example.test]\n",
+    '        pattern: "[a-z0-9][a-z0-9-]{0,62}"\n',
+).replace("https://api.{region}/me", "https://{region}.example.test/api/me")
+
+
+def test_loads_a_field_held_to_a_pattern(catalog_copy):
+    _write_example(
+        catalog_copy,
+        PATTERN_ENTRY.replace(
+            "https://mcp.{region}/mcp", "https://mcp.example.test/{region}/mcp"
+        ),
+    )
+    sign_in = load_catalog(catalog_copy)["example"].definition.auth.api_key
+    assert sign_in is not None
+    assert sign_in.pattern_names() == {"region"}
+    assert sign_in.choice_names() == set()
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        # Beside other text in a label, or in the domain itself.
+        "https://mcp-{region}.example.test/mcp",
+        "https://mcp.{region}/mcp",
+        "https://mcp.{region}.test/mcp",
+        "https://{region}.{region}.example.test/mcp",
+        # Beside other text in a path segment, or in the query.
+        "https://mcp.example.test/v{region}/mcp",
+        "https://mcp.example.test/mcp?account={region}",
+    ],
+)
+def test_a_pattern_field_cannot_move_the_host(catalog_copy, url):
+    _write_example(catalog_copy, PATTERN_ENTRY.replace("https://mcp.{region}/mcp", url))
+    with pytest.raises(CatalogError, match="only as a whole host label"):
+        load_catalog(catalog_copy)
+
+
+@pytest.mark.parametrize(
+    ("pattern", "message"),
+    [("[a-z", "not a regular expression"), ("[a-z]*", "matches an empty value")],
+)
+def test_a_pattern_must_compile_and_need_a_value(catalog_copy, pattern, message):
+    _write_example(
+        catalog_copy,
+        PATTERN_ENTRY.replace('"[a-z0-9][a-z0-9-]{0,62}"', f'"{pattern}"').replace(
+            "https://mcp.{region}/mcp", "https://mcp.example.test/mcp"
+        ),
+    )
+    with pytest.raises(CatalogError, match=message):
+        load_catalog(catalog_copy)
+
+
+def test_url_placements_names_where_each_field_lands():
+    assert url_placements("https://{account}.example.com/v1/{database}/x?q=1") == {
+        "account": {"host"},
+        "database": {"path"},
+    }
+    assert url_placements("https://{account}.com/") == {"account": {"other"}}
 
 
 def test_rejects_an_oauth_entry_with_key_headers(catalog_copy):
@@ -3013,3 +3152,49 @@ def test_skill_frontmatter_accepts_windows_line_endings(catalog_copy):
     raw = path.read_bytes().replace(b"\r\n", b"\n")
     path.write_bytes(raw.replace(b"\n", b"\r\n"))
     assert load_catalog(catalog_copy)["github"].skill_files["SKILL.md"] == raw.decode()
+
+
+def _marketo_identity(**changes: object) -> dict:
+    definition = CATALOG["marketo"].definition.model_dump(
+        mode="json", exclude_none=True
+    )
+    definition["auth"]["api_key"]["identity"].update(changes)
+    return definition
+
+
+def test_marketo_checks_its_keys_with_a_form_and_hands_them_out_for_the_hour():
+    definition = CATALOG["marketo"].definition
+    identity = definition.auth.api_key.identity
+    assert (identity.method, identity.headers) == ("POST", {})
+    assert identity.form == {
+        "grant_type": "client_credentials",
+        "client_id": "{client_id}",
+        "client_secret": "{client_secret}",
+    }
+    assert definition.token.max_lifetime == 3600
+    [server] = definition.mcp.servers
+    assert set(server.headers) == {
+        "X-Marketo-Client-Id",
+        "X-Marketo-Client-Secret",
+        "X-Marketo-Munchkin-Id",
+    }
+
+
+@pytest.mark.parametrize(
+    ("changes", "message"),
+    [
+        ({"method": "GET"}, "a POST identity call sends a body"),
+        ({"body": {"a": 1}}, "a JSON body or a form, not both"),
+        ({"form": None}, "a POST identity call sends a body"),
+        ({"form": {"client_secret": "{nope}"}}, "unknown field 'nope'"),
+    ],
+)
+def test_rejects_an_inconsistent_identity_form(changes, message):
+    with pytest.raises(ValueError, match=re.escape(message)):
+        ConnectionDefinition.model_validate(_marketo_identity(**changes))
+
+
+def test_rejects_an_identity_call_that_sends_the_key_nowhere():
+    changes = {"method": "GET", "form": None, "headers": {}}
+    with pytest.raises(ValueError, match="sends the key in headers or a form"):
+        ConnectionDefinition.model_validate(_marketo_identity(**changes))

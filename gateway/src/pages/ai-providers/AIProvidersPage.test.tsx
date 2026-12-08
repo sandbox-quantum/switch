@@ -42,6 +42,31 @@ function device(id: string, providers: ProviderStatus[], extra: Partial<Controll
   };
 }
 
+/** Switch Cloud's box behind controller `box-1`, stopped unless `extra` says otherwise. */
+function cloudMachine(extra: Partial<CloudMachine> = {}): CloudMachine {
+  return {
+    machine_id: "m1",
+    state: "stopped",
+    desired_state: "stopped",
+    stop_reason: "idle",
+    stopped_by_admin: false,
+    sleeping: false,
+    revision: 3,
+    instance_type: null,
+    error: null,
+    error_code: null,
+    retain_until: null,
+    heartbeat_at: null,
+    disk: null,
+    memory: null,
+    agents: [],
+    controller_id: "box-1",
+    backend: "box",
+    start: null,
+    ...extra,
+  };
+}
+
 const PROVIDERS = {
   providers: [
     { id: "claude", label: "Claude Code", advanced_fields: [] },
@@ -299,6 +324,50 @@ describe("AIProvidersPage", () => {
     expect(screen.queryByRole("button", { name: /^Sign in$/ })).toBeNull();
     expect(screen.queryByRole("button", { name: "Recheck Claude Code on desk" })).toBeNull();
     expect(screen.getByRole("button", { name: "Recheck Codex on laptop" })).toBeTruthy();
+  });
+
+  it("rechecks a provider on Switch Cloud asleep, which the request wakes, saying it is waking up", async () => {
+    const calls = answer({
+      "GET /management/controllers": [200, [device("box-1", [report("codex")], { kind: "ec2", state: "offline" })]],
+      "GET /management/providers": [200, PROVIDERS],
+      "GET /hosted-machines": [200, { available: true, machines: [cloudMachine({ sleeping: true })] }],
+      "POST /management/operations": [201, { id: "op1" }],
+      "GET /management/operations": [200, [{ id: "op1", state: "pending", result: null }]],
+    });
+    renderPage();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Recheck Codex on Switch Cloud" }));
+    expect(await screen.findByText(/Switch Cloud is waking up/)).toBeTruthy();
+    expect(calls.filter((call) => call.method === "POST").map((call) => call.path)).toEqual(["/management/operations"]);
+  });
+
+  it("asks before starting Switch Cloud its owner stopped, then rechecks", async () => {
+    const calls = answer({
+      "GET /management/controllers": [200, [device("box-1", [report("codex")], { kind: "ec2", state: "offline" })]],
+      "GET /management/providers": [200, PROVIDERS],
+      "GET /hosted-machines": [200, { available: true, machines: [cloudMachine({ stop_reason: "owner" })] }],
+      "POST /hosted-machines/m1/lifecycle": [200, { machine: cloudMachine({ desired_state: "running" }) }],
+      "POST /management/operations": [201, { id: "op1" }],
+      "GET /management/operations": [200, [{ id: "op1", state: "pending", result: null }]],
+    });
+    renderPage();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Recheck Codex on Switch Cloud" }));
+    expect((await screen.findByRole("dialog", { name: "Start Switch Cloud?" })).textContent).toContain(
+      "Switch Cloud is stopped. Start it to check Codex",
+    );
+    expect(calls.some((call) => call.method === "POST")).toBe(false);
+
+    fireEvent.click(screen.getByRole("button", { name: "Start and recheck" }));
+    await waitFor(() =>
+      expect(calls.filter((call) => call.method === "POST").map((call) => [call.path, call.body])).toEqual([
+        ["/hosted-machines/m1/lifecycle", { action: "start", revision: 3 }],
+        [
+          "/management/operations",
+          { controller_id: "box-1", agent_id: null, kind: "provider.recheck", params: { provider: "codex" } },
+        ],
+      ]),
+    );
   });
 
   it("offers no way to add a device of its own, and leads to Devices when you have none", async () => {

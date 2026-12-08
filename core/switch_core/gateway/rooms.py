@@ -24,6 +24,7 @@ from switch_core.bridges.collaboration.models import (
     PrivateChannelBindRefused,
     RetireOutcome,
 )
+from switch_core.channel_links import channel_deeplink
 from switch_core.chats import is_console_chat, people_are_members
 from switch_core.clients.client_lifecycle_service import ClientLifecycleService
 from switch_core.config import SwitchConfig
@@ -229,21 +230,11 @@ async def _require_member_change(
 
 
 async def _external_channel_url(room: Room) -> str | None:
-    """Native deeplink to open the room's external channel in the messaging
-    app, built by the live collaboration adapter. None when not bridged, the
-    bridge isn't running, or the platform has no such scheme."""
+    """The room's channel deeplink (`channel_links.channel_deeplink`); None,
+    without asking any bridge, for a room on none."""
     if not room.bridge_id or not room.external_channel_id:
         return None
-    adapter = get_collab_lifecycle().get_adapter(room.bridge_id)
-    if adapter is None:
-        return None
-    try:
-        return await adapter.channel_deeplink(room.external_channel_id)
-    except Exception:
-        logger.warning(
-            "Failed to build channel deeplink for room %s", room.id, exc_info=True
-        )
-        return None
+    return await channel_deeplink(get_collab_lifecycle(), room)
 
 
 def _channel_on_delete(room: Room, bridge_type: str | None) -> ChannelRetirement | None:
@@ -1717,7 +1708,7 @@ async def post_room_users(
         session, room_store, room_id, principal, "add_person", owns_target=False
     )
     try:
-        await room_service.add_users_to_room(room_id, req.user_names, via="person")
+        await room_service.add_users_to_room(room_id, req.user_names)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     await session.commit()

@@ -67,7 +67,7 @@ import {
   type ServerConnectionStatus,
   type SignupParams,
   type SignupResult,
-  type StoppedForDeletedAccount,
+  type DeleteAccountProgress,
   type SwitchApiKey,
   type SignInViewBounds,
   type SwitchAuthConfig,
@@ -1308,17 +1308,21 @@ export const switchServersController = createRPCController({
   /**
    * Delete the signed-in account on the server, forget its session here, and
    * stop what this computer ran for it, answering with what was stopped so
-   * the person is told.
+   * the person is told. While the server still waits on its cloud box, say
+   * what on and keep the session: nothing of the account is gone yet, and
+   * asking again carries on.
    */
   deleteAccount: async (params: {
     serverId: string;
     email: string;
-  }): Promise<StoppedForDeletedAccount> => {
+  }): Promise<DeleteAccountProgress> => {
     const server = await requireReachableServer(params.serverId);
+    // Asked on every try: a deletion still waiting has deleted none of them yet.
     const owned = await ownedBySignedInAccount(server);
-    await deleteMyAccount(server, params.email);
+    const progress = await deleteMyAccount(server, params.email);
+    if (!progress.finished) return { finished: false, waiting: progress.waiting };
     await forgetSession(params.serverId);
-    return stopForDeletedAccount(params.serverId, owned);
+    return { finished: true, stopped: await stopForDeletedAccount(params.serverId, owned) };
   },
 
   /** Wipe the signed-in test account on the server, then forget its session

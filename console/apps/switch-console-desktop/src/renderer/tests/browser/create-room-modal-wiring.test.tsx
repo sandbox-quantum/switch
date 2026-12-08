@@ -193,12 +193,12 @@ const channelIdInput = (host: HTMLElement) =>
 const participants = (host: HTMLElement) =>
   host.querySelector<HTMLInputElement>('#new-room-participants')!;
 const options = (host: HTMLElement) =>
-  [...host.querySelectorAll('[role="option"]')].map((each) => each.textContent ?? '');
+  [...document.querySelectorAll('[role="option"]')].map((each) => each.textContent ?? '');
 
 async function pick(host: HTMLElement, query: string) {
   await act(async () => participants(host).focus());
   await typeInto(participants(host), query);
-  const option = [...host.querySelectorAll<HTMLElement>('[role="option"]')][0]!;
+  const option = [...document.querySelectorAll<HTMLElement>('[role="option"]')][0]!;
   await act(async () => option.click());
 }
 

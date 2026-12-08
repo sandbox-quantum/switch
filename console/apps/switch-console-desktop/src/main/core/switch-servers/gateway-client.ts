@@ -127,6 +127,7 @@ import {
 import {
   type AddressingPolicy,
   type AddTeamsTeamResult,
+  type AgentAddressing,
   type AgentRenameOutcome,
   type BridgeDirectoryUser,
   type BridgePerson,
@@ -829,10 +830,17 @@ export async function fetchFeatureFlags(server: SwitchServer): Promise<RemoteFea
 /**
  * Delete the signed-in account on this server, confirmed by its email. A
  * refusal (the only admin of a shared workspace, the server's own admin, …) is
- * raised with the server's own reason, which says what to do first.
+ * raised with the server's own reason, which says what to do first. While its
+ * cloud box is still being removed the server answers with what it waits on,
+ * having deleted nothing else yet, and asking again carries on, as the
+ * dashboard's deletion does; a server older than that answer finished whenever
+ * it answered at all.
  */
-export async function deleteMyAccount(server: SwitchServer, email: string): Promise<void> {
-  await confirmByEmail(server, '/auth/me', 'DELETE', email);
+export async function deleteMyAccount(
+  server: SwitchServer,
+  email: string
+): Promise<TestAccountResetProgress> {
+  return askWithProgress(server, '/auth/me?progress=1', 'DELETE', email);
 }
 
 /**
@@ -846,13 +854,19 @@ export async function resetMyTestAccount(
   server: SwitchServer,
   email: string
 ): Promise<TestAccountResetProgress> {
+  return askWithProgress(server, '/auth/me/reset-test-account', 'POST', email);
+}
+
+/** Ask for a deletion or reset confirmed by email, and read how far it got. */
+async function askWithProgress(
+  server: SwitchServer,
+  path: string,
+  method: 'DELETE' | 'POST',
+  email: string
+): Promise<TestAccountResetProgress> {
   let response: Response;
   try {
-    response = await gatewayFetch(server, '/auth/me/reset-test-account', {
-      authenticated: true,
-      method: 'POST',
-      body: { email },
-    });
+    response = await gatewayFetch(server, path, { authenticated: true, method, body: { email } });
   } catch (error) {
     if (error instanceof GatewayError && error.detail) throw new Error(error.detail);
     throw error;
@@ -868,20 +882,6 @@ export async function resetMyTestAccount(
     };
   }
   return { finished: true, waiting: null };
-}
-
-async function confirmByEmail(
-  server: SwitchServer,
-  path: string,
-  method: 'DELETE' | 'POST',
-  email: string
-): Promise<void> {
-  try {
-    await gatewayFetch(server, path, { authenticated: true, method, body: { email } });
-  } catch (error) {
-    if (error instanceof GatewayError && error.detail) throw new Error(error.detail);
-    throw error;
-  }
 }
 
 /**
@@ -2188,20 +2188,25 @@ export async function fetchRoomsOfAgents(
 }
 
 /**
- * Fetch an agent's scoped addressing policy (CHOO-1585) from `GET /agents/{id}`.
- * Returns null when the agent is open (no policy set).
+ * Fetch an agent's scoped addressing policy (CHOO-1585) from `GET /agents/{id}`,
+ * with whether the signed-in user may let more in.
  */
 export async function fetchAddressingPolicy(
   server: SwitchServer,
   agentId: string
-): Promise<AddressingPolicy | null> {
+): Promise<AgentAddressing> {
   const res = await gatewayFetch(server, `/agents/${encodeURIComponent(agentId)}`, {
     authenticated: true,
   });
   const json = (await res.json()) as {
     addressing_policy?: AddressingPolicy | null;
+    can_widen_addressing?: boolean;
   };
-  return json.addressing_policy ?? null;
+  return {
+    policy: json.addressing_policy ?? null,
+    // A server too old to say lets whoever may change the policy set any, which is what true says.
+    canWiden: json.can_widen_addressing ?? true,
+  };
 }
 
 /**

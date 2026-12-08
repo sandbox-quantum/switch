@@ -201,6 +201,7 @@ async def grant_directly(
             tool_mode="deny",
             tools=[],
             resources=RESOURCES,
+            chosen_resources={},
             account_id="1001",
             created_by=owner_id,
         )

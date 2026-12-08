@@ -37,7 +37,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
-from sqlalchemy import exists, func, select, text, true
+from sqlalchemy import exists, func, or_, select, text, true
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from starlette.requests import Request
 
@@ -57,7 +57,12 @@ from switch_core.connections.adapters import (
     ServiceUnavailableError,
 )
 from switch_core.connections.adapters.api_key import ApiKeyAdapter
-from switch_core.connections.adapters.github import GitHubAdapter
+from switch_core.connections.adapters.github import GitHubAdapter, PlacementStale
+from switch_core.connections.adapters.github_placement import (
+    Placement,
+    grant_state,
+    missing_repositories,
+)
 from switch_core.connections.adapters.oauth import OAuthAdapter, credential_words
 from switch_core.connections.app_credentials import (
     app_kind,
@@ -106,8 +111,12 @@ from switch_core.db.stores.workspace_service_store import (
     WorkspaceServiceStore,
 )
 from switch_core.keys import Keyring
-from switch_core.observability.catalogue import SERVICE_TOKEN_REQUESTS
+from switch_core.observability.catalogue import (
+    SERVICE_GRANT_PLACEMENTS,
+    SERVICE_TOKEN_REQUESTS,
+)
 from switch_core.observability.metrics import metrics
+from switch_core.providers.github import GitHubLocated
 from switch_core.security_events import SecuritySignal, log_security_event
 from switch_core.shielded import finish_shielded
 from switch_core.tenant_context import current_tenant_id
@@ -117,6 +126,9 @@ logger = logging.getLogger(__name__)
 # The contract's reason codes (`docs/design/controller-contract-v1.md`, §9).
 GRANT_MISSING = "grant_missing"
 GRANT_ACCOUNT_CHANGED = "grant_account_changed"
+# The grant's service reaches none of what it chose now (for GitHub, none of
+# its repositories through the App in use); its owner can fix it.
+GRANT_NO_ACCESS = "grant_no_access"
 CONNECTOR_NOT_CONNECTED = "connector_not_connected"
 CONNECTOR_REVOKED = "connector_revoked"
 FORBIDDEN = "forbidden"
@@ -127,6 +139,7 @@ REASON_CODES = frozenset(
     {
         GRANT_MISSING,
         GRANT_ACCOUNT_CHANGED,
+        GRANT_NO_ACCESS,
         CONNECTOR_NOT_CONNECTED,
         CONNECTOR_REVOKED,
         FORBIDDEN,
@@ -283,6 +296,49 @@ def _client_replaced(
         and current is not None
         and current != connection.oauth_client_id
     )
+
+
+def _signed_in_again(
+    previous: ServiceConnection | None,
+    account_id: str,
+    oauth_client_id: str | None,
+    method: ConnectionMethod,
+) -> bool:
+    """Whether this is a sign-in through an app as `previous`'s own
+    account, so the grants on it can be placed again where this sign-in
+    reaches their repositories."""
+    return (
+        previous is not None
+        and method == "oauth"
+        and previous.account_id == account_id
+        and oauth_client_id is not None
+    )
+
+
+def _app_switched(
+    previous: ServiceConnection | None,
+    account_id: str,
+    oauth_client_id: str | None,
+    method: ConnectionMethod,
+) -> bool:
+    """Whether a sign-in as `previous`'s own account goes through another
+    app than `previous` did, so its grants were made through the old one."""
+    return (
+        _signed_in_again(previous, account_id, oauth_client_id, method)
+        and previous is not None
+        and previous.oauth_client_id != oauth_client_id
+    )
+
+
+@dataclass(frozen=True)
+class _Placer:
+    """What the app a sign-in went through reaches of the repositories the
+    grants on it chose (`located`), to place them again; None, with why,
+    where the vendor could not be asked."""
+
+    adapter: GitHubAdapter
+    located: GitHubLocated | None
+    problem: str | None
 
 
 def _scopes_changed(connection: ServiceConnection, entry: Connection) -> bool:
@@ -501,10 +557,35 @@ def _passes_through(entry: Connection) -> bool:
     return token is not None and token.kind == "pass_through"
 
 
-def _issued_to_agents(entry: Connection) -> bool:
-    """Whether `entry`'s credential expires, so it may be handed to an agent."""
+def _hands_out_keys(entry: Connection) -> bool:
+    """Whether `entry` hands agents' session hosts its owner's key, which
+    never expires (Marketo's)."""
     token = entry.definition.token
-    return token is not None and token.issued_to_agents
+    return (
+        entry.definition.adapter == "api_key"
+        and token is not None
+        and token.issued_to_agents
+    )
+
+
+def _handed_out_for_good(entry: Connection, method: str | None) -> bool:
+    """Whether what `entry`'s agents were handed, connected by `method`,
+    never expires: a key handed out (Marketo's), or a credential pasted a way
+    that never expires (Datadog's API and application keys)."""
+    if _hands_out_keys(entry):
+        return True
+    paste = None if method is None else entry.definition.auth.paste_method(method)
+    return paste is not None and paste.expires == "never"
+
+
+def _issued_to_agents(entry: Connection, allow_non_expiring_keys: bool) -> bool:
+    """Whether `entry`'s credential may be handed to an agent: one that
+    expires, or an api_key entry's key, which never does, where its entry
+    gives it a lifetime and the server allows such keys."""
+    token = entry.definition.token
+    if token is None or not token.issued_to_agents:
+        return False
+    return entry.definition.adapter != "api_key" or allow_non_expiring_keys
 
 
 def _server_url(
@@ -618,6 +699,9 @@ def _narrows(
     if old_account != new_account or (old_access, new_access) == ("write", "read"):
         return True
     for key, old in old_resources.items():
+        # A label read off the vendor, not a reach: a renamed repository.
+        if key == "repository_names":
+            continue
         new = new_resources.get(key)
         if isinstance(old, list) and isinstance(new, list):
             if not set(old) <= set(new):
@@ -625,6 +709,32 @@ def _narrows(
         elif old != new:
             return True
     return False
+
+
+def _issue_request(decision: GrantDecision) -> IssueRequest:
+    return IssueRequest(
+        service=decision.service,
+        access=decision.access,
+        reach=decision.reach,
+        resources=decision.resources,
+        pasted=decision.pasted,
+    )
+
+
+def _no_access(name: str, chosen: dict[str, Any]) -> ServiceError:
+    """The refusal for a grant that reaches none of what it chose now."""
+    missing = missing_repositories(chosen)
+    listed = ", ".join(
+        repo.get("name") or f"a repository with id {repo['id']}" for repo in missing
+    )
+    return ServiceError(
+        403,
+        GRANT_NO_ACCESS,
+        f"This agent's {name} grant reaches none of its repositories through "
+        f"the {name} App now ({listed}). Its owner can fix it on {name}'s page "
+        "in Switch, under Connectors.",
+        retryable=False,
+    )
 
 
 def _require_owners_controller(principal: Principal, owner_id: str | None) -> None:
@@ -683,7 +793,7 @@ class ServiceBroker:
         workspace_services: WorkspaceServiceStore,
         workspace_gate: bool,
         public_url: str | None,
-        allow_non_expiring_keys: bool,
+        allow_non_expiring_keys: bool | frozenset[str],
     ) -> None:
         unknown = sorted(set(adapters) - set(catalog))
         if unknown:
@@ -722,8 +832,17 @@ class ServiceBroker:
         self._workspace_gate = workspace_gate
         # `GATEWAY_PUBLIC_URL`, which decides whether GitHub's App can work here.
         self._public_url = public_url
-        # `ALLOW_NON_EXPIRING_KEYS`: whether a credential pasted in place of
-        # a sign-in that never expires (`expires: never`) is taken here.
+        # `ALLOW_NON_EXPIRING_KEYS`: whether a credential that never expires
+        # (pasted in place of a sign-in with `expires: never`, or an api_key
+        # entry's key handed to agents) is taken here: for every connector, or
+        # only for those named.
+        if isinstance(allow_non_expiring_keys, frozenset):
+            unknown = sorted(allow_non_expiring_keys - set(catalog))
+            if unknown:
+                raise ValueError(
+                    "ALLOW_NON_EXPIRING_KEYS names connectors the catalog does "
+                    f"not have: {', '.join(unknown)}"
+                )
         self._allow_non_expiring_keys = allow_non_expiring_keys
         # The access token being fetched for each connection, by (tenant,
         # owner, service), for callers that ask while it is.
@@ -883,6 +1002,11 @@ class ServiceBroker:
             )
         return choice.adapter
 
+    def _keys_allowed(self, service: str) -> bool:
+        """Whether `service`'s credentials that never expire are taken here."""
+        allowed = self._allow_non_expiring_keys
+        return allowed if isinstance(allowed, bool) else service in allowed
+
     def paste_methods(self, service: str) -> list[PasteMethod]:
         """The credentials `service` takes pasted in place of a sign-in on
         this server: every one its entry lists, but one that never expires
@@ -893,7 +1017,7 @@ class ServiceBroker:
         return [
             method
             for method in entry.definition.auth.paste
-            if method.expires == "vendor" or self._allow_non_expiring_keys
+            if method.expires == "vendor" or self._keys_allowed(service)
         ]
 
     def _method_refusal(
@@ -911,7 +1035,7 @@ class ServiceBroker:
         if (
             paste is not None
             and paste.expires == "never"
-            and not self._allow_non_expiring_keys
+            and not self._keys_allowed(definition.slug)
         ):
             return _pasted_never_expires(definition.name, paste.name)
         return None
@@ -942,7 +1066,7 @@ class ServiceBroker:
         entry = self._entry(service)
         await self.require_workspace_enabled(session, service)
         name = entry.definition.name
-        if not _issued_to_agents(entry):
+        if not _issued_to_agents(entry, self._keys_allowed(entry.definition.slug)):
             raise ServiceError(403, FORBIDDEN, _never_expires(name), retryable=False)
         tenant_id = require_tenant_id()
         agent = await session.scalar(
@@ -1157,19 +1281,55 @@ class ServiceBroker:
     ) -> ServiceToken:
         decision = await self.decide(session, agent_id, principal, service)
         adapter = await self._adapter(session, service)
+        # A GitHub grant is placed again when its placement stops holding,
+        # and now and then while repositories are missing, so one added back
+        # on GitHub comes back without anyone asking.
+        placeable = isinstance(adapter, GitHubAdapter) and not decision.pasted
+        grant = (
+            await self._store.get_grant_by_id(session, decision.grant_id)
+            if placeable
+            else None
+        )
         await session.commit()
+        if placeable and not decision.resources:
+            raise ServiceError(
+                403,
+                GRANT_NO_ACCESS,
+                f"This grant was made for a pasted {self._entry(service).definition.name} "
+                "token, so it names no repositories. Its owner can grant it to "
+                "the agent again, choosing its repositories.",
+                retryable=False,
+            )
+        placed = False
+        if grant is not None and isinstance(adapter, GitHubAdapter):
+            chosen = dict(grant.chosen_resources)
+            if adapter.due_for_check(chosen, grant.reach_checked_at, datetime.now(UTC)):
+                decision = await self._placed_decision(
+                    session, agent_id, principal, service, decision
+                )
+                placed = True
+            elif grant_state(chosen) == "no_access":
+                raise _no_access(self._entry(service).definition.name, chosen)
         access = await self._access_token(
             decision.owner_id, service, adapter, reader="agent"
         )
-        request = IssueRequest(
-            service=service,
-            access=decision.access,
-            reach=decision.reach,
-            resources=decision.resources,
-            pasted=decision.pasted,
-        )
         try:
-            issued = await adapter.issue(access, request)
+            try:
+                issued = await adapter.issue(access, _issue_request(decision))
+            except PlacementStale as stale:
+                if not placeable or placed:
+                    raise ServiceError(
+                        403, GRANT_NO_ACCESS, str(stale), retryable=False
+                    ) from None
+                decision = await self._placed_decision(
+                    session, agent_id, principal, service, decision, stale=stale
+                )
+                try:
+                    issued = await adapter.issue(access, _issue_request(decision))
+                except PlacementStale as still:
+                    raise ServiceError(
+                        403, GRANT_NO_ACCESS, str(still), retryable=False
+                    ) from None
         except ReauthorizationRequiredError as error:
             raise await self._needs_reauthorization(
                 decision.owner_id, service, error, reader="agent"
@@ -1268,6 +1428,35 @@ class ServiceBroker:
             issued.resources,
             decision.grant_revision,
         )
+
+    async def _placed_decision(
+        self,
+        session: AsyncSession,
+        agent_id: str,
+        principal: Principal,
+        service: str,
+        decision: GrantDecision,
+        *,
+        stale: PlacementStale | None = None,
+    ) -> GrantDecision:
+        """The decision once the agent's grant is placed again; refused with
+        `grant_no_access` where it reaches none of its repositories now."""
+        grant = await self.place_grant(
+            session, decision.grant_id, actor_id=None, trigger="token"
+        )
+        chosen = dict(grant.chosen_resources)
+        placed = await self.decide(session, agent_id, principal, service)
+        await session.commit()
+        if placed.resources.get("installation_id") is None:
+            if missing_repositories(chosen):
+                raise _no_access(self._entry(service).definition.name, chosen)
+            raise ServiceError(
+                403,
+                GRANT_NO_ACCESS,
+                "This grant reaches nothing now." if stale is None else str(stale),
+                retryable=False,
+            )
+        return placed
 
     def _token_policy(self, service: str) -> TokenPolicy:
         policy = self._entry(service).definition.token
@@ -1517,6 +1706,9 @@ class ServiceBroker:
                         retryable=False,
                     )
                 await session.commit()
+                # A pasted key has no expiry: only its vendor ends it.
+                if definition.adapter == "api_key":
+                    return AccessToken(token, None)
                 return AccessToken(token, _expiry(secret))
             try:
                 renewed = await adapter.refresh(secret)
@@ -1612,7 +1804,7 @@ class ServiceBroker:
             raise _MustReconnect(str(error)) from None
         except ServiceAdapterError as error:
             raise ServiceError(503, INTERNAL, str(error), retryable=False) from None
-        if ends == "never" and not self._allow_non_expiring_keys:
+        if ends == "never" and not self._keys_allowed(service):
             # Pasted while the server allowed such tokens: its owner must
             # paste one with an expiration date.
             await self._store.mark_needs_reauthorization(
@@ -1879,7 +2071,7 @@ class ServiceBroker:
             connectable=(
                 entry is not None
                 and entry.definition.enabled
-                and _issued_to_agents(entry)
+                and _issued_to_agents(entry, self._keys_allowed(entry.definition.slug))
                 and service not in self._disabled
                 and choice.adapter is not None
             ),
@@ -2045,7 +2237,7 @@ class ServiceBroker:
         reason = self._disabled.get(service)
         if reason is not None:
             return Unavailable("switched_off", reason)
-        if not _issued_to_agents(entry):
+        if not _issued_to_agents(entry, self._keys_allowed(entry.definition.slug)):
             return Unavailable("key_never_expires", _never_expires(name))
         oauth = entry.definition.auth.oauth
         if (
@@ -2349,10 +2541,10 @@ class ServiceBroker:
         tool_mode: Literal["allow", "deny"] | None,
         tools: list[str] | None,
         resources: dict[str, Any],
-    ) -> tuple[_GrantTerms, dict[str, Any]]:
-        """The grant `set_grant` would make, checked with the vendor, and the
-        resources it would reach; raises its refusal. Grants nothing. Ends
-        `session`'s transaction."""
+    ) -> tuple[_GrantTerms, dict[str, Any], dict[str, Any]]:
+        """The grant `set_grant` would make, checked with the vendor: the
+        resources it would reach, and what it chose (`chosen_resources`);
+        raises its refusal. Grants nothing. Ends `session`'s transaction."""
         if agent.owner_id != actor_id:
             raise ServiceError(404, NOT_FOUND, "Agent not found.", retryable=False)
         terms = await self._grant_terms(
@@ -2384,7 +2576,15 @@ class ServiceBroker:
                 resources=resolved_resources,
                 pasted=terms.pasted,
             )
-            checked = await adapter.check_grant(owner_token.token, request)
+            if isinstance(adapter, GitHubAdapter):
+                checked, chosen = await adapter.check_grant_placement(
+                    owner_token.token, request
+                )
+            else:
+                checked, chosen = (
+                    await adapter.check_grant(owner_token.token, request),
+                    {},
+                )
         except ReauthorizationRequiredError as error:
             raise await self._needs_reauthorization(
                 actor_id, service, error, reader="owner"
@@ -2395,7 +2595,7 @@ class ServiceBroker:
             raise ServiceError(
                 422, VALIDATION_ERROR, str(error), retryable=False
             ) from None
-        return terms, checked
+        return terms, checked, chosen
 
     async def set_grant(
         self,
@@ -2418,7 +2618,7 @@ class ServiceBroker:
         issued under the old one, and the warning says when some of it could
         not be revoked yet.
         """
-        terms, checked = await self.check_grant(
+        terms, checked, chosen_resources = await self.check_grant(
             session,
             agent=agent,
             actor_id=actor_id,
@@ -2462,6 +2662,7 @@ class ServiceBroker:
             tool_mode=mode,
             tools=chosen,
             resources=checked,
+            chosen_resources=chosen_resources,
             account_id=connection.account_id,
             created_by=actor_id,
         )
@@ -2527,7 +2728,7 @@ class ServiceBroker:
         name = entry.definition.name
         try:
             self._require_switched_on(service)
-            if not _issued_to_agents(entry):
+            if not _issued_to_agents(entry, self._keys_allowed(entry.definition.slug)):
                 raise ServiceError(
                     403, FORBIDDEN, _never_expires(name), retryable=False
                 )
@@ -2556,6 +2757,16 @@ class ServiceBroker:
                 refusal.message if note is None else f"{refusal.message} {note}",
                 retryable=False,
             ) from None
+        placer = await self._placer(
+            session,
+            user_id,
+            service,
+            secret,
+            account_id,
+            oauth_client_id,
+            method,
+            choices,
+        )
         try:
             await self._store.lock_connection(session, user_id, service)
         except ServiceConnectionBusy as error:
@@ -2611,11 +2822,85 @@ class ServiceBroker:
             method=method,
             choices=choices,
         )
-        if method_switched:
+        # A GitHub grant keeps what its owner chose apart from where it is
+        # placed, so it survives a change of app or of the way of connecting.
+        keeps_grants = entry.definition.adapter == "github"
+        # Signed in again as the same account: each grant is placed again,
+        # in the installation of this app that reaches its repositories. That
+        # follows an organization saving, replacing or removing its own app,
+        # and picks up repositories added to the app since. A grant is never
+        # removed for what the app doesn't reach: those repositories are
+        # kept, marked missing, and come back when they are reached again.
+        app_switched = _app_switched(previous, account_id, oauth_client_id, method)
+        unplaced: list[str] = []
+        short: list[tuple[str, int, int]] = []
+        unscoped: list[str] = []
+        if (
+            (keeps_grants or not method_switched)
+            and _signed_in_again(previous, account_id, oauth_client_id, method)
+            and placer is not None
+        ):
+            for grant in await self._store.list_connection_grants(
+                session, user_id, service
+            ):
+                # Made as another account: not this sign-in's to move.
+                if grant.account_id != account_id:
+                    continue
+                wanted = placer.adapter.wanted(
+                    dict(grant.resources), dict(grant.chosen_resources)
+                )
+                if not wanted:
+                    # Made on a pasted token: it names no repositories.
+                    unscoped.append(grant.agent_id)
+                    continue
+                if placer.located is None:
+                    if app_switched or previous is None or _pasted(previous):
+                        unplaced.append(grant.agent_id)
+                    continue
+                placement = placer.adapter.placement(
+                    dict(grant.resources),
+                    dict(grant.chosen_resources),
+                    "write" if grant.access == "write" else "read",
+                    placer.located,
+                )
+                await self._apply_placement(
+                    session, grant, placement, actor_id=user_id, trigger="reconnect"
+                )
+                if placement.state != "ok":
+                    chosen_count = len(placement.chosen["repositories"])
+                    reached = chosen_count - len(missing_repositories(placement.chosen))
+                    short.append((grant.agent_id, reached, chosen_count))
+        names = await self._agent_names(
+            session,
+            [*unplaced, *unscoped, *(agent_id for agent_id, _, _ in short)],
+        )
+        paste_scoped: list[str] = []
+        if method_switched and keeps_grants and method != "oauth":
+            # A pasted token can't be limited to repositories: an App grant
+            # gives no access on it, and is placed again on the next sign-in
+            # through the App.
+            paste_scoped = sorted(
+                (
+                    await self._agent_names(
+                        session,
+                        [
+                            grant.agent_id
+                            for grant in await self._store.list_connection_grants(
+                                session, user_id, service
+                            )
+                            if grant.resources
+                        ],
+                    )
+                ).values()
+            )
+        if method_switched and not keeps_grants:
             await self._store.delete_grants(session, user_id, service)
         elif previous is not None and replaced_account != account_id:
             # The grants were made for the old account and no longer stand:
             # an agent host drops a token it holds when the revision moves.
+            await self._store.bump_grants(session, user_id, service)
+        elif method_switched:
+            # Each grant's tokens go with the old way of connecting.
             await self._store.bump_grants(session, user_id, service)
         await record_audit_event(
             session,
@@ -2627,7 +2912,10 @@ class ServiceBroker:
             details={
                 "service": service,
                 "relinked": previous is not None,
-                "grants_dropped": len(regrant) if method_switched else 0,
+                "grants_dropped": len(regrant)
+                if method_switched and not keeps_grants
+                else 0,
+                "grants_short": len(short),
             },
         )
         await session.commit()
@@ -2636,7 +2924,16 @@ class ServiceBroker:
         # Where to end a sign-in Switch cannot revoke: said last.
         to_do: list[str] = []
         # Whether revoking the old sign-in also ended the tokens agents hold.
-        ended: frozenset[str] = frozenset()
+        # Keys handed out (Marketo's) are left out: they stay valid at the
+        # vendor whatever Switch does, which the old keys' note or the last
+        # disconnect already said.
+        ended: frozenset[str] = (
+            frozenset({service})
+            if _handed_out_for_good(
+                self._entry(service), None if replaced is None else replaced.method
+            )
+            else frozenset()
+        )
         if (
             replaced is not None
             and replaced.secret.access_token != secret.access_token
@@ -2648,41 +2945,138 @@ class ServiceBroker:
                 (replaced.oauth_client_id, replaced_account, replaced.choices),
             )
         ):
+            revoker: ServiceAdapter | None
             try:
-                adapter = await self._revoker(
+                revoker = await self._revoker(
                     service, replaced.oauth_client_id, replaced.choices
                 )
-                async with asyncio.timeout(VENDOR_CALL_SECONDS):
-                    revoked = await adapter.revoke_connection(
-                        replaced.secret, replaced.method
-                    )
-                if (
-                    revoked
-                    and self._revocation_ends_tokens(service)
-                    and _holds_token(replaced.secret)
-                ):
-                    ended = frozenset({service})
-            except ConnectionNotRevocable as error:
+            except ServiceUnavailableError as error:
+                # The app the old sign-in went through is gone (an
+                # organization removed its own), so only the person can end it.
+                logger.warning("%s old sign-in not revoked: no app for it", service)
                 to_do.append(str(error))
-            except Exception as error:
-                logger.error(
-                    "%s old sign-in revocation failed: error_type=%s",
-                    service,
-                    type(error).__name__,
-                )
-                warnings.append(
-                    f"{name} could not revoke the old sign-in. Revoke it in your "
-                    f"{name} settings."
-                )
+                revoker = None
+            if revoker is not None:
+                try:
+                    async with asyncio.timeout(VENDOR_CALL_SECONDS):
+                        revoked = await revoker.revoke_connection(
+                            replaced.secret, replaced.method
+                        )
+                    if (
+                        revoked
+                        and self._revocation_ends_tokens(service)
+                        and _holds_token(replaced.secret)
+                    ):
+                        ended = frozenset({service})
+                except ConnectionNotRevocable as error:
+                    to_do.append(str(error))
+                except Exception as error:
+                    logger.error(
+                        "%s old sign-in revocation failed: error_type=%s",
+                        service,
+                        type(error).__name__,
+                    )
+                    warnings.append(
+                        f"{name} could not revoke the old sign-in. Revoke it in "
+                        f"your {name} settings."
+                    )
         withdrawn = await self.revoke_withdrawn(session, issued_on_it, ended=ended)
         if withdrawn is not None:
             warnings.append(withdrawn)
         warnings.extend(to_do)
-        if regrant:
+        if unplaced and placer is not None and placer.problem is not None:
+            warnings.append(
+                f"{placer.problem} These agents' grants were kept as they were, "
+                f"and give no {name} access until you connect {name} again: "
+                f"{', '.join(sorted(names[i] for i in unplaced))}."
+            )
+        if short:
+            described = ", ".join(
+                sorted(
+                    f"{names[agent_id]} ({reached} of {chosen_count})"
+                    for agent_id, reached, chosen_count in short
+                )
+            )
+            warnings.append(
+                f"These agents no longer reach every {name} repository they were "
+                f"granted: {described}. Their grants are kept: fix them on "
+                f"{name}'s page, under Connectors."
+            )
+        if paste_scoped:
+            warnings.append(
+                f"These agents' {name} grants name repositories, which a pasted "
+                f"token can't be limited to, so they give no access until you "
+                f"grant {name} to them again or sign in through the {name} App: "
+                f"{', '.join(paste_scoped)}."
+            )
+        if unscoped and not paste_scoped:
+            warnings.append(
+                f"Grant {name} again to these agents, choosing their "
+                f"repositories: {', '.join(sorted(names[i] for i in unscoped))}."
+            )
+        if regrant and not (method_switched and keeps_grants):
             warnings.append(
                 f"Grant {name} again to these agents: {', '.join(regrant)}."
             )
         return " ".join(warnings) or None
+
+    async def _placer(
+        self,
+        session: AsyncSession,
+        user_id: str,
+        service: str,
+        secret: ConnectionSecret,
+        account_id: str,
+        oauth_client_id: str | None,
+        method: ConnectionMethod,
+        choices: dict[str, str],
+    ) -> _Placer | None:
+        """What the app this sign-in goes through reaches of the grants on
+        the person's connection (`_signed_in_again`), to place them again:
+        None where there is nothing to place. Asked before the connection's
+        lock, as it calls the vendor; `connect` checks again under the lock.
+        Where the vendor cannot be asked, nothing is placed and the grants
+        stay as they were."""
+        previous = await self._store.get_connection(session, user_id, service)
+        token = secret.access_token
+        if token is None or not _signed_in_again(
+            previous, account_id, oauth_client_id, method
+        ):
+            return None
+        name = self._entry(service).definition.name
+        try:
+            adapter = await self._adapter(session, service)
+        except ServiceError:
+            return None
+        if not isinstance(adapter, GitHubAdapter):
+            return None
+        wanted = {
+            repository_id
+            for grant in await self._store.list_connection_grants(
+                session, user_id, service
+            )
+            for repository_id in adapter.wanted(
+                dict(grant.resources), dict(grant.chosen_resources)
+            )
+        }
+        await session.commit()
+        if not wanted:
+            return _Placer(adapter, None, None)
+        try:
+            async with asyncio.timeout(VENDOR_CALL_SECONDS):
+                return _Placer(adapter, await adapter.locate(token, wanted), None)
+        except (ServiceAdapterError, TimeoutError) as error:
+            logger.warning(
+                "%s grants could not be placed for the new sign-in: error_type=%s",
+                service,
+                type(error).__name__,
+            )
+            return _Placer(
+                adapter,
+                None,
+                f"{name} could not list the repositories the app you connected "
+                "through reaches.",
+            )
 
     async def discard_sign_in(
         self,
@@ -2796,7 +3190,7 @@ class ServiceBroker:
                 f"{definition.name} is not connected with a key.",
                 retryable=False,
             )
-        if not _issued_to_agents(entry):
+        if not _issued_to_agents(entry, self._keys_allowed(entry.definition.slug)):
             raise ServiceError(
                 403, FORBIDDEN, _never_expires(definition.name), retryable=False
             )
@@ -2910,7 +3304,7 @@ class ServiceBroker:
             raise ServiceError(
                 422, VALIDATION_ERROR, str(error), retryable=False
             ) from None
-        if ends == "never" and not self._allow_non_expiring_keys:
+        if ends == "never" and not self._keys_allowed(service):
             logger.warning(
                 "%s paste refused: method=%s reason=never_expires", service, method
             )
@@ -2974,6 +3368,282 @@ class ServiceBroker:
         await self._store.queue_revocation(
             session, ServiceTokenIssuance.revoke_requested.is_(False), *conditions
         )
+
+    async def _agent_names(
+        self, session: AsyncSession, agent_ids: list[str]
+    ) -> dict[str, str]:
+        if not agent_ids:
+            return {}
+        rows = await session.execute(
+            select(Agent.id, func.coalesce(Agent.display_name, Agent.name)).where(
+                Agent.tenant_id == require_tenant_id(), Agent.id.in_(agent_ids)
+            )
+        )
+        return {agent_id: name for agent_id, name in rows.tuples()}
+
+    async def _apply_placement(
+        self,
+        session: AsyncSession,
+        grant: ServiceGrant,
+        placement: Placement,
+        *,
+        actor_id: str | None,
+        trigger: str,
+    ) -> bool:
+        """Write `placement` onto `grant`, still at the revision it was read
+        at, in the caller's transaction under the connection's lock; queue
+        what was issued under it for revocation where it reaches less now,
+        and audit what changed. Whether it was written."""
+        before_resources = dict(grant.resources)
+        before_chosen = dict(grant.chosen_resources)
+        written = await self._store.apply_placement(
+            session,
+            grant.id,
+            grant.revision,
+            placement.resources,
+            placement.chosen,
+        )
+        if not written:
+            return False
+        moved = placement.resources != before_resources
+        if moved and _narrows(
+            (grant.access, before_resources, grant.account_id),
+            (grant.access, placement.resources, grant.account_id),
+        ):
+            await self._store.queue_revocation(
+                session, ServiceTokenIssuance.grant_id == grant.id
+            )
+        before_missing = {
+            repo["id"]: repo.get("reason")
+            for repo in missing_repositories(before_chosen)
+        }
+        after_missing = {
+            repo["id"]: repo.get("reason")
+            for repo in missing_repositories(placement.chosen)
+        }
+        if moved or before_missing != after_missing:
+            metrics().increment(
+                SERVICE_GRANT_PLACEMENTS,
+                {"trigger": trigger, "outcome": placement.state},
+            )
+            await record_audit_event(
+                session,
+                tenant_id=require_tenant_id(),
+                actor_user_id=actor_id,
+                action=AuditAction.SERVICE_GRANT_PLACED,
+                target_type="agent",
+                target_id=grant.agent_id,
+                details={
+                    "service": grant.service,
+                    "trigger": trigger,
+                    "state": placement.state,
+                    "from_installation": before_resources.get("installation_id"),
+                    "to_installation": placement.resources.get("installation_id"),
+                    "restored": sorted(set(before_missing) - set(after_missing)),
+                    "missing": [
+                        {"id": repo_id, "reason": reason}
+                        for repo_id, reason in sorted(after_missing.items())
+                    ],
+                },
+            )
+        return True
+
+    async def place_grant(
+        self,
+        session: AsyncSession,
+        grant_id: str,
+        *,
+        actor_id: str | None,
+        trigger: str,
+    ) -> ServiceGrant:
+        """Place a GitHub grant again on what its owner reaches through the
+        App in use now, and return it. Ends `session`'s transaction before
+        asking GitHub, and commits the placement in it. A grant that names
+        no repositories, or isn't GitHub's, is returned as it is."""
+        grant = await self._store.get_grant_by_id(session, grant_id)
+        if grant is None:
+            raise ServiceError(404, NOT_FOUND, "Grant not found.", retryable=False)
+        adapter = await self._adapter(session, grant.service)
+        wanted = (
+            adapter.wanted(dict(grant.resources), dict(grant.chosen_resources))
+            if isinstance(adapter, GitHubAdapter)
+            else set()
+        )
+        connection = await self._store.get_connection(
+            session, grant.owner_id, grant.service
+        )
+        if (
+            not isinstance(adapter, GitHubAdapter)
+            or not wanted
+            or connection is None
+            or _pasted(connection)
+            or connection.account_id != grant.account_id
+        ):
+            await session.commit()
+            return grant
+        owner_id, service, revision = grant.owner_id, grant.service, grant.revision
+        client_id = connection.oauth_client_id
+        await session.commit()
+        access = await self._access_token(owner_id, service, adapter, reader="owner")
+        try:
+            async with asyncio.timeout(VENDOR_CALL_SECONDS):
+                located = await adapter.locate(access.token, wanted)
+        except ReauthorizationRequiredError as error:
+            raise await self._needs_reauthorization(
+                owner_id, service, error, reader="owner"
+            ) from None
+        except (ServiceUnavailableError, TimeoutError) as error:
+            raise ServiceError(
+                503, INTERNAL, str(error) or "GitHub didn't answer.", retryable=True
+            ) from None
+        except ServiceAdapterError as error:
+            raise ServiceError(403, FORBIDDEN, str(error), retryable=False) from None
+        try:
+            await self._store.lock_connection(session, owner_id, service)
+        except ServiceConnectionBusy as error:
+            raise ServiceError(503, INTERNAL, str(error), retryable=True) from None
+        current = await self._store.get_grant_by_id(session, grant_id)
+        connection = await self._store.get_connection(session, owner_id, service)
+        if (
+            current is None
+            or current.revision != revision
+            or connection is None
+            or connection.oauth_client_id != client_id
+        ):
+            # Changed while GitHub was asked: whoever changed it placed it.
+            await session.commit()
+            if current is None:
+                raise ServiceError(404, NOT_FOUND, "Grant not found.", retryable=False)
+            return current
+        placement = adapter.placement(
+            dict(current.resources),
+            dict(current.chosen_resources),
+            "write" if current.access == "write" else "read",
+            located,
+        )
+        await self._apply_placement(
+            session, current, placement, actor_id=actor_id, trigger=trigger
+        )
+        await session.commit()
+        await self.revoke_withdrawn(
+            session, (ServiceTokenIssuance.grant_id == grant_id,)
+        )
+        placed = await self._store.get_grant_by_id(session, grant_id)
+        await session.commit()
+        if placed is None:
+            raise ServiceError(404, NOT_FOUND, "Grant not found.", retryable=False)
+        return placed
+
+    async def sweep_short_grants(
+        self, session: AsyncSession, *, older_than: timedelta, limit: int
+    ) -> int:
+        """Place again, with their owners' sign-ins, up to `limit` grants of
+        the workspace with repositories missing that were last checked
+        longer than `older_than` ago, so one added back on GitHub while no
+        agent asked comes back on every page. Each failure is logged and
+        the rest go on. How many were checked."""
+        due = list(
+            await session.scalars(
+                select(ServiceGrant.id)
+                .where(
+                    ServiceGrant.tenant_id == require_tenant_id(),
+                    ServiceGrant.chosen_resources["repositories"].contains(
+                        [{"state": "missing"}]
+                    ),
+                    or_(
+                        ServiceGrant.reach_checked_at.is_(None),
+                        ServiceGrant.reach_checked_at < datetime.now(UTC) - older_than,
+                    ),
+                )
+                .order_by(ServiceGrant.reach_checked_at.asc().nulls_first())
+                .limit(limit)
+            )
+        )
+        await session.commit()
+        for grant_id in due:
+            try:
+                await self.place_grant(
+                    session, grant_id, actor_id=None, trigger="sweep"
+                )
+            except ServiceError as error:
+                await session.rollback()
+                logger.warning(
+                    "Grant %s could not be checked: code=%s", grant_id, error.code
+                )
+        return len(due)
+
+    async def drop_repositories(
+        self,
+        session: AsyncSession,
+        grant: ServiceGrant,
+        repository_ids: set[int],
+        actor_id: str,
+    ) -> ServiceGrant:
+        """Take repositories the grant no longer reaches off what it chose,
+        so they stop showing as missing. One it still reaches is refused:
+        granting again with fewer repositories narrows a grant. Commits
+        `session`."""
+        grant_id, service = grant.id, grant.service
+        try:
+            await self._store.lock_connection(session, grant.owner_id, service)
+        except ServiceConnectionBusy as error:
+            raise ServiceError(503, INTERNAL, str(error), retryable=True) from None
+        current = await self._store.get_grant_by_id(session, grant_id)
+        if current is None:
+            raise ServiceError(404, NOT_FOUND, "Grant not found.", retryable=False)
+        missing = {
+            repo["id"] for repo in missing_repositories(current.chosen_resources)
+        }
+        if not repository_ids or not repository_ids <= missing:
+            raise ServiceError(
+                422,
+                VALIDATION_ERROR,
+                "Only repositories the grant no longer reaches can be dropped. "
+                "To take one it reaches away, grant it again without it.",
+                retryable=False,
+            )
+        repositories = [
+            repo
+            for repo in current.chosen_resources.get("repositories", [])
+            if repo.get("id") not in repository_ids
+        ]
+        if not repositories:
+            raise ServiceError(
+                422,
+                VALIDATION_ERROR,
+                "That would leave the grant with no repositories. Remove the "
+                "grant instead.",
+                retryable=False,
+            )
+        written = await self._store.apply_placement(
+            session,
+            current.id,
+            current.revision,
+            dict(current.resources),
+            {**current.chosen_resources, "repositories": repositories},
+        )
+        if not written:
+            raise ServiceError(
+                503,
+                INTERNAL,
+                "The grant changed while it was saved. Please retry.",
+                retryable=True,
+            )
+        await record_audit_event(
+            session,
+            tenant_id=require_tenant_id(),
+            actor_user_id=actor_id,
+            action=AuditAction.SERVICE_GRANT_REPOSITORIES_DROPPED,
+            target_type="agent",
+            target_id=current.agent_id,
+            details={"service": service, "repository_ids": sorted(repository_ids)},
+        )
+        await session.commit()
+        dropped = await self._store.get_grant_by_id(session, grant_id)
+        await session.commit()
+        if dropped is None:
+            raise ServiceError(404, NOT_FOUND, "Grant not found.", retryable=False)
+        return dropped
 
     async def revoke_grant(
         self, session: AsyncSession, grant: ServiceGrant, actor_id: str
@@ -3144,6 +3814,9 @@ class ServiceBroker:
                     ended.add(service)
             except ConnectionNotRevocable as error:
                 to_do.append(str(error))
+                if _handed_out_for_good(self._entry(service), signed_in.method):
+                    # Its note already says the keys stay valid at the vendor.
+                    ended.add(service)
             except Exception as error:
                 logger.error(
                     "%s sign-in revocation failed: error_type=%s",
@@ -3214,15 +3887,31 @@ class ServiceBroker:
             )
             warnings.append(UNREVOCABLE_UNKNOWN)
             return " ".join(warnings)
-        if withdrawn:
+        keys = {
+            slug
+            for slug, method in withdrawn
+            if _handed_out_for_good(self._catalog[slug], method)
+        }
+        tokens: dict[str, datetime] = {}
+        for (slug, method), until in withdrawn.items():
+            if not _handed_out_for_good(self._catalog[slug], method):
+                tokens[slug] = max(until, tokens.get(slug, until))
+        if tokens:
             names = " and ".join(
-                self._catalog[slug].definition.name for slug in sorted(withdrawn)
+                self._catalog[slug].definition.name for slug in sorted(tokens)
             )
-            until = max(withdrawn.values()).astimezone(UTC)
+            until = max(tokens.values()).astimezone(UTC)
             warnings.append(
                 f"Agents no longer have access. Your {names} token remains valid "
                 f"until {until:%b} {until.day}, {until:%H:%M} UTC, but Switch "
                 "will no longer use it."
+            )
+        for slug in sorted(keys):
+            # A key that never expires: no date would be true.
+            name = self._catalog[slug].definition.name
+            warnings.append(
+                f"Agents no longer have access. Your {name} credentials stay "
+                f"valid in {name}, but Switch will no longer use them."
             )
         return " ".join(warnings) or None
 

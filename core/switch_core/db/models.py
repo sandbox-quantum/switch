@@ -800,6 +800,11 @@ class HostedOperatorReport(Base):
     # RolloutSummary`), for the `switch.hosted.rollout_*` gauges. None from an
     # operator that doesn't send it.
     rollout: Mapped[dict | None] = mapped_column(JSONB)
+    # When it first reported its current target image: a box image update's
+    # deadline counts from then (`visibility.box_updates`).
+    rollout_target_since: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
 
 
 class CloudMachine(Base):
@@ -970,14 +975,15 @@ class HostedMigration(Base):
 
 class BoxUpdateRecord(Base):
     """What Core has done about one box's pending image update: when the
-    owner was told (a `critical` update only) and when the box was stopped
-    for it, with the update's severity and the time the stop was set for.
+    owner was told and the stop it was told of (an update with a deadline
+    only), when the box was last stopped for it, and when it was woken again
+    on the new image, with the update's severity.
 
     Global, as `cloud_machines` is: a box's update is about its machine row,
     and the sweep that writes this reads every box at once, naming no
     workspace. One row per box and target image (`image`, the digest), so
     the owner is told once per update however many Core processes run the
-    sweep: the first insert wins. It goes with its machine.
+    sweep: the first to record the notice wins. It goes with its machine.
     """
 
     __tablename__ = "box_update_records"
@@ -993,11 +999,10 @@ class BoxUpdateRecord(Base):
     )
     image: Mapped[str] = mapped_column(Text, primary_key=True)
     severity: Mapped[str] = mapped_column(Text, nullable=False)
-    notified_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False
-    )
-    stop_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    notified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    stop_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     stopped_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    woken_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class MachineWorkspace(TenantScoped, Base):
@@ -6226,6 +6231,17 @@ class ServiceGrant(TenantScoped, Base):
     tool_mode: Mapped[str] = mapped_column(Text, nullable=False)
     tools: Mapped[list] = mapped_column(JSONB, nullable=False)
     resources: Mapped[dict] = mapped_column(JSONB, nullable=False)
+    # What the owner chose, which `resources` (what a token reaches now) may
+    # fall short of: for GitHub, every repository chosen, and why each one
+    # not reached now is not. Empty for a grant that names nothing, and for
+    # one made before Switch kept it.
+    chosen_resources: Mapped[dict] = mapped_column(
+        JSONB, nullable=False, server_default=text("'{}'::jsonb")
+    )
+    # When `chosen_resources` was last checked in full with the service.
+    reach_checked_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     account_id: Mapped[str] = mapped_column(Text, nullable=False)
     revision: Mapped[int] = mapped_column(
         Integer,
