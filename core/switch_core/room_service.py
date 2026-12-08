@@ -56,6 +56,7 @@ from switch_core.db.models import (
     RoomGroup,
     RoomRole,
     TenantMember,
+    User,
     require_tenant_id,
 )
 from switch_core.db.session_scope import tenant_session
@@ -2518,12 +2519,16 @@ class RoomService:
     async def remove_users_from_room(
         self, room_id: str, user_names: list[str], *, removed_by: str
     ) -> list[RemovalMiss]:
-        """Take people out of a bridged room by their names on its platform,
-        at someone's request: out of the platform channel first, and then
-        the room, so the two agree. Returns who did not go: a name nobody in
-        the room goes by, or someone the platform would not remove from its
-        channel (who stays in the room until they are removed there, when
-        Switch hears of it and follows).
+        """Take people out of a room by name, at someone's request. Returns
+        who did not go.
+
+        In a room on a messaging app they are named as its platform names
+        them, and go out of the platform channel first and then the room, so
+        the two agree: a miss is a name nobody in the room goes by, or
+        someone the platform would not remove from its channel (who stays in
+        the room until they are removed there, when Switch hears of it and
+        follows). In a room on none they are its workspace members, by
+        Switch name or email (`ChatService.remove_people`).
 
         Names are matched among the room's own members, so a removal never
         has to ask the platform who someone is.
@@ -2533,8 +2538,18 @@ class RoomService:
             if room is None:
                 raise ValueError(f"Room not found: {room_id}")
             members = await ExternalUserStore().get_by_room(session, room_id)
-        if not room.bridge_id or not room.external_channel_id:
-            raise ValueError(f"Room {room_id} is not bridged")
+        if not room.bridge_id:
+            return [
+                RemovalMiss(name=name, reason="not_in_room")
+                for name in await self.chats.remove_people(
+                    room.tenant_id,
+                    room.id,
+                    user_names=user_names,
+                    removed_by=removed_by,
+                )
+            ]
+        if not room.external_channel_id:
+            raise ValueError(f"Room {room_id} has no channel on its messaging app")
         by_name = {
             name: member.external_user_id
             for name, member in _members_by_name(room, members).items()
@@ -3441,10 +3456,18 @@ async def names_the_owner(
     session: AsyncSession, room: Room, user_names: list[str]
 ) -> bool:
     """Whether any of `user_names`, matched as `remove_users_from_room`
-    matches them, is a platform account the room's owner has claimed:
-    removing them takes the owner tier (`remove_owner`)."""
-    if room.owner_id is None or not room.bridge_id:
+    matches them, is the room's owner: a platform account they have claimed,
+    or in a room on no messaging app, the owner by Switch name or email.
+    Removing them takes the owner tier (`remove_owner`)."""
+    if room.owner_id is None:
         return False
+    if not room.bridge_id:
+        owner = await session.get(User, room.owner_id)
+        return owner is not None and any(
+            name.strip().removeprefix("@").casefold()
+            in (owner.name.casefold(), owner.email.casefold())
+            for name in user_names
+        )
     members = _members_by_name(
         room, await ExternalUserStore().get_by_room(session, room.id)
     )

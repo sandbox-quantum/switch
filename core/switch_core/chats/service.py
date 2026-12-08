@@ -1381,6 +1381,53 @@ class ChatService:
             await self.join_member(tenant_id, room_id, user)
         return unresolved
 
+    async def remove_people(
+        self, tenant_id: str, room_id: str, *, user_names: list[str], removed_by: str
+    ) -> list[str]:
+        """Take people out of a room that has no messaging app, for a caller
+        already authorised to. Each is one of the room's people, named by
+        their Switch name or email in any case. Returns the names nobody in
+        the room goes by, or more than one person does.
+
+        Raises ValueError, taking nobody out, when someone named owns an
+        agent in the room: they stay in it while the agent does."""
+        async with tenant_session(self.session_factory, tenant_id) as session:
+            room = await self._room(session, tenant_id, room_id)
+            people = [person for person, _ in await self.members(session, room)]
+            leaving: dict[str, tuple[User, Client]] = {}
+            missed: list[str] = []
+            for name in dict.fromkeys(user_names):
+                wanted = name.strip().removeprefix("@").casefold()
+                named = [
+                    person
+                    for person in people
+                    if wanted in (person.name.casefold(), person.email.casefold())
+                ]
+                client = (
+                    await self.member_client(session, named[0].id)
+                    if len(named) == 1
+                    else None
+                )
+                if client is None:
+                    missed.append(name)
+                    continue
+                if await self.joins_as_owner(session, named[0].id, room.id):
+                    raise ValueError(
+                        f"{named[0].name} owns an agent in this room, so they "
+                        "stay in it while the agent does. Nobody was removed."
+                    )
+                leaving[named[0].id] = (named[0], client)
+        for _person, client in leaving.values():
+            with tenant_scope(tenant_id):
+                removed = await self._provisioning.kick_user(
+                    room.transport_room_id,
+                    client.transport_user_id,
+                    removed_by=removed_by,
+                )
+            if removed is not False:
+                emit_safely(self._telemetry, "room_users_removed", {"user_count": 1})
+        return missed
+
     async def remove_member(
         self, tenant_id: str, actor: User, room_id: str, target_user_id: str
     ) -> None:

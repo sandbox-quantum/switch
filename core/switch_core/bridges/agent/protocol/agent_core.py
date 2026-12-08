@@ -90,7 +90,7 @@ from switch_core.bridges.collaboration.models import BridgeOperationError
 from switch_core.bridges.resource.service import ResourceService
 from switch_core.budgets import BudgetGuard
 from switch_core.channel_links import channel_web_url
-from switch_core.chats import people_are_members
+from switch_core.chats import is_console_chat, people_are_members
 from switch_core.chats.service import ChatError
 from switch_core.clients.actor import AgentActor, SystemActor
 from switch_core.clients.admin_messages import PLATFORM_MARKER as _PLATFORM_MARKER
@@ -139,6 +139,7 @@ from switch_core.db.stores.room_store import visible_to_agent
 from switch_core.db.stores.user_store import UserStore
 from switch_core.db.tenant_lookup import tenants_with_active_runtime_states
 from switch_core.deeplinks import deeplink_for_platform
+from switch_core.delivery.addressing import MENTIONS_KEY
 from switch_core.events import (
     LlmCallReport as RoomLlmCallReport,
 )
@@ -459,6 +460,31 @@ def _require_postable(room: RoomDescriptor) -> None:
         raise RoomReadOnly(room.name, "frozen")
     if room.archived:
         raise RoomReadOnly(room.name, "archived")
+
+
+def _member_mentions(
+    body: str, named: dict[str, ParticipantDescriptor]
+) -> dict[str, object]:
+    """What a message records of the workspace members it names, as a Switch
+    chat's own send does (`MENTIONS_KEY`): who they are, their names, which no
+    agent's name then matches, and where each `@name` is written, counted in
+    UTF-16 code units."""
+    spans = []
+    for name, person in named.items():
+        at = body.index(f"@{name}")
+        spans.append(
+            {
+                "kind": "user",
+                "id": person.id,
+                "offset": len(body[:at].encode("utf-16-le")) // 2,
+                "length": len(f"@{name}".encode("utf-16-le")) // 2,
+            }
+        )
+    return {
+        "user_ids": [person.id for person in named.values()],
+        "person_names": sorted(named),
+        "spans": spans,
+    }
 
 
 class AgentCore:
@@ -1848,8 +1874,18 @@ class AgentCore:
         return [_describe_room(r) for r in rooms]
 
     async def list_participants(self, room_id: str) -> list[ParticipantDescriptor]:
-        """List all agents and users in a room."""
+        """List all agents and people in a room. Its people are the accounts
+        in its channel on a messaging app, or, in a room on none, the members
+        of the workspace in it, each by their Switch name."""
         async with self.session_factory() as session:
+            room = await self.room_store.get(session, room_id)
+            members = (
+                (await self.room_store.member_users_by_room(session, [room_id])).get(
+                    room_id, []
+                )
+                if room is not None and people_are_members(room)
+                else []
+            )
             agent_ids = await self.room_store.get_agent_ids(session, room_id)
             agents: list[Agent] = []
             for aid in agent_ids:
@@ -1897,6 +1933,10 @@ class AgentCore:
                     type="user",
                 )
             )
+        result.extend(
+            ParticipantDescriptor(id=user_id, name=name, type="user")
+            for user_id, name in members
+        )
         return result
 
     async def _compute_statuses(
@@ -2713,12 +2753,24 @@ class AgentCore:
         mention_tokens += [f"@{name}" for name in target_names]
         mention_tokens += [f"@{role}" for role in roles]
         body = f"{' '.join(mention_tokens)} {content}"
+        extra_content = room_wide_mention_content() if room_wide else None
+        if room_row is not None and people_are_members(room_row):
+            named = {
+                name: participant_by_name[name]
+                for name in target_names
+                if participant_by_name[name].type == "user"
+            }
+            if named:
+                extra_content = {
+                    **(extra_content or {}),
+                    MENTIONS_KEY: _member_mentions(body, named),
+                }
         sent = await self.send_message(
             agent_id,
             room_id,
             body,
             thread_id=thread_id,
-            extra_content=room_wide_mention_content() if room_wide else None,
+            extra_content=extra_content,
             client_txn_id=client_txn_id,
             ui=ui,
         )
@@ -3815,7 +3867,11 @@ class AgentCore:
         does. Raises `MembershipFixed` for every other direct or group
         conversation: a messaging app fixes who is in its own, and a Switch
         chat is added to from inside it."""
-        if room.channel_type != "direct" or not people_are_members(room):
+        if (
+            room.channel_type != "direct"
+            or room.bridge_id is not None
+            or not is_console_chat(room)
+        ):
             require_membership_changeable_from_outside(room)
             return False
         if agent_id not in await self.room_store.get_agent_ids(session, room.id):

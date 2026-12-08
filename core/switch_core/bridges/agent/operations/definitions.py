@@ -1037,13 +1037,16 @@ async def create_room(
             calling agent is not a member unless listed here — include your
             own name if you should join (`caller_is_member` in the result
             says whether you did). Names must already exist in the registry.
-        user_names: Optional list of people to add, each named by their
-            username on the room's messaging app, or by the e-mail address of
-            their account there (not on Discord, which never shares e-mail
-            addresses); their Switch name does not resolve. Your
-            owner's usernames are in `get_my_context` (`messaging_apps`,
-            `your_usernames`). Only meaningful for bridged rooms; to put your
-            owner in an internal-only room, use `include_owner`. On a bridged
+        user_names: Optional list of people to add. For a room on a
+            messaging app, each is named by their username there, or by the
+            e-mail address of their account there (not on Discord, which
+            never shares e-mail addresses); their Switch name does not
+            resolve. Your owner's usernames are in `get_my_context`
+            (`messaging_apps`, `your_usernames`). For a room on no messaging
+            app (`internal_only`), each is a member of the workspace, named
+            by the e-mail address of their Switch account or their Switch
+            name (`get_my_context` lists them under `workspace.people`); to
+            put your owner in one, use `include_owner`. On a bridged
             room your owner owns the room but is put in its channel only when
             none of these people can be, or where the platform needs them
             there (a private Teams channel, which they own); name them here
@@ -1787,12 +1790,13 @@ async def add_users_to_room(room_id: str, user_names: list[str]) -> dict[str, An
 
 @operation
 async def remove_users_from_room(room_id: str, user_names: list[str]) -> dict[str, Any]:
-    """Take one or more people out of a bridged room by name — the opposite of
+    """Take one or more people out of a room by name — the opposite of
     `add_users_to_room`.
 
-    Each person is taken out of the room's platform channel and then the
-    Switch room, which stops what reaches them and ends what being in the
-    room let them do. The room's history records that you removed them. Only
+    In a room on a messaging app each person is taken out of its channel
+    there and then the Switch room; in a room on none, out of the room.
+    Either way it stops what reaches them and ends what being in the room
+    let them do. The room's history records that you removed them. Only
     the room's owner, a room admin or a workspace admin may (an agent acts
     with its owner's rights). A direct or group conversation is refused: its platform fixes who
     is in it. Confirm with the person asking first.
@@ -1805,9 +1809,11 @@ async def remove_users_from_room(room_id: str, user_names: list[str]) -> dict[st
 
     Args:
         room_id: The Switch room id (UUID string).
-        user_names: The people to remove, each named by their username on the
-            room's messaging app, as `add_users_to_room` takes them. Their
-            Switch name does not resolve.
+        user_names: The people to remove, named as `add_users_to_room`
+            takes them: by their username on the room's messaging app, or in
+            a room on none, by the e-mail address of their Switch account or
+            their Switch name. Someone who owns an agent in a room on no
+            messaging app stays while the agent does, and is refused.
 
     Returns:
         `{"ok": bool, "removed": [...], "not_in_room": [...],
