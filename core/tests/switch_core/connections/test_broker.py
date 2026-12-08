@@ -2074,6 +2074,108 @@ class TestListedPassThrough:
         assert "Not read tools of Example: update_item." in caught.value.message
 
 
+# `example`, whose levels follow the vendor's own tool annotations.
+LABELLED = OAUTH_ENTRY.replace(
+    "tools: { mode: pass_through }",
+    "tools: { mode: vendor_labels, never: [move_money] }",
+)
+assert LABELLED != OAUTH_ENTRY
+
+
+class TestVendorLabelledPassThrough:
+    _granted = TestListedPassThrough._granted
+
+    async def test_a_read_grant_is_offered_the_vendors_read_only_tools(
+        self, session_factory, tmp_path
+    ) -> None:
+        pt = await _pass_through(
+            session_factory, tmp_path / "c", expires_in=50 * 60, entry=LABELLED
+        )
+        grant, listed = await self._granted(
+            pt, session_factory, access=None, tool_mode=None, tools=None
+        )
+        assert grant.access == "read"
+        assert listed["listed_tools"] is None
+        assert listed["vendor_read_only"] is True
+        assert listed["withheld_tools"] == ["move_money"]
+
+    async def test_a_write_grant_is_offered_every_tool_but_the_withheld(
+        self, session_factory, tmp_path
+    ) -> None:
+        pt = await _pass_through(
+            session_factory, tmp_path / "c", expires_in=50 * 60, entry=LABELLED
+        )
+        grant, listed = await self._granted(
+            pt, session_factory, access="write", tool_mode=None, tools=None
+        )
+        assert grant.access == "write"
+        assert listed["listed_tools"] is None
+        assert listed["vendor_read_only"] is False
+        assert listed["withheld_tools"] == ["move_money"]
+
+    async def test_a_grant_names_no_tools(self, session_factory, tmp_path) -> None:
+        pt = await _pass_through(
+            session_factory, tmp_path / "c", expires_in=50 * 60, entry=LABELLED
+        )
+        with pytest.raises(ServiceError) as caught:
+            await self._granted(
+                pt, session_factory, access="read", tool_mode="allow", tools=["x"]
+            )
+        assert caught.value.status_code == 422
+        assert "Example's own labels decide" in caught.value.message
+
+    async def test_an_unlabelled_entrys_grant_offers_every_tool(
+        self, session_factory, tmp_path
+    ) -> None:
+        pt = await _pass_through(session_factory, tmp_path / "c", expires_in=50 * 60)
+        async with session_factory() as session:
+            agent = await session.get(Agent, pt.world.agent.id)
+            assert agent is not None
+            [grant] = await pt.broker.grants_for(session, agent, Principal.agent_key())
+        assert grant["vendor_read_only"] is False
+        assert grant["withheld_tools"] == []
+
+
+class TestToolLevels:
+    async def test_each_level_follows_the_vendors_labels(
+        self, session_factory, tmp_path
+    ) -> None:
+        pt = await _pass_through(
+            session_factory, tmp_path / "c", expires_in=50 * 60, entry=LABELLED
+        )
+        pt.vendor.labels = {
+            "search_items": True,
+            "update_item": False,
+            "move_money": True,
+        }
+        async with session_factory() as session:
+            levels = await pt.broker.tool_levels(
+                session, owner_id=pt.world.owner.id, service="example"
+            )
+        assert levels == {
+            "read": ["search_items"],
+            "write": ["update_item"],
+            "never": ["move_money"],
+        }
+        [(token, url)] = pt.vendor.labels_read
+        assert token == "owner_access_0"
+        assert url.startswith("https://")
+
+    async def test_an_entry_with_its_own_lists_has_none_to_read(
+        self, session_factory, tmp_path
+    ) -> None:
+        pt = await _pass_through(
+            session_factory, tmp_path / "c", expires_in=50 * 60, entry=LISTED
+        )
+        with pytest.raises(ServiceError) as caught:
+            async with session_factory() as session:
+                await pt.broker.tool_levels(
+                    session, owner_id=pt.world.owner.id, service="example"
+                )
+        assert caught.value.status_code == 422
+        assert pt.vendor.labels_read == []
+
+
 async def _reconnect(
     pt: PassThrough, session_factory, *, account_id: str
 ) -> str | None:

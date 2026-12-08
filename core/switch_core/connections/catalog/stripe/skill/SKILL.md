@@ -25,7 +25,7 @@ fresh, so there is nothing for you to configure.
   the single account or sandbox picked at sign-in. You see there what your
   owner sees, and Stripe records each change you make as theirs.
 - **Your grant is Read, or Read and write.** With Read you are offered only
-  the tools that look things up: there is no `stripe_api_write`. If the user
+  the tools Stripe marks as read-only: there is no `stripe_api_write`. If the user
   asks for a change, tell them your grant is Read, and that your owner can
   change it to Read and write in Switch Console. With Read and write, use
   `stripe_api_write` only as the rules below allow. If your owner picked Read

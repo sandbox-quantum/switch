@@ -132,6 +132,8 @@ function grant(tool: CliTool = TOOL): ServiceGrant {
     tool_mode: 'deny',
     tools: [],
     listed_tools: null,
+    vendor_read_only: false,
+    withheld_tools: [],
     resources: {},
     skill: null,
     mcp_servers: [],

@@ -7,6 +7,7 @@ import type {
   GrantableService,
   ServiceGrant,
   ServiceGrants,
+  ToolLevels,
 } from '../contracts/service-grants';
 import {
   type AgentConnectionCard,
@@ -82,6 +83,7 @@ export function AgentConnectionsTab({
   openConnectors,
   renderGitHubForm,
   fixAccess,
+  readToolLevels,
 }: {
   agentName: string;
   cloud: boolean;
@@ -100,6 +102,8 @@ export function AgentConnectionsTab({
   openConnectors: () => void;
   renderGitHubForm: (form: GitHubGrantFormProps) => ReactNode;
   fixAccess: ((grant: ServiceGrant) => void) | null;
+  /** What each level of a service offers, read from its vendor. */
+  readToolLevels: (service: string) => Promise<ToolLevels>;
 }) {
   const [openSlug, setOpenSlug] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -246,6 +250,7 @@ export function AgentConnectionsTab({
               busy={change.isPending}
               onTurnOn={(access) => set(opened.slug, access, {})}
               onTurnOff={() => remove(opened.slug)}
+              readToolLevels={() => readToolLevels(opened.slug)}
             />
           )}
           {opened.kind === 'github' && (

@@ -219,6 +219,9 @@ export function ServiceGrantsRow({
           busy={change.isPending}
           onTurnOn={(access) => set(service.slug, access, {})}
           onTurnOff={() => remove(service.slug)}
+          readToolLevels={() =>
+            rpc.workspaces.getToolLevels({ workspaceId, service: service.slug })
+          }
         />
       ))}
 

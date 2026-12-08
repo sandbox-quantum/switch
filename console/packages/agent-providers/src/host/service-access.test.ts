@@ -134,6 +134,8 @@ const GITHUB: ServiceGrant = {
   tool_mode: 'allow',
   tools: [],
   listed_tools: null,
+  vendor_read_only: false,
+  withheld_tools: [],
   resources: { installation_id: 7, repository_ids: [70] },
   skill: {
     name: 'github',

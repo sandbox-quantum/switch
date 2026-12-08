@@ -18,6 +18,8 @@ export function offersAddAgent(entry: ConnectionCatalogEntry): boolean {
 
 /** What the Add agent search says an added agent gets, for a service with no choice to make. */
 export function addAgentIntro(entry: ConnectionCatalogEntry): string {
+  if (entry.grant_levels && entry.levels_from_vendor)
+    return `An agent you add acts as you at ${entry.name}, with Read: only the tools ${entry.name} marks as read-only. Permissions are based on ${entry.name}-provided tool classifications, with additional restrictions enforced by Switch. Give it Read and write from its Connections.`;
   if (entry.grant_levels)
     return `An agent you add acts as you at ${entry.name}, with Read: only the tools that look things up. Give it Read and write from its Connections.`;
   // Keys handed to agents' machines (Marketo's) belong to an API user, not the person.

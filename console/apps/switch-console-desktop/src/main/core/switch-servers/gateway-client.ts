@@ -5212,6 +5212,7 @@ export async function getConnectionCatalog(
     read_only_reason: entry.enabled ? entry.read_only_reason : null,
     pass_through: entry.pass_through,
     grant_levels: entry.grant_levels,
+    levels_from_vendor: entry.levels_from_vendor,
     token_lifetime: entry.token_lifetime,
     agent_access_note: entry.agent_access_note,
     loopback_ports: entry.loopback_ports,
@@ -5254,6 +5255,7 @@ async function getOlderCatalog(server: SwitchServer): Promise<ConnectionCatalogE
         read_only_reason: null,
         pass_through: false,
         grant_levels: false,
+        levels_from_vendor: false,
         token_lifetime: null,
         agent_access_note: null,
         loopback_ports: null,
@@ -5509,6 +5511,27 @@ export async function setServiceGrant(
     { authenticated: true, method: 'PUT', body }
   );
   return serviceGrantWarningSchema.parse(await response.json()).warning;
+}
+
+const toolLevelsSchema = z.object({
+  read: z.array(z.string()),
+  write: z.array(z.string()),
+  never: z.array(z.string()),
+});
+
+/** What each level of `service` offers, by its vendor's own tool labels. */
+export async function getToolLevels(server: SwitchServer, service: string) {
+  return toolLevelsSchema.parse(
+    await (
+      await gatewayFetch(
+        server,
+        `/service-connections/${encodeURIComponent(service)}/tool-levels`,
+        {
+          authenticated: true,
+        }
+      )
+    ).json()
+  );
 }
 
 export async function removeServiceGrant(

@@ -86,6 +86,14 @@ export const serviceGrantSchema = z.object({
    * through as it lists them, and from a Switch that predates the lists.
    */
   listed_tools: z.array(z.string()).nullable().default(null),
+  /**
+   * True where the session may list and call only the tools the vendor's own
+   * annotations mark read-only (`readOnlyHint`): a read grant on a service
+   * whose levels follow the vendor's labels. False from a Switch from before it.
+   */
+  vendor_read_only: z.boolean().default(false),
+  /** Tools of the vendor's MCP servers no grant is offered, whatever their label. */
+  withheld_tools: z.array(z.string()).default([]),
   resources: z.record(z.string(), z.unknown()),
   /** Moves on every change to the grant. Absent from a Switch from before it. */
   revision: z.number().int().optional(),

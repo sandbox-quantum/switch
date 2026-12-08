@@ -102,7 +102,14 @@ export async function startVendorServers(input: {
           : vendorAddressProblem(address);
         if (problem !== null)
           throw new Error(`${grant.service}'s MCP server ${server.name} ${problem}.`);
-        const vendor = new VendorServer(grant.service, server, grant.listed_tools, input);
+        const vendor = new VendorServer(
+          grant.service,
+          server,
+          grant.listed_tools,
+          grant.vendor_read_only,
+          grant.withheld_tools,
+          input
+        );
         const bearer = randomBytes(32).toString('hex');
         const served = await serveMcpOverHttp(bearer, {
           listTools: async () => input.describe(await vendor.listTools()),
@@ -123,12 +130,19 @@ export async function startVendorServers(input: {
   return { specs, close: async () => void (await Promise.all(closers.map((close) => close()))) };
 }
 
+/** Withheld tool names a vendor was seen not to list, said once per host. */
+const missingWithheldSaid = new Set<string>();
+
 class VendorServer {
   constructor(
     private readonly service: string,
     private readonly server: VendorMcpServer,
     /** The only tools offered, where Switch lists them by level; null for all. */
     private readonly listed: readonly string[] | null,
+    /** Offer only the tools the vendor annotates `readOnlyHint: true`. */
+    private readonly vendorReadOnly: boolean,
+    /** Never offered, whatever the vendor's label says. */
+    private readonly withheld: readonly string[],
     private readonly deps: {
       ask: (ask: HostAsk) => Promise<unknown>;
       redactions: Redactions;
@@ -139,14 +153,21 @@ class VendorServer {
     }
   ) {}
 
+  /** The vendor's read-only tools as it last listed them, while `vendorReadOnly`. */
+  private readOnlyNames: Set<string> | null = null;
+
   async listTools(): Promise<ToolDefinition[]> {
     return this.withVendor(this.deps.listTimeoutMs, 'list its tools', async (client) => {
       const tools: ToolDefinition[] = [];
       let cursor: string | undefined;
+      const readOnly = new Set<string>();
+      const listed = new Set<string>();
       do {
         const page = await client.listTools(cursor === undefined ? {} : { cursor });
         for (const tool of page.tools) {
-          if (!this.offers(tool.name)) continue;
+          listed.add(tool.name);
+          if (tool.annotations?.readOnlyHint === true) readOnly.add(tool.name);
+          if (!this.offers(tool.name, readOnly)) continue;
           tools.push({
             name: tool.name,
             description: tool.description ?? '',
@@ -155,12 +176,15 @@ class VendorServer {
         }
         cursor = page.nextCursor;
       } while (cursor !== undefined);
+      this.readOnlyNames = readOnly;
+      this.sayMissingWithheld(listed);
       return tools;
     });
   }
 
   async callTool(name: string, args: Record<string, unknown>): Promise<ToolResult> {
-    if (!this.offers(name))
+    if (this.vendorReadOnly && this.readOnlyNames === null) await this.listTools();
+    if (!this.offers(name, this.readOnlyNames))
       return {
         isError: true,
         content: [
@@ -175,8 +199,30 @@ class VendorServer {
     );
   }
 
-  private offers(name: string): boolean {
-    return this.listed === null || this.listed.includes(name);
+  /**
+   * A withheld tool the vendor no longer lists may have been renamed, and a
+   * renamed one is offered to write grants until the entry names it again.
+   * The vendor may also not offer it to this account, so this is a warning,
+   * said once per host for each set of names.
+   */
+  private sayMissingWithheld(listed: ReadonlySet<string>): void {
+    const missing = this.withheld.filter((name) => !listed.has(name));
+    if (missing.length === 0) return;
+    const key = `${this.service}/${this.server.name}/${missing.join(',')}`;
+    if (missingWithheldSaid.has(key)) return;
+    missingWithheldSaid.add(key);
+    console.warn(
+      `${this.service}'s MCP server ${this.server.name} does not list ${missing.join(', ')}, ` +
+        'which Switch withholds from every grant. It may not be offered to this account, or ' +
+        `${this.service} may have renamed it: a renamed tool is offered to write grants until ` +
+        "the entry's never list names it."
+    );
+  }
+
+  private offers(name: string, readOnly: ReadonlySet<string> | null): boolean {
+    if (this.withheld.includes(name)) return false;
+    if (this.listed !== null && !this.listed.includes(name)) return false;
+    return !this.vendorReadOnly || (readOnly !== null && readOnly.has(name));
   }
 
   /** One exchange with the vendor, on a token asked for now, retried once on a 401. */

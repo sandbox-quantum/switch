@@ -1,7 +1,7 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { type HttpMcpServer, serveMcpOverHttp } from '@sandboxaq/switch-agent-runtime/hosted';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { HttpMcpServerSpec } from '../adapter';
 import { Redactions } from './redaction';
 import { type ServiceGrant, serviceGrantSchema, type ServiceTokenAnswer } from './service-access';
@@ -41,6 +41,8 @@ function grant(
     tool_mode: 'deny',
     tools: [],
     listed_tools: null,
+    vendor_read_only: false,
+    withheld_tools: [],
     resources: {},
     skill: null,
     mcp_servers: mcp.map((server) => ({ headers: BEARER, ...server })),
@@ -185,6 +187,152 @@ describe('a granted vendor’s MCP servers', () => {
     await tool.callTool({ name: 'search_items', arguments: {} });
     expect(calls).toEqual(['search_items']);
     expect(vendors.asked).toHaveLength(2);
+  });
+
+  it('offers a read grant only the tools the vendor annotates read-only', async () => {
+    const calls: string[] = [];
+    // The vendor's own labels, which the hosted tool type does not name.
+    const labelled = [
+      {
+        name: 'search_items',
+        description: 'Search.',
+        inputSchema: { type: 'object' },
+        annotations: { readOnlyHint: true },
+      },
+      {
+        name: 'update_item',
+        description: 'Update.',
+        inputSchema: { type: 'object' },
+        annotations: { readOnlyHint: false, destructiveHint: true },
+      },
+      { name: 'send_feedback', description: 'Unlabelled.', inputSchema: { type: 'object' } },
+    ];
+    const server = await serveMcpOverHttp(GOOD, {
+      listTools: async () => labelled,
+      callTool: async (name) => {
+        calls.push(name);
+        return { content: [{ type: 'text', text: 'done' }] };
+      },
+    });
+    servers.push(server);
+    const vendors = await started(
+      [
+        {
+          ...grant('example', [{ name: 'example', url: VENDOR_URL }]),
+          access: 'read',
+          vendor_read_only: true,
+        },
+      ],
+      [token(GOOD), token(GOOD), token(GOOD)],
+      routedTo(server.url, [])
+    );
+    const tool = await client(vendors.specs.example!);
+    expect((await tool.listTools()).tools.map((t) => t.name)).toEqual(['search_items']);
+    for (const name of ['update_item', 'send_feedback']) {
+      const refused = await tool.callTool({ name, arguments: {} });
+      expect(refused.isError).toBe(true);
+      expect(JSON.stringify(refused.content)).toContain(
+        `${name} is not one of the example tools this agent's grant offers`
+      );
+    }
+    await tool.callTool({ name: 'search_items', arguments: {} });
+    expect(calls).toEqual(['search_items']);
+  });
+
+  it('checks a read-only call against the vendor’s labels before listing', async () => {
+    const calls: string[] = [];
+    const labelled = [
+      {
+        name: 'update_item',
+        description: 'Update.',
+        inputSchema: { type: 'object' },
+        annotations: { destructiveHint: true },
+      },
+    ];
+    const server = await serveMcpOverHttp(GOOD, {
+      listTools: async () => labelled,
+      callTool: async (name) => {
+        calls.push(name);
+        return { content: [{ type: 'text', text: 'done' }] };
+      },
+    });
+    servers.push(server);
+    const vendors = await started(
+      [
+        {
+          ...grant('example', [{ name: 'example', url: VENDOR_URL }]),
+          access: 'read',
+          vendor_read_only: true,
+        },
+      ],
+      [token(GOOD)],
+      routedTo(server.url, [])
+    );
+    const refused = await (
+      await client(vendors.specs.example!)
+    ).callTool({
+      name: 'update_item',
+      arguments: {},
+    });
+    expect(refused.isError).toBe(true);
+    expect(calls).toEqual([]);
+  });
+
+  it('never offers a withheld tool, whatever the grant or label', async () => {
+    const calls: string[] = [];
+    const labelled = [
+      { name: 'search_items', description: 'Search.', inputSchema: { type: 'object' } },
+      {
+        name: 'send_money',
+        description: 'Moves money.',
+        inputSchema: { type: 'object' },
+        annotations: { readOnlyHint: true },
+      },
+    ];
+    const server = await serveMcpOverHttp(GOOD, {
+      listTools: async () => labelled,
+      callTool: async (name) => {
+        calls.push(name);
+        return { content: [{ type: 'text', text: 'done' }] };
+      },
+    });
+    servers.push(server);
+    const vendors = await started(
+      [
+        {
+          ...grant('example', [{ name: 'example', url: VENDOR_URL }]),
+          withheld_tools: ['send_money'],
+        },
+      ],
+      [token(GOOD)],
+      routedTo(server.url, [])
+    );
+    const tool = await client(vendors.specs.example!);
+    expect((await tool.listTools()).tools.map((t) => t.name)).toEqual(['search_items']);
+    expect((await tool.callTool({ name: 'send_money', arguments: {} })).isError).toBe(true);
+    expect(calls).toEqual([]);
+  });
+
+  it('warns once when the vendor stops listing a withheld tool', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { server } = await vendor();
+    const vendors = await started(
+      [
+        {
+          ...grant('example', [{ name: 'example', url: VENDOR_URL }]),
+          withheld_tools: ['search_items', 'renamed_away'],
+        },
+      ],
+      [token(GOOD), token(GOOD)],
+      routedTo(server.url, [])
+    );
+    const tool = await client(vendors.specs.example!);
+    await tool.listTools();
+    await tool.listTools();
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(String(warn.mock.calls[0]![0])).toContain('does not list renamed_away');
+    expect(String(warn.mock.calls[0]![0])).not.toContain('search_items');
+    warn.mockRestore();
   });
 
   it('never gives the coding tool the vendor’s token, and redacts it', async () => {

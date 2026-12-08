@@ -62,7 +62,7 @@ access:
   # still lists stripe_api_write; Stripe then refuses each write with 403
   # insufficient_scope (measured 2026-12-07). Switch cannot tell the two
   # apart, so every connection is recorded as write, and the level is each
-  # grant's: a read grant is offered only the read tools below.
+  # grant's: a read grant is offered only the tools Stripe marks read-only.
   # A new account or sandbox has MCP access switched off. An administrator
   # turns on "Allow MCP access through OAuth" under Settings, Team and
   # security, MCP and CLI access, once for live mode and once per sandbox
@@ -72,24 +72,23 @@ access:
   write:
     scopes: [mcp]
 tools:
-  # From https://docs.stripe.com/mcp#tools and a sandbox's tools/list
-  # (13 tools, measured 2026-12-07). A tool on neither list is offered to no
-  # grant: atlas_company_formation, manage_stripe_accounts (not yet
-  # classified), the Treasury money tools the docs name (send_money,
-  # transfer_money, convert_currency, setup_recipient), and any tool Stripe
-  # adds until it is listed here.
-  mode: listed
-  read:
-    - list_available_accounts_or_orgs
-    - get_stripe_account_info
-    - get_balance_summary
-    - stripe_search
-    - stripe_api_search
-    - stripe_api_details
-    - stripe_api_read
-    - stripe_analytics
-    - search_stripe_documentation
-    - stripe_implementation_planner
-  write:
-    - stripe_api_write
-    - send_stripe_feedback
+  # Stripe annotates each tool on its MCP server, and the levels follow those
+  # annotations: a read grant is offered the tools marked readOnlyHint, a
+  # write grant every tool. A sandbox's tools/list on 2026-12-08 had 13: nine
+  # read-only (stripe_api_read, stripe_api_search, stripe_api_details,
+  # stripe_search, stripe_analytics, get_balance_summary,
+  # search_stripe_documentation, list_available_accounts_or_orgs,
+  # manage_stripe_accounts), stripe_api_write and atlas_company_formation
+  # marked destructive, and send_stripe_feedback and
+  # stripe_implementation_planner with neither mark. A tool Stripe adds is
+  # sorted by its own annotation. No grant is offered the tools below,
+  # whatever their label: the Treasury tools that move money (named in
+  # https://docs.stripe.com/mcp#tools, not served to a sandbox) and the Atlas
+  # company formation.
+  mode: vendor_labels
+  never:
+    - send_money
+    - transfer_money
+    - convert_currency
+    - setup_recipient
+    - atlas_company_formation

@@ -55,6 +55,7 @@ from switch_core.connections.adapters import (
     ServiceAdapter,
     ServiceAdapterError,
     ServiceUnavailableError,
+    ToolLabelAdapter,
 )
 from switch_core.connections.adapters.api_key import ApiKeyAdapter
 from switch_core.connections.adapters.github import GitHubAdapter, PlacementStale
@@ -564,12 +565,12 @@ def _on_or_off(entry: Connection, connection: ServiceConnection) -> bool:
     """Whether a grant on `connection` is on or off, at the connection's
     level: the agent gets the owner's own token, and the entry does not list
     its tools by level, so nothing narrower than the token could hold it. An
-    entry that lists them gives each grant a level, and its session host
-    offers only that level's tools."""
-    listed = (
-        entry.definition.tools is not None and entry.definition.tools.mode == "listed"
+    entry that sorts them by level (its own lists, or the vendor's
+    annotations) gives each grant a level, and its session host offers only
+    that level's tools."""
+    return (_passes_through(entry) and not entry.definition.tools_by_level) or _pasted(
+        connection
     )
-    return (_passes_through(entry) and not listed) or _pasted(connection)
 
 
 def _hands_out_keys(entry: Connection) -> bool:
@@ -2013,6 +2014,23 @@ class ServiceBroker:
                             list(grant.tools),
                         )
                     ),
+                    # True where the session may list and call only the tools
+                    # the vendor's own annotations mark read-only: a read grant
+                    # on an entry whose levels follow the vendor's labels.
+                    "vendor_read_only": (
+                        entry.definition.tools is not None
+                        and entry.definition.tools.mode == "vendor_labels"
+                        and mcp is not None
+                        and grant.access != "write"
+                    ),
+                    # Tools no grant is offered whatever the vendor's label.
+                    "withheld_tools": (
+                        list(entry.definition.tools.never or [])
+                        if entry.definition.tools is not None
+                        and entry.definition.tools.mode == "vendor_labels"
+                        and mcp is not None
+                        else []
+                    ),
                     "resources": dict(grant.resources),
                     "revision": grant.revision,
                     "skill": (
@@ -2429,8 +2447,20 @@ class ServiceBroker:
                 f"{name} has no {level_name} access level.",
                 retryable=False,
             )
+        labelled = (
+            entry.definition.tools is not None
+            and entry.definition.tools.mode == "vendor_labels"
+        )
+        if labelled and (tool_mode is not None or tools is not None):
+            raise ServiceError(
+                422,
+                VALIDATION_ERROR,
+                f"A {name} grant names a level, not tools: {name}'s own labels "
+                "decide which tools each level offers.",
+                retryable=False,
+            )
         mode: Literal["allow", "deny"] = tool_mode or (
-            "allow" if level_name == "read" else "deny"
+            "allow" if level_name == "read" and not labelled else "deny"
         )
         level_tools = entry.definition.level_tools(level_name)
         chosen = (
@@ -2564,6 +2594,66 @@ class ServiceBroker:
             raise ServiceError(
                 422, VALIDATION_ERROR, str(error), retryable=False
             ) from None
+
+    async def tool_levels(
+        self, session: AsyncSession, *, owner_id: str, service: str
+    ) -> dict[str, list[str]]:
+        """What each level of `service` offers, for an entry whose levels
+        follow the vendor's own tool annotations: the tools the vendor lists
+        read-only (`read`), the rest (`write`), and those no grant is offered
+        (`never`), read now from its MCP servers with the owner's token. Ends
+        `session`'s transaction; never exposes credentials."""
+        terms = await self._grant_terms(
+            session,
+            owner_id=owner_id,
+            service=service,
+            access=None,
+            tool_mode=None,
+            tools=None,
+        )
+        definition = self._entry(service).definition
+        tools = definition.tools
+        if tools is None or tools.mode != "vendor_labels" or definition.mcp is None:
+            raise ServiceError(
+                422,
+                VALIDATION_ERROR,
+                f"{terms.name}'s levels are not taken from its own tool labels.",
+                retryable=False,
+            )
+        adapter = terms.adapter
+        if not isinstance(adapter, ToolLabelAdapter):
+            raise ServiceError(
+                503,
+                INTERNAL,
+                f"Switch cannot read {terms.name}'s tools here.",
+                retryable=False,
+            )
+        await session.commit()
+        owner_token = await self._access_token(
+            owner_id, service, adapter, reader="owner"
+        )
+        never = list(tools.never or [])
+        labels: dict[str, bool] = {}
+        try:
+            for server in definition.mcp.servers:
+                if "{" in server.url:
+                    raise ServiceAdapterError(
+                        f"{terms.name}'s MCP server {server.name} needs a "
+                        "value from the sign-in to be read."
+                    )
+                labels.update(await adapter.tool_labels(owner_token.token, server.url))
+        except ReauthorizationRequiredError as error:
+            raise await self._needs_reauthorization(
+                owner_id, service, error, reader="owner"
+            ) from None
+        except ServiceAdapterError as error:
+            raise ServiceError(503, INTERNAL, str(error), retryable=True) from None
+        offered = sorted(name for name in labels if name not in never)
+        return {
+            "read": [name for name in offered if labels[name]],
+            "write": [name for name in offered if not labels[name]],
+            "never": never,
+        }
 
     async def check_grant(
         self,

@@ -20,6 +20,7 @@ export function serviceConnection(overrides: Partial<ServiceConnection> = {}): S
     status: "not_connected",
     pass_through: true,
     grant_levels: false,
+    levels_from_vendor: false,
     token_lifetime: 3600,
     key: null,
     auth_type: "oauth",

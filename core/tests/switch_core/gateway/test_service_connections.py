@@ -162,10 +162,13 @@ class TestConnections:
             28800,
         )
         assert atlassian["loopback_ports"] == [39231, 39232, 39233, 39234, 39235]
-        # Stripe lists its tools by level, so its grants still name one.
+        # Stripe sorts its tools by level, by its own labels, so its grants
+        # still name one.
         assert (atlassian["grant_levels"], github["grant_levels"]) == (False, False)
         assert entries["stripe"]["pass_through"] is True
         assert entries["stripe"]["grant_levels"] is True
+        assert entries["stripe"]["levels_from_vendor"] is True
+        assert atlassian["levels_from_vendor"] is False
         # Their own connection is theirs to disconnect; there is nothing to
         # disconnect where they have none.
         assert (github["can_revoke"], clickup["can_revoke"]) == (True, False)
@@ -344,6 +347,25 @@ class TestGrants:
 
         assert clickup.status_code == 422
         assert clickup.json()["detail"] == "Not available yet."
+        assert unknown.status_code == 404
+
+    async def test_tool_levels_are_only_for_a_vendor_labelled_service(
+        self, harness: Harness
+    ) -> None:
+        owner = await add_member(harness.session_factory, "ada")
+        await connect(harness.session_factory, owner.id)
+        async with harness.client() as client:
+            github = await client.get(
+                "/gateway/service-connections/github/tool-levels",
+                cookies=cookies_for(owner),
+            )
+            unknown = await client.get(
+                "/gateway/service-connections/nowhere/tool-levels",
+                cookies=cookies_for(owner),
+            )
+
+        assert github.status_code == 422
+        assert "own tool labels" in github.json()["detail"]
         assert unknown.status_code == 404
 
     async def test_tools_and_resources_outside_the_grant(

@@ -510,6 +510,22 @@ as its owner there, that off stops its sessions within a minute, and, for a
 token that lives longer than an hour, that a token already handed out may
 keep working until it expires.
 
+An entry may instead take its levels from the vendor's own tool annotations
+(`tools: { mode: vendor_labels }`). Its grants name a level, as above, but no
+tools: the grants list carries `vendor_read_only`, true for a read grant, and
+the host then offers only the tools the vendor's `tools/list` annotates
+`readOnlyHint: true`, refusing a call to any other. A write grant is offered
+every tool. A tool without the annotation counts as write, so a tool the vendor
+adds lands on the safe side and the entry needs no change. The annotations are
+the vendor's, not Switch's, and the MCP specification calls them hints, so the
+catalog says so as `levels_from_vendor` and Console tells people. The entry may
+name `never`, tools no grant is offered whatever their annotation (money
+movement); the grants list carries them as `withheld_tools`.
+`GET /gateway/service-connections/{service}/tool-levels` reads the vendor's
+tool list with the owner's own token, under the MCP identity call's limits,
+and answers what each level offers (`read`, `write`, `never`); the grant card
+shows it under the level choice, read only when opened.
+
 `GET /gateway/service-connections/{service}/agents` lists the caller's own
 agents in the workspace, each with whether it holds a grant on the service and
 whether others can address it, for the "used by" list and the checklist
@@ -1656,13 +1672,16 @@ server, with dynamically registered clients:
   and under Read the server still lists `stripe_api_write`; a write then
   answers 403 `insufficient_scope` (measured 7 Dec). Switch cannot read the
   choice back, so every connection is recorded as write.
-- The entry lists its tools, so the level is each grant's. A Read grant is
-  offered the tools that look things up; Read and write adds
-  `stripe_api_write` and `send_stripe_feedback`. The Treasury money tools
-  (`send_money`, `transfer_money`, `convert_currency`, `setup_recipient`),
-  `atlas_company_formation` and `manage_stripe_accounts` are on neither list,
-  so no grant is offered them. A grant made before the entry listed its tools
-  was stored at its connection's level, write, so it keeps Read and write.
+- The levels follow Stripe's own annotations (`vendor_labels`), so the level
+  is each grant's and the entry names no tool by level. A sandbox's tool list
+  on 8 Dec had 13 tools: nine annotated read-only, which a Read grant is
+  offered, `stripe_api_write` and `atlas_company_formation` annotated
+  destructive, and `send_stripe_feedback` and `stripe_implementation_planner`
+  with neither. Every change to Stripe data goes through `stripe_api_write`.
+  The Treasury money tools (`send_money`, `transfer_money`,
+  `convert_currency`, `setup_recipient`) and `atlas_company_formation` are
+  `never` offered. A grant made before the entry had levels was stored at its
+  connection's level, write, so it keeps Read and write.
 - Not done yet: reading Stripe's 403 back to mark a connection read-only,
   passing Stripe's `error_description` to the agent, and a live-mode policy
   from `livemode`.

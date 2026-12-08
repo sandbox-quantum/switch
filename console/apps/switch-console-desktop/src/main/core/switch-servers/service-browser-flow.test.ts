@@ -55,6 +55,7 @@ function listed(ports: number[] | null): ConnectionCatalogEntry[] {
       read_only_reason: null,
       pass_through: true,
       grant_levels: false,
+      levels_from_vendor: false,
       token_lifetime: 28_800,
       agent_access_note: null,
       loopback_ports: ports,

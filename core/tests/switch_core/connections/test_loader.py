@@ -1318,21 +1318,19 @@ def test_the_shipped_stripe_entry_signs_in_as_its_mcp_server_requires():
     assert definition.access.write is not None
     assert definition.access.write.scopes == ["mcp"]
     assert definition.access.unscoped is False
-    assert definition.tools is not None and definition.tools.mode == "listed"
-    read = definition.level_tools("read")
-    write = definition.level_tools("write")
-    assert "stripe_api_read" in read and "stripe_api_write" not in read
-    assert "list_available_accounts_or_orgs" in read
-    assert set(write) - set(read) == {"stripe_api_write", "send_stripe_feedback"}
-    for hidden in (
+    # Stripe's own annotations decide the levels, so the entry names no
+    # tool by level, only the ones no grant may have.
+    assert definition.tools is not None and definition.tools.mode == "vendor_labels"
+    assert definition.tools_by_level
+    assert definition.tools.read is None and definition.tools.write is None
+    assert set(definition.tools.never or []) == {
         "send_money",
         "transfer_money",
         "convert_currency",
         "setup_recipient",
         "atlas_company_formation",
-        "manage_stripe_accounts",
-    ):
-        assert hidden not in write
+    }
+    assert definition.level_tools("read") == []
     assert "sandbox" in definition.description
 
 
@@ -3187,6 +3185,43 @@ def test_rejects_a_profile_on_an_entry_that_takes_a_pasted_credential(catalog_co
         CatalogError,
         match="(?s)datadog is invalid.*takes no pasted credential.*no granted scopes",
     ):
+        load_catalog(catalog_copy)
+
+
+def test_an_oauth_entry_takes_its_levels_from_the_vendors_labels(catalog_copy):
+    _write_example(
+        catalog_copy,
+        OAUTH_ENTRY.replace(
+            "tools: { mode: pass_through }",
+            "tools: { mode: vendor_labels, never: [move_money] }",
+        ),
+    )
+    definition = load_catalog(catalog_copy)["example"].definition
+    assert definition.tools is not None
+    assert definition.tools.mode == "vendor_labels"
+    assert definition.tools.never == ["move_money"]
+    assert definition.tools_by_level
+    assert definition.level_tools("write") == []
+
+
+@pytest.mark.parametrize(
+    ("tools", "message"),
+    [
+        (
+            "tools: { mode: vendor_labels, read: [list_items], write: [] }",
+            "vendor_labels tools are not listed by level",
+        ),
+        (
+            "tools: { mode: listed, read: [list_items], write: [], never: [x] }",
+            "only vendor_labels tools name tools never offered",
+        ),
+    ],
+)
+def test_vendor_labels_name_no_tools_by_level(catalog_copy, tools, message):
+    _write_example(
+        catalog_copy, OAUTH_ENTRY.replace("tools: { mode: pass_through }", tools)
+    )
+    with pytest.raises(CatalogError, match=message):
         load_catalog(catalog_copy)
 
 

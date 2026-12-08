@@ -204,6 +204,7 @@ it("offers GitHub for reading only where the server's App can't write, saying wh
       name: 'GitHub',
       pass_through: false,
       grant_levels: false,
+      levels_from_vendor: false,
       read_only_reason: reason,
     }),
   ]);
@@ -314,6 +315,7 @@ function onOff(
     read_only_reason: null,
     pass_through: true,
     grant_levels: false,
+    levels_from_vendor: false,
     token_lifetime: 3600,
     agent_access_note: null,
     loopback_ports: null,

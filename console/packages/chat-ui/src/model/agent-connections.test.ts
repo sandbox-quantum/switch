@@ -25,6 +25,7 @@ function service(slug: string, overrides: Partial<GrantableService> = {}): Grant
     read_only_reason: null,
     pass_through: true,
     grant_levels: false,
+    levels_from_vendor: false,
     token_lifetime: null,
     key: null,
     workspace_enabled: null,

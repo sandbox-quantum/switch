@@ -1,5 +1,13 @@
-import type { GrantGitHub, GrantableService, ServiceGrant } from '../contracts/service-grants';
+import { useQuery } from '@tanstack/react-query';
+import { useState } from 'react';
+import type {
+  GrantGitHub,
+  GrantableService,
+  ServiceGrant,
+  ToolLevels,
+} from '../contracts/service-grants';
 import { levelLabel } from '../model/agent-connections';
+import { failureText } from '../model/failures';
 import {
   accountChangedNote,
   grantCardNote,
@@ -10,6 +18,7 @@ import {
 } from '../model/service-grants';
 import { Badge } from '../primitives/badge';
 import { Button } from '../primitives/button';
+import { DisclosureRow } from '../primitives/disclosure-row';
 import { SegmentedControl } from '../primitives/segmented-control';
 import { Switch } from '../primitives/switch';
 
@@ -26,11 +35,14 @@ export function OnOffGrant({
   busy,
   onTurnOn,
   onTurnOff,
+  readToolLevels,
 }: {
   service: GrantableService;
   grant: ServiceGrant | null;
   agentName: string;
   busy: boolean;
+  /** Reads what each level offers; null where the app cannot ask. */
+  readToolLevels: (() => Promise<ToolLevels>) | null;
   /** `access` is null to turn it on at the server's default: Read where it has levels. */
   onTurnOn: (access: 'read' | 'write' | null) => void;
   onTurnOff: () => void;
@@ -72,6 +84,9 @@ export function OnOffGrant({
           {service.read_only_reason !== null && (
             <p className="text-xs text-foreground-muted">{service.read_only_reason}</p>
           )}
+          {service.levels_from_vendor && readToolLevels !== null && (
+            <ToolLevelsList service={service} level={level} read={readToolLevels} />
+          )}
         </div>
       )}
       {grant && (
@@ -81,6 +96,103 @@ export function OnOffGrant({
       )}
       {block && <p className="mt-1 text-sm text-foreground-muted">{block.reason}</p>}
       <p className="mt-1 text-xs text-foreground-muted">{onOffGrantNote(agentName, service)}</p>
+    </div>
+  );
+}
+
+/**
+ * What each level offers, by the vendor's own classifications, shut until opened: it
+ * is read from the vendor when first opened, not with the page.
+ */
+function ToolLevelsList({
+  service,
+  level,
+  read,
+}: {
+  service: Pick<GrantableService, 'slug' | 'name'>;
+  level: 'read' | 'write';
+  read: () => Promise<ToolLevels>;
+}) {
+  const [open, setOpen] = useState(false);
+  const levels = useQuery({
+    queryKey: ['tool-levels', service.slug],
+    queryFn: read,
+    enabled: open,
+    staleTime: 5 * 60_000,
+    retry: false,
+  });
+  const groups =
+    levels.data === undefined
+      ? []
+      : [
+          {
+            title: 'Read',
+            help: `Tools ${service.name} marks as read-only.`,
+            tools: levels.data.read,
+            offered: true,
+            restricted: false,
+          },
+          {
+            title: 'Read and write adds',
+            help: 'All other permitted tools.',
+            tools: levels.data.write,
+            offered: level === 'write',
+            restricted: false,
+          },
+          {
+            title: 'Restricted',
+            help: 'Tools blocked by Switch.',
+            tools: levels.data.never,
+            offered: false,
+            restricted: true,
+          },
+        ].filter((group) => group.tools.length > 0);
+  return (
+    <div className="mt-1 flex flex-col gap-2">
+      <DisclosureRow open={open} title="Available tools" onToggle={() => setOpen(!open)} />
+      {open && levels.isPending && (
+        <p className="text-xs text-foreground-muted">Reading {service.name}'s tools…</p>
+      )}
+      {open && levels.isError && (
+        <p role="alert" className="text-xs text-destructive">
+          {failureText(levels.error, `Could not read ${service.name}'s tools.`)}
+        </p>
+      )}
+      {open &&
+        groups.map((group) => (
+          <section key={group.title} className="rounded-md border border-border">
+            <div className="flex items-baseline gap-2 border-b border-border px-3 py-1.5">
+              <span className="flex-1 text-sm font-medium">{group.title}</span>
+              <span className="text-xs text-foreground-muted">
+                {group.tools.length} {group.tools.length === 1 ? 'tool' : 'tools'}
+              </span>
+            </div>
+            <p className="px-3 pt-1.5 text-xs text-foreground-muted">{group.help}</p>
+            <div className="flex flex-wrap gap-1.5 px-3 pt-1.5 pb-2">
+              {group.tools.map((tool) => (
+                <code
+                  key={tool}
+                  className={
+                    group.restricted
+                      ? 'rounded bg-background-tertiary px-1.5 py-0.5 text-xs text-foreground-passive line-through'
+                      : group.offered
+                        ? 'rounded bg-background-tertiary px-1.5 py-0.5 text-xs'
+                        : 'rounded bg-background-tertiary px-1.5 py-0.5 text-xs text-foreground-passive'
+                  }
+                >
+                  {tool}
+                </code>
+              ))}
+            </div>
+          </section>
+        ))}
+      {open && levels.data !== undefined && (
+        <p className="text-xs text-foreground-muted">
+          Tool classifications follow {service.name}-provided metadata and are refreshed at the
+          start of each session. Tools without a read-only designation require write access. Switch
+          may restrict certain tools independently.
+        </p>
+      )}
     </div>
   );
 }

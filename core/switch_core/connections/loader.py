@@ -1035,20 +1035,29 @@ class ConnectionTools(BaseModel):
 
     `listed`: each level's tools are named, and a write grant gets both lists.
     A vendor tool on neither list is offered to no grant.
+    `vendor_labels`: the vendor's own MCP tool annotations decide the levels,
+    read off its tool list in each session: a read grant is offered only the
+    tools annotated `readOnlyHint: true`, and a write grant every tool. A tool
+    without the annotation counts as write. Nothing is named here, so a tool
+    the vendor adds needs no change to the entry, except a tool no grant may
+    have whatever its label: `never` names those.
     `pass_through`: the vendor's own tool list is offered as it is, until its
     tools are classified by level.
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
-    mode: Literal["listed", "pass_through"]
+    mode: Literal["listed", "vendor_labels", "pass_through"]
     read: list[str] | None = None
     write: list[str] | None = None
+    never: list[str] | None = None
 
     @model_validator(mode="after")
     def _disjoint(self) -> "ConnectionTools":
-        if self.mode == "pass_through":
+        if self.never is not None and self.mode != "vendor_labels":
+            raise ValueError("only vendor_labels tools name tools never offered")
+        if self.mode in ("pass_through", "vendor_labels"):
             if self.read is not None or self.write is not None:
-                raise ValueError("pass_through tools are not listed by level")
+                raise ValueError(f"{self.mode} tools are not listed by level")
             return self
         if self.read is None or self.write is None:
             raise ValueError("listed tools name a read and a write list")
@@ -1351,7 +1360,7 @@ class ConnectionDefinition(BaseModel):
             raise ValueError("the oauth adapter passes the owner's token through")
         if self.token is not None and self.token.max_lifetime is None:
             raise ValueError("an OAuth access token expires: name its max_lifetime")
-        if self.tools is not None and self.tools.mode == "listed":
+        if self.tools_by_level:
             self._check_listed_oauth_tools()
         if (
             self.mcp is not None
@@ -1449,6 +1458,12 @@ class ConnectionDefinition(BaseModel):
         if self.adapter == "api_key":
             return ["keys"]
         return ["oauth", *(method.name for method in self.auth.paste)]
+
+    @property
+    def tools_by_level(self) -> bool:
+        """Whether the session host offers each grant only its level's MCP
+        tools: by the entry's lists, or by the vendor's own annotations."""
+        return self.tools is not None and self.tools.mode in ("listed", "vendor_labels")
 
     def level_tools(self, access: AccessLevel) -> list[str]:
         """Every tool a grant at `access` may be given. None are named while
