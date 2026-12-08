@@ -272,7 +272,7 @@ export default function ServiceAccessSection({
               const warning = service
                 ? cardWarning(grant, service)
                 : grant.account_changed
-                  ? { text: `No ${grant.name} access until fixed`, fixable: true }
+                  ? { text: "No access until fixed", fixable: true }
                   : null;
               if (!warning) return null;
               return (

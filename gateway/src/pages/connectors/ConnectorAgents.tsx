@@ -89,14 +89,15 @@ export function cardWarning(
   grant: ServiceGrant,
   connection: Pick<ServiceConnection, "name" | "slug" | "method" | "pass_through" | "status" | "app_source">,
 ): { text: string; fixable: boolean } | null {
-  const service = connection.name;
-  if (grant.account_changed) return { text: `No ${service} access until fixed`, fixable: true };
+  // A sign-in that needs mending: the page's own warning says to reconnect, which comes first.
+  if (connection.status !== "active" && connection.status !== "not_connected") return null;
+  if (grant.account_changed) return { text: "No access until fixed", fixable: true };
   if (connection.slug !== "github" || !grant.reach) return null;
   // Granted through the App, while GitHub is on a pasted token: the page's
   // own header offers the way back, so the card has nothing to fix.
-  if (!githubThroughApp(connection)) return { text: "No GitHub access while GitHub uses a token", fixable: false };
-  if (grant.reach.state === "partial") return { text: "Partial GitHub access until fixed", fixable: true };
-  if (grant.reach.state === "no_access") return { text: "No GitHub access until fixed", fixable: true };
+  if (!githubThroughApp(connection)) return { text: "No access while on a token", fixable: false };
+  if (grant.reach.state === "partial") return { text: "Partial access until fixed", fixable: true };
+  if (grant.reach.state === "no_access") return { text: "No access until fixed", fixable: true };
   return null;
 }
 
@@ -423,7 +424,7 @@ export default function ConnectorAgents({
           sx={{
             display: "grid",
             gap: 1.5,
-            gridTemplateColumns: { xs: "minmax(0, 1fr)", lg: "repeat(2, minmax(0, 1fr))" },
+            gridTemplateColumns: { xs: "minmax(0, 1fr)", md: "repeat(2, minmax(0, 1fr))" },
           }}
         >
           {entries.map((entry) => (

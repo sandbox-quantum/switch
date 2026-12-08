@@ -690,7 +690,7 @@ describe("a connector's page", () => {
     expect(chips.textContent).toBe("goneproject+2 more");
     expect(within(card).getByTitle("example-org/project")).toBeTruthy();
     expect(within(card).getByTitle("example-org/third-one, example-org/fourth")).toBeTruthy();
-    expect(within(card).getByTestId("connector-agent-warning-a1").textContent).toContain("Partial GitHub access until fixed");
+    expect(within(card).getByTestId("connector-agent-warning-a1").textContent).toContain("Partial access until fixed");
     expect((await screen.findByTestId("grants-fix-banner")).textContent).toBe(
       "builder needs its GitHub access fixedUse Fix access on each card below.",
     );
@@ -750,7 +750,7 @@ describe("a connector's page", () => {
     renderPage("github");
 
     const card = await screen.findByTestId("connector-agent-b1");
-    expect(within(card).getByText("No GitHub access until fixed")).toBeTruthy();
+    expect(within(card).getByText("No access until fixed")).toBeTruthy();
     expect(within(card).getByText("Only Bob can fix this")).toBeTruthy();
     expect(within(card).queryByRole("button", { name: "Fix access" })).toBeNull();
     // The banner is for the viewer's own agents.
@@ -860,7 +860,7 @@ describe("a connector's page", () => {
     renderPage("github");
     expect(await screen.findByRole("button", { name: "Sign in with the GitHub App instead" })).toBeTruthy();
     const dormant = await screen.findByTestId("connector-agent-warning-a1");
-    expect(dormant.textContent).toBe("No GitHub access while GitHub uses a token");
+    expect(dormant.textContent).toBe("No access while on a token");
     expect(screen.queryByTestId("grants-fix-banner")).toBeNull();
     expect(screen.queryByRole("button", { name: "Fix access" })).toBeNull();
   });
@@ -880,7 +880,7 @@ describe("a connector's page", () => {
 
     // A warning row on its card; the reasons are in the dialog.
     const card = await screen.findByTestId("connector-agent-a1");
-    expect(within(card).getByTestId("connector-agent-warning-a1").textContent).toContain("No Example access until fixed");
+    expect(within(card).getByTestId("connector-agent-warning-a1").textContent).toContain("No access until fixed");
     expect(screen.queryByTestId("connector-agent-warning-a2")).toBeNull();
     // One banner over the cards, with nothing to close: it stands until the grant is fixed.
     const banner = screen.getByTestId("grants-fix-banner");
