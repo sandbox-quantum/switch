@@ -9732,6 +9732,14 @@ tags; see RELEASING.md.
   puts it back from `/etc/profile.d`. Codex runs every command as
   `bash -lc`, and Debian's `/etc/profile` sets PATH outright, which dropped
   Switch's `gh` wrapper: `gh` then ran with no token.
+- **A Codex agent's commands no longer fail once before they run on a Switch
+  Cloud box.** Codex gives each sandboxed command a network namespace of its
+  own, which a box does not allow, so every command failed before it started
+  (`bwrap: loopback: Failed RTM_NEWADDR`) and ran only after it was approved
+  to leave Codex's sandbox. On a box the session now lets sandboxed commands
+  use the network, which Codex's sandbox then leaves alone; its limits on
+  where a command may write stay. The box's own egress rules limit the
+  network as before.
 - **An agent whose definition can no longer be applied is stopped.** One that
   was running when its definition became invalid used to keep running under
   the old one while its status read failed.

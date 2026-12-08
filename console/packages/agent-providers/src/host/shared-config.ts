@@ -199,6 +199,7 @@ export async function prepareSharedConfig(
         defaultSandbox: execution.defaultCodexSandbox
           ? managedCodexSandbox(input.runtimeMode)
           : null,
+        sandboxNetwork: box !== undefined,
       });
       if (prepared.keyringLogin)
         codexKeyringLogin = {
