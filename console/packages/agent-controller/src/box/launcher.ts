@@ -96,7 +96,12 @@ export type LauncherDeps = {
     host: { pid: number; key: Buffer }
   ) => Promise<PushOutcome>;
   /** Runs a provider's sign-in check here, with the gateway's probe environment; its readiness. */
-  probe: (provider: string, binaryPath: string, env: Record<string, string>) => Promise<unknown>;
+  probe: (
+    provider: string,
+    binaryPath: string,
+    env: Record<string, string>,
+    options: { verify: boolean }
+  ) => Promise<unknown>;
   /** Asks a host to start a room's session early, over its control port (`warmOverControlPort`). */
   warm: (agentId: string, roomId: string) => Promise<void>;
   /** Puts a Cursor or Antigravity login's files in the agents' home (`writeKeptLogin`). */
@@ -380,7 +385,9 @@ export class Launcher {
           });
         }
         case 'probe': {
-          const readiness = await this.deps.probe(order.provider, order.binaryPath, order.env);
+          const readiness = await this.deps.probe(order.provider, order.binaryPath, order.env, {
+            verify: order.verify === true,
+          });
           return this.report({
             kind: 'reply',
             id: order.id,
