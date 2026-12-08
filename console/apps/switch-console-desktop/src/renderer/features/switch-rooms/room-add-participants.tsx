@@ -1,3 +1,8 @@
+import {
+  AddParticipantsPanel,
+  addEach,
+  addLabel,
+} from '@switch-console/chat-ui/components/add-participants-panel';
 import { type ChatSummary } from '@switch-console/chat-ui/contracts/chats';
 import {
   agentParticipant,
@@ -7,7 +12,7 @@ import {
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Search, X } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
-import { useState } from 'react';
+import { type ComponentProps, useState } from 'react';
 import { chatFailure } from '@renderer/features/chats/chat-errors';
 import { workspaceRosterQuery } from '@renderer/features/chats/chat-people';
 import { chatsStore } from '@renderer/features/chats/stores/chats';
@@ -18,7 +23,7 @@ import { mayInviteToWorkspace } from '@renderer/features/switch-servers/workspac
 import { useOrganizationsInDirectory } from '@renderer/features/workspaces/organizations-in-directory';
 import { workspacesStore } from '@renderer/features/workspaces/workspaces-store';
 import { AgentAvatar } from '@renderer/lib/components/agent-avatar';
-import { ParticipantPicker } from '@renderer/lib/components/participant-picker';
+import { CONSOLE_PARTICIPANT_MARKS } from '@renderer/lib/components/participant-picker';
 import { failureText } from '@renderer/lib/errors/describe-failure';
 import { rpc } from '@renderer/lib/ipc';
 import { useShowModal } from '@renderer/lib/modal/modal-provider';
@@ -69,15 +74,11 @@ export async function addToChat(
 
 const ADD_PARTICIPANT_INPUT = 'chat-add-participant';
 
-/** The Add button's label: how many it adds once there is more than one. */
-export function addLabel(count: number): string {
-  return count > 1 ? `Add ${count}` : 'Add';
-}
+export { addLabel };
 
 /**
  * Adds each pick in turn through the chats API, telling `onAdded` of each
  * success; resolves to the picks the server refused, each with its reason.
- * One at a time, so each add sees the chat as the one before left it.
  */
 export async function addAllToChat(
   api: Pick<typeof rpc.chats, 'addAgent' | 'addMember'>,
@@ -86,20 +87,20 @@ export async function addAllToChat(
   picks: Participant[],
   onAdded: (added: Awaited<ReturnType<typeof addToChat>>) => void
 ): Promise<{ participant: Participant; reason: string }[]> {
-  const failures: { participant: Participant; reason: string }[] = [];
-  for (const participant of picks) {
-    try {
-      onAdded(await addToChat(api, serverId, roomId, participant));
-    } catch (cause) {
-      failures.push({ participant, reason: chatFailure(cause).message });
-    }
-  }
-  return failures;
+  return addEach(
+    picks,
+    async (participant) => onAdded(await addToChat(api, serverId, roomId, participant)),
+    (cause) => chatFailure(cause).message
+  );
+}
+
+function SmallConfirmButton(props: ComponentProps<typeof ConfirmButton>) {
+  return <ConfirmButton size="sm" {...props} />;
 }
 
 /**
- * The New room dialog's participant field: picks gather as chips, and Add
- * puts them all in the chat. It offers the agents the viewer may add and the
+ * The room's Add participants dialog: picks gather as chips, and Add puts
+ * them all in the chat. It offers the agents the viewer may add and the
  * people on the roster, never someone already in the chat.
  */
 export const ChatAddParticipantPanel = observer(function ChatAddParticipantPanel({
@@ -130,9 +131,6 @@ export const ChatAddParticipantPanel = observer(function ChatAddParticipantPanel
     ],
     queryFn: () => rpc.chats.agentCandidates({ serverId, roomId: chat.roomId }),
   });
-  const [picked, setPicked] = useState<Participant[]>([]);
-  const [adding, setAdding] = useState(false);
-  const [refused, setRefused] = useState<string[]>([]);
   const candidates = [
     ...addableAgents(agents.data ?? [], allowed.data ?? []).map((agent) =>
       agentParticipant(
@@ -143,73 +141,29 @@ export const ChatAddParticipantPanel = observer(function ChatAddParticipantPanel
     ),
     ...addablePeople(roster.data ?? [], memberIds).map(personParticipant),
   ];
-
-  async function addAll() {
-    if (adding || picked.length === 0) return;
-    setAdding(true);
-    setRefused([]);
-    const failures = await addAllToChat(rpc.chats, serverId, chat.roomId, picked, (added) => {
-      if (added.kind === 'agent') chatsStore.add(serverId, added.chat);
-      else onAddedPeople(added.members);
-    });
-    setPicked(failures.map((failure) => failure.participant));
-    setRefused(
-      failures.map(({ participant, reason }) => `${participant.name} was not added — ${reason}`)
-    );
-    setAdding(false);
-  }
+  const errors: string[] = [];
+  if (agents.isError || allowed.isError)
+    errors.push(failureText(agents.error ?? allowed.error, 'Could not list the agents.'));
+  if (tenantId === null) errors.push('This workspace has no tenant to list people from.');
+  else if (roster.isError) errors.push(failureText(roster.error, 'Could not list the people.'));
 
   return (
-    <div className="flex flex-col gap-2 pt-1">
-      <div className="flex items-start gap-2">
-        <div className="min-w-0 flex-1">
-          <ParticipantPicker
-            inputId={ADD_PARTICIPANT_INPUT}
-            autoFocus={false}
-            busy={adding}
-            // It is shown in a dialog, which clips a list floating past its edge.
-            overlay={false}
-            candidates={candidates}
-            picked={picked}
-            onChange={setPicked}
-            serverId={serverId}
-            loading={
-              agents.isPending || allowed.isPending || (tenantId !== null && roster.isPending)
-            }
-          />
-        </div>
-        <ConfirmButton
-          size="sm"
-          className="h-8 shrink-0"
-          disabled={picked.length === 0 || adding}
-          onClick={() => void addAll()}
-        >
-          {addLabel(picked.length)}
-        </ConfirmButton>
-      </div>
-      {refused.map((line) => (
-        <p key={line} className="text-xs text-destructive">
-          {line}
-        </p>
-      ))}
-      {(agents.isError || allowed.isError) && (
-        <p className="text-xs text-destructive">
-          {failureText(agents.error ?? allowed.error, 'Could not list the agents.')}
-        </p>
-      )}
-      {tenantId === null ? (
-        <p className="text-xs text-destructive">
-          This workspace has no tenant to list people from.
-        </p>
-      ) : (
-        roster.isError && (
-          <p className="text-xs text-destructive">
-            {failureText(roster.error, 'Could not list the people.')}
-          </p>
-        )
-      )}
-      <InviteHint serverId={serverId} workspaceId={workspaceId} />
-    </div>
+    <AddParticipantsPanel
+      inputId={ADD_PARTICIPANT_INPUT}
+      serverId={serverId}
+      candidates={candidates}
+      loading={agents.isPending || allowed.isPending || (tenantId !== null && roster.isPending)}
+      errors={errors}
+      add={async (participant) => {
+        const added = await addToChat(rpc.chats, serverId, chat.roomId, participant);
+        if (added.kind === 'agent') chatsStore.add(serverId, added.chat);
+        else onAddedPeople(added.members);
+      }}
+      describe={(cause) => chatFailure(cause).message}
+      hint={<InviteHint serverId={serverId} workspaceId={workspaceId} />}
+      marks={CONSOLE_PARTICIPANT_MARKS}
+      ConfirmButton={SmallConfirmButton}
+    />
   );
 });
 
