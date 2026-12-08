@@ -100,6 +100,7 @@ import { connectOpenAiKey, removeOpenAiKey } from "./codex-key";
 import { ConsoleHint } from "./ConsoleHint";
 import { noteSentToGetStarted } from "./paths";
 import { ProviderIcon } from "./ProviderIcon";
+import { signedIn } from "./readyProvider";
 import BuddyFrame from "../onboarding/BuddyFrame";
 import { type CloudSnapshot, deviceReady, useCloudDevice } from "./useCloudDevice";
 import { useLocalDevice, localDeviceReady } from "./useLocalDevice";
@@ -117,13 +118,6 @@ function message(error: unknown, fallback: string): string {
 /** The provider's name as Switch lists it. */
 function providerName(providers: ProviderInfo[] | null, provider: string): string {
   return providers?.find((each) => each.id === provider)?.label ?? provider;
-}
-
-/** A provider the device reports signed in. */
-function signedIn(controller: Controller | null, provider: string): boolean {
-  return (controller?.status?.providers ?? []).some(
-    (each) => each.provider === provider && each.installed && each.auth === "ok",
-  );
 }
 
 /** Why the device says the provider's login does not work, or null while it has not said. */
