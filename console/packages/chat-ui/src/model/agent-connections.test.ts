@@ -24,8 +24,6 @@ function service(slug: string, overrides: Partial<GrantableService> = {}): Grant
     unavailable_reason: null,
     read_only_reason: null,
     pass_through: true,
-    grant_levels: false,
-    levels_from_vendor: false,
     token_lifetime: null,
     key: null,
     workspace_enabled: null,
@@ -153,16 +151,6 @@ describe("an agent's connection cards", () => {
     expect(connectionCardStatus(github)).toBe('Read and push');
     expect(connectionCardStatus(atlassian)).toBe('On');
     expect(connectionCardStatus(datadog)).toBe('Off');
-  });
-
-  it('shows a leveled on/off grant by its level', () => {
-    const [read, write] = agentConnectionCards(
-      [service('stripe', { grant_levels: true }), service('sentry', { grant_levels: true })],
-      [grant('stripe', { access: 'read' }), grant('sentry', { access: 'write' })]
-    ).cards;
-    expect([read.kind, write.kind]).toEqual(['on-off', 'on-off']);
-    expect(connectionCardStatus(read)).toBe('Read');
-    expect(connectionCardStatus(write)).toBe('Read and write');
   });
 
   it('marks a GitHub grant short of its repositories, and one made as another account', () => {

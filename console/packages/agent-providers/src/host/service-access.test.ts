@@ -133,9 +133,6 @@ const GITHUB: ServiceGrant = {
   access: 'read',
   tool_mode: 'allow',
   tools: [],
-  listed_tools: null,
-  vendor_read_only: false,
-  withheld_tools: [],
   resources: { installation_id: 7, repository_ids: [70] },
   skill: {
     name: 'github',
@@ -250,13 +247,6 @@ describe('readServiceGrants', () => {
         headers: { Authorization: 'Bearer {token}' },
       },
     ]);
-  });
-
-  it('reads the tools a listed service offers, and none listed from a Switch before them', async () => {
-    const listed = { ...GITHUB, service: 'stripe', listed_tools: ['stripe_api_read'] };
-    expect(await readServiceGrants(SWITCH, answering(200, { grants: [listed] }))).toEqual([listed]);
-    const { listed_tools: _, ...older } = GITHUB;
-    expect(await readServiceGrants(SWITCH, answering(200, { grants: [older] }))).toEqual([GITHUB]);
   });
 
   it('reads a grant from a Switch before command-line tools as having none', async () => {

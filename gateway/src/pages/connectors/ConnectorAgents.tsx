@@ -208,7 +208,7 @@ function AgentCard({
     agentType,
     entry.ownerName,
     count === 0 ? null : count === 1 ? "1 repository" : `${count} repositories`,
-    warning?.tone === "paused" ? null : grantLabel(entry.grant, connection.pass_through && !connection.grant_levels),
+    warning?.tone === "paused" ? null : grantLabel(entry.grant, connection.pass_through),
   ].filter(Boolean);
   return (
     <Stack

@@ -55,7 +55,6 @@ from switch_core.connections.adapters import (
     ServiceAdapter,
     ServiceAdapterError,
     ServiceUnavailableError,
-    ToolLabelAdapter,
 )
 from switch_core.connections.adapters.api_key import ApiKeyAdapter
 from switch_core.connections.adapters.github import GitHubAdapter, PlacementStale
@@ -561,18 +560,6 @@ def _passes_through(entry: Connection) -> bool:
     return token is not None and token.kind == "pass_through"
 
 
-def _on_or_off(entry: Connection, connection: ServiceConnection) -> bool:
-    """Whether a grant on `connection` is on or off, at the connection's
-    level: the agent gets the owner's own token, and the entry does not list
-    its tools by level, so nothing narrower than the token could hold it. An
-    entry that sorts them by level (its own lists, or the vendor's
-    annotations) gives each grant a level, and its session host offers only
-    that level's tools."""
-    return (_passes_through(entry) and not entry.definition.tools_by_level) or _pasted(
-        connection
-    )
-
-
 def _hands_out_keys(entry: Connection) -> bool:
     """Whether `entry` hands agents' session hosts its owner's key, which
     never expires (Marketo's)."""
@@ -767,7 +754,7 @@ class _GrantTerms:
     reach: dict[str, Any]
     tool_mode: Literal["allow", "deny"]
     tools: list[str]
-    on_or_off: bool
+    passes_through: bool
     pasted: bool
 
 
@@ -859,23 +846,6 @@ class ServiceBroker:
         # The access token being fetched for each connection, by (tenant,
         # owner, service), for callers that ask while it is.
         self._fetching: dict[tuple[str, str, str], asyncio.Task[AccessToken]] = {}
-
-    def require_level_enforcement(self, service: str, *, enforces: bool) -> None:
-        """Refuse a token for `service` to a session host that does not say it
-        offers a grant only its level's tools, where the vendor's own labels
-        decide them: the token reaches every tool, so only the host holds a
-        Read grant to reading, and keeps the tools no grant is offered away."""
-        tools = self._entry(service).definition.tools
-        if enforces or tools is None or tools.mode != "vendor_labels":
-            return
-        name = self._entry(service).definition.name
-        raise ServiceError(
-            403,
-            FORBIDDEN,
-            f"Update Switch Console on this agent's machine to use {name}: this "
-            f"version cannot hold an agent to its {name} access level.",
-            retryable=False,
-        )
 
     def _entry(self, service: str) -> Connection:
         entry = self._catalog.get(service)
@@ -1213,9 +1183,10 @@ class ServiceBroker:
                 retryable=False,
             )
         access: AccessLevel = (
-            # An on/off grant takes the connection's level, as it is now.
+            # The owner's own token reaches what the connection does, so the
+            # grant's level is the connection's, as it is now.
             _consent(connection)
-            if _on_or_off(entry, connection)
+            if _passes_through(entry) or _pasted(connection)
             else "write"
             if grant.access == "write"
             else "read"
@@ -2016,38 +1987,6 @@ class ServiceBroker:
                     "access": grant.access,
                     "tool_mode": grant.tool_mode,
                     "tools": list(grant.tools),
-                    # The only tools of the vendor's MCP servers the session
-                    # may list and call; null where they pass through as the
-                    # vendor lists them.
-                    "listed_tools": (
-                        None
-                        if entry.definition.tools is None
-                        or entry.definition.tools.mode != "listed"
-                        or mcp is None
-                        else effective_tools(
-                            entry,
-                            "write" if grant.access == "write" else "read",
-                            grant.tool_mode,
-                            list(grant.tools),
-                        )
-                    ),
-                    # True where the session may list and call only the tools
-                    # the vendor's own annotations mark read-only: a read grant
-                    # on an entry whose levels follow the vendor's labels.
-                    "vendor_read_only": (
-                        entry.definition.tools is not None
-                        and entry.definition.tools.mode == "vendor_labels"
-                        and mcp is not None
-                        and grant.access != "write"
-                    ),
-                    # Tools no grant is offered whatever the vendor's label.
-                    "withheld_tools": (
-                        list(entry.definition.tools.never or [])
-                        if entry.definition.tools is not None
-                        and entry.definition.tools.mode == "vendor_labels"
-                        and mcp is not None
-                        else []
-                    ),
                     "resources": dict(grant.resources),
                     "revision": grant.revision,
                     "skill": (
@@ -2367,7 +2306,7 @@ class ServiceBroker:
             entry is not None
             and connection is not None
             and connection.account_id == grant.account_id
-            and _on_or_off(entry, connection)
+            and (_passes_through(entry) or _pasted(connection))
         ):
             access = _consent(connection)
         adapter = await self._here(session, grant.service)
@@ -2433,8 +2372,8 @@ class ServiceBroker:
         refusal = self._method_refusal(entry.definition, connection.method)
         if refusal is not None:
             raise ServiceError(422, VALIDATION_ERROR, refusal, retryable=False)
-        on_or_off = _on_or_off(entry, connection)
-        if on_or_off:
+        passes_through = _passes_through(entry) or _pasted(connection)
+        if passes_through:
             if access is not None or tool_mode is not None or tools is not None:
                 raise ServiceError(
                     422,
@@ -2464,20 +2403,8 @@ class ServiceBroker:
                 f"{name} has no {level_name} access level.",
                 retryable=False,
             )
-        labelled = (
-            entry.definition.tools is not None
-            and entry.definition.tools.mode == "vendor_labels"
-        )
-        if labelled and (tool_mode is not None or tools is not None):
-            raise ServiceError(
-                422,
-                VALIDATION_ERROR,
-                f"A {name} grant names a level, not tools: {name}'s own labels "
-                "decide which tools each level offers.",
-                retryable=False,
-            )
         mode: Literal["allow", "deny"] = tool_mode or (
-            "allow" if level_name == "read" and not labelled else "deny"
+            "allow" if level_name == "read" else "deny"
         )
         level_tools = entry.definition.level_tools(level_name)
         chosen = (
@@ -2498,7 +2425,7 @@ class ServiceBroker:
             reach=reach,
             tool_mode=mode,
             tools=chosen,
-            on_or_off=on_or_off,
+            passes_through=passes_through,
             pasted=_pasted(connection),
         )
 
@@ -2573,7 +2500,7 @@ class ServiceBroker:
             ) from None
         return CheckedGrant(
             service=service,
-            access=None if terms.on_or_off else terms.access,
+            access=None if terms.passes_through else terms.access,
             resources=checked,
         )
 
@@ -2611,66 +2538,6 @@ class ServiceBroker:
             raise ServiceError(
                 422, VALIDATION_ERROR, str(error), retryable=False
             ) from None
-
-    async def tool_levels(
-        self, session: AsyncSession, *, owner_id: str, service: str
-    ) -> dict[str, list[str]]:
-        """What each level of `service` offers, for an entry whose levels
-        follow the vendor's own tool annotations: the tools the vendor lists
-        read-only (`read`), the rest (`write`), and those no grant is offered
-        (`never`), read now from its MCP servers with the owner's token. Ends
-        `session`'s transaction; never exposes credentials."""
-        terms = await self._grant_terms(
-            session,
-            owner_id=owner_id,
-            service=service,
-            access=None,
-            tool_mode=None,
-            tools=None,
-        )
-        definition = self._entry(service).definition
-        tools = definition.tools
-        if tools is None or tools.mode != "vendor_labels" or definition.mcp is None:
-            raise ServiceError(
-                422,
-                VALIDATION_ERROR,
-                f"{terms.name}'s levels are not taken from its own tool labels.",
-                retryable=False,
-            )
-        adapter = terms.adapter
-        if not isinstance(adapter, ToolLabelAdapter):
-            raise ServiceError(
-                503,
-                INTERNAL,
-                f"Switch cannot read {terms.name}'s tools here.",
-                retryable=False,
-            )
-        await session.commit()
-        owner_token = await self._access_token(
-            owner_id, service, adapter, reader="owner"
-        )
-        never = list(tools.never or [])
-        labels: dict[str, bool] = {}
-        try:
-            for server in definition.mcp.servers:
-                if "{" in server.url:
-                    raise ServiceAdapterError(
-                        f"{terms.name}'s MCP server {server.name} needs a "
-                        "value from the sign-in to be read."
-                    )
-                labels.update(await adapter.tool_labels(owner_token.token, server.url))
-        except ReauthorizationRequiredError as error:
-            raise await self._needs_reauthorization(
-                owner_id, service, error, reader="owner"
-            ) from None
-        except ServiceAdapterError as error:
-            raise ServiceError(503, INTERNAL, str(error), retryable=True) from None
-        offered = sorted(name for name in labels if name not in never)
-        return {
-            "read": [name for name in offered if labels[name]],
-            "write": [name for name in offered if not labels[name]],
-            "never": never,
-        }
 
     async def check_grant(
         self,
@@ -2754,8 +2621,8 @@ class ServiceBroker:
         """Create or replace the agent's grant on its owner's own connection.
 
         A new grant with no `access` reads, with the level's tools. A
-        pass-through service's grant is on or off, naming no level or tools
-        and taking the connection's, unless its entry lists its tools. Commits `session`. Replacing a grant with
+        pass-through service's grant is on or off: it names no level or tools,
+        and takes the connection's. Commits `session`. Replacing a grant with
         one that reaches less, or on a different account, revokes what was
         issued under the old one, and the warning says when some of it could
         not be revoked yet.

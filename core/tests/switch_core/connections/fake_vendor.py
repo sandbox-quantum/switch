@@ -58,17 +58,10 @@ class FakeVendor:
         self.grant_error: Exception | None = None
         self.checked: list[tuple[str, dict[str, Any]]] = []
         self.resolved: list[list[str]] = []
-        # The MCP tools it lists, each with whether it is annotated read-only.
-        self.labels: dict[str, bool] = {}
-        self.labels_read: list[tuple[str, str]] = []
         self.client_id: str | None = None
 
     def current_client_id(self, choices: Mapping[str, str]) -> str | None:
         return self.client_id
-
-    async def tool_labels(self, access_token: str, mcp_url: str) -> dict[str, bool]:
-        self.labels_read.append((access_token, mcp_url))
-        return dict(self.labels)
 
     async def refresh(self, secret: ConnectionSecret) -> ConnectionSecret:
         self.refreshes += 1

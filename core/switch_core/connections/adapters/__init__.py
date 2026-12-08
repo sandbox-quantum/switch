@@ -185,17 +185,6 @@ class GrantResources:
 
 
 @runtime_checkable
-class ToolLabelAdapter(Protocol):
-    """An adapter that can read which of a vendor's MCP tools the vendor
-    itself annotates read-only."""
-
-    async def tool_labels(self, access_token: str, mcp_url: str) -> dict[str, bool]:
-        """Each tool the MCP server at `mcp_url` lists, and whether it is
-        annotated `readOnlyHint: true`."""
-        ...
-
-
-@runtime_checkable
 class GrantResourceAdapter(Protocol):
     """An adapter whose grants can be scoped to specific vendor resources
     (such as GitHub repositories) rather than the whole connected account."""

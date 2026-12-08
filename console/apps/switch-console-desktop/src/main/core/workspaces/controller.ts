@@ -91,7 +91,6 @@ import {
   removeServiceGrant,
   checkServiceGrant,
   dropServiceGrantRepositories,
-  getToolLevels,
   updateCanManageAgents,
   updateAgentDescription,
   updateMidTurnDelivery,
@@ -1863,10 +1862,6 @@ export const workspacesController = createRPCController({
         resources: params.resources,
       })
     ),
-
-  /** What each level of a service offers, by its vendor's own tool labels. */
-  getToolLevels: (params: { workspaceId: string; service: string }) =>
-    withWorkspaceSession(params.workspaceId, (server) => getToolLevels(server, params.service)),
 
   /** Remove the agent's grant on a service; owner only. Resolves to a warning or null. */
   removeServiceGrant: (params: {
