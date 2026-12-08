@@ -2238,18 +2238,6 @@ class TestIntrospectedAccount:
         assert flow["status"] == "failed"
         assert flow["error"] == refused.json()["detail"]
         assert await _connection(session_factory, ada.id) is None
-
-    async def test_an_outage_at_identify_still_revokes_the_sign_in(
-        self, session_factory, tmp_path
-    ) -> None:
-        world = _introspected_world(session_factory, tmp_path / "catalog")
-        ada = await add_member(session_factory, "ada")
-        async with world.harness.client() as client:
-            console = Console(client, ada)
-            code = await _loopback_code(world, console)
-            world.vendor.fail[f"{ISSUER}/introspect"] = (503, {"error": "x"})
-            refused = await console.complete(code)
-        assert refused.status_code == 503, refused.text
         assert [form["token_type_hint"] for form in world.vendor.revoked] == [
             "refresh_token"
         ]

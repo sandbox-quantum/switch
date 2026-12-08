@@ -119,6 +119,8 @@ async def test_the_creator_rejoining_keeps_a_chat_direct(chats: _Harness) -> Non
     room_id = await chats.new_chat(chats.alice, agent, "c1")
     assert (await chats.invite(chats.alice, room_id, chats.alice)).status_code == 200
     assert await _channel_type(chats, room_id) == "direct"
+    assert chats.telemetry_sink.events("console_chat_became_group") == []
+    assert chats.telemetry_sink.events("console_member_added") == []
 
 
 async def test_a_second_agent_makes_a_direct_chat_a_group(chats: _Harness) -> None:
@@ -158,6 +160,8 @@ async def test_a_second_agent_that_fails_to_commit_leaves_the_chat_direct(
         await _add_agent(chats, chats.alice.id, room_id, other)
     assert await _agent_ids(chats, room_id) == {helper.id}
     assert await _channel_type(chats, room_id) == "direct"
+    assert chats.telemetry_sink.events("console_chat_became_group") == []
+    assert chats.telemetry_sink.events("console_member_added") == []
 
 
 async def test_concurrent_agent_adds_make_one_group(

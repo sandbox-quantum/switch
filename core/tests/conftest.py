@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import os
 import threading
 import uuid
@@ -10,6 +11,7 @@ from collections.abc import AsyncIterator, Iterator, Mapping
 from dataclasses import dataclass
 
 import asyncpg
+import bcrypt
 import pytest
 import pytest_asyncio
 import requests
@@ -43,6 +45,7 @@ from switch_core.db.base import Base
 from switch_core.db.engine import create_session_factory
 from switch_core.db.models import TENANT_ZERO_ID, Organization, Tenant
 from switch_core.db.runtime_role import grant_runtime_role
+from switch_core.gateway import auth
 from switch_core.gateway.cloud_controllers import set_cloud_enrollment
 from switch_core.keys import Keyring
 from switch_core.messages.notify import MessageListener
@@ -63,6 +66,27 @@ encrypted_json.configure(TEST_KEYRING)
 # same platforms to exist.
 for _platform in PLATFORMS:
     messaging_platforms.register(_platform.adapter.describe(_platform.key))
+
+
+_REAL_GENSALT = bcrypt.gensalt
+
+
+@functools.wraps(_REAL_GENSALT)
+def _cheap_gensalt(rounds: int = 4, prefix: bytes = b"2b") -> bytes:
+    return _REAL_GENSALT(rounds, prefix)
+
+
+@pytest.fixture(autouse=True)
+def _cheap_bcrypt(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """bcrypt at its lowest cost unless a test names one: production's takes a
+    few hundred milliseconds a hash. The stand-in hash a sign-in with no
+    account compares against is made once a process at whatever cost is in
+    force, so it is made again for each test. `test_password_cost.py` pins
+    production's cost, through `bcrypt.gensalt.__wrapped__`."""
+    monkeypatch.setattr(bcrypt, "gensalt", _cheap_gensalt)
+    auth._stand_in_hash.cache_clear()
+    yield
+    auth._stand_in_hash.cache_clear()
 
 
 @pytest.fixture(autouse=True)

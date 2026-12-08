@@ -727,7 +727,7 @@ async def test_loopback_destination_cannot_be_changed(github_app, change):
 
 
 async def test_github_identity_cannot_link_to_another_workspace_user(github_app):
-    client, _, identity, factory = github_app
+    client, github, identity, factory = github_app
     first = await authorize(client)
     await relay(client, first)
     assert (await complete(client, first)).status_code == 200
@@ -742,6 +742,10 @@ async def test_github_identity_cannot_link_to_another_workspace_user(github_app)
         session.add(other)
         await session.commit()
     identity["user"] = other
+    github.exchange.return_value = {
+        **github.exchange.return_value,
+        "access_token": "SYNTHETIC-SECOND-ACCESS",
+    }
     second = await authorize(client)
     await relay(client, second)
     response = await complete(client, second)
@@ -760,6 +764,8 @@ async def test_github_identity_cannot_link_to_another_workspace_user(github_app)
         rows = (await session.scalars(select(ServiceConnection))).all()
         assert len(rows) == 1
         assert rows[0].user_id == "github-user"
+    # Only the second user's token; the first user's sign-in stays live.
+    github.revoke.assert_awaited_once_with("SYNTHETIC-SECOND-ACCESS")
 
 
 async def _sign_in_as_another_user(github_app):
@@ -790,13 +796,6 @@ async def _sign_in_as_another_user(github_app):
     assert response.status_code == 409
     assert response.json()["code"] == "account_linked_elsewhere"
     return response
-
-
-async def test_a_github_sign_in_linked_elsewhere_is_revoked(github_app):
-    _, github, _, _ = github_app
-    await _sign_in_as_another_user(github_app)
-    # Only the second user's token; the first user's sign-in stays live.
-    github.revoke.assert_awaited_once_with("SYNTHETIC-SECOND-ACCESS")
 
 
 async def test_a_github_sign_in_linked_elsewhere_says_when_it_was_not_revoked(

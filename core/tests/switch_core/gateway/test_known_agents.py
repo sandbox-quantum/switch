@@ -12,7 +12,6 @@ from switch_core.gateway.known_agents import (
     ClaudeCodeKnownAgent,
     ClaudeCodeOptions,
     GenericAgentOptions,
-    GenericKnownAgent,
     known_agent_for,
     known_agents,
 )
@@ -29,16 +28,6 @@ def _agent(metadata: dict | None) -> SimpleNamespace:
 
 
 class TestBuildProfileConnectionModel:
-    def test_channels_enabled_defaults_to_session_addressable(self) -> None:
-        profile = CLAUDE.build_profile(ClaudeCodeOptions(channels_enabled=True))
-        assert profile.connection_model == "session_addressable"
-
-    def test_auto_session_option_sets_auto_session_model(self) -> None:
-        profile = CLAUDE.build_profile(
-            ClaudeCodeOptions(channels_enabled=True, auto_session=True)
-        )
-        assert profile.connection_model == "auto_session"
-
     def test_auto_session_takes_precedence_without_channels(self) -> None:
         # Auto-spawn is driven by the connector's HTTP notification watch and a
         # pull-on-connect, not a live channel push, so auto_session applies even
@@ -56,49 +45,7 @@ class TestBuildProfileConnectionModel:
         assert ClaudeCodeOptions(channels_enabled=True).auto_session is False
 
 
-class TestBuildProfileCommandCapabilities:
-    def test_claude_code_commands_are_session_dependent(self) -> None:
-        # Claude Code can be reset/compacted/interrupted only when a session is
-        # driving it from Switch Console — so all three depend on the live session.
-        caps = CLAUDE.build_profile(
-            ClaudeCodeOptions(channels_enabled=True)
-        ).command_capabilities
-        assert caps.reset == "session_dependent"
-        assert caps.compact == "session_dependent"
-        assert caps.interrupt == "session_dependent"
-
-
 class TestCodexKnownAgent:
-    def test_registered_under_codex_key(self) -> None:
-        assert isinstance(CODEX, GenericKnownAgent)
-        assert CODEX.connector_type == "Codex CLI"
-
-    def test_default_profile_is_session_addressable(self) -> None:
-        profile = CODEX.build_profile(GenericAgentOptions())
-        assert profile.connection_model == "session_addressable"
-
-    def test_auto_session_sets_auto_session_model(self) -> None:
-        profile = CODEX.build_profile(GenericAgentOptions(auto_session=True))
-        assert profile.connection_model == "auto_session"
-
-    def test_no_tool_call_mediation_or_reporting(self) -> None:
-        # Codex runs auto-approved and reports lifecycle hooks only (not per-tool
-        # events), unlike Claude Code.
-        profile = CODEX.build_profile(GenericAgentOptions())
-        assert profile.pre_invocation_mediation == []
-        assert profile.event_reporting == []
-
-    def test_commands_are_session_dependent(self) -> None:
-        # Codex is a TUI driven by Switch Console keystroke injection, same as Claude
-        # Code — so reset/compact/interrupt depend on a live managed session.
-        # Must stay in step with `BY_PROVIDER.codex` in Switch Console's
-        # `main/core/switch-rooms/session-control.ts`; declaring a command here
-        # that Switch Console cannot execute yields a worse message than "unsupported".
-        caps = CODEX.build_profile(GenericAgentOptions()).command_capabilities
-        assert caps.reset == "session_dependent"
-        assert caps.compact == "session_dependent"
-        assert caps.interrupt == "session_dependent"
-
     def test_channels_enabled_is_dropped_not_offered_as_an_option(self) -> None:
         # Switch Console sends channels_enabled for every provider, so registration
         # must still accept it — but Codex has no channel, so it is not a field.
@@ -112,83 +59,6 @@ class TestCodexKnownAgent:
         opts = GenericAgentOptions.model_validate({"channels_enabled": False})
         assert "channels_enabled" not in opts.model_dump()
         assert CODEX.build_profile(opts).connection_model == "session_addressable"
-
-    def test_known_agent_for_round_trips_codex(self) -> None:
-        agent = _agent(
-            {
-                "known_agent_type": "codex",
-                "known_agent_options": {"auto_session": True, "repo_dir": "/tmp/r"},
-            }
-        )
-        result = known_agent_for(agent)
-        assert result is not None
-        spec, options = result
-        assert spec.provider.id == "codex"
-        assert isinstance(options, GenericAgentOptions)
-        assert options.auto_session is True
-        assert options.repo_dir == "/tmp/r"
-
-
-class TestOpenCodeKnownAgent:
-    def test_registered_under_opencode_key(self) -> None:
-        assert isinstance(OPENCODE, GenericKnownAgent)
-        assert OPENCODE.connector_type == "OpenCode CLI"
-
-    def test_default_profile_is_session_addressable(self) -> None:
-        profile = OPENCODE.build_profile(GenericAgentOptions())
-        assert profile.connection_model == "session_addressable"
-
-    def test_auto_session_sets_auto_session_model(self) -> None:
-        profile = OPENCODE.build_profile(GenericAgentOptions(auto_session=True))
-        assert profile.connection_model == "auto_session"
-
-    def test_no_tool_call_mediation_or_reporting(self) -> None:
-        # OpenCode's connector reports activity to Switch Console over the local
-        # hook port to drive session status; none of it reaches Switch as
-        # reported events, and nothing gates a tool call before it runs.
-        profile = OPENCODE.build_profile(GenericAgentOptions())
-        assert profile.pre_invocation_mediation == []
-        assert profile.post_invocation_mediation == []
-        assert profile.event_reporting == []
-
-    def test_commands_are_session_dependent(self) -> None:
-        # Must stay in step with `BY_PROVIDER.opencode` in Switch Console's
-        # `main/core/switch-rooms/session-control.ts`; declaring a command here
-        # that Switch Console cannot execute yields a worse message than
-        # "unsupported".
-        caps = OPENCODE.build_profile(GenericAgentOptions()).command_capabilities
-        assert caps.reset == "session_dependent"
-        assert caps.compact == "session_dependent"
-        assert caps.interrupt == "session_dependent"
-
-    def test_channels_enabled_is_dropped_not_offered_as_an_option(self) -> None:
-        # Switch Console sends channels_enabled for every provider, so registration
-        # must still accept it — but OpenCode has no channel, so it is not a
-        # field. The gateway renders the options form from this schema; a
-        # declared field would be an interactive control that changes nothing.
-        assert (
-            "channels_enabled"
-            not in GenericAgentOptions.model_json_schema()["properties"]
-        )
-
-        opts = GenericAgentOptions.model_validate({"channels_enabled": False})
-        assert "channels_enabled" not in opts.model_dump()
-        assert OPENCODE.build_profile(opts).connection_model == "session_addressable"
-
-    def test_known_agent_for_round_trips_opencode(self) -> None:
-        agent = _agent(
-            {
-                "known_agent_type": "opencode",
-                "known_agent_options": {"auto_session": True, "repo_dir": "/tmp/r"},
-            }
-        )
-        result = known_agent_for(agent)
-        assert result is not None
-        spec, options = result
-        assert spec.provider.id == "opencode"
-        assert isinstance(options, GenericAgentOptions)
-        assert options.auto_session is True
-        assert options.repo_dir == "/tmp/r"
 
 
 class TestKnownAgentFor:
@@ -253,38 +123,6 @@ class TestKnownAgentFor:
         assert isinstance(options, ClaudeCodeOptions)
         assert options.channels_enabled is True
         assert options.repo_dir is None
-
-
-class TestAntigravityKnownAgent:
-    def test_registry_and_profile(self) -> None:
-        assert isinstance(ANTIGRAVITY, GenericKnownAgent)
-        for auto_session, expected in [
-            (False, "session_addressable"),
-            (True, "auto_session"),
-        ]:
-            profile = ANTIGRAVITY.build_profile(
-                GenericAgentOptions(auto_session=auto_session)
-            )
-            assert profile.connection_model == expected
-            assert profile.message_exchange
-            assert profile.command_capabilities.interrupt == "session_dependent"
-            assert profile.pre_invocation_mediation == []
-
-
-class TestCursorKnownAgent:
-    def test_registry_and_profile(self) -> None:
-        assert isinstance(CURSOR, GenericKnownAgent)
-        for auto_session, expected in [
-            (False, "session_addressable"),
-            (True, "auto_session"),
-        ]:
-            profile = CURSOR.build_profile(
-                GenericAgentOptions(auto_session=auto_session)
-            )
-            assert profile.connection_model == expected
-            assert profile.message_exchange
-            assert profile.command_capabilities.interrupt == "session_dependent"
-            assert profile.pre_invocation_mediation == []
 
 
 class TestBlankOptionsAreNormalised:

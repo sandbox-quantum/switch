@@ -249,19 +249,6 @@ class TestListing:
             bob: "member",
         }
 
-    async def test_a_workspace_admin_who_is_no_org_admin_is_refused(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        ada, bob = _name("ada"), _name("bob")
-        tenant_id = await _workspace(
-            session_factory, {ada: ("admin", "org_admin"), bob: ("admin", "member")}
-        )
-
-        async with _client(_app(session_factory), bob, tenant_id) as client:
-            response = await client.get("/organizations/current/members")
-
-        assert response.status_code == 403
-
 
 class TestChangingRoles:
     async def test_an_org_admin_grants_org_admin_and_it_is_audited(
@@ -1136,28 +1123,6 @@ class TestOneOrganizationOneWorkspace:
         assert response.status_code == 201, response.text
         assert await _organizations_created(session_factory, ada) == 1
 
-    async def test_an_org_admin_is_refused_a_second_workspace(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        ada = _name("ada")
-        tenant_id = await _workspace(session_factory, {ada: ("admin", "org_admin")})
-        name = _name("Second")
-
-        async with _client(_app(session_factory), ada, tenant_id) as client:
-            response = await client.post(
-                "/organizations/current/workspaces", json={"name": name}
-            )
-
-        assert (response.status_code, response.json()["detail"]) == (
-            409,
-            SECOND_WORKSPACE_REFUSAL,
-        )
-        async with session_factory() as session:
-            assert (
-                await session.scalar(select(Tenant).where(Tenant.name == name))
-            ) is None
-        assert await _workspaces_created(session_factory, ada) == 0
-
     async def test_the_operator_may_still_create_both(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
@@ -1273,10 +1238,11 @@ class TestTheRuleFollowsTheDeployment:
         app = _app(session_factory)
         config = _deployment_config(flags, setting)
         app.dependency_overrides[gw_deps.get_config] = lambda: config
+        name = _name("Second")
 
         async with _client(app, ada, tenant_id) as client:
             response = await client.post(
-                "/organizations/current/workspaces", json={"name": _name("Second")}
+                "/organizations/current/workspaces", json={"name": name}
             )
 
         if refused:
@@ -1284,6 +1250,10 @@ class TestTheRuleFollowsTheDeployment:
                 409,
                 SECOND_WORKSPACE_REFUSAL,
             )
+            async with session_factory() as session:
+                assert (
+                    await session.scalar(select(Tenant).where(Tenant.name == name))
+                ) is None
         else:
             assert response.status_code == 201, response.text
         assert await _workspaces_created(session_factory, ada) == (0 if refused else 1)
@@ -1524,19 +1494,6 @@ class TestTheOrganizationAuditLog:
             ("member", "org_admin"),
         ]
         assert [row["id"] for row in older.json()] == [response.json()[1]["id"]]
-
-    async def test_a_workspace_admin_who_is_no_org_admin_is_refused(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        ada, bob = _name("ada"), _name("bob")
-        tenant_id = await _workspace(
-            session_factory, {ada: ("admin", "org_admin"), bob: ("admin", "member")}
-        )
-
-        async with _client(_app(session_factory), bob, tenant_id) as client:
-            response = await client.get("/organizations/current/audit-events")
-
-        assert response.status_code == 403
 
 
 class TestTheCurrentOrganization:
@@ -2177,19 +2134,6 @@ class TestIssues:
 
         assert response.status_code == 200, response.text
         assert [issue["kind"] for issue in response.json()] == ["no_org_admin"]
-
-    async def test_a_member_is_refused(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        ada, bob = _name("ada"), _name("bob")
-        tenant_id = await _workspace(
-            session_factory, {ada: ("admin", "org_admin"), bob: ("member", "member")}
-        )
-
-        async with _client(_app(session_factory), bob, tenant_id) as client:
-            response = await client.get("/organizations/current/issues")
-
-        assert response.status_code == 403
 
 
 class TestWhatTheCallerMayDo:

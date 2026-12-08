@@ -140,23 +140,6 @@ async def _events(session_factory) -> list[OrganizationAuditEvent]:
 
 
 class TestWhoMayCall:
-    async def test_a_workspace_admin_is_refused(self, harness: Harness) -> None:
-        ws_admin = await _person(
-            harness.session_factory, "ws-admin", member_role="admin"
-        )
-        answers = [
-            await _call(harness, ws_admin, "GET", ORGANIZATION),
-            await _call(
-                harness,
-                ws_admin,
-                "PUT",
-                f"{ORGANIZATION}/github",
-                {"enabled": False, "locked": True},
-            ),
-            await _call(harness, ws_admin, "DELETE", f"{ORGANIZATION}/github"),
-        ]
-        assert [answer.status_code for answer in answers] == [403] * 3
-
     async def test_an_unknown_service_is_not_found(self, harness: Harness) -> None:
         admin = await _org_admin(harness.session_factory)
         answer = await _call(

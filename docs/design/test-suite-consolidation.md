@@ -1,6 +1,6 @@
 # Test suite consolidation: from unit tests to properties
 
-Status: in progress. Phase 0 (measurement and tooling) is built. Phases 1 to 5 are done without the property checkers, which are still on an open branch.
+Status: in progress. Phase 0 (measurement and tooling) is built. Phases 1 to 6 are done without the property checkers, which are still on an open branch.
 
 Switch's core test suite has grown one unit test at a time. Property-based
 testing (`docs/design/property-testing-v1.md`, the `testing` skill) now checks
@@ -423,6 +423,60 @@ Four reviewers covered the area: protocol in two halves, the top-level files
 - **What it bought.** 902 fewer lines. The area is mostly one claim per
   test against real Postgres, so the gain is small, as in phases 1 and 3.
 
+## Phase 6: the gateway (done)
+
+Four reviewers split the area's files, and a fifth looked only at where the
+time goes.
+
+- **What went.** 78 test functions (81 collected tests):
+  - single-status "a member gets 403" tests that a role-matrix row asserts
+    for the same role and route;
+  - handler-level template tests that the over-HTTP template tests repeat;
+  - per-provider known-agent tests that the table test
+    `test_every_stored_known_agent_type_resolves_as_before` replaced;
+  - mock cross-workspace tests with real-Postgres twins, folded into the
+    twins;
+  - a handful of in-file copies, and folds that moved a telemetry, bridge
+    or revocation check into the test with the same setup.
+
+  These stay: the room-resource IDOR regression pins, the admin icon and
+  display-name tests (stronger than the matrix's status check), the
+  every-route admin guard in `test_teams_placements.py`, and the
+  hidden-character cases in `test_name_rules.py`, which the route cache made
+  cheap enough to keep.
+- **The parity check.** 6,056 mutants on lines a dropped test runs; the
+  dropped tests kill 2,021, and the remaining tests kill 2,003. Of the 18
+  misses:
+  - 8 are caught again by the planned folds;
+  - 9 were not real. Planted by hand, each is caught by the over-HTTP
+    template tests or the role matrix. The parity tool selects tests by
+    per-test coverage, and code a test reaches through the in-process HTTP
+    client is not attributed to it, so such a test is never run against
+    the mutant. The error only ever keeps a test, never drops one;
+  - 1 (the template size limit) did not repeat on a targeted re-run.
+- **A weak spot fixed.** The check that a box never wakes for a workspace
+  its owner left had no positive control; it now first shows the box waking
+  while the owner is a member, and fails when the membership check is
+  removed.
+- **Time.** 83% of a role-matrix test was FastAPI analysing the same 410
+  routes again for each fresh app. `role_matrix/route_cache.py` analyses
+  each router once per process while `build_gateway` runs, and gives every
+  app its own copy of each route, bound to that app. A guard test compares a
+  cached build with an uncached one route by route, and each way of
+  breaking the cache that was tried makes a guard test fail. Passwords are
+  hashed at bcrypt cost 4 in every core test (a fixture in
+  `core/tests/conftest.py`), and one test pins production's cost of 12.
+  The role matrix went from 690 to 208 seconds of test time and the
+  login-limit tests from 62 to 7.
+- **What it bought.** About 220 seconds less summed test time over the
+  area (1,777 to about 1,558, with Postgres start-up per worker now the
+  larger share), and 804 fewer lines.
+- **Failing before this phase.** `test_free_beta_seen.py` and
+  `test_hosted_network_threat.py` each have a test that fails on the
+  branch's base as well, and `test_authkit_sign_in.py` has a flaky test
+  (about one run in five, also on the base). They are left for their own
+  fix.
+
 ## Steps for each area
 
 1. Run the inventory for the area and group its tests by claim.
@@ -456,5 +510,5 @@ measured when a phase starts.
 | ownership | 5,512 | 5,359 | 67 | about 60 (67 less the dropped tests) | not measured | parity: 3 of the 871 mutants the dropped tests killed were missed, all caught again by a fold; 1 test that could not fail fixed |
 | bridges/collaboration | 100,033 | 98,407 | 241 | about 116 (two real 60-second sleeps patched out) | not measured | parity: 2 of the 2,169 mutants the dropped tests killed were missed, and both are caught again; 10 tests that could not fail fixed |
 | bridges/agent | 38,783 | 37,881 | 151 | about 145 (dropped tests and two waits) | not measured | parity: 1 of the 923 mutants the dropped tests killed was missed, caught again by a fold; 4 tests that could not fail fixed |
-| gateway | 80,143 | | 1,777 | | | |
+| gateway | 80,143 | 79,339 | 1,777 | about 1,558 (measured; the route cache and cheap bcrypt) | not measured | parity: 18 of the 2,021 mutants the dropped tests killed were missed; 8 caught again by folds, 9 caught by kept tests the tool does not credit, 1 flaky; 1 weak test fixed |
 | connections | 15,230 | | 89 | | | |

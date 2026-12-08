@@ -248,11 +248,6 @@ class TestClaimLinks:
 
 
 class TestOAuthIsATenantAdmins:
-    async def test_a_member_cannot_start_an_oauth_install(self) -> None:
-        with pytest.raises(HTTPException) as refused:
-            await begin_install("slack", _Session(), _Service(), _user(), False)  # type: ignore[arg-type]
-        assert refused.value.status_code == 403
-
     async def test_a_tenant_admin_can(self) -> None:
         with tenant_scope(_TENANT):
             started = await begin_install(

@@ -105,6 +105,7 @@ from tests.switch_core.gateway.conftest import (
     _FakeLifecycle,
     _FakeListener,
 )
+from tests.switch_core.gateway.role_matrix.route_cache import cached_routes
 from tests.switch_core.gateway.test_messaging_install_routes import _Service
 from tests.switch_core.management.harness import (
     SERVER_URL,
@@ -373,45 +374,46 @@ def build_gateway(session_factory: async_sessionmaker[AsyncSession]) -> FastAPI:
     )
     protocol.room_service = room_service  # type: ignore[assignment]
     protocol.resource_service = resource_service  # type: ignore[assignment]
-    gateway = create_gateway_app(
-        agent_store=AgentStore(),
-        room_store=RoomStore(),
-        room_group_store=RoomGroupStore(),
-        room_service=room_service,
-        bridge_store=CollaborationBridgeStore(),
-        client_lifecycle=Fake("client_lifecycle"),  # type: ignore[arg-type]
-        collab_lifecycle=_Bridges(),  # type: ignore[arg-type]
-        event_buffer=Fake("event_buffer"),  # type: ignore[arg-type]
-        session_factory=session_factory,
-        user_store=UserStore(),
-        external_user_store=ExternalUserStore(),
-        api_key_store=ApiKeyStore(),
-        invitation_store=InvitationStore(),
-        join_domain_store=JoinDomainStore(),
-        organization_store=OrganizationStore(),
-        organization_directory=LocalDirectory(),
-        template_store=TemplateStore(),
-        usage_store=UsageStore(),
-        budget_store=BudgetStore(),
-        resource_service=resource_service,
-        protocol=protocol,
-        install_service=installs(),
-        invite_mailer=None,
-        user_changes=LocalUserChanges(),
-        chat_service=chat_service,
-        connector_apps=stand_in(
-            ConnectorApps, "connector_apps", github_app=lambda: None
-        ),
-        config=settings,
-        trust_connection_check=_trust_connection_check,  # type: ignore[arg-type]
-    )
-    management = _management(session_factory, protocol, settings)
-    init_management_dependencies(
-        service=management.service,
-        authenticator=management.authenticator,
-        session_factory=session_factory,
-    )
-    mount_gateway_routes(gateway)
+    with cached_routes():
+        gateway = create_gateway_app(
+            agent_store=AgentStore(),
+            room_store=RoomStore(),
+            room_group_store=RoomGroupStore(),
+            room_service=room_service,
+            bridge_store=CollaborationBridgeStore(),
+            client_lifecycle=Fake("client_lifecycle"),  # type: ignore[arg-type]
+            collab_lifecycle=_Bridges(),  # type: ignore[arg-type]
+            event_buffer=Fake("event_buffer"),  # type: ignore[arg-type]
+            session_factory=session_factory,
+            user_store=UserStore(),
+            external_user_store=ExternalUserStore(),
+            api_key_store=ApiKeyStore(),
+            invitation_store=InvitationStore(),
+            join_domain_store=JoinDomainStore(),
+            organization_store=OrganizationStore(),
+            organization_directory=LocalDirectory(),
+            template_store=TemplateStore(),
+            usage_store=UsageStore(),
+            budget_store=BudgetStore(),
+            resource_service=resource_service,
+            protocol=protocol,
+            install_service=installs(),
+            invite_mailer=None,
+            user_changes=LocalUserChanges(),
+            chat_service=chat_service,
+            connector_apps=stand_in(
+                ConnectorApps, "connector_apps", github_app=lambda: None
+            ),
+            config=settings,
+            trust_connection_check=_trust_connection_check,  # type: ignore[arg-type]
+        )
+        management = _management(session_factory, protocol, settings)
+        init_management_dependencies(
+            service=management.service,
+            authenticator=management.authenticator,
+            session_factory=session_factory,
+        )
+        mount_gateway_routes(gateway)
     gateway.state.service_broker = github_broker(
         session_factory, settings.keyring, FakeVendor()
     )

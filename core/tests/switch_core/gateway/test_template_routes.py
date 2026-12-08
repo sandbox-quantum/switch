@@ -26,7 +26,6 @@ from switch_core.gateway.templates import (
     create_template,
     delete_template,
     get_template,
-    get_template_content,
     list_templates,
     patch_template,
 )
@@ -104,37 +103,6 @@ async def _create(
 
 
 class TestUploadAndFetch:
-    async def test_a_document_round_trips_byte_identical(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        async with session_factory() as session:
-            owner = await add_user(session, name="alice")
-            await session.commit()
-
-            created = await _create(
-                session, owner, name="awkward", content=_AWKWARD_DOCUMENT
-            )
-
-            fetched = await get_template(
-                created.id,  # type: ignore[attr-defined]
-                session,
-                _TEMPLATE_STORE,
-                _USER_STORE,
-                owner,
-                await _is_admin(session, owner),
-            )
-            assert fetched.content == _AWKWARD_DOCUMENT
-
-            raw = await get_template_content(
-                created.id,  # type: ignore[attr-defined]
-                session,
-                _TEMPLATE_STORE,
-                owner,
-                await _is_admin(session, owner),
-            )
-            assert raw.body.decode("utf-8") == _AWKWARD_DOCUMENT
-            assert raw.media_type == "application/x-yaml"
-
     async def test_upload_reports_the_owner_and_starts_at_version_one(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
@@ -145,46 +113,6 @@ class TestUploadAndFetch:
             created = await _create(session, owner, name="t")
             assert created.owner_name == "alice"  # type: ignore[attr-defined]
             assert created.version == 1  # type: ignore[attr-defined]
-
-    async def test_size_is_measured_in_bytes_not_characters(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        async with session_factory() as session:
-            owner = await add_user(session, name="alice")
-            await session.commit()
-
-            created = await _create(session, owner, name="t", content="room: ☕\n")
-            assert created.size_bytes == 10  # type: ignore[attr-defined]
-
-    async def test_reusing_your_own_name_is_a_conflict(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        async with session_factory() as session:
-            owner = await add_user(session, name="alice")
-            await session.commit()
-            await _create(session, owner, name="deploy-room")
-
-            with pytest.raises(HTTPException) as exc:
-                await _create(session, owner, name="deploy-room")
-            assert exc.value.status_code == 409
-
-    async def test_fetching_a_missing_template_is_a_404(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        async with session_factory() as session:
-            owner = await add_user(session, name="alice")
-            await session.commit()
-
-            with pytest.raises(HTTPException) as exc:
-                await get_template(
-                    "nope",
-                    session,
-                    _TEMPLATE_STORE,
-                    _USER_STORE,
-                    owner,
-                    await _is_admin(session, owner),
-                )
-            assert exc.value.status_code == 404
 
 
 class TestSizeLimit:
@@ -288,26 +216,6 @@ class TestCatalogue:
             assert not hasattr(listed[0], "content")
             assert listed[0].size_bytes == len(_AWKWARD_DOCUMENT.encode("utf-8"))
 
-    async def test_search_matches_name_and_description(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        async with session_factory() as session:
-            owner = await add_user(session, name="alice")
-            await session.commit()
-            await _create(session, owner, name="deploy-room", description="x")
-            await _create(session, owner, name="other", description="for DEPLOYing")
-            await _create(session, owner, name="unrelated", description="x")
-
-            hits = await _listed(
-                session,
-                _TEMPLATE_STORE,
-                _USER_STORE,
-                owner,
-                await _is_admin(session, owner),
-                q="deploy",
-            )
-            assert {t.name for t in hits} == {"deploy-room", "other"}
-
     async def test_filters_by_kind(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
@@ -329,26 +237,6 @@ class TestCatalogue:
 
 
 class TestOwnership:
-    async def test_deleting_someone_elses_template_is_refused(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        async with session_factory() as session:
-            alice = await add_user(session, name="alice")
-            bob = await add_user(session, name="bob")
-            await session.commit()
-            created = await _create(session, alice, name="alice-room")
-
-            with pytest.raises(HTTPException) as exc:
-                await delete_template(
-                    created.id,  # type: ignore[attr-defined]
-                    session,
-                    _TEMPLATE_STORE,
-                    bob,
-                    await _is_admin(session, bob),
-                )
-            assert exc.value.status_code == 403
-            assert await _TEMPLATE_STORE.get(session, created.id) is not None  # type: ignore[attr-defined]
-
     async def test_editing_someone_elses_template_is_refused(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
@@ -392,24 +280,6 @@ class TestOwnership:
                 await _is_admin(session, bob),
             )
             assert fetched.content == _AWKWARD_DOCUMENT
-
-    async def test_an_owner_may_delete_their_own(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        async with session_factory() as session:
-            alice = await add_user(session, name="alice")
-            await session.commit()
-            created = await _create(session, alice, name="alice-room")
-
-            result = await delete_template(
-                created.id,  # type: ignore[attr-defined]
-                session,
-                _TEMPLATE_STORE,
-                alice,
-                await _is_admin(session, alice),
-            )
-            assert result.deleted_id == created.id  # type: ignore[attr-defined]
-            assert await _TEMPLATE_STORE.get(session, created.id) is None  # type: ignore[attr-defined]
 
     async def test_an_admin_may_delete_anyones(
         self, session_factory: async_sessionmaker[AsyncSession]
@@ -471,27 +341,6 @@ class TestOwnership:
 
 
 class TestUpdate:
-    async def test_replacing_content_bumps_the_version(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        async with session_factory() as session:
-            alice = await add_user(session, name="alice")
-            await session.commit()
-            created = await _create(session, alice, name="t")
-
-            updated = await patch_template(
-                created.id,  # type: ignore[attr-defined]
-                TemplateUpdateRequest(content="room:\n  name: changed\n"),
-                session,
-                _TEMPLATE_STORE,
-                _USER_STORE,
-                _config(),
-                alice,
-                await _is_admin(session, alice),
-            )
-            assert updated.version == 2
-            assert updated.content == "room:\n  name: changed\n"
-
     async def test_a_metadata_edit_leaves_the_version_alone(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:

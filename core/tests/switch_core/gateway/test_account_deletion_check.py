@@ -8,7 +8,6 @@ same sentence the deletion would refuse with, and change nothing.
 from __future__ import annotations
 
 import secrets
-import uuid
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
@@ -20,7 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.accounts.deletion import AccountDeletion, AccountDeletionRefused
 from switch_core.connections.broker import get_service_broker
-from switch_core.db.models import TENANT_ZERO_ID, CloudMachine, OrganizationMember, User
+from switch_core.db.models import TENANT_ZERO_ID, OrganizationMember, User
 from switch_core.db.stores.agent_store import AgentStore
 from switch_core.db.stores.api_key_store import ApiKeyStore
 from switch_core.db.stores.identity_session_store import IdentitySessionStore
@@ -202,29 +201,6 @@ async def test_the_only_org_admin_is_told_while_others_are_in_the_organization(
     assert response.status_code == 200, response.text
     refusal = response.json()["refusal"]
     assert refusal is not None and "only organization admin" in refusal
-
-
-async def test_an_account_with_a_cloud_machine_is_not_refused(
-    session_factory: async_sessionmaker[AsyncSession],
-) -> None:
-    _, member = await _people(session_factory)
-    async with session_factory() as session:
-        session.add(
-            CloudMachine(
-                id=uuid.uuid4().hex,
-                owner_id=member,
-                state="ready",
-                active_at=datetime.now(UTC),
-            )
-        )
-        await session.commit()
-    async with _client(
-        _app(session_factory), member, "leaving@example.invalid"
-    ) as client:
-        response = await client.get("/auth/me/deletion")
-    assert response.status_code == 200, response.text
-    # Not refused: the deletion tears the machine down first.
-    assert response.json()["refusal"] is None
 
 
 async def test_the_operators_account_is_refused(

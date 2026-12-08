@@ -461,31 +461,6 @@ class TestTheOnlyOrganizationsAdmins:
 
 
 class TestOnlyTheOperator:
-    @pytest.mark.parametrize("member_role", ["member", "admin"])
-    async def test_everyone_else_is_refused_on_every_route(
-        self, world: World, session_factory, member_role: str
-    ) -> None:
-        await world.install()
-        someone = await _user(session_factory, "someone", member_role=member_role)
-        async with world.harness.client() as client:
-            cookies = cookies_for(someone)
-            answers = [
-                await client.get(APPS, cookies=cookies),
-                await client.put(
-                    f"{APPS}/{GOOGLE}", json=_google_body(), cookies=cookies
-                ),
-                await client.post(f"{APPS}/{GOOGLE}/import", cookies=cookies),
-                await client.post(f"{APPS}/{GOOGLE}/check", cookies=cookies),
-                await client.get(
-                    f"{APPS}/{GOOGLE}/impact",
-                    params={"client_id": "x"},
-                    cookies=cookies,
-                ),
-                await client.delete(f"{APPS}/{GOOGLE}", cookies=cookies),
-            ]
-        assert [answer.status_code for answer in answers] == [403] * 6
-        assert await _rows(session_factory) == []
-
     async def test_the_operator_reads_every_app(self, world: World, operator) -> None:
         await world.install()
         async with world.harness.client() as client:

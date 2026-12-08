@@ -99,19 +99,6 @@ def test_a_box_still_starting_stalls_at_the_threshold(state: str) -> None:
 @pytest.mark.parametrize(
     "values",
     [
-        {"state": "ready"},
-        {"state": "error"},
-        {"desired_state": "stopped"},
-        {"backend": "vm"},
-    ],
-)
-def test_only_a_box_wanted_running_and_still_starting_stalls(values: dict) -> None:
-    assert not start_stalled(_machine(**values), T0 + timedelta(hours=1))  # type: ignore[arg-type]
-
-
-@pytest.mark.parametrize(
-    "values",
-    [
         {},
         {"state": "queued"},
         {"state": "ready"},
