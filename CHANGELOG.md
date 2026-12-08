@@ -455,6 +455,11 @@ version of their own to them without also giving them a release of their own.
   serves the new link.
 
 #### Changed
+- **Adding a device is two short steps.** The dashboard's Add a device dialog
+  first asks for the device's name and description, then shows the one command
+  to paste in a terminal on it, with what it needs in a line. The command for
+  an already installed controller and the bare code sit under **Other ways to
+  enroll**. Switch Console's dialog reads the same.
 - **The license people accept is the Switch AI Service Agreement.** Sign-up
   and the license step now show the agreement published at
   docs.switchagents.ai/legal/terms, word for word without its "Last Updated"
