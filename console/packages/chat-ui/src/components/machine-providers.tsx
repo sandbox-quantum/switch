@@ -83,46 +83,58 @@ export function MachineProvidersTable({
   rows,
   host,
   access,
+  compact = false,
 }: {
   machineName: string;
   rows: MachineProviderRow[];
   host: MachineProvidersHost;
   access: MachineProvidersAccess;
+  /**
+   * For a narrow pane listing several machines: no column for where the
+   * sign-in comes from or when it was checked; both show on hovering the
+   * sign-in instead, so the actions stay in view.
+   */
+  compact?: boolean;
 }) {
   if (rows.length === 0)
     return <p className="text-[13px] text-[var(--fg-dim)]">Not reported yet.</p>;
   return (
-    // Never narrower than its columns need: in a narrow pane it scrolls
-    // sideways rather than wrapping its headings over each other.
-    <div className="overflow-x-auto">
-      <table className="w-full min-w-[820px] table-fixed text-[13px]">
-        <thead>
-          <tr className="text-left text-[12px] whitespace-nowrap text-[var(--fg-dim)]">
-            <th className="w-[19%] truncate pb-2 font-normal">Provider</th>
-            <th className="w-[16%] truncate pb-2 font-normal">Installed</th>
-            <th className="w-[14%] truncate pb-2 font-normal">Sign-in</th>
-            <th className="truncate pb-2 font-normal" title="Where the sign-in comes from">
-              Where the sign-in comes from
-            </th>
-            <th className="w-[12%] truncate pb-2 font-normal">Last checked</th>
-            <th className="w-[230px] pb-2" />
-          </tr>
-        </thead>
-        <tbody>
-          {[...rows.filter((row) => row.installed), ...rows.filter((row) => !row.installed)].map(
-            (row) => (
-              <ProviderRow
-                key={row.provider}
-                machineName={machineName}
-                row={row}
-                host={host}
-                access={access}
-              />
-            )
+    <table className="w-full table-fixed text-[13px]">
+      <thead>
+        <tr className="text-left text-[12px] whitespace-nowrap text-[var(--fg-dim)]">
+          <th className={cn('truncate pb-2 font-normal', compact ? 'w-[28%]' : 'w-[18%]')}>
+            Provider
+          </th>
+          <th className={cn('truncate pb-2 font-normal', compact ? 'w-[26%]' : 'w-[17%]')}>
+            Installed
+          </th>
+          <th className={cn('truncate pb-2 font-normal', compact ? '' : 'w-[15%]')}>Sign-in</th>
+          {!compact && (
+            <>
+              <th className="truncate pb-2 font-normal" title="Where the sign-in comes from">
+                Where the sign-in comes from
+              </th>
+              <th className="w-[13%] truncate pb-2 font-normal">Last checked</th>
+            </>
           )}
-        </tbody>
-      </table>
-    </div>
+          <th className="w-[230px] pb-2" />
+        </tr>
+      </thead>
+      <tbody>
+        {[...rows.filter((row) => row.installed), ...rows.filter((row) => !row.installed)].map(
+          (row) => (
+            <ProviderRow
+              key={row.provider}
+              machineName={machineName}
+              row={row}
+              host={host}
+              access={access}
+              compact={compact}
+            />
+          )
+        )}
+      </tbody>
+    </table>
   );
 }
 
@@ -134,11 +146,13 @@ function ProviderRow({
   row,
   host,
   access,
+  compact,
 }: {
   machineName: string;
   row: MachineProviderRow;
   host: MachineProvidersHost;
   access: MachineProvidersAccess;
+  compact: boolean;
 }) {
   const queryClient = useQueryClient();
   const [operationId, setOperationId] = useState<string | null>(null);
@@ -243,7 +257,22 @@ function ProviderRow({
         >
           {installed ? `Installed${row.version ? ` · v${row.version}` : ''}` : 'Not installed'}
         </td>
-        <td className="py-1.5" title={row.signIn.detail ?? undefined}>
+        <td
+          className="py-1.5"
+          title={
+            [
+              row.signIn.detail,
+              ...(compact
+                ? [
+                    row.source ? `Sign-in: ${row.source}.` : null,
+                    row.checked ? `Last checked ${row.checked.label}.` : null,
+                  ]
+                : []),
+            ]
+              .filter(Boolean)
+              .join('\n') || undefined
+          }
+        >
           {!installed ? (
             <span className="text-[var(--fg-dim)]">—</span>
           ) : checking ? (
@@ -252,12 +281,16 @@ function ProviderRow({
             <TonePill tone={row.signIn.tone} dot={false} label={row.signIn.label} />
           )}
         </td>
-        <td className="truncate py-1.5 text-foreground" title={row.sourceDetail}>
-          {row.source ?? '—'}
-        </td>
-        <td className="truncate py-1.5 text-[var(--fg-dim)]" title={row.checked?.title}>
-          {row.checked?.label ?? '—'}
-        </td>
+        {!compact && (
+          <>
+            <td className="truncate py-1.5 text-foreground" title={row.sourceDetail}>
+              {row.source ?? '—'}
+            </td>
+            <td className="truncate py-1.5 text-[var(--fg-dim)]" title={row.checked?.title}>
+              {row.checked?.label ?? '—'}
+            </td>
+          </>
+        )}
         <td className="py-1.5">
           <div className="flex items-center justify-end gap-1">
             {actionable && row.canGive && (
@@ -316,7 +349,7 @@ function ProviderRow({
       </tr>
       {(failure || giving || waking || stranded) && (
         <tr>
-          <td colSpan={6} className="pb-3">
+          <td colSpan={compact ? 4 : 6} className="pb-3">
             {stranded && (
               <p role="status" className="mb-2 text-xs text-foreground">
                 {machineName} stopped before it checked {name}.{' '}

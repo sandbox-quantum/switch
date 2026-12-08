@@ -66,6 +66,7 @@ function DevicesOn({ serverId, group }: { serverId: string; group: DeviceGroup }
             key={machine.id}
             serverId={serverId}
             machine={machine}
+            compact
             title={
               <span className="flex items-center gap-2">
                 <button

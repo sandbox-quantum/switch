@@ -45,9 +45,12 @@ export function MachineProviders({
   serverId,
   machine,
   title = 'AI providers',
+  compact = false,
 }: {
   serverId: string;
   machine: MachineDetail;
+  /** The table without its source and last-checked columns (`MachineProvidersTable`). */
+  compact?: boolean;
   /** The card's heading: the machine's name where several machines' cards are listed together. */
   title?: React.ReactNode;
 }) {
@@ -67,6 +70,7 @@ export function MachineProviders({
   return (
     <Card title={title}>
       <MachineProvidersTable
+        compact={compact}
         machineName={machine.name}
         access={access}
         rows={machine.providers.map((provider) =>
