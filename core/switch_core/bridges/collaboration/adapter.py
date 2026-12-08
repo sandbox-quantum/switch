@@ -812,6 +812,14 @@ class PlatformAdapter(ABC):
     #: Switch Console pages (`switchdash://open/…`).
     renders_custom_url_schemes: ClassVar[bool] = True
 
+    #: Whether a file an agent sends reaches this platform as a file.
+    #:
+    #: False for an adapter whose `send_attachments` posts a notice naming the
+    #: files instead. Known before anything is sent, so an agent's own send is
+    #: answered with what did not reach the platform (`AgentCore.send_media`)
+    #: rather than reported as delivered.
+    relays_files: ClassVar[bool] = True
+
     #: Whether `find_request_card` can actually search this platform.
     #:
     #: False here because the base `find_request_card` returns `None` for

@@ -892,6 +892,12 @@ class TeamsAdapter(PlatformAdapter):
     # makes the lifecycle say so at startup when it is not.
     renders_custom_url_schemes: ClassVar[bool] = False
 
+    # A bot can send a document only in a personal chat, and only after the
+    # person accepts each file; channels and group chats take files through
+    # Graph, which needs write access to every file in the organisation.
+    # `send_attachments` posts a notice naming the files instead.
+    relays_files: ClassVar[bool] = False
+
     draws_session_activity: ClassVar[bool] = True
 
     # A problem gets its own message. An edit to the status is not something

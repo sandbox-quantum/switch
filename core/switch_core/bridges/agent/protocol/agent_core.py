@@ -2401,6 +2401,11 @@ class AgentCore:
         file Switch Trust cannot read is sent with a notice saying so. When it
         redacted the caption or noted anything, the result also carries
         `trust` (`TrustFeedback.to_result`).
+
+        When the room's platform takes no files from Switch, the result also
+        carries `not_delivered`, one `{platform, reason}` per platform that
+        shows a notice naming the files instead: the agent learns it as it
+        sends, since the bridge relays later and reports to nobody.
         """
         if not files:
             raise ValueError("no attachments provided")
@@ -2486,6 +2491,7 @@ class AgentCore:
             "\n\n".join(p for p in (caption_text, "\n".join(file_notes)) if p) or None
         )
 
+        not_delivered = await self._files_not_delivered(room)
         total = len(files)
         group_id = str(uuid.uuid4()) if total > 1 else None
         posted: list[dict[str, str]] = []
@@ -2566,7 +2572,32 @@ class AgentCore:
         )
         if feedback is not None:
             result["trust"] = feedback.to_result()
+        if not_delivered:
+            result["not_delivered"] = not_delivered
         return result
+
+    async def _files_not_delivered(self, room: RoomDescriptor) -> list[dict[str, str]]:
+        """Where an agent's files posted in `room` will not arrive as files,
+        and why: one `{platform, reason}` for a room whose platform takes none
+        from Switch, and none for an internal-only room or one whose platform
+        relays them."""
+        if room.bridge_id is None:
+            return []
+        async with self.session_factory() as session:
+            bridge = await self.bridge_store.get(session, room.bridge_id)
+        if bridge is None:
+            return []
+        platform = self.collab_lifecycle.file_relay_gap(bridge.type)
+        if platform is None:
+            return []
+        return [
+            {
+                "platform": platform,
+                "reason": f"Switch can't send files to {platform} yet: people "
+                "there see a notice naming each file instead, and the files "
+                "stay in the Switch room.",
+            }
+        ]
 
     async def _can_address(
         self,
