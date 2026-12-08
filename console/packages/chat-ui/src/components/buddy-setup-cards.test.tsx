@@ -26,6 +26,7 @@ function services({
 }): BuddySetupServices {
   return {
     scope: 't1',
+    canConnect: true,
     useBridges: () => ({ data: [DISCORD], isError: false, refetch: async () => undefined }),
     useIdentities: () => ({ identities, error: null, refresh: () => {} }),
     resume: async () => resumed,
@@ -49,6 +50,7 @@ function services({
     stayed: false,
     onStay: () => {},
     bridgeIcon: () => null,
+    platformLabel: (bridgeType) => bridgeType,
     info: null,
     inviteCommand: () => null,
     checklist: () => null,
