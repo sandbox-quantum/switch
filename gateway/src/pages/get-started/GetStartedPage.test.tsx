@@ -1256,7 +1256,7 @@ describe("what Get started reports", () => {
       { name: "onboarding_page", page: "setting_up", path: "cloud" },
       { name: "onboarding_page", page: "welcome_chat", path: "cloud" },
     ]);
-    const base = { name: "buddy_step", path: "cloud", source: "get_started", failure_reason: "none" };
+    const base = { name: "buddy_step", path: "cloud", opened_from: "get_started", failure_reason: "none" };
     expect(steps()).toEqual([
       { ...base, action: "provider_selected", provider: "claude", login_kind: "none" },
       { ...base, action: "start", provider: "claude", login_kind: "setup_token" },
@@ -1279,7 +1279,7 @@ describe("what Get started reports", () => {
           provider: "claude",
           path: "cloud",
           login_kind: "setup_token",
-          source: "get_started",
+          opened_from: "get_started",
           failure_reason: "login_refused",
         }),
       { timeout: 4000 },
@@ -1308,7 +1308,7 @@ describe("what Get started reports", () => {
       provider: "none",
       path: "cloud",
       login_kind: "none",
-      source: "get_started",
+      opened_from: "get_started",
       failure_reason: "none",
     });
   });
@@ -1347,7 +1347,7 @@ describe("opened from a pending switch-buddy entry, with ?start=<provider>", () 
       provider: "claude",
       path: "cloud",
       login_kind: "already_signed_in",
-      source: "pending_entry",
+      opened_from: "pending_entry",
       failure_reason: "none",
     };
     expect(steps()).toEqual([
@@ -1377,7 +1377,7 @@ describe("opened from a pending switch-buddy entry, with ?start=<provider>", () 
 
     setDevice(snapshot({ controller: controller("ok") }));
     await waitFor(() => expect(onboarding.createBuddy).toHaveBeenCalled());
-    expect(steps()[0]).toMatchObject({ action: "start", provider: "claude", source: "pending_entry" });
+    expect(steps()[0]).toMatchObject({ action: "start", provider: "claude", opened_from: "pending_entry" });
   });
 
   it("can be set up another way while the device has not said", async () => {
@@ -1387,7 +1387,7 @@ describe("opened from a pending switch-buddy entry, with ?start=<provider>", () 
     setDevice(snapshot());
     expect(await screen.findByText(PROVIDER_ASK)).toBeTruthy();
     expect(steps()).toContainEqual(
-      expect.objectContaining({ action: "setup_opened", source: "pending_entry" }),
+      expect.objectContaining({ action: "setup_opened", opened_from: "pending_entry" }),
     );
     // Decided once: the device saying so later does not take the page away.
     setDevice(snapshot({ controller: controller("ok") }));
@@ -1402,7 +1402,7 @@ describe("opened from a pending switch-buddy entry, with ?start=<provider>", () 
     expect(screen.queryByRole("status", { name: "Setting up switch-buddy…" })).toBeNull();
     expect(onboarding.createBuddy).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Skip for now" }));
-    expect(steps()).toContainEqual(expect.objectContaining({ action: "skip", source: "pending_entry" }));
+    expect(steps()).toContainEqual(expect.objectContaining({ action: "skip", opened_from: "pending_entry" }));
   });
 
   it("opens the buddy the person already has, without asking", async () => {
@@ -1420,7 +1420,7 @@ describe("opened from a pending switch-buddy entry, with ?start=<provider>", () 
         provider: "none",
         path: "cloud",
         login_kind: "none",
-        source: "pending_entry",
+        opened_from: "pending_entry",
         failure_reason: "none",
       },
     ]);
@@ -1439,7 +1439,7 @@ describe("opened from a pending switch-buddy entry, with ?start=<provider>", () 
     renderPage("/get-started?from=pending");
     expect(await screen.findByText(PROVIDER_ASK)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Skip for now" }));
-    expect(steps()).toContainEqual(expect.objectContaining({ action: "skip", source: "pending_entry" }));
+    expect(steps()).toContainEqual(expect.objectContaining({ action: "skip", opened_from: "pending_entry" }));
   });
 
   it("ignores a provider Switch does not list", async () => {
@@ -1449,7 +1449,7 @@ describe("opened from a pending switch-buddy entry, with ?start=<provider>", () 
     expect(screen.getByRole("button", { name: /Signed in on Switch Cloud/ })).toBeTruthy();
     expect(onboarding.createBuddy).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Skip for now" }));
-    expect(steps()).toContainEqual(expect.objectContaining({ action: "skip", source: "get_started" }));
+    expect(steps()).toContainEqual(expect.objectContaining({ action: "skip", opened_from: "get_started" }));
   });
 
   it("goes on as today, saying why, when the device cannot be read", async () => {
@@ -1471,7 +1471,7 @@ describe("opened from a pending switch-buddy entry, with ?start=<provider>", () 
         expect.objectContaining({ controllerId: "c1", provider: "claude" }),
       ),
     );
-    expect(steps()[0]).toMatchObject({ action: "start", path: "local", source: "pending_entry" });
+    expect(steps()[0]).toMatchObject({ action: "start", path: "local", opened_from: "pending_entry" });
   });
 
   it("has Home, Agents and Chats read the person's agents again once the buddy is made", async () => {
