@@ -1636,8 +1636,10 @@ server, with dynamically registered clients:
 - The entry lists its tools, so the level is each grant's. A Read grant is
   offered the tools that look things up; Read and write adds
   `stripe_api_write` and `send_stripe_feedback`. The Treasury money tools
-  (`send_money`, `transfer_money`, `convert_currency`, `setup_recipient`) and
-  `atlas_company_formation` are on neither list, so no grant is offered them.
+  (`send_money`, `transfer_money`, `convert_currency`, `setup_recipient`),
+  `atlas_company_formation` and `manage_stripe_accounts` are on neither list,
+  so no grant is offered them. A grant made before the entry listed its tools
+  was stored at its connection's level, write, so it keeps Read and write.
 - Not done yet: reading Stripe's 403 back to mark a connection read-only,
   passing Stripe's `error_description` to the agent, and a live-mode policy
   from `livemode`.

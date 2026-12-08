@@ -1234,6 +1234,7 @@ def test_the_shipped_stripe_entry_signs_in_as_its_mcp_server_requires():
         "convert_currency",
         "setup_recipient",
         "atlas_company_formation",
+        "manage_stripe_accounts",
     ):
         assert hidden not in write
     assert "sandbox" in definition.description
