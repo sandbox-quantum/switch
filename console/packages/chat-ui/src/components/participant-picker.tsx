@@ -332,11 +332,13 @@ export function ParticipantPicker({
                     )}
                   >
                     <Mark participant={participant} serverId={serverId} size={22} marks={marks} />
-                    <span className="min-w-0 flex-1 truncate text-foreground">
-                      {participant.name}
-                    </span>
-                    <span className="shrink-0 truncate text-xs text-foreground-muted">
-                      {participant.detail}
+                    <span className="flex min-w-0 flex-1 flex-col">
+                      <span className="truncate text-foreground">{participant.name}</span>
+                      {participant.detail !== '' && (
+                        <span className="truncate text-xs text-foreground-muted">
+                          {participant.detail}
+                        </span>
+                      )}
                     </span>
                   </div>
                 ))
