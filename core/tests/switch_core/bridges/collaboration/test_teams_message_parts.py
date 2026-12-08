@@ -25,12 +25,14 @@ from switch_core.bridges.collaboration.adapter import (
     PlatformRefused,
     PlatformThrottled,
 )
+from switch_core.bridges.collaboration.chunking import split_markdown
 from switch_core.bridges.collaboration.teams import adapter as teams_adapter
 from switch_core.bridges.collaboration.teams.adapter import (
     TeamsAdapter,
     TeamsConnectionConfig,
     TeamsStillThrottled,
 )
+from switch_core.bridges.collaboration.teams.cards import carry_table_headers
 from switch_core.bridges.collaboration.teams.connector import (
     ACTIVITY_SIZE_LIMIT,
     ActivityTooLarge,
@@ -497,3 +499,27 @@ def test_a_card_teams_refuses_says_why_for_the_room() -> None:
         )
 
     assert str(raised.value) == "Teams refused the card (400 BadArgument)."
+
+
+def test_a_table_split_across_parts_is_a_table_in_every_part() -> None:
+    rows = "\n".join(f"| a{n} | b{n} |" for n in range(1200))
+    parts = carry_table_headers(
+        split_markdown(f"Intro\n\n| A | B |\n| --- | --- |\n{rows}\n\nAfter", 7000)
+    )
+
+    assert len(parts) > 1
+    for part in parts[1:]:
+        if part.lstrip().startswith("|"):
+            assert part.startswith("| A | B |\n| --- | --- |\n")
+    assert parts[-1].rstrip().endswith("After")
+
+
+def test_a_table_inside_a_fence_is_not_given_a_header() -> None:
+    rows = "\n".join(f"| a{n} | b{n} |" for n in range(1200))
+    parts = carry_table_headers(
+        split_markdown(f"```\n| A | B |\n| --- | --- |\n{rows}\n```", 7000)
+    )
+
+    assert len(parts) > 1
+    for part in parts[1:]:
+        assert not part.startswith("| A | B |")

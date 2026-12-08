@@ -399,6 +399,48 @@ def _prose_pieces(prose: str) -> list[list[str] | _Drawn]:
     return pieces
 
 
+def carry_table_headers(parts: list[str]) -> list[str]:
+    """`parts` of one message, each part that carries on a table the part
+    before it left open given that table's header and its row of hyphens
+    again, so it is drawn as a table rather than as its rows' raw pipes.
+
+    `split_markdown` cuts on lines and reopens a fence it cut through, but
+    knows nothing of tables, and a table is only read as one under its header
+    (`_alignment`). A table inside a fence is code, and is left alone."""
+    carried: list[str] = []
+    open_table: tuple[str, str] | None = None
+    for part in parts:
+        lines = part.split("\n")
+        if open_table is not None and "|" in lines[0] and _alignment(lines[0]) is None:
+            part = "\n".join([*open_table, part])
+        carried.append(part)
+        open_table = _table_open_at_end(part)
+    return carried
+
+
+def _table_open_at_end(part: str) -> tuple[str, str] | None:
+    """The header and hyphen row of the table `part` ends inside, if any."""
+    segments = split_fenced_code(part)
+    last = segments[-1] if segments else ""
+    if isinstance(last, FencedCode):
+        return None
+    lines = last.split("\n")
+    at = 0
+    while at + 1 < len(lines):
+        header, under = lines[at], lines[at + 1]
+        widths = _alignment(under) if "|" in header else None
+        if widths is None or len(widths) != len(_cells(header)):
+            at += 1
+            continue
+        end = at + 2
+        while end < len(lines) and "|" in lines[end] and lines[end].strip():
+            end += 1
+        if end == len(lines):
+            return header, under
+        at = end
+    return None
+
+
 def _cells(row: str) -> list[str]:
     """A table row's cells, without the pipes at either end of the row."""
     row = row.strip()

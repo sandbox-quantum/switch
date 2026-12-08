@@ -39,13 +39,18 @@ def _run(coro: Any) -> Any:
 
 class _Connector:
     def __init__(
-        self, *, refuse_targeted: bool = False, throttle_targeted: int = 0
+        self,
+        *,
+        refuse_targeted: bool = False,
+        throttle_targeted: int = 0,
+        throttle_public: int = 0,
     ) -> None:
         self.new_posts: list[tuple[str, dict[str, Any]]] = []
         self.replies: list[tuple[str, dict[str, Any]]] = []
         self.targeted: list[tuple[str, dict[str, Any]]] = []
         self._refuse_targeted = refuse_targeted
         self._throttle_targeted = throttle_targeted
+        self._throttle_public = throttle_public
 
     async def create_channel_thread(
         self,
@@ -55,6 +60,9 @@ class _Connector:
         tenant_id: str,
         activity: dict[str, Any],
     ) -> tuple[str, str]:
+        if self._throttle_public:
+            self._throttle_public -= 1
+            raise BotConnectorThrottled("slow down", status=429, retry_after=0.5)
         self.new_posts.append((channel_id, activity))
         return f"{channel_id};messageid=new", "post-new"
 
@@ -361,3 +369,35 @@ def test_a_throttled_private_answer_is_retried_privately(monkeypatch: Any) -> No
     assert connector.new_posts == [] and connector.replies == []
     [(_, activity)] = connector.targeted
     assert "Available commands" in activity["text"]
+
+
+def test_a_refused_private_answer_with_a_mention_goes_out_once_after_a_throttle(
+    monkeypatch: Any,
+) -> None:
+    """The public answer and the line naming who asked are one post, so the
+    retry after a 429 cannot leave the line twice, the first with nothing
+    under it."""
+
+    async def no_wait(delay: float) -> None:
+        return None
+
+    monkeypatch.setattr(teams_adapter.asyncio, "sleep", no_wait)
+    adapter, connector, _ = _adapter(
+        _Connector(refuse_targeted=True, throttle_public=1)
+    )
+    adapter._mention_targets["grace"] = "aad-2"
+    _run(adapter._dispatch_activity(_channel_activity("530", "help", targeted=True)))
+
+    _run(
+        adapter.admin_message(
+            _CHANNEL,
+            "Ask @grace about it",
+            "530",
+            message_type=AdminMessageType.COMMAND_RESULT,
+        )
+    )
+
+    [(_, public)] = connector.new_posts
+    assert public["text"].startswith("For Ada Lovelace, who used")
+    assert "Ask" in public["text"]
+    assert public["entities"]

@@ -93,6 +93,7 @@ from switch_core.bridges.collaboration.teams.cards import (
     agent_message_card,
     answer_actions,
     card_attachment,
+    carry_table_headers,
     fit_card,
     interrupt_action,
     notice_card,
@@ -2682,26 +2683,38 @@ class TeamsAdapter(PlatformAdapter):
                 else " asked privately"
             )
             line = f"For {request.sender_name}, who{asked}:"
-            if set(activity) == {"type", "text"}:
-                return await self._relay(
-                    connector,
-                    request.channel_id,
-                    request.root_id,
-                    {**activity, "text": f"{line}\n\n{activity['text']}"},
-                )
-            line_id = await self._relay(
+            # One post, so a retry of it (a 429 waited out by the caller)
+            # never repeats a line that already went.
+            return await self._relay(
                 connector,
                 request.channel_id,
                 request.root_id,
-                await self._admin_activity(self.translate_outbound(line)),
-            )
-            return await self._relay(
-                connector, request.channel_id, request.root_id or line_id, activity
+                self._with_preamble(activity, line),
             )
         self._sent[msg_id] = (request.service_url, request.conversation_id)
         if tell_room is not None:
             await self._tell_room(connector, request, tell_room)
         return msg_id
+
+    def _with_preamble(self, activity: dict[str, Any], line: str) -> dict[str, Any]:
+        """`activity` with `line` above what it says: in its text, or as the
+        first block of its card."""
+        attachments = activity.get("attachments")
+        if not attachments:
+            text = self.translate_outbound(line)
+            return {**activity, "text": f"{text}\n\n{activity.get('text', '')}"}
+        card = attachments[0]["content"]
+        heading = {"type": "TextBlock", "text": self._card_text(line), "wrap": True}
+        return {
+            **activity,
+            "attachments": [
+                {
+                    **attachments[0],
+                    "content": {**card, "body": [heading, *card.get("body", [])]},
+                },
+                *attachments[1:],
+            ],
+        }
 
     async def _tell_room(
         self,
@@ -2749,7 +2762,7 @@ class TeamsAdapter(PlatformAdapter):
         told how much of the message it has, and `MessagePartlySent` is raised
         so the parts already there are not posted again.
         """
-        pending = split_markdown(text, _PART_CHARS)
+        pending = carry_table_headers(split_markdown(text, _PART_CHARS))
         first_ref: str | None = None
         rest_root = thread_root_id
         further: list[str] = []
@@ -2806,7 +2819,9 @@ class TeamsAdapter(PlatformAdapter):
 
     @staticmethod
     def _split_smaller(part: str) -> list[str]:
-        return split_markdown(part, max(_PART_CHARS_FLOOR, len(part) // 2))
+        return carry_table_headers(
+            split_markdown(part, max(_PART_CHARS_FLOOR, len(part) // 2))
+        )
 
     async def _say_partly_sent(
         self,
