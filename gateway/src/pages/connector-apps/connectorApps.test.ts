@@ -674,6 +674,35 @@ describe("Asana", () => {
   });
 });
 
+describe("Snowflake's app", () => {
+  const SNOWFLAKE = app({
+    slug: "snowflake",
+    name: "Snowflake",
+    redirect_uri: "https://switch.example.test/gateway/service-connections/snowflake/flows/callback",
+  });
+
+  it("is a security integration with Switch's callback, and then its client's values", () => {
+    const steps = setupInstructions(SNOWFLAKE, "internal", "https://switch.example.test");
+    expect(steps).toHaveLength(4);
+    expect(steps[1]!.copy[0]).toContain(
+      "OAUTH_REDIRECT_URI = 'https://switch.example.test/gateway/service-connections/snowflake/flows/callback'",
+    );
+    expect(steps[1]!.copy[0]).toContain("OAUTH_USE_SECONDARY_ROLES = NONE");
+    expect(steps[2]!.copy).toEqual(["SELECT SYSTEM$SHOW_OAUTH_CLIENT_SECRETS('SWITCH');"]);
+    expect(steps[1]!.copy[0]).not.toContain("OAUTH_ALLOW_NON_TLS_REDIRECT_URI");
+  });
+
+  it("allows an http callback, which Snowflake refuses otherwise", () => {
+    const local = app({
+      slug: "snowflake",
+      name: "Snowflake",
+      redirect_uri: "http://localhost:8000/gateway/service-connections/snowflake/flows/callback",
+    });
+    const steps = setupInstructions(local, "internal", "http://localhost:8000");
+    expect(steps[1]!.copy[0]).toContain("OAUTH_ALLOW_NON_TLS_REDIRECT_URI = TRUE");
+  });
+});
+
 describe("one-click GitHub setup", () => {
   it("names the App after the server it belongs to, within GitHub's limit", () => {
     expect(githubAppName("https://switch.example.com", null, "a1b2c3")).toBe("Switch (switch.example.com)");

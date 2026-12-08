@@ -199,6 +199,9 @@ SCOPES_CHANGED = "scopes_changed"
 # Why a connection needs reconnecting: it was made before its service asked
 # for a choice it now needs (a site), so nothing says where to use it.
 CHOICES_MISSING = "choices_missing"
+# Why a connection needs reconnecting: the app it signs in through now pins
+# another value (another Snowflake account or MCP server) than it was made for.
+CHOICES_CHANGED = "choices_changed"
 
 
 # Why a service can't be used on this server, for a client to act on; the
@@ -299,6 +302,19 @@ def _client_replaced(
     )
 
 
+def _pins_changed(
+    connection: ServiceConnection, adapter: ServiceAdapter | None
+) -> bool:
+    """Whether the app `adapter` signs in through pins a choice to another
+    value than `connection` was made with, so it must reconnect."""
+    if not isinstance(adapter, OAuthAdapter):
+        return False
+    return any(
+        connection.choices.get(name) != value
+        for name, value in adapter.pinned_choices.items()
+    )
+
+
 def _signed_in_again(
     previous: ServiceConnection | None,
     account_id: str,
@@ -394,6 +410,11 @@ class ServiceStanding:
         longer has, so it must be connected again with a pasted credential."""
         return _sign_in_gone(connection, self.adapter)
 
+    def pins_changed(self, connection: ServiceConnection) -> bool:
+        """Whether this workspace's app now pins a choice to another value
+        than `connection` was made with, so it must reconnect."""
+        return _pins_changed(connection, self.adapter)
+
 
 @dataclass(frozen=True)
 class SignIn:
@@ -472,6 +493,10 @@ def _through_replaced_client(name: str) -> str:
 
 def _through_withdrawn_method(name: str) -> str:
     return f"{name} was connected in a way Switch no longer offers."
+
+
+def _made_for_other_pins(name: str) -> str:
+    return f"{name} was connected for another account or server than its app now uses."
 
 
 def _connected_before_choices(name: str, missing: list[str]) -> str:
@@ -1213,6 +1238,8 @@ class ServiceBroker:
         standing = await self.standing(session, service)
         if standing.sign_in_gone(connection):
             raise _reconnect(name, _through_missing_app(name), "agent")
+        if standing.pins_changed(connection):
+            raise _reconnect(name, _made_for_other_pins(name), "agent")
         refusal = self._method_refusal(entry.definition, connection.method)
         if refusal is not None:
             raise ServiceError(403, FORBIDDEN, refusal, retryable=False)
@@ -1736,6 +1763,8 @@ class ServiceBroker:
                 raise await self._replaced_client(session, owner_id, service)
             if _sign_in_gone(connection, adapter):
                 raise _MustReconnect(_through_missing_app(name))
+            if _pins_changed(connection, adapter):
+                raise _MustReconnect(_made_for_other_pins(name))
             if self.method_withdrawn(connection):
                 raise _MustReconnect(_through_withdrawn_method(name))
             missing = self._choices_refusal(connection)
@@ -2124,9 +2153,16 @@ class ServiceBroker:
             or self._method_refusal(definition, connection.method) is not None
         ):
             return None
+        pinned = (
+            await self._pinned_choices(session, grant.service)
+            if oauth.pinned_names()
+            else {}
+        )
         try:
             return (
-                oauth.checked_choices(dict(connection.choices)),
+                oauth.checked_choices(
+                    dict(connection.choices), definition.checked_pins(pinned)
+                ),
                 definition.auth.paste_method(connection.method),
             )
         except ChoicesError as error:
@@ -2138,6 +2174,14 @@ class ServiceBroker:
                 error,
             )
             return None
+
+    async def _pinned_choices(
+        self, session: AsyncSession, service: str
+    ) -> dict[str, str]:
+        """The choices the app `service` signs in through in the bound
+        workspace pins; none where no app is set up."""
+        adapter = (await self._choose(session, service)).adapter
+        return adapter.pinned_choices if isinstance(adapter, OAuthAdapter) else {}
 
     async def standing(self, session: AsyncSession, service: str) -> ServiceStanding:
         """What `service` is in the bound workspace, read once, so every
@@ -2177,7 +2221,7 @@ class ServiceBroker:
         "needs_reauthorization". One made through a client its
         service no longer uses, in a way its service no longer offers, granted
         other scopes than this server now asks for, before its service asked
-        for a choice it now needs, or with a pasted credential this server no
+        for a choice it now needs, for another value than its app now pins, or with a pasted credential this server no
         longer takes, needs reconnecting before anyone uses it and finds out,
         though its row stays active."""
         if connection is None:
@@ -2185,6 +2229,7 @@ class ServiceBroker:
         if connection.status == "active" and (
             standing.client_replaced(connection)
             or standing.sign_in_gone(connection)
+            or standing.pins_changed(connection)
             or self.method_withdrawn(connection)
             or self.scopes_changed(connection)
             or self._choices_refusal(connection) is not None
@@ -2252,6 +2297,11 @@ class ServiceBroker:
             missing = self._choices_refusal(connection)
             if missing is not None:
                 return CHOICES_MISSING, f"{missing} Connect it again."
+            if standing.pins_changed(connection):
+                return (
+                    CHOICES_CHANGED,
+                    f"{_made_for_other_pins(name)} Connect it again.",
+                )
             refusal = self._connection_refusal(connection)
             if refusal is not None:
                 return METHOD_NOT_OFFERED, refusal
@@ -3468,7 +3518,14 @@ class ServiceBroker:
             raise ServiceError(503, INTERNAL, reason, retryable=False)
         try:
             if oauth is not None:
-                picked = oauth.checked_choices(choices)
+                picked = oauth.checked_choices(
+                    choices,
+                    definition.checked_pins(
+                        adapter.pinned_choices
+                        if isinstance(adapter, OAuthAdapter)
+                        else {}
+                    ),
+                )
             elif choices:
                 raise ChoicesError(f"{definition.name} takes no choices.")
             else:

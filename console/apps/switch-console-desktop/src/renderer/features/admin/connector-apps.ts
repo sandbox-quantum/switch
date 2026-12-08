@@ -73,6 +73,7 @@ const BIGQUERY = 'bigquery';
 const GITLAB = 'gitlab';
 const SALESFORCE = 'salesforce';
 const ASANA = 'asana';
+const SNOWFLAKE = 'snowflake';
 
 export function vendorName(app: Pick<ConnectorApp, 'slug' | 'kind' | 'name'>): string {
   if (app.kind === 'github_app') return 'GitHub';
@@ -236,6 +237,16 @@ export function configuredSentence(app: ConnectorApp): string {
   return from;
 }
 
+/** Whether `value` is one `field` takes, as Core checks it: its pattern, in full. */
+export function fitsChoice(field: ConnectorApp['choice_fields'][number], value: string): boolean {
+  try {
+    return new RegExp(`^(?:${field.pattern})$`).test(value);
+  } catch {
+    // A pattern this renderer can't read: Core still checks the value.
+    return value !== '';
+  }
+}
+
 export function secretFields(app: Pick<ConnectorApp, 'kind'>): SecretField[] {
   const secret: SecretField = { name: 'client_secret', label: 'Client secret', file: false };
   return app.kind === 'github_app'
@@ -383,6 +394,25 @@ export function salesforceSetupBase(address: string): string | null {
 
 function salesforceLink(base: string | null, label: string, page: string): Instruction['link'] {
   return base === null ? null : { label, href: `${base}/lightning/setup/${page}` };
+}
+
+const SNOWFLAKE_MCP_DOCS =
+  'https://docs.snowflake.com/en/user-guide/snowflake-cortex/cortex-agents-mcp';
+
+/** The security integration Snowflake's administrator creates for Switch. */
+export function snowflakeIntegration(redirect: string | null): string {
+  return [
+    'CREATE SECURITY INTEGRATION SWITCH',
+    '  TYPE = OAUTH ENABLED = TRUE',
+    `  OAUTH_CLIENT = CUSTOM OAUTH_CLIENT_TYPE = 'CONFIDENTIAL'`,
+    `  OAUTH_REDIRECT_URI = '${redirect ?? `<Switch's callback URL>`}'`,
+    // Snowflake refuses an http redirect unless the integration allows it,
+    // as a local server's is.
+    ...(redirect?.startsWith('http://') ? ['  OAUTH_ALLOW_NON_TLS_REDIRECT_URI = TRUE'] : []),
+    '  OAUTH_ISSUE_REFRESH_TOKENS = TRUE',
+    '  OAUTH_USE_SECONDARY_ROLES = NONE',
+    `  ALLOWED_ROLES_LIST = ('<role>');`,
+  ].join('\n');
 }
 
 /** Step 1 of setting up: creating the app at the vendor, one page at a time. */
@@ -572,6 +602,37 @@ export function setupInstructions(
       },
       {
         text: 'Fill in its support email, privacy policy URL and terms of service URL. Until all three are set, Airtable lets only the owner connect.',
+        copy: [],
+        link: null,
+        items: [],
+        fields: [],
+      },
+    ];
+  if (app.slug === SNOWFLAKE)
+    return [
+      {
+        text: 'In Snowflake, as an account administrator, create the MCP server (CREATE MCP SERVER) and a role with USAGE on it, on a warehouse and on only the objects its tools need. Make it the default role of the people who will connect.',
+        copy: [],
+        link: { label: `Open Snowflake's guide`, href: SNOWFLAKE_MCP_DOCS },
+        items: [],
+        fields: [],
+      },
+      {
+        text: 'Create a security integration for Switch, putting that role in ALLOWED_ROLES_LIST:',
+        copy: [snowflakeIntegration(app.redirect_uri)],
+        link: null,
+        items: [],
+        fields: [],
+      },
+      {
+        text: 'Copy its client ID and client secret (OAUTH_CLIENT_ID and OAUTH_CLIENT_SECRET) from:',
+        copy: ["SELECT SYSTEM$SHOW_OAUTH_CLIENT_SECRETS('SWITCH');"],
+        link: null,
+        items: [],
+        fields: [],
+      },
+      {
+        text: 'Next, enter them with the account identifier from your account URL, and the database, schema and name of the MCP server.',
         copy: [],
         link: null,
         items: [],
@@ -866,6 +927,10 @@ export function appDetails(
         ? row(detailLabel(name), value, false, `https://github.com/apps/${value}`)
         : row(detailLabel(name), value)
     );
+  }
+  for (const field of app.choice_fields) {
+    const value = app.choices[field.name];
+    if (value) credentials.push(row(field.label, value, true));
   }
   for (const [name, secret] of Object.entries(app.secrets)) {
     const label = detailLabel(name);

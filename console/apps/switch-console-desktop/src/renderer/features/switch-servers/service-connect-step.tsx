@@ -399,6 +399,15 @@ function SignInChoicePickers({
   return (fields ?? []).map((field) => {
     const id = `service-sign-in-${service}-${field.name}`;
     const value = picked[field.name] ?? '';
+    if (field.pinned) {
+      return (
+        <div key={field.name} className="space-y-1">
+          <p className="text-sm font-medium">{field.label}</p>
+          <p className="text-sm">{value || field.choices?.[0]}</p>
+          {field.help && <p className="text-xs text-foreground-muted">{field.help}</p>}
+        </div>
+      );
+    }
     return (
       <div key={field.name} className="space-y-1">
         <label htmlFor={id} className="block text-sm font-medium">

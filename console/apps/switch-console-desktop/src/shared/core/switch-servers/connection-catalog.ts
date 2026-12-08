@@ -8,6 +8,8 @@ export const serviceKeyFieldSchema = z.object({
   secret: z.boolean(),
   help: z.string().nullable(),
   choices: z.array(z.string()).nullable(),
+  /** On a sign-in choice: the app pins it, so `choices` holds its one value. */
+  pinned: z.boolean().optional(),
 });
 export type ServiceKeyField = z.infer<typeof serviceKeyFieldSchema>;
 

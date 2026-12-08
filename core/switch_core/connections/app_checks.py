@@ -56,6 +56,7 @@ from switch_core.connections.adapters.oauth import (
 from switch_core.connections.app_credentials import AppSpec, AppValues
 from switch_core.connections.loader import (
     AccessLevel,
+    ChoicesError,
     ConnectionDefinition,
     OAuthClient,
 )
@@ -68,7 +69,7 @@ PLACEHOLDER_CODE = "switch-connector-app-check"
 # Airtable asks for a verifier before it looks at the client.
 PLACEHOLDER_VERIFIER = "switch-connector-app-check-" + "0" * 32
 
-Field = Literal["client_id", "client_secret", "private_key"]
+Field = Literal["client_id", "client_secret", "private_key", "choices"]
 
 # The two levels the catalog asks of a GitHub App permission, as the App's
 # settings page words them.
@@ -340,10 +341,12 @@ async def check_github_app(
 
 
 def _checked_only_at(oauth: OAuthClient, choices: dict[str, str]) -> str | None:
-    """Where a check that passed asked, for an entry with choices."""
-    if not choices:
+    """Where a check that passed asked, for an entry with choices to pick
+    from; the app's pinned ones are the only ones it is used at."""
+    listed = [field for field in oauth.choices if field.pattern is None]
+    if not listed:
         return None
-    asked = ", ".join(f"{field.label} {choices[field.name]}" for field in oauth.choices)
+    asked = ", ".join(f"{field.label} {choices[field.name]}" for field in listed)
     return f"Checked at {asked} only: confirm the client works at the others."
 
 
@@ -356,12 +359,28 @@ async def check_oauth_client(
     name = definition.name
     oauth = definition.auth.oauth
     assert oauth is not None
+    pins = values.settings.get("choices", {})
+    try:
+        if not isinstance(pins, dict):
+            raise ChoicesError(
+                f"{name}'s saved settings are not in the form Switch uses."
+            )
+        pinned = definition.checked_pins(pins)
+    except ChoicesError as refused:
+        return CheckResult(
+            [Check("choices", False, str(refused), "choices", None)], settings={}
+        )
+    # Kept with the app: the account it was made in, which its people sign in to.
+    kept: dict[str, Any] = {"choices": pinned} if pinned else {}
     client = OAuthClientCredentials(
-        values.client_id, values.secrets["client_secret"], authentication=None
+        values.client_id,
+        values.secrets["client_secret"],
+        authentication=None,
+        pinned_choices=pinned,
     )
-    # Asked at the first of each choice's list: the vendor at every one would
-    # be a request per site.
-    choices = oauth.first_choices()
+    # Asked at the first of each listed choice's list, and at the pinned
+    # ones: the vendor at every site would be a request per site.
+    choices = oauth.first_choices(pinned)
     try:
         endpoints = await OAuthAdapter(
             definition, StaticClient(client), http
@@ -419,7 +438,7 @@ async def check_oauth_client(
                     or None,
                 )
             ],
-            settings={},
+            settings=kept,
         )
     if error == "redirect_uri_mismatch":
         return CheckResult(
@@ -433,7 +452,7 @@ async def check_oauth_client(
                     None,
                 )
             ],
-            settings={},
+            settings=kept,
         )
     if error in ("invalid_client", "invalid_client_id", "unauthorized_client"):
         return CheckResult(
@@ -447,7 +466,7 @@ async def check_oauth_client(
                     None,
                 )
             ],
-            settings={},
+            settings=kept,
         )
     return CheckResult(
         [
@@ -460,7 +479,7 @@ async def check_oauth_client(
                 None,
             )
         ],
-        settings={},
+        settings=kept,
     )
 
 

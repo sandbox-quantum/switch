@@ -164,7 +164,9 @@ def _adapter(http, arguments: dict[str, str] | None = None):
     return OAuthAdapter(
         ConnectionDefinition.model_validate(entry),
         StaticClient(
-            OAuthClientCredentials("example-client", None, authentication=None)
+            OAuthClientCredentials(
+                "example-client", None, authentication=None, pinned_choices={}
+            )
         ),
         http,
     )
@@ -391,7 +393,9 @@ async def test_existing_rest_identity_keeps_its_get_and_account_mapping():
         adapter = OAuthAdapter(
             ConnectionDefinition.model_validate(entry),
             StaticClient(
-                OAuthClientCredentials("example-client", None, authentication=None)
+                OAuthClientCredentials(
+                    "example-client", None, authentication=None, pinned_choices={}
+                )
             ),
             http,
         )

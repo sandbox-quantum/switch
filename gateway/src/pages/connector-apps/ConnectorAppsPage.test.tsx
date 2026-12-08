@@ -255,6 +255,44 @@ describe("ConnectorAppsPage", () => {
     expect(card("airtable").getByText(/Have someone else connect once to confirm\./)).toBeTruthy();
   });
 
+  it("asks for the account an app pins, held to its form, and saves it with the app", async () => {
+    const pinned = {
+      ...NONE_GOOGLE,
+      slug: "example",
+      name: "Example",
+      redirect_uri: "https://switch.example.test/gateway/service-connections/example/flows/callback",
+      redirect_uris: ["https://switch.example.test/gateway/service-connections/example/flows/callback"],
+      choice_fields: [
+        { name: "account", label: "Account", help: "As in your account's URL.", pattern: "[a-z0-9]+(-[a-z0-9]+)+" },
+      ],
+      choices: {},
+    };
+    const calls = serve(listOf(pinned), {
+      "PUT /gateway/connector-apps/example": [200, { ...pinned, source: "saved", checks: [] }],
+    });
+    render(<ConnectorAppsPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "Set up Example" }));
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    fireEvent.change(screen.getByLabelText("Client ID"), { target: { value: "example-client-id" } });
+    fireEvent.change(screen.getByLabelText("Client secret"), { target: { value: "example-secret" } });
+    const save = screen.getByRole("button", { name: "Check and save" }) as HTMLButtonElement;
+    expect(save.disabled).toBe(true);
+    const account = screen.getByLabelText("Account");
+    fireEvent.change(account, { target: { value: "evil.example.test" } });
+    expect(screen.getByText("Account is not in the form Example uses.")).toBeTruthy();
+    expect(save.disabled).toBe(true);
+    fireEvent.change(account, { target: { value: "acme-xy123" } });
+    expect(save.disabled).toBe(false);
+    fireEvent.click(save);
+    await waitFor(() => expect(calls.some((c) => c.method === "PUT")).toBe(true));
+    expect(calls.find((c) => c.method === "PUT")?.body).toEqual({
+      client_id: "example-client-id",
+      client_secret: "example-secret",
+      replace: false,
+      choices: { account: "acme-xy123" },
+    });
+  });
+
   it("shows what a passing check could not see as a note", async () => {
     serve(listOf(app()), {
       "POST /gateway/connector-apps/google-workspace/check": [

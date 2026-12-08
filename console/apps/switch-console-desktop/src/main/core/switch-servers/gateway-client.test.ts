@@ -237,6 +237,8 @@ const CONNECTOR_APP = {
   connected_members: 3,
   workspaces: 1,
   stale_connections: 0,
+  choice_fields: [],
+  choices: {},
 };
 
 describe('gatewayFetch proactive session renewal', () => {
@@ -2106,12 +2108,12 @@ describe('GitHub connection transport', () => {
     fetchMock.mockResolvedValueOnce(
       new Response(JSON.stringify({ connected_members: 4, workspaces: 2 }))
     );
-    expect(await fetchConnectorAppImpact(SERVER, 'google-workspace', 'a b')).toEqual({
+    expect(await fetchConnectorAppImpact(SERVER, 'google-workspace', 'a b', false)).toEqual({
       connected_members: 4,
       workspaces: 2,
     });
     expect((fetchMock.mock.calls.at(-1) as unknown as [string])[0]).toBe(
-      'https://switch.example.com/gateway/connector-apps/google-workspace/impact?client_id=a+b'
+      'https://switch.example.com/gateway/connector-apps/google-workspace/impact?client_id=a+b&new_pins=false'
     );
 
     fetchMock.mockResolvedValueOnce(

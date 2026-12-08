@@ -553,6 +553,8 @@ function connectorApp(overrides: Partial<ConnectorApp>): ConnectorApp {
     client_id: 'example-client-id',
     saved_client_id: 'example-client-id',
     fields: {},
+    choice_fields: [],
+    choices: {},
     secrets: { client_secret: { set: true, last4: 'ab12' } },
     saved_ignored: false,
     unreadable: false,

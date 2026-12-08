@@ -32,6 +32,7 @@ import {
   asksForOrgAddress,
   asksWhoConnects,
   confirmBeforeCheck,
+  fitsChoice,
   createStepTitle,
   menuLabel,
   moveChecklist,
@@ -250,6 +251,7 @@ export function ConnectorAppSetupDialog({
     mode === 'enter_again' ? (app.saved_client_id ?? '') : ''
   );
   const [secrets, setSecrets] = useState<Record<string, string>>({});
+  const [choices, setChoices] = useState<Record<string, string>>(app.choices);
   const [refusal, setRefusal] = useState<Refusal | null>(null);
   const [busy, setBusy] = useState(false);
   const [impact, setImpact] = useState<ConnectorAppImpact | null>(null);
@@ -262,11 +264,21 @@ export function ConnectorAppSetupDialog({
   const fields = secretFields(app);
   const id = clientId.trim();
   const confirmation = confirmBeforeCheck(app);
+  const pinned = Object.fromEntries(
+    app.choice_fields.map((field) => [field.name, (choices[field.name] ?? '').trim()])
+  );
   const complete =
     id !== '' &&
     fields.every((field) => (secrets[field.name] ?? '') !== '') &&
+    app.choice_fields.every((field) => fitsChoice(field, pinned[field.name] ?? '')) &&
     (confirmation === null || confirmed);
   const replacing = app.saved_client_id !== null && id !== app.saved_client_id;
+  // Another pinned account or server ends every connection made for the saved one.
+  const pinsChanged = app.choice_fields.some((field) => {
+    const saved = app.choices[field.name] ?? '';
+    return saved !== '' && saved !== pinned[field.name];
+  });
+  const movesPeople = mode === 'switch' || pinsChanged;
   const index = steps.indexOf(step);
   const stepName = {
     warning: 'Before you switch',
@@ -278,17 +290,23 @@ export function ConnectorAppSetupDialog({
     setBusy(true);
     setRefusal(null);
     try {
-      if (mode === 'switch' && impact === null) {
+      if (movesPeople && impact === null) {
         setImpact(
           await rpc.switchServers.getConnectorAppImpact({
             serverId,
             service: app.slug,
             clientId: id,
+            newPins: pinsChanged,
           })
         );
         return;
       }
-      const refused = await save({ client_id: id, ...secrets, replace: mode === 'switch' });
+      const refused = await save({
+        client_id: id,
+        ...secrets,
+        replace: movesPeople,
+        ...(app.choice_fields.length > 0 ? { choices: pinned } : {}),
+      });
       if (refused) setRefusal(refused);
       else onSuccess(`${app.name} is ready.`);
     } catch (cause) {
@@ -432,6 +450,34 @@ export function ConnectorAppSetupDialog({
 
         {step === 'values' && (
           <div className="space-y-3">
+            {app.choice_fields.map((field) => {
+              const value = choices[field.name] ?? '';
+              const wrong = value.trim() !== '' && !fitsChoice(field, value.trim());
+              return (
+                <div key={field.name} className="space-y-1">
+                  <FieldLabel htmlFor={`connector-app-choice-${field.name}`}>
+                    {field.label}
+                  </FieldLabel>
+                  <Input
+                    id={`connector-app-choice-${field.name}`}
+                    autoComplete="off"
+                    spellCheck={false}
+                    disabled={busy}
+                    aria-invalid={wrong || refusal?.field === 'choices' || undefined}
+                    value={value}
+                    onChange={(event) => {
+                      setChoices((current) => ({ ...current, [field.name]: event.target.value }));
+                      setRefusal(null);
+                    }}
+                  />
+                  <p
+                    className={wrong ? 'text-xs text-destructive' : 'text-xs text-foreground-muted'}
+                  >
+                    {wrong ? `${field.label} is not in the form ${app.name} uses.` : field.help}
+                  </p>
+                </div>
+              );
+            })}
             <div className="space-y-1">
               <FieldLabel htmlFor="connector-app-client_id">Client ID</FieldLabel>
               <Input
@@ -517,16 +563,18 @@ export function ConnectorAppSetupDialog({
           </Button>
         ) : (
           <Button
-            variant={mode === 'switch' && impact ? 'destructive' : 'default'}
+            variant={movesPeople && impact ? 'destructive' : 'default'}
             disabled={!complete || busy || (mode === 'enter_again' && replacing)}
             onClick={() => void submit()}
           >
             {busy && <Spinner />}
             {busy
               ? 'Checking…'
-              : mode === 'switch'
+              : movesPeople
                 ? impact
-                  ? 'Switch app'
+                  ? mode === 'switch'
+                    ? 'Switch app'
+                    : 'Check and save'
                   : 'Check who reconnects'
                 : 'Check and save'}
           </Button>
