@@ -1,0 +1,333 @@
+Switch AI Service Agreement
+
+Last Updated: December 7, 2026
+
+PLEASE READ THIS SERVICE AGREEMENT (COLLECTIVELY, INCLUDING ANY APPLICABLE ORDER FORM (AS DEFINED BELOW) REFERENCING OR INCORPORATING THE TERMS HEREOF AND INCLUDING ANY APPLICABLE SUPPLEMENTAL TERMS (AS DEFINED BELOW), THIS "AGREEMENT") CAREFULLY BEFORE ACCESSING OR USING ANY SERVICE MATERIALS (AS DEFINED BELOW) OF SB TECHNOLOGY, INC. ("SANDBOXAQ"). ACCESS TO AND USE OF ANY SERVICE MATERIALS BY YOU AND THE APPLICABLE ENTITY ON WHOSE BEHALF YOU ARE ENGAGING IN SUCH USE (TOGETHER, "LICENSEE") IS SUBJECT TO THE TERMS OF THIS AGREEMENT. LICENSEE ACCEPTS THIS AGREEMENT BY CLICKING OR CHECKING A BOX INDICATING ACCEPTANCE, BY SUBMITTING OR EXECUTING A SANDBOXAQ ORDER THAT REFERENCES OR IS GOVERNED BY THIS AGREEMENT (EACH, AS APPLICABLE, AN "ORDER FORM"), OR BY ACCESSING OR USING ANY SERVICE MATERIALS. YOU REPRESENT THAT YOU HAVE THE LEGAL AUTHORITY TO, AND YOU HEREBY DO, BIND LICENSEE TO THIS AGREEMENT. IF YOU DO NOT AGREE TO THESE TERMS, NEITHER YOU NOR LICENSEE MAY ACCESS OR USE ANY SERVICE MATERIALS. LICENSEE AND SANDBOXAQ MAY EACH BE REFERRED TO HEREIN INDIVIDUALLY AS A "PARTY" AND TOGETHER, THE "PARTIES". IF LICENSEE AND SANDBOXAQ HAVE ENTERED INTO A SEPARATE WRITTEN AGREEMENT SIGNED BY BOTH PARTIES THAT GOVERNS LICENSEE'S ACCESS TO OR USE OF THE SERVICE (A "SIGNED AGREEMENT"), THE SIGNED AGREEMENT CONTROLS TO THE EXTENT OF ANY CONFLICT WITH THIS AGREEMENT, AND THIS AGREEMENT APPLIES TO ALL MATTERS THE SIGNED AGREEMENT DOES NOT ADDRESS. FOR THE PURPOSES OF A GIVEN ORDER FORM, THE TERMS OF SUCH ORDER FORM CONTROL TO THE EXTENT OF ANY CONFLICT WITH THE OTHER TERMS OF THIS AGREEMENT.
+
+SANDBOXAQ RESERVES THE RIGHT TO MAKE CHANGES TO THE TERMS OF THIS AGREEMENT, AT ANY TIME, IN ITS SOLE DISCRETION WITH OR WITHOUT NOTICE TO LICENSEE. THE DATE INDICATED AS THE DATE OF THE LAST UPDATE ABOVE REFLECTS THE DATE OF THE MOST RECENT CHANGE TO THIS AGREEMENT. IT IS YOUR RESPONSIBILITY TO PERIODICALLY CHECK THIS PAGE FOR ANY UPDATES. YOUR ACCESS OR USE OF ANY SERVICE MATERIALS ON OR AFTER THE DATE OF LAST UPDATE INDICATES YOUR ACCEPTANCE OF THE UPDATED TERMS. IF YOU DO NOT AGREE TO THE UPDATED TERMS YOU MAY NOT ACCESS OR USE ANY SERVICE MATERIALS, AND YOU SHALL IMMEDIATELY CEASE ALL SUCH ACCESS AND USE.
+
+1. License Grant.
+
+Subject to the terms and conditions of this Agreement (including any applicable Order Form), SandboxAQ hereby grants Licensee a revocable, non-exclusive, non-sublicensable, and non-transferable license from the first date that SandboxAQ provides access to Licensee until the earlier of (i) the end of the license period set forth in the applicable Order Form, (ii) SandboxAQ terminating this Agreement in its sole discretion in accordance with Section 11, or (iii) SandboxAQ ceasing to make the Service available generally (as may be more particularly described in an applicable Order Form, "License Period") to:
+
+(a) use SandboxAQ's Switch Rooms hosted software-as-a-service product and any related downloadable software provided directly to Users (as may be more particularly described in the applicable Order Form, the "Service") solely for Licensee's collaborative business purposes, including for collaboration among Users, Room Agents, and External Participants within Rooms, in accordance with this Agreement and the Documentation; and
+
+(b) use any of SandboxAQ's documentation and guides (including the Acceptable Use Policy available at https://docs.switchagents.ai/legal/acceptable-use ("Acceptable Use Policy")) relating to the Service provided by SandboxAQ in SandboxAQ's sole discretion to Licensee available at https://docs.switchagents.ai/switch-rooms/index (as may be updated by SandboxAQ from time to time, collectively, the "Documentation") solely to support Licensee's authorized use of the Service.
+
+Licensee will not use the Service or Documentation for any purpose other than as expressly authorized in this Agreement and the Documentation. SandboxAQ is not responsible for, and does not guarantee, access to any Model (as defined in Section 7(d)(i)). Licensee is responsible for obtaining and connecting Licensee's access to any Model, including any associated third-party accounts, keys, or credentials.
+
+2. Use Restrictions.
+
+Licensee shall not use the Service or Documentation for any purposes beyond the scope of the license granted in this Agreement. Without limiting the foregoing and except as otherwise expressly set forth in this Agreement, Licensee will not (and will not permit, configure, instruct, or authorize any Room Agent (as defined in Section 4(a)) or third party to):
+
+(a) copy, modify, translate, reverse engineer, or create derivative works of the Service, Documentation, or any underlying or associated ideas, algorithms, models, evaluation methodologies, filters, libraries, rubrics, scoring models, prompt templates, source code, structure, or content (collectively, including any portions, copies, modifications, derivative works, or versions of the Service, the Documentation, or any such other materials and including any incorporated digital agents, interfaces, plug-ins, sensors, or similar systems created or made available by SandboxAQ, "Service Materials");
+
+(b) rent, lease, resell, sublicense, distribute, publish, or transfer the Service or Service Materials to any third parties (or other persons not authorized by this Agreement);
+
+(c) reverse engineer, disassemble, decompile, decode, adapt, or otherwise attempt to derive or gain access to the source code or other proprietary aspects of any Service Materials;
+
+(d) remove or obscure any proprietary notices from any Service Materials (or outputs thereof);
+
+(e) use any Service Materials (or outputs thereof) in any manner or for any purpose that infringes, misappropriates, or otherwise violates any intellectual property right or other right of any person, or that violates any applicable law, regulation, or industry, professional, or ethical standard;
+
+(f) access or use any Service Materials if Subject to Sanctions or a Listed Person (each as defined in Section 4(c));
+
+(g) gain or attempt to gain unauthorized access to or use of any Service Materials or related infrastructure, or any element thereof, or circumvent or otherwise interfere with any rate limit, authentication measure, security control, access control, functionality control, or content moderation measure of SandboxAQ or any third party;
+
+(h) perform benchmark tests on any Service Materials;
+
+(i) use, evaluate, or view any Service Materials (or outputs thereof) for the purpose of designing, modifying, training, fine-tuning, or otherwise creating or improving any software, models, algorithms, products, program, or infrastructure, or any portion thereof, which performs functions similar to the functions performed by any Service Materials, unless expressly authorized by SandboxAQ in writing;
+
+(j) conduct any unauthorized testing of any Service Materials;
+
+(k) publish any performance information about any Service Materials;
+
+(l) transmit any viruses or other harmful materials to any Service Materials;
+
+(m) use or access any Service Materials (or outputs thereof) in a manner, or take any action, that risks harm to any individuals, entities, materials, servers, or systems (including any Service Materials or SandboxAQ servers or systems);
+
+(n) use any robot, spider, crawler, Room Agent, or other automated system (or any other systematic process) to scrape or otherwise harvest, mine, monitor, access, extract, or copy any (i) Service Materials, or (ii) except as expressly authorized by the applicable third party, any third-party materials;
+
+(o) use any Service Materials (or outputs thereof) in connection with any Licensee-provided or Licensee-designated third-party platform, model, or other application (including any messaging platform or other service that Licensee connects to the Service) ("Third-Party Application") for any purpose or in any manner not expressly authorized by the applicable third party;
+
+(p) submit or process any Prohibited Data (as defined in Section 7(d)(ii));
+
+(q) impersonate, deceive, or mislead any SandboxAQ or third-party individual, entity, agent, or system, including presenting a Room Agent as a natural person where disclosure of its automated nature is required by applicable law;
+
+(r) integrate or otherwise connect with any Service Materials, except via interfaces, endpoints, plug-ins, sensors, or other connections then-authorized by SandboxAQ in accordance with the Documentation;
+
+(s) use any Service Materials (or outputs thereof) for any high-risk activities or purposes; or
+
+(t) configure, operate, or connect any Room Agent in a manner that is reasonably likely to cause any Service Materials to receive, process, or transmit content that violates applicable law or the published acceptable use or prohibited use policies applicable to any Model (as defined in Section 7(d)(i)), including, as applicable, those of SandboxAQ, any Third-Party Model Provider (as defined in Section 7(d)(i)), any Third-Party Application, or any applicable open-source model license (for example, Google's Generative AI Prohibited Use Policy).
+
+Licensee shall also comply with, and shall cause each User and External Participant to comply with, the Acceptable Use Policy. For clarity, any materials incorporated in the Service Materials that are subject to open-source or third-party license terms are governed by such terms.
+
+3. Delivery.
+
+SandboxAQ shall deliver or make available the Service to Licensee electronically, on tangible media, or by other means, in SandboxAQ's sole discretion during the License Period.
+
+4. Licensee Responsibilities; Room Agents.
+
+Licensee is solely responsible and liable for all uses of the Service Materials resulting from access provided by (or otherwise by, on behalf of, or via) Licensee, directly or indirectly, whether such access or use is permitted by or in violation of this Agreement. Without limiting the generality of the foregoing, Licensee is fully responsible for, and agrees to be legally bound by, all acts and omissions of any individuals or agents whom Licensee authorizes to access or use any Service Materials, including any collaborative environments ("Rooms"), under Licensee's account ("Users"), any individual or agent who is not a User that interacts with a Room Agent, accesses a Room through a Third-Party Application that Licensee connects to the Service, or is otherwise admitted to a Room ("External Participants"), and any Room Agent that Licensee or any User or External Participant configures, connects, deploys, authorizes, or operates, as if Licensee authorized and directly engaged in such conduct. Licensee shall pay SandboxAQ (or SandboxAQ's designated payment processor) any amounts listed or described in an Order Form in accordance with the terms of this Agreement. Unless otherwise stated in the applicable Order Form, all fees
+
+(i) are non-refundable,
+
+(ii) are due in advance, and
+
+(iii) exclude any applicable taxes.
+
+At SandboxAQ's option, in its sole discretion, the outstanding balance of any payment not received from Licensee by the due date shall accrue interest (except with respect to charges then under reasonable and good faith dispute) at one and a half percent (1.5%) per month (or, if lower, the maximum rate permitted by applicable law) from the date such payment is due until the date paid. Licensee shall also pay all costs incurred (including reasonable legal fees) in collecting overdue payments. With respect to any payment obligation, Licensee hereby authorizes SandboxAQ to, without prior notice and without any further approval, deduct such amounts from any prepaid or outstanding balance or to charge, debit, or otherwise obtain such amounts from any designated payment method, as applicable.
+
+a. Room Agents.
+
+In connection with providing the Service and its product functionality, the Service (as applicable) facilitates certain collaboration functionality with respect to artificial intelligence or machine learning (or other digital) agents, applications, endpoints, or other similar systems that Licensee or its Users or External Participants make accessible to, including those hosted on, the Service (each, a "Room Agent") for use within Rooms or otherwise through the Service pursuant to Licensee's collaboration settings. Licensee hereby authorizes SandboxAQ to access, use, and otherwise process Customer Data (including via Models) in connection with any deployment, maintenance, or monitoring of Room Agents, including as further described in the Documentation, in connection with providing the Service (including the contemplated functionality thereof) to Licensee (and for any other applicable purposes authorized under this Agreement).
+
+b. Certain Licensee Responsibilities.
+
+Licensee is solely responsible for
+
+(i) selecting, and determining whether and how to use, any Room Agents and any prompts, queries, or other inputs transmitted to Room Agents ("Agent Prompts"), including the lawfulness, appropriateness, accuracy, effectiveness, safety, security, reliability, and other aspects thereof;
+
+(ii) determining which Room Agents to utilize with the Service and within which Rooms;
+
+(iii) determining which data will be used by or in connection with, or connected to, Room Agents or Rooms;
+
+(iv) determining which environments (e.g., sandbox vs. production), Third-Party Applications, and other systems will be used by or connected to Room Agents or Rooms;
+
+(v) determining whether and how to use Rooms, including access controls;
+
+(vi) all responses and other Customer Data provided or made available by Licensee or any Room Agent;
+
+(vii) the configuration, credentials, permissions, tool access, and scope of action of each Room Agent (including the configuration of any associated guardrails, access controls, or logs);
+
+(viii) all acts, omissions, responses, and other outputs of each Room Agent, including any action a Room Agent takes in response to an Agent Prompt;
+
+(ix) determining whether and how to use any SandboxAQ-provided materials;
+
+(x) determining which Third-Party Applications to connect with Rooms and all activity within Rooms; and
+
+(xi) all Users, External Participants, and Room Agents in connection with the Service.
+
+Licensee acknowledges and agrees that SandboxAQ does not control, instruct or direct, and is not responsible or liable for, any acts or omissions of Room Agents, Users, or External Participants, or their consequences. Licensee is solely responsible for all fees, charges, and costs authorized or otherwise incurred by Licensee or any Room Agent, User, or External Participant.
+
+c. Eligibility; Licensee Representations.
+
+Licensee represents, warrants, and covenants, as of the date Licensee first accesses or uses any Service Materials and at all times during the License Period, that:
+
+(i) Licensee is a company, organization, or other entity, or an individual acting in a business or professional capacity, accessing and using the Service Materials for its collaborative business purposes and not for any individual or household consumer purposes;
+
+(ii) each User and External Participant is at least eighteen (18) years of age, and Licensee will not permit any individual under eighteen (18) years of age to access or use any Service Materials or to be invited to any Room;
+
+(iii) Licensee is not located in, ordinarily resident in, organized under the laws of, or accessing any Service Materials from or on behalf of any person in, any country, jurisdiction, or region that is the subject of sanctions or embargo administered by the United States or any other applicable jurisdiction ("Subject to Sanctions");
+
+(iv) Licensee will not connect to any Room any Third-Party Application that includes any Listed Person or any person located in any country, jurisdiction, or region that is Subject to Sanctions;
+
+(v) neither Licensee, nor any User or External Participant, nor any person that directly or indirectly controls Licensee, is identified on any restricted-party or sanctions list maintained by the United States or any other applicable jurisdiction, including the U.S. Department of the Treasury's list of Specially Designated Nationals and Blocked Persons, the U.S. Department of Commerce's Denied Persons List, or the U.S. Department of Commerce's Entity List ("Listed Person"); and
+
+(vi) all registration, account, and contact information Licensee provides to SandboxAQ is accurate and complete and will be kept current.
+
+SandboxAQ may apply identity, age, location, and other eligibility verification or assurance measures, including measures beyond self-declaration, and may restrict, suspend, or deny access to any Service Materials where Licensee does not satisfy, or where SandboxAQ reasonably suspects that Licensee does not satisfy, the requirements of this Section 4(c), or where SandboxAQ reasonably suspects unauthorized use.
+
+d. Security, Oversight, and Administration.
+
+Licensee shall, and shall cause each User and External Participant to,
+
+(i) maintain human oversight of each Room Agent that Licensee or any User or External Participant configures, connects, deploys, authorizes, or operates, appropriate to that Room Agent's configuration, credentials, permissions, tool access, and scope of action, and to the systems and data that Room Agent can access;
+
+(ii) designate one or more administrators responsible for Licensee's Rooms, Users, External Participants, and Room Agents, who shall be responsible for establishing and maintaining access controls and permissions, inviting and removing Users and External Participants, monitoring activity within Licensee's Rooms to the extent reasonably practicable, responding to reports of violations of this Agreement or the Acceptable Use Policy, and ensuring compliance with this Agreement and applicable law within Licensee's Rooms;
+
+(iii) utilize access controls, guardrails, logging, monitoring, and alerting appropriate to the Rooms, Room Agents, systems, and data that Licensee connects to or makes accessible through the Service Materials, including via the access control and logging functionality described at https://docs.switchagents.ai/switch-rooms/resources/shared-responsibility; and
+
+(iv) promptly investigate and remediate, and promptly notify SandboxAQ of, any suspected misuse, compromise, or unauthorized access involving Licensee's account, Rooms, Users, External Participants, or Room Agents.
+
+SandboxAQ makes available certain access control, permission, and logging functionality, as described at https://docs.switchagents.ai/switch-rooms/resources/shared-responsibility; SandboxAQ has no obligation to configure, operate, review, or monitor Licensee's access controls, guardrails, or logs on Licensee's behalf, and Licensee's failure to configure or use such functionality is at Licensee's sole risk.
+
+e. Trials.
+
+SandboxAQ may make any Service Materials available to Licensee on a trial, preview, beta, promotional, or evaluation basis, for a period determined by SandboxAQ in its sole discretion. Service Materials made available on a trial, preview, beta, promotional, or evaluation basis are provided "AS IS" and "AS AVAILABLE," may be less reliable than generally available features, and may be modified, limited, suspended, or discontinued by SandboxAQ at any time without notice or liability.
+
+5. Support.
+
+SandboxAQ has no obligation under this Agreement to provide support, maintenance, upgrades, modifications, or new releases of any Service Materials to Licensee.
+
+6. Confidential Information.
+
+Each Party understands that the other Party may disclose non-public information about its business affairs, products, intellectual property, and other sensitive or proprietary information, whether orally or in written, electronic, or other form or media, whether or not marked, designated, or otherwise identified as "confidential" (collectively, "Confidential Information"). Confidential Information does not include information that, at the time of disclosure, is:
+
+(a) generally available to the public without any breach by the receiving Party of this Agreement;
+
+(b) independently known to the receiving Party at the time of disclosure;
+
+(c) rightfully obtained by the receiving Party on a non-confidential basis from a third party; or
+
+(d) independently developed by the receiving Party without any use of or reference to the disclosing Party's Confidential Information.
+
+The receiving Party shall not, without the disclosing Party's authorization, disclose the disclosing Party's Confidential Information to any person or entity, except to the receiving Party's employees, affiliates, contractors, and service providers (including, in the case of SandboxAQ, Third-Party Model Providers) who have a need to know the Confidential Information for the receiving Party to exercise its rights or perform its obligations hereunder and who are bound by obligations of confidentiality at least substantially as protective of the Confidential Information as those set forth in this Section 6. Notwithstanding the foregoing, each Party may disclose Confidential Information to the limited extent required
+
+(i) in order to comply with the order of a court or other governmental body, or as otherwise necessary to comply with applicable law, provided that the Party making the disclosure pursuant to the order shall, to the extent practical, first have given written notice to the other Party and made a reasonable effort to obtain a protective order; or
+
+(ii) to establish a Party's rights under this Agreement, including to make required court filings.
+
+On the expiration or termination of the Agreement, the receiving Party shall, to the extent practical, promptly return to the disclosing Party all copies, whether in written, electronic, or other form or media, of the disclosing Party's Confidential Information (except as necessary to exercise its surviving rights hereunder), or destroy all such copies and, upon the disclosing Party's reasonable request, confirm in writing to the disclosing Party that such Confidential Information has been destroyed. Each Party's obligations of non-disclosure with regard to Confidential Information are effective as of the beginning of the License Period and will expire five (5) years from the date first disclosed to the receiving Party; provided, however, with respect to any Confidential Information that constitutes a trade secret (as determined under applicable law), such obligations of non-disclosure will survive the termination or expiration of this Agreement for as long as such Confidential Information remains subject to trade secret protection under applicable law. SandboxAQ's Confidential Information includes, without limitation, all Service Materials.
+
+7. Intellectual Property Ownership; Data; Feedback.
+
+a. Reservation of Rights; Service Materials Ownership.
+
+Licensee acknowledges that, as between Licensee and SandboxAQ, except for the limited right of use set forth above, SandboxAQ owns and reserves all right, title, and interest, including all patents, copyrights, trademarks, trade secrets, and any other proprietary or intellectual property rights ("Intellectual Property Rights"), in and to the Service Materials. Except and to the extent expressly provided herein, no rights or licenses, express or implied, are hereby granted to Licensee, as a result of or related to this Agreement, under any patents, copyrights, trade secrets, or other proprietary rights of SandboxAQ or to use any Service Materials or any portion thereof other than as expressly provided herein and nothing in this Agreement grants, by implication, waiver, estoppel, or otherwise, to Licensee or any third party any intellectual property rights or other right, title, or interest in or to any Service Materials.
+
+b. Usage Data.
+
+Licensee acknowledges that SandboxAQ and its affiliates may (but have no obligation to) monitor Licensee's use of the Service Materials and may, directly or indirectly through the use of third-party providers, collect, create, store, and process any and all information reflecting the access or use of the Service Materials by or on behalf of Licensee, including any end user profile-, visit-, session-, impression-, click through-, or click stream-data, and any statistical or other analysis, information, or data based on or derived from any of the foregoing, including without limitation, technical information and metrics about Licensee's access to or use of the Service Materials ("Usage Data") for SandboxAQ's internal business purposes and use, including without limitation, to operate, secure, and support the Service Materials, to detect, investigate, and prevent fraud, abuse, misuse, and security incidents, to enforce this Agreement and the Acceptable Use Policy, to invoice and collect fees, and to develop, monitor, maintain, and improve SandboxAQ's and its affiliates' products and services, including to evaluate or improve the design, quality, accuracy, efficiency, or calibration of the Service Materials or any Model, and to train, fine-tune, or otherwise modify the weights of any Model. Usage Data may identify Licensee, a User, an External Participant, or Licensee's organization or workspace (including by account identifier, email address, organization name, or workspace name) where collected, stored, or used for the purposes of operating, securing, and supporting the Service Materials, detecting, investigating, and preventing fraud, abuse, misuse, and security incidents, enforcing this Agreement or the Acceptable Use Policy, administering accounts, performing analytics, communicating with Users about SandboxAQ's products and services, or invoicing and collecting fees. SandboxAQ will de-identify or aggregate Usage Data into a form that does not (and cannot reasonably be used to) identify Licensee as the source thereof, before using such Usage Data to train, fine-tune, or otherwise modify the weights of any Model. Usage Data does not include the content of any Customer Data. SandboxAQ will retain Usage Data that identifies a User or External Participant only for as long as reasonably necessary for the purposes described in this Section 7(b) and in accordance with the Privacy Policy, after which SandboxAQ will delete such Usage Data or de-identify or aggregate it into a form that does not (and cannot reasonably be used to) identify any individual. SandboxAQ may retain de-identified or aggregated Usage Data indefinitely.
+
+c. Feedback.
+
+If Licensee or any of its employees or contractors submits, orally or in writing, recommended changes to any Service Materials, including without limitation, new features or functionality relating thereto, or any comments, questions, suggestions, or the like relating to the Service Materials ("Feedback"), all Feedback is the sole and exclusive property of SandboxAQ, and Licensee hereby assigns to SandboxAQ all right, title, and interest (including all patent, copyright, trade secret, trademark, know-how, moral rights, and other intellectual property rights) that Licensee may have in and to any and all Feedback; SandboxAQ is free to use and disclose such Feedback in any manner and for any purpose, without notice to or compensation of Licensee and irrespective of any other obligation or limitation between the Parties governing such Feedback, and Licensee represents and warrants that Licensee has all rights necessary to provide such Feedback to SandboxAQ and for SandboxAQ to use such Feedback for any purpose.
+
+d. Customer Data.
+
+Except for Usage Data and Feedback, as between SandboxAQ and Licensee, Licensee retains all Intellectual Property Rights in and to (a) any data, correspondence (e.g., chats), prompts, or other information that Licensee (or any User, External Participant, or Room Agent) uploads or inputs into the Service or otherwise makes available to SandboxAQ (e.g., via Third-Party Applications) in connection with Licensee's use of the Service Materials; and (b) Licensee-specific output that is generated and made available to Licensee by the Service through use of the data described in part (a) above (excluding Usage Data and Feedback) ((a) and (b) collectively, "Customer Data").
+
+i. Licensee hereby grants SandboxAQ and its affiliates a non-exclusive, worldwide, royalty-free, fully paid, sublicensable, fully transferable license to access, use, process, transmit, store, display, and disclose Customer Data during the License Period, for the purpose of providing, maintaining, improving, monitoring, and supporting the Service Materials (and the associated functionality) to or for Licensee. Licensee acknowledges and agrees that SandboxAQ may provide the Service and its product functionality using (or facilitating the use of) artificial intelligence and machine learning models (each, a "Model"), which may be, as applicable,
+
+(A) a Model that SandboxAQ operates or hosts (without requiring any non-SandboxAQ account or credentials for access or use thereof), including, as applicable, any such Model that is made available as a hosted service by a third party (each such third party, a "Third-Party Model Provider"), or
+
+(B) a Model incorporated into a Third-Party Application.
+
+Customer Data may be processed by such Models and, where a Third-Party Model Provider or Third-Party Application is used, transmitted to and processed by that Third-Party Model Provider or Third-Party Application for the relevant purpose(s). Except as otherwise authorized under this Agreement, SandboxAQ will not knowingly use Customer Data, other than Usage Data, to train, fine-tune, or otherwise modify the weights of any Model, and will, as applicable, contract with each Third-Party Model Provider on terms that are at least as protective of Customer Data with respect to training, fine-tuning, or otherwise modifying the weights of any Model. SandboxAQ may use Customer Data to train, fine-tune, or otherwise modify the weights of a Model to the extent Licensee enables such use as contemplated under Section 7(e) or otherwise authorizes such use in writing. If Licensee instructs or authorizes SandboxAQ to submit or receive Customer Data to or from a Third-Party Application, SandboxAQ is not (and Licensee is) responsible for any access, use, processing, or disclosure of Customer Data by or via such Third-Party Application.
+
+ii. Licensee represents and warrants that
+
+(A) Licensee has made and provided all legally required disclosures and notices, and has obtained and will continue to obtain during the License Period all rights, consents, and permissions necessary to provide the Customer Data to SandboxAQ (including any Customer Data provided by or relating to Users or External Participants) and to grant the access and rights granted by Licensee under this Agreement; and
+
+(B) Customer Data shall not include any Prohibited Data.
+
+For purposes of this Agreement, "Prohibited Data" means any:
+
+(1) special categories of data or personal data relating to criminal convictions or offences as defined in the General Data Protection Regulation (GDPR);
+
+(2) patient, medical, or other protected health information regulated by the Health Insurance Portability and Accountability Act (as amended and supplemented);
+
+(3) credit, debit, or other payment card data subject to the Payment Card Industry Data Security Standard;
+
+(4) other information subject to regulation or protection under specific laws such as the Children's Online Privacy Protection Act or Gramm-Leach-Bliley Act (or related rules or regulations);
+
+(5) social security numbers, driver's license numbers, or other government ID numbers; or
+
+(6) any other sensitive and/or regulated data similar to the above.
+
+For clarity, payment card and other payment account information that Licensee provides to SandboxAQ or to SandboxAQ's designated payment processor in accordance with, and solely to the extent necessary for the purposes of, Section 4 is not Prohibited Data for purposes of this Section 7(d)(ii). Licensee shall not, and shall ensure its Room Agents do not, generate or transmit Prohibited Data to or through any Service Materials. Licensee acknowledges that SandboxAQ has no obligation or responsibility to screen, filter, monitor, or otherwise review Customer Data (including Licensee-specific Room Agent responses) for Prohibited Data.
+
+e. Additional Data Use.
+
+From time to time, SandboxAQ may add or offer other Service functionality involving access, processing, or use of Customer Data. By clicking or checking a box indicating acceptance (or by otherwise indicating assent) with reference to the scope and terms of any such use (such use, "Additional Use" and such terms, "Supplemental Terms"), Licensee authorizes SandboxAQ to access, process, and use Customer Data for any such Additional Use. For clarity, no opt-in is required for SandboxAQ to use Usage Data, or to use its own (or any third-party) evaluation methodologies, filters, libraries, rubrics, scoring models, prompt templates, benchmark datasets, or other materials owned by SandboxAQ (or its third-party licensor).
+
+f. Privacy.
+
+i. Privacy Policy.
+
+SandboxAQ's Switch AI privacy policy, found at https://docs.switchagents.ai/legal/privacy-policy, together with the SandboxAQ privacy policy that it supplements, found at https://www.sandboxaq.com/legal/privacy-policy (collectively, the "Privacy Policy"), describe how SandboxAQ collects and uses personal data in connection with the Service Materials. In this Agreement, "personal data" includes "personal information" and any analogous term under applicable privacy and data protection law.
+
+ii. DPA.
+
+The Privacy Policy does not apply to SandboxAQ's processing of Licensee Personal Data (as defined in the DPA) in its role as a "processor" or "service provider" (as such terms are defined under applicable privacy and data protection law) to Licensee in the provision of the Service. SandboxAQ will process Licensee Personal Data in accordance with the Data Processing Addendum ("DPA") found at https://docs.switchagents.ai/legal/dpa, which is incorporated into this Agreement by reference, controls over any conflicting term of this Agreement with respect to Licensee Personal Data, and survives for as long as SandboxAQ retains Licensee Personal Data.
+
+g. Monitoring and Security Scanning.
+
+In connection with operating, monitoring, and securing the Service Materials, enforcing this Agreement and the Acceptable Use Policy, and complying with applicable law, SandboxAQ may access, scan, and process Customer Data and communications transmitted to, through, or within the Service Materials (including within Rooms), including for the detection, investigation, and prevention of spam, fraud, malware, abuse, misuse, prohibited content, and security threats. Licensee consents to such access, scanning, and processing, and represents and warrants that it has made all disclosures and obtained all rights, consents, and permissions (including from Users and External Participants) necessary for SandboxAQ to carry it out. For clarity, and notwithstanding anything in this Section 7(g) or Section 11, SandboxAQ has no obligation or responsibility to screen, filter, monitor, or otherwise review Customer Data, any Room, or any act, omission, response, or output of any Room Agent, User, or External Participant, or to investigate or take action in response to any actual or suspected violation of this Agreement.
+
+8. Disclaimer of Warranties.
+
+THE SERVICE MATERIALS ARE PROVIDED "AS IS" AND "AS AVAILABLE". SANDBOXAQ AND ITS AFFILIATES HEREBY DISCLAIM ALL WARRANTIES, WHETHER EXPRESS, IMPLIED, STATUTORY, OR OTHERWISE. SANDBOXAQ AND ITS AFFILIATES SPECIFICALLY DISCLAIM, WITHOUT LIMITATION, ALL IMPLIED WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE, QUALITY, ACCURACY, TITLE, AND NON-INFRINGEMENT, AND ALL WARRANTIES ARISING FROM COURSE OF DEALING, USAGE, OR TRADE PRACTICE. SANDBOXAQ MAKES NO WARRANTY OF ANY KIND THAT ANY SERVICE MATERIALS, OUTPUTS, ROOM AGENTS, OR RESULTS OF THE USE THEREOF, WILL MEET LICENSEE'S OR ANY OTHER PERSON'S REQUIREMENTS, OPERATE WITHOUT INTERRUPTION, ACHIEVE ANY INTENDED RESULT, BE COMPATIBLE OR WORK WITH ANY SOFTWARE, SYSTEM, OR OTHER SERVICES, OR BE SECURE, SAFE, APPROPRIATE, ACCURATE, COMPLETE, RELIABLE, FREE OF HARMFUL CODE, OR ERROR FREE, OR THAT ANY CUSTOMER DATA OR OTHER DATA WILL BE PRESERVED, RETAINED, BACKED UP, OR RECOVERABLE. THE SERVICE USES ARTIFICIAL INTELLIGENCE AND MACHINE LEARNING MODELS, INCLUDING MODELS OPERATED BY SANDBOXAQ, OPEN-SOURCE MODELS, AND MODELS OPERATED BY THIRD-PARTY MODEL PROVIDERS, AND THE SERVICE FACILITATES CONNECTIONS WITH THIRD-PARTY APPLICATIONS. SANDBOXAQ AND ITS AFFILIATES HEREBY DISCLAIM ALL WARRANTIES OF ANY KIND RELATED TO ANY SUCH MODELS OR THIRD-PARTY APPLICATIONS, ANY ROOM AGENTS, ANY USERS OR EXTERNAL PARTICIPANTS, ANY OUTPUTS GENERATED USING SUCH MODELS, THIRD-PARTY APPLICATIONS, OR ROOM AGENTS OR BY ANY USERS OR EXTERNAL PARTICIPANTS, OR ANY SAFETY, ACCURACY, USE, RELIABILITY, APPROPRIATENESS, LACK OF BIAS, SECURITY, COMPLIANCE, OR RESULTS OF ANY OF THE FOREGOING, REGARDLESS OF ANY NAMES, LABELS, OR DESCRIPTIONS (E.G., 'GUARDRAILS') ASSOCIATED THEREWITH.
+
+9. Limitations of Liability.
+
+IN NO EVENT WILL SANDBOXAQ OR ITS AFFILIATES BE LIABLE UNDER OR IN CONNECTION WITH THIS AGREEMENT UNDER ANY LEGAL OR EQUITABLE THEORY, INCLUDING BREACH OF CONTRACT, TORT (INCLUDING NEGLIGENCE), STRICT LIABILITY, AND OTHERWISE, FOR ANY: (A) CONSEQUENTIAL, INCIDENTAL, INDIRECT, EXEMPLARY, SPECIAL, ENHANCED, OR PUNITIVE DAMAGES; (B) INCREASED COSTS, DIMINUTION IN VALUE OR LOST BUSINESS, PRODUCTION, REVENUES, OR PROFITS; (C) LOSS OF GOODWILL OR REPUTATION; (D) USE, INABILITY TO USE, LOSS, INTERRUPTION, DELAY, OR RECOVERY OF ANY DATA, OR BREACH OF DATA OR SYSTEM SECURITY; (E) COST OF REPLACEMENT GOODS OR SERVICES; OR (F) FAILURES, DELAYS, LOSSES, OR DAMAGES RESULTING FROM ANY EVENTS OR CIRCUMSTANCES BEYOND SANDBOXAQ'S CONTROL, IN EACH CASE REGARDLESS OF WHETHER SANDBOXAQ WAS ADVISED OF THE POSSIBILITY OF SUCH LOSSES OR DAMAGES OR SUCH LOSSES OR DAMAGES WERE OTHERWISE FORESEEABLE. IN NO EVENT WILL THE AGGREGATE LIABILITY OF SANDBOXAQ AND ITS AFFILIATES ARISING OUT OF OR RELATED TO THIS AGREEMENT UNDER ANY LEGAL OR EQUITABLE THEORY, INCLUDING BREACH OF CONTRACT, TORT (INCLUDING NEGLIGENCE), STRICT LIABILITY, AND OTHERWISE, EXCEED THE GREATER OF (I) THE AMOUNTS PAID BY LICENSEE TO SANDBOXAQ UNDER THIS AGREEMENT IN THE TWELVE (12) MONTHS PRECEDING THE EVENT GIVING RISE TO THE CLAIM AND (II) ONE HUNDRED U.S. DOLLARS (US$100). THE EXCLUSIONS AND LIMITATIONS SET FORTH IN THIS SECTION 9 DO NOT APPLY TO ANY LIABILITY THAT CANNOT BE EXCLUDED OR LIMITED UNDER APPLICABLE LAW.
+
+10. Indemnification.
+
+Licensee, at its expense, will defend, indemnify, and hold harmless SandboxAQ and its affiliates and their directors, officers, employees, and agents against any claim, charge, demand, proceeding, suit, liability, cost, expense, order, decree, reasonable attorneys' fees, court costs, trials, appeals, and judgments, including damages, penalties, or taxes of any kind resulting from, arising out of, or related to any actual or claimed third-party claim or claim from Licensee's Users or any External Participant arising from or relating to
+
+(a) any use of Service Materials (or outputs thereof) by Licensee or any Users or External Participants on any network that is not a Licensee internal network or network provided by SandboxAQ for use with the Service Materials;
+
+(b) any Customer Data;
+
+(c) any breach of this Agreement (including the Documentation) by Licensee or any User, External Participant, or Room Agent;
+
+(d) any Room Agent, User, or External Participant, including any act, omission, response, or other output of a Room Agent, User, or External Participant, or any act or omission taken by a Room Agent, User, or External Participant; or
+
+(e) any Third-Party Application or Licensee's or any User's, Room Agent's, or External Participant's use thereof.
+
+SandboxAQ will promptly notify Licensee in writing of any claim, and permit Licensee to assume and solely control the defense of any action (using counsel reasonably acceptable to SandboxAQ), provided that if, at any time, SandboxAQ reasonably believes or determines that Licensee has not defended, or cannot or will not defend, any such action in a professional, timely, diligent manner, SandboxAQ may assume and solely control the defense of such action and Licensee will be responsible for all costs and reasonable cooperation associated therewith. SandboxAQ may participate in any Licensee-controlled defense at its option and expense. Licensee may not enter into any settlement or compromise of any claim without SandboxAQ's prior written consent.
+
+11. Term and Termination.
+
+Unless earlier terminated by SandboxAQ upon immediate written notice at any time (email will suffice), this Agreement is effective as of the date Licensee begins using or accessing the Service and continues until the expiration of the License Period. In addition to and without limiting its termination rights, SandboxAQ may at any time, with or without notice and without liability to Licensee or any User or External Participant, suspend, restrict, rate-limit, label, or disable Licensee's access to, or the operation of, any Service Materials, any Room, User account, Third-Party Application, or Room Agent, in whole or in part, where SandboxAQ reasonably believes or suspects that
+
+(a) Licensee or any User, External Participant, or Room Agent has violated or is reasonably likely to violate this Agreement, the Documentation, or applicable law,
+
+(b) such action is necessary or appropriate to protect the Service Materials, SandboxAQ's systems, other users, or any third party,
+
+(c) Licensee does not satisfy the eligibility requirements of Section 4(c),
+
+(d) such action is required or advisable to comply with applicable law or any governmental, regulatory, or law enforcement request, or
+
+(e) any vendor or partner suspends or terminates SandboxAQ's use of third-party services required to provide the Service to Licensee.
+
+SandboxAQ will have no liability to Licensee or any User or External Participant arising out of or relating to any suspension, restriction, disablement, or termination effected in accordance with this Agreement. Upon expiration or earlier termination of this Agreement, the license granted to Licensee hereunder will terminate and Licensee shall immediately cease using and, as applicable, promptly delete, destroy, or return all copies of the Service Materials and certify in writing to SandboxAQ that the Service Materials have been deleted or destroyed. This Section 11 and Sections 2, 4, 6, 7, 8, 9, 10, and 12 survive any termination or expiration of this Agreement, and the DPA survives as provided in Section 7(f). No other provisions of this Agreement survive the expiration or earlier termination of this Agreement.
+
+12. Miscellaneous.
+
+a. Entire Agreement.
+
+Except for any Signed Agreement, this Agreement (including any incorporated Order Form(s), the DPA, Acceptable Use Policy, and any applicable Supplemental Terms) constitutes the sole and entire agreement of the Parties with respect to the subject matter of this Agreement and supersedes all prior and contemporaneous understandings, agreements, and representations and warranties, both written and oral, with respect to such subject matter.
+
+b. Independent Relationship.
+
+The Parties to this Agreement are independent entities, and no agency, partnership, franchise, joint venture, or employee-employer relationship is intended or created by this Agreement.
+
+c. Notices.
+
+Except as otherwise set forth in this Agreement, all notices or other communications hereunder must be in writing and shall be effective upon delivery as follows: (a) if to Licensee, by electronic mail to the email address associated with Licensee's account and (b) if to SandboxAQ, by electronic mail to legal-notices@sandboxaq.com. Any notices to Licensee may be sent by email to the email address associated with Licensee's account or may be posted in the Service, and any such notices shall be effective when delivered in accordance with the foregoing. Licensee hereby consents to receiving notices and communications from SandboxAQ electronically.
+
+d. Waiver; Assignment.
+
+A waiver of any provision of this Agreement must be signed by the waiving Party; and one waiver shall not imply any future waiver. Any failure to exercise, or delay in exercising, any right or remedy under this Agreement shall not be construed as a waiver of such right or remedy. Licensee may not assign, delegate, or otherwise transfer this Agreement or any of its rights or obligations hereunder, in whole or in part, whether by operation of law or otherwise, without SandboxAQ's prior written consent, and any attempted assignment in violation of this Section 12(d) is null and void. SandboxAQ may assign this Agreement, in whole or in part, to an affiliate or in connection with a merger, acquisition, corporate reorganization, or sale of all or substantially all of its assets or the business to which this Agreement relates.
+
+e. Severability.
+
+If any provision of this Agreement is finally held to be invalid, illegal, or unenforceable in any applicable jurisdiction, such provision shall be enforced to the maximum extent permissible under applicable law and such invalidity, illegality, or unenforceability will not affect any other term or provision of this Agreement or invalidate or render unenforceable such term or provision in any other jurisdiction. Upon such final determination that any term or other provision is invalid, illegal, or unenforceable, then such provision shall be amended, and is hereby amended, so as to be in compliance with such law, while preserving the original intent of the Parties as closely as possible, and any provision that cannot be so amended shall be severed from the Agreement without effect to the other provisions.
+
+f. Governing Law; Submission to Jurisdiction.
+
+This Agreement shall be governed by the laws of the State of New York, without regard to or application of any conflicts of law rules or principles. All claims based on or arising out of this Agreement not subject to arbitration under Section 12(h) shall be brought and maintained exclusively in the state or federal courts of New York, and Licensee consents to personal jurisdiction of those courts; provided that, because any breach of the provisions of Section 1, Section 2, Section 6, or Section 7 may cause irreparable harm and significant injury to an extent that may be extremely difficult to ascertain, each Party agrees that the other Party will have, in addition to any other rights or remedies available to it at law or in equity, the right to seek injunctive relief in any court of law to enjoin any breach or violation of Sections 1, 2, 6, or 7 without the requirement of posting bond.
+
+g. Export Regulation.
+
+The Service Materials may be subject to U.S. export control laws, including the Export Control Reform Act and its associated regulations. Licensee shall not, directly or indirectly, export, re-export, or release any Service Materials to, or make any Service Materials accessible from, any jurisdiction or country to which export, re-export, or release is prohibited by law, rule, or regulation. Licensee shall comply with all applicable federal laws, regulations, and rules, and complete all required undertakings (including obtaining any necessary export license or other governmental approval), prior to exporting, re-exporting, releasing, or otherwise making any Service Materials available outside the U.S.
+
+h. Dispute Resolution; Binding Individual Arbitration; Class Action Waiver.
+
+PLEASE READ THIS SECTION CAREFULLY. IT AFFECTS LICENSEE'S LEGAL RIGHTS. IT REQUIRES DISPUTES TO BE RESOLVED BY BINDING INDIVIDUAL ARBITRATION RATHER THAN IN COURT AND WAIVES THE RIGHT TO A JURY TRIAL AND THE RIGHT TO PARTICIPATE IN A CLASS, COLLECTIVE, CONSOLIDATED, MASS, OR REPRESENTATIVE ACTION OR ARBITRATION.
+
+Except as expressly set forth in this Section 12(h), Licensee and SandboxAQ agree that any claim, controversy, or dispute arising out of or relating to this Agreement, the Service Materials, or the relationship between the Parties, whether arising before or during the term of this Agreement and whether based in contract, tort, statute, or any other legal or equitable theory (each, a "Dispute"), will be resolved exclusively by final and binding individual arbitration administered by JAMS in accordance with its then-current Comprehensive Arbitration Rules and Procedures, before a single arbitrator, and not in a court of law. Such arbitration shall be conducted in New York, NY. The Federal Arbitration Act, 9 U.S.C. §§ 1–16, including its procedural provisions, governs the interpretation and enforcement of this Section 12(h). The arbitrator has exclusive authority to resolve any Dispute, including any question concerning the scope, enforceability, unconscionability, or arbitrability of this Section 12(h), except that a court of competent jurisdiction has exclusive authority to determine the enforceability of the class, collective, and representative action waiver set forth below.
+
+LICENSEE AND SANDBOXAQ EACH WAIVE ANY RIGHT TO A TRIAL BY JURY AND ANY RIGHT TO ASSERT, PARTICIPATE IN, OR RECOVER UNDER ANY CLASS, COLLECTIVE, CONSOLIDATED, MASS, OR REPRESENTATIVE ACTION OR ARBITRATION. The arbitrator may award declaratory, injunctive, or monetary relief only in favor of the individual party seeking relief and only to the extent necessary to provide relief warranted by that party's individual claim, and may not consolidate the claims of more than one person or preside over any form of class, collective, or representative proceeding. The arbitrator's decision and any judgment entered thereon will have no precedential or collateral estoppel effect as to any dispute involving any other party.
+
+Before commencing arbitration, the Party initiating a Dispute must deliver written notice to the other Party describing the Dispute in sufficient detail to evaluate its merits and setting forth the specific relief sought, including the amount of any monetary demand and the basis on which it was calculated. Notice to SandboxAQ must be delivered to legal-notices@sandboxaq.com. The Parties will then attempt in good faith to resolve the Dispute informally, including by conferring by telephone or videoconference, for a period of sixty (60) days following receipt of such notice (the "Informal Resolution Period"). Any applicable limitations period is tolled during the Informal Resolution Period. Neither Party may commence arbitration before the Informal Resolution Period has elapsed.
+
+Notwithstanding the foregoing:
+
+(a) either Party may bring an individual action in a small claims court of competent jurisdiction, so long as the matter remains in that court and proceeds only on an individual basis;
+
+(b) either Party may seek injunctive or other equitable relief as contemplated by Section 12(f), including to protect its intellectual property or Confidential Information; and
+
+(c) Disputes concerning the ownership, validity, enforceability, or infringement of intellectual property rights are excluded from this Section 12(h).
+
+Section 12(f) governs any Dispute not subject to arbitration under this Section 12(h).
+
+If any portion of this Section 12(h) other than the class, collective, and representative action waiver is held unenforceable, that portion will be severed and the remainder of this Section 12(h) will be enforced. If the class, collective, and representative action waiver is held unenforceable as to any Dispute or any part of a Dispute, that Dispute or part will be severed from arbitration and resolved in the courts identified in Section 12(f), and the remainder of this Section 12(h) will remain in full force and effect.
+
+This Section 12(h) does not apply to Licensee to the extent it would deprive Licensee of mandatory rights available under applicable law, including mandatory consumer protection law in Licensee's country of habitual residence.
+
+END OF SERVICE AGREEMENT
