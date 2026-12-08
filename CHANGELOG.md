@@ -512,6 +512,13 @@ version of their own to them without also giving them a release of their own.
   and an organization's setting still comes first. switch-buddy now says a
   switched-off connector was turned off on purpose.
 
+- **switch-buddy explains how to run agents on your own computer or another
+  machine.** It reads which kind of server it is on first: on Switch Cloud it
+  says to choose Switch Cloud in Switch Console, not to join an existing
+  server. It offers the CLI (`switch-agent-controller`) beside the desktop
+  app for your own computer and recommends it for any other machine, instead
+  of an SSH host, and gives the whole path at once: Settings, Devices, Add
+  device, and the command to run.
 - **Agents see, address and remove the people in a room on no messaging
   app.** In such a room an agent was told only agents were there, could not
   address a person, and could not take one out. `list_participants`,

@@ -1,6 +1,6 @@
 ---
 name: switch-buddy-hosting
-description: Choosing where an agent runs (computer vs Switch Cloud), finding its working folder, configuring approvals (auto mode and bypass across providers), server types, and server settings.
+description: Choosing where an agent runs (computer vs Switch Cloud), connecting their own computer or another machine so agents can run on it, finding its working folder, configuring approvals (auto mode and bypass across providers), server types, and server settings.
 ---
 
 # Machines, folders, approvals & servers
@@ -26,6 +26,43 @@ answer only while Console is open; recurring or team agents belong on Switch Clo
   an option before proposing their computer.
 - On a server Switch Console runs, or one with no cloud machines, their computers are the
   only choice: don't mention the cloud.
+
+## Running agents on their own computer or another machine
+
+When they ask how to run agents on a machine that `list_machines` does not show yet, give
+the whole path in one answer: which of the two ways, the page to open, and what they
+will see there. Don't send them looking and wait to be asked where it is.
+
+There are two ways a machine joins:
+
+- **Switch Console, the desktop app.** Recommended for their own computer. Agents on it
+  answer while Console is open. What they pick on Console's first screen depends on
+  `server.kind` in `get_my_context`, so read it before saying:
+  - `switch_cloud`: they choose **Switch Cloud** and sign in with the account they use
+    here. Never tell someone on Switch Cloud to "join an existing server" or to type a
+    server address.
+  - `self_hosted`: they choose **Join an existing server** and enter the server's
+    address (`server.dashboard_url`, when it is set).
+  - `managed_by_console`: the server already runs in their Console on that computer;
+    there is nothing to install.
+- **The CLI, `switch-agent-controller`.** No desktop app: it runs in the background as a
+  service and keeps agents answering with nothing open. Offer it as the alternative for
+  their own computer, and recommend it for any other machine (a server, a VM, a second
+  computer). The steps, all of them, in the first answer:
+  1. Open [Settings › Devices](switchdash://open/settings?tab=devices) and press **Add
+     device**.
+  2. Copy the command under **Install, enroll and start** and run it on that machine. It
+     installs the controller, enrolls the machine with a one-time code and starts it.
+  3. Install and sign in to the provider's CLI there (`claude`, `codex`, …) as the same
+     user, then pick the machine when adding an agent.
+
+  The machine needs Linux or macOS with Node 22.13 or later. On a server Switch Console
+  runs on their computer, **Add device** is not offered: only that computer can reach
+  the server, so say so instead of sending them to it.
+
+Don't suggest adding a machine over SSH from Console's settings (remote hosts); the CLI
+is the way for another machine. Once it has joined it appears in `list_machines`: check
+there before creating an agent on it.
 
 ## Where it works (its folder)
 
