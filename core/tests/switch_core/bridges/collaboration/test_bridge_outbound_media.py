@@ -141,6 +141,11 @@ class _FakeAdapter:
     def translate_outbound(self, content: str) -> str:
         return content
 
+    def escape_label_for_body(self, label: str) -> str:
+        return label
+
+    platform_name = "Chat"
+
 
 def _fake_bridge(
     *,
@@ -682,3 +687,57 @@ async def test_a_throttled_group_keeps_its_files_for_when_the_last_comes_again()
     ]
     assert bridge._outbound_groups == {}
     assert bridge.held_from("!room:s") is None
+
+
+async def test_a_file_of_a_group_that_cannot_be_relayed_is_named_in_its_post() -> None:
+    """One post for the whole group, the file that could not go named in it,
+    rather than a post of its own beside a group that then never completes."""
+    bridge = _fake_bridge()
+    relay = bridge._download_media
+
+    async def download(client: Any, uri: str | None, filename: str) -> bytes | None:
+        return None if filename == "huge.bin" else await relay(client, uri, filename)
+
+    bridge._download_media = download
+    for index, name in enumerate(["notes.md", "huge.bin"]):
+        await CollaborationCore.handle_outbound_media(
+            bridge,
+            _room(),
+            _media_event(
+                msgtype="m.file",
+                body="two files" if index == 0 else name,
+                filename=name if index == 0 else None,
+                mimetype="text/markdown",
+                event_id=f"$part-{index}",
+                group={"id": "grp-u", "index": index, "total": 2},
+            ),
+            bridge.client,
+        )
+
+    assert bridge._adapter.unrelayed == []
+    [batch] = bridge._adapter.batches
+    assert [f.filename for f in batch["files"]] == ["notes.md"]
+    assert batch["caption"].startswith("two files")
+    assert "Not relayed to Chat: huge.bin (5 bytes)" in batch["caption"]
+    assert bridge._outbound_groups == {}
+
+
+async def test_a_group_none_of_which_can_be_relayed_is_one_post_naming_them() -> None:
+    bridge = _fake_bridge(download=TransportError("gone"))
+    for index, name in enumerate(["a.bin", "b.bin"]):
+        await CollaborationCore.handle_outbound_media(
+            bridge,
+            _room(),
+            _media_event(
+                msgtype="m.file",
+                body=name,
+                mimetype="application/octet-stream",
+                event_id=f"$part-{index}",
+                group={"id": "grp-n", "index": index, "total": 2},
+            ),
+            bridge.client,
+        )
+
+    assert bridge._adapter.batches == [] and bridge._adapter.unrelayed == []
+    [message] = bridge._adapter.messages
+    assert "a.bin (5 bytes), b.bin (5 bytes)" in message["content"]

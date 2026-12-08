@@ -78,6 +78,7 @@ from switch_core.bridges.collaboration.models import (
     InboundUserLeave,
     OutboundAttachment,
     PendingFile,
+    readable_size,
 )
 from switch_core.bridges.collaboration.session.refusal import InboundActor, Refused
 from switch_core.bridges.collaboration.session.renderers import INTERRUPT_ACTION
@@ -410,9 +411,16 @@ class _PendingOutboundGroup:
     # which thread, for a notice about it.
     lead: TransportMedia
     parts: dict[int, OutboundAttachment] = field(default_factory=dict)
+    # Files of it that cannot be relayed (over the relay cap, or not
+    # downloaded), by group index: their name and size, said in the post so
+    # the group still completes and goes out as one.
+    unrelayed: dict[int, tuple[str, int | None]] = field(default_factory=dict)
     # The room event of each file, by group index.
     event_ids: dict[int, str] = field(default_factory=dict)
     caption: str | None = None
+
+    def arrived(self) -> int:
+        return len(self.parts) + len(self.unrelayed)
 
 
 # How long someone who wrote to the app directly goes without being told
@@ -5897,45 +5905,64 @@ class CollaborationCore:
         )
 
         data = await self._download_media(client, event.uri, filename)
-        if data is not None and len(data) <= self._max_attachment_bytes:
-            # Part of a multi-file message? Hold it until the whole group has
-            # arrived, then relay all of it as one platform post.
-            group = parse_attachment_group(event_content)
-            if group is not None:
-                group_id, index, total = group
-                pending = self._outbound_groups.setdefault(
-                    group_id,
-                    _PendingOutboundGroup(
-                        total=total,
-                        room_id=room.room_id,
-                        from_seq=event.seq,
-                        lead=event,
-                    ),
-                )
-                pending.from_seq = min(pending.from_seq, event.seq)
+        relayable = data is not None and len(data) <= self._max_attachment_bytes
+        # Part of a multi-file message? Hold it until the whole group has
+        # arrived, then relay all of it as one platform post, a file that
+        # cannot be relayed named in it rather than posted on its own.
+        group = parse_attachment_group(event_content)
+        if group is not None:
+            group_id, index, total = group
+            pending = self._outbound_groups.setdefault(
+                group_id,
+                _PendingOutboundGroup(
+                    total=total,
+                    room_id=room.room_id,
+                    from_seq=event.seq,
+                    lead=event,
+                ),
+            )
+            pending.from_seq = min(pending.from_seq, event.seq)
+            if data is not None and relayable:
                 pending.parts[index] = OutboundAttachment(
                     filename=filename, mimetype=mimetype, data=data
                 )
-                pending.event_ids[index] = event.event_id
-                if index == 0:
-                    pending.caption = caption
-                if len(pending.parts) < total:
-                    self._schedule_outbound_group_flush(
-                        group_id, channel_id, sender_name, thread_root_ref, client
-                    )
-                    return
-                self._cancel_outbound_group_flush(group_id)
-                self._outbound_groups.pop(group_id, None)
-                try:
-                    await self._relay_outbound_group(
-                        pending, channel_id, sender_name, thread_root_ref
-                    )
-                except PlatformThrottled:
-                    # Nothing went out. Only this last file is handed over
-                    # again, so the others are kept for it to complete.
-                    self._outbound_groups[group_id] = pending
-                    raise
+            else:
+                declared = info.get("size") if isinstance(info, dict) else None
+                logger.warning(
+                    "[BRIDGE-OUT] attachment %s of group %s is not relayed (%s); "
+                    "the group's post names it",
+                    filename,
+                    group_id,
+                    "not downloaded" if data is None else f"{len(data)} bytes",
+                )
+                pending.unrelayed[index] = (
+                    filename,
+                    len(data)
+                    if data is not None
+                    else declared
+                    if isinstance(declared, int)
+                    else None,
+                )
+            pending.event_ids[index] = event.event_id
+            if index == 0:
+                pending.caption = caption
+            if pending.arrived() < total:
+                self._schedule_outbound_group_flush(
+                    group_id, channel_id, sender_name, thread_root_ref, client
+                )
                 return
+            self._cancel_outbound_group_flush(group_id)
+            self._outbound_groups.pop(group_id, None)
+            try:
+                await self._relay_outbound_group(
+                    pending, channel_id, sender_name, thread_root_ref
+                )
+            except PlatformThrottled:
+                # Nothing went out. Only this last file is handed over
+                # again, so the others are kept for it to complete.
+                self._outbound_groups[group_id] = pending
+                raise
+            return
 
         if not await self._claim_outbound(channel_id, event.event_id):
             return
@@ -6078,7 +6105,7 @@ class CollaborationCore:
         sender_name: str,
         thread_root_ref: str | None,
     ) -> None:
-        received = len(pending.parts)
+        received = pending.arrived()
         logger.error(
             "[BRIDGE-OUT] attachment group %s incomplete: %d of %d parts arrived "
             "within %ss; relaying what arrived",
@@ -6088,8 +6115,8 @@ class CollaborationCore:
             OUTBOUND_GROUP_TIMEOUT_SECONDS,
         )
         notice = (
-            f"_incomplete attachment group: relaying {received} of "
-            f"{pending.total} files_"
+            f"⚠️ Only {received} of {pending.total} files of this post reached "
+            "Switch in time; these are the ones that did."
         )
         pending.caption = f"{pending.caption}\n{notice}" if pending.caption else notice
         await self._relay_outbound_group(
@@ -6109,14 +6136,38 @@ class CollaborationCore:
         claim_event_id = pending.event_ids[min(pending.event_ids)]
         if not await self._claim_outbound(channel_id, claim_event_id):
             return
-        try:
-            message_ref = await self._adapter.send_attachments(
-                channel_id,
-                sender_name,
-                [pending.parts[i] for i in sorted(pending.parts)],
-                caption=pending.caption,
-                thread_root_id=thread_root_ref,
+        caption = pending.caption
+        if pending.unrelayed:
+            named = ", ".join(
+                self._adapter.escape_label_for_body(name)
+                if size is None
+                else f"{self._adapter.escape_label_for_body(name)} "
+                f"({readable_size(size)})"
+                for name, size in (
+                    pending.unrelayed[i] for i in sorted(pending.unrelayed)
+                )
             )
+            line = (
+                f"📎 Not relayed to {self._adapter.platform_name}: {named}. "
+                "It's in the Switch room."
+            )
+            caption = f"{caption}\n\n{line}" if caption else line
+        try:
+            if pending.parts:
+                message_ref = await self._adapter.send_attachments(
+                    channel_id,
+                    sender_name,
+                    [pending.parts[i] for i in sorted(pending.parts)],
+                    caption=caption,
+                    thread_root_id=thread_root_ref,
+                )
+            else:
+                message_ref = await self._adapter.send_message(
+                    channel_id,
+                    sender_name,
+                    self._adapter.translate_outbound(caption or ""),
+                    thread_root_id=thread_root_ref,
+                )
         except MessagePartlySent as partial:
             message_ref = self._partly_posted(claim_event_id, channel_id, partial)
         except PlatformRefused as refused:
