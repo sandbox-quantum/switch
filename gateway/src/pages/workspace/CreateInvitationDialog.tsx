@@ -1,4 +1,4 @@
-import { ChevronLeft, Copy, Link as LinkIcon, X } from "lucide-react";
+import { Copy, Link as LinkIcon, Mail, X } from "lucide-react";
 import {
   Alert,
   Autocomplete,
@@ -155,11 +155,13 @@ interface Props {
   onClose: () => void;
 }
 
-/** Invites people by e-mail by default: one invite per address, each good
- * once, for a week, and only for someone signed in with that address. A
- * shareable link, for anyone who has it, is the other way in, with its own
- * expiry and number of uses. A token is returned once, at creation, so any
- * link the admin has to pass on is shown here and nowhere else. */
+/** Invites people by e-mail: one invite per address, each good once, for a
+ * week, and only for someone signed in with that address. A shareable link,
+ * for anyone who has it, is the other way in, with its own expiry and number
+ * of uses. The dialog opens on e-mail, except through the directory, where
+ * it opens on the link: an e-mail invitation there shows no link to pass on.
+ * A token is returned once, at creation, so any link the admin has to pass
+ * on is shown here and nowhere else. */
 export default function CreateInvitationDialog({
   open,
   tenantId,
@@ -172,7 +174,8 @@ export default function CreateInvitationDialog({
   onInvited,
   onClose,
 }: Props) {
-  const [view, setView] = useState<View>({ kind: "email" });
+  const firstView: View = { kind: throughDirectory ? "link" : "email" };
+  const [view, setView] = useState<View>(firstView);
   // "member" is a role in both, of a workspace or of an organization;
   // "admin" only in the one and "org_admin" only in the other.
   const [role, setRole] = useState<TenantRole | OrganizationRole>("member");
@@ -186,7 +189,7 @@ export default function CreateInvitationDialog({
   const [error, setError] = useState<string | null>(null);
 
   const handleClose = useCallback(() => {
-    setView({ kind: "email" });
+    setView({ kind: throughDirectory ? "link" : "email" });
     setRole("member");
     setEmails([]);
     setTyping("");
@@ -196,7 +199,7 @@ export default function CreateInvitationDialog({
     setTypingDomain("");
     setError(null);
     onClose();
-  }, [onClose]);
+  }, [onClose, throughDirectory]);
 
   const create = useCallback(
     (input: CreateInvitationInput) =>
@@ -506,14 +509,17 @@ export default function CreateInvitationDialog({
                 renderInput={(params) => (
                   <TextField
                     {...params}
-                    label="Only for emails at"
-                    placeholder={domains.length === 0 ? "company.com" : "Add another domain…"}
+                    label="Limit to email domains (optional)"
+                    placeholder={
+                      domains.length === 0 ? "Anyone with the link" : "Add another domain…"
+                    }
                     error={invalidDomains.length > 0}
                     helperText={
                       invalidDomains.length > 0
                         ? `Not an email domain: ${invalidDomains.join(", ")}`
-                        : "Optional. Leave empty to let any confirmed email address join."
+                        : "Leave empty and anyone with the link can join. Add company.com to let in only people signed in with an address there."
                     }
+                    slotProps={{ inputLabel: { shrink: true } }}
                   />
                 )}
               />
@@ -539,7 +545,7 @@ export default function CreateInvitationDialog({
             <Button
               onClick={() => switchTo(view.kind === "email" ? "link" : "email")}
               disabled={submitting}
-              startIcon={view.kind === "email" ? <LinkIcon size={18} /> : <ChevronLeft size={18} />}
+              startIcon={view.kind === "email" ? <LinkIcon size={18} /> : <Mail size={18} />}
               sx={{ mr: "auto" }}
             >
               {view.kind === "email" ? "Get a shareable link" : "Invite by email"}

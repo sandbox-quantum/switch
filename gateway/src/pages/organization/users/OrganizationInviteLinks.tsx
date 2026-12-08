@@ -192,7 +192,7 @@ export default function OrganizationInviteLinks({ version }: { version: number }
           pinnedRight={PINNED_ACTIONS}
           emptyState={
             <TableEmptyState title={showEnded ? "No invite links yet" : "No active invite links"}>
-              Invite users, then choose Get a shareable link.
+              Choose Invite users to make one.
             </TableEmptyState>
           }
           height={360}

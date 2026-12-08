@@ -52,6 +52,26 @@ version of their own to them without also giving them a release of their own.
 
 ### [Unreleased]
 
+#### Changed
+- **Inviting to an organization kept in its account settings opens on the
+  shareable link.** An e-mail invitation there shows no link to pass on, so
+  the link is now what Invite users offers first, with Invite by email one
+  press away. Limiting a link to e-mail domains is labelled optional, and
+  says what leaving it empty does.
+- **An organization invite link says the organization it joins.** The join
+  page read "Join Default in Acme as Member", naming a workspace the person
+  never chose; it now reads "Join Acme as Member".
+- **switch-buddy makes an invite link by default.** Asked to invite someone,
+  it hands over a link to pass on, and e-mails an invitation only when asked
+  to. It no longer tries an e-mail first where the organization refuses one.
+
+#### Fixed
+- **An invite link works for someone who was also invited by e-mail.** In an
+  organization kept in its account settings, a person holding an e-mailed
+  invitation they had not accepted yet was refused by an invite link and told
+  to use the e-mail. The link now accepts that invitation for them, at the
+  role it names.
+
 ### [0.33.0] - 2026-12-08
 
 #### Added

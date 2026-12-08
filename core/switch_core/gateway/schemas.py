@@ -2003,12 +2003,15 @@ class InvitationAcceptResponse(TenantMembershipResponse):
 
 class InvitationPreviewResponse(BaseModel):
     """What an invitation is to, for the person about to accept it: nothing
-    beyond these three."""
+    beyond these."""
 
     workspace_name: str
     # None only for a workspace from before organizations.
     organization_name: str | None
     role: str
+    # An organization invite link: what they join is the organization, and
+    # the workspace is only where they land in it.
+    joins_organization: bool
 
 
 class AddressedInvitation(BaseModel):

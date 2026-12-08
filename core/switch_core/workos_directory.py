@@ -104,9 +104,10 @@ LINK_MAKER_GONE = (
 REMOVED_FROM_ORGANIZATION = (
     "You were removed from this organization. Ask an admin to invite you again."
 )
+# A pending membership whose invitation WorkOS no longer lists as pending.
 INVITATION_PENDING = (
-    "You already have an invitation to this organization: accept the one in "
-    "your email instead."
+    "You already have an invitation to this organization, and it can no "
+    "longer be accepted. Ask an admin to invite you again."
 )
 NO_IDENTITY_TO_ADD = (
     "Your account isn't signed in through your organization's account, so it "
@@ -718,8 +719,9 @@ class WorkOSDirectory:
         read again, then the person's memberships of the organization in any
         state, and a Member (`viewer`) membership created only where they hold
         none. WorkOS's create reactivates an inactive membership, which would
-        undo an admin's removal, so one is refused; a pending one is left to
-        the invitation it belongs to; an active one needs nothing.
+        undo an admin's removal, so one is refused; a pending one belongs to
+        an invitation e-mailed to them, which is accepted for them, at the
+        role it names; an active one needs nothing.
 
         Called before the join commits. Should the commit fail after WorkOS
         has made the membership, the person is in the directory's organization
@@ -752,7 +754,8 @@ class WorkOSDirectory:
         if "inactive" in statuses:
             raise DirectoryRefusal(REMOVED_FROM_ORGANIZATION)
         if "pending" in statuses:
-            raise DirectoryRefusal(INVITATION_PENDING)
+            await self._accept_invitation(subject, workos_organization_id)
+            return None
         await self._post(
             "/user_management/organization_memberships",
             {
@@ -766,6 +769,41 @@ class WorkOSDirectory:
             "organization invite link",
             subject,
             workos_organization_id,
+        )
+
+    async def _accept_invitation(
+        self, subject: str, workos_organization_id: str
+    ) -> None:
+        """Accept the pending invitation WorkOS e-mailed `subject` to the
+        organization, which makes their pending membership of it active."""
+        user = await self._get(f"/user_management/users/{quote(subject, safe='')}", {})
+        email = user.get("email")
+        if not isinstance(email, str):
+            raise _unreadable("a user")
+        pending = [
+            item.get("id")
+            for item in await self._list(
+                "/user_management/invitations",
+                {"email": email, "organization_id": workos_organization_id},
+            )
+            if item.get("organization_id") == workos_organization_id
+            and item.get("state") == "pending"
+        ]
+        if not pending:
+            raise DirectoryRefusal(INVITATION_PENDING)
+        invitation_id = pending[0]
+        if not isinstance(invitation_id, str):
+            raise _unreadable("an invitation")
+        await self._post(
+            f"/user_management/invitations/{quote(invitation_id, safe='')}/accept",
+            {},
+        )
+        logger.info(
+            "WorkOS user %s joined WorkOS organization %s by an organization "
+            "invite link: invitation %s, e-mailed to them, accepted",
+            subject,
+            workos_organization_id,
+            invitation_id,
         )
 
     async def set_role(
