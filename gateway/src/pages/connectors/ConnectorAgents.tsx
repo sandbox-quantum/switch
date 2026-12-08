@@ -12,13 +12,14 @@ import {
   TextField,
   Typography,
 } from "@mui/material";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   type GitHubConnection,
   type GrantedAgent,
   type ServiceAgent,
   type ServiceConnection,
   type ServiceGrant,
+  checkServiceGrant,
   removeServiceGrant,
   setServiceGrant,
   githubThroughApp,
@@ -277,6 +278,29 @@ export default function ConnectorAgents({
     connection.status === "active" &&
     connection.workspace_enabled &&
     connection.unavailable_reason === null;
+  // The viewer's own GitHub grants are checked with GitHub once as the page
+  // opens, so a repository taken off the App since shows here before an
+  // agent next asks for a token. Switch asks GitHub at most every 30 seconds.
+  const checked = useRef(false);
+  useEffect(() => {
+    if (checked.current || !isGitHub || !usable) return;
+    const mine = entries.filter((entry) => entry.ownerName === null && entry.grant.reach);
+    if (mine.length === 0) return;
+    checked.current = true;
+    void Promise.allSettled(mine.map((entry) => checkServiceGrant(entry.agentId, connection.slug))).then(
+      (results) => {
+        // The cards keep what was last checked; one that couldn't be
+        // checked now is said in the console, and Fix access says why.
+        for (const result of results)
+          if (result.status === "rejected") console.warn("Checking a GitHub grant failed:", result.reason);
+        const seen = (grant: ServiceGrant) => JSON.stringify(grant.reach?.repositories);
+        const changed = results.some(
+          (result, i) => result.status === "fulfilled" && seen(result.value.grant) !== seen(mine[i]!.grant),
+        );
+        if (changed) onRefresh();
+      },
+    );
+  }, [entries, isGitHub, usable, connection.slug, onRefresh]);
 
   const act = async (run: () => Promise<{ warning: string | null }>, after: string | null) => {
     setBusy(true);
