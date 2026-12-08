@@ -463,6 +463,10 @@ version of their own to them without also giving them a release of their own.
   the owner lets address the agent. Where that can't be told (no session or
   room named, no turn reported), the old rule still applies: refused for an
   agent others may address.
+- **A room's People list shows who an agent adds or removes.** In a room
+  hosted in Switch, the dashboard's left-hand People list re-reads its members
+  whenever the pushed chat says who is in the room changed, not only after the
+  page's own Add or Remove.
 - **Adding a device is two short steps.** The dashboard's Add a device dialog
   first asks for the device's name and description, then shows the one command
   to paste in a terminal on it, with what it needs in a line. The command for
