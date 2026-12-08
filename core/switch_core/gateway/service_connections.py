@@ -261,6 +261,20 @@ async def list_service_connections(
                     and definition.token.kind == "pass_through"
                 )
                 or (connection is not None and connection.method != "oauth"),
+                # A pass-through grant that still names Read or Write: the
+                # entry sorts its MCP tools by level, and the session host
+                # offers a grant only its level's.
+                "grant_levels": (
+                    definition.tools_by_level
+                    and definition.mcp is not None
+                    and (connection is None or connection.method == "oauth")
+                ),
+                # The levels follow the vendor's own labels on its tools
+                # (MCP annotations), not lists in Switch, for people to be told.
+                "levels_from_vendor": (
+                    definition.tools is not None
+                    and definition.tools.mode == "vendor_labels"
+                ),
                 "token_lifetime": (
                     None if definition.token is None else definition.token.max_lifetime
                 ),
@@ -414,6 +428,23 @@ async def list_service_agents(
             }
         )
     return entries
+
+
+@router.get("/service-connections/{service}/tool-levels", response_model=None)
+async def get_tool_levels(
+    service: str,
+    user: Annotated[User, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_session)],
+    broker: Annotated[ServiceBroker, Depends(get_service_broker)],
+) -> dict[str, list[str]] | JSONResponse:
+    """What each level of the person's connection to `service` offers, where
+    the vendor's own tool labels decide: `read`, the tools it marks
+    read-only; `write`, the rest; `never`, those no grant is offered."""
+    _enabled_entry(service)
+    try:
+        return await broker.tool_levels(session, owner_id=user.id, service=service)
+    except ServiceError as error:
+        return service_refusal(error)
 
 
 def _enabled_entry(service: str) -> None:

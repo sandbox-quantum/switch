@@ -9,6 +9,7 @@ import {
   fetchGitHubConnection,
   fetchServiceConnections,
   fetchServiceGrants,
+  fetchToolLevels,
   OWNER_ONLY_POLICY,
   removeServiceGrant,
   type ServiceConnection,
@@ -102,6 +103,7 @@ export default function AgentConnectorsTab({
         await reread();
       }}
       openConnectors={() => navigate("/connectors")}
+      readToolLevels={fetchToolLevels}
       renderGitHubForm={(form) => (
         <GitHubGrantForm
           backLabel={agentName}

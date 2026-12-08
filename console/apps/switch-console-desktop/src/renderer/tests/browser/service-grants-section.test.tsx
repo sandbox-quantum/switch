@@ -203,6 +203,8 @@ it("offers GitHub for reading only where the server's App can't write, saying wh
       slug: 'github',
       name: 'GitHub',
       pass_through: false,
+      grant_levels: false,
+      levels_from_vendor: false,
       read_only_reason: reason,
     }),
   ]);
@@ -312,6 +314,8 @@ function onOff(
     server_setup_needed: false,
     read_only_reason: null,
     pass_through: true,
+    grant_levels: false,
+    levels_from_vendor: false,
     token_lifetime: 3600,
     agent_access_note: null,
     loopback_ports: null,
@@ -395,6 +399,58 @@ it('turns an on/off grant off, and says a longer-lived token outlasts it', async
       service: 'example',
     })
   );
+});
+
+it('shows the level of a service that lists its tools, and changes it', async () => {
+  workspaces.getServiceGrants.mockResolvedValue({
+    grants: [
+      {
+        service: 'example',
+        name: 'Example',
+        access: 'read',
+        resources: {},
+        summary: 'helper can read Example.',
+      },
+    ],
+    addressing_open: false,
+  });
+  workspaces.getServiceConnections.mockResolvedValue([onOff('connected', { grant_levels: true })]);
+  const el = await render();
+
+  await vi.waitFor(() => expect(el.textContent).toContain('helper can read Example.'));
+  expect(el.textContent).toContain('With Read it is offered only the tools that look things up');
+  const level = el.querySelector('[aria-label="Example level for helper"]');
+  expect(level).not.toBeNull();
+  await act(async () => button(level!, 'Read and write')!.click());
+  await vi.waitFor(() =>
+    expect(workspaces.setServiceGrant).toHaveBeenCalledWith({
+      workspaceId: 'workspace',
+      agentId: 'agent',
+      service: 'example',
+      access: 'write',
+      resources: {},
+    })
+  );
+});
+
+it('offers no level for an on/off service that does not list its tools', async () => {
+  workspaces.getServiceGrants.mockResolvedValue({
+    grants: [
+      {
+        service: 'example',
+        name: 'Example',
+        access: 'write',
+        resources: {},
+        summary: 'helper reads and writes Example as you.',
+      },
+    ],
+    addressing_open: false,
+  });
+  workspaces.getServiceConnections.mockResolvedValue([onOff('connected')]);
+  const el = await render();
+
+  await vi.waitFor(() => expect(exampleSwitch(el)).not.toBeNull());
+  expect(el.querySelector('[aria-label="Example level for helper"]')).toBeNull();
 });
 
 it('cannot turn on a service that is not connected, or not available, and says why', async () => {

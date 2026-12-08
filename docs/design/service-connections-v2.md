@@ -64,7 +64,7 @@ mcp:
 access:
   read:  { scopes: [...] }
   write: { scopes: [...] }
-tools: { mode: pass_through } # the vendor's tool list as it is, until classified
+tools: { mode: pass_through } # the vendor's tool list as it is, until classified (`listed`)
 ```
 
 The loader stays strict and refuses an entry whose fields contradict its
@@ -488,11 +488,43 @@ hash shipped in the catalog, never a newer one a vendor publishes.
 A pass-through service's grant names no level, tools or resources: the broker
 gives it the connection's level and refuses one that names any, and issuing
 reads the level from the connection as it is now, so reconnecting read-only
-narrows every grant at once. Console and the dashboard show such a service as a
+narrows every grant at once.
+
+An OAuth entry whose MCP tools are listed by level (`tools: { mode: listed }`)
+is the exception: its grants still hand the agent the owner's own token, but
+each names a level, Read by default, and may name tools like any other grant.
+The session host serves the vendor's MCP servers to the session and calls the
+vendor itself, so the token never reaches the CLI. For such a grant, the
+grants list carries `listed_tools`, the tools its level and tool choice give.
+The host lists only those, and refuses a call to any other without sending it
+to the vendor. A vendor tool on neither list is offered to no grant, so a tool
+the vendor adds stays hidden until the entry lists it. This holds a grant to
+reading where the vendor's own consent cannot be read back (Stripe). It is
+Switch's check, not the vendor's: the token itself can still do what the
+connection allows. Such an entry names a read and a write level, takes no
+pasted credential, and the catalog says so as `grant_levels`, for Console to
+show a Read or Read and write choice under the switch. A write grant still
+needs a write connection. Console and the dashboard show such a service as a
 switch beside GitHub's grant and repository picker, saying that the agent acts
 as its owner there, that off stops its sessions within a minute, and, for a
 token that lives longer than an hour, that a token already handed out may
 keep working until it expires.
+
+An entry may instead take its levels from the vendor's own tool annotations
+(`tools: { mode: vendor_labels }`). Its grants name a level, as above, but no
+tools: the grants list carries `vendor_read_only`, true for a read grant, and
+the host then offers only the tools the vendor's `tools/list` annotates
+`readOnlyHint: true`, refusing a call to any other. A write grant is offered
+every tool. A tool without the annotation counts as write, so a tool the vendor
+adds lands on the safe side and the entry needs no change. The annotations are
+the vendor's, not Switch's, and the MCP specification calls them hints, so the
+catalog says so as `levels_from_vendor` and Console tells people. The entry may
+name `never`, tools no grant is offered whatever their annotation (money
+movement); the grants list carries them as `withheld_tools`.
+`GET /gateway/service-connections/{service}/tool-levels` reads the vendor's
+tool list with the owner's own token, under the MCP identity call's limits,
+and answers what each level offers (`read`, `write`, `never`); the grant card
+shows it under the level choice, read only when opened.
 
 `GET /gateway/service-connections/{service}/agents` lists the caller's own
 agents in the workspace, each with whether it holds a grant on the service and
@@ -857,8 +889,8 @@ Only an OAuth entry can be unscoped, and its Read and Write scope lists must
 be empty. The authorization request omits `scope`, and consent always records
 Write, never Read. The opt-in does not make the tools read-only. An unscoped
 entry has no access profiles, and no access profile can be unscoped. Entries
-without the opt-in still need non-empty scopes. Core does not enforce a
-narrower level through the listed tools.
+without the opt-in still need non-empty scopes. Only listing the entry's
+tools (see Grants) holds a grant to a narrower level.
 
 An OAuth entry may offer a `write` level and no `read` level, for a vendor
 whose scopes cannot make a sign-in read-only (Sentry and GitLab). Every
@@ -1629,6 +1661,30 @@ To connect: Connectors in Switch Console, then Supabase. Nothing needs
 configuring on the server. To roll back, add `supabase` to
 `DISABLED_SERVICES`, or set the entry's `enabled: false`.
 
+
+## Stripe
+
+Built from sign-in runs against Stripe sandboxes through Stripe's hosted MCP
+server, with dynamically registered clients:
+
+- Stripe's only scope is `mcp`. Its consent page picks accounts or sandboxes
+  and sets Read or Write for each, but the token's scope is `mcp` either way,
+  and under Read the server still lists `stripe_api_write`; a write then
+  answers 403 `insufficient_scope` (measured 7 Dec). Switch cannot read the
+  choice back, so every connection is recorded as write.
+- The levels follow Stripe's own annotations (`vendor_labels`), so the level
+  is each grant's and the entry names no tool by level. A sandbox's tool list
+  on 8 Dec had 13 tools: nine annotated read-only, which a Read grant is
+  offered, `stripe_api_write` and `atlas_company_formation` annotated
+  destructive, and `send_stripe_feedback` and `stripe_implementation_planner`
+  with neither. Every change to Stripe data goes through `stripe_api_write`.
+  The Treasury money tools (`send_money`, `transfer_money`,
+  `convert_currency`, `setup_recipient`) and `atlas_company_formation` are
+  `never` offered. A grant made before the entry had levels was stored at its
+  connection's level, write, so it keeps Read and write.
+- Not done yet: reading Stripe's 403 back to mark a connection read-only,
+  passing Stripe's `error_description` to the agent, and a live-mode policy
+  from `livemode`.
 
 ## Not yet
 

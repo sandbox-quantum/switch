@@ -1368,3 +1368,51 @@ async def test_mcp_identity_tool_that_refuses_empty_arguments(
     _over_mock(monkeypatch, vendor)
     _assert_reason(await _identify_error(), reason)
     assert len(vendor.calls) == 1
+
+
+async def test_tool_labels_read_each_tools_read_only_annotation(monkeypatch):
+    server = FastMCP("labels-test")
+
+    @server.tool(annotations={"readOnlyHint": True})
+    def search_items() -> str:
+        return "unused"
+
+    @server.tool(annotations={"readOnlyHint": False, "destructiveHint": True})
+    def update_item() -> str:
+        return "unused"
+
+    @server.tool
+    def send_feedback() -> str:
+        return "unused"
+
+    calls = []
+
+    def transport(url, *, headers, httpx_client_factory):
+        calls.append((url, headers))
+        return server
+
+    monkeypatch.setattr(oauth, "StreamableHttpTransport", transport)
+    async with guarded_async_client(_NOTHING_ALLOWED) as http:
+        adapter = _adapter(http)
+        labels = await adapter.tool_labels("example-bearer-value", adapter._mcp_url)
+    assert labels == {"search_items": True, "update_item": False, "send_feedback": False}
+    assert calls == [
+        (adapter._mcp_url, {"Authorization": "Bearer example-bearer-value"})
+    ]
+
+
+async def test_tool_labels_say_only_that_the_tools_could_not_be_read(
+    monkeypatch, caplog
+):
+    def fail(*args, **kwargs):
+        raise RuntimeError("private-diagnostic example-bearer-value")
+
+    monkeypatch.setattr(oauth, "StreamableHttpTransport", fail)
+    async with guarded_async_client(_NOTHING_ALLOWED) as http:
+        adapter = _adapter(http)
+        with pytest.raises(ServiceAdapterError, match="could not read") as exc:
+            await adapter.tool_labels("example-bearer-value", adapter._mcp_url)
+    assert exc.value.__context__ is None
+    assert "private-diagnostic" not in str(exc.value)
+    assert "private-diagnostic" not in caplog.text
+    assert "example-bearer-value" not in caplog.text
