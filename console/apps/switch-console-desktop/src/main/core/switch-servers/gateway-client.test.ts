@@ -143,6 +143,7 @@ const {
   updateManagedAgent,
   fetchAvatarSettings,
   fetchAgentIconChoices,
+  fetchAddressingPolicy,
 } = await import('./gateway-client');
 
 const SERVER = {
@@ -1200,6 +1201,38 @@ describe('agent display name', () => {
     const [, cleared] = fetchMock.mock.calls[1] as unknown as [string, { body: string }];
     expect(JSON.parse(cleared.body)).toEqual({ display_name: null });
     expect(agent.displayName).toBe('Helper');
+  });
+});
+
+describe('fetchAddressingPolicy', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.stubGlobal('fetch', fetchMock);
+    getSessionCookie.mockResolvedValue(makeJwt(24 * 60 * 60));
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("reads the agent's policy, and whether the signed-in user may let more in", async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse({ addressing_policy: ownerOnlyPolicy(), can_widen_addressing: false }) as never
+    );
+
+    expect(await fetchAddressingPolicy(SERVER, 'a1')).toEqual({
+      policy: ownerOnlyPolicy(),
+      canWiden: false,
+    });
+    expect((fetchMock.mock.calls[0] as unknown as [string])[0]).toBe(
+      'https://switch.example.com/gateway/agents/a1'
+    );
+  });
+
+  it('lets anyone who may change it widen it on a server too old to say, as that server does', async () => {
+    fetchMock.mockResolvedValue(jsonResponse({ addressing_policy: null }) as never);
+
+    expect(await fetchAddressingPolicy(SERVER, 'a1')).toEqual({ policy: null, canWiden: true });
   });
 });
 

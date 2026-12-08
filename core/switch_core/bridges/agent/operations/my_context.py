@@ -29,11 +29,16 @@ from switch_core.bridges.agent.operations.agent_management import management_por
 from switch_core.bridges.agent.operations.context import get_agent_id, get_protocol
 from switch_core.bridges.agent.operations.registry import operation
 from switch_core.bridges.agent.registration_bootstrap import acting_owner_id
+from switch_core.connections.adapters.github_placement import (
+    grant_state,
+    missing_repositories,
+)
 from switch_core.connections.loader import CATALOG
 from switch_core.db.models import (
     Agent,
     MessagingInstall,
     ServiceConnection,
+    ServiceGrant,
     Tenant,
     TenantMember,
     User,
@@ -60,7 +65,32 @@ async def get_my_context() -> dict[str, Any]:
         {you, person, workspace, server, messaging_apps, services, agents},
         and `machines` when you may manage agents (`you.can_manage_agents`).
 
-        `you`: {name, can_manage_agents}, the agent making the call.
+        `you`: {name, can_manage_agents, grants}, the agent making the call.
+        `grants` are the services your owner granted you, each {service,
+        access, account, state, repositories, missing_repositories}:
+        `access` "read" or "write", `account` the owner's account at the
+        service the grant was made as (a GitHub login), or null where that
+        account is no longer connected, `state` "ok", "partial" (some of
+        the GitHub repositories granted are not reached now: a token
+        reaches the rest), "no_access" (none are), "not_connected" (your
+        owner disconnected the service), "account_changed" (your owner
+        connected another account since, and must grant it to you again) or
+        "reconnect_needed" (your owner must connect the service again), as
+        Switch last saw it: asking for a token checks again.
+        `repositories` are the GitHub repositories a token reaches,
+        "owner/name", or null where the grant names none (a pasted token, or
+        a grant made before names were kept: then
+        `gh api installation/repositories` lists them).
+        `missing_repositories` are those granted and not reached now, each
+        {name, reason}: "not_in_installation" (the GitHub App isn't given
+        that repository on GitHub), "app_not_installed" (the App isn't
+        installed on its account), "sso_hidden" (your owner must authorize
+        the organization's single sign-on and connect GitHub again),
+        "suspended" (the App's installation there is suspended),
+        "other_account" (one grant reaches one account's repositories),
+        "not_writable" (your owner can't push to it) or "unreachable"
+        (GitHub no longer shows it). Your owner fixes these on GitHub's page
+        in Switch.
         `person`: your owner, {name, email, workspace_role, workspace_admin,
         runs_server}. `workspace_role` is "admin" or "member".
         `workspace_admin` is whether they may set up messaging apps and invite
@@ -193,6 +223,34 @@ async def get_my_context() -> dict[str, Any]:
             connection.service: connection
             for connection in await _CONNECTIONS.list_connections(session, owner.id)
         }
+        own_grants = []
+        for grant in await _CONNECTIONS.list_grants(session, caller.id):
+            connection = connections.get(grant.service)
+            state = _grant_state(
+                grant,
+                connection,
+                await _connection_status(
+                    session, protocol.service_broker, grant.service, connection
+                ),
+            )
+            own_grants.append(
+                {
+                    "service": grant.service,
+                    "access": grant.access,
+                    "account": None
+                    if connection is None or state == "account_changed"
+                    else connection.external_identity,
+                    "state": state,
+                    "repositories": grant.resources.get("repository_names"),
+                    "missing_repositories": [
+                        {
+                            "name": repo.get("name"),
+                            "reason": repo.get("reason"),
+                        }
+                        for repo in missing_repositories(dict(grant.chosen_resources))
+                    ],
+                }
+            )
         grants = {
             agent.id: [
                 grant.service
@@ -231,7 +289,11 @@ async def get_my_context() -> dict[str, Any]:
         for agent in agents
     ]
     context: dict[str, Any] = {
-        "you": {"name": caller.name, "can_manage_agents": caller.can_manage_agents},
+        "you": {
+            "name": caller.name,
+            "can_manage_agents": caller.can_manage_agents,
+            "grants": own_grants,
+        },
         "person": {
             "name": owner.name,
             "email": owner.email,
@@ -304,6 +366,37 @@ async def get_my_context() -> dict[str, Any]:
         await port.list_machines(tenant_id, owner.id) if port is not None else None
     )
     return context
+
+
+async def _connection_status(
+    session: AsyncSession,
+    broker: Any,
+    service: str,
+    connection: ServiceConnection | None,
+) -> str:
+    """The owner's connection to `service` as the Connectors page shows it."""
+    if connection is None:
+        return "not_connected"
+    if broker is None:
+        return connection.status
+    status: str = broker.connection_status(
+        await broker.standing(session, service), connection
+    )
+    return status
+
+
+def _grant_state(
+    grant: ServiceGrant, connection: ServiceConnection | None, status: str
+) -> str:
+    """What stands in the way of a grant, as far as Switch's own records
+    say, without asking the service."""
+    if connection is None:
+        return "not_connected"
+    if grant.account_id != connection.account_id:
+        return "account_changed"
+    if status != "active":
+        return "reconnect_needed"
+    return grant_state(dict(grant.chosen_resources))
 
 
 def _how_to_add(protocol: Any) -> list[dict[str, Any]]:

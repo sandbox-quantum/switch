@@ -681,6 +681,20 @@ SERVICE_TOKEN_REQUESTS = _spec(
     "connector",
     "outcome",
 )
+# A GitHub grant placed again in a way that changed it: moved to another
+# installation, or repositories gone missing or back. `trigger` is reconnect,
+# token, check or sweep; `outcome` the grant's state after it (ok, partial,
+# no_access). A run of partial or no_access after an App change is people
+# reconnecting before the new App was installed where their agents work.
+SERVICE_GRANT_PLACEMENTS = _spec(
+    "switch.service_grants.placements",
+    "sum",
+    "{placement}",
+    "GitHub grants placed again with a change, by trigger and the grant's "
+    "state after it.",
+    "trigger",
+    "outcome",
+)
 
 # ── Process and runtime ──────────────────────────────────────────────────────
 # What an infrastructure agent would report, and there is none deployed. Still
@@ -1655,6 +1669,7 @@ CATALOGUE: dict[str, MetricSpec] = {
         AGENTS_CONNECTED,
         CONSUMERS_RUNNING,
         SERVICE_TOKEN_REQUESTS,
+        SERVICE_GRANT_PLACEMENTS,
         RUNTIME_MEMORY_RSS,
         RUNTIME_CPU_SECONDS,
         RUNTIME_OPEN_FDS,

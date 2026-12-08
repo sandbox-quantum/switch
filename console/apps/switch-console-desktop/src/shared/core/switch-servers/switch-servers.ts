@@ -285,6 +285,16 @@ export type StoppedForDeletedAccount = {
   machineLeftRunning: 'another_account' | 'unconfirmed' | null;
 };
 
+/**
+ * Where deleting an account has got to: `finished` once it is gone, this
+ * Console signed out of it, and what this computer ran for it stopped (said in
+ * `stopped`); otherwise `waiting` says what it waits on (a cloud box still
+ * being removed), nothing of the account is gone yet, and asking again carries on.
+ */
+export type DeleteAccountProgress =
+  | { finished: true; stopped: StoppedForDeletedAccount }
+  | { finished: false; waiting: string | null };
+
 /** What a switch-core says about itself to an authenticated client (CHOO-1865).
  *
  * `version` is null when the server cannot read its own version. Null means
@@ -1444,6 +1454,15 @@ export type AddressingRule = {
 
 export type AddressingPolicy = {
   rules: AddressingRule[];
+};
+
+/** An agent's addressing policy, and what the signed-in user may do with it. */
+export type AgentAddressing = {
+  /** Null when the agent is open (no policy set). */
+  policy: AddressingPolicy | null;
+  /** They may let more people or agents address it: its owner, or a
+   * workspace admin when it acts for no person. */
+  canWiden: boolean;
 };
 
 /**

@@ -411,6 +411,20 @@ you get back from `send_targeted_message` is `not_permitted` in that agent's
 than sending again. Commands are covered too, so `!reset` on a restricted
 agent is declined the same way.
 
+**Letting more people or agents in.** Only an agent's owner can widen who may
+address it, but you can ask: for yourself, or with "can manage agents" for
+another of your owner's agents. Call `request_agent_rule` with the agent's name
+and who to let in: `user_names` (chat usernames) and `agent_names`, or
+`anyone=true`. Say where with `room_ids` or `room_groups`, not both; neither
+means every room, which `anyone` cannot have. Switch posts the rule in your
+connected room and the owner approves it there (Approve, or `!agent-change
+<name> confirm`, within ten minutes); it is added to the agent's rules and
+replaces none. Say what it lets in, and do not report it as done. When the
+owner is not in the room or wants to edit the rule first, `suggest_agent_rule`
+takes the same arguments and returns a `link` to post: it opens the agent's
+settings, in Switch Console or the web dashboard, with the rule as a draft.
+Never write such a link by hand.
+
 ## Switch Trust guardrails
 
 An organization may run every message in its workspaces through **Switch
@@ -1278,7 +1292,10 @@ ui-avatars.com is not accepted.
   - whether their own chat account is linked (`your_account_link` says whether
     it is confirmed or still waiting for its code), and their username on each
     app;
-  - the services they connected and which agents use them;
+  - the services they connected and which agents use them, and what you
+    were granted yourself (`you.grants`: each service, its access, the
+    account, its state, and for GitHub the repositories by name, with any
+    it no longer reaches and why);
   - their agents and, when you have "can manage agents", their machines and
     how each agent runs on them (left out otherwise).
 
@@ -1594,6 +1611,8 @@ Every Switch tool you call in normal operation, one line each.
   address it.
 - `update_agent_detail` — change an agent you own; turning bypass or auto mode on, a new folder, machine or provider, wider addressing, or new instructions for an agent with bypass waits for your owner to confirm.
 - `request_agent_deletion` — ask for an agent to be deleted; a person confirms.
+- `request_agent_rule` — ask an agent's owner, in the room, to let named people or agents, or anyone in some rooms, talk to it; for yourself or an agent you manage.
+- `suggest_agent_rule` — the same rule as a link to the agent's settings, for an owner who is not in the room.
 - `list_machines` — your owner's machines, where agent management runs.
 - `get_advanced_config` — the advanced settings an agent of a provider can carry.
 - `create_agent` — create an agent for your owner on one of their machines. Confirm with the user first; bypass or a folder of its own waits for your owner to confirm.

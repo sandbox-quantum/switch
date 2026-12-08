@@ -156,6 +156,10 @@ class CreateChatRequest(CamelModel):
     # Only finishes the create this request id already started: 404 when it
     # started none; older clients send none.
     resume_only: bool = False
+    # The caller's direct chat with the agent where it posts a link to the
+    # bridged chat once made (switch-buddy's Welcome chat); older clients
+    # send none.
+    announce_room_id: str | None = None
     # The room's own settings, as a room made on a messaging app takes them;
     # older clients send none. The visibilities go together.
     description: str | None = None
@@ -407,6 +411,7 @@ async def create_chat(
         kind=req.kind,
         bridge_id=req.bridge_id,
         resume_only=req.resume_only,
+        announce_room_id=req.announce_room_id,
         description=req.description,
         instructions=req.instructions,
         group_id=req.group_id,

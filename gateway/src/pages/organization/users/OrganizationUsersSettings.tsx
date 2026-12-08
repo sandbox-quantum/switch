@@ -22,15 +22,19 @@ import {
   type OrganizationMemberEntry,
   type OrganizationMemberWorkspace,
   type OrganizationWorkspace,
+  type OwnedBelongings,
   fetchOrganizationMembers,
   fetchOrganizationWorkspaces,
+  removeFromOrganizationWorkspace,
 } from "../../../data/api";
 import CreateInvitationDialog from "../../workspace/CreateInvitationDialog";
+import { removalNotice } from "../../workspace/memberRemoval";
 import { workspaceRoleLabel } from "../../workspace/roles";
 import { useLoad } from "../../workspace/useLoad";
 import UserAvatar from "../../workspace/UserAvatar";
 import { useMemberChanges } from "../memberChanges";
 import OrganizationUsersNotices from "../OrganizationUsersNotices";
+import DeleteOwnedDialog from "./DeleteOwnedDialog";
 import { DIRECTORY_ROLE_LABELS } from "./directoryRoles";
 import InviteWorkspacePicker from "./InviteWorkspacePicker";
 import OrganizationInvitations from "./OrganizationInvitations";
@@ -194,6 +198,13 @@ export default function OrganizationUsersSettings({
   const [notice, setNotice] = useState<string | null>(null);
   const [warning, setWarning] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
+  // A removal from a workspace refused because the person owns agents there,
+  // for the second confirmation that deletes them.
+  const [ownedInWorkspace, setOwnedInWorkspace] = useState<{
+    member: OrganizationMemberEntry;
+    workspace: OrganizationMemberWorkspace;
+    owned: OwnedBelongings;
+  } | null>(null);
 
   const workspaceChanged = useCallback(async () => {
     onChanged();
@@ -536,7 +547,7 @@ export default function OrganizationUsersSettings({
           }
           confirmLabel={pending.member.user_id === selfId ? "Leave" : "Remove"}
           tone="destructive"
-          onConfirm={() => changes.act({ userId: pending.member.user_id, remove: true })}
+          onConfirm={() => changes.act({ userId: pending.member.user_id, remove: true, deleteOwned: false })}
           onClose={close}
         />
       )}
@@ -561,7 +572,34 @@ export default function OrganizationUsersSettings({
           member={pending.member}
           selfId={selfId}
           onRemoved={removedFromWorkspace}
+          onOwned={(workspace, owned) => setOwnedInWorkspace({ member: pending.member, workspace, owned })}
           onClose={close}
+        />
+      )}
+      {changes.ownedRemoval !== null && (
+        <DeleteOwnedDialog
+          name={
+            members.data?.find((m) => m.user_id === changes.ownedRemoval!.change.userId)?.name ?? "this person"
+          }
+          self={changes.ownedRemoval.change.userId === selfId}
+          scope={organization.name}
+          owned={changes.ownedRemoval.owned}
+          onConfirm={() => changes.act({ ...changes.ownedRemoval!.change, deleteOwned: true })}
+          onClose={changes.dismissOwnedRemoval}
+        />
+      )}
+      {ownedInWorkspace !== null && (
+        <DeleteOwnedDialog
+          name={ownedInWorkspace.member.name}
+          self={ownedInWorkspace.member.user_id === selfId}
+          scope={ownedInWorkspace.workspace.name}
+          owned={ownedInWorkspace.owned}
+          onConfirm={async () => {
+            const { member, workspace } = ownedInWorkspace;
+            const result = await removeFromOrganizationWorkspace(workspace.id, member.user_id, true);
+            await removedFromWorkspace(removalNotice(member, result, selfId, workspace.name), result.warning);
+          }}
+          onClose={() => setOwnedInWorkspace(null)}
         />
       )}
       {invitesThroughDirectory && (

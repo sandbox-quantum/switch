@@ -53,6 +53,28 @@ version of their own to them without also giving them a release of their own.
 ### [Unreleased]
 
 #### Added
+- **An agent asks its owner, in the room, to let more people or agents talk
+  to it.** A new tool, `request_agent_rule`, posts the rule (named people or
+  agents, or anyone, in the rooms or room groups given) as a notice the
+  agent's owner approves there, like a service grant: Approve, or
+  `!agent-change <name> confirm`, within ten minutes. Approved, the rule is
+  added to the agent's rules; none is replaced, and one it already has is not
+  added twice. An agent may ask for itself; for another of its owner's agents
+  it needs "can manage agents". Usernames are checked before anything is
+  posted: one that is nobody's, or several people's with none of them alone in
+  the room, is refused. `suggest_agent_rule` stays for an owner who is not in
+  the room.
+- **Agents build the link that suggests who may talk to an agent, and it can
+  say anyone in a room or a room group.** A new tool, `suggest_agent_rule`,
+  takes the agent's name, who to let in (people, agents, or anyone) and where
+  (rooms or room groups), and returns the link that opens the agent's settings
+  with that rule as a draft for its owner to save. It refuses, with the reason,
+  a rule that says nobody, anyone in every room, or an agent, room or group
+  that does not exist, where a link written by hand opened nothing. The link
+  gains `allow_anyone=1` and `in_group`; a Switch Console from before this
+  refuses a link that uses them rather than opening a different rule. Every
+  agent's Switch skill and switch-buddy's guide use the tool, and say the link
+  opens in the web dashboard as well as Switch Console.
 - **Marketo connector.** Connect Marketo with a LaunchPoint custom service's
   client ID and secret and the instance's Munchkin ID. Switch checks them with
   Marketo, stores them encrypted, and hands them to each granted agent's session
@@ -415,8 +437,51 @@ version of their own to them without also giving them a release of their own.
   routing mode. The `decision_made` product event carries `fallback`. The
   dashboard's decision routing section draws them, and two monitors watch the
   breaker staying open and auto-route left turned off.
+- **switch-buddy can suggest who else may talk to an agent.** Asked to let
+  particular people or agents reach an agent, or to let them in only in some
+  rooms, switch-buddy links the agent's settings with the rule filled in
+  (`switchdash://open/agent-rule/<agent-id>` with `allow_user`,
+  `allow_username`, `allow_agent` and `in_room`). The dashboard shows it on
+  the agent's settings as a draft marked Suggested, saying who it lets in and
+  where, and writes nothing until the owner presses Save; Discard drops it. A
+  rule naming someone the workspace doesn't have, a username several chat
+  accounts share, an agent anyone may already talk to, or a viewer who may not
+  let more in is refused with every reason. The messaging-app hand-off page
+  serves the new link.
 
 #### Changed
+- **Boxes take a new box image as soon as they go quiet, and wake on it.**
+  Core puts a box still on an older image to sleep once no turn has run on
+  its agents for 5 minutes, sessions open or not, and wakes it again once the
+  operator has moved it. A box that never goes quiet is made to take it by
+  its update's deadline: `HOSTED_BOX_UPDATE`'s `urgency` (renamed from
+  `severity`) is `critical` (at once, a running turn cut off after 15
+  minutes), `high` (4 hours) or `low` (2 days); `medium` is gone. Without the
+  setting, the operator's reported target is rolled out as `low`, from when
+  it first reported it, and the setting is ignored once that target is
+  another image. Nothing is stopped while the operator holds its rollout.
+  Helm: `switchCore.hostedBoxUpdate`. Migration `e6b3d9a2c418` (expand only).
+- **A connector's agents show their own pictures.** On a connector's page, each
+  agent card and the "Add an agent to …" picker draw the agent's icon (or its
+  initials) instead of a generic robot, and the chosen agent's icon stays in
+  the field.
+- **Switch Cloud boxes sleep after 2 hours idle, not 30 minutes.**
+  `HOSTED_IDLE_STOP_MINUTES` (Helm `switchCore.hostedIdleStopMinutes`) now
+  defaults to 120, so a box someone is still working with stays awake between
+  sessions. A box in error that never hosted an agent is still released 30
+  minutes after it failed, whatever the idle setting, and still never while
+  idle stops are off (0).
+- **switch-buddy's setup cards offer someone who is not a workspace admin
+  only the messaging apps already connected.** In the Welcome chat they see
+  those apps beside staying in Switch, and never a Connect step the server
+  would refuse; with none connected, they are told to ask a workspace admin,
+  and "Use another app" replaces "Connect another app" once set up. Admins
+  see the connected apps first and the rest under "Or connect another app".
+  Where the only app connected has no card (Mattermost), the cards say it is
+  connected and name the apps the setup covers, to admins too. The banner
+  above New Room asks them to link their account on the apps connected,
+  naming those, instead of connecting an app, and only once an app is
+  connected and working: until then they see no banner.
 - **The dashboard's provider sign-in says when it's your turn.** Get started
   on Switch Cloud stops the checklist on "Sign in to <provider> · your turn"
   while the sign-in waits on the person, and the browser sign-in (Get started
@@ -847,6 +912,55 @@ version of their own to them without also giving them a release of their own.
   already refuse it.
 
 #### Fixed
+- **The dashboard's Create room button is the same size as Create template.**
+  It was drawn smaller than the other pages' header buttons.
+- **A GitHub grant follows its owner to another GitHub App, repository by
+  repository.** A grant now keeps every repository its owner chose, apart
+  from where it is placed: the installation of the App in use that reaches
+  the most of them. When someone connects GitHub again through a different
+  App (their organization saved its own, replaced it or removed it), when an
+  agent asks for a token, when the owner checks again, and hourly for grants
+  short of repositories, the grant is placed again. Before, it kept naming
+  the old App's installation and every token was refused while the grant
+  still looked fine. A repository the App no longer reaches is kept, marked
+  missing with why (not added to the installation, App not installed on that
+  account, single sign-on, suspended, another account, no push access, or
+  gone), and comes back by itself once it is fixed on GitHub. A grant is
+  never removed for it; one that reaches none is refused with
+  `grant_no_access` until it does. When GitHub can't be asked during a
+  reconnect, every grant is left alone.
+- **GitHub grants survive switching between a pasted token and the App.**
+  Switching how GitHub is connected keeps an agent's App grant rather than
+  deleting it. A pasted token can't be limited to repositories, so such a
+  grant gives no access while GitHub is connected that way, and the switch
+  names those agents; signing in through the App again brings it back.
+- **The dashboard shows what each GitHub grant reaches, and how to fix
+  it.** An agent's card shows its repositories (two, then "+N more"), a
+  Partial access or No access tag, and a Fix access button that lists each
+  missing repository with why, a link to fix it on GitHub, and Drop. It is
+  checked again when the owner comes back from GitHub. The connector page
+  says when the viewer's own agents are short of repositories, and an admin
+  sees who can fix someone else's. `get_my_context` gives each grant its
+  state and its missing repositories with why.
+- **Replacing a GitHub App says where to install the new one first.**
+  Before saving or switching, and on the App's card, Switch counts the
+  repositories agents' grants name on each GitHub account, so the new App
+  can be installed there before anyone reconnects. Someone connected
+  through the old App is told their agents' grants move with them.
+- **Each organization's GitHub App gets a name of its own.** The App an
+  organization creates from Connector apps starts as "Switch for <name>
+  (<tag>)", with a tag new each time: GitHub keeps App names unique across
+  all of GitHub, and keeps a deleted App's name for a while, so a shared or
+  fixed name was taken. Removing a GitHub App says it stays on GitHub, and
+  links to it to delete it. The GitHub connector page names the App in use,
+  and whose.
+- **Custom addressing rules no longer start from everyone.** Add rule under
+  "Who can talk to your agent" was saved at once as a rule admitting anyone;
+  it now starts from the owner and their agents (the owner alone for an admin
+  who may not let more in). Custom rules with no rules to carry start from the
+  default; switching from Anyone still keeps its rule. A Switch Console link
+  to an agent's settings or connectors opens that section of its page on the
+  dashboard.
 - **Removing access to Datadog's API and application keys no longer gives
   them an end date.** Removing a grant, or switching Datadog off, said the
   Datadog token "remains valid until" an hour later; keys never expire, so it
@@ -6384,6 +6498,13 @@ version of their own to them without also giving them a release of their own.
   a workspace can still use its own decision endpoint, with its key and a
   test; on Switch Cloud there is no endpoint to set. A save the server refuses
   says why in plain words.
+- **A link can suggest who else may talk to an agent.** An
+  `agent-rule` link, as switch-buddy writes it, opens the agent's settings with
+  the rule shown as a draft marked Suggested, saying who it lets in and where.
+  Nothing is written until Save, and Discard drops it; the suggestion is held
+  only until then, not across a restart. A rule naming someone the workspace
+  doesn't have, or a username several chat accounts share, is refused with
+  every reason. An older Switch Console says it has no such page.
 
 #### Security
 
@@ -6429,6 +6550,23 @@ version of their own to them without also giving them a release of their own.
 
 #### Changed
 
+- **switch-buddy's setup cards offer someone who is not a workspace admin
+  only the messaging apps already connected.** In the Welcome chat they see
+  those apps beside staying in Console, and never a Connect step the server
+  would refuse; with none connected, they are told to ask a workspace admin,
+  and "Use another app" replaces "Connect another app" once set up. Admins
+  see the connected apps first and the rest under "Or connect another app".
+  Where the only app connected has no card (Mattermost), the cards say it is
+  connected and name the apps the setup covers, to admins too. The banner
+  above New Room asks them to link their account on the apps connected,
+  naming those, instead of connecting an app, and only once an app is
+  connected and working: until then they see no banner. On the Switch
+  Telegram app, Connect a group in the setup checklist shows the group link
+  and code straight away, which a member may use too, where it opened the
+  Connect a messaging app dialog that refused them. An Org Admin of the
+  workspace's organization counts as an admin here, in the Connect a
+  messaging app dialog and on the Messaging apps page, as the server already
+  counts them.
 - **Signing a provider in through a browser says when it's your turn.**
   Setting switch-buddy up on Switch Cloud now stops the checklist on "Sign in
   to <provider> · your turn" (a still icon with a slow, muted pulse, still
@@ -6508,6 +6646,15 @@ version of their own to them without also giving them a release of their own.
   digest-pinned Postgres image.
 
 #### Fixed
+- **Custom addressing rules no longer start from everyone.** Add rule under
+  "Who can talk to your agent" was saved at once as a rule admitting anyone;
+  it now starts from you and your agents. Custom rules with no rules to carry
+  start from the default; switching from Anyone still keeps its rule.
+- **A link to an agent Switch Console doesn't manage offers the web
+  dashboard,** opening its page there on the section the link names, and a
+  link followed while your agents can't be read says so instead of calling
+  the agent someone else's. The settings row also says when a list to choose
+  from could not be loaded.
 - **Browser sign-in:** a cancelled or failed sign-in comes back to Console
   with the reason instead of waiting five minutes and timing out; the wait is
   now an hour with Cancel on screen; leaving the form gives it up; and signing
@@ -9570,6 +9717,11 @@ tags; see RELEASING.md.
   OpenCode's database, which goes with it.
 
 #### Fixed
+- **`gh` keeps its GitHub grant in a login shell.** The session names the
+  PATH it builds in `SWITCH_SESSION_PATH`, and the Switch Cloud box image
+  puts it back from `/etc/profile.d`. Codex runs every command as
+  `bash -lc`, and Debian's `/etc/profile` sets PATH outright, which dropped
+  Switch's `gh` wrapper: `gh` then ran with no token.
 - **An agent whose definition can no longer be applied is stopped.** One that
   was running when its definition became invalid used to keep running under
   the old one while its status read failed.

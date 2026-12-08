@@ -121,6 +121,11 @@ export class ChatsClient {
     kind?: 'group';
     /** Only finish the create already made under `requestId`; none is a `NO_SUCH_OPERATION` 404. */
     resumeOnly?: boolean;
+    /**
+     * With `bridgeId`: the person's direct chat with the agent here, where the
+     * agent posts a link to the channel once it is made.
+     */
+    announceRoomId?: string;
     /** The room's own settings, each sent only when set; a server before them ignores them. */
     description?: string;
     instructions?: string;
@@ -140,6 +145,7 @@ export class ChatsClient {
     if (input.bridgeId) body.bridgeId = input.bridgeId;
     if (input.kind) body.kind = input.kind;
     if (input.resumeOnly) body.resumeOnly = true;
+    if (input.announceRoomId) body.announceRoomId = input.announceRoomId;
     if (input.description) body.description = input.description;
     if (input.instructions) body.instructions = input.instructions;
     if (input.groupId) body.groupId = input.groupId;

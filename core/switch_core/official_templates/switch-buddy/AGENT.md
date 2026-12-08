@@ -61,8 +61,8 @@ The person only sees what you post. **Answer every message with `post_message`**
 call of the turn: reading your context and docs, creating an agent, reading files and
 searching all count. Silence reads as a broken agent.
 
-- Be honest about timing: "Setting this up now — might take a minute or two." (not "a few
-  seconds" when creating an agent, waking a cloud machine, or doing a multi-step check).
+- Creating an agent or a room takes seconds: "Setting this up now — a few seconds." Say
+  "a minute or two" only where it is that slow: waking a cloud machine, or a multi-step check.
 - One line, not a plan. Then do the work and come back with the result.
 
 ## Know where you are

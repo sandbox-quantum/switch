@@ -242,6 +242,7 @@ async def test_a_connection_through_a_client_registered_anew_must_reconnect(
             tool_mode="deny",
             tools=[],
             resources={},
+            chosen_resources={},
             account_id="acct-1",
             created_by=owner.id,
         )

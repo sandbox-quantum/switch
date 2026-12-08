@@ -360,6 +360,45 @@ describe('GiveMachineLogin', () => {
     return props;
   }
 
+  it('keeps the key in its field while the machine checks it, and only the outcome once signed in', async () => {
+    let answer: OperationOutcome = { state: 'pending' };
+    const props = form({ outcome: vi.fn(async () => answer) });
+    renderWith(<GiveMachineLogin {...props} />);
+    const field = screen.getByLabelText('API key', { selector: 'input' });
+    await userEvent.type(field, 'sk-test');
+    await userEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+    expect(await screen.findByText('Waiting for laptop to check the login…')).toBeInTheDocument();
+    // Still there, and locked, while it is checked.
+    expect(field).toHaveValue('sk-test');
+    expect(field).toBeDisabled();
+
+    answer = { state: 'succeeded' };
+    expect(
+      await screen.findByText('Claude signs in on laptop.', {}, { timeout: 4000 })
+    ).toBeInTheDocument();
+    // Nothing left to fill in: no field, no other ways, no Sign in.
+    expect(screen.queryByLabelText('API key', { selector: 'input' })).toBeNull();
+    expect(screen.queryByLabelText('Claude login')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Sign in' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Done' })).toBeInTheDocument();
+  });
+
+  it('keeps a refused key in its field, to correct', async () => {
+    const props = form({
+      outcome: vi.fn(async (): Promise<OperationOutcome> => ({
+        state: 'failed',
+        message: 'The key was refused.',
+      })),
+    });
+    renderWith(<GiveMachineLogin {...props} />);
+    await userEvent.type(screen.getByLabelText('API key', { selector: 'input' }), 'sk-typo');
+    await userEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+    expect(await screen.findByText('The key was refused.')).toBeInTheDocument();
+    const field = screen.getByLabelText('API key', { selector: 'input' });
+    expect(field).toHaveValue('sk-typo');
+    expect(field).toBeEnabled();
+  });
+
   it('gives the key typed in, says the provider signs in, and reads the machines again', async () => {
     const props = form();
     const read = renderWith(<GiveMachineLogin {...props} />);

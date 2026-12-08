@@ -500,12 +500,14 @@ class CloudMachineState:
         )
 
 
-def _cloud_machine_waking_message(machine: str) -> str:
+def _cloud_machine_waking_message(machine: str, *, box: bool) -> str:
     """A managed agent whose Switch Cloud machine was asleep, and is starting
-    for this message: Switch keeps the message until the machine is back."""
+    for this message: Switch keeps the message until the machine is back. A
+    box wakes in seconds; a cloud machine of the first kind takes minutes."""
+    soon = "within a few seconds" if box else "usually within a few minutes"
     return (
         f"My device, **{machine}**, was asleep and is starting now. I'll pick "
-        "this up as soon as it's back, usually within a few minutes."
+        f"this up as soon as it's back, {soon}."
     )
 
 
@@ -521,7 +523,7 @@ def _waking_notice_once(
     if notice in notices:
         return None
     notices.add(notice)
-    return _cloud_machine_waking_message(controller_name)
+    return _cloud_machine_waking_message(controller_name, box=machine.box)
 
 
 #: An operator's pause and an admin's turn-off: the agreed room

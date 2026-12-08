@@ -33,6 +33,19 @@ export function administersWorkspaceById(workspaceId: string): boolean {
 }
 
 /**
+ * Whether the signed-in account may connect a messaging app to the workspace
+ * `workspaceId` names, and manage the ones connected, as the server's
+ * `require_tenant_admin` decides it: the operator running its server, an
+ * admin of it, or an Org Admin of its organization, who administers every
+ * workspace in it with or without a membership there.
+ */
+export function mayConnectMessagingApp(workspaceId: string): boolean {
+  if (administersWorkspaceById(workspaceId)) return true;
+  const workspace = workspacesStore.workspaces.find((each) => each.id === workspaceId) ?? null;
+  return workspace !== null && administersOrganization(workspace);
+}
+
+/**
  * Whether the signed-in account may invite people to the workspace
  * `workspaceId` names. Where its server keeps organizations in the account
  * every Switch product shares (`inDirectory`), only an Org Admin invites, to

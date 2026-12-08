@@ -1,3 +1,4 @@
+import type { MachineRest } from '@switch-console/chat-ui/model/cloud-machine-state';
 import {
   arrangeMachines,
   lastContact,
@@ -23,9 +24,12 @@ import {
   namesakeLabel,
 } from './machine-state';
 
-function machine(patch: Partial<MachineDetail> & { id: string }): MachineDetail {
+type ShownMachine = MachineDetail & { rest: MachineRest | null };
+
+function machine(patch: Partial<ShownMachine> & { id: string }): ShownMachine {
   return {
     name: patch.id,
+    rest: null,
     kind: 'daemon',
     state: 'online',
     providers: [],
@@ -57,6 +61,32 @@ function machine(patch: Partial<MachineDetail> & { id: string }): MachineDetail 
 }
 
 describe('machineConnection', () => {
+  it('shows the Switch Cloud machine asleep, muted, where it would read as offline', () => {
+    const asleep = machine({
+      id: 'cloud',
+      kind: 'ec2',
+      cloud: true,
+      state: 'offline',
+      rest: 'asleep',
+    });
+    expect(machineConnection(asleep)).toEqual({
+      label: 'Asleep',
+      tone: 'idle',
+      title: 'Wakes on the next message.',
+    });
+    expect(machineNotices(asleep)).toEqual([
+      { key: 'connection', tone: 'idle', title: 'Asleep', body: 'Wakes on the next message.' },
+    ]);
+    expect(machineConnection({ ...asleep, rest: 'waking' })).toMatchObject({
+      label: 'Waking up',
+      tone: 'warning',
+    });
+    expect(machineConnection({ ...asleep, rest: null })).toMatchObject({
+      label: 'Offline',
+      tone: 'problem',
+    });
+  });
+
   it('says why an offline machine went', () => {
     const shown = machineConnection(
       machine({
@@ -255,7 +285,7 @@ describe('moveTarget', () => {
   };
 
   it('takes an agent on a connected machine with its provider signed in', () => {
-    expect(moveTarget(machine({ id: 'm', providers: [ready] }), 'claude')).toMatchObject({
+    expect(moveTarget(machine({ id: 'm', providers: [ready] }), 'claude', null)).toMatchObject({
       selectable: true,
       tone: 'ok',
     });
@@ -263,17 +293,34 @@ describe('moveTarget', () => {
 
   it('refuses what Switch refuses: offline, not installed, signed out', () => {
     expect(
-      moveTarget(machine({ id: 'm', state: 'offline', providers: [ready] }), 'claude')
+      moveTarget(machine({ id: 'm', state: 'offline', providers: [ready] }), 'claude', null)
     ).toMatchObject({
       selectable: false,
       line: 'Offline. Bring it online to move agents here.',
     });
-    expect(moveTarget(machine({ id: 'm', providers: [] }), 'claude').selectable).toBe(false);
+    expect(moveTarget(machine({ id: 'm', providers: [] }), 'claude', null).selectable).toBe(false);
     for (const problem of ['not installed', 'not logged in', 'login expired'])
       expect(
-        moveTarget(machine({ id: 'm', providers: [{ ...ready, ready: false, problem }] }), 'claude')
-          .selectable
+        moveTarget(
+          machine({ id: 'm', providers: [{ ...ready, ready: false, problem }] }),
+          'claude',
+          null
+        ).selectable
       ).toBe(false);
+  });
+
+  it('says a sleeping Switch Cloud machine is asleep, not offline', () => {
+    expect(
+      moveTarget(
+        machine({ id: 'cloud', kind: 'ec2', cloud: true, state: 'offline', providers: [ready] }),
+        'claude',
+        'asleep'
+      )
+    ).toEqual({
+      selectable: false,
+      tone: 'idle',
+      line: 'Asleep. It can take agents once it is up.',
+    });
   });
 
   it('lets a sign-in not checked yet through, as Switch does', () => {
@@ -283,7 +330,8 @@ describe('moveTarget', () => {
           id: 'm',
           providers: [{ ...ready, ready: false, problem: 'login not checked yet' }],
         }),
-        'claude'
+        'claude',
+        null
       )
     ).toMatchObject({ selectable: true, tone: 'warning' });
   });

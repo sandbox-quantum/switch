@@ -966,11 +966,7 @@ async def claim_bridge_identity(
     caller_id = user.id
     # A prompt only for a client that can show its number: one from before
     # confirmation is answered with the code in a 409 and nothing else.
-    requester = (
-        _Requester(user.name, user.email)
-        if payload.wants_prompt and payload.expects_confirmation
-        else None
-    )
+    wants_prompt = payload.wants_prompt and payload.expects_confirmation
     bridge = await bridge_store.get(session, bridge_id)
     if bridge is None:
         raise HTTPException(status_code=404, detail="Bridge not found")
@@ -1096,7 +1092,7 @@ async def claim_bridge_identity(
             bridge_type=bridge_type,
             platform=platform,
             connection_config=connection_config,
-            requester=requester,
+            wants_prompt=wants_prompt,
         )
         if target_user_id == caller_id
         else None
@@ -1162,14 +1158,6 @@ def _code_as_refusal_text(code: LinkCode) -> str:
 
 
 @dataclass(frozen=True)
-class _Requester:
-    """Who is asking for a prompt, read before anything can expire the row."""
-
-    name: str
-    email: str
-
-
-@dataclass(frozen=True)
 class _IssuedCode:
     """A code issued in the caller's transaction, and the prompt to send with
     it once that transaction has committed."""
@@ -1188,10 +1176,10 @@ async def _issue_code(
     bridge_type: str,
     platform: str,
     connection_config: dict[str, object],
-    requester: _Requester | None,
+    wants_prompt: bool,
 ) -> _IssuedCode:
     """A fresh code for `request`, and a prompt recorded beside it when
-    `requester` asked for one (CHOO-4121)."""
+    the caller asked for one (CHOO-4121)."""
     code, expires_at = await external_user_store.issue_link_code(session, request)
     link_code = LinkCode(
         code=code,
@@ -1201,15 +1189,13 @@ async def _issue_code(
             bridge_type, connection_config, code
         ),
     )
-    if requester is None:
+    if not wants_prompt:
         return _IssuedCode(code=link_code, prompt=None)
     prompt = await prepare_prompt(
         session,
         external_user_store=external_user_store,
         request=request,
         account=account,
-        requester_name=requester.name,
-        requester_email=requester.email,
         platform=platform,
         adapter=collab_lifecycle.get_adapter(account.bridge_id),
     )
@@ -1357,11 +1343,7 @@ async def issue_identity_link_code(
     for the caller: the code is the Switch half of the proof.
     """
     caller_id = user.id
-    requester = (
-        _Requester(user.name, user.email)
-        if payload is not None and payload.wants_prompt
-        else None
-    )
+    wants_prompt = payload is not None and payload.wants_prompt
     bridge = await bridge_store.get(session, bridge_id)
     if bridge is None:
         raise HTTPException(status_code=404, detail="Bridge not found")
@@ -1426,7 +1408,7 @@ async def issue_identity_link_code(
         bridge_type=bridge_type,
         platform=platform,
         connection_config=connection_config,
-        requester=requester,
+        wants_prompt=wants_prompt,
     )
     await session.commit()
     return await _send_prompt(issued, collab_lifecycle, bridge_id, external_account_id)

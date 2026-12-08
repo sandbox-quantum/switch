@@ -5,6 +5,7 @@ import {
   NewAgentDialog as SharedNewAgentDialog,
   type NewAgentHost,
 } from "@switch-console/chat-ui/components/new-agent-dialog";
+import { deviceRest } from "@switch-console/chat-ui/model/cloud-machine-state";
 import { NO_PROVIDER_PERMISSIONS, type NewAgentFormState } from "@switch-console/chat-ui/model/new-agent-form";
 import { defaultAgentPolicy } from "@switch-console/chat-ui/model/owner-policy";
 import { providerReportSettled } from "@switch-console/chat-ui/model/provider-catalogue";
@@ -24,6 +25,7 @@ import {
   updateAgentCanManageAgents,
 } from "../../data/api";
 import {
+  type CloudMachine,
   type Controller,
   createManagedAgent,
   fetchProviders,
@@ -54,15 +56,23 @@ import { useAddressingChoices } from "./addressingChoices";
 
 /** Who can talk to the agent: the control the agent's settings use, with its rule editor. */
 function AddressingChoice({ form, onOpenMessagingApps }: { form: NewAgentFormState; onOpenMessagingApps: () => void }) {
-  const { loadErrors, ...choices } = useAddressingChoices(true);
+  const { loadErrors, rooms, roomGroups, users, agents, unlinkedApps } = useAddressingChoices(true);
   return (
     <>
       <AddressingPolicyControl
         value={form.addressingPolicy}
         onChange={form.setAddressingPolicy}
-        {...choices}
+        rooms={rooms}
+        roomGroups={roomGroups}
+        users={users}
+        agents={agents}
+        unlinkedApps={unlinkedApps}
         onOpenMessagingApps={onOpenMessagingApps}
         inlineLabel={null}
+        notice={null}
+        // The agent is created for whoever creates it, and its owner may let anyone in.
+        canWiden
+        suggestedIndex={null}
       />
       {loadErrors.map((message) => (
         <span key={message} role="alert" className="text-xs text-destructive">
@@ -73,13 +83,15 @@ function AddressingChoice({ form, onOpenMessagingApps }: { form: NewAgentFormSta
   );
 }
 
-function deviceOf(device: Controller): NewAgentDevice {
+/** A device as the form lists it; `cloudMachine` is the person's own, which says whether it rests. */
+function deviceOf(device: Controller, cloudMachine: CloudMachine | null, now: number): NewAgentDevice {
   const cloud = device.kind === "ec2";
   return {
     id: device.id,
     name: deviceName(device),
     cloud,
     online: device.state === "online",
+    rest: cloudMachine ? deviceRest(device, [cloudMachine], now) : null,
     tag: cloud ? "cloud" : device.kind === "console" ? "Switch Console" : "computer",
     icon: cloud ? "cloud" : "server",
     os: device.platform?.os ?? null,
@@ -200,7 +212,7 @@ function NewAgent({
     serverId: WEB_SERVER_ID,
     cloudOnly,
     cloudNote: <CloudNote onAddDevice={onAddDevice} />,
-    devices: devices.data && (!cloudOnly || cloudMachine) ? controllers.map(deviceOf) : undefined,
+    devices: devices.data && (!cloudOnly || cloudMachine) ? controllers.map((device) => deviceOf(device, cloudMachine, Date.now())) : undefined,
     devicesError: wakeError ?? hosted.error ?? devices.error,
     providers: providers.data?.map((each) => ({ id: each.id, name: each.label, fields: each.advanced_fields })),
     providersError: providers.error,
