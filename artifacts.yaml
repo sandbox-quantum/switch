@@ -291,12 +291,15 @@ contracts:
     # named with (`StartManifest`), and dropping repositories a grant no
     # longer reaches (`DropBody`).
     #
+    # Revision 13 adds the `choices` a connector app pins (an account) to
+    # saving it (`SaveApp`).
+    #
     # A strict request body changing is the change most easily missed, so
     # core/tests/switch_core/gateway/test_gateway_api_revision.py fails until
     # it is recorded against a raised `speaks`.
     artifacts:
-      switch-core: { speaks: 12, accepts: 2 }
-      switch-console: { speaks: 12, accepts: 1 }
+      switch-core: { speaks: 13, accepts: 2 }
+      switch-console: { speaks: 13, accepts: 1 }
 
   stack-compose:
     description: >-
