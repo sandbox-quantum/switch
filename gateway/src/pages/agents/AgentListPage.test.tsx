@@ -128,6 +128,7 @@ describe("AgentListPage", () => {
   afterEach(() => {
     cleanup();
     vi.unstubAllGlobals();
+    providersQueryClient.clear();
   });
 
   it("shows an admin every agent in the workspace as a card, with an Owner filter", async () => {
@@ -206,6 +207,63 @@ describe("AgentListPage", () => {
     await userEvent.setup().click(await screen.findByRole("combobox", { name: "Status" }));
     const options = within(await screen.findByRole("listbox")).getAllByRole("option").map((o) => o.textContent);
     expect(options).toEqual(["All statuses", "Offline", "Not tracked"]);
+  });
+
+  it("says an agent on your sleeping cloud device is asleep, muted, and filters it so", async () => {
+    signedInAs("member", { ...ALL_OFF, agent_management: true, hosted_agents: true });
+    answer({
+      "GET /agents": [
+        200,
+        [
+          agent("scout", "u1", {
+            status: "offline",
+            device: { id: "cloud-1", name: "Switch Cloud", owner_name: "Ada", removed: false },
+          }),
+          agent("helper", "u1", {
+            status: "offline",
+            device: { id: "laptop", name: "Laptop", owner_name: "Ada", removed: false },
+          }),
+        ],
+      ],
+      "GET /hosted-machines": [
+        200,
+        {
+          available: true,
+          machines: [
+            {
+              machine_id: "m1",
+              state: "stopped",
+              desired_state: "stopped",
+              stop_reason: "idle",
+              stopped_by_admin: false,
+              sleeping: true,
+              revision: 2,
+              instance_type: null,
+              error: null,
+              error_code: null,
+              retain_until: null,
+              heartbeat_at: null,
+              disk: null,
+              memory: null,
+              agents: ["scout"],
+              controller_id: "cloud-1",
+              backend: "box",
+              start: null,
+            },
+          ],
+        },
+      ],
+    });
+    show();
+
+    const asleep = await screen.findByText("Asleep");
+    expect(asleep.getAttribute("title")).toBe("Asleep: wakes on the next message");
+    expect(asleep.querySelector("span")?.className).toContain("bg-foreground-muted");
+    // Only the agent on the laptop, which is really offline, says so.
+    expect(screen.getAllByText("Offline")).toHaveLength(1);
+
+    await pick("Status", "Asleep");
+    await waitFor(() => expect(cards()).toEqual(["scout"]));
   });
 
   it("says what a missing owner means, and names a sub-agent's parent", async () => {

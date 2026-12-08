@@ -89,6 +89,7 @@ from switch_core.bridges.collaboration.adapter import (
 from switch_core.bridges.collaboration.models import BridgeOperationError
 from switch_core.bridges.resource.service import ResourceService
 from switch_core.budgets import BudgetGuard
+from switch_core.channel_links import channel_web_url
 from switch_core.chats import people_are_members
 from switch_core.chats.service import ChatError
 from switch_core.clients.actor import AgentActor, SystemActor
@@ -230,7 +231,9 @@ if TYPE_CHECKING:
     )
     from switch_core.db.stores.external_user_store import ExternalUserStore
     from switch_core.db.stores.room_store import RoomStore
+    from switch_core.gateway.invite_mail import InviteMailer
     from switch_core.gateway.schemas import AgentAddressing, AgentDetail
+    from switch_core.organization_directory import OrganizationDirectory
     from switch_core.room_service import RoomCreateResult, RoomService
     from switch_core.rooms_yaml import RoomYamlService
     from switch_core.session_activity.outcomes import ApprovalOutcomes
@@ -494,6 +497,12 @@ class AgentCore:
     # The messaging apps this server registered as its own, set by the process
     # wiring; None when it registered none, the ordinary case.
     install_service: MessagingInstallService | None = None
+    # What sends invitation e-mails, set by the process wiring when this
+    # server has a mail relay; None means invitations go out as links only.
+    invite_mailer: InviteMailer | None = None
+    # Where the workspace's organization may keep its members (WorkOS), set
+    # by the process wiring; None is the same as no directory.
+    organization_directory: OrganizationDirectory | None = None
     # Told (tenant_id, room_id) for each room a deleted agent was in, after it
     # is gone, so whatever follows rooms' agents can catch up at once.
     _room_agents_listener: Callable[[str, list[str]], Awaitable[None]] | None = None
@@ -5245,30 +5254,8 @@ class AgentCore:
             )
 
     async def channel_web_url(self, room: Room) -> str | None:
-        """An https link to the room's channel on its app, or None.
-
-        Only a web address: a native scheme (`slack://`, `mattermost://`) is
-        not something a chat message can be trusted to open, so adapters that
-        use a native scheme for `channel_deeplink` expose their web address via
-        `channel_web_url`.
-        """
-        if not room.bridge_id or not room.external_channel_id:
-            return None
-        adapter = self.collab_lifecycle.get_adapter(room.bridge_id)
-        if adapter is None:
-            return None
-        web_url_fn = getattr(adapter, "channel_web_url", None)
-        try:
-            if web_url_fn is not None:
-                url = await web_url_fn(room.external_channel_id)
-            else:
-                url = await adapter.channel_deeplink(room.external_channel_id)
-        except Exception:
-            logger.warning(
-                "Could not build a channel link for room %s", room.id, exc_info=True
-            )
-            return None
-        return url if url is not None and url.startswith("https://") else None
+        """An https link to the room's channel on its app, or None."""
+        return await channel_web_url(self.collab_lifecycle, room)
 
     async def get_room_detail(
         self, agent_id: str, room_id: str

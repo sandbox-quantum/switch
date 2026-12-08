@@ -127,6 +127,7 @@ import {
 import {
   type AddressingPolicy,
   type AddTeamsTeamResult,
+  type AgentAddressing,
   type AgentRenameOutcome,
   type BridgeDirectoryUser,
   type BridgePerson,
@@ -2188,20 +2189,25 @@ export async function fetchRoomsOfAgents(
 }
 
 /**
- * Fetch an agent's scoped addressing policy (CHOO-1585) from `GET /agents/{id}`.
- * Returns null when the agent is open (no policy set).
+ * Fetch an agent's scoped addressing policy (CHOO-1585) from `GET /agents/{id}`,
+ * with whether the signed-in user may let more in.
  */
 export async function fetchAddressingPolicy(
   server: SwitchServer,
   agentId: string
-): Promise<AddressingPolicy | null> {
+): Promise<AgentAddressing> {
   const res = await gatewayFetch(server, `/agents/${encodeURIComponent(agentId)}`, {
     authenticated: true,
   });
   const json = (await res.json()) as {
     addressing_policy?: AddressingPolicy | null;
+    can_widen_addressing?: boolean;
   };
-  return json.addressing_policy ?? null;
+  return {
+    policy: json.addressing_policy ?? null,
+    // A server too old to say lets whoever may change the policy set any, which is what true says.
+    canWiden: json.can_widen_addressing ?? true,
+  };
 }
 
 /**
@@ -4886,6 +4892,32 @@ export async function listCloudMachines(server: SwitchServer): Promise<CloudMach
     .object({ available: z.boolean().optional(), machines: z.array(cloudMachineSchema) })
     .parse(await response.json());
   return listed.available === false && listed.machines.length === 0 ? null : listed.machines;
+}
+
+/**
+ * Tell the server its person is back (a window took focus, the app opened):
+ * their sleeping cloud machine in the workspace wakes, and an awake one is
+ * kept from sleeping. Answers the machine as it now stands, or null when they
+ * have none there, or the server is from before it took this: 405 there, where
+ * the path reads as a machine's id and only a GET is known, or 404.
+ */
+export async function wakeCloudMachine(server: SwitchServer): Promise<CloudMachine | null> {
+  let response: Response;
+  try {
+    response = await gatewayFetch(server, '/hosted-machines/wake', {
+      authenticated: true,
+      method: 'POST',
+    });
+  } catch (error) {
+    if (
+      error instanceof GatewayError &&
+      error.kind === 'http' &&
+      (error.status === 404 || error.status === 405)
+    )
+      return null;
+    throw error;
+  }
+  return z.object({ machine: cloudMachineSchema.nullable() }).parse(await response.json()).machine;
 }
 
 /**

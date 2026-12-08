@@ -49,6 +49,7 @@ from switch_core.config import ControllerRelease, DeploymentKind
 from switch_core.connections.broker import ServiceBroker
 from switch_core.db.models import (
     TENANT_ZERO_ID,
+    AgentController,
     Client,
     Room,
     Tenant,
@@ -60,6 +61,7 @@ from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.agent_session_store import AgentSessionStore
 from switch_core.db.stores.agent_store import AgentStore
 from switch_core.db.stores.api_key_store import ApiKeyStore
+from switch_core.db.stores.hosted_machine_store import _workspace_row
 from switch_core.db.stores.organization_store import OrganizationStore
 from switch_core.db.stores.room_role_store import RoomRoleStore
 from switch_core.db.stores.room_store import RoomStore
@@ -82,6 +84,7 @@ from switch_core.user_changes import LocalUserChanges, SignalUserChanges
 from tests.db_buffer import db_buffer_on
 from tests.switch_core.connections.fake_vendor import FakeVendor
 from tests.switch_core.connections.github_seed import github_broker
+from tests.switch_core.hosted_machine_helpers import seed_machine
 
 TEST_KEYRING = Keyring.parse("test:" + "x" * 40, legacy_secret=None)
 
@@ -364,6 +367,24 @@ async def add_member(
         return user
 
 
+async def add_admin(
+    session_factory: async_sessionmaker[AsyncSession], name: str
+) -> User:
+    """A member who is an admin of the default workspace."""
+    user = await add_member(session_factory, name)
+    async with session_factory() as session:
+        await session.execute(
+            update(TenantMember)
+            .where(
+                TenantMember.tenant_id == TENANT_ZERO_ID,
+                TenantMember.user_id == user.id,
+            )
+            .values(role="admin")
+        )
+        await session.commit()
+    return user
+
+
 async def set_archived(harness: Harness, *, archived: bool) -> None:
     """Archive or restore tenant zero, as the route's commit does."""
     async with harness.session_factory() as session:
@@ -528,6 +549,44 @@ async def enroll_daemon(
         owner=owner,
         harness=harness,
     )
+
+
+async def enroll_cloud_device(
+    harness: Harness,
+    client: httpx.AsyncClient,
+    owner: User,
+    *,
+    state: str,
+    desired_state: str,
+    stop_reason: str | None,
+    retain_until: datetime | None,
+) -> EnrolledController:
+    """`owner`'s Switch Cloud box in the default workspace, enrolled there as
+    the device named `<owner>-cloud`."""
+    controller = await enroll_console(
+        harness, client, owner, name=f"{owner.name}-cloud"
+    )
+    async with harness.session_factory() as session:
+        await session.execute(
+            update(AgentController)
+            .where(AgentController.id == controller.controller_id)
+            .values(kind="ec2")
+        )
+        machine = await seed_machine(
+            session,
+            owner_id=owner.id,
+            state=state,
+            desired_state=desired_state,
+            stop_reason=stop_reason,
+            revision=1,
+            backend="box",
+        )
+        machine.retain_until = retain_until
+        workspace = await _workspace_row(session, machine.id)
+        assert workspace is not None
+        workspace.controller_id = controller.controller_id
+        await session.commit()
+    return controller
 
 
 async def report_status(

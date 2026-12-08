@@ -18,6 +18,9 @@ export function offersAddAgent(entry: ConnectionCatalogEntry): boolean {
 
 /** What the Add agent search says an added agent gets, for a service with no choice to make. */
 export function addAgentIntro(entry: ConnectionCatalogEntry): string {
+  // Keys handed to agents' machines (Marketo's) belong to an API user, not the person.
+  if (entry.auth_type === 'api_key' && entry.token_lifetime !== null)
+    return `Agents share an integration identity in ${entry.name}. Individual requests are not attributed to your personal account.`;
   return `An agent you add acts as you at ${entry.name}, with what your connection allows.`;
 }
 

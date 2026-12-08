@@ -110,8 +110,8 @@ const BROWSER_HINTS: Record<string, string> = {
 /** What to paste back into a browser sign-in waiting for the code its page shows. */
 export function browserCodePrompt(provider: string): string {
   return provider === 'antigravity'
-    ? 'Once you have signed in, paste the code the page shows, or the full address of the page you landed on:'
-    : 'Paste the code the page shows once you have signed in:';
+    ? 'Paste the code the page shows, or the full address of the page you landed on'
+    : 'Paste the code the page shows';
 }
 
 /**

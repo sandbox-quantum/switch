@@ -150,6 +150,13 @@ describe('webPageChannelLinks', () => {
     });
   });
 
+  it('opens a Discord direct message in the app, with the web page beside it', () => {
+    expect(webPageChannelLinks('https://discord.com/channels/@me/111/222')).toEqual({
+      primary: 'discord://-/channels/@me/111/222',
+      browser: 'https://discord.com/channels/@me/111/222',
+    });
+  });
+
   it("offers Slack's web client beside the app link", () => {
     expect(webPageChannelLinks('slack://channel?team=T1&id=C2')).toEqual({
       primary: 'slack://channel?team=T1&id=C2',

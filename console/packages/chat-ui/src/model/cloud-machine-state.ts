@@ -1,4 +1,5 @@
 import type { CloudMachine } from '../contracts/switch-servers';
+import type { Tone } from '../primitives/tone-pill';
 
 export const LOW_DISK_FRACTION = 0.1;
 
@@ -19,14 +20,33 @@ export type MachinePresentation = {
   actions: MachineAction[];
 };
 
-function isRetained(machine: CloudMachine): boolean {
+/**
+ * What telling a machine asleep or waking needs of it. Looser than
+ * `CloudMachine` (plain strings), so Switch Console's own machine type, read
+ * from the wire, is taken as it is.
+ */
+export type MachineAtRest = Pick<
+  CloudMachine,
+  'sleeping' | 'stopped_by_admin' | 'error_code' | 'retain_until'
+> & {
+  state: string;
+  desired_state: string;
+  backend?: string;
+  start?: { kind: string; waiting_for_room?: boolean } | null;
+};
+
+function isRetained(machine: MachineAtRest): boolean {
   return (
     machine.desired_state === 'retained' ||
     (machine.state === 'retained' && machine.desired_state !== 'running')
   );
 }
 
-function isBeingDeleted(machine: CloudMachine, now: number): boolean {
+function isBox(machine: MachineAtRest): boolean {
+  return machine.backend === 'box';
+}
+
+function isBeingDeleted(machine: MachineAtRest, now: number): boolean {
   if (machine.state === 'error' && machine.error_code === 'machine_needs_attention') return false;
   return (
     machine.state === 'deleting' ||
@@ -37,7 +57,7 @@ function isBeingDeleted(machine: CloudMachine, now: number): boolean {
   );
 }
 
-export function isMachineAsleep(machine: CloudMachine, now: number): boolean {
+export function isMachineAsleep(machine: MachineAtRest, now: number): boolean {
   return (
     machine.sleeping &&
     !isAdminStopped(machine) &&
@@ -47,15 +67,149 @@ export function isMachineAsleep(machine: CloudMachine, now: number): boolean {
   );
 }
 
-function isAdminStopped(machine: CloudMachine): boolean {
+function isAdminStopped(machine: MachineAtRest): boolean {
   return machine.stopped_by_admin;
+}
+
+/**
+ * Switch Cloud at rest, the one rule Switch Console's sidebar and the
+ * dashboard both tell it by: `asleep` after its idle time, `waking` once a
+ * box was asked to run again and until it is ready, null otherwise (awake,
+ * stopped by its owner or an administrator, in error, put away, being
+ * deleted, or no machine).
+ *
+ * A first start, a box waiting for room, and a v1 machine's boot are not a
+ * wake: they take minutes, not the half minute a wake does. `start` is said
+ * only once the box is on its way up, so a box asked to run with none said
+ * is a wake all the same.
+ */
+export type CloudRest = 'asleep' | 'waking' | null;
+
+export function cloudRest(machine: MachineAtRest | undefined, now: number): CloudRest {
+  if (machine === undefined) return null;
+  if (isMachineAsleep(machine, now)) return 'asleep';
+  if (
+    machine.backend === 'box' &&
+    machine.desired_state === 'running' &&
+    machine.state !== 'ready' &&
+    machine.state !== 'error' &&
+    !isAdminStopped(machine) &&
+    !isBeingDeleted(machine, now) &&
+    machine.start?.kind !== 'first' &&
+    !machine.start?.waiting_for_room
+  )
+    return 'waking';
+  return null;
+}
+
+/**
+ * Why a Switch Cloud machine is not connected when that is no trouble:
+ * `asleep` after it went idle (the next message wakes it), `put-away` for a
+ * box put away unused (Start brings it back), `retained` for a v1 machine
+ * put away with no agents left (its files kept for now), `stopped` by its
+ * owner, `waking` for a wake as `cloudRest` tells one, and `starting` for a
+ * first start, a box waiting for room or a v1 machine's boot. Red is
+ * for what is left: an error, an administrator's stop, deletion.
+ */
+export type MachineRest = 'asleep' | 'put-away' | 'retained' | 'stopped' | 'starting' | 'waking';
+
+export function cloudMachineRest(machine: MachineAtRest, now: number): MachineRest | null {
+  if (isAdminStopped(machine) || isBeingDeleted(machine, now) || machine.state === 'error')
+    return null;
+  if (isRetained(machine)) return isBox(machine) ? 'put-away' : 'retained';
+  if (isMachineAsleep(machine, now)) return 'asleep';
+  if (machine.desired_state === 'stopped') return 'stopped';
+  if (machine.desired_state === 'running' && machine.state !== 'ready')
+    return cloudRest(machine, now) === 'waking' ? 'waking' : 'starting';
+  return null;
+}
+
+/**
+ * Why a device is resting, from its owner's cloud machines as the server
+ * lists them (null or undefined before they are read): only a Switch Cloud
+ * device can be, and only while it is not connected. A device no cloud
+ * machine enrolled as is not resting, so it reads as offline.
+ */
+export function deviceRest(
+  device: { id: string; state: string },
+  machines: readonly (MachineAtRest & { controller_id: string | null })[] | null | undefined,
+  now: number
+): MachineRest | null {
+  if (device.state === 'online' || device.state === 'revoked' || !machines) return null;
+  const machine = machines.find((candidate) => candidate.controller_id === device.id);
+  return machine ? cloudMachineRest(machine, now) : null;
+}
+
+/** How a resting device is shown, the same in Switch Console and the web dashboard. */
+export const MACHINE_REST_BADGE: Record<MachineRest, { label: string; tone: Tone; title: string }> =
+  {
+    asleep: { label: 'Asleep', tone: 'idle', title: 'Wakes on the next message.' },
+    'put-away': {
+      label: 'Asleep',
+      tone: 'idle',
+      title: 'Put away while it was unused. Start it to wake it.',
+    },
+    retained: {
+      label: 'Asleep',
+      tone: 'idle',
+      title: 'Put away while it had no agents. Its files are kept for now.',
+    },
+    stopped: { label: 'Stopped', tone: 'idle', title: 'Stopped. Start it to run its agents.' },
+    starting: { label: 'Starting', tone: 'warning', title: 'Switch is getting it ready.' },
+    waking: { label: 'Waking up', tone: 'warning', title: 'Its agents run once it is up.' },
+  };
+
+/**
+ * How an agent on a resting device is shown: its state, and a few words on
+ * what brings it back.
+ */
+export function agentRestState(
+  rest: MachineRest,
+  machineWord: 'machine' | 'device'
+): { label: string; tone: Tone; detail: string | null } {
+  switch (rest) {
+    case 'asleep':
+      return { label: 'Asleep', tone: 'idle', detail: 'wakes on the next message' };
+    case 'put-away':
+      return { label: 'Asleep', tone: 'idle', detail: `start its ${machineWord} to wake it` };
+    case 'retained':
+      return { label: 'Asleep', tone: 'idle', detail: 'put away with no agents' };
+    case 'stopped':
+      return {
+        label: machineWord === 'machine' ? 'Machine stopped' : 'Device stopped',
+        tone: 'idle',
+        detail: `start its ${machineWord} to run it`,
+      };
+    case 'starting':
+      return { label: 'Starting', tone: 'warning', detail: null };
+    case 'waking':
+      return { label: 'Waking up', tone: 'warning', detail: null };
+  }
+}
+
+/** A resting device said in a sentence about it, by name. */
+export function machineRestSentence(name: string, rest: MachineRest): string {
+  switch (rest) {
+    case 'asleep':
+      return `${name} is asleep. It wakes on the next message.`;
+    case 'put-away':
+      return `${name} is asleep. Start it from its page to wake it.`;
+    case 'retained':
+      return `${name} is asleep: it was put away with no agents.`;
+    case 'stopped':
+      return `${name} is stopped. Start it from its page to run the agent.`;
+    case 'starting':
+      return `${name} is starting.`;
+    case 'waking':
+      return `${name} is waking up.`;
+  }
 }
 
 function machineLabel(machine: CloudMachine, now: number): string {
   if (isAdminStopped(machine)) return 'Stopped by an administrator';
   if (isBeingDeleted(machine, now)) return 'Deleting disk…';
   if (machine.state === 'error') return 'Error';
-  if (isRetained(machine)) return 'Retained';
+  if (isRetained(machine)) return isBox(machine) ? 'Sleeping' : 'Retained';
   if (isMachineAsleep(machine, now)) return 'Sleeping';
   if (machine.desired_state === 'stopped')
     return machine.state === 'stopped' ? 'Stopped' : 'Stopping…';
@@ -92,6 +246,7 @@ function machineActions(machine: CloudMachine, now: number): MachineAction[] {
   if (isBeingDeleted(machine, now)) return [];
   if (machine.state === 'error')
     return machine.error_code === 'machine_needs_attention' ? [] : ['retry'];
+  if (isBox(machine) && isRetained(machine)) return ['start'];
   if (
     isRetained(machine) ||
     machine.state === 'retained' ||
@@ -111,6 +266,7 @@ export function machinePresentation(machine: CloudMachine, now: number): Machine
     label: machineLabel(machine, now),
     problem: machineProblem(machine, now),
     retainUntil:
+      !isBox(machine) &&
       isRetained(machine) &&
       !isAdminStopped(machine) &&
       !isBeingDeleted(machine, now) &&

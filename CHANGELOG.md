@@ -53,6 +53,31 @@ version of their own to them without also giving them a release of their own.
 ### [Unreleased]
 
 #### Added
+- **Marketo connector.** Connect Marketo with a LaunchPoint custom service's
+  client ID and secret and the instance's Munchkin ID. Switch checks them with
+  Marketo, stores them encrypted, and hands them to each granted agent's session
+  host, which sends them to Adobe's MCP server in headers and hides them from
+  the agent. Agents act as the API-only user, not as the person. The credentials
+  never expire and only Marketo can revoke them, so Marketo is offered only
+  where `ALLOW_NON_EXPIRING_KEYS` allows it. Adobe's MCP server answers only
+  instances Adobe has enabled for it.
+- **`ALLOW_NON_EXPIRING_KEYS` takes a list of connectors.** Besides `true` and
+  `false`, it accepts a comma-separated list of connector slugs (`marketo`),
+  which allows never-expiring keys for those connectors alone; Datadog's API
+  and application keys stay refused unless `datadog` is named. A slug the
+  catalog does not have stops the server at startup. In the Helm chart,
+  `switchCore.allowNonExpiringKeys` takes a list too. A chart from before this
+  release reads any non-empty value as `true`.
+- **A sleeping cloud box wakes when its owner comes back.** Opening the
+  dashboard, coming back to its tab, or clicking or typing in it wakes the
+  person's Switch Cloud box in that workspace if it slept after its idle
+  time, and keeps an awake one from sleeping, at most once a minute
+  (`POST /gateway/hosted-machines/wake`). A page left open with nobody at it
+  does neither. Before, only a message to one of its agents woke it. A box
+  its owner stopped, or one paused, turned off, retained or being deleted,
+  is left as it is. AI providers says "Asleep" or "Waking up" for it, not
+  "Offline". A Start sent from a page that still showed the box asleep is
+  taken once the box was woken, where it was refused as a revision mismatch.
 - **Connectors that signed in only through Switch Console connect from the
   dashboard too.** Atlassian, Bitbucket, Cloudflare, Datadog, Notion, Pendo,
   Sentry, Supabase and Trello now connect from Connectors in the browser on a
@@ -390,6 +415,17 @@ version of their own to them without also giving them a release of their own.
   routing mode. The `decision_made` product event carries `fallback`. The
   dashboard's decision routing section draws them, and two monitors watch the
   breaker staying open and auto-route left turned off.
+- **switch-buddy can suggest who else may talk to an agent.** Asked to let
+  particular people or agents reach an agent, or to let them in only in some
+  rooms, switch-buddy links the agent's settings with the rule filled in
+  (`switchdash://open/agent-rule/<agent-id>` with `allow_user`,
+  `allow_username`, `allow_agent` and `in_room`). The dashboard shows it on
+  the agent's settings as a draft marked Suggested, saying who it lets in and
+  where, and writes nothing until the owner presses Save; Discard drops it. A
+  rule naming someone the workspace doesn't have, a username several chat
+  accounts share, an agent anyone may already talk to, or a viewer who may not
+  let more in is refused with every reason. The messaging-app hand-off page
+  serves the new link.
 
 #### Changed
 - **Switch Cloud boxes sleep after 2 hours idle, not 30 minutes.**
@@ -398,6 +434,24 @@ version of their own to them without also giving them a release of their own.
   sessions. A box in error that never hosted an agent is still released 30
   minutes after it failed, whatever the idle setting, and still never while
   idle stops are off (0).
+- **switch-buddy's setup cards offer someone who is not a workspace admin
+  only the messaging apps already connected.** In the Welcome chat they see
+  those apps beside staying in Switch, and never a Connect step the server
+  would refuse; with none connected, they are told to ask a workspace admin,
+  and "Use another app" replaces "Connect another app" once set up. Admins
+  see the connected apps first and the rest under "Or connect another app".
+  Where the only app connected has no card (Mattermost), the cards say it is
+  connected and name the apps the setup covers, to admins too. The banner
+  above New Room asks them to link their account on the apps connected,
+  naming those, instead of connecting an app, and only once an app is
+  connected and working: until then they see no banner.
+- **The dashboard's provider sign-in says when it's your turn.** Get started
+  on Switch Cloud stops the checklist on "Sign in to <provider> · your turn"
+  while the sign-in waits on the person, and the browser sign-in (Get started
+  and AI providers) is numbered steps: the code to type there first, then the
+  page, and the page's address with Copy link for another browser or
+  computer. The OpenCode Go key form links to the OpenCode console and walks
+  through making a personal API key.
 - **The license-first refusal is coded.** Creating an organization before
   accepting the license answers 409 with `code: "license_first"` beside the
   sentence in `detail`, so a client can show the license instead of the
@@ -821,6 +875,18 @@ version of their own to them without also giving them a release of their own.
   already refuse it.
 
 #### Fixed
+- **Custom addressing rules no longer start from everyone.** Add rule under
+  "Who can talk to your agent" was saved at once as a rule admitting anyone;
+  it now starts from the owner and their agents (the owner alone for an admin
+  who may not let more in). Custom rules with no rules to carry start from the
+  default; switching from Anyone still keeps its rule. A Switch Console link
+  to an agent's settings or connectors opens that section of its page on the
+  dashboard.
+- **Removing access to Datadog's API and application keys no longer gives
+  them an end date.** Removing a grant, or switching Datadog off, said the
+  Datadog token "remains valid until" an hour later; keys never expire, so it
+  now says they stay valid in Datadog. Disconnecting them, or replacing them
+  with a token or a sign-in, says only to revoke them in Datadog.
 - **A generic OIDC callback hands Switch Console only its own sign-in.** The
   login keeps its state in the session, and a stale callback (an older tab, a
   second sign-in in the same browser) no longer reaches the Console waiting on
@@ -6257,6 +6323,22 @@ version of their own to them without also giving them a release of their own.
 
 #### Added
 
+- **Connect Marketo.** Connectors offers Marketo where the server allows it,
+  with a form for the Munchkin ID, client ID and client secret. Connecting says
+  the credentials do not expire and are passed to each granted agent's device,
+  hidden from the agent; adding an agent says agents share an integration
+  identity in Marketo; disconnecting says to reset the client secret in
+  Marketo to invalidate them. A refusal the server explains is shown without
+  its HTTP status.
+- **Switch Cloud wakes when you come back, and says when it sleeps.**
+  Opening Switch Console, bringing its window back, or clicking or typing in
+  it wakes your sleeping Switch Cloud box (at most once a minute), whichever
+  sidebar tab or view is showing. While it sleeps or wakes, the
+  sidebar says "Switch Cloud is asleep" or "Switch Cloud is waking up" above
+  your agents, and its agents show a moon instead of a red cloud, so they
+  don't read as broken. Before, a sleeping box showed its agents offline
+  until one of them was sent a message.
+
 - **Sign a machine's provider in with a browser.** Giving a machine (a Switch
   Cloud machine included) a provider login now offers "Sign in with browser"
   first where the machine's controller can run one, so a login no longer needs
@@ -6337,6 +6419,13 @@ version of their own to them without also giving them a release of their own.
   a workspace can still use its own decision endpoint, with its key and a
   test; on Switch Cloud there is no endpoint to set. A save the server refuses
   says why in plain words.
+- **A link can suggest who else may talk to an agent.** An
+  `agent-rule` link, as switch-buddy writes it, opens the agent's settings with
+  the rule shown as a draft marked Suggested, saying who it lets in and where.
+  Nothing is written until Save, and Discard drops it; the suggestion is held
+  only until then, not across a restart. A rule naming someone the workspace
+  doesn't have, or a username several chat accounts share, is refused with
+  every reason. An older Switch Console says it has no such page.
 
 #### Security
 
@@ -6381,6 +6470,36 @@ version of their own to them without also giving them a release of their own.
   it should ask.
 
 #### Changed
+
+- **switch-buddy's setup cards offer someone who is not a workspace admin
+  only the messaging apps already connected.** In the Welcome chat they see
+  those apps beside staying in Console, and never a Connect step the server
+  would refuse; with none connected, they are told to ask a workspace admin,
+  and "Use another app" replaces "Connect another app" once set up. Admins
+  see the connected apps first and the rest under "Or connect another app".
+  Where the only app connected has no card (Mattermost), the cards say it is
+  connected and name the apps the setup covers, to admins too. The banner
+  above New Room asks them to link their account on the apps connected,
+  naming those, instead of connecting an app, and only once an app is
+  connected and working: until then they see no banner. On the Switch
+  Telegram app, Connect a group in the setup checklist shows the group link
+  and code straight away, which a member may use too, where it opened the
+  Connect a messaging app dialog that refused them. An Org Admin of the
+  workspace's organization counts as an admin here, in the Connect a
+  messaging app dialog and on the Messaging apps page, as the server already
+  counts them.
+- **Signing a provider in through a browser says when it's your turn.**
+  Setting switch-buddy up on Switch Cloud now stops the checklist on "Sign in
+  to <provider> · your turn" (a still icon with a slow, muted pulse, still
+  under reduced motion) instead of spinning, and buddy says what to do. The
+  sign-in is numbered steps: with a code to type there (Codex, OpenCode) the
+  code comes first, and Copy code & open sign-in page copies it and opens the
+  page, which no longer opens by itself before the code is seen. The page's
+  address shows beneath with Copy link, to finish signing in from another
+  browser or computer. The same steps are used when giving a machine a login.
+- **The OpenCode Go key form says how to make the key.** It links to the
+  OpenCode console and walks through making a personal API key, which every
+  OpenCode Go plan accepts.
 
 - **Linking a chat account says it worked and stays open.** Once the account
   confirms, the link dialog and the sign-in walk-through's link step show a
@@ -6448,6 +6567,15 @@ version of their own to them without also giving them a release of their own.
   digest-pinned Postgres image.
 
 #### Fixed
+- **Custom addressing rules no longer start from everyone.** Add rule under
+  "Who can talk to your agent" was saved at once as a rule admitting anyone;
+  it now starts from you and your agents. Custom rules with no rules to carry
+  start from the default; switching from Anyone still keeps its rule.
+- **A link to an agent Switch Console doesn't manage offers the web
+  dashboard,** opening its page there on the section the link names, and a
+  link followed while your agents can't be read says so instead of calling
+  the agent someone else's. The settings row also says when a list to choose
+  from could not be loaded.
 - **Browser sign-in:** a cancelled or failed sign-in comes back to Console
   with the reason instead of waiting five minutes and timing out; the wait is
   now an hour with Cancel on screen; leaving the form gives it up; and signing

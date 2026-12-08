@@ -73,12 +73,59 @@ function activeBridge(bridges: RemoteBridge[] | null, platform: string) {
   return bridges?.find((bridge) => bridge.type === platform && bridge.status === 'active');
 }
 
-/** The app the cards are on: the one picked, else the first already connected. */
+/**
+ * The apps on the setup tiles, from the workspace's connections once they are
+ * read: those with an active connection, and those still to connect, which
+ * only someone who may connect an app is offered. `inactive` is the apps
+ * whose every connection is stopped or failing. `outsideSetup` is the bridge
+ * types with an active connection that have no tile (Mattermost), so the
+ * cards can say they are connected rather than that nothing is.
+ */
+export type BuddyTiles = {
+  connected: BuddyPlatform[];
+  toConnect: BuddyPlatform[];
+  inactive: BuddyPlatform[];
+  outsideSetup: string[];
+};
+
+export function buddyTiles(bridges: RemoteBridge[], canConnect: boolean): BuddyTiles {
+  const connected = BUDDY_PLATFORMS.filter((platform) => activeBridge(bridges, platform));
+  const tiled: readonly string[] = BUDDY_PLATFORMS;
+  return {
+    connected,
+    toConnect: canConnect
+      ? BUDDY_PLATFORMS.filter((platform) => !connected.includes(platform))
+      : [],
+    inactive: BUDDY_PLATFORMS.filter(
+      (platform) =>
+        !connected.includes(platform) && bridges.some((bridge) => bridge.type === platform)
+    ),
+    outsideSetup: [
+      ...new Set(
+        bridges
+          .filter((bridge) => bridge.status === 'active' && !tiled.includes(bridge.type))
+          .map((bridge) => bridge.type)
+      ),
+    ],
+  };
+}
+
+/**
+ * The app the cards are on: the one picked, else the first already connected.
+ * A pick of an app with no active connection holds only for someone who may
+ * connect one; anyone else is never walked to a Connect step they cannot finish.
+ */
 export function buddyPlatform(
   picked: BuddyPlatform | null,
-  bridges: RemoteBridge[] | null
+  bridges: RemoteBridge[] | null,
+  canConnect: boolean
 ): BuddyPlatform | null {
-  return picked ?? BUDDY_PLATFORMS.find((platform) => activeBridge(bridges, platform)) ?? null;
+  const holds = picked !== null && (canConnect || activeBridge(bridges, picked) !== undefined);
+  return (
+    (holds ? picked : null) ??
+    BUDDY_PLATFORMS.find((platform) => activeBridge(bridges, platform)) ??
+    null
+  );
 }
 
 /** The app a hand-off was already made in: null for none, undefined while any resume is still out. */
@@ -133,6 +180,9 @@ function isChat(resume: BuddyResume | undefined): resume is ChatSummary {
  * talking to the buddy, linking included. Every platform waits for
  * the link, since the buddy answers only its owner; on one with no directory
  * the link card says how to be seen there first.
+ *
+ * Connecting an app is a workspace admin's (`canConnect`): anyone else with
+ * no connection of the app is asked to choose again, never to connect it.
  */
 export function buddySetupStep<B extends RemoteBridge>({
   platform,
@@ -141,6 +191,7 @@ export function buddySetupStep<B extends RemoteBridge>({
   resumes,
   chosenBridgeId,
   failed,
+  canConnect,
 }: {
   platform: BuddyPlatform | null;
   bridges: B[] | null;
@@ -148,12 +199,13 @@ export function buddySetupStep<B extends RemoteBridge>({
   resumes: Partial<Record<string, BuddyResume>>;
   chosenBridgeId: string | null;
   failed: boolean;
+  canConnect: boolean;
 }): BuddySetupStep<B> {
   if (failed) return { kind: 'unknown' };
   if (!bridges) return { kind: 'loading' };
   if (!platform) return { kind: 'choose' };
   const bridge = buddyBridge(platform, bridges, identities, resumes, chosenBridgeId);
-  if (!bridge) return { kind: 'connect', platform };
+  if (!bridge) return canConnect ? { kind: 'connect', platform } : { kind: 'choose' };
   if (!identities) return { kind: 'loading' };
   // With no directory to pick yourself from, linking starts by saying hello to
   // the bot, and the steps after it are all yours to do in the app: one list.

@@ -327,6 +327,18 @@ export interface Erasure {
   error: string | null;
 }
 
+/** What the `invite_to_workspace` agent operation returns. */
+export interface WorkspaceInvite {
+  id: string;
+  link: string;
+  email: string | null;
+  email_delivery: 'sent' | 'not_configured' | 'failed' | 'not_requested';
+  role: string;
+  expires_at: string;
+  uses_remaining: number;
+  workspace: string;
+}
+
 export class SwitchClient {
   private readonly apiUrl: string;
   /** The deployment-wide registration key; agents it registers belong to a bootstrap account. */
@@ -794,6 +806,39 @@ export class SwitchClient {
     );
     this.issued.record(token);
     return token;
+  }
+
+  /**
+   * `GET /gateway/tenants/{tenant_id}/invitations` — the workspace's
+   * invitations, as Invite people lists them; its admins only.
+   */
+  async workspaceInvitations(
+    tenantId: string
+  ): Promise<{ id: string; role: string; email: string | null; uses_remaining: number; revoked_at: string | null }[]> {
+    return this.gateway('GET', `/tenants/${encodeURIComponent(tenantId)}/invitations`);
+  }
+
+  /** `DELETE /gateway/tenants/{tenant_id}/invitations/{invitation_id}` — revoke one; its admins only. */
+  async revokeInvitation(tenantId: string, invitationId: string): Promise<void> {
+    await this.gateway(
+      'DELETE',
+      `/tenants/${encodeURIComponent(tenantId)}/invitations/${encodeURIComponent(invitationId)}`
+    );
+  }
+
+  /**
+   * The `invite_to_workspace` agent operation. The link it returns carries
+   * the invitation's token, a bearer credential, so it goes to the run's
+   * issued secrets.
+   */
+  async inviteToWorkspace(
+    agent: RegisteredAgent,
+    args: { email?: string; expires_in_days?: number; uses?: number }
+  ): Promise<WorkspaceInvite> {
+    const invite = await this.callOperation<WorkspaceInvite>(agent, 'invite_to_workspace', args);
+    const token = new URL(invite.link).hash.replace(/^#token=/, '');
+    if (token) this.issued.record(token);
+    return invite;
   }
 
   /**

@@ -6,10 +6,10 @@ description: Setting up messaging apps (Slack, Discord, Teams, Telegram, Matterm
 # Messaging apps, channels & people
 
 Take them through setup **one step at a time**: one step per message, with its link, then
-stop and wait. **Offer only what you can do** (linking accounts, connecting apps, and
-inviting people are done by the person). **Only workspace admins** connect messaging apps
-and invite people: if `person.workspace_admin` is false, say so and offer to draft a
-message to an admin.
+stop and wait. **Offer only what you can do** (linking accounts and connecting apps are
+done by the person; you can invite people to the workspace, below). **Only workspace
+admins** connect messaging apps and invite people: if `person.workspace_admin` is false,
+say so and offer to draft a message to an admin.
 
 ## Connecting a messaging app
 
@@ -96,6 +96,45 @@ person is left out.
 - **Check the result.** `add_users_to_room` returns `unresolved` (who it could not add);
   `create_room` lists them in `failed_attachments` with `kind` "user". Name who was left
   out and ask for the right username.
+
+## Inviting people to the workspace
+
+When they want someone in the workspace itself (to use Switch Console or the dashboard,
+or to be addressed as a Switch user), invite them with `invite_to_workspace`. Someone who
+only needs to talk to agents in a channel does not need this: add them to the room
+instead (above).
+
+- **By e-mail** when they give an address: `invite_to_workspace(email=...)`. If
+  `email_delivery` is `sent`, tell them it's on its way. Otherwise (`not_configured` or
+  `failed`), say the e-mail didn't go out and give them the `link` to send themselves.
+- **A link** when they ask for one, or for several people at once: leave out `email` and
+  set `uses` to how many people it's for. Say how many people it works for and when it
+  expires.
+- **It's the invitation that expires, not the person.** Say "the invite works until
+  Dec 14" or "the link expires in a week"; never "they join for a week" or anything that
+  sounds like their account or membership ends. Once someone joins they stay a member
+  until an admin removes them.
+- **`link_opens_only_here` true** means the link points at this server's own computer
+  (localhost): say only someone on that computer can open it.
+- **Only in a private chat with your owner.** The link lets anyone who has it into the
+  workspace: never post it in a shared channel or a room with other people in it. If you
+  are in one, offer to send it in their direct chat with you, or invite by e-mail.
+- It invites Members only. To make someone an admin, a workspace admin changes their role
+  in the workspace's members after they join.
+- Invitations you make are listed, and can be revoked, in
+  [Invite people](switchdash://open/invite).
+- **An organization whose members come from its directory** (signing in with their
+  company account): only an Org Admin can invite, and you can only make a link there
+  (`organization_link` is true; at most 50 people and 30 days). Anyone who uses it joins
+  the organization, so offer to keep it to their company's e-mail domain
+  (`allowed_domains`, e.g. `["acme.com"]`). To invite one person by e-mail there, they use
+  [Invite people](switchdash://open/invite).
+- **When it's refused, pass the sentence on.** It says what to do instead: a server on their
+  own computer can't be reached by anyone else (see
+  `.switch/skills/switch-buddy-hosting/SKILL.md`); an agent that people other than its
+  owner can talk to may not invite, and neither may you while one of their other agents
+  takes requests from other people: the refusal names it, so they can make it (or you)
+  answer only them, or invite from Console.
 
 ## Putting an agent in a channel
 

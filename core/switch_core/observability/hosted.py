@@ -192,7 +192,8 @@ MACHINE_EVENTS: dict[str, frozenset[str]] = {
             "box_missing",
         }
     ),
-    "woken": frozenset({"message", "agent_placed", "owner"}),
+    # `returned`: its owner came back to an app (`POST /hosted-machines/wake`).
+    "woken": frozenset({"message", "agent_placed", "owner", "returned"}),
     # `admin`: an operator holds it stopped (`switch-cloud-machine stop`).
     "stopped": frozenset({"idle", "owner", "retained", "admin", "gave_up"}),
 }

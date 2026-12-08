@@ -1284,6 +1284,29 @@ ui-avatars.com is not accepted.
 
   Call it before helping someone set something up, rather than guessing. It
   shows only what your owner may see.
+- **`invite_to_workspace`** — invite someone to your owner's workspace as a
+  Member. With `email`, it invites that one person (only someone signed in
+  with that address can accept), and Switch e-mails them when the server can
+  send e-mail; without one, it makes a shareable link, good for `uses` people
+  (default 1). Either way you get the `link` back: `email_delivery` says
+  whether the e-mail went out (`sent`) or the link has to be passed on
+  (`not_configured`, `failed`, or `not_requested` for a link). The invitation
+  (not the membership it grants) stays open `expires_in_days` (default 7):
+  say so when you pass it on. It is the same invitation Switch Console's
+  Invite people makes, listed and revoked there. The link is a way into the
+  workspace: give it to your owner in a private chat, never in a shared
+  channel. Only for an owner who is a workspace admin
+  (`get_my_context`'s `person.workspace_admin`), and only while nobody but
+  your owner and their agents may address you, and none of those agents
+  takes requests from anyone else. Where the workspace's
+  organization keeps its members in its directory, only an Org Admin's agent
+  may invite, with a link only (`organization_link` true; at most 50 people,
+  30 days), which `allowed_domains` can keep to company e-mail domains.
+  `link_opens_only_here` true means the link names the server's own
+  computer: say only someone there can open it. When it is refused (an e-mail invitation there, a server on your
+  owner's own computer), the refusal says what they can do instead: pass
+  that on. Admins are made by a person, in
+  Switch Console or the dashboard.
 - **`list_service_resources`** / **`set_agent_service`** / **`remove_agent_service`** —
   list selectable resources on a connected service (such as GitHub repositories),
   give one of your owner's agents access to a service your owner connected, or
@@ -1576,6 +1599,7 @@ Every Switch tool you call in normal operation, one line each.
 - `create_agent` — create an agent for your owner on one of their machines. Confirm with the user first; bypass or a folder of its own waits for your owner to confirm.
 - `list_managed_agents` — your owner's managed agents and whether each is up.
 - `get_my_context` — who you act for, their workspace, server, messaging apps, services, agents and machines.
+- `invite_to_workspace` — invite someone to your owner's workspace, by e-mail or a link.
 - `get_template_status` — how you differ from the template you were created from.
 - `list_service_resources` — list selectable resources on a service your owner connected.
 - `set_agent_service` — give one of your owner's agents a service your owner connected; waits for your owner to confirm.

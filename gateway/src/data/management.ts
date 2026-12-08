@@ -6,6 +6,7 @@
 import type { BrowserSignInState } from "@switch-console/chat-ui/contracts/machine-logins";
 import type { CloudMachine as CloudMachineContract } from "@switch-console/chat-ui/contracts/switch-servers";
 import { browserSignInState } from "@switch-console/chat-ui/model/browser-sign-in";
+import type { MachineAtRest } from "@switch-console/chat-ui/model/cloud-machine-state";
 import { gatewayFetch } from "./gatewayFetch";
 
 const BASE = "/gateway/management";
@@ -465,6 +466,10 @@ export interface WorkspaceDevice {
   can_edit: boolean;
   can_recheck: boolean;
   can_remove: boolean;
+  /** For a Switch Cloud device, what of its machine says whether it rests
+   *  (`cloudMachineRest`), whoever's it is. Null for any other device, and
+   *  for a cloud device on no machine serving the workspace. */
+  cloud_rest: MachineAtRest | null;
 }
 
 /** A managed agent in the workspace's list, as the caller may see it. */
