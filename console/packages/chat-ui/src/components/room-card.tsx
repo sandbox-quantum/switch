@@ -1,6 +1,19 @@
-import { Archive, ArchiveRestore, Bot, Lock, MessagesSquare, MoreVertical, User } from 'lucide-react';
+import {
+  Archive,
+  ArchiveRestore,
+  Bot,
+  Lock,
+  MessagesSquare,
+  MoreVertical,
+  User,
+} from 'lucide-react';
 import { ACCESS_HELPERS } from '../model/room-access';
-import { ACCESS_SHORT, countText, ownerText, type RoomCard as RoomCardData } from '../model/room-list';
+import {
+  ACCESS_SHORT,
+  countText,
+  ownerText,
+  type RoomCard as RoomCardData,
+} from '../model/room-list';
 import { Badge } from '../primitives/badge';
 import { Button } from '../primitives/button';
 import {
