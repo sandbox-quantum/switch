@@ -1001,7 +1001,7 @@ describe("a connector's page", () => {
     );
   });
 
-  it("names the GitHub App once, and not while GitHub is on a token", async () => {
+  it("names the GitHub App in the sign-in line, and not while GitHub is on a token", async () => {
     signedIn();
     const github = (overrides: Partial<ServiceConnection>) =>
       serviceConnection({
@@ -1028,8 +1028,11 @@ describe("a connector's page", () => {
 
     server(github({ method: "oauth", pass_through: false }), [], null, provider);
     const { unmount } = renderPage("github");
-    expect((await screen.findByTestId("github-app-in-use")).textContent).toBe("acme-switch (your organization's own)");
-    expect(screen.getByText("Sign in with GitHub")).toBeTruthy();
+    const app = await screen.findByTestId("github-app-in-use");
+    expect(app.textContent).toBe("acme-switch");
+    expect(app.getAttribute("href")).toBe("https://github.com/apps/acme-switch");
+    expect(app.parentElement?.textContent).toBe("Sign in with GitHub, through your organization's app (acme-switch)");
+    expect(screen.queryByText("GitHub App")).toBeNull();
     unmount();
 
     server(github({ method: "token", pass_through: true }), [], null, provider);

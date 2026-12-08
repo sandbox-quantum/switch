@@ -22,8 +22,11 @@ describe("signInLabel", () => {
   const github = (overrides: Parameters<typeof serviceConnection>[0]) =>
     serviceConnection({ slug: "github", name: "GitHub", auth_type: "oauth", pass_through: false, status: "active", ...overrides });
 
-  it("leaves naming the App to the GitHub App row", () => {
-    expect(signInLabel(github({ app_source: "organization", github_app_slug: "acme-switch" }))).toBe("Sign in with GitHub");
+  it("says whose App GitHub signs in through, as other connectors do", () => {
+    expect(signInLabel(github({ app_source: "organization", github_app_slug: "acme-switch" }))).toBe(
+      "Sign in with GitHub, through your organization's app",
+    );
+    expect(signInLabel(github({ app_source: "server" }))).toBe("Sign in with GitHub, through Switch's app");
   });
 
   it("says a pasted token when GitHub is on one", () => {

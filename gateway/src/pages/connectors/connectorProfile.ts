@@ -259,6 +259,7 @@ export function signInLabel(
     | "paste"
     | "sign_in_unavailable_reason"
     | "sign_in_app"
+    | "app_source"
   >,
 ): string {
   if (connection.auth_type === "api_key") return "A key you paste";
@@ -269,7 +270,7 @@ export function signInLabel(
       ? "A personal access token (the Switch GitHub App isn't set up here)"
       : connection.status !== "active" && connection.paste.some((way) => way.method === "token")
       ? "The Switch GitHub App, or a personal access token"
-      : "Sign in with GitHub";
+      : `Sign in with GitHub, ${throughApp(connection.app_source)}`;
   const at = `Sign in at ${connection.publisher ?? connection.name}`;
   return connection.sign_in_app ? `${at}, ${throughApp(connection.sign_in_app)}` : at;
 }

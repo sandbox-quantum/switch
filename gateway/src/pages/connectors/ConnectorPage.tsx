@@ -670,11 +670,18 @@ export default function ConnectorPage() {
         facts={
           connection.enabled && !disabledByPolicy
             ? [
-                { label: "Sign-in", value: signInLabel(connection) },
+                {
+                  label: "Sign-in",
+                  value:
+                    githubThroughApp(connection) && github?.app ? (
+                      <>
+                        {signInLabel(connection)} (<GitHubAppLink app={github.app} />)
+                      </>
+                    ) : (
+                      signInLabel(connection)
+                    ),
+                },
                 { label: "Agent access lasts", value: accessLastsLabel(connection) },
-                ...(githubThroughApp(connection) && github?.app
-                  ? [{ label: "GitHub App", value: <GitHubAppInUse app={github.app} /> }]
-                  : []),
               ]
             : []
         }
@@ -843,16 +850,12 @@ export default function ConnectorPage() {
   );
 }
 
-/** The GitHub App this workspace signs in through, and whose it is: people
- * sign in at the workspace through Switch's own App until their organization
- * saves one of its own. */
-function GitHubAppInUse({ app }: { app: GitHubAppUsed }) {
+/** The GitHub App this workspace signs in through, by its name on GitHub,
+ * linked to its page there; the sign-in line before it says whose it is. */
+function GitHubAppLink({ app }: { app: GitHubAppUsed }) {
   return (
-    <span data-testid="github-app-in-use">
-      <a href={app.url} target="_blank" rel="noopener noreferrer" className="underline">
-        {app.slug}
-      </a>
-      {app.source === "organization" ? " (your organization's own)" : " (Switch's)"}
-    </span>
+    <a href={app.url} target="_blank" rel="noopener noreferrer" className="underline" data-testid="github-app-in-use">
+      {app.slug}
+    </a>
   );
 }
