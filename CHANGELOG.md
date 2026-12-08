@@ -940,8 +940,9 @@ version of their own to them without also giving them a release of their own.
   the header beside Disconnect. Notices are plain cards with a small warning
   mark. Before, the only sign of another account was a notice that could be
   closed. The GitHub App is named once, in its own row. A card shows one row
-  of repositories, those not reached first, and the rest as "+N more";
-  Change repositories and Remove are in its ⋯ menu.
+  of repositories, those not reached first, and the rest as "+N more".
+  Only a card with something to fix moves Manage and Remove into its ⋯
+  menu; every other card, on every connector, keeps its buttons.
 - **A GitHub token says which granted repositories it can't reach.** Its
   answer names each one with why, and the session tells the agent that a
   repository git or gh reached for is in its grant but can't be reached
@@ -6436,6 +6437,11 @@ version of their own to them without also giving them a release of their own.
 
 #### Added
 
+- **An agent's GitHub card says when its grant falls short.** In an
+  agent's Connectors, the GitHub card is marked Partial access or No access
+  when the grant reaches only some or none of its repositories, and its
+  drawer says how many it reaches and that it is fixed from GitHub's page
+  under Connectors on the web dashboard.
 - **A session says when a granted GitHub repository can't be reached.**
   When git or gh reaches for a repository that is in the agent's GitHub grant
   but that Switch can't reach now, the session tells the agent so, and that

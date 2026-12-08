@@ -254,7 +254,11 @@ export function AgentConnectionsTab({
                 <Alert className="border-border *:[svg]:text-foreground-warning">
                   <TriangleAlert aria-hidden />
                   <AlertTitle>{trouble.label}</AlertTitle>
-                  <AlertDescription>{trouble.short}</AlertDescription>
+                  <AlertDescription>
+                    {fixAccess
+                      ? trouble.short
+                      : `${trouble.short} Fix it from GitHub's page under Connectors on the web dashboard.`}
+                  </AlertDescription>
                   {fixAccess && (
                     <AlertAction>
                       <Button
