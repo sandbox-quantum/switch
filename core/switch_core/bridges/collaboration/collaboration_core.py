@@ -5666,13 +5666,13 @@ class CollaborationCore:
             # already said it, and a body naming the person needs no second line.
             body = event.body
             person = platform_on_behalf_of(event_content)
-            if (
-                person is not None
-                and not _is_thread_reply(event_content)
-                and person.label not in body
-            ):
+            if person is not None and not _is_thread_reply(event_content):
                 named = await self._named_here(person)
-                if named not in body:
+                if person.label in body:
+                    # A body that names them already (a template kickoff's
+                    # headline) names them as this bridge knows them.
+                    body = body.replace(person.label, named, 1)
+                elif named not in body:
                     body = f"On behalf of {named}:\n\n{body}"
             change = event_content.get(AGENT_CHANGE_KEY)
             settled = event_content.get(AGENT_CHANGE_SETTLED_KEY)
@@ -6398,17 +6398,22 @@ class CollaborationCore:
         nothing would otherwise collect a notice for every message after the
         first, and an agent answering each notice would add another. Per agent,
         so one agent's notice, or one about its greeting, does not keep
-        another from hearing that its own message went nowhere. Never about
-        Switch's own messages, so a notice cannot be about a notice. Switch
-        speaking for an agent (its greeting, an auto-reply) is told but
-        addresses nobody, since the agent did not write it.
+        another from hearing that its own message went nowhere. Never about a
+        notice of this kind, so a notice cannot be about a notice. One of
+        Switch's own messages (a command's answer, a kickoff) is told but
+        addresses nobody, and so is Switch speaking for an agent (its
+        greeting, an auto-reply), since the agent did not write it.
 
         The notice carries `AUTO_REPLY_FLAG` as well, so the agent it reaches
         answers nothing on its behalf: no refusal, no "no session" reply, no
         machine woken. Nothing here raises: the message has been settled, and
         this runs in the delivery loop."""
         content = event.content
-        if ADMIN_MARKER in content or PLATFORM_MARKER in content:
+        admin_marker = content.get(ADMIN_MARKER)
+        if (
+            isinstance(admin_marker, dict)
+            and admin_marker.get("type") == AdminMessageType.RELAY_FAILED.value
+        ):
             return
         rooms = self._channel_to_room.get(channel_id)
         if rooms is None:
@@ -6423,7 +6428,7 @@ class CollaborationCore:
         tenant_id = await self._room_tenant(room_id)
         agent_id = (
             None
-            if _said_by_switch(content)
+            if _said_by_switch(content) or PLATFORM_MARKER in content
             else await self._agent_id_of(tenant_id, event.sender)
         )
         key = (channel_id, what, agent_id)
@@ -6435,6 +6440,39 @@ class CollaborationCore:
                 channel_id,
             )
             return
+        # Taken before anything is awaited, so two failures at once (a
+        # multi-file post given up on from its timer, beside the delivery
+        # loop) tell the room once; given back if the room was not told.
+        self._relay_failures_told = self._relay_failures_told | {key}
+        told = False
+        try:
+            told = await self._post_relay_failed(
+                tenant_id,
+                room_id,
+                transport_room_id,
+                channel_id,
+                event,
+                about_event_id=about_event_id,
+                agent_id=agent_id,
+                body=body,
+            )
+        finally:
+            if not told:
+                self._relay_failures_told = self._relay_failures_told - {key}
+
+    async def _post_relay_failed(
+        self,
+        tenant_id: str,
+        room_id: str,
+        transport_room_id: str,
+        channel_id: str,
+        event: TransportMessage,
+        *,
+        about_event_id: str,
+        agent_id: str | None,
+        body: str,
+    ) -> bool:
+        """Post the relay-failure notice; whether the room now has it."""
         admin = next(
             (
                 client
@@ -6451,7 +6489,7 @@ class CollaborationCore:
                 room_id,
                 body,
             )
-            return
+            return False
         extra: dict[str, object] = {AUTO_REPLY_FLAG: True}
         if agent_id is not None:
             extra[RELAY_FAILED_ABOUT_KEY] = agent_id
@@ -6476,9 +6514,8 @@ class CollaborationCore:
                 body,
                 exc_info=True,
             )
-            return
-        if posted is not None:
-            self._relay_failures_told = self._relay_failures_told | {key}
+            return False
+        return posted is not None
 
     def _relay_got_through(self, channel_id: str, what: str, ref: str | None) -> None:
         """Something of `what` reached the channel as `ref`: the next failure

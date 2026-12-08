@@ -167,13 +167,24 @@ async def test_an_agent_is_named_without_a_mention() -> None:
     assert adapter.admin_calls == ["On behalf of scout:\n\nPlease look at it."]
 
 
-async def test_a_body_that_already_names_the_person_is_left_alone() -> None:
-    # The kickoff headline is that body: one line, no second attribution.
+async def test_a_body_that_already_names_the_person_names_them_as_here() -> None:
+    # The kickoff headline is that body: one line, no second attribution, and
+    # the person in it is their account on this bridge, as everywhere else.
+    adapter = _RecordingAdapter()
+    marker = {"on_behalf_of": {"user_id": "user-9", "name": "Abel Smith"}}
+    await _bridge(
+        adapter, claimed=[_claimed("slack-1", "abel.smith")]
+    ).handle_outbound_message(
+        RoomRef("!r:switch.local"),
+        _event(marker, body="Template kickoff on behalf of Abel Smith"),
+    )
+    assert adapter.admin_calls == ["Template kickoff on behalf of @abel.smith"]
+
+
+async def test_a_body_that_names_someone_with_no_account_here_is_left_alone() -> None:
     adapter = _RecordingAdapter()
     marker = {"on_behalf_of": {"user_id": "user-9", "name": "Abel"}}
-    await _bridge(
-        adapter, claimed=[_claimed("slack-1", "abel")]
-    ).handle_outbound_message(
+    await _bridge(adapter, claimed=[]).handle_outbound_message(
         RoomRef("!r:switch.local"),
         _event(marker, body="Template kickoff on behalf of Abel"),
     )

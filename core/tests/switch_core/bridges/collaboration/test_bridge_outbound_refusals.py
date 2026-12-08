@@ -11,6 +11,7 @@ channel until a message gets through, and never about Switch's own messages.
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 from typing import Any
 
@@ -289,8 +290,9 @@ async def test_one_notice_per_channel_until_a_message_gets_through() -> None:
     assert [t["thread_root_id"] for t in told] == ["$1", "$4"]
 
 
-async def test_switch_s_own_message_is_never_the_subject_of_a_notice() -> None:
-    # A notice about a notice would loop; the stand-in still goes out.
+async def test_switch_s_own_refused_message_is_told_addressed_to_nobody() -> None:
+    # A command's answer, a kickoff: the room hears it went nowhere, but no
+    # agent wrote it, so none is addressed. The stand-in still goes out.
     adapter = _Adapter()
     adapter.outcomes = []
     core, recorded, _settled, told = _bridge(adapter)
@@ -309,7 +311,10 @@ async def test_switch_s_own_message_is_never_the_subject_of_a_notice() -> None:
 
     await _relay(core, admin_event)
 
-    assert told == []
+    [notice] = told
+    assert notice["message_type"] == AdminMessageType.RELAY_FAILED
+    assert notice["body"].startswith("⚠️ Switch's message didn't reach")
+    assert RELAY_FAILED_ABOUT_KEY not in notice["extra_content"]
     assert adapter.admin[0][0].startswith("⚠️ A message from Switch couldn't")
     assert recorded[0]["external_post_id"] == "stand-in-1"
 
@@ -438,3 +443,45 @@ def test_only_an_admin_marked_notice_can_address_by_id() -> None:
         )
         is None
     )
+
+
+async def test_two_failures_at_once_tell_the_room_once() -> None:
+    """The delivery loop and a multi-file post given up on from its timer can
+    fail in the same channel at the same moment; posting the notice takes
+    time, and the second must not slip in while the first is posting."""
+    adapter = _Adapter()
+    adapter.outcomes = [_TOO_LARGE, _TOO_LARGE]
+    core, _recorded, _settled, told = _bridge(adapter)
+    admin = core._client_lifecycle.get_by_type("admin", "tenant-1")[0]
+    posting = admin.send_admin
+
+    async def slow_send_admin(room_id: str, body: str, **kwargs: Any) -> str:
+        await asyncio.sleep(0.01)
+        return await posting(room_id, body, **kwargs)
+
+    admin.send_admin = slow_send_admin  # type: ignore[method-assign]
+
+    await asyncio.gather(_relay(core, _event("$1")), _relay(core, _event("$2")))
+
+    assert len(told) == 1
+
+
+async def test_a_notice_the_room_did_not_get_is_tried_again_next_time() -> None:
+    adapter = _Adapter()
+    adapter.outcomes = [_TOO_LARGE, _TOO_LARGE]
+    core, _recorded, _settled, told = _bridge(adapter)
+    admin = core._client_lifecycle.get_by_type("admin", "tenant-1")[0]
+    posting = admin.send_admin
+    failures = [RuntimeError("the room is unreachable")]
+
+    async def flaky_send_admin(room_id: str, body: str, **kwargs: Any) -> str:
+        if failures:
+            raise failures.pop()
+        return await posting(room_id, body, **kwargs)
+
+    admin.send_admin = flaky_send_admin  # type: ignore[method-assign]
+
+    await _relay(core, _event("$1"))
+    await _relay(core, _event("$2"))
+
+    assert len(told) == 1
