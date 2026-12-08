@@ -977,14 +977,18 @@ def test_apps_in_review_names_services_with_a_registered_app():
 @pytest.mark.parametrize(
     ("named", "message"),
     [
-        (["jira"], "names a service not in the catalog: jira"),
+        (["jira"], "names jira, which is not in the catalog"),
         (["github"], "names github, which does not sign in through an app"),
         (["datadog"], "names datadog, which does not sign in through an app"),
     ],
 )
-def test_an_app_in_review_without_a_registered_app_stops_the_server(named, message):
-    with pytest.raises(CatalogError, match=message):
-        apps_in_review(CATALOG, named)
+def test_an_app_in_review_without_a_registered_app_is_ignored_with_a_warning(
+    named, message, caplog
+):
+    with caplog.at_level("WARNING", logger="switch_core.connections.loader"):
+        kept = apps_in_review(CATALOG, ["google-workspace", *named])
+    assert kept == frozenset({"google-workspace"})
+    assert message in caplog.text
 
 
 # The endpoint and scope values come from GitLab's published MCP
