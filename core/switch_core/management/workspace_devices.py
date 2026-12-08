@@ -1,7 +1,8 @@
 """A workspace's devices, the agents managed on them and the operations sent
-to them, as one person may see them: everyone's to an admin of the workspace
-or of its organization, their own to anyone else. Removed devices are left
-out.
+to them, as one person may see them. Managed agents are everyone's to an
+admin of the workspace or of its organization and their own to anyone else.
+Devices are a person's own on the workspace's Devices page, admins included;
+Organization › Devices lists everyone's. Removed devices are left out.
 
 Organization › Devices reads each of its workspaces through this too, on
 that workspace's own session, so a row says nothing of which workspace it is
@@ -209,19 +210,27 @@ async def workspace_devices(
     user_store: UserStore,
     tenant_id: str,
     viewer: Principal,
+    *,
+    everyones_devices: bool,
 ) -> dict[str, list[dict[str, Any]]]:
     """`{devices, managed_agents, operations}` in the workspace `session` is
-    bound to: everyone's when `viewer.is_admin`, else the viewer's own.
-    `viewer.is_admin` is the caller's to have checked; nothing here does."""
+    bound to. The managed agents are everyone's when `viewer.is_admin`, else
+    the viewer's own. The devices, and the operations sent to them, are
+    everyone's only when `everyones_devices` and `viewer.is_admin`, else the
+    viewer's own. `viewer.is_admin` is the caller's to have checked; nothing
+    here does."""
     if viewer.is_admin:
-        controllers = await management.controllers.list_for_tenant(session, tenant_id)
         definitions = await management.definitions.list_for_tenant(session, tenant_id)
     else:
         assert viewer.id is not None
-        controllers = await management.controllers.list_for_owner(
+        definitions = await management.definitions.list_for_owner(
             session, tenant_id, viewer.id
         )
-        definitions = await management.definitions.list_for_owner(
+    if viewer.is_admin and everyones_devices:
+        controllers = await management.controllers.list_for_tenant(session, tenant_id)
+    else:
+        assert viewer.id is not None
+        controllers = await management.controllers.list_for_owner(
             session, tenant_id, viewer.id
         )
     leases = await management.leases(session)
@@ -258,9 +267,8 @@ async def workspace_devices(
     for row, agent in definitions:
         controller = None if row.controller_id is None else by_id.get(row.controller_id)
         if row.controller_id is not None and controller is None:
-            # Placed on a device the viewer's list leaves out: someone else's,
-            # which placing never does, but a definition does not stop. The
-            # agent's own owner still sees where it is.
+            # Placed on a device the viewer's list leaves out: someone
+            # else's. The row still says where the agent is.
             controller = await management.controllers.get(
                 session, tenant_id, row.controller_id
             )

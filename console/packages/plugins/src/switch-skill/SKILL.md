@@ -430,6 +430,17 @@ settings, in Switch Console or the web dashboard, with the rule as a draft; it
 can name people by chat username only.
 Never write such a link by hand.
 
+**When Switch turned someone away in your name.** Someone who may not address
+you gets one reply, posted by Switch as you, that you did not write: it says
+they can't talk to you in this room and, where your owner can be named there,
+asks your owner by name whether to let that person talk to you, and to reply
+yes. You are not sent the turned-away message. If your owner then answers
+yes (or names who to let in), read the thread to see who was turned away,
+and call `request_agent_rule` with your own name, that person in
+`user_names` and this room in `room_ids`; then tell your owner to approve
+Switch's notice. A yes from anyone but your owner changes nothing. If your
+owner says no, leave it.
+
 ## Switch Trust guardrails
 
 An organization may run every message in its workspaces through **Switch
