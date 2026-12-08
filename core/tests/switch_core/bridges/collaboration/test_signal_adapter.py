@@ -24,6 +24,7 @@ from switch_core.bridges.collaboration.models import (
 )
 from switch_core.bridges.collaboration.platforms import PLATFORMS
 from switch_core.bridges.collaboration.session.renderers import RequestReference
+from switch_core.bridges.collaboration.signal import adapter as signal_adapter
 from switch_core.bridges.collaboration.signal.adapter import (
     MAX_MESSAGE,
     SignalAdapter,
@@ -32,7 +33,7 @@ from switch_core.bridges.collaboration.signal.adapter import (
     split_message,
     to_signal_text,
 )
-from switch_core.outbound import OutboundPolicy
+from switch_core.outbound import GuardedAsyncClient, OutboundPolicy, OutboundURLRefused
 
 from .agent_senders import every_sender_an_agent
 from .session_fixtures import open_request
@@ -62,6 +63,7 @@ class Daemon:
     def __init__(self) -> None:
         self.calls: list[dict[str, Any]] = []
         self.events_requests: list[httpx.Request] = []
+        self.policies: list[OutboundPolicy] = []
         self.accounts = [{"number": ACCOUNT}]
         self.error: dict[str, Any] | None = None
         self.status = 200
@@ -107,7 +109,12 @@ class Daemon:
 @pytest.fixture
 def daemon(monkeypatch: pytest.MonkeyPatch) -> Iterator[Daemon]:
     fake = Daemon()
-    monkeypatch.setattr(SignalAdapter, "_transport", httpx.MockTransport(fake.handler))
+
+    def client(policy: OutboundPolicy, **kwargs: Any) -> httpx.AsyncClient:
+        fake.policies.append(policy)
+        return httpx.AsyncClient(transport=httpx.MockTransport(fake.handler), **kwargs)
+
+    monkeypatch.setattr(signal_adapter, "guarded_async_client", client)
     yield fake
 
 
@@ -132,6 +139,7 @@ async def _started(
 ) -> tuple[SignalAdapter, Heard]:
     adapter = SignalAdapter(config=_config(**overrides))
     every_sender_an_agent(adapter)
+    adapter.set_outbound_policy(OutboundPolicy.parse(""))
     adapter.set_listening(listening)
     heard = Heard()
     await adapter.start(heard.message, heard.command, _ignore, _ignore, _ignore)
@@ -296,7 +304,13 @@ async def test_verify_credentials_explains_no_daemon(
     def refuse(request: httpx.Request) -> httpx.Response:
         raise httpx.ConnectError("refused", request=request)
 
-    monkeypatch.setattr(SignalAdapter, "_transport", httpx.MockTransport(refuse))
+    monkeypatch.setattr(
+        signal_adapter,
+        "guarded_async_client",
+        lambda policy, **kwargs: httpx.AsyncClient(
+            transport=httpx.MockTransport(refuse), **kwargs
+        ),
+    )
     with pytest.raises(BridgeCredentialError, match="No signal-cli daemon"):
         await SignalAdapter.verify_credentials(
             _config().model_dump(), outbound_policy=OutboundPolicy.parse("")
@@ -307,10 +321,13 @@ async def test_verify_credentials_explains_a_daemon_refusing_the_call(
     daemon: Daemon,
 ) -> None:
     daemon.status = 500
-    with pytest.raises(BridgeCredentialError, match="refused to list its accounts"):
+    with pytest.raises(
+        BridgeCredentialError, match="refused to list its accounts"
+    ) as caught:
         await SignalAdapter.verify_credentials(
             _config().model_dump(), outbound_policy=OutboundPolicy.parse("")
         )
+    assert "broken" not in str(caught.value)
 
 
 async def test_verify_credentials_explains_a_daemon_that_stops_answering(
@@ -322,12 +339,75 @@ async def test_verify_credentials_explains_a_daemon_that_stops_answering(
         raise httpx.ReadError("gone", request=request)
 
     monkeypatch.setattr(
-        SignalAdapter, "_transport", httpx.MockTransport(check_then_drop)
+        signal_adapter,
+        "guarded_async_client",
+        lambda policy, **kwargs: httpx.AsyncClient(
+            transport=httpx.MockTransport(check_then_drop), **kwargs
+        ),
     )
     with pytest.raises(BridgeCredentialError, match="stopped answering"):
         await SignalAdapter.verify_credentials(
             _config().model_dump(), outbound_policy=OutboundPolicy.parse("")
         )
+
+
+async def test_verification_connects_through_the_policy_it_is_given(
+    daemon: Daemon,
+) -> None:
+    policy = OutboundPolicy.parse("10.0.0.0/8")
+    await SignalAdapter.verify_credentials(
+        _config().model_dump(), outbound_policy=policy
+    )
+    assert daemon.policies == [policy, policy]
+
+
+@pytest.mark.parametrize(
+    "daemon_url",
+    ["http://169.254.169.254", "http://127.0.0.1:8080"],
+)
+async def test_verification_refuses_a_daemon_the_policy_does_not_allow(
+    daemon_url: str,
+) -> None:
+    with pytest.raises(BridgeCredentialError, match="Switch may not connect"):
+        await SignalAdapter.verify_credentials(
+            {**_config().model_dump(), "daemon_url": daemon_url},
+            outbound_policy=OutboundPolicy.parse(""),
+        )
+
+
+async def test_verification_refuses_when_rpc_address_is_blocked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def check_then_refuse(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/v1/check":
+            return httpx.Response(200)
+        raise OutboundURLRefused("daemon resolved to 169.254.169.254")
+
+    monkeypatch.setattr(
+        signal_adapter,
+        "guarded_async_client",
+        lambda policy, **kwargs: httpx.AsyncClient(
+            transport=httpx.MockTransport(check_then_refuse), **kwargs
+        ),
+    )
+    with pytest.raises(BridgeCredentialError, match="Switch may not connect"):
+        await SignalAdapter.verify_credentials(
+            _config().model_dump(), outbound_policy=OutboundPolicy.parse("")
+        )
+
+
+def test_the_client_is_held_to_the_outbound_policy() -> None:
+    policy = OutboundPolicy.parse("10.0.0.0/8")
+    client = SignalAdapter._client(_config(), policy)
+    assert isinstance(client, GuardedAsyncClient)
+    assert client.policy is policy
+
+
+async def test_the_client_refuses_a_link_local_daemon() -> None:
+    config = _config(daemon_url="http://169.254.169.254")
+    async with SignalAdapter._client(config, OutboundPolicy.parse("")) as client:
+        with pytest.raises(OutboundURLRefused):
+            await client.get("/api/v1/check")
 
 
 def test_classify_failure() -> None:
@@ -568,6 +648,7 @@ async def test_the_event_stream_is_read_and_resumed(daemon: Daemon) -> None:
     daemon.stream = _sse(("7", _received("one")), ("8", _received("two", ts=2)))
     adapter = SignalAdapter(config=_config())
     every_sender_an_agent(adapter)
+    adapter.set_outbound_policy(OutboundPolicy.parse(""))
     events = [e async for e in adapter._events()]
     assert [e["params"]["envelope"]["dataMessage"]["message"] for e in events] == [
         "one",
@@ -588,6 +669,16 @@ async def test_a_listening_adapter_delivers_from_the_stream(daemon: Daemon) -> N
         await asyncio.sleep(0.01)
     await adapter.stop()
     assert heard.messages[0].content == "streamed"
+
+
+async def test_a_refused_daemon_stops_the_listener_instead_of_retrying(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    adapter = SignalAdapter(config=_config(daemon_url="http://localhost:8080"))
+    adapter.set_outbound_policy(OutboundPolicy.parse(""))
+    with caplog.at_level(logging.ERROR):
+        await asyncio.wait_for(adapter._listen(), timeout=5)
+    assert "OUTBOUND_ALLOWED_PRIVATE_HOSTS" in caplog.text
 
 
 async def test_a_quiet_adapter_opens_no_stream(daemon: Daemon) -> None:
@@ -746,8 +837,9 @@ async def test_an_rpc_error_is_an_operation_error(daemon: Daemon) -> None:
         await adapter.send_message(ALICE, "claude", "hi")
     daemon.error = None
     daemon.status = 500
-    with pytest.raises(BridgeOperationError, match="500"):
+    with pytest.raises(BridgeOperationError, match="500") as caught:
         await adapter.send_message(ALICE, "claude", "hi")
+    assert "broken" not in str(caught.value)
 
 
 # ── Conversations ────────────────────────────────────────────────────────────

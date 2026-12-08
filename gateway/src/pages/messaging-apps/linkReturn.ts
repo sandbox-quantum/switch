@@ -9,6 +9,8 @@
  * from another browser, lands on the settings page.
  */
 
+import { dashboardLocation } from "../../data/sessionState";
+
 const KEY_PREFIX = "switch.link-started-from.";
 const KEPT_MS = 60 * 60 * 1000;
 
@@ -37,8 +39,20 @@ export function takeLinkStart(bridgeId: string): string | null {
     const kept = JSON.parse(raw) as { path?: unknown; at?: unknown };
     if (typeof kept.path !== "string" || typeof kept.at !== "number") return null;
     // Only a page of this dashboard: never somewhere a stored value could send the browser.
-    if (!kept.path.startsWith("/") || kept.path.startsWith("//")) return null;
-    return Date.now() - kept.at <= KEPT_MS ? kept.path : null;
+    const path = dashboardLocation(kept.path);
+    if (path === null) return null;
+    const base = window.location.origin || "http://localhost";
+    const url = new URL(path, base);
+    if (
+      (url.protocol !== "http:" && url.protocol !== "https:") ||
+      url.origin !== base ||
+      !url.pathname.startsWith("/") ||
+      url.pathname.startsWith("//") ||
+      url.pathname.startsWith("/\\")
+    ) {
+      return null;
+    }
+    return Date.now() - kept.at <= KEPT_MS ? path : null;
   } catch {
     return null;
   }

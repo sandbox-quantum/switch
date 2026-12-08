@@ -2142,22 +2142,26 @@ class RoomService:
                     f"A room's name must be 1 to {ROOM_NAME_MAX} characters."
                 )
         room = await self._load_room(room_id)
-        if (
-            read_visibility == "public"
-            and (
-                getattr(room, "bridge_id", None) is not None
-                or getattr(room, "external_channel_id", None) is not None
-                or getattr(room, "channel_type", None) in FIXED_MEMBERSHIP
-                or "retired_bridge" in (getattr(room, "metadata_", None) or {})
-            )
-            and not channel_is_public(getattr(room, "channel_type", None) or "")
+        if read_visibility == "public" and (
+            getattr(room, "bridge_id", None) is not None
+            or getattr(room, "external_channel_id", None) is not None
+            or getattr(room, "channel_type", None) in FIXED_MEMBERSHIP
+            or "retired_bridge" in (getattr(room, "metadata_", None) or {})
         ):
-            channel_type = getattr(room, "channel_type", None) or "channel_private"
-            raise ValueError(
-                f"A room on a {_CHANNEL_WORDS.get(channel_type, channel_type)} "
-                "cannot be public: only the channel's members can read the "
-                "channel, so the room must be private too."
-            )
+            channel_type = getattr(room, "channel_type", None)
+            if channel_type is None:
+                raise ValueError(
+                    "This room's channel type was never recorded, so Switch cannot "
+                    "tell whether the channel is public, and the room cannot be "
+                    "public until it is. A workspace admin can look the channel up "
+                    "from the private-channel rooms clean-up."
+                )
+            if not channel_is_public(channel_type):
+                raise ValueError(
+                    f"A room on a {_CHANNEL_WORDS.get(channel_type, channel_type)} "
+                    "cannot be public: only the channel's members can read the "
+                    "channel, so the room must be private too."
+                )
         tenant_id = room.tenant_id
         async with tenant_session(self._session_factory, tenant_id) as session:
             await self._room_store.update_fields(
