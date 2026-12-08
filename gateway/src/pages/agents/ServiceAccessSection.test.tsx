@@ -218,6 +218,19 @@ describe("ServiceAccessSection", () => {
   ): ServiceConnection => serviceConnection({ status, ...overrides });
   const NONE: ServiceGrants = { grants: [], addressing_open: false };
 
+  it("says agents granted keys handed to their machines share an integration identity", async () => {
+    mockServer(NONE, [
+      onOff("active", { auth_type: "api_key", token_lifetime: 3600, name: "Marketo", slug: "marketo" }),
+    ]);
+    renderSection(<ServiceAccessSection agent={agent} canGrant onAgentUpdated={vi.fn()} />);
+    expect(
+      await screen.findByText(
+        /On, helper uses Marketo\. Agents share an integration identity in Marketo\. Individual requests are not attributed to your personal account\./,
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByText(/acts as you/)).toBeNull();
+  });
+
   it("turns a connected on/off service on with no level to choose", async () => {
     const calls = mockServer(NONE, [onOff("active")]);
     renderSection(<ServiceAccessSection agent={agent} canGrant onAgentUpdated={vi.fn()} />);

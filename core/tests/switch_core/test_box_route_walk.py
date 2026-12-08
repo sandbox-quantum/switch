@@ -115,7 +115,9 @@ NEW_ROUTES = {
 }
 # Routes upstream lacks that are not box routes: the browser sign-in on a
 # machine, which a person's own machine uses with no box cluster too, and the
-# record that a person saw the Free Beta notice. These carry no gate.
+# record that a person saw the Free Beta notice, and waking a person's
+# sleeping machine when they come back, which a v1 machine takes too. These
+# carry no gate.
 NOT_BOX_ROUTES = {
     ("agent_bridge", "PUT", "/v1/management/operations/{operation_id}/provider-login"),
     (
@@ -125,6 +127,7 @@ NOT_BOX_ROUTES = {
     ),
     ("gateway", "POST", "/management/operations/{operation_id}/sign-in-code"),
     ("gateway", "PUT", "/auth/me/free-beta-seen"),
+    ("gateway", "POST", "/hosted-machines/wake"),
     ("gateway", "POST", "/service-connections/{service}/flows/paste"),
     ("gateway", "POST", "/service-connections/{service}/flows/{flow_id}/paste"),
 }

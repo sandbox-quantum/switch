@@ -725,7 +725,9 @@ switchCore:
   # offered, and a connection made with one while this was on must be
   # reconnected another way. A never-expiring key can only be revoked at the
   # vendor: disconnecting it or removing a grant forgets it in Switch but
-  # leaves it working.
+  # leaves it working. It also decides whether connectors that take only such
+  # keys (Marketo's client ID and secret) can be connected at all. true allows
+  # them for every connector; a list of connectors ([marketo]) only for those.
   allowNonExpiringKeys: false
   # Invitation e-mails. When enabled, an invitation addressed to an e-mail is
   # sent there through this SMTP relay (SES SMTP, Postmark, a company relay —

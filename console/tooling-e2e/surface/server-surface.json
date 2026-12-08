@@ -29,6 +29,7 @@
     "get_template_guide",
     "get_template_status",
     "invite_agent_to_room",
+    "invite_to_workspace",
     "link_rooms",
     "list_agents",
     "list_all_references",
@@ -1485,6 +1486,11 @@
     },
     {
       "route": "POST /gateway/hosted-machines/ensure",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "POST /gateway/hosted-machines/wake",
       "auth": "session",
       "flags": []
     },

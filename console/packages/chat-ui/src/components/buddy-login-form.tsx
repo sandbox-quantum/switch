@@ -10,6 +10,7 @@ import { Input } from '../primitives/input';
 import { SegmentedControl } from '../primitives/segmented-control';
 import { Textarea } from '../primitives/textarea';
 import { GetStartedAlert } from './get-started';
+import { isOpenCodeKey, OpenCodeKeySteps } from './opencode-key-steps';
 
 /** What switch-buddy's provider is given: a login pasted or picked, or a browser sign-in on the machine. */
 export type BuddyLogin = MachineLoginInput | 'browser';
@@ -197,13 +198,17 @@ export function BuddyLoginForm({
           className="self-start"
         />
       )}
-      <p className="text-xs text-foreground-muted">
-        {browser ? (
-          `Sign in with your ${account} account`
-        ) : (
-          <WithCode text={loginHint(provider, name, value, vertexSource)} />
-        )}
-      </p>
+      {isOpenCodeKey(provider, value) ? (
+        <OpenCodeKeySteps />
+      ) : (
+        <p className="text-xs text-foreground-muted">
+          {browser ? (
+            `Sign in with your ${account} account`
+          ) : (
+            <WithCode text={loginHint(provider, name, value, vertexSource)} />
+          )}
+        </p>
+      )}
       {value === 'vertex' && vertexSource === 'this-computer' && (
         <p className="flex items-start gap-2 text-xs" role="note">
           <TriangleAlert className="mt-0.5 size-3.5 shrink-0 text-amber-500" />
@@ -254,7 +259,7 @@ export function BuddyLoginForm({
         <Input
           type="password"
           aria-label={shown.label}
-          placeholder={shown.label}
+          placeholder={isOpenCodeKey(provider, value) ? 'oc_sk_…' : shown.label}
           autoComplete="off"
           autoFocus
           value={credential}
