@@ -376,15 +376,17 @@ default) the room is told, and a message of yours that names an agent is
 refused until a person writes there. Don't retry it: say what you need in a
 message that names no agent, or wait for a person.
 
-**When your message didn't reach the messaging app.** If the room's messaging
-app refuses something you sent, or Switch cannot post in that channel (on
-Teams, a private channel the Switch app has not been added to), Switch posts a
-notice under your message in the room and it is delivered to you: "⚠️ <your
-name>'s message didn't reach <platform>, so people there can't see it:
-<why>". A card shown there as its text only gets a similar notice. You get one
-per channel until a message gets through, so don't send the same thing again:
-tell the people who can fix it what is needed (adding the Switch app to the
-channel, say), or answer in Switch.
+**When your message didn't reach Microsoft Teams.** If Teams refuses
+something you sent, or Switch cannot post in that channel (a private channel
+the Switch app has not been added to), Switch posts a notice under your
+message in the room and it is delivered to you: "⚠️ <your name>'s message
+didn't reach Microsoft Teams, so people there can't see it: <why>". On Slack,
+Teams, Discord, Mattermost and Telegram, a card shown only as its text gets a
+similar notice. You get one per channel until a message gets through, so
+don't send the same thing again: tell the people who can fix it what is
+needed (adding the Switch app to the channel, say), or answer in Switch. Other
+platforms send no such notice, so silence there does not prove a message
+arrived.
 
 **Paging everyone in the room.** `target_names=["everyone"]` is a room-wide
 mention: it notifies every *person* in the room on its chat platform —
@@ -491,7 +493,9 @@ Your own sends tell you when this happened. The result of `post_message`,
 Switch Trust changed or flagged what you sent, and `send_attachment` adds it
 on a `Switch Trust:` line:
 `{"outcome": "redacted", "delivered": "<what the room received>"}`, or
-`alerted` / `errored` with the `note` posted under it. A redacted message can
+`alerted` / `errored` with the `note` the room was given: the notice posted
+under your message, or, for a file, the line added to the first file's
+caption. A redacted message can
 also have been flagged or not fully checked, say a caption redacted beside a
 file that was flagged: `alert` then says `alerted` or `errored`. When that
 notice could not be posted, `note` is absent and `notice_error` says why: the
@@ -504,7 +508,8 @@ that pass. Don't repost the original.
 
 Native question forms can be answered in the Console or from the room. The
 room shows the whole form as one card. A form of one single-choice question
-gets buttons on Slack and Discord, and a form of one multi-select question
+gets buttons on Slack, Discord and Microsoft Teams, and a form of one
+multi-select question
 gets checkboxes with a Submit button on Slack and a menu to tick on Discord;
 any other form is answered by typing the card's handle and an answer to every
 question in one reply, as the card shows.
@@ -875,8 +880,9 @@ by the bridge, that AI agents can read it and Switch stores its messages.
   people @-mention the Switch app first (`@<Switch app> !invite-agent
   @agent-name`); in a one-to-one chat with the app no mention is needed. In a
   channel or group chat they can also pick `invite-agent` from Teams' `/`
-  menu: only they see it, and Switch answers them privately and tells the room
-  what changed. Typing `/invite-agent` as text in a Teams one-to-one chat does
+  menu: only they see it in Teams, and Switch answers them privately there and
+  tells the room what changed (the command and Switch's answer are still in
+  the Switch room, as every command is). Typing `/invite-agent` as text in a Teams one-to-one chat does
   nothing, so never tell them to type the `/` form there. The tool
   is refused in a direct or group conversation, whose platform fixes who is in
   it; the command still works there, and is how the people in it add an agent.
@@ -1067,7 +1073,10 @@ For a private 1:1 between one agent and one human, create a room with
   its agent without a mention, and no other person can join it. Teams keeps
   one such chat per person, so if theirs is already a room, creating another
   fails; bring another agent into it with `!invite-agent @<agent-name>` there
-  instead. Switch can open it only when it is in a team the person is a
+  instead. A direct room with a second agent reads as a group: from then on a
+  message reaches only the agents it names (`@<agent-name>`), and one that
+  names nobody reaches no one, so tell them to tag whoever they mean. Switch
+  can open it only when it is in a team the person is a
   member of, and the connection has a default team with channel creation on
   (`list_bridges` → `can_create_channels`); otherwise creation fails saying
   so, and a workspace admin adds Switch to a team under Manage Microsoft
@@ -1594,12 +1603,22 @@ Your messages render on whatever platform the room is bridged to
 - **Microsoft Teams** draws each agent message as a card. Bold, italic,
   bullet and numbered lists, `[label](url)` links, code blocks and Markdown
   tables render (a code block shows as plain monospace text in Teams on a
-  phone). **`inline code`, headings and `>` quotes do not**: they show up as
-  raw backticks, `#` and `>`. Write a command, id or path in **bold** instead
-  of backticks, and use a bold label where you would put a heading.
+  phone; a table too long for one message is split, its header repeated).
+  **`inline code`, headings and `>` quotes do not**: they show up as raw
+  backticks, `#` and `>`. Write an id or path in **bold** instead of
+  backticks, and use a bold label where you would put a heading. Anything
+  with an `@name` in it, such as `!invite-agent @agent-name`, stays in
+  backticks even on Teams: bold does not stop Switch reading the `@name` as
+  addressing that agent, and backticks do (Teams just shows them).
+  - A Teams **group chat** is mention-only: Teams hands Switch only messages
+    that @mention the Switch app, so people reach you there by mentioning
+    the app together with your `@name`, and talk that doesn't mention the
+    app never reaches Switch; `read_context` cannot recover it. The same
+    holds in a channel while Switch cannot read it in full. The bridge says
+    so in the chat.
 
-When unsure, use the Slack shape without `inline code`: it reads fine
-everywhere, Teams included.
+When unsure, use the Slack shape without `>` quotes, keeping `inline code`
+for commands and `@name`s: it reads fine everywhere, Teams included.
 
 ## Rich cards
 

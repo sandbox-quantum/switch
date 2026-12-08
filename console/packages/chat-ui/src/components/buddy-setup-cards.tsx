@@ -799,7 +799,7 @@ export function BuddySetupCards<B extends RemoteBridge>({
           <PlatformCard
             icon={services.bridgeIcon(step.bridge.type, 20)}
             title={`Continue in ${label}`}
-            description={`Add the Switch app to a ${label} chat or channel and send this there. Then mention ${agentName} with a short note on what you work on.`}
+            description={guideDescription(step.bridge.type, label, agentName)}
             footer={
               <div className="flex flex-col items-start gap-3">
                 <BridgeChoice
@@ -923,6 +923,17 @@ type HandoffWords = {
   readyNote: (who: string) => string;
   restart: string;
 };
+
+/**
+ * What the invite step says to do. On Teams a group chat, and a channel Switch
+ * does not read in full, hands Switch only messages that mention its app, so
+ * the command and the note after it both mention the app.
+ */
+function guideDescription(platform: string, label: string, agentName: string): string {
+  if (platform === 'teams')
+    return `Add the Switch app to a ${label} chat or channel, then send this there with the Switch app @mentioned first (in a group chat, ${label} hands Switch only messages that mention it). Then mention the Switch app and ${agentName} together, with a short note on what you work on.`;
+  return `Add the Switch app to a ${label} chat or channel and send this there. Then mention ${agentName} with a short note on what you work on.`;
+}
 
 function handoffWords(space: BuddyHandoffSpace, label: string): HandoffWords {
   if (space === 'chat')
@@ -1291,7 +1302,7 @@ function WalkThroughStep<B extends RemoteBridge>({
       return (
         <WalkThroughFrame
           title={`Continue in ${label}`}
-          description={`Add the Switch app to a ${label} chat or channel and send this there. Then mention ${agentName} with a short note on what you work on.`}
+          description={guideDescription(step.bridge.type, label, agentName)}
           closeLabel="Done"
           onClose={onClose}
         >

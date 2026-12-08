@@ -68,9 +68,12 @@ as a reply to the targeted message, which Teams does not take.
 **Rendering.** Fenced code becomes a `CodeBlock` (highlighted on desktop and
 web, monospace on a phone) and a Markdown table a card `Table`; inline code,
 headings and quotes stay as written, since card text has no markup for them.
-A card is fitted to the activity size limit before it is sent rather than
-refused: chart fallback tables go first, then table rows and long text, each
-leaving a line saying what was left out. Approval notices carry Approve and
+A rich card is fitted to the activity size limit before it is sent rather
+than refused: chart fallback tables go first, then table rows (leaving a line
+saying how many more are in Switch), then long text, cut short with "…". A
+Markdown table too long for one message is split across messages, its header
+repeated on each. A system notice with code or a table in it (a template
+kickoff, say) is drawn as a card in the bot's own voice. Approval notices carry Approve and
 Drop buttons when the bridge handles interactions, and a handled press is
 answered with the Universal Action message body Teams expects.
 
@@ -178,7 +181,8 @@ but per-channel Graph subscriptions are skipped and an error is logged.
   (channel ⋯ > Manage channel > Apps > Add). Until then messages posted there
   still reach Switch, but nothing Switch posts reaches the channel. Switch says
   so in the room and lists the channel on the connection's attention note
-  until the app is added or a post there succeeds.
+  until the app is added, a post there succeeds or Switch restarts (the list
+  is kept in memory, by the process that holds the bridge).
 - **Message size**: a message over Teams' limit is split into several posts of
   about 7,000 characters, each measured against the 64 KiB guard. In a
   posts-layout channel the later parts are replies in the first part's post;

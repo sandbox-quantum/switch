@@ -169,8 +169,9 @@ Two steps, in this order, one message each:
    On Slack, Discord and Telegram the slash command works too (`/invite-agent`; Telegram:
    `/invite_agent`). On Teams, `!invite-agent` works everywhere, and in a channel or group
    chat they @mention the Switch app first (`@<Switch app> !invite-agent @agent-name`).
-   There they can also pick `invite-agent` from Teams' `/` menu: only they see it, and
-   Switch answers them privately and tells everyone there who added the agent. Typing
+   There they can also pick `invite-agent` from Teams' `/` menu: only they see it in
+   Teams (it is still in the Switch room, as every command is), and Switch answers them
+   privately and tells everyone there who added the agent. Typing
    `/invite-agent` as text in a Teams one-to-one chat does nothing. The name is part of the
    command: typing `!invite-agent` alone only gets the usage line back. The `@` suggestion
    list may not offer the agent (on Slack's free plan it does not): type the full name by

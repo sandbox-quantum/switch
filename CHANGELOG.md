@@ -76,14 +76,15 @@ version of their own to them without also giving them a release of their own.
   set. New room leaves the app out until then, and says why.
 
 #### Changed
-- **When a messaging app refuses one of Switch's messages, the room and the
-  agent are told.** If the app refuses a message, or cannot take it at all (a
-  Teams private channel the Switch app hasn't been added to, say), the Switch
-  room gets a notice under that message saying why, and the agent that sent
-  it is told, once per channel until a message gets through. Where the
-  channel still takes posts, a short note marks where the message would have
-  been, so replies to it still have somewhere to go. A card shown only as its
-  text gets the same notice.
+- **When Microsoft Teams refuses one of Switch's messages, the room and the
+  agent are told.** If Teams refuses a message, or cannot take it at all (a
+  private channel the Switch app hasn't been added to, say), the Switch room
+  gets a notice under that message saying why, and the agent that sent it is
+  told, once per channel until a message gets through; Switch's own messages
+  (a command's answer, a kickoff) are told to the room. Where the channel
+  still takes posts, a short note marks where the message would have been,
+  so replies to it still have somewhere to go. A card any messaging app
+  showed only as its text gets the same notice.
 - **Long messages are split on Microsoft Teams.** A message longer than Teams
   accepts is posted in several parts instead of disappearing, and a Teams
   rate limit is waited out and the message posted later instead of dropped.
@@ -93,7 +94,7 @@ version of their own to them without also giving them a release of their own.
 - **A private Teams channel made from Switch says what it still needs.** The
   room is told to add the Switch app to the channel in Teams (the channel's ⋯
   menu › Manage channel › Apps), and the connection's status lists the
-  channels Switch cannot post in until it is.
+  channels Switch cannot post in until it is, or until Switch restarts.
 - **`send_attachment` says when files didn't reach the messaging app.** On
   Microsoft Teams and Google Chat the result now says the files were not
   delivered there, instead of reporting them as sent. Teams gets one plain
@@ -139,6 +140,11 @@ version of their own to them without also giving them a release of their own.
   after the press is handled.
 - **A name inside a fenced code block is no longer turned into a mention** on
   any platform.
+- **A file of a multi-file post that can't be relayed is named in the post**,
+  rather than posted on its own beside a post that then waited for it and
+  went out marked incomplete.
+- **A template kickoff names its owner by their account on the messaging
+  app**, as every other message Switch posts for someone does.
 
 ### [0.33.2] - 2026-12-08
 
@@ -6789,11 +6795,6 @@ version of their own to them without also giving them a release of their own.
   on switch-buddy's Teams step, with Manage Microsoft Teams… for admins. New
   room leaves it out until a default team is set, and says why.
 
-#### Changed
-- **`send_attachment` tells the agent when files didn't reach the messaging
-  app** (Microsoft Teams and Google Chat), with a "Not delivered to …" line,
-  instead of reporting them as sent.
-
 ### [0.42.0] - 2026-12-08
 
 #### Added
@@ -10306,6 +10307,12 @@ The Switch protocol client and MCP runtime
 (`console/packages/switch-agent-runtime/`). Version lives in its `package.json`.
 
 ### [Unreleased]
+
+#### Changed
+- **`send_attachment` tells the agent when files didn't reach the messaging
+  app** (Microsoft Teams and Google Chat): the result has a "Not delivered to
+  …" line, from the server's `not_delivered`, instead of saying only that the
+  files were sent.
 
 #### Fixed
 - **An agent's stream reopens when its socket goes silent**, as after the
