@@ -884,7 +884,6 @@ async function askWithProgress(
   return { finished: true, waiting: null };
 }
 
-
 /**
  * Change the signed-in person's display name (`PATCH /auth/me`), resolving to
  * the user as the server now has it. A refusal surfaces in the server's words.

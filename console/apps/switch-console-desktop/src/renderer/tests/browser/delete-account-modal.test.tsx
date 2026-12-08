@@ -428,9 +428,11 @@ describe('deleting an account whose cloud box is still being removed', () => {
       await vi.advanceTimersByTimeAsync(10 * 60_000 + 5_000);
     });
     expect(document.body.textContent).toContain("We couldn't finish deleting your account");
-    expect(document.querySelector('[role="alert"]')?.textContent).toContain(
+    expect(document.querySelector('[role="status"]')?.textContent).toContain(
       "Your account hasn't been deleted yet"
     );
+    // A stall is not shown as a failure.
+    expect(document.querySelector('[role="alert"]')).toBeNull();
     const asked = deleteAccount.mock.calls.length;
 
     deleteAccount.mockReset();
@@ -452,7 +454,19 @@ describe('deleting an account whose cloud box is still being removed', () => {
     await waitOnce();
 
     expect(document.body.textContent).toContain("We couldn't finish deleting your account");
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain('502');
     expect(button('Try again').disabled).toBe(false);
+  });
+
+  it('can be closed while it waits, giving the wait up', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    deleteAccount.mockResolvedValue(WAITING);
+    const onClose = await render();
+    await type('ada@example.test');
+    await act(async () => button('Delete my account').click());
+
+    await act(async () => button('Close').click());
+    expect(onClose).toHaveBeenCalled();
   });
 
   it('stops asking, and gives the wait up, once the dialog closes', async () => {
@@ -499,6 +513,27 @@ describe('after deleting a Switch Cloud account', () => {
 
     await act(async () => root?.unmount());
     root = null;
+    expect(removeServerAfterAccountDeleted).toHaveBeenCalledTimes(1);
+    expect(navigateHome).toHaveBeenCalledTimes(1);
+  });
+
+  it('takes it out when the dialog closed while the last ask was still out', async () => {
+    cloud.is = true;
+    let finish!: (value: unknown) => void;
+    deleteAccount.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve;
+      })
+    );
+    await render();
+    await type('ada@example.test');
+    await act(async () => button('Delete my account').click());
+
+    await act(async () => root?.unmount());
+    root = null;
+    expect(removeServerAfterAccountDeleted).not.toHaveBeenCalled();
+
+    await act(async () => finish({ finished: true, stopped: NOTHING_STOPPED }));
     expect(removeServerAfterAccountDeleted).toHaveBeenCalledTimes(1);
     expect(navigateHome).toHaveBeenCalledTimes(1);
   });

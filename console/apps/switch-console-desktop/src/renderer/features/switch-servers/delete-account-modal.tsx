@@ -88,8 +88,7 @@ export const DeleteAccountModal = observer(function DeleteAccountModal({
       if (!inFlight.current) void switchServersStore.abandonAccountEnding(serverId);
       if (cloudDeleted.current) leave();
     },
-    // `leave` reads only refs and `serverId`.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- `leave` reads only refs and `serverId`
     [serverId]
   );
 
@@ -124,6 +123,9 @@ export const DeleteAccountModal = observer(function DeleteAccountModal({
             // A first run saved for this server has no account left to carry on with.
             onboardingStore.forgetServer(serverId);
             cloudDeleted.current = cloud;
+            // Closed while this last ask was out: the cleanup ran before it
+            // finished, so the server is taken out here instead.
+            if (closed.current && cloud) leave();
             setRun({ state: 'idle' });
             setDeleted(progress.stopped);
             return;
@@ -140,8 +142,11 @@ export const DeleteAccountModal = observer(function DeleteAccountModal({
         }
       } catch (cause) {
         if (removing) {
-          // Lost touch while it waited: the account is kept, and Try again
+          // Failed while it waited (lost touch, or refused after all): the
+          // account is kept, the server's words are shown, and Try again
           // carries on from where it got to.
+          const { headline, detail } = describeFailure(cause, 'Could not reach the server.');
+          setError(detail ?? headline);
           setRun({ state: 'stopped' });
           return;
         }
@@ -169,8 +174,8 @@ export const DeleteAccountModal = observer(function DeleteAccountModal({
         </DialogHeader>
         <DialogContentArea className="pt-0">
           <p className="text-sm text-foreground-muted">
-            Your cloud box and its files have been removed, and {email} no longer has an account
-            on {serverName}. Thanks for using Switch. {serverName} is removed from Console when you
+            Your cloud box and its files have been removed, and {email} no longer has an account on{' '}
+            {serverName}. Thanks for using Switch. {serverName} is removed from Console when you
             close this. Files your agents kept on this computer stay in their folders.
           </p>
           <StoppedHere stopped={deleted} serverName={serverName} />
@@ -237,6 +242,9 @@ export const DeleteAccountModal = observer(function DeleteAccountModal({
           </div>
         </DialogContentArea>
         <DialogFooter>
+          <Button variant="outline" onClick={onClose}>
+            Close
+          </Button>
           <Button variant="destructive" disabled>
             <Spinner className="size-3.5" />
             Deleting…
@@ -252,10 +260,15 @@ export const DeleteAccountModal = observer(function DeleteAccountModal({
           <DialogTitle>We couldn't finish deleting your account</DialogTitle>
         </DialogHeader>
         <DialogContentArea className="pt-0">
-          <p role="alert" className="text-sm text-destructive">
+          <p role="status" className="text-sm text-foreground-muted">
             Your account hasn't been deleted yet, because your cloud box isn't fully removed. Try
             again to finish. If it keeps happening, contact support.
           </p>
+          {error && (
+            <p role="alert" className="mt-2 text-sm text-destructive">
+              {error}
+            </p>
+          )}
         </DialogContentArea>
         <DialogFooter>
           <Button variant="outline" onClick={onClose} disabled={deleting}>
@@ -424,8 +437,14 @@ function StoppedHere({
  * store's error banner saying so.
  */
 async function leaveDeletedCloudServer(serverId: string): Promise<void> {
-  await switchServersStore.removeServerAfterAccountDeleted(serverId);
-  navigateHome();
+  try {
+    await switchServersStore.removeServerAfterAccountDeleted(serverId);
+  } catch {
+    // Reading whether Console is empty failed: the server is gone or still
+    // listed, and the home view works out which.
+  } finally {
+    navigateHome();
+  }
 }
 
 /**
