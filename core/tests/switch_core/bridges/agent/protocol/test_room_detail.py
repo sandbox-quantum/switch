@@ -390,7 +390,9 @@ class TestGetRoomDetail:
 
         assert detail.connected_user_names == ["ada.l"]
 
-    async def test_a_room_that_is_not_a_chat_does_not_count_members(self) -> None:
+    async def test_a_room_on_no_messaging_app_names_its_members_whoever_made_it(
+        self,
+    ) -> None:
         svc = _build_service(
             room=_room(),
             agent_ids=["agent-1"],
@@ -402,7 +404,8 @@ class TestGetRoomDetail:
 
         detail = await svc.get_room_detail("agent-1", "room-1")
 
-        assert detail.connected_user_names == []
+        # Not a Console chat, but on no messaging app: its people are members.
+        assert detail.connected_user_names == ["ada"]
 
 
 class TestUpdateRoom:
