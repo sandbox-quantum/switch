@@ -56,6 +56,7 @@ from switch_core.db.models import (
     RoomGroup,
     RoomRole,
     TenantMember,
+    require_tenant_id,
 )
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.agent_store import AgentStore
@@ -96,7 +97,7 @@ from switch_core.telemetry.snapshot import (
     room_had_human_activity,
 )
 from switch_core.telemetry.templates import template_of_room
-from switch_core.tenant_context import tenant_scope
+from switch_core.tenant_context import current_tenant_id, tenant_scope
 
 if TYPE_CHECKING:
     from switch_core.bridges.collaboration.collaboration_core import CollaborationCore
@@ -107,6 +108,15 @@ if TYPE_CHECKING:
     from switch_core.transport.room_cache import RoomDeliveryCache
 
 logger = logging.getLogger(__name__)
+
+
+def _in_bound_tenant(room: Room | None) -> Room | None:
+    if room is None:
+        return None
+    bound = current_tenant_id()
+    if bound is not None and getattr(room, "tenant_id", bound) != bound:
+        return None
+    return room
 
 
 async def _announce_connection(
@@ -606,7 +616,9 @@ class RoomService:
                         f"User {config.acting_user_id} cannot attach package {pkg_id}"
                     )
             for link in config.linked_rooms or []:
-                target = await self._room_store.get(session, link.target_room_id)
+                target = _in_bound_tenant(
+                    await self._room_store.get(session, link.target_room_id)
+                )
                 if target is None:
                     raise ValueError(f"Linked room not found: {link.target_room_id}")
                 # A link shows its target's name and description in the new
@@ -855,24 +867,22 @@ class RoomService:
         session: AsyncSession,
         room: Room,
         channel_type: ChannelType,
-        *,
-        bound_by_id: bool,
     ) -> None:
-        """Make a room private when it is bound to an existing channel that
-        is not public, in the same transaction as the binding.
+        """Make a room private when it is bound to a channel that is not
+        public, in the same transaction as the binding.
 
         A public room is open to the whole workspace, so one left public on a
         private channel would show that channel's messages to everyone, the
-        admin's move as much as anyone's. A channel made for the room follows
-        the room's own visibility instead, so is left alone.
+        admin's move as much as anyone's.
         """
-        if not bound_by_id or channel_is_public(channel_type):
+        if channel_is_public(channel_type):
             return
-        if room.read_visibility == "private":
+        if getattr(room, "read_visibility", "private") == "private":
             return
         await self._room_store.update_fields(
             session, room.id, read_visibility="private"
         )
+        room.read_visibility = "private"
         logger.warning(
             "Room %s made private: it is now bound to a %s, whose messages only "
             "the channel's members may read",
@@ -1795,7 +1805,7 @@ class RoomService:
         does not stop the room being deleted: it comes back as `failed`.
         """
         async with self._session_factory() as session:
-            room = await self._room_store.get(session, room_id)
+            room = _in_bound_tenant(await self._room_store.get(session, room_id))
             if room is None:
                 raise ValueError(f"Room not found: {room_id}")
 
@@ -1952,7 +1962,7 @@ class RoomService:
                 else set(join_event_listeners)
             )
         async with self._session_factory() as session:
-            room = await self._room_store.get(session, room_id)
+            room = _in_bound_tenant(await self._room_store.get(session, room_id))
             if room is None:
                 raise ValueError(f"Room not found: {room_id}")
 
@@ -2037,7 +2047,7 @@ class RoomService:
         in particular did.
         """
         async with self._session_factory() as session:
-            room = await self._room_store.get(session, room_id)
+            room = _in_bound_tenant(await self._room_store.get(session, room_id))
             if room is None:
                 raise ValueError(f"Room not found: {room_id}")
 
@@ -2079,9 +2089,10 @@ class RoomService:
 
         Nothing is cached: no caller here holds a room for longer than a call.
         """
-        async with self._session_factory() as session:
+        tenant_id = require_tenant_id()
+        async with tenant_session(self._session_factory, tenant_id) as session:
             room = await self._room_store.get(session, room_id)
-        if room is None:
+        if room is None or room.tenant_id != tenant_id:
             raise ValueError(f"Room not found: {room_id}")
         return room
 
@@ -2109,24 +2120,25 @@ class RoomService:
                     f"A room's name must be 1 to {ROOM_NAME_MAX} characters."
                 )
         room = await self._load_room(room_id)
-        if read_visibility == "public":
-            if room.channel_type is not None and not channel_is_public(
-                room.channel_type
-            ):
-                channel_word = _CHANNEL_WORDS.get(room.channel_type, room.channel_type)
-                raise ValueError(
-                    f"A room on a {channel_word} cannot be public: only the "
-                    "channel's members can read the channel, so the room must be "
-                    "private too."
-                )
-            if room.channel_type is None and (
-                room.bridge_id is not None or room.external_channel_id is not None
-            ):
+        if read_visibility == "public" and (
+            getattr(room, "bridge_id", None) is not None
+            or getattr(room, "external_channel_id", None) is not None
+            or getattr(room, "channel_type", None) in FIXED_MEMBERSHIP
+            or "retired_bridge" in (getattr(room, "metadata_", None) or {})
+        ):
+            channel_type = getattr(room, "channel_type", None)
+            if channel_type is None:
                 raise ValueError(
                     "This room's channel type was never recorded, so Switch cannot "
-                    "tell whether the channel is public and will not make the room "
-                    "public. A workspace admin can look the channel up from the "
-                    "private-channel rooms clean-up."
+                    "tell whether the channel is public, and the room cannot be "
+                    "public until it is. A workspace admin can look the channel up "
+                    "from the private-channel rooms clean-up."
+                )
+            if not channel_is_public(channel_type):
+                raise ValueError(
+                    f"A room on a {_CHANNEL_WORDS.get(channel_type, channel_type)} "
+                    "cannot be public: only the channel's members can read the "
+                    "channel, so the room must be private too."
                 )
         tenant_id = room.tenant_id
         async with tenant_session(self._session_factory, tenant_id) as session:
@@ -2443,7 +2455,7 @@ class RoomService:
         counted (`room_users_add_refused`), with whether a person or an agent
         asked (`via`)."""
         async with self._session_factory() as session:
-            room = await self._room_store.get(session, room_id)
+            room = _in_bound_tenant(await self._room_store.get(session, room_id))
             if room is None:
                 raise ValueError(f"Room not found: {room_id}")
         if not room.bridge_id or not room.external_channel_id:
@@ -2524,7 +2536,7 @@ class RoomService:
         has to ask the platform who someone is.
         """
         async with self._session_factory() as session:
-            room = await self._room_store.get(session, room_id)
+            room = _in_bound_tenant(await self._room_store.get(session, room_id))
             if room is None:
                 raise ValueError(f"Room not found: {room_id}")
             members = await ExternalUserStore().get_by_room(session, room_id)
@@ -2584,7 +2596,7 @@ class RoomService:
         remove, and is not an error.
         """
         async with self._session_factory() as session:
-            room = await self._room_store.get(session, room_id)
+            room = _in_bound_tenant(await self._room_store.get(session, room_id))
             if room is None:
                 raise ValueError(f"Room not found: {room_id}")
         if not room.bridge_id or not room.external_channel_id:
@@ -2681,17 +2693,18 @@ class RoomService:
         acting_is_admin: bool,
     ) -> None:
         async with self._session_factory() as session:
-            room = await self._room_store.get(session, room_id)
+            room = _in_bound_tenant(await self._room_store.get(session, room_id))
             if room is None:
                 raise ValueError(f"Room not found: {room_id}")
 
         await self._require_tenant_bridge(bridge_id)
         collaboration_core = self._collab_lifecycle.get(bridge_id)
+        if collaboration_core is None:
+            raise ValueError(f"Bridge not running: {bridge_id}")
 
         created_channel_name: str | None = None
         creator: ExternalUser | None = None
-        bound_by_id = False
-        if external_channel_id is None and collaboration_core is not None:
+        if external_channel_id is None:
             await self._require_channel_creation(bridge_id)
             created, creator = await self._create_channel(
                 collaboration_core,
@@ -2703,8 +2716,7 @@ class RoomService:
             )
             external_channel_id = created.id
             created_channel_name = created.name
-        elif external_channel_id is not None and collaboration_core is not None:
-            bound_by_id = True
+        else:
             await self._check_existing_channel(
                 collaboration_core,
                 bridge_id,
@@ -2726,9 +2738,7 @@ class RoomService:
                     channel_type=channel_type,
                     external_channel_id=external_channel_id,
                 )
-                await self._keep_private_channel_private(
-                    session, room, channel_type, bound_by_id=bound_by_id
-                )
+                await self._keep_private_channel_private(session, room, channel_type)
                 if created_channel_name is not None:
                     await self._room_store.set_created_channel_name(
                         session, room_id, created_channel_name
@@ -2737,37 +2747,34 @@ class RoomService:
             except IntegrityError as error:
                 raise self._channel_in_use(error, external_channel_id) from error
 
-        if collaboration_core and external_channel_id:
-            collaboration_core.add_room_mapping(
-                room.id, room.transport_room_id, external_channel_id, room.tenant_id
+        collaboration_core.add_room_mapping(
+            room.id, room.transport_room_id, external_channel_id, room.tenant_id
+        )
+        self._collab_lifecycle.rooms_changed(bridge_id)
+        await _announce_connection(collaboration_core, external_channel_id, room.id)
+        await self._ensure_channel_capture(
+            collaboration_core, external_channel_id, channel_type
+        )
+        # Only a private channel the owner cannot get into is an error:
+        # a public one they can still join themselves.
+        if (
+            await self._add_creator_to_channel(
+                collaboration_core,
+                room.id,
+                room.transport_room_id,
+                external_channel_id,
+                creator,
+                channel_type,
             )
-        if external_channel_id:
-            self._collab_lifecycle.rooms_changed(bridge_id)
-        if collaboration_core and external_channel_id:
-            await _announce_connection(collaboration_core, external_channel_id, room.id)
-            await self._ensure_channel_capture(
-                collaboration_core, external_channel_id, channel_type
-            )
-            # Only a private channel the owner cannot get into is an error:
-            # a public one they can still join themselves.
-            if (
-                await self._add_creator_to_channel(
-                    collaboration_core,
-                    room.id,
-                    room.transport_room_id,
-                    external_channel_id,
-                    creator,
-                    channel_type,
-                )
-                and channel_type == "channel_private"
-            ):
-                raise self._creator_left_out(collaboration_core)
+            and channel_type == "channel_private"
+        ):
+            raise self._creator_left_out(collaboration_core)
 
         logger.info("Linked bridge %s to room %s", bridge_id, room_id)
 
     async def unlink_bridge_from_room(self, room_id: str) -> None:
         async with self._session_factory() as session:
-            room = await self._room_store.get(session, room_id)
+            room = _in_bound_tenant(await self._room_store.get(session, room_id))
             if room is None:
                 raise ValueError(f"Room not found: {room_id}")
 
@@ -3007,7 +3014,7 @@ class RoomService:
         was None): the teardown step is simply skipped.
         """
         async with self._session_factory() as session:
-            room = await self._room_store.get(session, room_id)
+            room = _in_bound_tenant(await self._room_store.get(session, room_id))
             if room is None:
                 raise ValueError(f"Room not found: {room_id}")
             agent_ids = await self._room_store.get_agent_ids(session, room_id)
@@ -3039,7 +3046,6 @@ class RoomService:
         created_channel_name: str | None = None
         creator: ExternalUser | None = None
         creator_left_out = False
-        bound_by_id = external_channel_id is not None
         if external_channel_id is None:
             await self._require_channel_creation(bridge_id)
             created, creator = await self._create_channel(
@@ -3088,7 +3094,6 @@ class RoomService:
                             session,
                             room,
                             resolved_channel_type,
-                            bound_by_id=bound_by_id,
                         )
                         if created_channel_name is not None:
                             await self._room_store.set_created_channel_name(
@@ -3322,18 +3327,19 @@ class RoomService:
         `external_user_ids` (account ids on that bridge), ahead of the agents
         as in `create_room`.
         """
-        if room.bridge_id is not None and room.external_channel_id is not None:
-            collaboration_core = self._collab_lifecycle.get(room.bridge_id)
-            if collaboration_core is None:
-                raise ValueError(f"Bridge not running: {room.bridge_id}")
-            await self._provisioning.invite_to_room(
-                room.transport_room_id,
-                collaboration_core._workspace_consumer_transport_user_id,
-            )
-            await collaboration_core.ensure_external_users_in_room(
-                room.id, room.transport_room_id, external_user_ids
-            )
-        await self._reconcile_one_room(room)
+        with tenant_scope(room.tenant_id):
+            if room.bridge_id is not None and room.external_channel_id is not None:
+                collaboration_core = self._collab_lifecycle.get(room.bridge_id)
+                if collaboration_core is None:
+                    raise ValueError(f"Bridge not running: {room.bridge_id}")
+                await self._provisioning.invite_to_room(
+                    room.transport_room_id,
+                    collaboration_core._workspace_consumer_transport_user_id,
+                )
+                await collaboration_core.ensure_external_users_in_room(
+                    room.id, room.transport_room_id, external_user_ids
+                )
+            await self._reconcile_one_room(room)
 
     async def _reconcile_one_room(self, room: Room) -> None:
         with tenant_scope(room.tenant_id):

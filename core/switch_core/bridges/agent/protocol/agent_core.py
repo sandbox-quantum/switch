@@ -230,7 +230,9 @@ if TYPE_CHECKING:
     )
     from switch_core.db.stores.external_user_store import ExternalUserStore
     from switch_core.db.stores.room_store import RoomStore
+    from switch_core.gateway.invite_mail import InviteMailer
     from switch_core.gateway.schemas import AgentAddressing, AgentDetail
+    from switch_core.organization_directory import OrganizationDirectory
     from switch_core.room_service import RoomCreateResult, RoomService
     from switch_core.rooms_yaml import RoomYamlService
     from switch_core.session_activity.outcomes import ApprovalOutcomes
@@ -472,6 +474,7 @@ class AgentCore:
     # Same reason: a minimal test instance keeps nothing and reads every
     # check from the database. The server supplies the process's one cache.
     room_access: RoomAccessCache = RoomAccessCache(ttl_seconds=0, max_entries=1)
+    message_store: MessageStore = MessageStore()
     # Told (tenant_id, agent_id) just before an agent is deleted, while its row
     # still exists. Set by the process wiring when something outside Core keeps
     # state about agents that a cascade alone would drop without telling anyone.
@@ -493,6 +496,12 @@ class AgentCore:
     # The messaging apps this server registered as its own, set by the process
     # wiring; None when it registered none, the ordinary case.
     install_service: MessagingInstallService | None = None
+    # What sends invitation e-mails, set by the process wiring when this
+    # server has a mail relay; None means invitations go out as links only.
+    invite_mailer: InviteMailer | None = None
+    # Where the workspace's organization may keep its members (WorkOS), set
+    # by the process wiring; None is the same as no directory.
+    organization_directory: OrganizationDirectory | None = None
     # Told (tenant_id, room_id) for each room a deleted agent was in, after it
     # is gone, so whatever follows rooms' agents can catch up at once.
     _room_agents_listener: Callable[[str, list[str]], Awaitable[None]] | None = None
@@ -1595,7 +1604,10 @@ class AgentCore:
     ) -> None:
         """Paused runs record which agent to wake by name; move them over."""
         result = await session.execute(
-            select(Room).where(Room.run_control["paused_agent_name"].astext == old_name)
+            select(Room).where(
+                Room.tenant_id == require_tenant_id(),
+                Room.run_control["paused_agent_name"].astext == old_name,
+            )
         )
         for room in result.scalars().all():
             room.run_control = {
@@ -1608,7 +1620,8 @@ class AgentCore:
     ) -> list[str]:
         result = await session.execute(
             select(Template.name, Template.content).where(
-                Template.content.contains(name)
+                Template.tenant_id == require_tenant_id(),
+                Template.content.contains(name),
             )
         )
         word = re.compile(rf"(?<![A-Za-z0-9._-]){re.escape(name)}(?![A-Za-z0-9._-])")
@@ -3313,8 +3326,9 @@ class AgentCore:
     ) -> tuple[bytes, str, str | None]:
         """Read an attachment's bytes from Switch's media store.
 
-        Membership in `room_id` is required as authorization. Returns
-        (bytes, content_type, filename).
+        Membership in `room_id` is required as authorization, and a message in
+        `room_id` must carry `media_uri`. Returns (bytes, content_type,
+        filename).
         """
         await self.require_room_member(agent_id, room_id)
         client = self.client_lifecycle.get_tenant_agent(agent_id, require_tenant_id())
@@ -3322,6 +3336,10 @@ class AgentCore:
             raise ValueError("Agent client not running")
         if client.transport is None:
             raise ValueError("Agent client not connected")
+
+        async with self._bound_session() as session:
+            if not await self.message_store.has_attachment(session, room_id, media_uri):
+                raise ValueError(f"Attachment {media_uri} not found in room {room_id}")
 
         try:
             resp = await client.transport.download_media(media_uri)

@@ -4187,13 +4187,16 @@ class DiscordAdapter(PlatformAdapter):
         is not this bridge's either.
         """
         target = await self._channel_to_bind(channel_id)
-        if (
-            getattr(target, "guild", None) is None
-            and self._config.event_delivery == "shared"
-        ):
+        guild = getattr(target, "guild", None)
+        guild_id = getattr(guild, "id", getattr(target, "guild_id", None))
+        if guild_id is None and self._config.event_delivery == "shared":
             raise ChannelNotBindable(
                 f"Discord channel {channel_id} is a direct message, which this "
                 "messaging app does not carry."
+            )
+        if guild_id is not None and guild_id != self._guild_id:
+            raise ChannelNotBindable(
+                f"Discord channel {channel_id} is not in this messaging app's server."
             )
 
     async def _channel_to_bind(self, channel_id: str) -> Any:
@@ -5633,7 +5636,8 @@ class DiscordAdapter(PlatformAdapter):
         if channel is None:
             channel = await client.fetch_channel(channel_id)
         guild = getattr(channel, "guild", None)
-        if guild is not None and guild.id != self._guild_id:
+        guild_id = getattr(guild, "id", getattr(channel, "guild_id", None))
+        if guild_id is not None and guild_id != self._guild_id:
             raise ChannelNotBindable(
                 f"Discord channel {channel_id} is not in this messaging app's server."
             )

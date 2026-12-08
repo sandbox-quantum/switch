@@ -151,14 +151,15 @@ def _playbook_table(heading: str) -> dict[str, list[str]]:
 def test_switch_buddy_asks_the_work_question_openly_with_skip():
     instructions = _buddy_and_playbook_words()
     assert (
-        "one open, inviting message asking what they mostly work on and what bogs "
-        "down their day-to-day"
-    ) in instructions
-    assert 'don\'t ask "what do you want an agent to handle?"' in instructions
-    assert "as much detail as they're comfortable with" in instructions
-    assert (
-        '"Skip for now" anytime to just explore. Not a question form.' in instructions
+        '"Let\'s create a useful agent for you! What do you mostly work on?"'
+        in instructions
     )
+    assert "Not a question form. Any answer is enough, a job title included" in (
+        instructions
+    )
+    assert "don't ask what is repetitive or eats their day" in instructions
+    assert "Propose one agent for their role, straight away." in instructions
+    assert "not an agent for one task" in instructions
     assert "the work question is a form" not in instructions
     assert "Do not repeat it as text." in instructions
     assert 'ask the work question and run "Their first agent"' in instructions
@@ -555,11 +556,14 @@ def test_switch_buddy_joins_introduces_and_links_the_rooms_it_creates():
     assert "don't join it" not in text
     assert "add yourself with `invite_agent_to_room`" in text
     assert "even when the template has a `kickoff`" in text
-    assert "post a short welcome" in text
+    assert "post a welcome of one or two short sentences" in text
     assert "targeting the owner's username on bridged channels" in text
     assert 'a concrete "try this now" prompt wrapped in inline backticks' in text
     assert "if teammates are in the room, note you answer the owner by default" in text
-    assert "produce a useful starter artifact from what you know" in text
+    assert "ask it to introduce itself to them" in text
+    assert "Don't ask it for a tour, an analysis or a list of suggestions" in text
+    assert "Then invite the team, as its own short message in the room" in text
+    assert "**Be very concise in rooms.** Answer first" in text
     assert "<#<external_channel_id>>" in text
     assert "**[Open <room name> →](<channel_url>)**" in text
     assert "switchdash://open/room/<room-id>" in text
@@ -571,24 +575,23 @@ def test_switch_buddy_joins_introduces_and_links_the_rooms_it_creates():
     )
     assert "this might take a few minutes." in text
     assert "Friendly, like a buddy." in text
-    assert "Much less verbose." in text
+    assert "Very concise." in text
+    assert "Send several short messages, one point each." in text
     assert "services[].url" in text
     assert 'Never end the turn on "creating it now"' in text
 
 
-def test_switch_buddy_runs_adaptive_interview_and_starts_with_one_agent():
-    """Onboarding asks a few quick questions with a check-in to go deeper or
-    move on, drives connectors from those answers, and starts with one focused
-    agent in one room before hinting at multi-agent workflows."""
+def test_switch_buddy_proposes_one_agent_for_the_persons_role():
+    """Onboarding goes from what they work on straight to one generalist agent
+    for their role, in one room, before hinting at multi-agent workflows."""
     text = _buddy_and_playbook_words()
-    assert "A few quick questions about their work" in text
-    assert "Every question is skippable" in text
-    assert "name the one-line agent idea you have in mind" in text
-    assert "answer 2–3 sharper questions to tailor it" in text
-    assert "Offer one focused agent first." in text
+    assert "A generalist named for the job" in text
+    assert "Offer a narrower agent only when they ask for one." in text
+    assert "one question per message, skippable" in text
+    assert "Offer one agent for their role first." in text
     assert "Start with one agent in one room, not a multi-agent room template" in text
     assert "the private room you'll create for it" in text
-    assert "break the proposal into 2–3 short blocks separated by blank lines" in text
+    assert "3–5 short lines" in text
     assert (
         "if `list_machines` shows other ready providers on that machine, name them"
         in text

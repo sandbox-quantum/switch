@@ -29,6 +29,7 @@
     "get_template_guide",
     "get_template_status",
     "invite_agent_to_room",
+    "invite_to_workspace",
     "link_rooms",
     "list_agents",
     "list_all_references",
@@ -170,6 +171,11 @@
     },
     {
       "route": "DELETE /gateway/organizations/current/guardrails",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "DELETE /gateway/organizations/current/invitation-links/{invitation_id}",
       "auth": "session",
       "flags": []
     },
@@ -760,6 +766,11 @@
     },
     {
       "route": "GET /gateway/organizations/current/guardrails",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "GET /gateway/organizations/current/invitation-links",
       "auth": "session",
       "flags": []
     },
@@ -1479,6 +1490,11 @@
       "flags": []
     },
     {
+      "route": "POST /gateway/hosted-machines/wake",
+      "auth": "session",
+      "flags": []
+    },
+    {
       "route": "POST /gateway/hosted-machines/{machine_id}/lifecycle",
       "auth": "session",
       "flags": []
@@ -1640,6 +1656,11 @@
     },
     {
       "route": "POST /gateway/organizations/current/connector-apps/{service}/manifest/conversion",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "POST /gateway/organizations/current/invitation-links",
       "auth": "session",
       "flags": []
     },
@@ -1839,6 +1860,11 @@
       "flags": []
     },
     {
+      "route": "POST /gateway/service-connections/{service}/flows/paste",
+      "auth": "session",
+      "flags": []
+    },
+    {
       "route": "POST /gateway/service-connections/{service}/flows/web",
       "auth": "session",
       "flags": []
@@ -1850,6 +1876,11 @@
     },
     {
       "route": "POST /gateway/service-connections/{service}/flows/{flow_id}/fail",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "POST /gateway/service-connections/{service}/flows/{flow_id}/paste",
       "auth": "session",
       "flags": []
     },

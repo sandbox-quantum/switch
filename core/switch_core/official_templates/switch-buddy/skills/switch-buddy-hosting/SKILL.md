@@ -86,7 +86,7 @@ look first.
 - **A server Switch Console runs:** it comes with a built-in messaging app. Their agents
   run on their computer, and Console must be open for them to answer. Usually it runs on
   their own computer, which nobody else can reach, so don't suggest inviting people (Switch
-  Console does not offer it there). If they ask, say so; to work with others they need a
+  Console does not offer it there, and `invite_to_workspace` refuses). If they ask, say so; to work with others they need a
   server those people can reach (Switch Cloud, or one their team hosts).
 - **Self-hosted:** whoever runs the server decides what's available. When something isn't
   offered (`available` false, with `unavailable_reason`), say so plainly; it's that

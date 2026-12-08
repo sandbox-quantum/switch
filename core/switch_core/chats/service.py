@@ -1449,11 +1449,14 @@ class ChatService:
             )
             if agent_id in await self._room_store.get_agent_ids(session, room.id):
                 return room
-        added = await self._room_service.add_agents_to_room(
-            room.id,
-            agent_ids=[agent_id],
-            with_agents=lambda session: self._group_if_several_agents(session, room),
-        )
+        with tenant_scope(tenant_id):
+            added = await self._room_service.add_agents_to_room(
+                room.id,
+                agent_ids=[agent_id],
+                with_agents=lambda session: self._group_if_several_agents(
+                    session, room
+                ),
+            )
         async with tenant_session(self.session_factory, tenant_id) as session:
             room = await self._room(session, tenant_id, room_id)
         # Of two overlapping adds of the agent, only the one that put it in.
@@ -1496,7 +1499,10 @@ class ChatService:
             await self._require_manager(session, tenant_id, actor, room)
             if agent_id not in await self._room_store.get_agent_ids(session, room.id):
                 return
-        removed = await self._room_service.remove_agents_from_room(room.id, [agent_id])
+        with tenant_scope(tenant_id):
+            removed = await self._room_service.remove_agents_from_room(
+                room.id, [agent_id]
+            )
         # Of two overlapping removals, only the one that took it out.
         if removed:
             emit_safely(
@@ -1510,9 +1516,10 @@ class ChatService:
             room, _ = await self.require_member(session, tenant_id, user, room_id)
             await self._require_manager(session, tenant_id, user, room)
             member_ids = [member.id for member, _ in await self.members(session, room)]
-        await self._room_service.set_room_archived(
-            room.id, True, acting_user_id=user.id
-        )
+        with tenant_scope(tenant_id):
+            await self._room_service.set_room_archived(
+                room.id, True, acting_user_id=user.id
+            )
         self._memberships_changed(tenant_id, member_ids, [room.id])
 
     async def unarchive(self, tenant_id: str, user: User, room_id: str) -> None:
@@ -1521,9 +1528,10 @@ class ChatService:
             await self._require_manager(session, tenant_id, user, room)
             member_ids = [member.id for member, _ in await self.members(session, room)]
         try:
-            await self._room_service.set_room_archived(
-                room.id, False, acting_user_id=user.id
-            )
+            with tenant_scope(tenant_id):
+                await self._room_service.set_room_archived(
+                    room.id, False, acting_user_id=user.id
+                )
         except QuotaExceeded as exc:
             raise ChatError(422, "CHAT_NOT_UNARCHIVED", str(exc)) from exc
         self._memberships_changed(tenant_id, member_ids, [room.id])

@@ -251,6 +251,10 @@ async def test_changing_a_room_leaves_its_write_visibility_private(
         async with tenant_session(rls_harness.restricted, tenant) as session:
             room = await svc._room_store.get(session, created.room.id)
         assert (room.read_visibility, room.write_visibility) == ("private", "private")
+        await svc.update_room(created.room.id, read_visibility="public")
+        async with tenant_session(rls_harness.restricted, tenant) as session:
+            room = await svc._room_store.get(session, created.room.id)
+        assert (room.channel_type, room.read_visibility) == ("channel_public", "public")
         with pytest.raises(ValueError, match="read_visibility"):
             await svc.update_room(created.room.id, read_visibility="nobody")
 

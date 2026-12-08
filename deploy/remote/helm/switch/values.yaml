@@ -704,15 +704,16 @@ switchCore:
   # people must reconnect. An unknown service or profile stops switch-core at
   # startup. Empty: full scopes.
   serviceAccessProfiles: {}
-  # Where a connector's sign-ins come back, for one that can come back either
-  # way (Atlassian, Datadog, Linear) (SERVICE_SIGN_IN_REDIRECT), e.g.
+  # Where a connector's sign-ins from Switch Console come back, for one that
+  # can come back either way (SERVICE_SIGN_IN_REDIRECT), e.g.
   # {"atlassian": "core"}. Unset, it comes back the first way the service's
-  # entry lists: "loopback" for Atlassian and Datadog, "core" for Linear where
+  # entry lists: "loopback" for Atlassian, Datadog, Notion, Sentry and the
+  # other connectors Console signed in alone before, "core" for Linear where
   # GATEWAY_PUBLIC_URL is set. "loopback" is Switch Console on the person's
   # computer; "core" is <GATEWAY_PUBLIC_URL>/gateway/service-connections/<service>/flows/callback,
-  # which an Atlassian or Datadog admin must allow-list first. Changing it registers a new
-  # client at the vendor, so everyone reconnects that service once. A service
-  # or way the catalog does not list stops switch-core at startup. Restart all
+  # which an Atlassian, Pendo or Datadog admin must allow first. Sign-ins
+  # started in the dashboard always come back to "core". A service or way the
+  # catalog does not list stops switch-core at startup. Restart all
   # replicas together to change it. With more than one replica, a chart
   # upgrade is a rolling update, so upgrade with replicaCount 0, then upgrade
   # again with your count; otherwise people may have to reconnect more than
@@ -1249,7 +1250,7 @@ decision:
         file: Qwen3.5-4B-Q4_K_M.gguf
         # Hex SHA-256 of the file. Empty skips the check (not recommended).
         sha256: 00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4
-        downloaderImage: curlimages/curl:8.11.1@sha256:c1fe1679c34d9784c1b0d1e5f62ac0a79fca01fb6377cdd33e90473c6f9f9a69
+        downloaderImage: curlimages/curl:8.23.0@sha256:3fb7e13e5d179a845c97d78204f3f1064d1907037f26a3ebf91710571151fd93
       # llama.cpp's /health is 503 until the model is loaded (seconds).
       startupProbe:
         periodSeconds: 5

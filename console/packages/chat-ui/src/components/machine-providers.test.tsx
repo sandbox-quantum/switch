@@ -412,10 +412,14 @@ describe('GiveMachineLogin', () => {
         />
       );
       await userEvent.click(screen.getByRole('button', { name: 'Start sign-in' }));
-      expect(
-        await screen.findByText('Waiting for you to finish signing in on the page…')
-      ).toBeInTheDocument();
+      const page = await screen.findByRole('link', { name: /Open sign-in page/ });
+      expect(screen.getByText('Sign in with your Cursor account')).toBeInTheDocument();
       expect(screen.queryByLabelText('Sign-in code')).toBeNull();
+      // Nothing waits on the person until they have the page.
+      expect(screen.queryByText('Waiting for you to finish signing in…')).toBeNull();
+      await userEvent.click(page);
+      expect(screen.getByText('Waiting for you to finish signing in…')).toBeInTheDocument();
+      expect(screen.getByRole('link', { name: /Open the page again/ })).toBeInTheDocument();
       cleanup();
 
       const agy = {
@@ -476,7 +480,9 @@ describe('GiveMachineLogin', () => {
         { name: /Open the page again/ },
         { timeout: 5000 }
       );
-      expect(screen.getByText('The sign-in page opened in your browser.')).toBeInTheDocument();
+      expect(
+        screen.getByText('Sign in with your Claude account on the page that opened')
+      ).toBeInTheDocument();
       expect(openPage).toHaveBeenCalledExactlyOnceWith(URL);
       // Read again while the page stays open: it is not opened a second time.
       await waitFor(() => expect(browser.read).toHaveBeenCalledTimes(2), { timeout: 4000 });
@@ -488,6 +494,103 @@ describe('GiveMachineLogin', () => {
 
       await userEvent.click(screen.getByLabelText('Setup token'));
       expect(screen.getByText('Sealed to the machine’s key')).toBeInTheDocument();
+    });
+
+    it('has a device code copied before its page opens, where the app opens it', async () => {
+      const writeText = vi.fn(async () => {});
+      Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+      const openPage = vi.fn();
+      const device = 'https://auth.openai.com/codex/device';
+      const browser = {
+        start: vi.fn(async () => 'op-codex'),
+        read: vi.fn(async (): Promise<BrowserSignInState> => ({
+          state: 'open',
+          url: device,
+          userCode: 'ABCD-12345',
+          needsCode: false,
+        })),
+        sendCode: vi.fn(async () => {}),
+        openPage,
+      };
+      renderWith(
+        <GiveMachineLogin
+          {...form({
+            provider: 'codex',
+            providerName: 'Codex',
+            kinds: [{ value: 'browser', label: 'Sign in with browser' }],
+            browser,
+          })}
+        />
+      );
+      await userEvent.click(screen.getByRole('button', { name: 'Start sign-in' }));
+      const both = await screen.findByRole('link', { name: /Copy code & open sign-in page/ });
+      expect(screen.getByText('Copy this code')).toBeInTheDocument();
+      expect(screen.getByText('Sign in with ChatGPT and enter the code')).toBeInTheDocument();
+      // The page waits for the person, so the code is seen first.
+      await waitFor(() => expect(browser.read).toHaveBeenCalledTimes(2), { timeout: 4000 });
+      expect(openPage).not.toHaveBeenCalled();
+
+      await userEvent.click(both);
+      expect(writeText).toHaveBeenCalledWith('ABCD-12345');
+      await waitFor(() => expect(openPage).toHaveBeenCalledExactlyOnceWith(device));
+      expect(await screen.findByText('Code copied')).toBeInTheDocument();
+      expect(screen.getByText('Paste it on the sign-in page in your browser')).toBeInTheDocument();
+      expect(screen.getByText('Waiting for you to finish signing in…')).toBeInTheDocument();
+
+      // The address itself, for a browser elsewhere signed in to the account.
+      expect(screen.getByText(device)).toBeInTheDocument();
+      await userEvent.click(screen.getByRole('button', { name: 'Copy the sign-in link' }));
+      expect(writeText).toHaveBeenLastCalledWith(device);
+      writeText.mockClear();
+      await waitFor(() =>
+        expect(screen.getByRole('button', { name: 'Copy the sign-in link' })).toHaveTextContent(
+          'Copied'
+        )
+      );
+
+      // Opening it again does not copy again.
+      await userEvent.click(screen.getByRole('link', { name: /Open the page again/ }));
+      await waitFor(() => expect(openPage).toHaveBeenCalledTimes(2));
+      expect(writeText).not.toHaveBeenCalled();
+    });
+
+    it('still opens the page where there is no clipboard to copy the code to', async () => {
+      Object.defineProperty(navigator, 'clipboard', { value: undefined, configurable: true });
+      const openPage = vi.fn();
+      const device = 'https://auth.openai.com/codex/device';
+      const browser = {
+        start: vi.fn(async () => 'op-codex'),
+        read: vi.fn(async (): Promise<BrowserSignInState> => ({
+          state: 'open',
+          url: device,
+          userCode: 'ABCD-12345',
+          needsCode: false,
+        })),
+        sendCode: vi.fn(async () => {}),
+        openPage,
+      };
+      renderWith(
+        <GiveMachineLogin
+          {...form({
+            provider: 'codex',
+            providerName: 'Codex',
+            kinds: [{ value: 'browser', label: 'Sign in with browser' }],
+            browser,
+          })}
+        />
+      );
+      await userEvent.click(screen.getByRole('button', { name: 'Start sign-in' }));
+      await userEvent.click(
+        await screen.findByRole('link', { name: /Copy code & open sign-in page/ })
+      );
+      await waitFor(() => expect(openPage).toHaveBeenCalledExactlyOnceWith(device));
+      // Nothing was copied, so it does not say so: the code stays on screen to type.
+      expect(screen.queryByText('Code copied')).toBeNull();
+      expect(
+        screen.getByText('Enter the code above on the sign-in page in your browser')
+      ).toBeInTheDocument();
+      expect(screen.getByText('ABCD-12345')).toHaveClass('select-all');
+      expect(screen.getByText('ABCD-12345')).toBeInTheDocument();
     });
 
     it('points a Claude sign-in to Vertex AI, one click away, where the machine takes it', async () => {

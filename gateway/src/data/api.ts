@@ -2556,6 +2556,10 @@ export interface OrganizationInvitation {
   state: string;
   created_at: string;
   expires_at: string;
+  /** The link the email carries, while the invitation is pending, for the
+   * admin to send themselves when the email is slow or lands in spam. Absent
+   * where the account settings give none. */
+  accept_url?: string | null;
 }
 
 export async function fetchOrganizationInvitations(): Promise<OrganizationInvitation[]> {
@@ -2581,6 +2585,52 @@ export async function resendOrganizationInvitation(id: string): Promise<void> {
 
 export async function revokeOrganizationInvitation(id: string): Promise<void> {
   await noContentRequest(`/organizations/current/invitations/${encodeURIComponent(id)}`, "DELETE");
+}
+
+/** A link that adds whoever opens it to an organization whose members come
+ * from its account settings (WorkOS), as a Member: several people, until it
+ * expires, runs out of uses or is revoked. `allowed_domains`, when set, are
+ * the email domains it is good for. Never its token, which is shown once. */
+export interface OrganizationInviteLink {
+  id: string;
+  uses_remaining: number;
+  allowed_domains: string[] | null;
+  created_by: string;
+  created_by_name: string | null;
+  created_at: string;
+  expires_at: string;
+  revoked_at: string | null;
+}
+
+export interface CreatedOrganizationInviteLink extends OrganizationInviteLink {
+  token: string;
+}
+
+export interface OrganizationInviteLinkInput {
+  expires_in_hours: number;
+  uses_remaining: number;
+  allowed_domains: string[] | null;
+}
+
+export async function fetchOrganizationInviteLinks(): Promise<OrganizationInviteLink[]> {
+  return jsonRequest<OrganizationInviteLink[]>("/organizations/current/invitation-links", "GET");
+}
+
+export async function createOrganizationInviteLink(
+  input: OrganizationInviteLinkInput,
+): Promise<CreatedOrganizationInviteLink> {
+  return jsonRequest<CreatedOrganizationInviteLink>(
+    "/organizations/current/invitation-links",
+    "POST",
+    input,
+  );
+}
+
+export async function revokeOrganizationInviteLink(id: string): Promise<void> {
+  await noContentRequest(
+    `/organizations/current/invitation-links/${encodeURIComponent(id)}`,
+    "DELETE",
+  );
 }
 
 // Mirrors `OrganizationIssueKind` in core/switch_core/db/audit.py, by hand.
@@ -4068,6 +4118,15 @@ export function githubThroughApp(service: Pick<ServiceConnection, "slug" | "pass
   return service.slug === "github" && !service.pass_through;
 }
 
+/** Who allows Switch's address at the vendor, where, the vendor's page on it,
+ * and the address itself. */
+export interface WebAllowList {
+  admin: string;
+  steps: string;
+  docs: string;
+  callback_url: string;
+}
+
 export interface ServiceConnection {
   slug: string;
   name: string;
@@ -4122,6 +4181,12 @@ export interface ServiceConnection {
   /** Whether a sign-in can start and finish here in the browser; false where
    * it returns only to Switch Console, and for a key. */
   web_sign_in: boolean;
+  /** What the vendor's admin must allow before a web sign-in comes back
+   * here, with this server's address to allow; null where nothing is. */
+  web_allow_list: WebAllowList | null;
+  /** Whether the dashboard can also sign in with a manual step (paste the
+   * address back), which needs no admin approval at the vendor. */
+  manual_sign_in: boolean;
   /** What a person picks before signing in or pasting (a vendor's site),
    * each from its fixed list; null where nothing is asked. */
   sign_in_choices: ServiceKeyField[] | null;
@@ -4677,6 +4742,20 @@ export async function startWebSignIn(
   choices: Record<string, string>,
 ): Promise<{ id: string; url: string }> {
   return jsonRequest(`${signInFlows(service)}/web`, "POST", { choices });
+}
+
+/** Begin a manual-step sign-in: the vendor's page to open, which comes back
+ * to an address on this computer that the person pastes back. */
+export async function startManualSignIn(
+  service: string,
+  choices: Record<string, string>,
+): Promise<{ id: string; url: string }> {
+  return jsonRequest(`${signInFlows(service)}/paste`, "POST", { choices });
+}
+
+/** Finish a manual-step sign-in with the address the browser landed on. */
+export async function finishManualSignIn(service: string, id: string, address: string): Promise<unknown> {
+  return jsonRequest(`${signInFlows(service)}/${encodeURIComponent(id)}/paste`, "POST", { address });
 }
 
 /** How a sign-in ended, as the connector's page reads it on the way back:

@@ -12,7 +12,7 @@ from __future__ import annotations
 import json
 import secrets
 import time
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import httpx
@@ -25,13 +25,17 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from switch_core.db.audit import OrganizationAuditAction
 from switch_core.db.models import (
     IdentitySession,
+    Invitation,
     OidcIdentity,
     Organization,
     OrganizationAuditEvent,
     OrganizationMember,
+    TenantMember,
     User,
 )
+from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.identity_session_store import IdentitySessionStore
+from switch_core.db.stores.invitation_store import InvitationStore
 from switch_core.gateway import dependencies as gw_deps
 from switch_core.gateway import organizations
 from switch_core.gateway.admin_tokens import (
@@ -505,6 +509,66 @@ class TestChangingMembers:
         assert "doesn't accept changes from Switch" in detail
         assert "has already ended" in detail
         assert await _role(session_factory, organization_id, cy) == "org_admin"
+
+
+class TestDemotingAnOrgAdminWhoAdministersTheWorkspace:
+    async def test_their_organization_invite_links_are_revoked(
+        self, session_factory
+    ) -> None:
+        """A link adds people to the organization, so it ends with its
+        maker's `org_admin` role, though they stay the workspace's admin and
+        keep what they made as one."""
+        ada, bob = _name("ada"), _name("bob")
+        tenant_id, organization_id = await _linked(
+            session_factory, {ada: ("admin", "org_admin"), bob: ("admin", "org_admin")}
+        )
+        async with tenant_session(session_factory, tenant_id) as session:
+            store = InvitationStore()
+            link, _ = await store.create(
+                session,
+                role="member",
+                email=None,
+                expires_at=datetime.now(UTC) + timedelta(days=7),
+                uses_remaining=10,
+                created_by=bob,
+                organization_link=True,
+            )
+            own, _ = await store.create(
+                session,
+                role="member",
+                email=None,
+                expires_at=datetime.now(UTC) + timedelta(days=7),
+                uses_remaining=10,
+                created_by=bob,
+            )
+            await session.commit()
+        isid = await _signed_in_through_workos(session_factory, ada)
+        workos = _WorkOS({f"user_{bob}": ("om_bob", "org_admin")})
+
+        async with _client_on(
+            _with(session_factory, workos), ada, tenant_id, isid
+        ) as client:
+            demoted = await client.patch(
+                f"/organizations/current/members/{bob}", json={"role": "member"}
+            )
+
+        assert demoted.status_code == 200, demoted.text
+        async with tenant_session(session_factory, tenant_id) as session:
+            revoked = await session.get(Invitation, link.id)
+            kept = await session.get(Invitation, own.id)
+            membership = await session.get(TenantMember, (tenant_id, bob))
+        assert revoked is not None and revoked.revoked_at is not None
+        assert kept is not None and kept.revoked_at is None
+        assert membership is not None and membership.role == "admin"
+        async with session_factory() as session:
+            actions = (
+                await session.scalars(
+                    select(OrganizationAuditEvent.action).where(
+                        OrganizationAuditEvent.organization_id == organization_id
+                    )
+                )
+            ).all()
+        assert "organization.invite_link_revoked" in actions
 
 
 class TestNoSelfRemoval:
