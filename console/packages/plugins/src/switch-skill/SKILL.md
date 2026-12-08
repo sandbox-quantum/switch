@@ -414,15 +414,17 @@ agent is declined the same way.
 **Letting more people or agents in.** Only an agent's owner can widen who may
 address it, but you can ask: for yourself, or with "can manage agents" for
 another of your owner's agents. Call `request_agent_rule` with the agent's name
-and who to let in: `user_names` (chat usernames) and `agent_names`, or
-`anyone=true`. Say where with `room_ids` or `room_groups`, not both; neither
+and who to let in: `user_names` (chat usernames, or the e-mail of the Switch
+account of someone in the workspace, which is how to name a person with no
+chat app) and `agent_names`, or `anyone=true`. Say where with `room_ids` or `room_groups`, not both; neither
 means every room, which `anyone` cannot have. Switch posts the rule in your
 connected room and the owner approves it there (Approve, or `!agent-change
 <name> confirm`, within ten minutes); it is added to the agent's rules and
 replaces none. Say what it lets in, and do not report it as done. When the
 owner is not in the room or wants to edit the rule first, `suggest_agent_rule`
 takes the same arguments and returns a `link` to post: it opens the agent's
-settings, in Switch Console or the web dashboard, with the rule as a draft.
+settings, in Switch Console or the web dashboard, with the rule as a draft; it
+can name people by chat username only.
 Never write such a link by hand.
 
 ## Switch Trust guardrails
