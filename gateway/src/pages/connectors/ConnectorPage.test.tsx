@@ -684,12 +684,12 @@ describe("a connector's page", () => {
     renderPage("github");
 
     const card = await screen.findByTestId("connector-agent-a1");
-    // Three repositories, the one not reached first, then the rest behind "+1 more".
-    // Each by its own name, the full name its title.
+    // Two repositories, the one not reached first, then the rest behind "+2 more".
+    // Each by its own name, the full name its title; the rest are named on hover.
     const chips = within(card).getByTestId("connector-agent-repos-a1");
-    expect(chips.textContent).toBe("goneprojectthird-one+1 more");
+    expect(chips.textContent).toBe("goneproject+2 more");
     expect(within(card).getByTitle("example-org/project")).toBeTruthy();
-    expect(within(card).getByTitle("example-org/fourth")).toBeTruthy();
+    expect(within(card).getByTitle("example-org/third-one, example-org/fourth")).toBeTruthy();
     expect(within(card).getByTestId("connector-agent-warning-a1").textContent).toContain("Partial GitHub access until fixed");
     expect((await screen.findByTestId("grants-fix-banner")).textContent).toBe(
       "builder needs its GitHub access fixedUse Fix access on each card below.",

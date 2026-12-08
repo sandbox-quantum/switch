@@ -24,7 +24,7 @@ import {
 } from "../../data/api";
 
 /** The repositories shown on a card before "+N more". */
-export const CHIPS_SHOWN = 3;
+export const CHIPS_SHOWN = 2;
 
 function repositoryLabel(repository: Pick<GrantRepository, "id" | "name">): string {
   return repository.name ?? `repository ${repository.id}`;
@@ -96,7 +96,7 @@ export function RepositoryChips({ names, missing }: { names: string[]; missing: 
       // start, which a cut full name would show and nothing else.
       label={shortName(name)}
       title={missing.has(name) ? `${name} (not reached now)` : name}
-      sx={{ maxWidth: 200 }}
+      sx={{ maxWidth: 170, minWidth: 0, flexShrink: 1 }}
     />
   );
   // Those not reached first, so a long list never hides them behind "+N more".
@@ -104,11 +104,13 @@ export function RepositoryChips({ names, missing }: { names: string[]; missing: 
   const more = names.length - CHIPS_SHOWN;
   return (
     <>
-      <Stack direction="row" spacing={0.5} useFlexGap sx={{ flexWrap: "wrap", mt: 0.5 }}>
+      {/* One row, always: every card the same height, the rest behind "+N more". */}
+      <Stack direction="row" spacing={0.5} useFlexGap sx={{ flexWrap: "nowrap", overflow: "hidden", mt: 0.5 }}>
         {ordered.slice(0, CHIPS_SHOWN).map(chip)}
         {more > 0 && (
           <Chip
             size="small"
+            sx={{ flexShrink: 0 }}
             label={`+${more} more`}
             title={ordered.slice(CHIPS_SHOWN).join(", ")}
             onClick={() => setAll(true)}

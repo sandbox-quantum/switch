@@ -934,8 +934,8 @@ version of their own to them without also giving them a release of their own.
   account or to choose repositories for this one. A replaced GitHub App is
   said in a warning under the page header, with how many agents reconnecting
   restores. Before, the only sign of another account was a notice that could
-  be closed. The GitHub App is named once, in its own row, and the first
-  three repositories on a card show, those not reached first.
+  be closed. The GitHub App is named once, in its own row. A card shows one row
+  of repositories, those not reached first, and the rest as "+N more".
 - **A GitHub token says which granted repositories it can't reach.** Its
   answer names each one with why, and the session tells the agent that a
   repository git or gh reached for is in its grant but can't be reached
