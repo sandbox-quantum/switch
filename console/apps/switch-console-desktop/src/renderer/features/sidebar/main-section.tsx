@@ -2,7 +2,11 @@ import { RoomRow } from '@switch-console/chat-ui/components/chat-row';
 import { MessagingAppBanner } from '@switch-console/chat-ui/components/messaging-app-banner';
 import { NewRoomRow } from '@switch-console/chat-ui/components/new-room-row';
 import { expectedBuddyName } from '@switch-console/chat-ui/model/buddy';
-import { inAppRooms } from '@switch-console/chat-ui/model/room-apps';
+import {
+  IN_APP_ROOMS_COUNT_TITLE,
+  inAppRooms,
+  NO_IN_APP_ROOMS,
+} from '@switch-console/chat-ui/model/room-apps';
 import {
   byActivity,
   holdingOpenRoom,
@@ -85,7 +89,12 @@ export const SidebarMainSection = observer(function SidebarMainSection() {
           ariaLabel="Show agents or rooms"
           quiet
         />
-        <span className="text-[11.5px] text-[var(--fg-passive)] tabular-nums">{count}</span>
+        <span
+          className="text-[11.5px] text-[var(--fg-passive)] tabular-nums"
+          title={tab === 'rooms' ? IN_APP_ROOMS_COUNT_TITLE : undefined}
+        >
+          {count}
+        </span>
       </div>
       {tab === 'agents' ? (
         <>
@@ -194,7 +203,7 @@ const RoomList = observer(function RoomList({ rooms: listed }: { rooms: RemoteRo
       />
       <NewRoomRow onCreate={() => showCreateRoomModal({})} />
       {rooms.length === 0 && (
-        <p className="px-[9px] py-2 text-xs text-foreground-muted">No rooms here yet.</p>
+        <p className="px-[9px] py-2 text-xs text-foreground-muted">{NO_IN_APP_ROOMS}</p>
       )}
       {rooms.map((room) => (
         <RoomRow

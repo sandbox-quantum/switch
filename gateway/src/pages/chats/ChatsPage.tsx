@@ -32,7 +32,11 @@ import {
   isConsoleDirectChatSummary,
   isConsoleGroupChatSummary,
 } from "@switch-console/chat-ui/model/agent-conversations";
-import { inAppRooms } from "@switch-console/chat-ui/model/room-apps";
+import {
+  IN_APP_ROOMS_COUNT_TITLE,
+  inAppRooms,
+  NO_IN_APP_ROOMS,
+} from "@switch-console/chat-ui/model/room-apps";
 import {
   byActivity,
   holdingOpenRoom,
@@ -398,7 +402,7 @@ const RoomList = observer(function RoomList({
       <NewRoomRow onCreate={() => setCreating(true)} />
       <NewRoomDialog open={creating} onClose={() => setCreating(false)} />
       {rooms.length === 0 && (
-        <p className="px-[9px] py-2 text-xs text-foreground-muted">No rooms here yet.</p>
+        <p className="px-[9px] py-2 text-xs text-foreground-muted">{NO_IN_APP_ROOMS}</p>
       )}
       {rooms.map((room) => (
         <RoomRow
@@ -1136,7 +1140,12 @@ const Chats = observer(function Chats() {
             ariaLabel="Show agents or rooms"
             quiet
           />
-          <span className="text-[11.5px] text-foreground-passive tabular-nums">{listedCount}</span>
+          <span
+            className="text-[11.5px] text-foreground-passive tabular-nums"
+            title={tab === "rooms" ? IN_APP_ROOMS_COUNT_TITLE : undefined}
+          >
+            {listedCount}
+          </span>
         </div>
         {tab === "agents"
           ? agents.data && (
