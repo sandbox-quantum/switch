@@ -45,6 +45,10 @@ export interface Instruction {
   items: string[];
   /** Fields to fill in at the vendor, as one table: a value to copy, or the values to pick. */
   fields: SetupField[];
+  /** The step as an action, shown above its text; absent where the text says it all. */
+  title?: string;
+  /** Said after the step's link and values: what to do once they are in, or a limit to know. */
+  after?: string;
 }
 
 export interface SetupField {
@@ -294,17 +298,36 @@ export function readsAllOfDrive(app: Pick<ConnectorApp, "scopes">): boolean {
   );
 }
 
-/** Said beside choosing Internal: Google offers it only to a project in a Workspace organization. */
-export const INTERNAL_NEEDS_ORGANIZATION =
-  "Google offers Internal only when the project belongs to your Google Workspace organization. If it's greyed out, create the project under your organization, or choose External.";
-
-export function audienceText(audience: Audience, allOfDrive: boolean): string {
+/** Google's Audience step: Internal, or External with test users until Google verifies the app. */
+export function audienceStep(audience: Audience, allOfDrive: boolean): Instruction {
+  const link = { label: "Open Audience", href: `${GOOGLE_CLOUD}/auth/audience` };
   if (audience === "internal")
-    return `Under Audience, choose Internal. Only people in your Google organization can connect, and Google doesn't need to review the app. ${INTERNAL_NEEDS_ORGANIZATION}`;
+    return {
+      title: "Set the audience",
+      text: "Select Internal. Google verification is not required for internal apps.",
+      after: "Internal is only available for projects within a Google organization.",
+      copy: [],
+      link,
+      items: [],
+      fields: [],
+    };
   const review = allOfDrive
     ? " Because Switch reads all of Drive, Google's review includes a security assessment renewed every year."
-    : " To let anyone else connect, publish the app and ask Google to verify it.";
-  return `Under Audience, choose External, and add the people who will try it as test users. Until Google verifies the app, only test users can connect, they see a warning that Google hasn't verified it, and they must reconnect every 7 days.${review}`;
+    : " To let anyone connect, publish the app and submit it for Google's verification.";
+  return {
+    title: "Set the audience",
+    text: "Select External, and add the people who will try it as test users.",
+    after: `Until Google verifies the app, only test users can connect, they see a warning that it is unverified, and they reconnect every 7 days.${review}`,
+    copy: [],
+    link,
+    items: [],
+    fields: [],
+  };
+}
+
+/** Step 1's heading: what is made at the vendor. */
+export function createStepTitle(app: Pick<ConnectorApp, "slug" | "name" | "kind">): string {
+  return app.slug === GOOGLE ? "Create an OAuth app" : `Create the app at ${vendorName(app)}`;
 }
 
 const GOOGLE_CLOUD = "https://console.cloud.google.com";
@@ -545,40 +568,49 @@ export function setupInstructions(
   if (app.slug === GOOGLE)
     return [
       {
-        text: "In Google Cloud, create a project for Switch, or pick an existing one. To offer it only to your organization, choose your organization under Location.",
+        title: "Select a Google Cloud project",
+        text:
+          audience === "internal"
+            ? "Create or select a project under your organization."
+            : "Create or select a project.",
         copy: [],
-        link: { label: "Create a project", href: `${GOOGLE_CLOUD}/projectcreate` },
-        items: [], fields: [],
+        link: { label: "Open Google Cloud", href: `${GOOGLE_CLOUD}/home/dashboard` },
+        items: [],
+        fields: [],
       },
       {
-        text: "In Google Auth Platform, under Branding, enter an app name people will recognise and a support email.",
+        title: "Configure branding",
+        text: "Enter an app name and support email.",
         copy: [],
         link: { label: "Open Branding", href: `${GOOGLE_CLOUD}/auth/branding` },
-        items: [], fields: [],
+        items: [],
+        fields: [],
       },
+      audienceStep(audience, readsAllOfDrive(app)),
       {
-        text: audienceText(audience, readsAllOfDrive(app)),
-        copy: [],
-        link: { label: "Open Audience", href: `${GOOGLE_CLOUD}/auth/audience` },
-        items: [], fields: [],
-      },
-      {
-        text: "Under Clients, create a client of type Web application.",
+        title: "Create an OAuth client",
+        text: "Select Web application as the application type.",
         copy: [],
         link: { label: "Open Clients", href: `${GOOGLE_CLOUD}/auth/clients` },
-        items: [], fields: [],
+        items: [],
+        fields: [],
       },
       {
-        text: "Add this under Authorized redirect URIs, create the client, and copy its Client ID and Client secret:",
+        title: "Add the redirect URI",
+        text: "Paste this under Authorized redirect URIs.",
+        after: "Create the client and save its Client ID and Client secret.",
         copy: present(redirect),
         link: null,
-        items: [], fields: [],
+        items: [],
+        fields: [],
       },
       {
+        title: "Enable the APIs",
         text: "Enable the Google Drive, Docs, Sheets, Slides and Calendar APIs for the project.",
         copy: [],
         link: { label: "Open the API Library", href: `${GOOGLE_CLOUD}/apis/library` },
-        items: [], fields: [],
+        items: [],
+        fields: [],
       },
     ];
   const steps = [

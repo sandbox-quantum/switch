@@ -42,7 +42,7 @@ import {
   setupInstructions,
   offersOneClick,
   switchWarning,
-  vendorName,
+  createStepTitle,
 } from "./connectorApps";
 import { GitHubOneClick } from "./GitHubManifest";
 import { useConnectorAppScope } from "./scope";
@@ -338,12 +338,12 @@ export default function SetupDialog({
           {step === 1 && (
             <>
               <Typography variant="subtitle1">
-                Step 1 of 3 · Create the app at {vendorName(app)}
+                Step 1 of 3 · {createStepTitle(app)}
               </Typography>
               {asksWhoConnects(app) && (
                 <Box>
                   <Typography variant="body1" fontWeight={600}>
-                    Who will connect?
+                    Who can connect?
                   </Typography>
                   <RadioGroup
                     value={audience}
@@ -352,7 +352,7 @@ export default function SetupDialog({
                     <FormControlLabel
                       value="internal"
                       control={<Radio size="small" />}
-                      label="Only people in your Google organization (recommended)"
+                      label="Your Google organization (recommended)"
                     />
                     <FormControlLabel
                       value="external"
@@ -375,9 +375,14 @@ export default function SetupDialog({
               <Box component="ol" sx={{ pl: 2.5, m: 0 }}>
                 {setupInstructions(app, audience, publicUrl, orgAddress).map((instruction) => (
                   <Box component="li" key={instruction.text} sx={{ mb: 1.5 }}>
-                    <Typography variant="body1">
+                    {instruction.title && (
+                      <Typography variant="body1" fontWeight={600}>
+                        {instruction.title}
+                      </Typography>
+                    )}
+                    <Typography variant={instruction.title ? "body2" : "body1"}>
                       {instruction.text}
-                      {instruction.link && (
+                      {instruction.link && !instruction.title && (
                         <>
                           {" "}
                           <Link href={instruction.link.href} target="_blank" rel="noreferrer">
@@ -386,6 +391,17 @@ export default function SetupDialog({
                         </>
                       )}
                     </Typography>
+                    {instruction.link && instruction.title && (
+                      <Link
+                        href={instruction.link.href}
+                        target="_blank"
+                        rel="noreferrer"
+                        variant="body2"
+                        sx={{ display: "inline-block", mt: 0.25 }}
+                      >
+                        {instruction.link.label}
+                      </Link>
+                    )}
                     {instruction.items.length > 0 && (
                       <Box component="ul" sx={{ pl: 2.5, my: 0.5 }}>
                         {instruction.items.map((item) => (
@@ -404,6 +420,11 @@ export default function SetupDialog({
                       <Copyable key={value} value={value} />
                     ))}
                     {instruction.fields.length > 0 && <SetupFields fields={instruction.fields} />}
+                    {instruction.after && (
+                      <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
+                        {instruction.after}
+                      </Typography>
+                    )}
                   </Box>
                 ))}
               </Box>

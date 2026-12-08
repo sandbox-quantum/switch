@@ -32,6 +32,7 @@ import {
   asksForOrgAddress,
   asksWhoConnects,
   confirmBeforeCheck,
+  createStepTitle,
   menuLabel,
   moveChecklist,
   offersOneClick,
@@ -266,7 +267,7 @@ export function ConnectorAppSetupDialog({
   const index = steps.indexOf(step);
   const stepName = {
     warning: 'Before you switch',
-    create: `Create the app at ${vendor}`,
+    create: createStepTitle(app),
     values: 'Paste its values',
   }[step];
 
@@ -342,7 +343,7 @@ export function ConnectorAppSetupDialog({
           <>
             {asksWhoConnects(app) && (
               <fieldset className="space-y-2">
-                <legend className="mb-2 text-sm font-medium">Who will connect?</legend>
+                <legend className="mb-2 text-sm font-medium">Who can connect?</legend>
                 <RadioGroup
                   value={audience}
                   onValueChange={(value) => setAudience(value as Audience)}
@@ -350,7 +351,7 @@ export function ConnectorAppSetupDialog({
                 >
                   <label className="flex items-center gap-2 text-sm">
                     <RadioGroupItem value="internal" />
-                    Only people in your Google organization (recommended)
+                    Your Google organization (recommended)
                   </label>
                   <label className="flex items-center gap-2 text-sm">
                     <RadioGroupItem value="external" />
@@ -381,11 +382,16 @@ export function ConnectorAppSetupDialog({
             <ol className="list-decimal space-y-3 pl-5 text-sm">
               {setupInstructions(app, audience, publicUrl, orgAddress).map((instruction) => (
                 <li key={instruction.text}>
-                  {instruction.text}
+                  {instruction.title && <p className="font-medium">{instruction.title}</p>}
+                  {instruction.title ? (
+                    <p className="text-foreground-muted">{instruction.text}</p>
+                  ) : (
+                    instruction.text
+                  )}
                   {instruction.link && (
                     <button
                       type="button"
-                      className="ml-1 inline-flex items-center gap-1 text-foreground underline underline-offset-2"
+                      className={`${instruction.title ? 'mt-0.5 flex' : 'ml-1 inline-flex'} items-center gap-1 text-foreground underline underline-offset-2`}
                       onClick={() =>
                         void openExternalUrl(
                           instruction.link!.href,
@@ -408,6 +414,9 @@ export function ConnectorAppSetupDialog({
                     <Copyable key={value} value={value} />
                   ))}
                   {instruction.fields.length > 0 && <SetupFields fields={instruction.fields} />}
+                  {instruction.after && (
+                    <p className="mt-1 text-xs text-foreground-muted">{instruction.after}</p>
+                  )}
                 </li>
               ))}
             </ol>

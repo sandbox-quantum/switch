@@ -187,10 +187,10 @@ describe("ConnectorAppsPage", () => {
     });
     render(<ConnectorAppsPage />);
     fireEvent.click(await screen.findByRole("button", { name: "Set up Google Workspace" }));
-    expect(screen.getByText(/Under Audience, choose Internal/)).toBeTruthy();
+    expect(screen.getByText(/Select Internal\. Google verification/)).toBeTruthy();
     fireEvent.click(screen.getByLabelText("Anyone with a Google account"));
-    expect(screen.getByText(/Under Audience, choose External/)).toBeTruthy();
-    expect(screen.queryByText(/Under Audience, choose Internal/)).toBeNull();
+    expect(screen.getByText(/Select External, and add/)).toBeTruthy();
+    expect(screen.queryByText(/Select Internal\. Google verification/)).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Next" }));
 
     const secret = screen.getByLabelText("Client secret") as HTMLInputElement;
