@@ -4,7 +4,8 @@ import { type RoomDetail, setRoomGroup } from "../../data/api";
 import { useRoomGroups } from "../../data/hooks";
 import { buildGroupIndex, effectiveColor, flattenTree } from "./groupTree";
 
-/** The room's group. A workspace admin puts the room in any group; anyone
+/** The room's group. A workspace admin puts any room they can see in a group,
+ * or takes it out, whether or not they may change the room otherwise; anyone
  * else who can write to the room sees its group and may take it out. */
 export default function RoomGroupSection({
   room,
@@ -14,7 +15,8 @@ export default function RoomGroupSection({
 }: {
   room: RoomDetail;
   canWrite: boolean;
-  /** May put the room in a group: a workspace admin. Anyone who can write may take it out. */
+  /** May put the room in a group, or take it out: a workspace admin, who
+   * sees this room. Anyone who can write may take it out too. */
   canFile: boolean;
   onChanged: () => void;
 }) {
@@ -76,7 +78,7 @@ export default function RoomGroupSection({
             label="Group"
             value={room.group_id ?? ""}
             onChange={(e) => handleChange(e.target.value)}
-            disabled={saving || !canWrite}
+            disabled={saving}
             sx={{ width: 320 }}
             helperText="Groups organise rooms in the list and colour them in the graph."
           >
@@ -91,7 +93,7 @@ export default function RoomGroupSection({
         ) : (
           <>
             <Typography variant="body2">{currentName}</Typography>
-            {room.group_id && canWrite && (
+            {room.group_id && (canWrite || canFile) && (
               <Button size="small" disabled={saving} onClick={() => handleChange("")}>
                 Remove from group
               </Button>

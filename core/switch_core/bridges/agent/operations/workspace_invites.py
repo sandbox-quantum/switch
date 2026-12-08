@@ -6,11 +6,16 @@ Invite people make (`gateway/tenants.py`'s `mint_invitation`), so it is listed,
 and revoked, in the same places, and hands back the link.
 
 The agent acts as its owner, and only as far as its owner may: their workspace
-role has to let them invite people (a workspace admin). An agent that people
-other than its owner may address is refused outright, whoever its owner is:
-otherwise anyone who can message it could have it hand out a way into the
-workspace. So is one that takes requests from its owner's agents while one of
-those takes requests from anyone: that one could pass a stranger's request on.
+role has to let them invite people (a workspace admin). The request has to be
+its owner's own: every message the agent's turns under way answer
+(`session_activity_items`; the calling session's, or every one in the
+calling room for an agent its controller runs) sent by the owner in person. Otherwise anyone who
+can message the agent could have it hand out a way into the workspace. When
+that can't be told (a host that names no session, a turn not reported yet,
+one no message started), the agent is held to the narrower rule instead: it
+is refused if people other than its owner may address it, or if it takes
+requests from its owner's agents while one of those takes requests from
+anyone, which could pass a stranger's request on.
 
 It invites Members only. Making an admin is left to a person in the
 dashboard or Console, where they see what they are granting.
@@ -27,28 +32,42 @@ anything on a server nobody else can reach.
 from __future__ import annotations
 
 import ipaddress
+from datetime import timedelta
 from typing import Any
 from urllib.parse import urlsplit
 
 from fastapi import HTTPException
 from pydantic import TypeAdapter, ValidationError
+from sqlalchemy import func, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from switch_core.addressing import parse_policy
 from switch_core.agent_exposure import others_can_address
 from switch_core.authz import ORGANIZATION_ADMIN_ROLE
-from switch_core.bridges.agent.operations.context import get_agent_id, get_protocol
+from switch_core.bridges.agent.operations.context import (
+    caller_session,
+    get_agent_id,
+    get_protocol,
+)
 from switch_core.bridges.agent.operations.registry import operation
 from switch_core.bridges.agent.registration_bootstrap import acting_owner_id
 from switch_core.db.models import (
     Agent,
+    AgentSessionActivityItem,
+    Message,
     Organization,
     Tenant,
     User,
     require_tenant_id,
 )
 from switch_core.db.session_scope import tenant_session
+from switch_core.db.stores.agent_store import AgentStore
+from switch_core.db.stores.client_store import ClientStore
+from switch_core.db.stores.external_user_store import ExternalUserStore
 from switch_core.db.stores.invitation_store import InvitationStore
+from switch_core.db.stores.room_role_store import RoomRoleStore
+from switch_core.db.stores.room_store import RoomStore
+from switch_core.delivery.addressing import AddressingResolver
 from switch_core.gateway.invite_mail import invite_link
 from switch_core.gateway.organization_invite_links import (
     allowed_domains as organization_link_domains,
@@ -72,6 +91,12 @@ from switch_core.platform_access import administers_on_record
 MAX_EXPIRES_IN_DAYS = 365
 
 _INVITATIONS = InvitationStore()
+
+#: A turn still under way: the one a tool call is made from.
+_TURN_UNDER_WAY = ("queued", "running")
+#: A turn its host left under way this long unchanged is not one a call is
+#: made from: the host died mid-turn.
+TURN_STALE = timedelta(minutes=30)
 
 
 class InvitationLimitReached(Exception):
@@ -100,9 +125,12 @@ async def invite_to_workspace(
     people make: it is listed, and revoked, there.
 
     Only for an owner who may invite people (a workspace admin: see
-    `get_my_context`'s `person.workspace_admin`), and only for an agent that
-    nobody but its owner and their agents may address, where none of those
-    agents takes requests from anyone else either.
+    `get_my_context`'s `person.workspace_admin`), and only when your owner
+    asked for it themselves: every message you are answering in this turn
+    is theirs. Asked by anyone else, it is refused, even if your owner lets
+    them talk to you. Where Switch can't tell who asked, it is allowed only
+    for an agent that nobody but its owner and their agents may address,
+    where none of those agents takes requests from anyone else either.
 
     Where the workspace's organization keeps its members in its directory,
     only an Org Admin's agent may invite, and only with a link (at most 50
@@ -206,15 +234,29 @@ async def invite_to_workspace(
             raise PermissionError(
                 f"Agent {agent.name} has no owner to invite people for."
             )
-        if await others_can_address(session, agent):
+        asker = await _turn_asker(session, agent, owner.id)
+        if asker == "someone else":
+            raise PermissionError(
+                f"Only {owner.name}, who owns {agent.name}, can have it invite "
+                "people to the workspace, and this request isn't only theirs: "
+                "someone else's message is part of it. Ask them to ask for the "
+                "invitation themselves, or to invite people from Switch "
+                "Console's Invite people."
+            )
+        if asker == "unknown" and await others_can_address(session, agent):
             raise PermissionError(
                 f"Agent {agent.name} takes requests from people other than its "
-                "owner, so it may not invite people to the workspace: anyone "
-                "who can message it could hand out a way in. Its owner can "
-                "invite people from Switch Console's Invite people, or make "
-                "the agent answer only them."
+                "owner, and Switch couldn't confirm this request is its "
+                "owner's, so it may not invite people to the workspace: anyone "
+                "who can message it could hand out a way in. Its owner can ask "
+                "again in a new message, invite people from Switch Console's "
+                "Invite people, or make the agent answer only them."
             )
-        relay = await _open_agent_it_answers(protocol, session, agent)
+        relay = (
+            await _open_agent_it_answers(protocol, session, agent)
+            if asker == "unknown"
+            else None
+        )
         if relay is not None:
             raise PermissionError(
                 f"Agent {agent.name} takes requests from its owner's other "
@@ -342,6 +384,86 @@ async def invite_to_workspace(
         "link_opens_only_here": _only_here(dashboard),
         "allowed_domains": None,
     }
+
+
+async def _turn_asker(session: AsyncSession, agent: Agent, owner_id: str) -> str:
+    """Who asked for this call, from the agent's turns under way that it can
+    come from: the calling session's, or, for an agent its controller runs
+    (which keeps its sessions to itself), every one in the room the call
+    names. "owner" when every message those turns answer (the ones that
+    started them, and any sent into them since) is the owner's own, "someone
+    else" when any is not, "unknown" when that can't be told: no session or
+    room named, no turn reported for it yet, or one no message started.
+
+    A turn left under way for `TURN_STALE` is a host that died mid-turn
+    (`session_activity`'s orphan sweep ends it), not one this call is from."""
+    caller = caller_session()
+    if caller is None:
+        return "unknown"
+    rows = AgentSessionActivityItem
+    tenant_id = require_tenant_id()
+    if caller.placed_by_controller:
+        if caller.room_id is None:
+            return "unknown"
+        scope = rows.room_id == caller.room_id
+    else:
+        scope = rows.session_id == caller.id
+    turns = (
+        await session.execute(
+            select(rows.session_id, rows.turn_id).where(
+                rows.tenant_id == tenant_id,
+                rows.agent_id == agent.id,
+                rows.kind == "turn",
+                rows.status.in_(_TURN_UNDER_WAY),
+                rows.updated_at > func.now() - TURN_STALE,
+                scope,
+            )
+        )
+    ).all()
+    if not turns:
+        return "unknown"
+    message_ids = set(
+        await session.scalars(
+            select(rows.message_id).where(
+                rows.tenant_id == tenant_id,
+                rows.agent_id == agent.id,
+                tuple_(rows.session_id, rows.turn_id).in_(
+                    [(session_id, turn_id) for session_id, turn_id in turns]
+                ),
+                rows.kind.in_(("turn", "user-message")),
+                rows.message_id.is_not(None),
+            )
+        )
+    )
+    if not message_ids:
+        return "unknown"
+    messages = (
+        await session.execute(
+            select(Message.sender_id, Message.content).where(
+                Message.transport_event_id.in_(message_ids)
+            )
+        )
+    ).all()
+    if len(messages) != len(message_ids):
+        return "unknown"
+    resolver = AddressingResolver(
+        room_store=RoomStore(),
+        room_role_store=RoomRoleStore(),
+        client_store=ClientStore(),
+        agent_store=AgentStore(),
+        external_user_store=ExternalUserStore(),
+        live_connection_ids=set,
+    )
+    for sender_id, content in messages:
+        principal = await resolver.resolve_sender(session, sender_id, content)
+        if principal is None:
+            return "someone else"
+        if principal.kind == "platform":
+            if principal.on_behalf_of != owner_id:
+                return "someone else"
+        elif principal.kind == "agent" or principal.user_ids != [owner_id]:
+            return "someone else"
+    return "owner"
 
 
 async def _open_agent_it_answers(

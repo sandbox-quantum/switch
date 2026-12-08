@@ -46,13 +46,17 @@ from switch_core.transport import RoomRef
 
 
 async def _user(
-    session_factory: async_sessionmaker[AsyncSession], name: str, role: str
+    session_factory: async_sessionmaker[AsyncSession],
+    name: str,
+    role: str,
+    *,
+    operator: bool = False,
 ) -> str:
     async with session_factory() as session:
         user = User(
             name=name,
             email=f"{name}-{uuid.uuid4().hex[:6]}@example.invalid",
-            role="user",
+            role="admin" if operator else "user",
         )
         session.add(user)
         await session.flush()
@@ -229,13 +233,21 @@ class TestRoomSettings:
 
         assert await world.follow_ups(as_=[owner], choice="off") is False
 
-    async def test_a_workspace_admin_changes_them(
+    async def test_the_operator_changes_them(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        world, _ = await _world(session_factory)
+        operator = await _user(session_factory, "operator", "member", operator=True)
+
+        assert await world.follow_ups(as_=[operator], choice="off") is False
+
+    async def test_a_workspace_admin_is_refused_as_anyone_in_the_room(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
         world, _ = await _world(session_factory)
         admin = await _user(session_factory, "admin", "admin")
 
-        assert await world.follow_ups(as_=[admin], choice="off") is False
+        assert await world.follow_ups(as_=[admin], choice="off") is True
 
     async def test_someone_else_in_the_room_is_refused(
         self, session_factory: async_sessionmaker[AsyncSession]
@@ -245,7 +257,7 @@ class TestRoomSettings:
 
         assert await world.follow_ups(as_=[member], choice="off") is True
         assert world.posted[-1] == (
-            "Only the room's owner, a room admin or a workspace admin can change "
+            "Only the room's owner or a room admin can change "
             "this room's settings. Nothing was changed."
         )
 
@@ -329,7 +341,7 @@ class TestRoomAdmins:
         )
 
         assert reply == (
-            "Only the room's owner or a workspace admin can choose this room's "
+            "Only the room's owner can choose this room's "
             "room admins. Nothing was changed."
         )
         assert await world.admins() == []

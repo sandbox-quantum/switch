@@ -31,6 +31,7 @@ import {
 import {
   getActiveWorkspaceId,
   listWorkspacesForServer,
+  moveOffWorkspaceLeft,
   requireWorkspaceForServer,
 } from '@main/core/workspaces/workspaces-store';
 import { events } from '@main/lib/events';
@@ -42,6 +43,9 @@ import type {
   SaveConnectorAppResult,
 } from '@shared/core/switch-servers/connector-apps';
 import type {
+  LeaveOrganizationPreviewResult,
+  LeftOrganization,
+  MyOrganizations,
   OnboardingState,
   OrganizationsWithoutWorkspace,
   TeamSurveyAnswers,
@@ -164,6 +168,8 @@ import {
   fetchLicenseStep,
   fetchOnboardingSteps,
   fetchTeamSurveyStep,
+  fetchLeavePreview,
+  fetchMyOrganizations,
   fetchOrganizationsWithoutWorkspace,
   leaveOrganization,
 } from './gateway-client';
@@ -277,6 +283,25 @@ async function adoptWorkspaces(server: SwitchServer): Promise<void> {
     await reconcileServerWorkspaces(server.id);
   } catch (error) {
     log.warn('workspaces: signed in, but could not read the account’s workspaces', {
+      server: server.id,
+      error: String(error),
+    });
+  }
+}
+
+/**
+ * Match the server's workspaces again after the account left an organization,
+ * so the rows it no longer holds read as left and the window moves off them.
+ * Logged rather than raised: the leave itself succeeded, and reporting it as a
+ * failure would offer to leave again an organization already left. The next
+ * reconcile, at sign-in or launch, catches up.
+ */
+async function followMembershipChange(server: SwitchServer): Promise<void> {
+  try {
+    await reconcileServerWorkspaces(server.id);
+    await moveOffWorkspaceLeft();
+  } catch (error) {
+    log.warn('workspaces: left an organization, but could not read the account’s workspaces', {
       server: server.id,
       error: String(error),
     });
@@ -957,12 +982,42 @@ export const switchServersController = createRPCController({
     fetchOrganizationsWithoutWorkspace(await requireReachableServer(serverId)),
 
   /**
-   * Leave one of the organizations `listOrganizationsWithoutWorkspace`
-   * answered. Only ever on the person's own press: its admins have to invite
-   * them back.
+   * The organizations the signed-in account belongs to on a server, as
+   * Settings → Account lists them, each with Leave.
    */
-  leaveOrganization: async (params: { serverId: string; organizationId: string }): Promise<void> =>
-    leaveOrganization(await requireReachableServer(params.serverId), params.organizationId),
+  listMyOrganizations: async (serverId: string): Promise<MyOrganizations> =>
+    fetchMyOrganizations(await requireReachableServer(serverId)),
+
+  /**
+   * What leaving an organization would do, as the server answers it, for the
+   * Leave dialog to show before anything changes.
+   */
+  leavePreview: async (params: {
+    serverId: string;
+    organizationId: string;
+  }): Promise<LeaveOrganizationPreviewResult> =>
+    fetchLeavePreview(await requireReachableServer(params.serverId), params.organizationId),
+
+  /**
+   * Leave an organization, from Settings → Account or from the first-run list
+   * of organizations without a workspace. Only ever on the person's own press:
+   * its admins have to invite them back. `deleteOwned` is the person's
+   * confirmation that what the preview listed for deletion goes.
+   *
+   * The server's workspaces are matched again afterwards, so the rows of the
+   * organization's workspaces read as left and the window moves to a
+   * workspace still open to the account, as after any membership change.
+   */
+  leaveOrganization: async (params: {
+    serverId: string;
+    organizationId: string;
+    deleteOwned: boolean;
+  }): Promise<LeftOrganization> => {
+    const server = await requireReachableServer(params.serverId);
+    const left = await leaveOrganization(server, params.organizationId, params.deleteOwned);
+    await followMembershipChange(server);
+    return left;
+  },
 
   /**
    * Accept an invitation addressed to the signed-in account, and return the

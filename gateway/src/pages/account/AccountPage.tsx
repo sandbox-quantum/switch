@@ -18,7 +18,7 @@ import { type Me, changeMyName, fetchAuthConfig, fetchMe } from "../../data/api"
 import ChangePasswordDialog from "../../layout/ChangePasswordDialog";
 import { tokenVar } from "../../theme/tokens";
 import DeleteAccountDialog from "./DeleteAccountDialog";
-import OrganizationsWithoutWorkspace from "./OrganizationsWithoutWorkspace";
+import YourOrganizations from "./YourOrganizations";
 
 // What `PATCH /auth/me` accepts.
 const NAME_MAX = 255;
@@ -63,7 +63,7 @@ export default function AccountPage() {
 }
 
 function AccountSections({ me, onRenamed }: { me: Me; onRenamed: (me: Me) => void }) {
-  const { logout, logoutEverywhere, recheck } = useAuth();
+  const { logout, recheck } = useAuth();
   const [passwordOpen, setPasswordOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState<"delete" | "reset" | null>(null);
   const [testServer, setTestServer] = useState(false);
@@ -74,9 +74,8 @@ function AccountSections({ me, onRenamed }: { me: Me; onRenamed: (me: Me) => voi
     );
   }, []);
   const [notice, setNotice] = useState<string | null>(null);
-  // Which sign-out is under way. Both buttons wait for it: a sign-out that
-  // fails says so here, and this browser stays signed in.
-  const [signingOut, setSigningOut] = useState<"here" | "everywhere" | null>(null);
+  // A sign-out that fails says so here, and this browser stays signed in.
+  const [signingOut, setSigningOut] = useState(false);
   const [signOutError, setSignOutError] = useState<string | null>(null);
 
   // The session is read again for everywhere else the name shows.
@@ -88,15 +87,14 @@ function AccountSections({ me, onRenamed }: { me: Me; onRenamed: (me: Me) => voi
   };
 
   // A sign-out that works leaves the page, so only a failure comes back here.
-  const signOut = async (which: "here" | "everywhere") => {
-    setSigningOut(which);
+  const signOut = async () => {
+    setSigningOut(true);
     setSignOutError(null);
     try {
-      await (which === "here" ? logout() : logoutEverywhere());
+      await logout();
     } catch (err) {
-      const what = which === "here" ? "Couldn't sign out" : "Couldn't sign out of every device";
-      setSignOutError(`${what}: ${err instanceof Error ? err.message : String(err)}`);
-      setSigningOut(null);
+      setSignOutError(`Couldn't sign out: ${err instanceof Error ? err.message : String(err)}`);
+      setSigningOut(false);
     }
   };
 
@@ -117,7 +115,7 @@ function AccountSections({ me, onRenamed }: { me: Me; onRenamed: (me: Me) => voi
       </Stack>
 
       <Stack spacing={2} sx={{ mt: 4 }}>
-        <OrganizationsWithoutWorkspace />
+        <YourOrganizations />
         {/* An account made through single sign-on has no password here. */}
         {me.has_password && (
           <AccountCard
@@ -136,23 +134,14 @@ function AccountSections({ me, onRenamed }: { me: Me; onRenamed: (me: Me) => voi
         )}
         <AccountCard
           title="Sign out"
-          description="Ends this browser session, or every session you have open. Your agents keep running."
+          description="Ends this browser session. Your agents keep running."
           error={signOutError}
         >
           <Button
-            variant="text"
-            onClick={() => void signOut("everywhere")}
-            disabled={signingOut !== null}
-            loading={signingOut === "everywhere"}
-          >
-            Sign out of all devices
-          </Button>
-          <Button
             variant="outlined"
             startIcon={<LogOut size="1em" />}
-            onClick={() => void signOut("here")}
-            disabled={signingOut !== null}
-            loading={signingOut === "here"}
+            onClick={() => void signOut()}
+            loading={signingOut}
           >
             Sign out
           </Button>

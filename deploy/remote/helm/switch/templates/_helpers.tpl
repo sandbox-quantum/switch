@@ -960,6 +960,10 @@ nothing on an AuthKit sign-in's button: shown as the dashboard's own default. */
 - name: SERVICE_ACCESS_PROFILES
   value: {{ toJson . | quote }}
 {{- end }}
+{{- with .Values.switchCore.serviceAppsInReview }}
+- name: SERVICE_APPS_IN_REVIEW
+  value: {{ toJson . | quote }}
+{{- end }}
 {{- with .Values.switchCore.serviceSignInRedirect }}
 - name: SERVICE_SIGN_IN_REDIRECT
   value: {{ toJson . | quote }}

@@ -195,11 +195,12 @@ async def require_user_may_invite(
     room: Room,
     targets: list[Agent],
     user_id: str,
-    is_admin: bool,
+    is_operator: bool,
 ) -> None:
     """Raise `InviteRefused` unless the Switch user may invite every one of
-    `targets` into `room`."""
-    if not is_admin and not await _takes_part(session, room_store, room.id, user_id):
+    `targets` into `room`. The operator counts as in every room; a workspace
+    admin is in the rooms they take part in, as anyone is."""
+    if not is_operator and not await _takes_part(session, room_store, room.id, user_id):
         raise InviteRefused(NOT_IN_ROOM_REFUSAL)
     for target in targets:
         if not await _user_may_address(
@@ -216,7 +217,7 @@ async def require_agent_may_invite(
     room: Room,
     targets: list[Agent],
     caller: Agent,
-    owner_is_admin: bool,
+    owner_is_operator: bool,
 ) -> None:
     """Raise `InviteRefused` unless `caller` may invite every one of
     `targets` into `room`.
@@ -226,7 +227,7 @@ async def require_agent_may_invite(
     owns keeps the reach it has always had in rooms it belongs to.
     """
     in_room = (
-        owner_is_admin
+        owner_is_operator
         or caller.id in await room_store.get_agent_ids(session, room.id)
         or await _takes_part(
             session, room_store, room.id, await acting_owner_id(session, caller)
@@ -299,7 +300,7 @@ async def invitable_agent_ids(
     *,
     agents: list[Agent],
     user_id: str,
-    is_admin: bool,
+    is_operator: bool,
     room: Room | None,
 ) -> list[str]:
     """Of `agents`, the ids the Switch user may invite: into `room`, less the
@@ -308,7 +309,7 @@ async def invitable_agent_ids(
     lists an agent the invite would refuse."""
     present: set[str] = set()
     if room is not None:
-        if not is_admin and not await _takes_part(
+        if not is_operator and not await _takes_part(
             session, room_store, room.id, user_id
         ):
             return []

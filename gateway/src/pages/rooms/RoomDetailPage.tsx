@@ -99,7 +99,7 @@ const OpenChatButton = lazy(() => import("../chats/OpenChatButton"));
 export default function RoomDetailPage() {
   const { roomId } = useParams<{ roomId: string }>();
   const navigate = useNavigate();
-  const { canAdminTenant, capabilities, session } = useAuth();
+  const { canAdminTenant, session } = useAuth();
   // Who is looking, to offer taking out their own agent and unlinking their
   // own resources: the server allows those by ownership alone.
   const viewerId = session?.user.id ?? null;
@@ -167,17 +167,7 @@ export default function RoomDetailPage() {
       </Stack>
 
       <Stack spacing={4}>
-        <RoomInfoSection
-          room={room}
-          viewer={{
-            id: viewerId,
-            administersOrganization: capabilities.administersOrganization,
-            isOperator: capabilities.isOperator,
-            adminMember:
-              session?.tenants.some((t) => t.id === session.tenant?.id && t.role === "admin") ??
-              false,
-          }}
-        />
+        <RoomInfoSection room={room} viewer={{ id: viewerId }} />
         <Divider />
         <RoomGroupSection
           room={room}
@@ -784,7 +774,7 @@ function EditableFieldsSection({
       />
       {canWrite && !canManage && (
         <Typography variant="caption" color="text.secondary">
-          Only the room's owner or a workspace admin can change who can see it.
+          Only the room's owner can change who can see it.
         </Typography>
       )}
       <Box>
@@ -804,10 +794,10 @@ function EditableFieldsSection({
 /** Who may change the settings, naming the owner as Switch Console does. */
 function settingsNotice(room: RoomDetail): string {
   if (room.owner_id === null) {
-    return "This room has no owner, so only its room admins and workspace admins can change these settings.";
+    return "This room has no owner, so only its room admins can change these settings.";
   }
   const owner = room.owner_name ?? "this room's owner";
-  return `Only ${owner}, a room admin or a workspace admin can change these settings.`;
+  return `Only ${owner} or a room admin can change these settings.`;
 }
 
 // ── Participants ─────────────────────────────────────────────────────────────

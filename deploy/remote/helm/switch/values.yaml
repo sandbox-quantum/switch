@@ -718,6 +718,14 @@ switchCore:
   # people must reconnect. An unknown service or profile stops switch-core at
   # startup. Empty: full scopes.
   serviceAccessProfiles: {}
+  # Services whose app this server registered is still waiting on the
+  # vendor's review (SERVICE_APPS_IN_REVIEW), e.g. ["google-workspace",
+  # "bigquery"]. Before someone signs in through this server's app, they are
+  # told the vendor will warn that it is unverified, and how to go on. Remove
+  # a service once the vendor passes its app. A name that is not a service
+  # signing in through an app the server registers is ignored, with a
+  # warning in switch-core's log. Empty: none.
+  serviceAppsInReview: []
   # Where a connector's sign-ins from Switch Console come back, for one that
   # can come back either way (SERVICE_SIGN_IN_REDIRECT), e.g.
   # {"atlassian": "core"}. Unset, it comes back the first way the service's

@@ -582,6 +582,15 @@ class SwitchConfig(BaseSettings):
     # ask for some scopes, e.g. {"google-workspace": "drive-file"}. Unknown
     # services or profiles stop the server.
     service_access_profiles: dict[str, str] = Field(default_factory=dict)
+    # Catalog services whose app this server registered at the vendor is
+    # still waiting on the vendor's review, as JSON: ["<slug>", ...]. Until the
+    # vendor passes it, its consent page warns that the app is unverified, so
+    # a person about to sign in through the server's app is told what they
+    # will see and how to go on. An organization's own app is never marked.
+    # Take a service out once the vendor passes the app. A malformed name
+    # stops the server; a service that does not sign in through an app the
+    # server registers is ignored with a warning.
+    service_apps_in_review: list[str] = Field(default_factory=list)
     # Where a service's sign-ins come back, for a catalog entry that lists more
     # than one way (Atlassian's, Datadog's), as JSON:
     # {"<slug>": "loopback" | "core"}.
@@ -2208,6 +2217,15 @@ class SwitchConfig(BaseSettings):
                 raise ValueError(
                     f"SERVICE_ACCESS_PROFILES names an invalid profile for {slug}: "
                     f"{profile!r}"
+                )
+        return self
+
+    @model_validator(mode="after")
+    def _validate_service_apps_in_review(self) -> "SwitchConfig":
+        for slug in self.service_apps_in_review:
+            if not _SERVICE_SLUG_RE.fullmatch(slug):
+                raise ValueError(
+                    f"SERVICE_APPS_IN_REVIEW names an invalid service: {slug!r}"
                 )
         return self
 

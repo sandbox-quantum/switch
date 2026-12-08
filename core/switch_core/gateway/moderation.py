@@ -10,11 +10,17 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from switch_core.db.models import User, require_tenant_id
-from switch_core.gateway.auth import require_tenant_admin
-from switch_core.gateway.dependencies import get_room_service, get_session_factory
+from switch_core.db.models import Room, User, require_tenant_id
+from switch_core.db.stores.room_store import readable_by
+from switch_core.gateway.auth import caller_principal, require_tenant_admin
+from switch_core.gateway.dependencies import (
+    get_room_service,
+    get_session,
+    get_session_factory,
+)
 from switch_core.room_moderation import (
     AccountRemoval,
     ModerationTargetNotFound,
@@ -39,7 +45,9 @@ class RemovePersonFromAllRoomsRequest(RemoveFromAllRoomsRequest):
 
 class RemovedRoom(BaseModel):
     id: str
-    name: str
+    # Null for a room the caller may not see: administering the workspace
+    # takes someone out of every room, and shows nobody a private one.
+    name: str | None
 
 
 class RemovedFromAllRooms(BaseModel):
@@ -70,9 +78,24 @@ def get_account_removal(
     )
 
 
-def _response(result: RemovedFromRooms) -> RemovedFromAllRooms:
+async def _response(
+    session: AsyncSession, user: User, result: RemovedFromRooms
+) -> RemovedFromAllRooms:
+    every = [ref.id for refs in (result.rooms, *result.agents.values()) for ref in refs]
+    # `require_tenant_admin` let them in.
+    readable = set(
+        await session.scalars(
+            select(Room.id).where(
+                Room.id.in_(every), readable_by(caller_principal(user, True))
+            )
+        )
+    )
+
     def rooms(refs: list[RoomRef]) -> list[RemovedRoom]:
-        return [RemovedRoom(id=ref.id, name=ref.name) for ref in refs]
+        return [
+            RemovedRoom(id=ref.id, name=ref.name if ref.id in readable else None)
+            for ref in refs
+        ]
 
     return RemovedFromAllRooms(
         target_type=result.target_type,
@@ -88,10 +111,12 @@ async def remove_agent_from_all_rooms(
     req: RemoveFromAllRoomsRequest,
     user: Annotated[User, Depends(require_tenant_admin)],
     removal: Annotated[AccountRemoval, Depends(get_account_removal)],
+    session: Annotated[AsyncSession, Depends(get_session)],
 ) -> RemovedFromAllRooms:
     """Take an agent of this workspace out of every room it is in. A
     workspace admin or the server's operator only; recorded in the audit log
-    as `member.removed_from_all_rooms`."""
+    as `member.removed_from_all_rooms`. A room the caller may not see is
+    answered by id alone."""
     try:
         result = await removal.remove_agent(
             require_tenant_id(),
@@ -102,7 +127,7 @@ async def remove_agent_from_all_rooms(
         )
     except ModerationTargetNotFound as error:
         raise HTTPException(status_code=404, detail=str(error)) from error
-    return _response(result)
+    return await _response(session, user, result)
 
 
 @router.post("/moderation/people/{user_id}/remove-from-all-rooms")
@@ -111,12 +136,14 @@ async def remove_person_from_all_rooms(
     req: RemovePersonFromAllRoomsRequest,
     user: Annotated[User, Depends(require_tenant_admin)],
     removal: Annotated[AccountRemoval, Depends(get_account_removal)],
+    session: Annotated[AsyncSession, Depends(get_session)],
 ) -> RemovedFromAllRooms:
     """Take a person out of every room of this workspace they are in through
     Switch Console, and with `include_agents` every agent they own too. Their
     accounts on messaging platforms follow the platform's channels and are
     left alone. A workspace admin or the server's operator only; recorded in
-    the audit log as `member.removed_from_all_rooms`."""
+    the audit log as `member.removed_from_all_rooms`. A room the caller may
+    not see is answered by id alone."""
     try:
         result = await removal.remove_person(
             require_tenant_id(),
@@ -128,4 +155,4 @@ async def remove_person_from_all_rooms(
         )
     except ModerationTargetNotFound as error:
         raise HTTPException(status_code=404, detail=str(error)) from error
-    return _response(result)
+    return await _response(session, user, result)

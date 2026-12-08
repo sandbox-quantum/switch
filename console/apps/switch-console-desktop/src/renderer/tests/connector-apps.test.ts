@@ -3,7 +3,8 @@ import {
   actionLabel,
   appDetails,
   attention,
-  audienceText,
+  audienceStep,
+  readsAllOfDrive,
   cardOrder,
   cardState,
   changeBlocked,
@@ -291,21 +292,46 @@ describe('wording', () => {
     expect(secretSummary(NONE)).toBeNull();
   });
 
-  it('changes only the instructions with who will connect', () => {
+  it('changes the project and audience steps with who can connect', () => {
     const internal = setupInstructions(NONE, 'internal', PUBLIC_URL);
     const external = setupInstructions(NONE, 'external', PUBLIC_URL);
-    expect(internal[2]!.text).toBe(audienceText('internal'));
-    expect(external[2]!.text).toBe(audienceText('external'));
-    expect(internal.filter((_, i) => i !== 2)).toEqual(external.filter((_, i) => i !== 2));
-    expect(audienceText('external')).toMatch(/add the people who will try it as test users/);
-    expect(audienceText('external')).toMatch(/reconnect every 7 days/);
-    expect(audienceText('external')).toMatch(/security assessment renewed every year/);
+    expect(internal[0]!.text).toBe('Create or select a project under your organization.');
+    expect(external[0]!.text).toBe('Create or select a project.');
+    expect(internal[2]).toEqual(audienceStep('internal', readsAllOfDrive(NONE)));
+    expect(external[2]).toEqual(audienceStep('external', readsAllOfDrive(NONE)));
+    const rest = (steps: typeof internal) => steps.filter((_, i) => i !== 0 && i !== 2);
+    expect(rest(internal)).toEqual(rest(external));
+  });
+
+  it('says Internal needs no review, and is only for a project in a Google organization', () => {
+    const step = audienceStep('internal', false);
+    expect(step.title).toBe('Set the audience');
+    expect(step.text).toBe(
+      'Select Internal. Google verification is not required for internal apps.'
+    );
+    expect(step.after).toBe(
+      'Internal is only available for projects within a Google organization. Greyed out? Use a project in your organization, or choose Anyone with a Google account above.'
+    );
+  });
+
+  it('says External needs test users, and a security assessment only where Switch reads all of Drive', () => {
+    const driveFile = { scopes: ['https://www.googleapis.com/auth/drive.file'] };
+    const allOfDrive = { scopes: ['https://www.googleapis.com/auth/drive.readonly'] };
+    expect(readsAllOfDrive(driveFile)).toBe(false);
+    expect(readsAllOfDrive(allOfDrive)).toBe(true);
+    expect(audienceStep('external', true).text).toMatch(
+      /add the people who will try it as test users/
+    );
+    expect(audienceStep('external', true).after).toMatch(/reconnect every 7 days/);
+    expect(audienceStep('external', true).after).toMatch(/security assessment renewed every year/);
+    expect(audienceStep('external', false).after).not.toMatch(/security assessment/);
+    expect(audienceStep('external', false).after).toMatch(/submit it for Google.s verification/);
   });
 
   it("walks Google's set-up page by page, each with its link", () => {
     const steps = setupInstructions(NONE, 'internal', PUBLIC_URL);
     expect(steps.map((s) => s.link?.href ?? null)).toEqual([
-      'https://console.cloud.google.com/projectcreate',
+      'https://console.cloud.google.com/home/dashboard',
       'https://console.cloud.google.com/auth/branding',
       'https://console.cloud.google.com/auth/audience',
       'https://console.cloud.google.com/auth/clients',
@@ -627,16 +653,28 @@ const BIGQUERY = app({
 describe('BigQuery', () => {
   it('walks Google Cloud and Google Auth Platform, with every redirect URI', () => {
     const steps = setupInstructions(BIGQUERY, 'internal', PUBLIC_URL);
+    expect(steps.map((s) => s.title)).toEqual([
+      'Select a Google Cloud project',
+      'Configure branding',
+      'Set the audience',
+      'Create an OAuth client',
+      'Add the redirect URIs',
+      'Give people BigQuery roles',
+    ]);
     expect(steps.map((s) => s.link?.href ?? null)).toEqual([
-      'https://console.cloud.google.com/projectcreate',
+      'https://console.cloud.google.com/home/dashboard',
       'https://console.cloud.google.com/auth/branding',
+      'https://console.cloud.google.com/auth/audience',
       'https://console.cloud.google.com/auth/clients',
       null,
       null,
     ]);
     expect(steps.flatMap((s) => s.copy)).toEqual([...LOOPBACK_REDIRECTS, BIGQUERY_CALLBACK]);
-    expect(steps.map((s) => s.text).join(' ')).toMatch(/type Web application/);
-    expect(steps[1]!.text).toMatch(/ends each sign-in after 7 days/);
+    expect(steps[3]!.text).toMatch(/Web application/);
+    expect(steps[2]!.after).toMatch(/Greyed out\?/);
+    expect(setupInstructions(BIGQUERY, 'external', PUBLIC_URL)[2]!.after).toMatch(
+      /reconnect every 7 days/
+    );
     expect(steps.at(-1)!.text).toMatch(
       /BigQuery MCP Tool User, BigQuery Job User and BigQuery Data Viewer/
     );

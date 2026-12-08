@@ -125,10 +125,18 @@ def _app(
 
 
 async def _user(
-    session_factory: async_sessionmaker[AsyncSession], name: str, role: str
+    session_factory: async_sessionmaker[AsyncSession],
+    name: str,
+    role: str,
+    *,
+    operator: bool = False,
 ) -> User:
     async with session_factory() as session:
-        user = User(name=name, email=f"{name}@example.invalid", role="user")
+        user = User(
+            name=name,
+            email=f"{name}@example.invalid",
+            role="admin" if operator else "user",
+        )
         session.add(user)
         await session.flush()
         session.add(TenantMember(tenant_id=TENANT_ZERO_ID, user_id=user.id, role=role))
@@ -450,24 +458,32 @@ class TestTheToggle:
             )
 
         assert named.status_code == 403
-        assert "a room admin or a workspace admin" in named.json()["detail"]
+        assert "owner or a room admin" in named.json()["detail"]
         assert cleared.status_code == 403
         metadata = await _metadata(session_factory, room.id)
         assert AUTO_ROUTE_FALLBACK_KEY not in metadata
         assert AUTO_ROUTE_ON_KEY not in metadata
 
-    async def test_a_workspace_admin_may_name_the_triage_agent(
+    async def test_the_operator_may_name_the_triage_agent(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
         owner = await _user(session_factory, "owner", "member")
         admin = await _user(session_factory, "admin", "admin")
+        operator = await _user(session_factory, "operator", "member", operator=True)
         room, triage, _ = await _room(session_factory, owner, visibility="private")
         async with _as(_app(session_factory), admin) as client:
+            refused = await client.put(
+                f"/rooms/{room.id}/auto-route",
+                json={"on": True, "fallback_agent": triage.id},
+            )
+        async with _as(_app(session_factory), operator) as client:
             put = await client.put(
                 f"/rooms/{room.id}/auto-route",
                 json={"on": True, "fallback_agent": triage.id},
             )
 
+        # A workspace admin is not in the private room, so it isn't there for them.
+        assert refused.status_code == 404
         assert put.status_code == 200
         assert put.json()["on"] is True
         assert put.json()["fallback_agent"] == triage.id
@@ -653,13 +669,18 @@ class TestTheRoutingRoutes:
         assert unknown.status_code == 422
         assert ROUTING_KEY not in await _metadata(session_factory, room.id)
 
-    async def test_only_the_room_s_owner_and_admins_change_it(
+    async def test_only_the_room_s_owner_and_the_operator_change_it(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
         owner = await _user(session_factory, "owner", "member")
         writer = await _user(session_factory, "writer", "member")
-        admin = await _user(session_factory, "admin", "admin")
+        workspace_admin = await _user(session_factory, "workspace-admin", "admin")
+        admin = await _user(session_factory, "admin", "member", operator=True)
         room, _, _ = await _room(session_factory, owner)
+        async with _as(_app(session_factory), workspace_admin) as client:
+            not_theirs = await client.put(
+                f"/rooms/{room.id}/routing", json={"mode": "mentions_only"}
+            )
         async with _as(_app(session_factory), writer) as client:
             seen = await client.get(f"/rooms/{room.id}/routing")
             refused = await client.put(
@@ -676,6 +697,7 @@ class TestTheRoutingRoutes:
 
         assert seen.status_code == 200
         assert refused.status_code == 403
+        assert not_theirs.status_code == 403
         assert default.status_code == 403
         assert default_seen.status_code == 403
         assert allowed.status_code == 200

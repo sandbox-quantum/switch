@@ -1031,14 +1031,14 @@ class TestLoadRoomCrossTenantIsolation:
                 "bridge-1",
                 "channel_public",
                 acting_user_id=None,
-                acting_is_admin=True,
+                acting_is_operator=True,
             ),
             lambda: svc.unlink_bridge_from_room("room-b"),
             lambda: svc.change_bridge(
                 "room-b",
                 bridge_id="bridge-1",
                 acting_user_id=None,
-                acting_is_admin=True,
+                acting_is_operator=True,
             ),
         ]
         with tenant_scope(TENANT_ZERO_ID):

@@ -178,7 +178,7 @@ describe("WorkspaceUsersPage", () => {
     await waitFor(() => expect(screen.getByText("Everyone in Beta.")).toBeTruthy());
     expect(screen.queryByText("ann@example.com")).toBeNull();
     expect(screen.queryByRole("button", { name: /^Actions for/ })).toBeNull();
-    expect(screen.getByText("You left the workspace. What you owned there passed to Ann (ann@example.com): 1 room.")).toBeTruthy();
+    expect(screen.getByText("You left the workspace. What the workspace could see of yours passed to Ann (ann@example.com): 1 room.")).toBeTruthy();
     expect(screen.getByText("Could not revoke the GitHub sign-in.")).toBeTruthy();
 
     await act(async () => answerNext(new Response(JSON.stringify([person("bo", "Bo")]))));

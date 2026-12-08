@@ -3,6 +3,8 @@ import type { CurrentTenant, Session, TenantMembership } from "./api";
 import {
   agentManagement,
   allOf,
+  buddySetup,
+  buddySetupOffered,
   capabilitiesOf,
   connectorAppManagers,
   everyone,
@@ -10,6 +12,7 @@ import {
   workspaceAdmins,
 } from "./capabilities";
 import { ALL_OFF, featureFlagsFrom } from "./featureFlags";
+import { accessTo } from "../routes/routeTable";
 
 const membership: TenantMembership = {
   id: "t1",
@@ -167,4 +170,50 @@ describe("rules", () => {
     const on = capabilitiesOf(session(), tenant(false), { ...ALL_OFF, agent_management: true });
     expect(rule(on)).toMatchObject({ reason: "not_permitted" });
   });
+});
+
+describe("buddySetupOffered", () => {
+  const combinations = [
+    { hosted_agents: false, agent_management: false, offered: false },
+    { hosted_agents: true, agent_management: false, offered: false },
+    { hosted_agents: false, agent_management: true, offered: false },
+    { hosted_agents: true, agent_management: true, offered: true },
+  ];
+
+  it.each(combinations)(
+    "with hosted_agents $hosted_agents and agent_management $agent_management: $offered",
+    ({ hosted_agents, agent_management, offered }) => {
+      const caps = capabilitiesOf(session(), tenant(false), { ...ALL_OFF, hosted_agents, agent_management });
+      expect(buddySetupOffered(caps)).toBe(offered);
+    },
+  );
+
+  it("does not depend on Switch Cloud's own flag", () => {
+    const flags = { ...ALL_OFF, switch_cloud: true };
+    expect(buddySetupOffered(capabilitiesOf(session(), tenant(false), flags))).toBe(false);
+    expect(
+      buddySetupOffered(
+        capabilitiesOf(session(), tenant(false), { ...flags, hosted_agents: true, agent_management: true }),
+      ),
+    ).toBe(true);
+  });
+
+  it("names the flag that is off", () => {
+    const caps = capabilitiesOf(session(), tenant(false), { ...ALL_OFF, agent_management: true });
+    expect(buddySetup(caps)).toMatchObject({ allowed: false, reason: "not_enabled", flag: "hosted_agents" });
+  });
+
+  it.each(combinations)(
+    "agrees with whether Get started opens (hosted_agents $hosted_agents, agent_management $agent_management)",
+    ({ hosted_agents, agent_management }) => {
+      for (const role of ["member", "admin"] as const) {
+        const caps = capabilitiesOf(session({ role }), tenant(role === "admin"), {
+          ...ALL_OFF,
+          hosted_agents,
+          agent_management,
+        });
+        expect(accessTo("/get-started", caps)?.allowed).toBe(buddySetupOffered(caps));
+      }
+    },
+  );
 });

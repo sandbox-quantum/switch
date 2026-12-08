@@ -5,6 +5,7 @@ from typing import Any
 
 import pytest
 
+from switch_core.authz import Principal
 from switch_core.bridges.agent.protocol.agent_connections import AgentConnectionRegistry
 from switch_core.bridges.agent.protocol.agent_core import AgentCore
 
@@ -45,7 +46,7 @@ class _FakeRoomService:
         channel_type: str | None,
         external_channel_id: str | None,
         acting_user_id: str | None,
-        acting_is_admin: bool,
+        acting_is_operator: bool,
     ) -> None:
         self.change_bridge_calls.append(
             {
@@ -54,7 +55,7 @@ class _FakeRoomService:
                 "channel_type": channel_type,
                 "external_channel_id": external_channel_id,
                 "acting_user_id": acting_user_id,
-                "acting_is_admin": acting_is_admin,
+                "acting_is_operator": acting_is_operator,
             }
         )
 
@@ -82,7 +83,9 @@ def _build_service(*, bridge_found: bool = True) -> tuple[AgentCore, _FakeRoomSe
         return SimpleNamespace(room_id=room_id)
 
     async def _acting(session: Any, agent_id: str) -> Any:
-        return SimpleNamespace(id=agent_id), "owner-1", False
+        return SimpleNamespace(id=agent_id), Principal(
+            "owner-1", is_admin=False, is_operator=False
+        )
 
     svc.require_room_member = _no_member  # type: ignore[assignment]
     svc._resolve_acting_identity = _acting  # type: ignore[method-assign]
@@ -116,7 +119,7 @@ class TestUpdateRoomBridge:
                 "channel_type": "channel_private",
                 "external_channel_id": None,
                 "acting_user_id": "owner-1",
-                "acting_is_admin": False,
+                "acting_is_operator": False,
             }
         ]
 
@@ -159,6 +162,6 @@ class TestUpdateRoomBridge:
                 "channel_type": None,
                 "external_channel_id": "C-PRIVATE",
                 "acting_user_id": "owner-1",
-                "acting_is_admin": False,
+                "acting_is_operator": False,
             }
         ]

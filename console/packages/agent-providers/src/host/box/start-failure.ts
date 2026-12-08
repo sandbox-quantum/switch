@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { z } from 'zod';
+import { AI_PROVIDERS_PAGE, providerName } from '../../sign-in-guidance';
 
 /**
  * Why a session could not start, as far as its room needs to know:
@@ -43,11 +44,11 @@ export async function readStartFailureKind(sessionRoot: string): Promise<StartFa
  * agreed wording. Never the raw failure: that names
  * commands a hosted user can't run and goes to the log and Console.
  */
-export function keptLine(kind: StartFailureKind, owner: string | null): string {
+export function keptLine(kind: StartFailureKind, owner: string | null, provider: string): string {
   const who = owner ? `My owner (@${owner})` : 'My owner';
   switch (kind) {
     case 'no_login':
-      return `I can't start yet: there's no AI login on my cloud. ${who} can add one in Your Agents in Switch Console. I've kept your message, so there's no need to send it again. I'll answer as soon as I can.`;
+      return `I can't start yet: ${providerName(provider)} isn't signed in on Switch Cloud. ${who} can sign it in from ${AI_PROVIDERS_PAGE}. I've kept your message, so there's no need to send it again. I'll answer as soon as I can.`;
     case 'setup':
       // The no-login line with its middle sentence changed; "there's no AI
       // login" would be untrue here, so the opening stops at "yet".

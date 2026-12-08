@@ -8,6 +8,7 @@ import {
   libraryPermissions,
   NO_LIBRARY_FILTER,
   offeredLibraryFilter,
+  ownerText,
   packageContentsText,
   removalText,
   parseUrls,
@@ -24,6 +25,7 @@ function item(over: Partial<LibraryItem> = {}): LibraryItem {
     instructions: '',
     ownerId: 'u1',
     ownerName: 'Ada',
+    ownerInWorkspace: true,
     readVisibility: 'public',
     writeVisibility: 'private',
     type: 'github',
@@ -45,6 +47,22 @@ describe('access', () => {
     }
     // Private to read is private, whatever writing says.
     expect(accessOf({ readVisibility: 'private', writeVisibility: 'public' })).toBe('private');
+  });
+});
+
+describe('ownerText', () => {
+  it('names the owner, or the viewer as you', () => {
+    expect(ownerText(item(), 'u2')).toBe('Owned by Ada');
+    expect(ownerText(item(), 'u1')).toBe('Owned by you');
+  });
+
+  it('calls an owner who has left the workspace a former member', () => {
+    expect(ownerText(item({ ownerName: 'Carol', ownerInWorkspace: false }), 'u2')).toBe(
+      'Owned by Carol, a former member'
+    );
+    expect(ownerText(item({ ownerName: null, ownerInWorkspace: false }), 'u2')).toBe(
+      'Owned by a former member'
+    );
   });
 });
 

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from switch_core.authz import Principal
 from switch_core.bridges.resource.service import ResourceService
 from switch_core.db.models import Room
 from switch_core.db.stores.document_store import DocumentStore
@@ -53,13 +54,22 @@ async def test_attaching_twice_attaches_and_reports_once(
 
         for _ in range(2):
             await service.attach_reference_to_room(
-                session, room.id, reference_id, user_id=owner.id
+                session,
+                room.id,
+                reference_id,
+                principal=Principal(owner.id, is_admin=False, is_operator=False),
             )
             await service.attach_document_to_room(
-                session, room.id, document_id, user_id=owner.id
+                session,
+                room.id,
+                document_id,
+                principal=Principal(owner.id, is_admin=False, is_operator=False),
             )
             await service.attach_package_to_room(
-                session, room.id, package_id, user_id=owner.id
+                session,
+                room.id,
+                package_id,
+                principal=Principal(owner.id, is_admin=False, is_operator=False),
             )
         await session.commit()
 

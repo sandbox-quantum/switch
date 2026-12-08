@@ -517,8 +517,7 @@ export function ReferenceTypeModal({
           )}
           {readOnly && !viewing?.isBuiltin && (
             <p className="text-sm text-foreground-muted">
-              {viewing?.ownerName ? `${viewing.ownerName}’s type. ` : ''}Only its owner or an admin
-              changes it.
+              {viewing?.ownerName ? `${viewing.ownerName}’s type. ` : ''}Only its owner changes it.
             </p>
           )}
           <FieldGroup>

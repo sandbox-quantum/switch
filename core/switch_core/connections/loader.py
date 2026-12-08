@@ -29,6 +29,7 @@ the skill file sessions are then given.
 """
 
 import json
+import logging
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -38,6 +39,8 @@ from urllib.parse import urlsplit
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+
+logger = logging.getLogger(__name__)
 
 CATALOG_ROOT = Path(__file__).parent / "catalog"
 MAX_SKILL_BYTES = 32 * 1024
@@ -1577,6 +1580,32 @@ def load_catalog(root: Path) -> dict[str, Connection]:
         raise CatalogError("The connection catalog is empty.")
     _check_server_names(catalog)
     return catalog
+
+
+def apps_in_review(catalog: dict[str, Connection], named: list[str]) -> frozenset[str]:
+    """The services in `named` (`SERVICE_APPS_IN_REVIEW`) that sign in
+    through an app the server registers at its vendor. A name that is not
+    such a service only affects a notice, so it is left out with a warning
+    rather than stopping the server."""
+    kept: set[str] = set()
+    for slug in named:
+        entry = catalog.get(slug)
+        if entry is None:
+            logger.warning(
+                "SERVICE_APPS_IN_REVIEW names %s, which is not in the catalog; ignoring it",
+                slug,
+            )
+            continue
+        oauth = entry.definition.auth.oauth
+        if oauth is None or oauth.registration != "static":
+            logger.warning(
+                "SERVICE_APPS_IN_REVIEW names %s, which does not sign in through "
+                "an app this server registers; ignoring it",
+                slug,
+            )
+            continue
+        kept.add(slug)
+    return frozenset(kept)
 
 
 def with_access_profiles(

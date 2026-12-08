@@ -24,8 +24,9 @@ import {
 
 /**
  * One reference or document on the Library page. The whole card opens it; the
- * menu at its top right deletes it, and is there only for its owner and admins.
- * A reference's links stay on its page: they may be private.
+ * menu at its top right deletes it, and is there only for its owner (an older
+ * server may also allow a workspace admin). A reference's links stay on its
+ * page: they may be private.
  */
 export function LibraryCard({
   item,

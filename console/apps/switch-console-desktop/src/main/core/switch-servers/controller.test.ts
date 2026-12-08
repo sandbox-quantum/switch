@@ -8,6 +8,9 @@ const fetchMe = vi.hoisted(() => vi.fn());
 const probeGateway = vi.hoisted(() => vi.fn());
 const resetMyTestAccount = vi.hoisted(() => vi.fn());
 const deleteMyAccount = vi.hoisted(() => vi.fn());
+const leaveOrganization = vi.hoisted(() => vi.fn());
+const fetchLeavePreview = vi.hoisted(() => vi.fn());
+const fetchMyOrganizations = vi.hoisted(() => vi.fn());
 const MockGatewayError = vi.hoisted(
   () =>
     class GatewayError extends Error {
@@ -105,9 +108,11 @@ vi.mock('@main/core/workspaces/reconcile-workspaces', () => ({
   reconcileServerWorkspaces,
   listServersWithoutMembership: () => [...serversWithoutMembership],
 }));
+const moveOffWorkspaceLeft = vi.hoisted(() => vi.fn());
 vi.mock('@main/core/workspaces/workspaces-store', () => ({
   getActiveWorkspaceId,
   listWorkspacesForServer,
+  moveOffWorkspaceLeft,
   requireWorkspaceForServer,
 }));
 // Writes to the app's log file, which a test has no business creating.
@@ -168,6 +173,9 @@ vi.mock('./gateway-client', () => ({
   probeGateway,
   resetMyTestAccount,
   deleteMyAccount,
+  leaveOrganization,
+  fetchLeavePreview,
+  fetchMyOrganizations,
   fetchOnboardingSteps,
   fetchLicenseStep,
   fetchTeamSurveyStep,
@@ -1644,5 +1652,85 @@ describe('deleteAccount', () => {
 
     expect(deleteSessionCookie).not.toHaveBeenCalled();
     expect(stopForDeletedAccount).not.toHaveBeenCalled();
+  });
+});
+
+describe('leaving an organization', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    reconcileServerWorkspaces.mockReset().mockResolvedValue(undefined);
+    getServer.mockResolvedValue(server({}));
+    managedServerHostBlocked.mockReturnValue(null);
+  });
+
+  it('lists the account’s organizations and previews leaving one on the server asked', async () => {
+    fetchMyOrganizations.mockResolvedValue({ kind: 'unsupported' });
+    fetchLeavePreview.mockResolvedValue({ kind: 'unsupported' });
+
+    await expect(switchServersController.listMyOrganizations('srv')).resolves.toEqual({
+      kind: 'unsupported',
+    });
+    await expect(
+      switchServersController.leavePreview({ serverId: 'srv', organizationId: 'o1' })
+    ).resolves.toEqual({ kind: 'unsupported' });
+
+    expect(fetchMyOrganizations).toHaveBeenCalledWith(expect.objectContaining({ id: 'srv' }));
+    expect(fetchLeavePreview).toHaveBeenCalledWith(expect.objectContaining({ id: 'srv' }), 'o1');
+  });
+
+  it('passes the deletion confirmation on, then matches the server’s workspaces again', async () => {
+    leaveOrganization.mockResolvedValue({ warning: null });
+
+    await expect(
+      switchServersController.leaveOrganization({
+        serverId: 'srv',
+        organizationId: 'o1',
+        deleteOwned: true,
+      })
+    ).resolves.toEqual({ warning: null });
+
+    expect(leaveOrganization).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'srv' }),
+      'o1',
+      true
+    );
+    expect(reconcileServerWorkspaces).toHaveBeenCalledWith('srv');
+    expect(leaveOrganization.mock.invocationCallOrder[0]).toBeLessThan(
+      reconcileServerWorkspaces.mock.invocationCallOrder[0]!
+    );
+    // Then off the workspace just left, once the rows say it was.
+    expect(reconcileServerWorkspaces.mock.invocationCallOrder[0]).toBeLessThan(
+      moveOffWorkspaceLeft.mock.invocationCallOrder[0]!
+    );
+  });
+
+  // The leave itself went through; reporting it as failed would offer to
+  // leave again an organization already left.
+  it('still reports the leave when the workspaces cannot be read afterwards', async () => {
+    leaveOrganization.mockResolvedValue({ warning: null });
+    reconcileServerWorkspaces.mockRejectedValue(new Error('gateway unreachable'));
+
+    await expect(
+      switchServersController.leaveOrganization({
+        serverId: 'srv',
+        organizationId: 'o1',
+        deleteOwned: false,
+      })
+    ).resolves.toEqual({ warning: null });
+    expect(log.warn).toHaveBeenCalled();
+  });
+
+  it('changes nothing here when the server refuses', async () => {
+    leaveOrganization.mockRejectedValue(new Error('Make someone else an Org Admin first.'));
+
+    await expect(
+      switchServersController.leaveOrganization({
+        serverId: 'srv',
+        organizationId: 'o1',
+        deleteOwned: false,
+      })
+    ).rejects.toThrow('Org Admin');
+    expect(reconcileServerWorkspaces).not.toHaveBeenCalled();
+    expect(moveOffWorkspaceLeft).not.toHaveBeenCalled();
   });
 });

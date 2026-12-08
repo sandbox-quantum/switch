@@ -15,6 +15,7 @@ const template = (over: Partial<TemplateSummary>): TemplateSummary => ({
   id: "t-1",
   owner_id: "u-1",
   owner_name: "Ada",
+  owner_in_workspace: true,
   official: false,
   name: "Standup",
   description: "A daily standup room",
@@ -242,9 +243,9 @@ describe("TemplatesPage", () => {
     ]);
     expect(await itemsOf("Retro")).toEqual([
       ["Use template", false],
-      ["Edit template“Retro” belongs to Bob. Only they or a workspace admin can change it.", true],
+      ["Edit template“Retro” belongs to Bob. Only they can change it.", true],
       ["Duplicate as my own", false],
-      ["Delete template…“Retro” belongs to Bob. Only they or a workspace admin can delete it.", true],
+      ["Delete template…“Retro” belongs to Bob. Only they can delete it.", true],
     ]);
     expect(await itemsOf("Switch expert")).toEqual([
       ["Use template", false],

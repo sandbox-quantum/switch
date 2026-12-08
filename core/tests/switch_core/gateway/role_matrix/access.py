@@ -25,6 +25,21 @@ def _rule(
     return {persona: ok if persona in allowed else refused for persona in Persona}
 
 
+# Who may see something private to the owner the matrix asks about.
+SEES_PRIVATE = frozenset({Persona.OWNER, Persona.OPERATOR})
+
+
+def hidden(rule: dict[Persona, Expected]) -> dict[Persona, Expected]:
+    """`rule` for a route on something private to its owner: whoever the rule
+    refuses and may not see it at all is told it is not there (404), as for an
+    unknown id, so the answer confirms nothing. Whoever may see it but not do
+    this is still refused with 403."""
+    return {
+        persona: 404 if expected == 403 and persona not in SEES_PRIVATE else expected
+        for persona, expected in rule.items()
+    }
+
+
 def anyone(ok: Expected = OK) -> dict[Persona, Expected]:
     """Anyone who may enter the workspace, the operator included."""
     return {persona: ok for persona in Persona}
@@ -37,7 +52,15 @@ def admins(ok: Expected = OK, refused: int = 403) -> dict[Persona, Expected]:
 
 
 def owner_or_admins(ok: Expected = OK, refused: int = 403) -> dict[Persona, Expected]:
+    """Its owner, and whoever administers the workspace: what administering
+    keeps, such as deleting an agent or removing a device."""
     return _rule(ADMINS | {Persona.OWNER}, ok, refused)
+
+
+def owner_or_operator(ok: Expected = OK, refused: int = 403) -> dict[Persona, Expected]:
+    """Its owner, and the operator, the one standing that reaches what other
+    people own. A workspace or organization admin is refused as any member is."""
+    return _rule(frozenset({Persona.OWNER, Persona.OPERATOR}), ok, refused)
 
 
 def owner(ok: Expected = OK, refused: int = 404) -> dict[Persona, Expected]:

@@ -71,12 +71,14 @@ describe('AgentServiceTokens', () => {
       expiresAt: t.at() + HOUR,
       useUntil: t.at() + HOUR,
       grantRevision: null,
+      missingRepositories: [],
     };
     const second = {
       token: 'synthetic-two',
       expiresAt: t.at() + 2 * HOUR,
       useUntil: t.at() + 2 * HOUR,
       grantRevision: null,
+      missingRepositories: [],
     };
     t.issue.mockResolvedValueOnce(first).mockResolvedValueOnce(second);
     expect(await t.service.answer('github', null)).toMatchObject({ token: 'synthetic-one' });
@@ -97,12 +99,14 @@ describe('AgentServiceTokens', () => {
         expiresAt: t.at() + 24 * HOUR,
         useUntil: t.at() + HOUR,
         grantRevision: null,
+        missingRepositories: [],
       })
       .mockResolvedValueOnce({
         token: 'synthetic-day-long',
         expiresAt: t.at() + 24 * HOUR,
         useUntil: t.at() + 2 * HOUR,
         grantRevision: null,
+        missingRepositories: [],
       });
     await t.service.answer('example', null);
     t.advance(HOUR - REFRESH_BEFORE_MS - 1);
@@ -122,6 +126,7 @@ describe('AgentServiceTokens', () => {
         expiresAt: t.at() + 24 * HOUR,
         useUntil: t.at() + HOUR,
         grantRevision: null,
+        missingRepositories: [],
       })
       .mockRejectedValue(new Error('Switch could not be reached for an example token: offline'));
     await t.service.answer('example', null);
@@ -142,6 +147,7 @@ describe('AgentServiceTokens', () => {
       expiresAt: t.at() + HOUR,
       useUntil: t.at() + HOUR,
       grantRevision: null,
+      missingRepositories: [],
     });
     expect(await Promise.all(asks)).toEqual([
       expect.objectContaining({ token: 'synthetic-shared' }),
@@ -158,18 +164,21 @@ describe('AgentServiceTokens', () => {
         expiresAt: t.at() + HOUR,
         useUntil: t.at() + HOUR,
         grantRevision: null,
+        missingRepositories: [],
       })
       .mockResolvedValueOnce({
         token: 'synthetic-fresh',
         expiresAt: t.at() + HOUR,
         useUntil: t.at() + HOUR,
         grantRevision: null,
+        missingRepositories: [],
       })
       .mockResolvedValueOnce({
         token: 'synthetic-later',
         expiresAt: t.at() + 2 * HOUR,
         useUntil: t.at() + 2 * HOUR,
         grantRevision: null,
+        missingRepositories: [],
       });
     await t.service.answer('github', null);
     expect(await t.service.answer('github', 'synthetic-revoked')).toMatchObject({
@@ -197,6 +206,7 @@ describe('AgentServiceTokens', () => {
         expiresAt: t.at() + HOUR,
         useUntil: t.at() + HOUR,
         grantRevision: null,
+        missingRepositories: [],
       })
       .mockResolvedValueOnce({
         code: 'grant_missing',
@@ -208,6 +218,7 @@ describe('AgentServiceTokens', () => {
         expiresAt: t.at() + 2 * HOUR,
         useUntil: t.at() + 2 * HOUR,
         grantRevision: null,
+        missingRepositories: [],
       });
     await t.service.answer('github', null);
     t.advance(HOUR - REFRESH_BEFORE_MS + 1);
@@ -229,6 +240,7 @@ describe('AgentServiceTokens', () => {
         expiresAt: t.at() + HOUR,
         useUntil: t.at() + HOUR,
         grantRevision: null,
+        missingRepositories: [],
       })
       .mockResolvedValueOnce({ code: 'internal', message: 'GitHub is down.', retryable: true })
       .mockRejectedValueOnce(new Error('Switch could not be reached for a github token: offline'));
@@ -254,12 +266,14 @@ describe('AgentServiceTokens', () => {
           expiresAt: t.at() + HOUR,
           useUntil: t.at() + HOUR,
           grantRevision: 1,
+          missingRepositories: [],
         })
         .mockResolvedValueOnce({
           token: 'synthetic-write',
           expiresAt: t.at() + HOUR,
           useUntil: t.at() + HOUR,
           grantRevision: 2,
+          missingRepositories: [],
         });
       t.readGrants.mockResolvedValue([grant('github', 2)]);
       await t.service.answer('github', null);
@@ -279,6 +293,7 @@ describe('AgentServiceTokens', () => {
         expiresAt: t.at() + HOUR,
         useUntil: t.at() + HOUR,
         grantRevision: 3,
+        missingRepositories: [],
       });
       t.readGrants.mockResolvedValue([grant('github', 3)]);
       await t.service.answer('github', null);
@@ -303,6 +318,7 @@ describe('AgentServiceTokens', () => {
           expiresAt: t.at() + HOUR,
           useUntil: t.at() + HOUR,
           grantRevision: 1,
+          missingRepositories: [],
         })
         .mockResolvedValueOnce({
           code: 'grant_missing',
@@ -327,6 +343,7 @@ describe('AgentServiceTokens', () => {
         expiresAt: t.at() + HOUR,
         useUntil: t.at() + HOUR,
         grantRevision: 1,
+        missingRepositories: [],
       });
       t.readGrants.mockRejectedValue(new Error('offline'));
       await t.service.answer('github', null);
@@ -389,6 +406,7 @@ describe('AgentServiceTokens', () => {
         expiresAt: t.at() + HOUR,
         useUntil: t.at() + HOUR,
         grantRevision: null,
+        missingRepositories: [],
       });
       await t.service.answer('github', null);
       t.advance(10 * GRANT_CHECK_MS);

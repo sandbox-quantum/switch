@@ -209,7 +209,7 @@ describe("Organization settings › Connectors", () => {
     expect(await screen.findByRole("region", { name: "Google Workspace app" })).toBeTruthy();
     expect(screen.getByText(/Set GATEWAY_PUBLIC_URL first/)).toBeTruthy();
     expect(screen.queryByRole("heading", { name: "Set up Google Workspace" })).toBeNull();
-    const row = screen.getByTestId("org-app-google-workspace");
+    const row = screen.getByTestId("app-row-google-workspace");
     expect(within(row).queryByRole("button", { name: /Set up/ })).toBeNull();
   });
 
@@ -241,14 +241,81 @@ describe("Organization settings › Connectors", () => {
     answer(lists([], [app()]));
     renderAt("/settings/org/connectors?tab=apps");
 
-    const row = await screen.findByTestId("org-app-google-workspace");
-    expect(within(row).getByText("Set up")).toBeTruthy();
+    const group = await screen.findByRole("region", { name: "Your organization's apps" });
+    const row = within(group).getByTestId("app-row-google-workspace");
     expect(within(row).getByText("Set up 2026-10-01 · changed by Ada, 2026-10-15")).toBeTruthy();
-    fireEvent.click(within(row).getByText("Google Workspace"));
+    fireEvent.click(within(row).getByRole("button", { name: "Manage Google Workspace" }));
 
     const panel = await screen.findByRole("region", { name: "Google Workspace app" });
     expect(within(panel).getByText("example-client-id")).toBeTruthy();
     expect(screen.getByTestId("where").textContent).toContain("app=google-workspace");
+  });
+
+  it("groups an app on Switch's app, offers the organization's own, and opens either in a side panel", async () => {
+    answer(
+      lists([], [app({ source: "none", saved_client_id: null, server_app: true, created_at: null })]),
+    );
+    renderAt("/settings/org/connectors?tab=apps");
+
+    const group = await screen.findByRole("region", { name: "Using Switch's app" });
+    const row = within(group).getByTestId("app-row-google-workspace");
+    expect(screen.queryByRole("region", { name: "Not set up" })).toBeNull();
+
+    fireEvent.click(within(row).getByRole("button", { name: "Use your own app for Google Workspace" }));
+    const setup = await screen.findByRole("region", { name: "App setup" });
+    expect(within(setup).getByText("Set up Google Workspace")).toBeTruthy();
+    expect(screen.queryByRole("region", { name: "Google Workspace app" })).toBeNull();
+    fireEvent.click(within(setup).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("region", { name: "App setup" })).toBeNull());
+
+    fireEvent.click(within(row).getByText("Google Workspace"));
+    expect(await screen.findByRole("region", { name: "Google Workspace app" })).toBeTruthy();
+  });
+
+  it("lists an app nobody set up under Not set up, with Set up", async () => {
+    answer(
+      lists([], [app({ source: "none", saved_client_id: null, server_app: false, created_at: null })]),
+    );
+    renderAt("/settings/org/connectors?tab=apps");
+
+    const group = await screen.findByRole("region", { name: "Not set up" });
+    const row = within(group).getByTestId("app-row-google-workspace");
+    expect(within(row).getByRole("button", { name: "Set up Google Workspace" })).toBeTruthy();
+    fireEvent.click(within(row).getByRole("button", { name: "Open Google Workspace" }));
+    expect(await screen.findByRole("region", { name: "Google Workspace app" })).toBeTruthy();
+  });
+
+  it("opens GitHub's panel with how saving the App GitHub made went", async () => {
+    const github = app({
+      slug: "github",
+      name: "GitHub",
+      kind: "github_app",
+      source: "none",
+      saved_client_id: null,
+      server_app: false,
+      created_at: null,
+    });
+    window.sessionStorage.setItem(
+      "switch.github-app-manifest",
+      JSON.stringify({ state: "example-state", scope: "organization", service: "github", organization: null, startedAt: Date.now() }),
+    );
+    window.history.replaceState(null, "", "/settings/org/connectors?tab=apps&code=example-code&state=example-state");
+    answer({
+      ...lists([], [github]),
+      "POST /organizations/current/connector-apps/github/manifest/conversion": {
+        ...github,
+        checks: [],
+        created: { name: "Switch (example)", owner: "example-org", html_url: "https://github.com/apps/example" },
+      },
+    });
+    renderAt("/settings/org/connectors?tab=apps");
+
+    const panel = within(await screen.findByRole("region", { name: "GitHub app" }));
+    expect(await panel.findByText("GitHub is set up")).toBeTruthy();
+    expect(panel.getByText(/Switch \(example\) was created on example-org and saved/)).toBeTruthy();
+    expect(screen.getByTestId("where").textContent).toContain("app=github");
+    fireEvent.click(panel.getByRole("button", { name: "Close GitHub" }));
+    await waitFor(() => expect(screen.queryByText("GitHub is set up")).toBeNull());
   });
 
   it("counts what removing an app touches before it goes", async () => {

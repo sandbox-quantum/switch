@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from datetime import datetime
 from typing import Any
 
@@ -369,6 +369,32 @@ class AgentControllerOperationStore:
             update(AgentControllerOperation)
             .where(*conditions)
             .values(state="cancelled", lease_expires_at=None)
+            .returning(AgentControllerOperation.id)
+            .execution_options(synchronize_session=False)
+        )
+        return list(result.scalars().all())
+
+    async def cancel_open_kinds(
+        self,
+        session: AsyncSession,
+        tenant_id: str,
+        *,
+        controller_id: str,
+        kinds: Collection[str],
+        error: dict[str, str],
+    ) -> list[str]:
+        """Cancel the controller's open operations of `kinds`, each saying
+        why in its result's `error`, as a failed one does. Returns the ids
+        cancelled."""
+        result = await session.execute(
+            update(AgentControllerOperation)
+            .where(
+                AgentControllerOperation.tenant_id == tenant_id,
+                AgentControllerOperation.controller_id == controller_id,
+                AgentControllerOperation.kind.in_(kinds),
+                AgentControllerOperation.state.in_(OPEN_STATES),
+            )
+            .values(state="cancelled", lease_expires_at=None, result={"error": error})
             .returning(AgentControllerOperation.id)
             .execution_options(synchronize_session=False)
         )

@@ -52,6 +52,8 @@ version of their own to them without also giving them a release of their own.
 
 ### [Unreleased]
 
+### [0.33.0] - 2026-12-08
+
 #### Added
 - **Leave a load test's workspaces out of product telemetry.**
   `TELEMETRY_EXCLUDED_WORKSPACES` (Helm
@@ -63,6 +65,41 @@ version of their own to them without also giving them a release of their own.
   a workspace's first event and again every five minutes. Anyone who can
   rename a workspace can name it to match, so pick a pattern customers would
   not.
+- **New connectors: monday.com, Amplitude and Pendo.** monday.com and
+  Amplitude join the connector catalogue, and Pendo connects through its
+  official MCP server — agents can use them once a workspace sets them up.
+- **Codex's sandboxed commands can reach the network on a Switch Cloud box**,
+  so a sandboxed Codex session on a hosted box is no longer cut off from the
+  providers and endpoints it needs.
+- **switch-buddy is always there on the web, even before it is set up.** On a
+  server that offers switch-buddy (Switch Cloud), someone who skipped Get
+  started, or connected an AI provider only while creating another agent, now
+  sees switch-buddy, marked not set up yet, on Home, on Agents and first in
+  Chats, instead of losing it. When an AI provider is already signed in on
+  their Switch Cloud device, one click starts it ("Start switch-buddy with
+  Claude Code"); otherwise it leads to choosing one. Home's call to action says
+  which. Only the person whose buddy it would be sees it, and the real buddy
+  replaces it without a reload once it exists. Get started takes
+  `?start=<provider>` to start straight away, and its telemetry says when a
+  start came from one of these entries.
+- **People leave a Switch Cloud organization themselves.** The dashboard's
+  Account page lists your organizations, each with Leave, and Switch
+  Console's Settings → Account does the same; an Org Admin can also leave
+  from their own row on the organization's Users page while another Org Admin
+  remains. Before anything changes, the dialog shows the workspaces you
+  leave, who receives what you own there (rooms, documents, templates and the
+  like), and the agents, devices and Switch Cloud machine that would be
+  deleted, which you confirm separately. Rooms you started as chats stay as
+  they are, with the people in them, and the dialog says how many. It also says that leaving removes you
+  from the organization in Switch Trust too, since both share one membership.
+  Switch deletes that membership itself, so an admin can invite you back
+  later, and signing in again doesn't bring the organization back. Leaving is
+  refused, with what to do first, for the organization's last Org Admin (as
+  WorkOS has it now, not only as Switch last read it) and for the last admin
+  of a workspace other people are in. If WorkOS can't be reached or refuses,
+  nothing changes. Afterwards you land in another organization's workspace,
+  or in onboarding when you have none. `GET /organizations/{id}/leave` answers
+  what leaving would do.
 - **An agent asked to let more people talk to it finds the tool for it.**
   `get_agent_detail`, `update_agent_detail` and the refusal an agent gets for
   changing itself now name `request_agent_rule`. An agent with only the tool
@@ -465,6 +502,34 @@ version of their own to them without also giving them a release of their own.
   serves the new link.
 
 #### Changed
+- **An agent invites people when its owner asks, whoever else may talk to
+  it.** `invite_to_workspace` now checks who asked: the messages the agent's
+  turn under way answers (the calling session's, or every turn in the calling
+  room for an agent its controller runs) must all be its owner's own. A
+  request that includes anyone else's message is refused, even from someone
+  the owner lets address the agent. Where that can't be told (no session or
+  room named, no turn reported), the old rule still applies: refused for an
+  agent others may address.
+- **A room's People list shows who an agent adds or removes.** In a room
+  hosted in Switch, the dashboard's left-hand People list re-reads its members
+  whenever the pushed chat says who is in the room changed, not only after the
+  page's own Add or Remove.
+- **Behavior change: leaving a linked organization is no longer refused.**
+  `POST /organizations/{id}/leave` used to refuse every organization whose
+  members WorkOS keeps, every Org Admin, and anyone still in one of its
+  workspaces. For such an organization it now leaves, from every workspace
+  of it, and takes `delete_owned`, as removing a member does; its answer adds
+  `warning` and `deleted`. `DELETE /organizations/current/members/{id}` with
+  your own id no longer answers "Ask another Org Admin to remove you." in
+  such an organization: it leaves the same way. Organizations Switch keeps
+  itself are left as before. In a workspace with no other admin, what a
+  person leaving or removed from such an organization owned now passes to the
+  organization's longest-standing other Org Admin instead of staying theirs.
+- **Adding a device is two short steps.** The dashboard's Add a device dialog
+  first asks for the device's name and description, then shows the one command
+  to paste in a terminal on it, with what it needs in a line. The command for
+  an already installed controller and the bare code sit under **Other ways to
+  enroll**. Switch Console's dialog reads the same.
 - **The license people accept is the Switch AI Service Agreement.** Sign-up
   and the license step now show the agreement published at
   docs.switchagents.ai/legal/terms, word for word without its "Last Updated"
@@ -522,6 +587,13 @@ version of their own to them without also giving them a release of their own.
   and an organization's setting still comes first. switch-buddy now says a
   switched-off connector was turned off on purpose.
 
+- **switch-buddy explains how to run agents on your own computer or another
+  machine.** It reads which kind of server it is on first: on Switch Cloud it
+  says to choose Switch Cloud in Switch Console, not to join an existing
+  server. It offers the CLI (`switch-agent-controller`) beside the desktop
+  app for your own computer and recommends it for any other machine, instead
+  of an SSH host, and gives the whole path at once: Settings, Devices, Add
+  device, and the command to run.
 - **Agents see, address and remove the people in a room on no messaging
   app.** In such a room an agent was told only agents were there, could not
   address a person, and could not take one out. `list_participants`,
@@ -971,6 +1043,37 @@ version of their own to them without also giving them a release of their own.
 #### Fixed
 - **The dashboard's Create room button is the same size as Create template.**
   It was drawn smaller than the other pages' header buttons.
+- **GitHub can move between its App and a token without losing grants.**
+  A working GitHub connector page offers "Use a token instead", or "Sign in
+  with the GitHub App instead" when it is on a token. Agents' App grants are
+  kept either way, and an App grant on a token says it gives no access until
+  the App sign-in is back. Before, the only way was Disconnect, which
+  removed every grant.
+- **A grant that needs fixing says so on its card, until it is fixed.** A
+  grant made for another account than the one connected now, or one that
+  reaches only some or none of its repositories, gets a short status line
+  on its agent's card ("Partial access · 3 of 4 repositories") and one Fix
+  access button, on the connector page and the agent's page; the agent's
+  Connectors tab marks its GitHub card the same way. One notice over the
+  cards counts them and stays until each is fixed. Fix access lists each
+  missing repository with why, where on GitHub to fix it, and Drop, which
+  asks in the row first; on a grant made for another account it offers to
+  reconnect as that account or to choose repositories for this one. A
+  replaced GitHub App, and App grants paused while GitHub is on a token,
+  are each said in one notice under the page header, with the way back in
+  the header beside Disconnect. Notices are plain cards with a small warning
+  mark. Before, the only sign of another account was a notice that could be
+  closed. The sign-in line says whose GitHub App it is,
+  as other connectors' do, with the App's name linked after it. A card shows one row
+  of repositories, those not reached first, and the rest as "+N more".
+  Only a card with something to fix moves Manage and Remove into its ⋯
+  menu; every other card, on every connector, keeps its buttons.
+- **A GitHub token says which granted repositories it can't reach.** Its
+  answer names each one with why, and the session tells the agent that a
+  repository git or gh reached for is in its grant but can't be reached
+  now, and that its owner fixes it in Switch, rather than calling it
+  ungranted. Dropping a repository from a grant asks first, and the
+  GitHub page stops saying what GitHub reaches once it is disconnected.
 - **A GitHub grant follows its owner to another GitHub App, repository by
   repository.** A grant now keeps every repository its owner chose, apart
   from where it is placed: the installation of the App in use that reaches
@@ -1135,6 +1238,56 @@ version of their own to them without also giving them a release of their own.
   or skipped.
 
 #### Security
+- **Workspace and organization admins no longer see or change other people's
+  private things.** Administering a workspace used to put an admin in the
+  owner's place on every room, chat, agent and library item in it, private
+  ones included. Now an admin sees and changes someone else's things only as
+  any member does: a private room or chat they are not in is missing from
+  their lists and answers 404 (its YAML export too); they can't add
+  themselves or their agents to it, make themselves its room admin, hand it
+  on or join its chat; they can't rename someone else's agent, see or edit
+  its options or OAuth client id, change who may address it, rotate its key
+  or transfer it; and someone else's private references, reference types,
+  documents, packages, templates and template runs stay hidden, from their
+  agents' tools as much as from the dashboard. Binding a private channel
+  takes being in it, for admins as for everyone; on platforms other than
+  Slack and Teams, where Switch can't check who is in a channel, only the
+  platform operator can. What admins keep is administering: members, groups
+  (filing any room they can see into one), settings, connectors, keys for
+  adding agents, suspensions, freezing rooms, seeing and removing devices and
+  managed agents, deleting agents (agents now report `can_delete` for it),
+  and ending a chat's messaging-app install. Freezing a room, taking someone
+  out of every room and the messaging-app installs list still name only the
+  rooms the admin may see: the freeze answers `room: null`, a removal's
+  `rooms` give a hidden room's id with `name: null`, and a chat whose room
+  they can't see is listed with `name: null`. The platform
+  operator (`users.role = admin`) is the one standing that still reaches
+  everything, so the server can be supported. A schedule an admin set up in
+  a room they neither own nor administer pauses at its next run, saying why.
+  Removing a member no longer hands their private things to the admin
+  removing them: a private room passes to someone already in it, one of its
+  room admins first, and otherwise stays with them, as a private library
+  item does; what the workspace can see still passes to the heir, and
+  `handed_over` now counts only that. The dashboard's copy says the same.
+  What a removed member still owns says so on its page, and that only the
+  platform operator can change it: references, documents, packages and
+  templates report `owner_in_workspace`. Someone else's agent's settings
+  speak of its owner ("on its owner's devices", "Who can talk to this
+  agent") rather than of "you".
+- **Something private you can't see answers as if it didn't exist.** A
+  private room or chat, reference, document, package, reference type or
+  template run you can't see answered 403 where an id that names nothing
+  answered 404, so trying ids told anyone which private ones exist. Every
+  route on them, reading or changing, now answers 404 for both, and the
+  chats routes use the same `ROOM_NOT_FOUND` code; so do ownership transfers
+  and bulk room actions, which give "Room not found" as the reason, and
+  attaching one by id from an agent's tool or a template says it isn't
+  found. 403 is kept for something you can see but may not do this to, such
+  as an open room you aren't in, or a reference a package lists to you
+  without sharing it. Switch Console and the dashboard say "This chat isn't
+  available" for a chat they are told isn't there.
+- **The dashboard's Agents page starts on your own agents;** choose All owners
+  for everyone's.
 - **Joining by e-mail domain, accepting an invitation sent to an address, and
   having a sign-in linked to an account by address need a confirmed address.**
   Signing up with a password never proved the address was the person's, so
@@ -6457,8 +6610,34 @@ version of their own to them without also giving them a release of their own.
 
 ### [Unreleased]
 
+### [0.42.0] - 2026-12-08
+
 #### Added
 
+- **OpenCode 2.** OpenCode 2 is supported, with a one-click upgrade from 1.x.
+- **Invite people to a workspace.** A workspace owner (and an agent, when asked)
+  can invite people to the workspace, and the invite flow is easy to find from
+  the People list, which refreshes as agents are added.
+- **Contact Support** dialog on Switch Cloud.
+- **Add a device in two steps** — name it, then run one command.
+- **Provider sign-in is checked for real**, and when a provider isn't signed in
+  Console says where to sign in rather than assuming it is.
+- **Fix GitHub grants in Console.** GitHub's page under Connectors marks
+  each agent whose grant reaches only some or none of its repositories, or
+  was made as another GitHub account, with one notice counting them, and its
+  card's Fix access lists each missing repository with why, where on GitHub
+  to fix it, and Drop, which asks first. A grant made as another account can
+  be reconnected as that account, granted again or removed. The page says
+  when the organization replaced its GitHub App, and when App grants are
+  paused while GitHub is on a token, and GitHub moves between its App and a
+  token without Disconnect, keeping every grant. An agent's GitHub card under
+  its Connectors says Partial access or No access, with the same Fix access.
+  The sign-in line reads "Sign in with GitHub, through your organization's
+  app", as other connectors' do.
+- **A session says when a granted GitHub repository can't be reached.**
+  When git or gh reaches for a repository that is in the agent's GitHub grant
+  but that Switch can't reach now, the session tells the agent so, and that
+  its owner fixes it in Switch, rather than calling it ungranted.
 - **Connect Marketo.** Connectors offers Marketo where the server allows it,
   with a form for the Munchkin ID, client ID and client secret. Connecting says
   the credentials do not expire and are passed to each granted agent's device,
@@ -6607,6 +6786,17 @@ version of their own to them without also giving them a release of their own.
 
 #### Changed
 
+- **Copy no longer promises admins other people's private things.** Room,
+  template and library visibility texts, room routing and schedule notes,
+  and the Switch skill now say that a private room, agent option or library
+  item is its owner's (and a room's room admins'), not workspace admins' as
+  well, matching the server: administering a workspace no longer reaches what
+  someone else keeps private. The skill also says that binding a private
+  channel takes being in it, and that only the platform operator can on
+  platforms other than Slack and Teams.
+- **The Teams app is now "Switch Rooms"**, readied for a verified publisher.
+- **First run accepts the Switch AI Service Agreement** instead of the source
+  license.
 - **Sign-in steps with white buttons.** The card that walks a person through a
   provider's browser sign-in, in buddy setup and wherever a machine is signed
   in, no longer has a black button: opening the sign-in page and sending the
@@ -10164,6 +10354,10 @@ published on its own.
 ### [Unreleased]
 
 #### Added
+- **A session says when a granted GitHub repository can't be reached.**
+  When git or gh reaches for a repository that is in the agent's GitHub grant
+  but that Switch can't reach now, the session tells the agent so, and that
+  its owner fixes it in Switch, rather than calling it ungranted.
 - Serves the session-side half of service grants: granted skills in each
   session, the GitHub credential helper and `gh` wrapper, and scrubbing of
   issued tokens, as Switch Console does.

@@ -64,6 +64,10 @@ vi.mock('@renderer/features/managed-agents/use-managed-agents', () => ({
   useManagedAgents: () => ({ data: [] }),
 }));
 vi.mock('@renderer/features/switch-buddy/buddy-pending', () => ({ useBuddyPending: () => false }));
+vi.mock('@renderer/features/switch-buddy/use-buddy-start-here', () => ({
+  useBuddyStartHere: () => ({ kind: 'none' }),
+  pendingBuddyTooltip: () => '',
+}));
 vi.mock('@renderer/lib/hooks/useFeatureFlags', () => ({
   useFeatureFlags: () => ({ agent_chats: true }),
 }));
@@ -149,6 +153,9 @@ it('lists only the rooms on no messaging app, and counts only those', async () =
   expect(el.textContent).not.toContain('launch-party');
   expect(el.querySelector('[aria-label="Show rooms on these apps"]')).toBeNull();
   expect(el.querySelector('section span.tabular-nums')?.textContent).toBe('2');
+  expect(el.querySelector('section span.tabular-nums')?.getAttribute('title')).toBe(
+    'Rooms on no messaging app. Rooms on Slack and other messaging apps are not counted here.'
+  );
   await page.screenshot({ path: `${SHOTS}/rooms-in-app-only.png`, element: el });
 });
 

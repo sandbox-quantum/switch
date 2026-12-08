@@ -1,10 +1,19 @@
 import { Card } from '@switch-console/chat-ui/components/detail-card';
 import {
   type MachineProviderRow,
+  type MachineProvidersAccess,
   MachineProvidersTable,
 } from '@switch-console/chat-ui/components/machine-providers';
+import { localSignInDetail } from '@switch-console/chat-ui/components/remove-provider-login';
+import { providerAccess } from '@switch-console/chat-ui/model/cloud-machine-state';
+import { keptOnCloudDevice } from '@switch-console/chat-ui/model/provider-catalogue';
 import { agoLabel } from '@switch-console/chat-ui/model/server-times';
 import type { Tone } from '@switch-console/chat-ui/primitives/tone-pill';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  CLOUD_MACHINES_KEY,
+  useCloudMachines,
+} from '@renderer/features/cloud-agents/use-cloud-agents';
 import {
   GiveMachineLogin,
   machineLoginKinds,
@@ -19,6 +28,7 @@ import type {
   MachineDetail,
   MachineProviderDetail,
 } from '@shared/core/managed-agents/managed-agents';
+import { isCloudMachine } from '@shared/core/managed-agents/managed-agents';
 import {
   type AgentProviderId,
   isValidProviderId,
@@ -27,27 +37,45 @@ import {
 
 /**
  * The providers a machine reported, installed ones first, each in the row
- * Settings → Agent providers uses for this computer. What Switch can do from
+ * Settings → AI providers uses for this computer. What Switch can do from
  * here is ask the machine to check one again and give it a login; installing
  * a provider still happens on the machine, which the section says.
  */
 export function MachineProviders({
   serverId,
   machine,
+  title = 'AI providers',
+  compact = false,
 }: {
   serverId: string;
   machine: MachineDetail;
+  /** The table without its source and last-checked columns (`MachineProvidersTable`). */
+  compact?: boolean;
+  /** The card's heading: the machine's name where several machines' cards are listed together. */
+  title?: React.ReactNode;
 }) {
   const { navigate } = useNavigate();
   const missing = machine.providers.some((p) => p.problem === 'not installed');
   const thisComputer = machine.local?.kind === 'this-computer';
   const now = new Date();
+  // Which providers Switch holds a login for: they can be removed from here.
+  // Read again with the machines, so a login given or removed shows up.
+  const given = useQuery({
+    queryKey: [MANAGED_AGENTS_KEY, serverId, 'given-logins', machine.id],
+    queryFn: () => rpc.managedAgents.machineGivenLogins({ serverId, machineId: machine.id }),
+    refetchInterval: 5_000,
+  });
+  const access = useMachineAccess(serverId, machine);
 
   return (
-    <Card title="AI providers">
+    <Card title={title}>
       <MachineProvidersTable
+        compact={compact}
         machineName={machine.name}
-        rows={machine.providers.map((provider) => providerRow(provider, machine, now))}
+        access={access}
+        rows={machine.providers.map((provider) =>
+          providerRow(provider, machine, now, given.data ?? [])
+        )}
         host={{
           queryKey: [MANAGED_AGENTS_KEY, serverId],
           recheck: async (provider) =>
@@ -64,14 +92,21 @@ export function MachineProviders({
               machineId: machine.id,
               operationId,
             }),
-          giveLogin: (provider, onClose) => (
+          giveLogin: (provider, onClose, ready) => (
             <GiveMachineLogin
               serverId={serverId}
               machine={machine}
               provider={provider as AgentProviderId}
               onClose={onClose}
+              ready={ready}
             />
           ),
+          removeLogin: (provider) =>
+            rpc.managedAgents.removeMachineLogin({
+              serverId,
+              machineId: machine.id,
+              provider: provider as AgentProviderId,
+            }),
           failureText,
         }}
       />
@@ -84,7 +119,7 @@ export function MachineProviders({
               className="cursor-pointer text-foreground underline-offset-2 hover:underline"
               onClick={() => navigate('settings', { tab: 'clis-models' })}
             >
-              Settings → Agent providers
+              Settings → AI providers
             </button>
             .
           </p>
@@ -98,15 +133,54 @@ export function MachineProviders({
   );
 }
 
-/** A provider’s row: Sign in and Recheck only for a provider Console knows, on a machine online. */
+/**
+ * What Sign in and Recheck take on `machine` now: at once when it is online;
+ * Switch Cloud asleep wakes for them, and one its owner stopped is started
+ * first, after asking.
+ */
+function useMachineAccess(serverId: string, machine: MachineDetail): MachineProvidersAccess {
+  const queryClient = useQueryClient();
+  const cloudMachines = useCloudMachines(isCloudMachine(machine) ? serverId : null);
+  const cloud = isCloudMachine(machine)
+    ? cloudMachines.data?.find((found) => found.controller_id === machine.id)
+    : undefined;
+  const access = providerAccess(machine.state === 'online', cloud, Date.now());
+  if (access.kind !== 'start') return access;
+  if (cloud === undefined) return { kind: 'offline' };
+  return {
+    kind: 'start',
+    start: async () => {
+      await rpc.switchServers.cloudMachineLifecycle(
+        serverId,
+        cloud.machine_id,
+        'start',
+        cloud.revision
+      );
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: [CLOUD_MACHINES_KEY] }),
+        queryClient.invalidateQueries({ queryKey: [MANAGED_AGENTS_KEY, serverId] }),
+      ]);
+    },
+  };
+}
+
+/**
+ * A provider’s row: Sign in and Recheck only for a provider Console knows;
+ * whether the machine can be reached now is the table's `access`. Sign in only
+ * while it isn't signed in and holds no login Switch gave it: that one is
+ * removed first, never replaced. Remove for a login Switch gave it (`given`).
+ */
 function providerRow(
   provider: MachineProviderDetail,
   machine: MachineDetail,
-  now: Date
+  now: Date,
+  given: readonly string[]
 ): MachineProviderRow {
   const known = isValidProviderId(provider.provider) ? provider.provider : null;
   const installed = provider.problem !== 'not installed';
-  const online = machine.state === 'online';
+  // Cursor's or Antigravity's sign-in Switch Cloud keeps itself: removed by signing it out there.
+  const keptOnDevice =
+    machine.cloud && installed && provider.ready && keptOnCloudDevice(provider.provider);
   return {
     provider: provider.provider,
     name: providerDisplayName(provider.provider) ?? provider.provider,
@@ -122,6 +196,9 @@ function providerRow(
       installed && provider.ready && provider.authSource
         ? signInSource(provider.authSource, machine)
         : null,
+    ...(installed && provider.ready && provider.authSource === 'local' && !keptOnDevice
+      ? { sourceDetail: localSignInDetail(machine.name) }
+      : {}),
     checked: provider.checkedAt
       ? {
           label: agoLabel(provider.checkedAt, now),
@@ -132,10 +209,11 @@ function providerRow(
       known !== null &&
       installed &&
       !provider.ready &&
-      online &&
+      !given.includes(provider.provider) &&
       machine.acceptsLogins &&
       machineLoginKinds(machine, known).kinds.length > 0,
-    canRecheck: known !== null && installed && online,
+    canRecheck: known !== null && installed,
+    canRemove: known !== null && (given.includes(provider.provider) || keptOnDevice),
   };
 }
 

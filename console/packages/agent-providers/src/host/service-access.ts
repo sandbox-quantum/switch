@@ -197,9 +197,22 @@ export function endsServiceUse(code: string): boolean {
   );
 }
 
+/** A repository the grant chose that the token does not reach now, and why. */
+const missingRepositorySchema = z.object({
+  name: z.string().nullable(),
+  reason: z.string().nullable(),
+});
+export type MissingRepository = z.infer<typeof missingRepositorySchema>;
+
 /** What a session host is answered when it asks for a service token. */
 export const serviceTokenAnswerSchema = z.discriminatedUnion('kind', [
-  z.object({ kind: z.literal('token'), token: z.string().min(1), expiresAt: z.string() }),
+  z.object({
+    kind: z.literal('token'),
+    token: z.string().min(1),
+    expiresAt: z.string(),
+    /** Absent from a host from before it. */
+    missing: z.array(missingRepositorySchema).optional(),
+  }),
   z.object({
     kind: z.literal('refused'),
     code: z.string(),
@@ -224,6 +237,8 @@ export type IssuedServiceToken = {
   expiresAt: number;
   useUntil: number;
   grantRevision: number | null;
+  /** The repositories the grant chose that the token does not reach now. */
+  missingRepositories: MissingRepository[];
 };
 export type ServiceRefusal = { code: string; message: string; retryable: boolean };
 
@@ -236,6 +251,8 @@ const issuedSchema = z.object({
   expires_in: z.number().int().nonnegative().nullable().optional(),
   use_until: z.string().optional(),
   grant_revision: z.number().int().optional(),
+  // Additive; absent from a Switch that predates it.
+  missing_repositories: z.array(missingRepositorySchema).optional(),
 });
 const refusalSchema = z.object({
   error: z.object({ code: z.string(), message: z.string(), retryable: z.boolean() }),
@@ -292,6 +309,7 @@ export async function issueServiceToken(
       expiresAt: localUseUntil,
       useUntil: localUseUntil,
       grantRevision: issued.data.grant_revision ?? null,
+      missingRepositories: issued.data.missing_repositories ?? [],
     };
   }
   const expiresAt = Date.parse(issued.data.expires_at);
@@ -310,6 +328,7 @@ export async function issueServiceToken(
     expiresAt: localExpiry,
     useUntil: localExpiry - (expiresAt - useUntil),
     grantRevision: issued.data.grant_revision ?? null,
+    missingRepositories: issued.data.missing_repositories ?? [],
   };
 }
 

@@ -26,7 +26,7 @@ from typing import TYPE_CHECKING, Protocol
 from sqlalchemy import Select, func, select
 
 from switch_core.accounts.deletion import AgentRemoval, ControllerRevoker
-from switch_core.accounts.transfer import count_handed_over
+from switch_core.accounts.transfer import count_handed_over, count_kept_rooms
 from switch_core.db.audit import AuditAction, record_audit_event
 from switch_core.db.models import AgentController, CloudMachine, ServiceTokenIssuance
 from switch_core.db.session_scope import tenant_session
@@ -61,13 +61,16 @@ class Belongings:
     `agents` (by name), `machines` (the devices they connected) and
     `cloud_boxes`. Removed by any removal: `service_connections`, with the
     access granted on them to their agents. Handed over by any removal:
-    `handed_over`, how many of each kind (`transfer.TRANSFER_KINDS`)."""
+    `handed_over`, how many of each kind (`transfer.TRANSFER_KINDS`). Left
+    with them by any removal: `rooms_kept`, the chats they started, which
+    stay with the people in them."""
 
     agents: list[str]
     machines: int
     cloud_boxes: int
     service_connections: int
     handed_over: dict[str, int]
+    rooms_kept: int
 
     def detail(self) -> dict[str, object]:
         return asdict(self)
@@ -113,6 +116,7 @@ async def belongings_in(
     boxes = 0
     services = 0
     handed: dict[str, int] = {}
+    kept = 0
     for tenant_id in tenant_ids:
         async with tenant_session(session_factory, tenant_id) as session:
             agents += [
@@ -131,6 +135,9 @@ async def belongings_in(
                 await count_handed_over(session, tenant_id=tenant_id, owner_id=user_id)
             ).items():
                 handed[kind] = handed.get(kind, 0) + count
+            kept += await count_kept_rooms(
+                session, tenant_id=tenant_id, owner_id=user_id
+            )
             # `cloud_machines` is global; a box names the workspace it serves.
             boxes += (
                 await session.scalar(
@@ -151,6 +158,7 @@ async def belongings_in(
         cloud_boxes=boxes,
         service_connections=services,
         handed_over=handed,
+        rooms_kept=kept,
     )
 
 

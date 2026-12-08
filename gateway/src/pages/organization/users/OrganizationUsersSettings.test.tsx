@@ -556,6 +556,60 @@ describe("OrganizationUsersSettings", () => {
       await waitFor(() => expect(sent(calls, "DELETE")).toBe(1));
     });
 
+    it("opens the leave preview from your own row, leaving through the leave flow", async () => {
+      const calls = answerFetch({
+        "GET /organizations/current/members": [200, [ME, ADMIN_BOB]],
+        "GET /organizations/org-1/leave": [
+          200,
+          {
+            organization: { id: "org-1", name: "Acme" },
+            linked: true,
+            workspaces: [
+              {
+                id: "w1",
+                name: "Core",
+                handed_over_to: { id: "bob", name: "Bob", email: "bob@example.com" },
+              },
+            ],
+            belongings: { agents: [], machines: 0, cloud_boxes: 0, service_connections: 0, handed_over: {} },
+            refusal: null,
+          },
+        ],
+        "POST /organizations/org-1/leave": [200, { ok: true, warning: null, deleted: null }],
+      });
+      renderPage(TRUST);
+      await screen.findByTestId("row-me");
+
+      const leave = menuItems("Me").find((i) => i.label === "Leave organization");
+      expect(leave?.reason).toBeNull();
+      fireEvent.click(within(openMenu("Me")).getByText("Leave organization"));
+      const dialog = within(await screen.findByRole("dialog", { name: "Leave Acme?" }));
+      expect(await dialog.findByText(/what you own there passes to Bob \(bob@example\.com\)/)).toBeTruthy();
+      expect(dialog.getByText(/removed from it there as well/)).toBeTruthy();
+      fireEvent.click(dialog.getByRole("button", { name: "Leave" }));
+
+      await waitFor(() => expect(sent(calls, "POST")).toBe(1));
+      expect(sent(calls, "DELETE")).toBe(0);
+      expect(vi.mocked(useAuth).mock.results[0].value.refresh).toHaveBeenCalled();
+    });
+
+    it("keeps the plain confirmation for leaving where the members are Switch's own", async () => {
+      const calls = answerFetch({
+        "GET /organizations/current/members": [200, [{ ...ME, workspaces: [] }, ADMIN_BOB]],
+        "GET /organizations/current/workspaces": [200, WORKSPACES],
+        "DELETE /organizations/current/members/me": [200, { ok: true, warning: null }],
+      });
+      renderPage();
+      await screen.findByTestId("row-me");
+
+      fireEvent.click(within(openMenu("Me")).getByText("Leave organization"));
+      const dialog = within(await screen.findByRole("dialog", { name: "Leave Acme?" }));
+      fireEvent.click(dialog.getByRole("button", { name: "Leave" }));
+
+      await waitFor(() => expect(sent(calls, "DELETE")).toBe(1));
+      expect(calls.some((c) => c.path === "/organizations/org-1/leave")).toBe(false);
+    });
+
     it("says nothing of Switch Trust where changes stay in Switch", async () => {
       answerFetch({
         "GET /organizations/current/members": [200, [ME, DRIFTER]],

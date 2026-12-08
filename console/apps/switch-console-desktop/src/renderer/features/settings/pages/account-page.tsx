@@ -15,6 +15,7 @@ import { rpc } from '@renderer/lib/ipc';
 import { useShowModal } from '@renderer/lib/modal/modal-provider';
 import { type SwitchServer, type SwitchUser } from '@shared/core/switch-servers/switch-servers';
 import { OnSignedInServer } from './settings-server';
+import { YourOrganizations } from './your-organizations';
 
 /** Your profile on the server, and how to leave it. */
 export function AccountSettingsPage() {
@@ -74,6 +75,8 @@ const Account = observer(function Account({
           Sign out
         </Button>
       </div>
+
+      <YourOrganizations server={server} />
 
       <div className="space-y-3 rounded-lg border border-destructive/40 p-4">
         <div className="space-y-0.5">

@@ -891,6 +891,24 @@ class TestGivingAgentsServices:
             == f"https://app.switch.test/connectors/github?workspace={tenant_id}"
         )
 
+    async def test_services_carry_a_console_link_with_or_without_a_dashboard(
+        self, harness: Harness, client: httpx.AsyncClient
+    ) -> None:
+        harness.protocol.service_broker = harness.broker
+        buddy_id, key, _ = await _setup(harness)
+
+        without_ui = await _context(client, buddy_id, key)
+        assert (
+            _service(without_ui, "github")["link"]
+            == "switchdash://open/connector/github"
+        )
+
+        harness.protocol.config.dashboard_base_url = "https://app.switch.test/"
+        with_ui = await _context(client, buddy_id, key)
+        assert (
+            _service(with_ui, "github")["link"] == "switchdash://open/connector/github"
+        )
+
     async def test_lists_selectable_service_resources_and_resolves_names_on_grant(
         self, harness: Harness, client: httpx.AsyncClient, desk: OwnersDesk
     ) -> None:

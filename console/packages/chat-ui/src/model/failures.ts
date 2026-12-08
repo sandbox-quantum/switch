@@ -18,10 +18,19 @@ export type FailureDescription = {
  * request id was reused with another payload, the server refused the message
  * on trust grounds, or something else — and whether the outcome is unknown
  * (the request may have been applied), in which case only a retry with the
- * same request id is safe.
+ * same request id is safe. `not-found` is a chat that is gone, or one the
+ * person may not see at all: the server answers both alike, so neither
+ * confirms a private chat exists.
  */
 export type ChatFailure = {
-  kind: 'not-a-member' | 'request-reused' | 'refused' | 'not-a-manager' | 'agent-owner' | 'other';
+  kind:
+    | 'not-a-member'
+    | 'not-found'
+    | 'request-reused'
+    | 'refused'
+    | 'not-a-manager'
+    | 'agent-owner'
+    | 'other';
   message: string;
   /** The server may have applied the request; retrying with the same id is safe. */
   uncertain: boolean;
