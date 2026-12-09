@@ -1,6 +1,8 @@
 import { spawnSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import { checkAcpSignIn } from '../acp/acp-adapter';
 import { describeConformance, echoMcpServerSpec } from '../testing/index';
-import { createDroidAdapter, hasFactoryAuth } from './droid-adapter';
+import { createDroidAdapter, droidAcp, hasFactoryAuth } from './droid-adapter';
 
 describeConformance('droid', {
   createAdapter: async () => createDroidAdapter(),
@@ -10,7 +12,21 @@ describeConformance('droid', {
     if (!process.env.FACTORY_API_KEY && !hasFactoryAuth(process.env)) {
       return 'no Factory credentials found; set FACTORY_API_KEY or run droid to sign in';
     }
-    return null;
+    // The sign-in check Switch runs, so a pinned version whose doctor reports
+    // in other words fails here rather than in a person's Console.
+    const signIn = await checkAcpSignIn(droidAcp, {
+      binaryPath: 'droid',
+      cwd: tmpdir(),
+      env: Object.fromEntries(
+        ['PATH', 'HOME', ...(droidAcp.inheritEnv ?? [])].flatMap((name) => {
+          const value = process.env[name];
+          return value ? [[name, value]] : [];
+        })
+      ),
+    });
+    return signIn.status === 'authenticated'
+      ? null
+      : `droid's sign-in check says ${signIn.status}: ${signIn.message}`;
   },
   skip: {
     'user-input':

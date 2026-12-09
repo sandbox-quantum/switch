@@ -43,22 +43,38 @@ export function isLane(raw: string): raw is Lane {
  */
 export type Environment = 'ephemeral' | 'local' | 'dev' | 'staging' | 'prod';
 
-/** The Switch known-agent type the provider lane registers its throwaway agent as. */
-export type HarnessAgentType =
-  | 'opencode'
-  | 'claude-code'
-  | 'codex'
-  | 'antigravity'
-  | 'cursor'
-  | 'deepseek-harness';
+/**
+ * The Switch known-agent type the provider lane registers its throwaway agent
+ * as. Every provider but Claude Code (`claude`) shares its provider id.
+ */
+export const AGENT_TYPES = [
+  'opencode',
+  'claude-code',
+  'codex',
+  'antigravity',
+  'cursor',
+  'deepseek-harness',
+  'copilot',
+  'pi',
+  'droid',
+  'qwen',
+  'cline',
+  'goose',
+  'junie',
+  'mistral-vibe',
+  'kiro',
+] as const;
+
+export type HarnessAgentType = (typeof AGENT_TYPES)[number];
 
 /**
  * How the `question` scenario expects the agent to ask.
  *
  * `numbered` is the real thing: the provider offers a native ask-the-user tool,
  * the console relays it into the room as a numbered list, and the answer goes
- * back by number. It is the default for every agent type. `prose` is the
- * explicit fallback for a provider whose SDK sessions are offered no such tool:
+ * back by number. It is the default, except for the agent types in
+ * {@link PROSE_QUESTION_AGENT_TYPES}. `prose` is the fallback for a provider
+ * whose sessions are offered no such tool:
  * the agent asks in an ordinary message and is answered with the word. The
  * round trip being tested (the session is still alive and still connected when
  * the second message arrives) is the same; the relay path is not exercised.
@@ -312,6 +328,7 @@ export function loadEnv(
     .map(([key]) => key);
   if (missing.length > 0) throw new MissingConfigError(missing);
   const noMattermost = get('SWITCH_E2E_NO_MATTERMOST') === '1';
+  const agentType = agentTypeFrom(get('SWITCH_E2E_AGENT_TYPE'));
   if (noMattermost && mattermostGiven) {
     throw new Error(
       'SWITCH_E2E_NO_MATTERMOST=1 says this environment has no Mattermost, but MATTERMOST_* is set too. Unset one.'
@@ -344,8 +361,8 @@ export function loadEnv(
     provider: {
       agentRepoDir: get('SWITCH_E2E_AGENT_DIR') ?? null,
       manifestPath: get('SWITCH_E2E_MANIFEST') ?? null,
-      agentType: agentTypeFrom(get('SWITCH_E2E_AGENT_TYPE')),
-      questionMode: questionModeFrom(get('SWITCH_E2E_QUESTION_MODE')),
+      agentType,
+      questionMode: questionModeFrom(get('SWITCH_E2E_QUESTION_MODE'), agentType),
       controllerId: get('SWITCH_E2E_CONTROLLER_ID') ?? null,
     },
     agentic: {
@@ -369,15 +386,6 @@ function environmentFrom(raw: string): Environment {
   return found;
 }
 
-const AGENT_TYPES: readonly HarnessAgentType[] = [
-  'opencode',
-  'claude-code',
-  'codex',
-  'antigravity',
-  'cursor',
-  'deepseek-harness',
-];
-
 function agentTypeFrom(raw: string | undefined): HarnessAgentType {
   if (raw === undefined) return 'opencode';
   const found = AGENT_TYPES.find((type) => type === raw);
@@ -389,8 +397,25 @@ function agentTypeFrom(raw: string | undefined): HarnessAgentType {
   return found;
 }
 
-function questionModeFrom(raw: string | undefined): QuestionMode {
-  if (raw === undefined || raw === 'numbered') return 'numbered';
+/**
+ * The agent types whose sessions are offered no ask-the-user tool, as their
+ * conformance runs recorded (`user-input` skipped), so `question` asks in
+ * prose unless `SWITCH_E2E_QUESTION_MODE` says otherwise.
+ */
+export const PROSE_QUESTION_AGENT_TYPES: ReadonlySet<HarnessAgentType> = new Set([
+  'deepseek-harness',
+  'copilot',
+  'pi',
+  'droid',
+  'cline',
+  'goose',
+  'junie',
+  'kiro',
+]);
+
+function questionModeFrom(raw: string | undefined, agentType: HarnessAgentType): QuestionMode {
+  if (raw === undefined) return PROSE_QUESTION_AGENT_TYPES.has(agentType) ? 'prose' : 'numbered';
+  if (raw === 'numbered') return 'numbered';
   if (raw === 'prose') return 'prose';
   throw new Error(`SWITCH_E2E_QUESTION_MODE must be 'numbered' or 'prose' — got '${raw}'.`);
 }

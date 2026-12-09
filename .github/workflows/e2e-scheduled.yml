@@ -5,7 +5,10 @@ name: E2E scheduled
 #
 #   after a merge to main  the provider lane on a throwaway stack. Real model
 #                          calls, so not on every PR, and never a required check
-#   nightly                the provider lane again, then a notification
+#   nightly                the provider lane again, beside it the lane for
+#                          each of the other providers (one job each, on its
+#                          pinned CLI, where its PROVIDER_ENV_<ID> secret is
+#                          set; see e2e.yml), then a notification
 #   a release tag          (switch-v*, candidates included) every lane that runs
 #                          on a throwaway stack: fast, provider, agentic, and
 #                          browser (the gateway's release gate), on the tagged
@@ -61,6 +64,23 @@ jobs:
     # even though its job names the environment.
     secrets: inherit
 
+  # Nightly and by hand only: not after each merge, and not on a release tag,
+  # which none of them gates. A provider whose secret is not set is reported
+  # as not run.
+  providers:
+    name: Provider lane (${{ matrix.agent_type }})
+    if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        agent_type: [copilot, pi, droid, qwen, cline, goose, junie, mistral-vibe, kiro, deepseek-harness]
+    uses: ./.github/workflows/e2e.yml
+    with:
+      lane: provider
+      agent_type: ${{ matrix.agent_type }}
+    secrets: inherit
+
   fast:
     name: Fast lane
     if: ${{ startsWith(github.ref, 'refs/tags/') }}
@@ -91,12 +111,18 @@ jobs:
 
   notify:
     name: Report
-    needs: [provider, fast, agentic, browser]
+    needs: [provider, providers, fast, agentic, browser]
     if: ${{ always() && github.event_name != 'workflow_dispatch' }}
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # To read each provider job's outcome: a matrix of called workflows
+      # leaves one output for all of them, not one each.
+      actions: read
     steps:
       - name: Send the summary
         env:
+          GH_TOKEN: ${{ github.token }}
           WEBHOOK: ${{ secrets.E2E_NOTIFY_WEBHOOK_URL }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           PROVIDER_RESULT: ${{ needs.provider.result }}
@@ -127,6 +153,22 @@ jobs:
             title='Switch E2E nightly'
           fi
           lines="$(line 'Provider lane (ephemeral)' "$PROVIDER_RESULT" "$PROVIDER_SUMMARY")"
+          if [ "$GITHUB_EVENT_NAME" = schedule ]; then
+            # Each provider's run job, or its credentials job when that kept
+            # the run from starting for want of the secret.
+            jobs="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs" \
+              --jq '.jobs[] | select(.name | test("^Provider lane \\(")) | [.name, (.conclusion // "unfinished")] | @tsv')"
+            for provider in copilot pi droid qwen cline goose junie mistral-vibe kiro deepseek-harness; do
+              conclusion="$(awk -F'\t' -v n="Provider lane ($provider) / provider lane" '$1 == n {print $2}' <<<"$jobs")"
+              case "$conclusion" in
+                success) mark=✅ text=passed ;;
+                skipped) mark=⏭️ text="not run: the repository secret PROVIDER_ENV_$(tr 'a-z-' 'A-Z_' <<<"$provider") is not set" ;;
+                '') mark=❌ text='no job found in this run' ;;
+                *) mark=❌ text="$conclusion" ;;
+              esac
+              lines="$(printf '%s\n%s Provider lane, %s — %s' "$lines" "$mark" "$provider" "$text")"
+            done
+          fi
           if [ "$tagged" = true ]; then
             lines="$(printf '%s\n%s\n%s\n%s' \
               "$(line 'Fast lane (ephemeral)' "$FAST_RESULT" "$FAST_SUMMARY")" \

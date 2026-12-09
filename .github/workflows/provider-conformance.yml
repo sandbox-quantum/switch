@@ -1,0 +1,238 @@
+name: Provider conformance
+
+# Each agent provider's conformance suite against its real CLI: the
+# `<id>.integration.test.ts` suites in console/packages/agent-providers, one
+# job per provider, nightly and by hand. Real model calls, so never on a PR and
+# never a required check; nothing waits on it, a release included. It is how a
+# provider's score (the README's "Known provider limits") is recorded, and how
+# drift in a pinned CLI shows up before a person meets it.
+#
+# Each job installs the CLI at the version
+# console/packages/agent-providers/scripts/install-pinned-cli.sh pins, signs it
+# in from the provider's repository secret, and runs the suite strict
+# (SWITCH_CONFORMANCE_STRICT=1): a missing binary or a sign-in check that does
+# not pass fails the job, naming the check, rather than skipping the suite.
+# It also fails when the CLI's version moved during the run.
+#
+# The secrets are PROVIDER_ENV_<ID>, one per provider, each KEY=VALUE lines
+# (scripts/provider-env.sh reads them; the provider lane in e2e.yml takes the
+# same secret). A provider without its secret is not run, and the summary says
+# which secret is missing. What each holds, at the least:
+#
+#   PROVIDER_ENV_COPILOT           COPILOT_GITHUB_TOKEN (a token with Copilot
+#                                  Requests), or COPILOT_PROVIDER_BASE_URL and
+#                                  COPILOT_PROVIDER_API_KEY for a model of
+#                                  your own
+#   PROVIDER_ENV_PI                a model provider's key (ANTHROPIC_API_KEY,
+#                                  say) and SWITCH_PI_MODEL (provider/model)
+#   PROVIDER_ENV_DROID             FACTORY_API_KEY, and DROID_MODEL
+#   PROVIDER_ENV_QWEN              DASHSCOPE_API_KEY, or OPENAI_API_KEY with
+#                                  OPENAI_BASE_URL and OPENAI_MODEL
+#   PROVIDER_ENV_CLINE             CLINE_API_KEY (CLINE_PROVIDER and
+#                                  CLINE_MODEL for another provider), and
+#                                  CLINE_TEST_MODEL
+#   PROVIDER_ENV_GOOSE             GOOSE_PROVIDER, GOOSE_MODEL and that
+#                                  provider's key (ANTHROPIC_API_KEY, say)
+#   PROVIDER_ENV_JUNIE             JUNIE_API_KEY, or JUNIE_LLM_PROVIDER with
+#                                  its key (JUNIE_ANTHROPIC_API_KEY, say)
+#   PROVIDER_ENV_MISTRAL_VIBE      MISTRAL_API_KEY
+#   PROVIDER_ENV_KIRO              KIRO_API_KEY
+#   PROVIDER_ENV_DEEPSEEK_HARNESS  DEEPSEEK_API_KEY
+#
+# The value of every variable whose name says it is a secret (…KEY…, …TOKEN…
+# and the like) is masked in the log; settings such as a model name are not.
+# The uploaded results are scanned for those values first.
+
+on:
+  schedule:
+    - cron: '17 4 * * *'
+  workflow_dispatch:
+    inputs:
+      providers:
+        description: Provider ids to run, separated by spaces, or all
+        type: string
+        default: all
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    name: Plan
+    runs-on: ubuntu-latest
+    outputs:
+      run: ${{ steps.plan.outputs.run }}
+      not_run: ${{ steps.plan.outputs.not_run }}
+    steps:
+      - name: Choose the providers that have their secret
+        id: plan
+        env:
+          REQUESTED: ${{ inputs.providers || 'all' }}
+          # Whether each secret is set, never its value: a secret can only be
+          # named in an expression.
+          HAS_copilot: ${{ secrets.PROVIDER_ENV_COPILOT != '' }}
+          HAS_pi: ${{ secrets.PROVIDER_ENV_PI != '' }}
+          HAS_droid: ${{ secrets.PROVIDER_ENV_DROID != '' }}
+          HAS_qwen: ${{ secrets.PROVIDER_ENV_QWEN != '' }}
+          HAS_cline: ${{ secrets.PROVIDER_ENV_CLINE != '' }}
+          HAS_goose: ${{ secrets.PROVIDER_ENV_GOOSE != '' }}
+          HAS_junie: ${{ secrets.PROVIDER_ENV_JUNIE != '' }}
+          HAS_mistral_vibe: ${{ secrets.PROVIDER_ENV_MISTRAL_VIBE != '' }}
+          HAS_kiro: ${{ secrets.PROVIDER_ENV_KIRO != '' }}
+          HAS_deepseek_harness: ${{ secrets.PROVIDER_ENV_DEEPSEEK_HARNESS != '' }}
+        run: |
+          PROVIDERS="copilot pi droid qwen cline goose junie mistral-vibe kiro deepseek-harness"
+          [ "$REQUESTED" = all ] && REQUESTED="$PROVIDERS"
+          run='[]'
+          not_run='[]'
+          for provider in $REQUESTED; do
+            case " $PROVIDERS " in
+              *" $provider "*) ;;
+              *) echo "::error::'$provider' is not a provider this workflow runs ($PROVIDERS)."; exit 1 ;;
+            esac
+            has="HAS_${provider//-/_}"
+            secret="PROVIDER_ENV_$(tr 'a-z-' 'A-Z_' <<<"$provider")"
+            if [ "${!has}" = true ]; then
+              run="$(jq -c --arg p "$provider" --arg s "$secret" '. + [{provider: $p, secret: $s}]' <<<"$run")"
+            else
+              echo "::notice::$provider is not run: the repository secret $secret is not set."
+              not_run="$(jq -c --arg p "$provider" --arg r "the repository secret $secret is not set" \
+                '. + [{provider: $p, reason: $r}]' <<<"$not_run")"
+            fi
+          done
+          echo "run=$run" >>"$GITHUB_OUTPUT"
+          echo "not_run=$not_run" >>"$GITHUB_OUTPUT"
+
+  conformance:
+    name: ${{ matrix.provider }}
+    needs: plan
+    if: ${{ needs.plan.outputs.run != '[]' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.run) }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      PROVIDER: ${{ matrix.provider }}
+      SWITCH_CONFORMANCE_STRICT: '1'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          version: 11.5.3
+
+      - name: Set up Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version-file: console/.nvmrc
+          cache: pnpm
+          cache-dependency-path: console/pnpm-lock.yaml
+
+      - name: Install dependencies
+        working-directory: console
+        run: pnpm install --frozen-lockfile
+
+      - name: Build what the suite imports
+        working-directory: console
+        run: pnpm --filter '@switch-console/agent-providers^...' run build
+
+      - name: Install the CLI at its pinned version
+        id: cli
+        run: console/packages/agent-providers/scripts/install-pinned-cli.sh "$PROVIDER"
+
+      - name: Sign the CLI in from its secret
+        env:
+          PROVIDER_ENV: ${{ secrets[matrix.secret] }}
+        run: |
+          umask 077
+          console/packages/agent-providers/scripts/provider-env.sh "$GITHUB_ENV" "$RUNNER_TEMP/secret-values"
+
+      - name: Run the conformance suite
+        working-directory: console/packages/agent-providers
+        run: |
+          pnpm exec vitest run "src/$PROVIDER/$PROVIDER.integration.test.ts" \
+            --reporter=verbose --reporter=junit --outputFile.junit="$RUNNER_TEMP/junit.xml"
+
+      - name: Check the CLI is still the pinned version
+        if: ${{ always() && steps.cli.outcome == 'success' }}
+        env:
+          BINARY: ${{ steps.cli.outputs.binary }}
+          REPORTED: ${{ steps.cli.outputs.reported }}
+        run: |
+          now="$("$BINARY" --version 2>&1 | head -n 1)"
+          if [ "$now" != "$REPORTED" ]; then
+            echo "::error::$BINARY reported '$REPORTED' when installed and '$now' after the suite: it updated itself, so this run did not test the pin."
+            exit 1
+          fi
+
+      - name: Summarise the run
+        if: ${{ always() && steps.cli.outcome == 'success' }}
+        env:
+          VERSION: ${{ steps.cli.outputs.version }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/result"
+          node --experimental-strip-types console/packages/agent-providers/scripts/conformance-report.ts \
+            provider "$PROVIDER" "$VERSION" "$RUNNER_TEMP/junit.xml" "$RUNNER_TEMP/result/$PROVIDER.json" \
+            >>"$GITHUB_STEP_SUMMARY"
+
+      - name: Scan the result for secrets
+        id: scan
+        if: ${{ always() && steps.cli.outcome == 'success' }}
+        run: |
+          [ -s "$RUNNER_TEMP/result/$PROVIDER.json" ] || { echo "No result to scan."; exit 1; }
+          if [ -s "$RUNNER_TEMP/secret-values" ] && grep -qF -f "$RUNNER_TEMP/secret-values" "$RUNNER_TEMP/result/$PROVIDER.json"; then
+            echo "::error::The result holds one of the provider's secret values; it is not uploaded."
+            exit 1
+          fi
+
+      - name: Upload the result
+        if: ${{ always() && steps.scan.outcome == 'success' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: conformance-${{ matrix.provider }}
+          path: ${{ runner.temp }}/result/${{ matrix.provider }}.json
+          retention-days: 30
+
+  report:
+    name: Report
+    needs: [plan, conformance]
+    if: ${{ always() && needs.plan.result == 'success' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          sparse-checkout: |
+            console/.nvmrc
+            console/packages/agent-providers/scripts
+
+      - name: Set up Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version-file: console/.nvmrc
+
+      - name: Download the results
+        if: ${{ needs.plan.outputs.run != '[]' }}
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: conformance-*
+          path: results
+
+      - name: Write the table
+        env:
+          RUN: ${{ needs.plan.outputs.run }}
+          NOT_RUN: ${{ needs.plan.outputs.not_run }}
+        run: |
+          mkdir -p results
+          node --experimental-strip-types console/packages/agent-providers/scripts/conformance-report.ts \
+            table results "$RUN" "$NOT_RUN" | tee -a "$GITHUB_STEP_SUMMARY"

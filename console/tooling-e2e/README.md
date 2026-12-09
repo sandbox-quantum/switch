@@ -288,8 +288,8 @@ beside this file. Never commit one. `just e2e-fast` sets all of them itself.
 | `SWITCH_E2E_MANIFEST` | provider lane | File the setup records its agent and room in, so a second process can reuse them. See "Seeding first". |
 | `SWITCH_E2E_REPLY_TIMEOUT_MS` | provider lane | How long a scenario waits for the agent (default 5 min). |
 | `SWITCH_E2E_SESSION_TIMEOUT_MS` | provider lane | How long setup waits for a live session (default 2 min). |
-| `SWITCH_E2E_AGENT_TYPE` | provider lane | `opencode` (default), `claude-code`, `codex`, `antigravity`, `cursor` or `deepseek-harness` — which provider's runtime is under test. |
-| `SWITCH_E2E_QUESTION_MODE` | provider lane | `numbered` (default) or `prose`; see the `question` row below. |
+| `SWITCH_E2E_AGENT_TYPE` | provider lane | `opencode` (default), `claude-code`, `codex`, `antigravity`, `cursor`, `deepseek-harness`, `copilot`, `pi`, `droid`, `qwen`, `cline`, `goose`, `junie`, `mistral-vibe` or `kiro` — which provider's runtime is under test. The stack script turns on `additional_agent_providers` for the providers it gates. |
+| `SWITCH_E2E_QUESTION_MODE` | provider lane | `numbered` or `prose`; the default depends on the agent type, see the `question` row below. |
 | `SWITCH_E2E_CONTROLLER_ID` | provider lane | An agent controller to run the agent on. `just e2e-provider` sets it. Unset, a Switch Console session is expected instead. |
 | `SWITCH_E2E_PROVIDER_ENV_FILE` | `just e2e-provider`, `just e2e-agentic` | A file of provider keys, handed to the controller as `--env-file`, and to the agentic lane's driver and judge. Leave it unset to use the CLI's own sign-in. |
 
@@ -744,8 +744,11 @@ options (`… request \`A1\` … 2. green …`). The answer goes back as `A1 2`,
 plain message naming the card's handle, and the card is what proves the relay
 path was taken. In `prose` mode the agent asks in an ordinary message and is answered
 with `@agent green`; the two-turn round trip is still proved, the relay is not.
-Every agent type defaults to `numbered` — both providers offer the tool — and
-`prose` is an explicit override for a provider or CLI version that does not.
+Agent types default to `numbered`, except those whose conformance runs found no
+such tool over their protocol (`PROSE_QUESTION_AGENT_TYPES` in `src/core/env.ts`:
+DeepSeek Harness, Copilot, Pi, Droid, Cline, Goose, Junie and Kiro), which
+default to `prose`. `SWITCH_E2E_QUESTION_MODE` overrides either way, for a
+provider or CLI version that differs.
 
 `approval` is the most tightly coupled to the new runtime. An OpenCode agent's
 registered profile declares **no `pre_invocation_mediation`**, so the prompt does

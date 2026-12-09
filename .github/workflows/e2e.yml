@@ -28,6 +28,14 @@ name: E2E
 #                 (and the agentic lane's driver and judge); open to main and
 #                 to the release tags, switch-v*
 #
+# The provider lane runs the other providers too, each on the CLI version
+# console/packages/agent-providers/scripts/install-pinned-cli.sh pins, signed
+# in from the repository secret PROVIDER_ENV_<ID> (PROVIDER_ENV_MISTRAL_VIBE
+# for mistral-vibe): KEY=VALUE lines handed to the agent controller as its
+# --env-file, as provider-conformance.yml describes. Without that secret the
+# lane is not run, and says so; it is not a failure. The agentic lane is
+# Claude Code's only: its driver and judge need the Anthropic key.
+#
 # Runs are strict (SWITCH_E2E_STRICT=1): a scenario that cannot run fails
 # rather than skips.
 #
@@ -47,8 +55,8 @@ on:
         required: true
     outputs:
       summary:
-        description: One line counting the lane's scenarios by outcome
-        value: ${{ jobs.run.outputs.summary }}
+        description: One line counting the lane's scenarios by outcome, or why it did not run
+        value: ${{ jobs.run.outputs.summary || jobs.credentials.outputs.summary }}
   workflow_dispatch:
     inputs:
       lane:
@@ -58,15 +66,69 @@ on:
       agent_type:
         description: Provider for the provider lane
         type: choice
-        options: [claude-code]
+        options:
+          - claude-code
+          - copilot
+          - pi
+          - droid
+          - qwen
+          - cline
+          - goose
+          - junie
+          - mistral-vibe
+          - kiro
+          - deepseek-harness
         default: claude-code
 
 permissions:
   contents: read
 
 jobs:
+  # Whether a provider other than Claude Code has its login here. Claude
+  # Code's key is an environment secret, checked in the run itself.
+  credentials:
+    name: Provider credentials
+    if: ${{ inputs.lane == 'provider' && inputs.agent_type != 'claude-code' }}
+    runs-on: ubuntu-latest
+    outputs:
+      ready: ${{ steps.check.outputs.ready }}
+      summary: ${{ steps.check.outputs.summary }}
+    steps:
+      - name: Look for the provider's secret
+        id: check
+        env:
+          AGENT_TYPE: ${{ inputs.agent_type }}
+          # One line per provider: a secret can only be named in an
+          # expression, never computed in the shell.
+          PROVIDER_ENV: >-
+            ${{
+              inputs.agent_type == 'copilot' && secrets.PROVIDER_ENV_COPILOT ||
+              inputs.agent_type == 'pi' && secrets.PROVIDER_ENV_PI ||
+              inputs.agent_type == 'droid' && secrets.PROVIDER_ENV_DROID ||
+              inputs.agent_type == 'qwen' && secrets.PROVIDER_ENV_QWEN ||
+              inputs.agent_type == 'cline' && secrets.PROVIDER_ENV_CLINE ||
+              inputs.agent_type == 'goose' && secrets.PROVIDER_ENV_GOOSE ||
+              inputs.agent_type == 'junie' && secrets.PROVIDER_ENV_JUNIE ||
+              inputs.agent_type == 'mistral-vibe' && secrets.PROVIDER_ENV_MISTRAL_VIBE ||
+              inputs.agent_type == 'kiro' && secrets.PROVIDER_ENV_KIRO ||
+              inputs.agent_type == 'deepseek-harness' && secrets.PROVIDER_ENV_DEEPSEEK_HARNESS ||
+              ''
+            }}
+        run: |
+          secret="PROVIDER_ENV_$(tr 'a-z-' 'A-Z_' <<<"$AGENT_TYPE")"
+          if [ -n "$PROVIDER_ENV" ]; then
+            echo "ready=true" >>"$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "ready=false" >>"$GITHUB_OUTPUT"
+          echo "summary=provider lane ($AGENT_TYPE): not run, the repository secret $secret is not set" >>"$GITHUB_OUTPUT"
+          echo "::notice::The $AGENT_TYPE provider lane is not run: the repository secret $secret is not set."
+          echo "Not run: the repository secret \`$secret\` is not set." >>"$GITHUB_STEP_SUMMARY"
+
   run:
     name: ${{ inputs.lane }} lane
+    needs: credentials
+    if: ${{ !cancelled() && (needs.credentials.result == 'skipped' || needs.credentials.outputs.ready == 'true') }}
     runs-on: ubuntu-26.04
     timeout-minutes: 45
     environment: ${{ (inputs.lane == 'provider' || inputs.lane == 'agentic') && 'e2e-provider' || '' }}
@@ -89,9 +151,8 @@ jobs:
           AGENT_TYPE: ${{ inputs.agent_type }}
         run: |
           case "$LANE" in fast|provider|browser|agentic|explore) ;; *) echo "::error::Unknown lane '$LANE'."; exit 1 ;; esac
-          case "$LANE" in provider|agentic) REAL_SESSION=1 ;; *) REAL_SESSION=0 ;; esac
-          if [ "$REAL_SESSION" = 1 ] && [ "$AGENT_TYPE" != claude-code ]; then
-            echo "::error::CI has credentials for claude-code only, not '$AGENT_TYPE'."; exit 1
+          if [ "$LANE" = agentic ] && [ "$AGENT_TYPE" != claude-code ]; then
+            echo "::error::The agentic lane runs claude-code only, not '$AGENT_TYPE'."; exit 1
           fi
 
       - name: Set up uv
@@ -122,12 +183,16 @@ jobs:
         run: pnpm exec playwright install --with-deps chromium
 
       - name: Install Claude Code
-        if: ${{ inputs.lane == 'provider' || inputs.lane == 'agentic' }}
+        if: ${{ (inputs.lane == 'provider' || inputs.lane == 'agentic') && inputs.agent_type == 'claude-code' }}
         run: npm install -g @anthropic-ai/claude-code@2.1.302
+
+      - name: Install the provider's CLI at its pinned version
+        if: ${{ inputs.lane == 'provider' && inputs.agent_type != 'claude-code' }}
+        run: console/packages/agent-providers/scripts/install-pinned-cli.sh "${{ inputs.agent_type }}"
 
       # Into the controller's environment through --env-file; never into $OUT.
       - name: Write the provider key file
-        if: ${{ inputs.lane == 'provider' || inputs.lane == 'agentic' }}
+        if: ${{ (inputs.lane == 'provider' || inputs.lane == 'agentic') && inputs.agent_type == 'claude-code' }}
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
         run: |
@@ -136,6 +201,32 @@ jobs:
           fi
           umask 077
           printf 'ANTHROPIC_API_KEY=%s\n' "$ANTHROPIC_API_KEY" >"$RUNNER_TEMP/provider.env"
+          echo "SWITCH_E2E_PROVIDER_ENV_FILE=$RUNNER_TEMP/provider.env" >>"$GITHUB_ENV"
+
+      # The same file, from the provider's own secret. Its keys and tokens are
+      # masked in the log; settings such as a model name are not.
+      - name: Write the provider's login file
+        if: ${{ inputs.lane == 'provider' && inputs.agent_type != 'claude-code' }}
+        env:
+          PROVIDER_ENV: >-
+            ${{
+              inputs.agent_type == 'copilot' && secrets.PROVIDER_ENV_COPILOT ||
+              inputs.agent_type == 'pi' && secrets.PROVIDER_ENV_PI ||
+              inputs.agent_type == 'droid' && secrets.PROVIDER_ENV_DROID ||
+              inputs.agent_type == 'qwen' && secrets.PROVIDER_ENV_QWEN ||
+              inputs.agent_type == 'cline' && secrets.PROVIDER_ENV_CLINE ||
+              inputs.agent_type == 'goose' && secrets.PROVIDER_ENV_GOOSE ||
+              inputs.agent_type == 'junie' && secrets.PROVIDER_ENV_JUNIE ||
+              inputs.agent_type == 'mistral-vibe' && secrets.PROVIDER_ENV_MISTRAL_VIBE ||
+              inputs.agent_type == 'kiro' && secrets.PROVIDER_ENV_KIRO ||
+              inputs.agent_type == 'deepseek-harness' && secrets.PROVIDER_ENV_DEEPSEEK_HARNESS ||
+              ''
+            }}
+        run: |
+          umask 077
+          : >"$RUNNER_TEMP/provider.env"
+          # The stack script scans its output for the file's keys itself.
+          console/packages/agent-providers/scripts/provider-env.sh "$RUNNER_TEMP/provider.env" /dev/null
           echo "SWITCH_E2E_PROVIDER_ENV_FILE=$RUNNER_TEMP/provider.env" >>"$GITHUB_ENV"
 
       - name: Run the lane on a throwaway stack
@@ -156,9 +247,11 @@ jobs:
       - name: Summarise the run
         id: summary
         if: ${{ always() }}
+        env:
+          TITLE: ${{ inputs.lane }} lane${{ inputs.lane == 'provider' && inputs.agent_type != 'claude-code' && format(' ({0})', inputs.agent_type) || '' }}
         run: |
           node --experimental-strip-types console/tooling-e2e/src/ci-summary.ts \
-            "$OUT/junit.xml" "$LANE" "$LANE lane" >>"$GITHUB_STEP_SUMMARY"
+            "$OUT/junit.xml" "$LANE" "$TITLE" >>"$GITHUB_STEP_SUMMARY"
 
       - name: Scan the output for secrets
         id: scan
@@ -175,7 +268,7 @@ jobs:
         if: ${{ always() && steps.scan.outcome == 'success' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: e2e-${{ inputs.lane }}
+          name: e2e-${{ inputs.lane }}${{ inputs.agent_type != 'claude-code' && format('-{0}', inputs.agent_type) || '' }}
           path: ${{ env.OUT }}
           include-hidden-files: true
           retention-days: 14
