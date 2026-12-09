@@ -433,11 +433,35 @@ def carry_table_headers(parts: list[str]) -> list[str]:
     open_table: tuple[str, str] | None = None
     for part in parts:
         lines = part.split("\n")
-        if open_table is not None and "|" in lines[0] and _alignment(lines[0]) is None:
+        widths = _alignment(lines[0])
+        if (
+            widths is not None
+            and carried
+            and _ends_with_header_of(carried[-1], len(widths))
+        ):
+            # Cut between a table's header and its row of hyphens: the header
+            # goes down to the part its rows are in.
+            before, header = carried[-1].rsplit("\n", 1)
+            carried[-1] = before
+            part = f"{header}\n{part}"
+        elif open_table is not None and "|" in lines[0] and widths is None:
             part = "\n".join([*open_table, part])
         carried.append(part)
         open_table = _table_open_at_end(part)
     return carried
+
+
+def _ends_with_header_of(part: str, columns: int) -> bool:
+    """Whether `part`'s last line could be the header of a table of
+    `columns` columns whose row of hyphens begins the next part, and not
+    the whole of `part` or code."""
+    if "\n" not in part:
+        return False
+    segments = split_fenced_code(part)
+    if not segments or isinstance(segments[-1], FencedCode):
+        return False
+    last = part.rsplit("\n", 1)[1]
+    return "|" in last and _alignment(last) is None and len(_cells(last)) == columns
 
 
 def _table_open_at_end(part: str) -> tuple[str, str] | None:

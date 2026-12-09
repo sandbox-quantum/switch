@@ -678,3 +678,18 @@ def test_a_plain_notice_stays_a_text_activity() -> None:
         "type": "message",
         "text": "Room renamed to `ops`\n\nby ada | 2 rooms",
     }
+
+
+def test_a_table_cut_between_its_header_and_hyphens_keeps_its_header() -> None:
+    parts = carry_table_headers(
+        ["Intro\n\n| A | B |", "| --- | --- |\n| a1 | b1 |\n| a2 | b2 |"]
+    )
+
+    assert parts == ["Intro\n", "| A | B |\n| --- | --- |\n| a1 | b1 |\n| a2 | b2 |"]
+
+
+def test_a_hyphen_row_after_prose_with_a_pipe_is_not_given_that_line() -> None:
+    # A pipe line whose cells don't match the hyphen row is not its header.
+    parts = carry_table_headers(["see a | b | c here", "| --- | --- |\n| a1 | b1 |"])
+
+    assert parts == ["see a | b | c here", "| --- | --- |\n| a1 | b1 |"]

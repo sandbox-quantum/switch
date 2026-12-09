@@ -1389,7 +1389,7 @@ class TeamsAdapter(PlatformAdapter):
         # Targeted messages whose answer Teams would not take privately, so it
         # went to everyone under a line naming who asked: that public answer
         # already tells the room what a command changed.
-        self._answered_in_public: set[str] = set()
+        self._answered_in_public: OrderedDict[str, None] = OrderedDict()
         # Teams message id -> the words last reported as its edit, so an edit
         # heard on both paths, or a reaction to an edited message, is reported
         # once.
@@ -2622,6 +2622,9 @@ class TeamsAdapter(PlatformAdapter):
                 and targeted.command_line is not None
                 else None
             )
+            # Only this answer decides whether it went to everyone: an earlier
+            # one to the same command (an agent's, say) does not.
+            self._answered_in_public.pop(thread_root_id, None)
             # Split and refused as any notice is: `_relay` sends each part
             # privately, since it answers the targeted message.
             answered = await self._send_parts(
@@ -2630,7 +2633,7 @@ class TeamsAdapter(PlatformAdapter):
             # Answered for everyone already, where Teams refused the private
             # answer: telling the room again would say it twice.
             public = thread_root_id in self._answered_in_public
-            self._answered_in_public.discard(thread_root_id)
+            self._answered_in_public.pop(thread_root_id, None)
             if tell_room is not None and not public:
                 await self._tell_room(self._connector, targeted, tell_room)
             return answered
@@ -2717,7 +2720,9 @@ class TeamsAdapter(PlatformAdapter):
                 request.root_id,
                 self._with_preamble(activity, line),
             )
-            self._answered_in_public.add(targeted_id)
+            self._answered_in_public[targeted_id] = None
+            while len(self._answered_in_public) > self._seen_max:
+                self._answered_in_public.popitem(last=False)
             return posted
         self._sent[msg_id] = (request.service_url, request.conversation_id)
         return msg_id

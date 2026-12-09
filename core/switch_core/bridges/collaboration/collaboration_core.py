@@ -375,6 +375,13 @@ def _is_thread_reply(content: Mapping[str, object]) -> bool:
     return isinstance(relates, dict) and relates.get("rel_type") == "m.thread"
 
 
+def _named_as_a_word(label: str, body: str) -> re.Match[str] | None:
+    """Where `body` first names someone called `label` on its own: not as
+    part of a longer word, a handle or an address (an agent called "MaxBot"
+    beside a person called "Max")."""
+    return re.search(rf"(?<![\w@.]){re.escape(label)}(?![\w])", body)
+
+
 def _said_by_switch(content: Mapping[str, object]) -> bool:
     """Whether a room message is Switch speaking rather than an agent's own
     words: a command's result or another notice from the admin client, an
@@ -5676,10 +5683,11 @@ class CollaborationCore:
             person = platform_on_behalf_of(event_content)
             if person is not None and not _is_thread_reply(event_content):
                 named = await self._named_here(person)
-                if person.label in body:
+                said = _named_as_a_word(person.label, body)
+                if said is not None:
                     # A body that names them already (a template kickoff's
                     # headline) names them as this bridge knows them.
-                    body = body.replace(person.label, named, 1)
+                    body = f"{body[: said.start()]}{named}{body[said.end() :]}"
                 elif named not in body:
                     body = f"On behalf of {named}:\n\n{body}"
             change = event_content.get(AGENT_CHANGE_KEY)

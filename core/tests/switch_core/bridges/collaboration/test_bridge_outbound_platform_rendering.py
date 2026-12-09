@@ -210,3 +210,15 @@ async def test_a_thread_reply_is_not_prefixed() -> None:
         RoomRef("!r:switch.local"), _event(marker, threaded=True)
     )
     assert adapter.admin_calls == [BODY]
+
+
+async def test_a_name_inside_a_longer_word_is_not_taken_for_the_person() -> None:
+    adapter = _RecordingAdapter()
+    marker = {"on_behalf_of": {"user_id": "user-9", "name": "Max"}}
+    await _bridge(
+        adapter, claimed=[_claimed("slack-1", "max.chat")]
+    ).handle_outbound_message(
+        RoomRef("!r:switch.local"),
+        _event(marker, body="@MaxBot Max let this run continue."),
+    )
+    assert adapter.admin_calls == ["@MaxBot @max.chat let this run continue."]

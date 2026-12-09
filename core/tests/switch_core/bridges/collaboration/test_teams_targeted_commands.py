@@ -476,3 +476,30 @@ def test_a_room_change_whose_private_answer_is_refused_is_said_in_public_once() 
     ]
     assert len(public) == 1, public
     assert public[0].startswith("For Ada Lovelace, who used")
+
+
+def test_an_agents_public_answer_does_not_hide_a_later_room_change() -> None:
+    adapter, connector, _ = _adapter(_Connector(refuse_targeted=True))
+    _run(
+        adapter._dispatch_activity(
+            _channel_activity("602", "invite-agent @helper", targeted=True)
+        )
+    )
+    _run(adapter.send_message(_CHANNEL, "helper", "On it", "602"))
+    connector._refuse_targeted = False
+
+    _run(
+        adapter.admin_message(
+            _CHANNEL,
+            "Added **helper** to this room.",
+            "602",
+            message_type=AdminMessageType.ROOM_CHANGE,
+        )
+    )
+
+    told = [
+        a.get("text", "")
+        for _, a in connector.new_posts + connector.replies
+        if "used `!invite-agent" in a.get("text", "")
+    ]
+    assert len(told) == 1
