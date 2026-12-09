@@ -1,3 +1,4 @@
+import { GIVEN_LOGIN_KINDS, PROVIDER_RUNTIMES } from '@switch-console/agent-providers';
 import { describe, expect, it } from 'vitest';
 import type { GivenLogin } from '../sealed-logins';
 import { fakeChatgptSignIn, fakeOpenCodeSignIn } from '../testing/chatgpt-sign-in';
@@ -99,7 +100,7 @@ describe('the CLI never gets the login', () => {
 describe('a browser sign-in on a box', () => {
   it('is offered for every provider the box carries but OpenCode; the gateway fronts the logins two of them end with', () => {
     // OpenCode is given an OpenCode Go key on a box instead.
-    expect(BOX_BROWSER_SIGN_IN).toEqual(['claude', 'codex', 'cursor', 'antigravity']);
+    expect([...BOX_BROWSER_SIGN_IN].sort()).toEqual(['antigravity', 'claude', 'codex', 'cursor']);
     // What `claude setup-token` and `codex login --device-auth` end with.
     expect(
       gatewayPlanFor(login({ kind: 'setup-token', credential: 'sk-ant-oat01-x' }), quietCache())
@@ -349,5 +350,30 @@ describe('Vertex token cache', () => {
     expect(
       gatewayPlanFor(login({ kind: 'vertex', credential: JSON.stringify(odd) }), quietCache())
     ).toBeNull();
+  });
+});
+
+describe("each box provider's logins", () => {
+  /** A login of `kind` for `provider` that the gateway would front, if it fronts that kind at all. */
+  function sample(provider: string, kind: GivenLogin['kind']): GivenLogin {
+    const credential =
+      kind === 'vertex'
+        ? VERTEX
+        : kind === 'auth-json'
+          ? provider === 'opencode'
+            ? OPENCODE_SIGN_IN
+            : CODEX_SIGN_IN
+          : 'given-credential';
+    return login({ provider, kind, credential });
+  }
+
+  it("are fronted by the gateway where the runtime's box says so, and only there", () => {
+    for (const { id, box } of PROVIDER_RUNTIMES)
+      for (const kind of GIVEN_LOGIN_KINDS) {
+        const plan = gatewayPlanFor(sample(id, kind), quietCache());
+        if (box?.login === 'gateway' && box.loginKinds.includes(kind))
+          expect(plan, `${id} ${kind}`).not.toBeNull();
+        if (box?.login !== 'gateway') expect(plan, `${id} ${kind}`).toBeNull();
+      }
   });
 });

@@ -272,6 +272,13 @@ export {
   providerUnsupportedReason,
 } from './providers/registry';
 export type { ProviderRuntime, ProviderRuntimeOptions } from './providers/registry';
+export {
+  supportWire,
+  GIVEN_LOGIN_KINDS,
+  type GivenLoginKind,
+  type ProviderBox,
+  type ProviderSupport,
+} from './providers/support';
 export { CONTROL_FILE, ControlClient, SidecarConnectionClosedError } from './host/control';
 export { hostSessions, hostSessionsByAgent, LIST_SCRIPT } from './host/session-list';
 export { JournalUnavailableError, replayJournal } from './host/journal-snapshot';

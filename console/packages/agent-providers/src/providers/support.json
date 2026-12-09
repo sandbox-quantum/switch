@@ -1,0 +1,127 @@
+{
+  "claude": {
+    "login_kinds": ["setup-token", "api-key", "vertex"],
+    "browser_sign_in": {
+      "account": "Claude"
+    },
+    "cloud": {
+      "login": "gateway",
+      "browser_sign_in": true,
+      "login_kinds": ["setup-token", "api-key", "vertex"],
+      "sign_in_proxy_host": "platform.claude.com"
+    },
+    "local_sign_in": false
+  },
+  "codex": {
+    "login_kinds": ["api-key", "auth-json"],
+    "browser_sign_in": {
+      "account": "ChatGPT"
+    },
+    "cloud": {
+      "login": "gateway",
+      "browser_sign_in": true,
+      "login_kinds": ["api-key"],
+      "sign_in_proxy_host": "auth.openai.com"
+    },
+    "local_sign_in": true
+  },
+  "opencode": {
+    "login_kinds": ["api-key", "auth-json"],
+    "browser_sign_in": {
+      "account": "ChatGPT"
+    },
+    "cloud": {
+      "login": "gateway",
+      "browser_sign_in": false,
+      "login_kinds": ["api-key"],
+      "sign_in_proxy_host": "auth.openai.com"
+    },
+    "local_sign_in": true
+  },
+  "antigravity": {
+    "login_kinds": ["auth-json", "vertex"],
+    "browser_sign_in": {
+      "account": "Google"
+    },
+    "cloud": {
+      "login": "kept",
+      "browser_sign_in": true,
+      "login_kinds": [],
+      "sign_in_proxy_host": "oauth2.googleapis.com"
+    },
+    "local_sign_in": true
+  },
+  "cursor": {
+    "login_kinds": ["api-key"],
+    "browser_sign_in": {
+      "account": "Cursor"
+    },
+    "cloud": {
+      "login": "kept",
+      "browser_sign_in": true,
+      "login_kinds": [],
+      "sign_in_proxy_host": "api2.cursor.sh"
+    },
+    "local_sign_in": false
+  },
+  "deepseek-harness": {
+    "login_kinds": [],
+    "browser_sign_in": null,
+    "cloud": null,
+    "local_sign_in": false
+  },
+  "pi": {
+    "login_kinds": [],
+    "browser_sign_in": null,
+    "cloud": null,
+    "local_sign_in": false
+  },
+  "copilot": {
+    "login_kinds": [],
+    "browser_sign_in": null,
+    "cloud": null,
+    "local_sign_in": false
+  },
+  "kiro": {
+    "login_kinds": [],
+    "browser_sign_in": null,
+    "cloud": null,
+    "local_sign_in": false
+  },
+  "mistral-vibe": {
+    "login_kinds": [],
+    "browser_sign_in": null,
+    "cloud": null,
+    "local_sign_in": false
+  },
+  "goose": {
+    "login_kinds": [],
+    "browser_sign_in": null,
+    "cloud": null,
+    "local_sign_in": false
+  },
+  "qwen": {
+    "login_kinds": [],
+    "browser_sign_in": null,
+    "cloud": null,
+    "local_sign_in": false
+  },
+  "droid": {
+    "login_kinds": [],
+    "browser_sign_in": null,
+    "cloud": null,
+    "local_sign_in": false
+  },
+  "cline": {
+    "login_kinds": [],
+    "browser_sign_in": null,
+    "cloud": null,
+    "local_sign_in": false
+  },
+  "junie": {
+    "login_kinds": [],
+    "browser_sign_in": null,
+    "cloud": null,
+    "local_sign_in": false
+  }
+}
