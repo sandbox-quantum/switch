@@ -1283,6 +1283,17 @@ describe("connecting from a connector's page", () => {
     expect(calls.find((call) => call.method === "POST")?.body).toEqual({ choices: {}, level: "read" });
   });
 
+  it("offers Reconnect on a sign-in that still works", async () => {
+    signedIn({ googleSplit: true });
+    server(serviceConnection({ web_sign_in: true, connect_levels: ["read", "write"], status: "active", consent: "read" }), []);
+    renderPage();
+
+    fireEvent.click(await screen.findByRole("button", { name: /^Reconnect/ }));
+    const dialog = await screen.findByRole("dialog", { name: "Connect Example" });
+    const choice = within(dialog).getByTestId("connect-level-choice");
+    expect(within(choice).getByRole("button", { name: "Read only" }).getAttribute("aria-pressed")).toBe("true");
+  });
+
   it("asks no level, and names none, while the deployment has the split off", async () => {
     signedIn();
     const calls = server(serviceConnection({ web_sign_in: true, connect_levels: ["read", "write"] }), [], null, {

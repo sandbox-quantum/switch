@@ -553,7 +553,7 @@ export default function ConnectorPage() {
                 <Button disabled>{keyBased ? "Add keys" : "Connect"}</Button>
               </span>
             )}
-            {way === "web" && (!connected || broken) && !choosing && !superseded && (
+            {way === "web" && (!connected || broken || connection.slug !== "github") && !choosing && !superseded && (
               <Button variant={connected ? "outline" : "default"} onClick={connect} disabled={leaving !== null}>
                 {leaving !== null && <Spinner />}
                 {connected ? "Reconnect" : `Connect ${connection.name}`}

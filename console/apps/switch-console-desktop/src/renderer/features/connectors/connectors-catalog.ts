@@ -147,10 +147,9 @@ export function profileConnectAction(
 
 /** What the sign-in dialog says when the person signs in again to a connected service. */
 export function reconnectNote(entry: Pick<ConnectionCatalogEntry, 'slug' | 'name'>): string {
-  const again = `Each agent then needs ${entry.name} turned on again.`;
   return entry.slug === 'notion'
-    ? `Choosing another ${entry.name} workspace replaces this connection. ${again}`
-    : `Signing in to another ${entry.name} account replaces this one. ${again}`;
+    ? `Another workspace replaces this one, and agents need ${entry.name} turned on again.`
+    : `Another account replaces this one, and agents need ${entry.name} turned on again.`;
 }
 
 /**

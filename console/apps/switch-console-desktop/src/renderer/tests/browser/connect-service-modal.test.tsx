@@ -166,7 +166,7 @@ it('opens GitHub on its own step', async () => {
 it('opens any other service on the sign-in', async () => {
   const modal = await render(entry({}));
 
-  expect(button(/^connect example/i, modal)).toBeDefined();
+  expect(button(/^(connect|continue to) example/i, modal)).toBeDefined();
   expect(modal.querySelector('[aria-label="Example key"]')).toBeNull();
   expect(switchServers.getGitHubConnection).not.toHaveBeenCalled();
 });
@@ -189,14 +189,14 @@ it('asks which level to sign in at where the server has the Google split on', as
 
 it('asks no level while the server has the Google split off', async () => {
   const modal = await render(entry({ connect_levels: ['read', 'write'] }));
-  expect(button(/^connect example/i, modal)).toBeDefined();
+  expect(button(/^(connect|continue to) example/i, modal)).toBeDefined();
   expect(modal.querySelector('[data-testid="connect-level-choice"]')).toBeNull();
 });
 
 /** Signs in through the browser; the flow then reads whatever `getServiceFlow` answers. */
 async function signIn(modal: HTMLElement): Promise<void> {
   workspaces.startServiceConnection.mockResolvedValue({ id: 'flow-1', callbackUrl: null });
-  await act(async () => button(/^connect example/i, modal)!.click());
+  await act(async () => button(/^(connect|continue to) example/i, modal)!.click());
 }
 
 it('closes as soon as the server has kept the sign-in, handing the warning on', async () => {
@@ -258,7 +258,7 @@ it('closes as soon as the server has kept a pasted token, handing the warning on
   );
   await act(async () => button(/^continue$/i, modal)!.click());
   await type(modal.querySelector<HTMLInputElement>('input[type="password"]')!, 'SYNTHETIC');
-  await act(async () => button(/^connect example/i, modal)!.click());
+  await act(async () => button(/^(connect|continue to) example/i, modal)!.click());
 
   await vi.waitFor(() => expect(onConnected).toHaveBeenCalledWith('Some access may remain.'));
   expect(workspaces.connectServiceWithPaste).toHaveBeenCalledWith({

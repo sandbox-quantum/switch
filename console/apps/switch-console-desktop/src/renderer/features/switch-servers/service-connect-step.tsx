@@ -48,6 +48,7 @@ import type {
   ServiceKeyField,
 } from '@shared/core/switch-servers/connection-catalog';
 import type { ConnectLevel, ServicePaste } from '@shared/core/switch-servers/service-connection';
+import { ConnectionIcon } from './connection-icon';
 import type { ServiceCalls } from './service-calls';
 import { ServiceKeyFields } from './service-key-step';
 
@@ -88,6 +89,7 @@ export function ServiceConnectStep({
 }) {
   const service = connection.slug;
   const name = connection.name;
+  const vendor = connection.publisher ?? name;
   const [state, dispatch] = useReducer(
     connectFlowReducer,
     { connected: connection.status === 'connected' && !reconnecting, pasting: startOn },
@@ -95,7 +97,7 @@ export function ServiceConnectStep({
   );
   const { connected, pasting, flowId, flow, busy, warning, error } = state;
   const closable = canCloseConnectFlow(state);
-  const allowHint = allowListHint(state, name);
+  const allowHint = allowListHint(state, vendor);
   const [picked, setPicked] = useState(() => initialSignInChoices(connection));
   const picksLevel = levels.length > 1;
   // The level picked; until one is, the one connected at before, else the highest.
@@ -206,7 +208,7 @@ export function ServiceConnectStep({
     }
   };
   const progress = signInProgress(flow, connection.name);
-  const hint = flowId && slowFlowId === flowId ? signInHint(flow, connection.name) : null;
+  const hint = flowId && slowFlowId === flowId ? signInHint(flow, vendor) : null;
   const needsReconnect = connection.status === 'needs_reauthorization';
   const pickers = (
     <SignInChoicePickers
@@ -226,7 +228,8 @@ export function ServiceConnectStep({
       : null;
   return (
     <>
-      <DialogHeader showCloseButton={closable}>
+      <DialogHeader showCloseButton={closable} className="gap-3">
+        <ConnectionIcon slug={service} name={name} />
         <DialogTitle>{connected && !flowId ? `${name} connected` : `Connect ${name}`}</DialogTitle>
       </DialogHeader>
       <DialogContentArea className="space-y-4 pt-0">
@@ -276,18 +279,18 @@ export function ServiceConnectStep({
           </>
         ) : (
           <>
-            <p className="text-sm text-foreground-muted">{connection.description}</p>
-            {connection.agent_access_note && (
-              <p className="text-sm text-foreground-muted">{connection.agent_access_note}</p>
-            )}
+            {choosing && <p className="text-sm text-foreground-muted">{connection.description}</p>}
             {(connected || !choosing) && (
               <p className="text-sm text-foreground-muted">
                 {connected
                   ? pastedReach
                     ? `Agents you turn ${name} on for use what you pasted. ${pastedReach}`
                     : `Agents you turn ${name} on for act as you there, with what you allowed when you signed in.`
-                  : `You sign in at ${name}, and allow what Switch asks for. Agents you then turn ${name} on for act as you there.`}
+                  : `Sign in with ${vendor} to connect your account. You choose which agents can use it.`}
               </p>
+            )}
+            {connection.agent_access_note && (
+              <p className="text-sm text-foreground-muted">{connection.agent_access_note}</p>
             )}
             {needsReconnect && !connected && (
               <p className="text-sm text-destructive">
@@ -383,7 +386,7 @@ export function ServiceConnectStep({
                   if (choices !== null) void start(choices);
                 }}
               >
-                Connect {name} <ExternalLink className="size-4" />
+                Continue to {vendor} <ExternalLink className="size-4" />
               </Button>
             )}
           </>

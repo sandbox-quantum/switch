@@ -810,10 +810,10 @@ describe('the profile', () => {
 
   it('says what signing in again to another account does', () => {
     expect(reconnectNote(entry())).toBe(
-      'Signing in to another Example account replaces this one. Each agent then needs Example turned on again.'
+      'Another account replaces this one, and agents need Example turned on again.'
     );
     expect(reconnectNote(entry({ slug: 'notion', name: 'Notion' }))).toBe(
-      'Choosing another Notion workspace replaces this connection. Each agent then needs Notion turned on again.'
+      'Another workspace replaces this one, and agents need Notion turned on again.'
     );
   });
 

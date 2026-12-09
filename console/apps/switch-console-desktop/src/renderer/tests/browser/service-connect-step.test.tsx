@@ -178,8 +178,8 @@ const CALLBACK = 'https://switch.example.test/gateway/service-connections/exampl
  */
 async function signIn(callbackUrl: string | null = null): Promise<void> {
   switchServers.startServiceConnection.mockResolvedValue({ id: 'flow-1', callbackUrl });
-  await vi.waitFor(() => expect(button(/^connect example/i, dialog())).toBeDefined());
-  await act(async () => button(/^connect example/i, dialog())!.click());
+  await vi.waitFor(() => expect(button(/^(connect|continue to) example/i, dialog())).toBeDefined());
+  await act(async () => button(/^(connect|continue to) example/i, dialog())!.click());
   expect(switchServers.startServiceConnection).toHaveBeenCalledWith('server', 'example', {}, null);
 }
 
@@ -228,8 +228,7 @@ it('says nothing more for a service without such a limit', async () => {
   await render(connectStep());
 
   expect([...dialog().querySelectorAll('p')].map((p) => p.textContent)).toEqual([
-    'Example access',
-    'You sign in at Example, and allow what Switch asks for. Agents you then turn Example on for act as you there.',
+    'Sign in with Example to connect your account. You choose which agents can use it.',
   ]);
 });
 
@@ -266,21 +265,21 @@ it('asks for the site first, and signs in at the one picked', async () => {
   switchServers.startServiceConnection.mockResolvedValue({ id: 'flow-1', callbackUrl: null });
   await render(connectStep(() => {}, DATADOG));
 
-  await vi.waitFor(() => expect(button(/^connect datadog/i, dialog())).toBeDefined());
+  await vi.waitFor(() => expect(button(/^continue to datadog/i, dialog())).toBeDefined());
   expect(dialog().textContent).toContain('The address you open Datadog at, without app.');
   // Nothing is picked yet, so the sign-in cannot start.
-  expect(button(/^connect datadog/i, dialog())!.disabled).toBe(true);
+  expect(button(/^continue to datadog/i, dialog())!.disabled).toBe(true);
   // The picker sits above the button that starts the sign-in.
   const picker = dialog().querySelector<HTMLElement>('[aria-label="Datadog site"]')!;
-  const connect = button(/^connect datadog/i, dialog())!;
+  const connect = button(/^continue to datadog/i, dialog())!;
   expect(picker.compareDocumentPosition(connect) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 
   await pick('Datadog site', 'datadoghq.eu');
   expect(dialog().querySelector('[aria-label="Datadog site"]')?.textContent).toContain(
     'datadoghq.eu'
   );
-  expect(button(/^connect datadog/i, dialog())!.disabled).toBe(false);
-  await act(async () => button(/^connect datadog/i, dialog())!.click());
+  expect(button(/^continue to datadog/i, dialog())!.disabled).toBe(false);
+  await act(async () => button(/^continue to datadog/i, dialog())!.click());
 
   expect(switchServers.startServiceConnection).toHaveBeenCalledExactlyOnceWith(
     'server',
@@ -316,10 +315,12 @@ it('shows the account an app pins as fixed, and signs in there', async () => {
     })
   );
 
-  await vi.waitFor(() => expect(button(/^connect example/i, dialog())!.disabled).toBe(false));
+  await vi.waitFor(() =>
+    expect(button(/^(connect|continue to) example/i, dialog())!.disabled).toBe(false)
+  );
   expect(dialog().querySelector('[aria-label="Account"]')).toBeNull();
   expect(dialog().textContent).toContain('myorg-myaccount');
-  await act(async () => button(/^connect example/i, dialog())!.click());
+  await act(async () => button(/^(connect|continue to) example/i, dialog())!.click());
   expect(switchServers.startServiceConnection).toHaveBeenCalledExactlyOnceWith(
     'server',
     'example',
@@ -344,11 +345,11 @@ it('starts on the site the person connected at when they connect again', async (
     })
   );
 
-  await vi.waitFor(() => expect(button(/^connect datadog/i, dialog())!.disabled).toBe(false));
+  await vi.waitFor(() => expect(button(/^continue to datadog/i, dialog())!.disabled).toBe(false));
   expect(dialog().querySelector('[aria-label="Datadog site"]')?.textContent).toContain(
     'us5.datadoghq.com'
   );
-  await act(async () => button(/^connect datadog/i, dialog())!.click());
+  await act(async () => button(/^continue to datadog/i, dialog())!.click());
   expect(switchServers.startServiceConnection).toHaveBeenCalledWith(
     'server',
     'datadog',
@@ -380,7 +381,7 @@ it('asks which level to sign in at, and signs in at the one picked', async () =>
   expect(button(/^read and write$/i, choice)!.getAttribute('aria-pressed')).toBe('true');
   await act(async () => button(/^read only$/i, choice)!.click());
   expect(choice.textContent).toContain('but not change it');
-  await act(async () => button(/^connect example/i, dialog())!.click());
+  await act(async () => button(/^(connect|continue to) example/i, dialog())!.click());
   expect(switchServers.startServiceConnection).toHaveBeenCalledWith(
     'server',
     'example',
@@ -410,7 +411,7 @@ it('signs in again at the level connected at before', async () => {
 
   const choice = dialog().querySelector<HTMLElement>('[data-testid="connect-level-choice"]')!;
   expect(button(/^read only$/i, choice)!.getAttribute('aria-pressed')).toBe('true');
-  await act(async () => button(/^connect example/i, dialog())!.click());
+  await act(async () => button(/^(connect|continue to) example/i, dialog())!.click());
   expect(switchServers.startServiceConnection).toHaveBeenCalledWith(
     'server',
     'example',
@@ -426,9 +427,9 @@ it('asks no level where there is one to sign in at', async () => {
 
 it('asks nothing first of a service whose sign-in takes no choice', async () => {
   await render(connectStep());
-  await vi.waitFor(() => expect(button(/^connect example/i, dialog())).toBeDefined());
+  await vi.waitFor(() => expect(button(/^(connect|continue to) example/i, dialog())).toBeDefined());
   expect(dialog().querySelector('[data-slot="select-trigger"]')).toBeNull();
-  expect(button(/^connect example/i, dialog())!.disabled).toBe(false);
+  expect(button(/^(connect|continue to) example/i, dialog())!.disabled).toBe(false);
 });
 
 it('connects through the sign-in as soon as the server has kept the account', async () => {
@@ -525,7 +526,7 @@ it('waits a new minute for a sign-in started again after Cancel', async () => {
 
     await act(async () => button(/^cancel$/i, dialog())!.click());
     switchServers.startServiceConnection.mockResolvedValue({ id: 'flow-2', callbackUrl: null });
-    await act(async () => button(/^connect example/i, dialog())!.click());
+    await act(async () => button(/^(connect|continue to) example/i, dialog())!.click());
     await act(async () => vi.advanceTimersByTimeAsync(59_000));
     expect(dialog().textContent).toMatch(/Finish signing in in your browser/);
     expect(dialog().textContent).not.toContain('showed an error');
@@ -590,9 +591,9 @@ it('offers a new sign-in on a connected service when it is opened to reconnect',
     />
   );
 
-  expect(button(/^connect example/i, dialog())).toBeDefined();
+  expect(button(/^(connect|continue to) example/i, dialog())).toBeDefined();
   expect(dialog().textContent).toContain(
-    'Signing in to another Example account replaces this one. Each agent then needs Example turned on again.'
+    'Another account replaces this one, and agents need Example turned on again.'
   );
 });
 
@@ -629,7 +630,7 @@ it('counts a cancel of a sign-in the server already dropped as cancelled', async
 
   await vi.waitFor(() => expect(button(/^cancel$/i, dialog())).toBeDefined());
   await act(async () => button(/^cancel$/i, dialog())!.click());
-  await vi.waitFor(() => expect(button(/^connect example/i, dialog())).toBeDefined());
+  await vi.waitFor(() => expect(button(/^(connect|continue to) example/i, dialog())).toBeDefined());
   expect(dialog().querySelector('[role="alert"]')).toBeNull();
   expect(closable()).toBe(true);
 });
@@ -786,7 +787,7 @@ it('goes back to the sign-in from the paste step, with the site still picked', a
     'us5.datadoghq.com'
   );
   await act(async () => way('Sign in with Datadog')!.click());
-  expect(button(/^connect datadog/i, dialog())!.disabled).toBe(false);
+  expect(button(/^continue to datadog/i, dialog())!.disabled).toBe(false);
 });
 
 it('forgets a typed token once the person goes back from the paste step', async () => {
