@@ -86,7 +86,7 @@ look first.
 
 ## Asking before acting (auto mode and bypass)
 
-- **Cursor:** Cursor's ACP interface has no automatic review, so new Cursor agents default
+- **Cursor (now Grok Build):** Cursor's ACP interface has no automatic review, so new Cursor agents default
   to `auto_mode: false`, `auto_approve: true`. Disclose in the proposal that it runs
   without asking, so it waits for their confirmation (set both false if they ask for
   approvals). Never turn bypass on for an existing agent without an explicit request.

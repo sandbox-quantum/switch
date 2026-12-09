@@ -54,6 +54,23 @@ fi
 echo "Login successful!"
 `;
 
+/**
+ * Stands in for Grok Build's `grok login --device-code`, as 1.0.106 prints it
+ * where it can't open a browser: an xAI page with the code in its address,
+ * the code again to confirm there, then a wait; it keeps the login itself.
+ */
+const FAKE_GROK = `#!/bin/sh
+[ "$*" = "login --device-code" ] || { echo "bad args: $*"; exit 2; }
+[ -z "$XAI_API_KEY" ] || { echo "signed in with a key instead"; exit 2; }
+printf '\\nTo sign in, open this URL in your browser:\\n\\n  https://accounts.x.ai/oauth2/device?user_code=ABCD-EFGH\\n\\n'
+printf '  (Could not open browser automatically \\342\\200\\224 open the URL above manually.)\\n\\n'
+printf 'Confirm this code in your browser:\\n\\n  ABCD-EFGH\\n\\n'
+printf "\\033[90mOnly continue with a code you requested. Don't share it with anyone.\\033[0m\\n\\nWaiting for authorization...\\n"
+sleep 0.2
+[ "$FAKE_FAIL" = 1 ] && { echo "Error: device code expired"; exit 1; }
+echo "Signed in."
+`;
+
 /** Stands in for `agy acp --login`: a Google page, a pasted code read as a line; it keeps the login itself. */
 const FAKE_AGY = `#!/bin/sh
 [ "$*" = "acp --login" ] || { echo "bad args: $*"; exit 2; }
@@ -208,6 +225,36 @@ describe.runIf(unix)('startBrowserSignIn', { timeout: 30_000 }, () => {
     process.env.FAKE_FAIL = '1';
     const { signIn } = start('cursor', await fake('agent', FAKE_CURSOR));
     await expect(signIn.done).rejects.toThrow(/agent login ended \(exit 1\)[\s\S]*expired/);
+  });
+
+  it('signs Grok Build in on the machine itself by device code: its page and code, then its own login', async () => {
+    process.env.XAI_API_KEY = 'xai-inherited';
+    try {
+      const { signIn, pages } = start('cursor', await fake('grok', FAKE_GROK));
+      await expect(signIn.done).resolves.toEqual({ kind: 'kept-on-machine' });
+      expect(pages).toEqual([
+        {
+          url: 'https://accounts.x.ai/oauth2/device?user_code=ABCD-EFGH',
+          userCode: 'ABCD-EFGH',
+          needsCode: false,
+        },
+      ]);
+    } finally {
+      delete process.env.XAI_API_KEY;
+    }
+  });
+
+  it('fails when Grok Build ends without signing in', async () => {
+    process.env.FAKE_FAIL = '1';
+    const { signIn } = start('cursor', await fake('grok', FAKE_GROK));
+    await expect(signIn.done).rejects.toThrow(/grok login ended \(exit 1\)[\s\S]*expired/);
+  });
+
+  it("refuses to keep Grok Build's login files, which a box's agents don't read yet", async () => {
+    const { signIn } = start('cursor', await fake('grok', FAKE_GROK), 20_000, {
+      keepLoginFiles: true,
+    });
+    await expect(signIn.done).rejects.toThrow(/xAI API key/);
   });
 
   it('signs Antigravity in on the machine itself with the code pasted back as a line', async () => {

@@ -22,7 +22,7 @@ const PROVIDER_NAMES: Readonly<Record<string, string>> = {
   cline: 'Cline',
   codex: 'Codex',
   copilot: 'GitHub Copilot',
-  cursor: 'Cursor',
+  cursor: 'Grok Build',
   'deepseek-harness': 'DeepSeek Harness',
   droid: 'Factory Droid',
   goose: 'Goose',

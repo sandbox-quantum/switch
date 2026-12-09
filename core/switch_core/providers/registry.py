@@ -172,10 +172,13 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
         ),
     ),
     AgentProvider(
+        # Cursor became Grok Build on 2026-11-30. The id and the connector type
+        # stay, as both are stored on its agents; it runs `grok` or Cursor's `agent`.
         id="cursor",
         supports_auto_mode=False,
-        label="Cursor CLI",
-        sign_in_command="agent login",
+        label="Grok Build (formerly Cursor)",
+        connector_type="Cursor CLI",
+        sign_in_command="grok login",
         flag=None,
         tools=(
             ToolSpec(name="shell", description="Executes shell commands"),

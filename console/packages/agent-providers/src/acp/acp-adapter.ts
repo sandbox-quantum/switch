@@ -391,7 +391,11 @@ export class AcpAdapter implements ProviderAdapter {
       // Signing in belongs here: starting a session is work the user asked
       // for, so a browser opening is an answer to something they did. Sign-in
       // checks stop at the handshake above.
-      const authMethodId = hooks.authMethodId?.(input.env, binaryPath);
+      const authMethodId = hooks.authMethodId?.(
+        input.env,
+        binaryPath,
+        (initialized.authMethods ?? []).flatMap((method) => (method.id ? [method.id] : []))
+      );
       if (
         authMethodId &&
         !(await hooks.alreadySignedIn?.({

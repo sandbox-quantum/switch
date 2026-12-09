@@ -5,23 +5,29 @@ import {
 } from '@switch-console/core/agents/plugins/helpers';
 import { icon } from './icon';
 
-const CURSOR_INSTALL_UNIX = 'curl https://cursor.com/install -fsS | bash';
 /**
- * Cursor's documented Windows install, `irm 'https://cursor.com/install?win32=true' | iex`
- * (https://cursor.com/docs/cli/installation), run through `powershell -c` so it works from
- * cmd.exe as well as PowerShell. Written without `$` or `%` for the same reason.
+ * Grok Build's documented install (https://github.com/xai-org/grok-build): its
+ * own installer puts `grok` (and `agent`, the name Cursor's CLI had) in
+ * `~/.grok/bin` and adds that folder to the shell's PATH. Cursor became Grok
+ * Build on 2026-11-30; the provider keeps the id `cursor`.
  */
-export const CURSOR_INSTALL_WINDOWS =
-  'powershell -ExecutionPolicy ByPass -c "irm \'https://cursor.com/install?win32=true\' | iex"';
+const GROK_BUILD_INSTALL_UNIX = 'curl -fsSL https://x.ai/cli/install.sh | bash';
+/**
+ * Its Windows install, `irm https://x.ai/cli/install.ps1 | iex`, run through
+ * `powershell -c` so it works from cmd.exe as well as PowerShell. Written
+ * without `$` or `%` for the same reason.
+ */
+export const GROK_BUILD_INSTALL_WINDOWS =
+  'powershell -ExecutionPolicy ByPass -c "irm https://x.ai/cli/install.ps1 | iex"';
 
 export const plugin = definePlugin(
   {
     id: 'cursor',
-    name: 'Cursor',
+    name: 'Grok Build',
     description:
-      "Cursor's agent CLI; provides editor-style, location-aware assistance from the shell.",
-    websiteUrl: 'https://cursor.com/docs/cli/overview',
-    cliLabel: 'Cursor CLI',
+      "SpaceXAI's coding agent, formerly Cursor's agent CLI; runs Cursor's `agent` as well.",
+    websiteUrl: 'https://docs.x.ai/build/overview',
+    cliLabel: 'Grok Build (formerly Cursor)',
     supportsAutoMode: false,
   },
   {
@@ -33,24 +39,24 @@ export const plugin = definePlugin(
     },
     hostDependency: {
       id: 'cursor',
-      binaryNames: ['agent', 'cursor-agent'],
+      binaryNames: ['grok', 'agent', 'cursor-agent'],
       installCommands: {
         macos: [
           {
             method: 'curl',
-            command: CURSOR_INSTALL_UNIX,
+            command: GROK_BUILD_INSTALL_UNIX,
           },
         ],
         linux: [
           {
             method: 'curl',
-            command: CURSOR_INSTALL_UNIX,
+            command: GROK_BUILD_INSTALL_UNIX,
           },
         ],
         windows: [
           {
             method: 'powershell',
-            command: CURSOR_INSTALL_WINDOWS,
+            command: GROK_BUILD_INSTALL_WINDOWS,
           },
         ],
       },

@@ -67,7 +67,13 @@ describe('providerLoginKinds on a Switch Cloud box', () => {
 describe('loginHint', () => {
   it("asks Codex for an OpenAI API key, by OpenAI's name", () => {
     expect(loginHint('codex', 'Codex', 'api-key', 'key')).toBe('Paste an OpenAI API key.');
-    expect(loginHint('cursor', 'Cursor CLI', 'api-key', 'key')).toBe('Paste a Cursor CLI API key.');
+    expect(loginHint('kiro', 'Kiro CLI', 'api-key', 'key')).toBe('Paste a Kiro CLI API key.');
+  });
+
+  it('asks Grok Build for an xAI API key, or a Cursor one for the older CLI', () => {
+    const hint = loginHint('cursor', 'Grok Build', 'api-key', 'key');
+    expect(hint).toContain('xAI API key');
+    expect(hint).toContain('Cursor API key');
   });
 
   it('asks OpenCode for an OpenCode Go API key', () => {

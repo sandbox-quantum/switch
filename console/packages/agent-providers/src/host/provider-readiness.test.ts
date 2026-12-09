@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { CLAUDE_TOO_OLD, parseClaudeAuthStatus, parseClaudeTestReply } from '../claude/sign-in';
-import { aboutFailure, parseCursorAbout } from '../cursor/cursor-adapter';
+import { aboutFailure, parseCursorAbout, parseGrokModels } from '../cursor/cursor-adapter';
 import { checkProviderReadiness } from './provider-readiness';
 
 describe('a Cursor API key', () => {
@@ -19,6 +19,7 @@ describe('a Cursor API key', () => {
       status: 'authenticated',
       message: 'Signs in with the Cursor API key it was given.',
       models: [],
+      loginCommand: 'agent login',
     });
   });
 });
@@ -134,10 +135,77 @@ describe("Cursor's check when agent about gives no answer", () => {
           message:
             "Cursor's agent about failed (exit 1), so its sign-in could not be checked: Failed to get about info: boom",
           models: [],
+          loginCommand: 'agent login',
         });
         expect((await check('echo "User Email: Not logged in"; exit 1')).status).toBe(
           'unauthenticated'
         );
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    }
+  );
+});
+
+describe("Grok Build's check, which Cursor became", () => {
+  // What `grok models` 1.0.106 printed, signed out and with a key in XAI_API_KEY.
+  const SIGNED_OUT = 'You are not authenticated.\n\nDefault model: grok-4.6\n';
+  const KEYED = 'You are using XAI_API_KEY.\n\nDefault model: grok-4.6\n';
+
+  it('reads how `grok models` says it signs in', () => {
+    expect(parseGrokModels(SIGNED_OUT)).toEqual({
+      status: 'unauthenticated',
+      message: 'Run grok login on this device to sign in.',
+      models: [],
+    });
+    expect(parseGrokModels(KEYED).status).toBe('authenticated');
+    expect(parseGrokModels('You are logged in with grok.com.\n')).toEqual({
+      status: 'authenticated',
+      message: 'Signed in with grok.com.',
+      models: [],
+    });
+    expect(parseGrokModels('You are authenticated via deployment key.').status).toBe(
+      'authenticated'
+    );
+    expect(parseGrokModels('Default model: grok-4.6').status).toBe('unknown');
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'asks `grok models`, and Grok Build under Cursor’s name too, with no blank XAI_API_KEY',
+    async () => {
+      const dir = await mkdtemp(join(tmpdir(), 'grok-build-'));
+      try {
+        // Answers `about` as Grok Build does, and `models` by whether a key is set.
+        const script = `#!/bin/sh
+case "$1" in
+  about) echo "grok 1.0.106 (f5c6f2a85b5a)" ;;
+  models) if [ -n "\${XAI_API_KEY+set}" ]; then printf '${KEYED}'; else printf '${SIGNED_OUT}'; fi ;;
+  *) exit 2 ;;
+esac
+`;
+        for (const name of ['grok', 'agent']) {
+          const binaryPath = join(dir, name);
+          await writeFile(binaryPath, script);
+          await chmod(binaryPath, 0o755);
+          const check = (env: Record<string, string>) =>
+            checkProviderReadiness({ provider: 'cursor', binaryPath, cwd: dir, env });
+          const signedOut = await check({ XAI_API_KEY: ' ' });
+          expect(signedOut.status).toBe('unauthenticated');
+          expect(signedOut.message).toBe(`Run ${name} login on this device to sign in.`);
+          expect(await check({ XAI_API_KEY: 'xai-synthetic' })).toMatchObject({
+            status: 'authenticated',
+            message: 'Signs in with the xAI API key it was given.',
+          });
+        }
+        // A Cursor key under Grok Build's own name: neither in nor out.
+        expect(
+          await checkProviderReadiness({
+            provider: 'cursor',
+            binaryPath: join(dir, 'grok'),
+            cwd: dir,
+            env: { CURSOR_API_KEY: 'key_synthetic' },
+          })
+        ).toMatchObject({ status: 'unknown', message: expect.stringContaining('Cursor API key') });
       } finally {
         await rm(dir, { recursive: true, force: true });
       }

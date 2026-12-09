@@ -3,7 +3,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { SERVICE_ACCOUNT_KEY_FIXTURE, vertexCredentialFixture } from '../testing/vertex-fixtures';
-import { hostedCredentialSchema, providerLoginEnvironment } from './provider-login';
+import {
+  grokBuildKeyVariable,
+  hostedCredentialSchema,
+  providerLoginEnvironment,
+} from './provider-login';
 import { readProviderLogin, type SharedHostConfig } from './shared-config';
 
 const login = {
@@ -59,6 +63,19 @@ describe('provider logins handed to an agent host', () => {
     expect(
       providerLoginEnvironment('/root', { ...login, provider: 'opencode', kind: 'auth-json' })
     ).toEqual({ XDG_DATA_HOME: join('/root', 'provider-data') });
+  });
+
+  it("gives Grok Build an xAI key in XAI_API_KEY, and a Cursor key in Cursor's variable", () => {
+    const cursor = { ...login, provider: 'cursor' as const, kind: 'api-key' as const };
+    expect(providerLoginEnvironment('/root', { ...cursor, credential: 'xai-synthetic' })).toEqual({
+      XAI_API_KEY: 'xai-synthetic',
+    });
+    // A Cursor API key given before the rename keeps working as it did.
+    expect(providerLoginEnvironment('/root', { ...cursor, credential: 'key_synthetic' })).toEqual({
+      CURSOR_API_KEY: 'key_synthetic',
+    });
+    expect(grokBuildKeyVariable(' xai-synthetic')).toBe('XAI_API_KEY');
+    expect(grokBuildKeyVariable('crsr_xai-synthetic')).toBe('CURSOR_API_KEY');
   });
 
   it('signs Claude in through Vertex AI with the credential file under the root', () => {

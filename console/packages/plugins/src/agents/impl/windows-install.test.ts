@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { CURSOR_INSTALL_WINDOWS, plugin as cursor } from './cursor';
+import { GROK_BUILD_INSTALL_WINDOWS, plugin as cursor } from './cursor';
 import {
   DSH_ALLOW_SCRIPTS,
   DSH_INSTALL_VERSION,
@@ -15,7 +15,7 @@ import {
 
 // CHOO-4463: each of these showed "Not found" on Windows with nothing to install.
 describe.each([
-  ['cursor', cursor, CURSOR_INSTALL_WINDOWS, "irm 'https://cursor.com/install?win32=true' | iex"],
+  ['cursor', cursor, GROK_BUILD_INSTALL_WINDOWS, 'irm https://x.ai/cli/install.ps1 | iex'],
   ['kiro', kiro, KIRO_INSTALL_WINDOWS, 'irm https://cli.kiro.dev/install.ps1 | iex'],
   [
     'goose',

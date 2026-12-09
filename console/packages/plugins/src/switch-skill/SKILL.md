@@ -1296,8 +1296,9 @@ does not manage agents, so say so rather than looking for another way.
   asking, so it defaults off and the agent asks before each action; turn it on
   for OpenCode only when the person asks for that), `auto_approve` (bypass:
   skips every permission check and overrides `auto_mode`). New Cursor agents
-  default to bypass on and auto mode off because Cursor's ACP interface has no
-  automatic review; disclose that in the proposal. Respect an explicit request
+  (provider `cursor`, now Grok Build) default to bypass on and auto mode off
+  because Cursor's ACP interface has no automatic review; disclose that in the
+  proposal. Respect an explicit request
   for approvals by setting both false. Other providers default to bypass off;
   enable it only when the person asks. Optional fields also include
   `display_name`, `icon_url`, and `start=false` to create it stopped. Leave

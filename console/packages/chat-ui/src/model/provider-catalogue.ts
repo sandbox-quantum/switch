@@ -111,7 +111,7 @@ const BROWSER_HINTS: Record<string, string> = {
   opencode:
     'Sign in with your ChatGPT account on a page that opens in a new tab, and type in the code shown here. OpenCode then uses your ChatGPT subscription.',
   cursor:
-    'Sign in with your Cursor account on a page that opens in a new tab; the machine notices by itself. The sign-in stays on the machine, where its agents use it.',
+    'Sign in with your Grok or Cursor account on a page that opens in a new tab; the machine notices by itself. The sign-in stays on the machine, where its agents use it.',
   antigravity:
     'Sign in with your Google account on a page that opens in a new tab, then paste back the code the page shows. The sign-in stays on the machine, where its agents use it.',
 };
@@ -198,6 +198,8 @@ export function loginHint(
   if (provider === 'codex') return 'Paste an OpenAI API key.';
   if (provider === 'opencode')
     return 'Paste an OpenCode Go API key, made in your OpenCode account at opencode.ai. OpenCode then uses your OpenCode Go subscription.';
+  if (provider === 'cursor')
+    return 'Paste an xAI API key (`xai-…`, made at console.x.ai), or a Cursor API key for a machine with Cursor’s older CLI.';
   return `Paste a ${name} API key.`;
 }
 

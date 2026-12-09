@@ -440,7 +440,9 @@ operations rather than holding them up:
   wrote (it must hold a ChatGPT sign-in, as the CLI ends without an error
   when it saved none) and removes it.
 - Cursor: the controller runs `agent login` (with `NO_OPEN_BROWSER`) and reports
-  the page; the CLI notices the owner signed in there by itself.
+  the page; the CLI notices the owner signed in there by itself. Grok Build,
+  which Cursor became, runs `grok login --device-code`: an xAI page with its
+  code, and the login kept in `~/.grok/auth.json`.
 - Antigravity: the controller runs Google's `agy acp --login` and reports the
   Google page; the owner pastes back the code the page ends on (or its full
   address), which the controller types in as a line. The retired

@@ -315,8 +315,9 @@ async def create_agent(
             two. OpenCode's auto mode has no review and runs every command
             without asking, so a new OpenCode agent asks its owner before
             each action; pass true for OpenCode only when the person asks for
-            that after being told commands will then run unreviewed. Cursor's
-            ACP interface has no auto mode, so Cursor defaults to false.
+            that after being told commands will then run unreviewed. Cursor
+            (provider `cursor`, now Grok Build) has no auto mode over ACP, so
+            it defaults to false.
             False with `auto_approve` also false asks for every action.
         auto_approve: Bypass permissions: the agent runs every tool without
             any permission check, and this overrides `auto_mode`. Defaults to

@@ -1,7 +1,7 @@
 import { type ChildProcess, spawn } from 'node:child_process';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { basename, join } from 'node:path';
+import { basename, join, win32 } from 'node:path';
 import {
   asksForCode,
   callsBackHere,
@@ -24,6 +24,11 @@ export type BrowserSignInProvider = (typeof BROWSER_SIGN_IN_PROVIDERS)[number];
 
 export function isBrowserSignInProvider(provider: string): provider is BrowserSignInProvider {
   return (BROWSER_SIGN_IN_PROVIDERS as readonly string[]).includes(provider);
+}
+
+/** Whether the CLI at `binaryPath` is Grok Build's `grok` (Cursor's successor) by its name. */
+function isGrokBuild(binaryPath: string): boolean {
+  return /^grok(\.exe)?$/i.test(win32.basename(binaryPath));
 }
 
 /** Where the sign-in stands: the page to open, a code to type there, and whether one is pasted back. */
@@ -87,6 +92,7 @@ const CLEARED = [
   'OPENCODE_CONFIG',
   'OPENCODE_CONFIG_CONTENT',
   'OPENCODE_CONFIG_DIR',
+  'XAI_API_KEY',
 ];
 /** OpenCode's sign-in with a ChatGPT account by device code, the one it runs without a browser here. */
 const OPENCODE_METHOD = 'ChatGPT Pro/Plus (headless)';
@@ -149,7 +155,11 @@ function underTerminal(file: string, args: string[]): { file: string; args: stri
  * - Cursor: `agent login` prints a page and polls until the person signs in
  *   there, then keeps the login on the machine (the system keychain on macOS,
  *   `~/.config/cursor/auth.json` elsewhere). Its agents read it from there;
- *   Cursor reads no login a machine is given other than an API key.
+ *   Cursor reads no login a machine is given other than an API key. Grok
+ *   Build, which Cursor became, does the same with `grok login --device-code`:
+ *   an xAI page with the code in its address, and the login kept in
+ *   `~/.grok/auth.json`. Under Cursor's name (`agent login`) it falls back to
+ *   that page where it can't open a browser.
  * - Antigravity: `agy acp --login` prints a Google page, waits for the code
  *   (or the address) the page ends on to be pasted back, and keeps the login
  *   on the machine (the system keychain, or a file in `~/.gemini` without
@@ -240,6 +250,16 @@ export function startBrowserSignIn(input: {
       args = ['auth', 'login', '--pure', '--provider', 'openai', '--method', OPENCODE_METHOD];
       what = 'opencode auth login';
       loginFile = join(home, 'data', 'opencode', 'auth.json');
+    } else if (provider === 'cursor' && isGrokBuild(input.binaryPath)) {
+      // Where its agents read its login on a box is not set up yet.
+      if (keptFiles)
+        return Promise.reject(
+          new Error(
+            "Grok Build's sign-in can't be kept for the agents on this machine yet. Give it an xAI API key instead."
+          )
+        );
+      args = ['login', '--device-code'];
+      what = 'grok login';
     } else if (provider === 'cursor') {
       env.NO_OPEN_BROWSER = '1';
       // Its file, never a keyring, so there is a file to read.
@@ -261,7 +281,10 @@ export function startBrowserSignIn(input: {
       what = 'agy acp --login';
     }
     /** Whether it shows a one-time code to type on its page, which is how its page is known. */
-    const deviceCode = provider === 'codex' || provider === 'opencode';
+    const deviceCode =
+      provider === 'codex' ||
+      provider === 'opencode' ||
+      (provider === 'cursor' && isGrokBuild(input.binaryPath));
 
     return new Promise<SignedIn>((resolve, reject) => {
       let raw = '';

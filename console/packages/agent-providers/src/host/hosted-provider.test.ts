@@ -125,6 +125,16 @@ it("writes an OpenCode Go key as OpenCode's own login, in no variable", async ()
   expect(await clearHostedProvider(root, null)).toContain(path);
 });
 
+it("gives Grok Build an xAI key in XAI_API_KEY and a Cursor key in Cursor's, never both", async () => {
+  const cursor = { ...credential(''), provider: 'cursor' as const, kind: 'api-key' as const };
+  const xai: Record<string, string> = { CURSOR_API_KEY: 'inherited', XAI_API_KEY: 'inherited' };
+  await materializeHostedProvider(root, xai, { ...cursor, credential: 'xai-fixture' }, 'grok');
+  expect(xai).toEqual({ XAI_API_KEY: 'xai-fixture' });
+  const old: Record<string, string> = { XAI_API_KEY: 'inherited' };
+  await materializeHostedProvider(root, old, { ...cursor, credential: 'key_fixture' }, 'agent');
+  expect(old).toEqual({ CURSOR_API_KEY: 'key_fixture' });
+});
+
 it('refuses an Antigravity ACP token for agy, which would never read it', async () => {
   const env: Record<string, string> = {};
   for (const binaryPath of ['agy', 'C:\\Users\\u\\AppData\\Local\\agy\\bin\\agy.exe'])

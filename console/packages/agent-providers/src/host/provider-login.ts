@@ -33,6 +33,16 @@ export const hostedCredentialSchema = z.discriminatedUnion('status', [
 export type HostedCredential = z.infer<typeof hostedCredentialSchema>;
 
 /**
+ * The variable a key given for Grok Build (provider `cursor`) goes in: an xAI
+ * key (`xai-…`) in Grok Build's `XAI_API_KEY`, anything else in Cursor's
+ * `CURSOR_API_KEY`, which a Cursor API key given before the rename still is.
+ * Only that one is set: Grok Build takes an `XAI_API_KEY` set blank as its key.
+ */
+export function grokBuildKeyVariable(key: string): 'XAI_API_KEY' | 'CURSOR_API_KEY' {
+  return key.trim().startsWith('xai-') ? 'XAI_API_KEY' : 'CURSOR_API_KEY';
+}
+
+/**
  * The environment the sessions of an agent host rooted at `root` run with to
  * use `credential`: the provider's token variable, or the directory
  * `materializeHostedProvider` writes its login file into under `root`, or for
@@ -69,7 +79,7 @@ export function providerLoginEnvironment(
       };
     }
     case 'cursor':
-      return { CURSOR_API_KEY: credential.credential };
+      return { [grokBuildKeyVariable(credential.credential)]: credential.credential };
     case 'codex':
       return { CODEX_HOME: join(root, 'provider-home') };
     case 'opencode':

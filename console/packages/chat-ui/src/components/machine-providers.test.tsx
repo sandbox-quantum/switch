@@ -711,12 +711,17 @@ describe('GiveMachineLogin', () => {
       const only = [{ value: 'browser' as const, label: 'Sign in with browser' }];
       renderWith(
         <GiveMachineLogin
-          {...form({ provider: 'cursor', providerName: 'Cursor', kinds: only, browser: cursor })}
+          {...form({
+            provider: 'cursor',
+            providerName: 'Grok Build',
+            kinds: only,
+            browser: cursor,
+          })}
         />
       );
       await userEvent.click(screen.getByRole('button', { name: 'Start sign-in' }));
       const page = await screen.findByRole('link', { name: /Open sign-in page/ });
-      expect(screen.getByText('Sign in with your Cursor account')).toBeInTheDocument();
+      expect(screen.getByText('Sign in with your Grok or Cursor account')).toBeInTheDocument();
       expect(screen.queryByLabelText('Sign-in code')).toBeNull();
       // Nothing waits on the person until they have the page.
       expect(screen.queryByText('Waiting for you to finish signing in…')).toBeNull();

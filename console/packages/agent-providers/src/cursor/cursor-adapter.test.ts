@@ -8,8 +8,8 @@ vi.mock('node:fs/promises', async (original) => ({
   realpath: async (path: string) => path,
 }));
 const servers: FakeAppServer[] = [];
-/** What the fake agent declares in `initialize`. */
-const acp = { http: true };
+/** What the fake agent declares in `initialize`, and the modes its sessions offer. */
+const acp: { http: boolean; authMethods?: string[]; modes?: string[] } = { http: true };
 vi.mock('node:child_process', () => ({
   spawn: () => {
     const server = new FakeAppServer();
@@ -18,9 +18,13 @@ vi.mock('node:child_process', () => ({
         loadSession: true,
         ...(acp.http ? { mcpCapabilities: { http: true } } : {}),
       },
+      ...(acp.authMethods ? { authMethods: acp.authMethods.map((id) => ({ id })) } : {}),
     }));
     server.replyAlways('authenticate', () => ({}));
-    server.replyAlways('session/new', () => ({ sessionId: 'native' }));
+    server.replyAlways('session/new', () => ({
+      sessionId: 'native',
+      ...(acp.modes ? { modes: { availableModes: acp.modes.map((id) => ({ id })) } } : {}),
+    }));
     server.replyAlways('session/load', () => ({}));
     server.replyAlways('session/set_mode', () => ({}));
     server.replyAlways('session/set_model', () => ({}));
@@ -28,10 +32,12 @@ vi.mock('node:child_process', () => ({
     return server;
   },
 }));
-const { createCursorAdapter, cursorAcp } = await import('./cursor-adapter');
+const { createCursorAdapter, cursorAcp, grokBuildLoginCommand } = await import('./cursor-adapter');
 beforeEach(() => {
   servers.length = 0;
   acp.http = true;
+  delete acp.authMethods;
+  delete acp.modes;
 });
 async function setup(resume = false, env: Record<string, string> = {}) {
   const adapter = createCursorAdapter();
@@ -64,6 +70,55 @@ it('signs in with cursor_login only when it was given no API key', async () => {
   const withKey = await setup(false, { CURSOR_API_KEY: 'crsr_synthetic' });
   expect(withKey.server.received.some((m) => m.method === 'authenticate')).toBe(false);
   expect(withKey.session.nativeSessionId).toBe('native');
+});
+
+it("runs Grok Build's `grok agent stdio`, and `acp` under Cursor's names", async () => {
+  const env = { XAI_API_KEY: '', HOME: '/home/u' };
+  expect(await cursorAcp.launch({ binaryPath: '/home/u/.grok/bin/grok', env, cwd: '/' })).toEqual({
+    command: '/home/u/.grok/bin/grok',
+    args: ['agent', 'stdio'],
+    // Grok Build takes a blank XAI_API_KEY as its key.
+    env: { HOME: '/home/u' },
+  });
+  for (const binaryPath of ['/home/u/.local/bin/agent', 'C:\\cursor-agent\\cursor-agent.cmd'])
+    expect((await cursorAcp.launch({ binaryPath, env: {}, cwd: '/' })).args).toEqual(['acp']);
+  expect(
+    (await cursorAcp.launch({ binaryPath: 'C:\\u\\.grok\\bin\\grok.exe', env: {}, cwd: '/' })).args
+  ).toEqual(['agent', 'stdio']);
+});
+
+it('signs Grok Build in with nothing: it picks its own login, or answers that it has none', async () => {
+  // Grok Build 1.0.106 offers `grok.com` signed out, and its stored login or a
+  // working key besides; Cursor's CLI offers `cursor_login` alone.
+  acp.authMethods = ['grok.com'];
+  const grok = await setup();
+  expect(grok.server.received.some((m) => m.method === 'authenticate')).toBe(false);
+  expect(cursorAcp.authMethodId?.({}, 'agent', ['cached_token', 'grok.com'])).toBeUndefined();
+  expect(cursorAcp.authMethodId?.({}, 'agent', ['cursor_login'])).toBe('cursor_login');
+  expect(cursorAcp.authMethodId?.({}, 'agent', [])).toBe('cursor_login');
+  expect(cursorAcp.authMethodId?.({ CURSOR_API_KEY: 'k' }, 'agent', ['cursor_login'])).toBe(
+    undefined
+  );
+});
+
+it('keeps Grok Build in its agent workflow, which it calls `default`', async () => {
+  acp.modes = ['default', 'plan', 'ask'];
+  const grok = await setup();
+  expect(grok.server.received.find((m) => m.method === 'session/set_mode')?.params).toEqual({
+    sessionId: 'native',
+    modeId: 'default',
+  });
+  expect(
+    cursorAcp.sessionMode?.('auto', { availableModes: [{ id: 'agent' }, { id: 'default' }] })
+  ).toBe('agent');
+});
+
+it('signs each CLI in with its own command', () => {
+  expect(cursorAcp.loginCommand).toBe('grok login');
+  expect(grokBuildLoginCommand('/home/u/.grok/bin/grok')).toBe('grok login');
+  expect(grokBuildLoginCommand('/home/u/.local/bin/agent')).toBe('agent login');
+  expect(grokBuildLoginCommand('/usr/local/bin/cursor-agent')).toBe('agent login');
+  expect(grokBuildLoginCommand('')).toBe('grok login');
 });
 
 it('registers session MCP servers and resumes the exact native session', async () => {
@@ -371,6 +426,6 @@ it('refuses to start a session whose HTTP MCP servers the agent cannot reach', a
       mcpServers: httpSwitch,
       connectorMcpServers: [],
     })
-  ).rejects.toThrow('Cursor CLI does not declare MCP over HTTP');
+  ).rejects.toThrow('Grok Build does not declare MCP over HTTP');
   expect(servers.at(-1)!.received.some((m) => m.method === 'session/new')).toBe(false);
 });

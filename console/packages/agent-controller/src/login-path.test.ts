@@ -75,4 +75,12 @@ describe('withUserBinDirs', () => {
     await mkdir(opencode, { recursive: true });
     expect(withUserBinDirs(already, home)).toBe([already, opencode].join(delimiter));
   });
+
+  it("adds Grok Build's ~/.grok/bin, where its installer puts grok and agent", async () => {
+    const home = await mkdtemp(join(tmpdir(), 'login-path-home-'));
+    dirs.push(home);
+    const grok = join(home, '.grok', 'bin');
+    await mkdir(grok, { recursive: true });
+    expect(withUserBinDirs('/usr/bin', home)).toBe(['/usr/bin', grok].join(delimiter));
+  });
 });

@@ -496,7 +496,8 @@ that machine. An inconclusive check produces a warning; it is not treated as a
 missing login. Existing sessions are not stopped when a setup check fails.
 
 Claude uses its native auth status command. Codex uses app-server account status.
-Cursor uses its native account status output. Kiro reads `kiro-cli whoami`
+Cursor uses its native account status output (`agent about`); Grok Build, which Cursor became,
+reads the first line of `grok models`. Kiro reads `kiro-cli whoami`
 and, when that cannot answer, the agent's handshake, which a signed-out Kiro
 answers with its `kiro-login` method. Antigravity initializes an empty
 session without sending a prompt, and returns its native model list. Pi lists the

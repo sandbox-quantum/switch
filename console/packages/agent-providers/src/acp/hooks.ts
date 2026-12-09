@@ -179,9 +179,14 @@ export interface AcpProviderHooks {
    * `authenticate` method sent after `initialize` when a session starts with
    * this environment, which may open a browser; undefined sends none (the
    * session environment already signs it in, say). Omit for an agent that
-   * never needs a sign-in call. `binaryPath` is the executable the session runs.
+   * never needs a sign-in call. `binaryPath` is the executable the session runs;
+   * `offered` is the method ids its `initialize` answer lists.
    */
-  authMethodId?(env: Record<string, string>, binaryPath: string): string | undefined;
+  authMethodId?(
+    env: Record<string, string>,
+    binaryPath: string,
+    offered?: readonly string[]
+  ): string | undefined;
   /**
    * Whether the agent is signed in already, asked after `initialize` and
    * before `authenticate` is sent for `authMethodId`; true sends none. For an

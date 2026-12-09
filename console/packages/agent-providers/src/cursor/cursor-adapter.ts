@@ -13,8 +13,117 @@ import {
   type ProviderReadiness,
 } from '../readiness';
 
+/**
+ * Cursor became Grok Build on 2026-11-30. The provider keeps the id `cursor`,
+ * so agents made before keep running, and runs either CLI: Grok Build's
+ * `grok`, found first, or Cursor's `agent` / `cursor-agent`, which may itself
+ * be Grok Build (its installer links `agent` to `grok`, and so does Cursor's
+ * CLI switched with `cursor-agent update --channel grok`).
+ */
+const GROK_BUILD_LOGIN = 'grok login';
 const CURSOR_LOGIN = 'agent login';
 const SIGNED_OUT = /not logged in|login required|authentication required/i;
+/** How long `about` (Cursor) or `models` (Grok Build) is given to answer. */
+const ABOUT_TIMEOUT_MS = 15000;
+
+/** Whether `binaryPath` is Grok Build's `grok` by its name. */
+export function isGrokBuildBinary(binaryPath: string): boolean {
+  return /^grok(\.exe)?$/i.test(win32.basename(binaryPath));
+}
+
+/**
+ * `env` without an `XAI_API_KEY` set blank, which Grok Build would take as
+ * its key (`grok models` answers "You are using XAI_API_KEY." to one).
+ */
+export function withoutBlankXaiKey(env: Record<string, string>): Record<string, string> {
+  if (env.XAI_API_KEY === undefined || env.XAI_API_KEY.trim()) return env;
+  const { XAI_API_KEY: _blank, ...rest } = env;
+  return rest;
+}
+
+/** The sign-in command for the CLI at `binaryPath`: what it is called, signing in. */
+export function grokBuildLoginCommand(binaryPath: string): string {
+  return !binaryPath || isGrokBuildBinary(binaryPath) ? GROK_BUILD_LOGIN : CURSOR_LOGIN;
+}
+
+/**
+ * What Grok Build answers `about` with under Cursor's name (`grok 1.0.106
+ * (f5c6f2a85b5a)`), where Cursor's CLI names its account.
+ */
+const GROK_BUILD_VERSION = /^grok \d+\.\d+\.\d+/;
+
+/** The `authenticate` methods Grok Build lists; Cursor's CLI lists only `cursor_login`. */
+const GROK_BUILD_AUTH_METHODS = new Set(['grok.com', 'cached_token', 'xai.api_key', 'oidc']);
+
+/**
+ * Reads `grok models`, whose first line says how it signs in without asking
+ * its servers: `You are not authenticated.`, `You are using XAI_API_KEY.`,
+ * `You are logged in with …`, `You are authenticated via deployment key.`, or
+ * that a model of its config carries its own key.
+ */
+export function parseGrokModels(
+  output: string,
+  loginCommand = GROK_BUILD_LOGIN
+): ProviderReadiness {
+  if (/You are not authenticated/i.test(output))
+    return readiness('unauthenticated', signInWith(loginCommand));
+  if (/You are using XAI_API_KEY/i.test(output))
+    return readiness('authenticated', 'Signs in with the xAI API key in XAI_API_KEY.');
+  const login = output.match(/You are logged in with ([^\n]*?)\.?[ \t]*$/im)?.[1]?.trim();
+  if (login) return readiness('authenticated', `Signed in with ${login}.`);
+  if (/You are authenticated via deployment key|is using its own API key/i.test(output))
+    return readiness('authenticated', 'Signed in.');
+  return readiness(
+    'unknown',
+    'Could not verify authentication. Check provider setup and try again.'
+  );
+}
+
+/** Grok Build's sign-in: a key it was given, else what `models` says. */
+async function checkGrokBuildSignIn({
+  binaryPath,
+  cwd,
+  env,
+}: {
+  binaryPath: string;
+  cwd: string;
+  env: Record<string, string>;
+}): Promise<ProviderReadiness> {
+  // Like Cursor's key, an xAI key cannot be checked without a request.
+  if (env.XAI_API_KEY?.trim())
+    return readiness('authenticated', 'Signs in with the xAI API key it was given.');
+  const loginCommand = grokBuildLoginCommand(binaryPath);
+  let parsed: ProviderReadiness;
+  try {
+    const { stdout } = await execProvider(binaryPath, ['models'], {
+      cwd,
+      env: withoutBlankXaiKey(env),
+      timeout: ABOUT_TIMEOUT_MS,
+      maxBuffer: 1024 * 1024,
+    });
+    parsed = parseGrokModels(stdout, loginCommand);
+  } catch (error) {
+    parsed = parseGrokModels(commandOutput(error), loginCommand);
+    if (parsed.status === 'unknown') return readiness('unknown', modelsFailure(error));
+  }
+  // Grok Build reads a Cursor API key only on some routes, and `models` never
+  // counts it, so a machine given one can't be told signed in or out here.
+  if (parsed.status === 'unauthenticated' && env.CURSOR_API_KEY?.trim())
+    return readiness(
+      'unknown',
+      `Grok Build was given a Cursor API key, which this check can't confirm it signs in with. Give it an xAI API key, or run ${loginCommand} on this device.`
+    );
+  return parsed;
+}
+
+/** Why `grok models` gave no answer to read. */
+function modelsFailure(error: unknown): string {
+  const failed = error as { killed?: unknown; code?: unknown };
+  if (failed.killed)
+    return `Grok Build's models did not answer within ${ABOUT_TIMEOUT_MS / 1000} seconds, so its sign-in could not be checked.`;
+  const exit = typeof failed.code === 'number' ? ` (exit ${failed.code})` : '';
+  return `Grok Build's models failed${exit}, so its sign-in could not be checked.`;
+}
 
 /** Reads `agent about`, which names the signed-in account. */
 export function parseCursorAbout(output: string): ProviderReadiness {
@@ -34,8 +143,6 @@ export function parseCursorAbout(output: string): ProviderReadiness {
     ? readiness('unauthenticated', signInWith(CURSOR_LOGIN))
     : readiness('authenticated', 'Signed in.');
 }
-
-const ABOUT_TIMEOUT_MS = 15000;
 
 /**
  * Why `agent about` gave no answer to read. It waits on Cursor's servers with
@@ -148,10 +255,15 @@ function extensionItem(
   });
 }
 
-/** Cursor's `agent acp`, with its questions, plans, todos and subagent tasks. */
+/**
+ * Grok Build's `grok agent stdio`, or Cursor's `agent acp` (which Grok Build
+ * answers too), with Cursor's questions, plans, todos and subagent tasks.
+ */
 export const cursorAcp: AcpProviderHooks = {
   provider: 'cursor',
-  label: 'Cursor CLI',
+  label: 'Grok Build',
+  // A session given no executable: `agent` is Cursor's CLI or Grok Build
+  // (whose installer links it), so an agent made before the rename still runs.
   defaultBinary: 'agent',
   capabilities: {
     modelSwitchInSession: true,
@@ -160,9 +272,15 @@ export const cursorAcp: AcpProviderHooks = {
     approvals: true,
     userInput: false,
   },
-  launch: ({ binaryPath, env }) => ({ command: binaryPath, args: ['acp'], env }),
-  loginCommand: CURSOR_LOGIN,
+  launch: ({ binaryPath, env }) => ({
+    command: binaryPath,
+    args: isGrokBuildBinary(binaryPath) ? ['agent', 'stdio'] : ['acp'],
+    env: withoutBlankXaiKey(env),
+  }),
+  loginCommand: GROK_BUILD_LOGIN,
+  loginCommandFor: grokBuildLoginCommand,
   checkSignIn: async ({ binaryPath, cwd, env }) => {
+    if (isGrokBuildBinary(binaryPath)) return checkGrokBuildSignIn({ binaryPath, cwd, env });
     // `about` and `status` answer "Not logged in" whatever API key they run
     // with, so a key cannot be checked without spending a request: it is taken
     // as given, and a bad one fails the first turn.
@@ -183,6 +301,9 @@ export const cursorAcp: AcpProviderHooks = {
       output = commandOutput(error);
       failure = aboutFailure(error);
     }
+    // Grok Build under Cursor's name answers with its version alone.
+    if (GROK_BUILD_VERSION.test(output.trim()))
+      return checkGrokBuildSignIn({ binaryPath, cwd, env });
     const parsed = parseCursorAbout(output);
     const result = parsed.status === 'unknown' && failure ? readiness('unknown', failure) : parsed;
     // Its installer says so and finishes anyway: signed in, Cursor would still
@@ -196,14 +317,26 @@ export const cursorAcp: AcpProviderHooks = {
     return result;
   },
   // With an API key the CLI is signed in already; `cursor_login` would ignore
-  // the key and start a browser sign-in, which a host cannot finish.
-  authMethodId: (env) => (env.CURSOR_API_KEY?.trim() ? undefined : 'cursor_login'),
+  // the key and start a browser sign-in, which a host cannot finish. Grok
+  // Build picks its own method at `initialize` (its stored login, or a working
+  // XAI_API_KEY) and answers `session/new` with "Authentication required" when
+  // it has none, so it is sent none: its browser sign-in waits for a page
+  // nobody may be at.
+  authMethodId: (env, _binaryPath, offered = []) =>
+    env.CURSOR_API_KEY?.trim() ||
+    (!offered.includes('cursor_login') && offered.some((id) => GROK_BUILD_AUTH_METHODS.has(id)))
+      ? undefined
+      : 'cursor_login',
   promptCapabilities: { image: true },
   // Cursor's own modes are workflows (agent, plan, ask), not permission
   // levels, so the runtime mode is enforced on its permission requests. Its
   // Auto-review classifier is not offered over ACP, so auto mode asks the way
-  // approval-required does.
-  sessionMode: () => 'agent',
+  // approval-required does. Grok Build calls its agent workflow `default`.
+  sessionMode: (_mode, modes) =>
+    modes?.availableModes.some((mode) => mode.id === 'default') &&
+    !modes.availableModes.some((mode) => mode.id === 'agent')
+      ? 'default'
+      : 'agent',
   mcpServerOf: (toolCall) => {
     const server = toolCall.rawInput?.providerIdentifier;
     return typeof server === 'string' && server ? server : undefined;

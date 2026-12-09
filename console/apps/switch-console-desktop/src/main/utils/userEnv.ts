@@ -46,6 +46,8 @@ export const SHELL_ENV_CAPTURE_GUARD: Record<string, string> = {
 const USER_BIN_DIRS = [
   path.join(os.homedir(), '.local', 'bin'),
   path.join(os.homedir(), '.opencode', 'bin'),
+  // Grok Build's installer (`grok`, and `agent` for Cursor's name).
+  path.join(os.homedir(), '.grok', 'bin'),
 ];
 
 function pathEntryExists(entry: string): boolean {
@@ -160,7 +162,7 @@ export function ensureWindowsGitBashInPath(
 /**
  * Brings this process's PATH up to date with what was installed since it
  * started: the PATH the registry now gives a new process (the machine's, then
- * the user's), the user's `.local\\bin` and `.opencode\\bin`, and the provider folders above. An
+ * the user's), the user's `.local\\bin`, `.opencode\\bin` and `.grok\\bin`, and the provider folders above. An
  * installer adds its folder to the registry and to nothing already running, so
  * without this a CLI installed from Console reads as not installed until
  * Console restarts. Keeps the current PATH when the registry cannot be read,
@@ -181,6 +183,7 @@ export async function refreshWindowsPath(env: NodeJS.ProcessEnv = process.env): 
     for (const relative of [
       path.win32.join('.local', 'bin'),
       path.win32.join('.opencode', 'bin'),
+      path.win32.join('.grok', 'bin'),
     ]) {
       const folder = path.win32.join(userProfile, relative);
       if (pathEntryExists(folder))

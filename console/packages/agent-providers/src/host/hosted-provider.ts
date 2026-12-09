@@ -14,7 +14,7 @@ import {
 } from '../vertex-login';
 import { ensureLoginDirectory } from './login-directory';
 import { importOpenCodeConsole, OPENCODE_CONSOLE_MARKER } from './opencode-console';
-import type { HostedCredential } from './provider-login';
+import { grokBuildKeyVariable, type HostedCredential } from './provider-login';
 import { replaceFile } from './replace-file';
 
 export type { HostedCredential } from './provider-login';
@@ -34,6 +34,7 @@ export function applyHostedProvider(
     'CLAUDE_CODE_OAUTH_TOKEN',
     'OPENAI_API_KEY',
     'CURSOR_API_KEY',
+    'XAI_API_KEY',
   ])
     delete env[key];
   if (credential.status === 'revoked')
@@ -68,7 +69,7 @@ export function applyHostedProvider(
       : credential.provider === 'codex'
         ? 'OPENAI_API_KEY'
         : credential.provider === 'cursor'
-          ? 'CURSOR_API_KEY'
+          ? grokBuildKeyVariable(credential.credential)
           : null;
   if (!variable) throw new Error('This provider requires its native authentication file.');
   env[variable] = credential.credential;

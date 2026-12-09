@@ -83,16 +83,19 @@ function merged(shellPath: string, current: string): string | null {
 
 /**
  * `path` with the folders provider installers put CLIs in that it lacks, added
- * after it: `~/.local/bin` (Claude Code, and OpenCode from npm) and
- * `~/.opencode/bin` (OpenCode's own installer, and its Windows release zip). Both are often missing
- * from a process started before the install. Switch Console adds the same
+ * after it: `~/.local/bin` (Claude Code, and OpenCode from npm),
+ * `~/.opencode/bin` (OpenCode's own installer, and its Windows release zip) and `~/.grok/bin`
+ * (Grok Build's installer, on Windows too). All are often missing from a process started before
+ * the install. Switch Console adds the same
  * folders to its own PATH, so what it installed is found here too.
  */
 export function withUserBinDirs(path: string, home: string): string {
   const entries = path.split(delimiter).filter(Boolean);
-  const additions = [join(home, '.local', 'bin'), join(home, '.opencode', 'bin')].filter(
-    (dir) => !entries.includes(dir) && isDirectory(dir)
-  );
+  const additions = [
+    join(home, '.local', 'bin'),
+    join(home, '.opencode', 'bin'),
+    join(home, '.grok', 'bin'),
+  ].filter((dir) => !entries.includes(dir) && isDirectory(dir));
   return [...entries, ...additions].join(delimiter);
 }
 

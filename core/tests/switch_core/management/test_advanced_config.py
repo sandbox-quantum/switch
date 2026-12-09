@@ -31,7 +31,7 @@ def test_the_served_provider_list() -> None:
         ("codex", "Codex"),
         ("opencode", "OpenCode"),
         ("antigravity", "Antigravity"),
-        ("cursor", "Cursor CLI"),
+        ("cursor", "Grok Build (formerly Cursor)"),
         ("deepseek-harness", "DeepSeek Harness"),
         ("pi", "Pi"),
         ("copilot", "GitHub Copilot"),

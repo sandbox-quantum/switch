@@ -336,7 +336,7 @@ describe("GetStartedPage", () => {
     expect(screen.getByLabelText("OpenCode Go API key")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "All providers" }));
     for (const [name, hint] of [
-      [/Cursor CLI/, /Sign in with your Cursor account/],
+      [/Cursor CLI/, /Sign in with your Grok or Cursor account/],
       [/Antigravity/, /Sign in with your Google account/],
     ] as const) {
       fireEvent.click(await screen.findByRole("button", { name, pressed: false }));

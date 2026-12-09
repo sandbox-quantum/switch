@@ -276,7 +276,12 @@ export async function probeWithLogin<T>(
  * from an agent's saved configuration when the login is withdrawn or the
  * agent removed; a launch writes them again from the login in use then.
  */
-const LOGIN_TOKEN_VARIABLES = ['ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN', 'CURSOR_API_KEY'];
+const LOGIN_TOKEN_VARIABLES = [
+  'ANTHROPIC_API_KEY',
+  'CLAUDE_CODE_OAUTH_TOKEN',
+  'CURSOR_API_KEY',
+  'XAI_API_KEY',
+];
 
 /** `config.json` without a login's token, or null when it holds none. */
 export function configWithoutLoginToken(text: string): string | null {

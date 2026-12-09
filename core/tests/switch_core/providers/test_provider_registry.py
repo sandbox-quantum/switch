@@ -102,7 +102,7 @@ _CONSOLE_SIGN_IN = {
     "codex": ("codex/sign-in.ts", r"CODEX_LOGIN = '([^']+)'"),
     "opencode": ("opencode/sign-in.ts", r"OPENCODE_LOGIN = '([^']+)'"),
     "antigravity": ("antigravity/runtime.ts", r"AGY_LOGIN = '([^']+)'"),
-    "cursor": ("cursor/cursor-adapter.ts", r"CURSOR_LOGIN = '([^']+)'"),
+    "cursor": ("cursor/cursor-adapter.ts", r"GROK_BUILD_LOGIN = '([^']+)'"),
     "deepseek-harness": (
         "deepseek-harness/deepseek-harness-acp.ts",
         r"DSH_LOGIN = '([^']+)'",

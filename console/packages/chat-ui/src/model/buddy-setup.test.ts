@@ -92,7 +92,7 @@ describe('what buddy says', () => {
     expect(browserSignInAccount('claude', 'Claude Code')).toBe('Claude');
     expect(browserSignInAccount('codex', 'Codex')).toBe('ChatGPT');
     expect(browserSignInAccount('opencode', 'OpenCode')).toBe('ChatGPT');
-    expect(browserSignInAccount('cursor', 'Cursor')).toBe('Cursor');
+    expect(browserSignInAccount('cursor', 'Grok Build')).toBe('Grok or Cursor');
     expect(browserSignInAccount('antigravity', 'Antigravity')).toBe('Google');
     expect(browserSignInAccount('kiro', 'Kiro CLI')).toBe('Kiro CLI');
   });

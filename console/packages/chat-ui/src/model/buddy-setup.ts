@@ -46,7 +46,8 @@ const SIGN_IN_ACCOUNTS: Record<string, string> = {
   claude: 'Claude',
   codex: 'ChatGPT',
   opencode: 'ChatGPT',
-  cursor: 'Cursor',
+  // Grok Build signs in with a Grok account; Cursor's CLI, and a Switch Cloud box, with a Cursor one.
+  cursor: 'Grok or Cursor',
   antigravity: 'Google',
 };
 
