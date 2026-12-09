@@ -2,7 +2,13 @@ import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { chooseDataDir, type EnrolledDir, enrolledDataDirs, enrollTarget } from './data-dirs';
+import {
+  chooseDataDir,
+  type EnrolledDir,
+  enrolledDataDirs,
+  enrollTarget,
+  workspaceArgument,
+} from './data-dirs';
 import { UsageError } from './errors';
 import { dataLayout, deviceRoot, insideDataDir, WORKSPACE_DIRS } from './paths';
 import { ControllerStore } from './store';
@@ -94,34 +100,46 @@ describe('enrollTarget', () => {
 });
 
 describe('chooseDataDir', () => {
-  const unnamed = { workspace: undefined, named: false };
+  const inC: EnrolledDir = {
+    dataDir: join(base, WORKSPACE_DIRS, 'staging.example.com', 'workspace-ws-b'),
+    controllerId: 'controller-c',
+    server: 'https://staging.example.com',
+    workspace: { id: 'ws-b', name: 'Beta' },
+  };
 
-  it('uses the only controller, or the data directory with none', () => {
-    expect(chooseDataDir(base, [], unnamed)).toBe(base);
-    expect(chooseDataDir(base, [inB], unnamed)).toBe(inB.dataDir);
+  it('uses the root controller, else the only one, else the data directory', () => {
+    expect(chooseDataDir(base, [], undefined)).toBe(base);
+    expect(chooseDataDir(base, [inB], undefined)).toBe(inB.dataDir);
+    expect(chooseDataDir(base, [inA, inB], undefined)).toBe(base);
   });
 
-  it('asks which workspace when there are several, listing them', () => {
-    expect(() => chooseDataDir(base, [inA, inB], unnamed)).toThrow(UsageError);
-    expect(() => chooseDataDir(base, [inA, inB], unnamed)).toThrow(/Alpha \(ws-a\)[\s\S]*Beta/);
-  });
-
-  it('takes a named folder holding a controller as that controller, as a service names it', () => {
-    expect(chooseDataDir(base, [inA, inB], { workspace: undefined, named: true })).toBe(base);
-  });
-
-  it('picks a workspace by id or name, ignoring case', () => {
-    expect(chooseDataDir(base, [inA, inB], { workspace: 'ws-b', named: false })).toBe(inB.dataDir);
-    expect(chooseDataDir(base, [inA, inB], { workspace: 'alpha', named: true })).toBe(base);
-    expect(() => chooseDataDir(base, [inA, inB], { workspace: 'Gamma', named: false })).toThrow(
-      /is in the workspace 'Gamma'/
+  it('asks which workspace when there are several and no root controller, listing them', () => {
+    expect(() => chooseDataDir(base, [inB, inC], undefined)).toThrow(UsageError);
+    expect(() => chooseDataDir(base, [inB, inC], undefined)).toThrow(
+      /--workspace switch\.example\.com\/ws-b \(Beta\)[\s\S]*--workspace staging\.example\.com\/ws-b/
     );
-    expect(() =>
-      chooseDataDir(base, [inA, { ...inB, workspace: { id: 'ws-c', name: 'Alpha' } }], {
-        workspace: 'Alpha',
-        named: false,
-      })
-    ).toThrow(/Name it by its id/);
+  });
+
+  it('takes a workspace by id or name, ignoring case, optionally after its server', () => {
+    expect(chooseDataDir(base, [inA, inB], 'ws-b')).toBe(inB.dataDir);
+    expect(chooseDataDir(base, [inA, inB], 'alpha')).toBe(base);
+    expect(chooseDataDir(base, [inA, inB, inC], 'staging.example.com/ws-b')).toBe(inC.dataDir);
+    expect(chooseDataDir(base, [inA, inB, inC], 'Switch.Example.com/beta')).toBe(inB.dataDir);
+  });
+
+  it('refuses a value naming no controller or several, never falling back', () => {
+    expect(() => chooseDataDir(base, [inA, inB], 'Gamma')).toThrow(/is in the workspace 'Gamma'/);
+    expect(() => chooseDataDir(base, [inA, inB], 'other.example.com/ws-b')).toThrow(UsageError);
+    expect(() => chooseDataDir(base, [inA, inB, inC], 'Beta')).toThrow(
+      /names more than one controller/
+    );
+  });
+});
+
+describe('workspaceArgument', () => {
+  it('names the server and the workspace id, or nothing without a workspace', () => {
+    expect(workspaceArgument(inB)).toBe('switch.example.com/ws-b');
+    expect(workspaceArgument({ ...inB, workspace: null })).toBeNull();
   });
 });
 

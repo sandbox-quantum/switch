@@ -312,7 +312,9 @@ describe('main', () => {
       const second = join(base, 'workspace-controllers', 'switch.example.com', 'workspace-ws-b');
       expect(dataLine()).toBe(second);
       expect(written.join('')).toContain('Workspace: Beta');
-      expect(written.join('')).toContain(`install-service --data-dir '${second}'`);
+      expect(written.join('')).toContain(
+        `install-service --data-dir '${base}' --workspace 'switch.example.com/ws-b'`
+      );
 
       // Enrolled again in the first workspace, Switch takes over the device it was there.
       written.length = 0;
@@ -321,11 +323,12 @@ describe('main', () => {
       vi.unstubAllGlobals();
       expect(new Set(deviceIds).size).toBe(1);
 
-      expect(await main(['sealing-key'])).toBe(EXIT_CONFIGURATION);
-      expect(stderr.join('')).toMatch(/more than one workspace[\s\S]*Alpha \(ws-a\)[\s\S]*Beta/);
-      expect(await main(['sealing-key', '--workspace', 'beta'])).toBe(EXIT_OK);
-      // The service of the controller from before names its folder, and finds it.
+      // Without --workspace, the controller from before, in the root; its service names the root too.
+      expect(await main(['sealing-key'])).toBe(EXIT_OK);
       expect(await main(['sealing-key', '--data-dir', base])).toBe(EXIT_OK);
+      expect(await main(['sealing-key', '--workspace', 'beta'])).toBe(EXIT_OK);
+      expect(await main(['sealing-key', '--workspace', 'switch.example.com/ws-b'])).toBe(EXIT_OK);
+      expect(await main(['sealing-key', '--workspace', 'gamma'])).toBe(EXIT_CONFIGURATION);
     }
   );
 

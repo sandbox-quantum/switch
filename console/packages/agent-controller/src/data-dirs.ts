@@ -4,7 +4,6 @@ import { join } from 'node:path';
 import { isSafeId } from '@switch-console/agent-providers';
 import { UsageError } from './errors';
 import {
-  DATA_DIR_ENV,
   dataLayout,
   resolveDataDir,
   serverSegment,
@@ -72,37 +71,61 @@ function enrolledIn(dataDir: string): EnrolledDir | null {
 
 /** How one enrolled controller is named to someone choosing between several. */
 export function describeEnrolled(enrolled: EnrolledDir): string {
-  const workspace = enrolled.workspace
-    ? `${enrolled.workspace.name} (${enrolled.workspace.id})`
-    : 'workspace not recorded';
+  const argument = workspaceArgument(enrolled);
+  const workspace =
+    enrolled.workspace && argument
+      ? `--workspace ${argument} (${enrolled.workspace.name})`
+      : 'workspace not recorded';
   return `${workspace}: controller ${enrolled.controllerId} on ${enrolled.server}, in ${enrolled.dataDir}`;
 }
 
 /**
+ * The `--workspace` argument naming `enrolled` beyond doubt, as printed and
+ * written into a service: `<server>/<workspace id>`. Null when it knows no
+ * workspace, and only its folder names it.
+ */
+export function workspaceArgument(enrolled: {
+  server: string;
+  workspace: Workspace | null;
+}): string | null {
+  return enrolled.workspace ? `${serverSegment(enrolled.server)}/${enrolled.workspace.id}` : null;
+}
+
+/**
+ * Whether `enrolled` is the one a typed `--workspace` value names: its
+ * workspace's id or name (ignoring case), optionally after `<server>/`.
+ */
+function matchesWorkspace(enrolled: EnrolledDir, value: string): boolean {
+  if (enrolled.workspace === null) return false;
+  const typed = value.trim().toLowerCase();
+  const slash = typed.lastIndexOf('/');
+  const server = slash === -1 ? null : typed.slice(0, slash);
+  const wanted = slash === -1 ? typed : typed.slice(slash + 1);
+  if (server !== null && serverSegment(enrolled.server).toLowerCase() !== server) return false;
+  return (
+    enrolled.workspace.id.toLowerCase() === wanted ||
+    enrolled.workspace.name.toLowerCase() === wanted
+  );
+}
+
+/**
  * The data directory a command acts on, among the controllers `found` in
- * `base`: the one asked for with `--workspace` (its id or name); else, when
- * `base` was named and holds a controller itself, that one, which is how a
- * service runs it; else the only controller; else `base`. With several and
- * no `--workspace`, a usage error listing them.
+ * `base`: with `--workspace`, the one it names (`matchesWorkspace`); without,
+ * the controller `base` holds itself, else the only one in its workspace
+ * folders, else `base` when there is none. Anything else is a usage error
+ * listing them.
  */
 export function chooseDataDir(
   base: string,
   found: EnrolledDir[],
-  choice: { workspace: string | undefined; named: boolean }
+  workspace: string | undefined
 ): string {
-  const workspace = choice.workspace;
   if (workspace !== undefined) {
-    const wanted = workspace.trim().toLowerCase();
-    const matches = found.filter(
-      (enrolled) =>
-        enrolled.workspace !== null &&
-        (enrolled.workspace.id.toLowerCase() === wanted ||
-          enrolled.workspace.name.toLowerCase() === wanted)
-    );
+    const matches = found.filter((enrolled) => matchesWorkspace(enrolled, workspace));
     if (matches.length === 1) return matches[0]!.dataDir;
     if (matches.length > 1)
       throw new UsageError(
-        `More than one controller here is in a workspace named '${workspace}'. Name it by its id:\n${list(matches)}`
+        `'${workspace}' names more than one controller here. Name one as <server>/<workspace id>:\n${list(matches)}`
       );
     throw new UsageError(
       found.length === 0
@@ -110,11 +133,11 @@ export function chooseDataDir(
         : `No controller here is in the workspace '${workspace}'. Enrolled here:\n${list(found)}`
     );
   }
-  if (choice.named && found.some((enrolled) => enrolled.dataDir === base)) return base;
+  if (found.some((enrolled) => enrolled.dataDir === base)) return base;
   if (found.length === 0) return base;
   if (found.length === 1) return found[0]!.dataDir;
   throw new UsageError(
-    `This machine is enrolled in more than one workspace. Pick one with --workspace <id or name>:\n${list(found)}`
+    `${base} holds controllers of more than one workspace. Pick one with --workspace <server>/<workspace id>:\n${list(found)}`
   );
 }
 
@@ -164,13 +187,5 @@ export async function locateDataDir(flags: {
   workspace: string | undefined;
 }): Promise<string> {
   const base = resolveDataDir(flags.dataDir);
-  return chooseDataDir(base, await enrolledDataDirs(base), {
-    workspace: flags.workspace,
-    named: namesDataDir(flags.dataDir),
-  });
-}
-
-/** Whether a data directory is named, by `--data-dir` or `SWITCH_CONTROLLER_DATA_DIR`. */
-export function namesDataDir(flag: string | undefined): boolean {
-  return Boolean(flag ?? process.env[DATA_DIR_ENV]);
+  return chooseDataDir(base, await enrolledDataDirs(base), flags.workspace);
 }

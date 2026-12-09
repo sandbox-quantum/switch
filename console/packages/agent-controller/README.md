@@ -85,12 +85,12 @@ switch-agent-controller enroll \
   [--name build-box] [--description "The build box in the office"] [--data-dir <dir>] \
   [--secret-store keychain|secret-service|file]
 
-switch-agent-controller install-service [--data-dir <dir> | --workspace <id or name>] [--env-file <path>]
-switch-agent-controller run [--data-dir <dir> | --workspace <id or name>] [--env-file <path>]
-switch-agent-controller status [--data-dir <dir> | --workspace <id or name>]
-switch-agent-controller sealing-key [--data-dir <dir> | --workspace <id or name>]
-switch-agent-controller set-info [--name <name>] [--description <text>] [--data-dir <dir> | --workspace <id or name>]
-switch-agent-controller doctor [--data-dir <dir> | --workspace <id or name>] [--env-file <path>]
+switch-agent-controller install-service [--data-dir <dir>] [--workspace <[server/]id or name>] [--env-file <path>]
+switch-agent-controller run [--data-dir <dir>] [--workspace <[server/]id or name>] [--env-file <path>]
+switch-agent-controller status [--data-dir <dir>] [--workspace <[server/]id or name>]
+switch-agent-controller sealing-key [--data-dir <dir>] [--workspace <[server/]id or name>]
+switch-agent-controller set-info [--name <name>] [--description <text>] [--data-dir <dir>] [--workspace <[server/]id or name>]
+switch-agent-controller doctor [--data-dir <dir>] [--workspace <[server/]id or name>] [--env-file <path>]
 switch-agent-controller update [--check]
 ```
 
@@ -884,12 +884,16 @@ A data directory from before holds its controller itself. It stays there, and
 any further workspace's controller goes in a folder beside it. A server too
 old to say the workspace gets `controller-<controller id>/` instead.
 
-The other commands act on the only controller in the data directory. With more
-than one, they list them and ask for `--workspace <id or name>`. A
-`--data-dir` naming a folder that holds a controller itself means that
-controller, which is how each service names the one it runs. The commands
-`enroll` prints name the folder with `--data-dir`. `install.sh` and Switch
-Console's SSH hosts follow the folder `enroll` chose.
+Without `--workspace`, the other commands act on the controller the data
+directory holds itself, from before; else on the only one in its workspace
+folders; with more than one, they list them and ask for `--workspace`. It takes
+the workspace's id or name, ignoring case, optionally after its server
+(`switch.example.com/Engineering`), and a value naming no controller, or more
+than one, is refused rather than falling back. What the CLI prints and writes
+into a service names a controller beyond doubt: `--data-dir <data dir>
+--workspace <server>/<workspace id>`, or `--data-dir <its folder>` for a
+controller that knows no workspace. `install.sh` and Switch Console's SSH hosts
+follow the folder `enroll` chose.
 
 An agent's working directory may not be in the data directory or any of its
 folders, whichever controller runs it. An agent with no directory of its own

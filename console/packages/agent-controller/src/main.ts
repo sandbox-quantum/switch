@@ -46,7 +46,7 @@ import {
   nodeWebSocket,
 } from './api';
 import { type ControllerExit, DEFAULT_TIMING, runController } from './controller';
-import { enrolledDataDirs, enrollTarget, locateDataDir, namesDataDir } from './data-dirs';
+import { enrolledDataDirs, enrollTarget, locateDataDir, workspaceArgument } from './data-dirs';
 import { DetachedRuntime } from './detached-runtime';
 import { readDeviceId, SYSTEM_SOURCES } from './device-id';
 import { type DefinitionContext, DevicePolicySource, shellQuoted } from './device-policy';
@@ -273,8 +273,9 @@ keyring whenever the controller starts.
 
 The data directory defaults to SWITCH_CONTROLLER_DATA_DIR, then the OS default.
 Each workspace's controller has a folder of its own in it,
-workspace-controllers/<server>/workspace-<id>; with more than one, commands take
---workspace <id or name>.
+workspace-controllers/<server>/workspace-<id>. Without --workspace <[server/]id
+or name>, commands use the one the data directory holds itself, else the only
+one there.
 The shared host bundle defaults to SWITCH_CONTROLLER_SHARED_HOST_BUNDLE, then
 the one built in the workspace.
 Log level: SWITCH_CONTROLLER_LOG_LEVEL (debug, info, warn, error; default info).
@@ -426,15 +427,17 @@ async function enrollCommand(args: string[], box: boolean): Promise<number> {
       enrolledAt: new Date().toISOString(),
     });
     store.saveWorkspace(workspace);
-    // The command names the folder unless it is the only one there is.
-    const alone =
-      dataDir === base && !namesDataDir(values['data-dir']) && (found ?? []).length <= 1;
-    const dataDirFlag = alone ? '' : ` --data-dir ${shellQuoted(dataDir)}`;
+    // Printed commands name the controller beyond doubt: its data directory
+    // and workspace, or its folder when it knows no workspace.
+    const argument = workspaceArgument({ server, workspace });
+    const dataDirFlag = argument
+      ? ` --data-dir ${shellQuoted(base)} --workspace ${shellQuoted(argument)}`
+      : ` --data-dir ${shellQuoted(dataDir)}`;
     const lines = [
       enrolled.adopted
         ? `Enrolled as controller ${enrolled.controller_id} on ${server}, which this machine was before; its agents stay on it.`
         : `Enrolled as controller ${enrolled.controller_id} ("${name}") on ${server}.`,
-      ...(workspace ? [`Workspace: ${workspace.name}`] : []),
+      ...(workspace && argument ? [`Workspace: ${workspace.name} (${argument})`] : []),
       `Login key: ${sealingKeyFingerprint(keys.publicKey)}`,
       `Data: ${dataDir}`,
       `Run it as a service: switch-agent-controller install-service${dataDirFlag}`,
@@ -1300,11 +1303,14 @@ async function installServiceCommand(args: string[]): Promise<number> {
     ? bundlePath(values['shared-host-bundle'])
     : null;
   const { dataDir, store } = await openState(await dataDirOf(values));
+  let argument: string | null;
   try {
-    if (!store.identity())
+    const identity = store.identity();
+    if (!identity)
       throw new ConfigurationError(
         `${dataDir} is not enrolled. Enroll first: switch-agent-controller enroll --server <url> --code <code>`
       );
+    argument = workspaceArgument({ server: identity.server, workspace: store.workspace() });
   } finally {
     store.close();
   }
@@ -1323,6 +1329,7 @@ async function installServiceCommand(args: string[]): Promise<number> {
       node: process.execPath,
       cli: releases ? throughCurrent(releases.dir, releases.prefix, cli) : cli,
       dataDir,
+      workspace: argument ? { dataDir: deviceRoot(dataDir), argument } : null,
       envFile,
       sharedHostBundle:
         releases && sharedHostBundle
