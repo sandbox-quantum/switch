@@ -1,12 +1,4 @@
-import {
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  statSync,
-  symlinkSync,
-  writeFileSync,
-} from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import {
@@ -321,7 +313,6 @@ describe('main', () => {
       expect(dataLine()).toBe(second);
       expect(written.join('')).toContain('Workspace: Beta');
       expect(written.join('')).toContain(`install-service --data-dir '${second}'`);
-      expect(JSON.parse(readFileSync(join(base, 'layout.json'), 'utf8'))).toEqual({ version: 2 });
 
       // Enrolled again in the first workspace, Switch takes over the device it was there.
       written.length = 0;

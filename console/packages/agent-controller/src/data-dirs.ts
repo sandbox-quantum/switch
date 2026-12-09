@@ -6,7 +6,6 @@ import { UsageError } from './errors';
 import {
   DATA_DIR_ENV,
   dataLayout,
-  readLayoutVersion,
   resolveDataDir,
   serverSegment,
   WORKSPACE_DIRS,
@@ -27,7 +26,6 @@ export type EnrolledDir = {
  * Revoked ones are left out.
  */
 export async function enrolledDataDirs(base: string): Promise<EnrolledDir[]> {
-  await readLayoutVersion(base);
   const found: EnrolledDir[] = [];
   const own = enrolledIn(base);
   if (own) found.push(own);

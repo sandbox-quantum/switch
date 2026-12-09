@@ -873,13 +873,12 @@ names the folder outright.
 
 Each workspace's controller has a folder of its own in the data directory,
 `workspace-controllers/<server>/workspace-<workspace id>/`, from the workspace
-Switch says the code belonged to (a workspace's id is unique only on its server); `--data-dir` and `SWITCH_CONTROLLER_DATA_DIR` name that data
-directory, as the OS default does. `enroll` marks a data directory laid out
-this way with `layout.json` (`{"version": 2}`); a controller refuses one a
-newer controller laid out. Each controller is a device of its own in its
-workspace, with its own service, keychain entries and relay; the machine is
-the same device in every workspace, so enrolling one again takes over the
-controller it ran there, in its folder.
+Switch says the code belonged to (a workspace's id is unique only on its
+server); `--data-dir` and `SWITCH_CONTROLLER_DATA_DIR` name that data directory,
+as the OS default does. Each controller is a device of its own in its workspace,
+with its own service, keychain entries and relay; the machine is the same device
+in every workspace, so enrolling one again takes over the controller it ran
+there, in its folder.
 
 A data directory from before holds its controller itself. It stays there, and
 any further workspace's controller goes in a folder beside it. A server too

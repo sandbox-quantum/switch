@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { chmod, mkdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
@@ -134,17 +134,10 @@ async function restrictToCurrentUser(dir: string): Promise<void> {
 
 /**
  * The folder in a data directory holding one controller's data directory per
- * workspace (`workspaceDataDir`).
+ * workspace (`workspaceDataDir`). A controller the data directory holds
+ * itself was enrolled before these folders, and stays there.
  */
 export const WORKSPACE_DIRS = 'workspace-controllers';
-
-/**
- * The file marking a data directory laid out per workspace, and its version.
- * A directory without one is laid out as before: it may hold one controller
- * itself, which stays there.
- */
-export const LAYOUT_FILE = 'layout.json';
-export const LAYOUT_VERSION = 2;
 
 /**
  * The data directory under `base` for a controller on `server`:
@@ -177,42 +170,6 @@ export function serverSegment(server: string): string {
   if (!isSafeId(segment))
     throw new ConfigurationError(`The server address '${server}' cannot name a folder.`);
   return segment;
-}
-
-/**
- * The layout version of the data directory `base`: 1 for one with no layout
- * file. Refuses one a newer controller wrote.
- */
-export async function readLayoutVersion(base: string): Promise<number> {
-  let text: string;
-  try {
-    text = await readFile(join(base, LAYOUT_FILE), 'utf8');
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 1;
-    throw error;
-  }
-  let version: unknown;
-  try {
-    version = (JSON.parse(text) as { version?: unknown }).version;
-  } catch {
-    version = undefined;
-  }
-  if (typeof version !== 'number' || !Number.isInteger(version) || version < 1)
-    throw new ConfigurationError(
-      `${join(base, LAYOUT_FILE)} is not a layout file this controller can read.`
-    );
-  if (version > LAYOUT_VERSION)
-    throw new ConfigurationError(
-      `${base} is laid out by a newer controller (layout ${version}). Update switch-agent-controller.`
-    );
-  return version;
-}
-
-/** Marks `base` as laid out per workspace. */
-export async function writeLayoutVersion(base: string): Promise<void> {
-  await writeFile(join(base, LAYOUT_FILE), `${JSON.stringify({ version: LAYOUT_VERSION })}\n`, {
-    mode: 0o600,
-  });
 }
 
 /**

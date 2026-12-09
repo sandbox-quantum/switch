@@ -1,10 +1,10 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { chooseDataDir, type EnrolledDir, enrolledDataDirs, enrollTarget } from './data-dirs';
 import { UsageError } from './errors';
-import { dataLayout, deviceRoot, insideDataDir, LAYOUT_FILE, WORKSPACE_DIRS } from './paths';
+import { dataLayout, deviceRoot, insideDataDir, WORKSPACE_DIRS } from './paths';
 import { ControllerStore } from './store';
 
 const base = '/state/agent-controller';
@@ -197,13 +197,6 @@ describe('enrolledDataDirs', () => {
     ]);
     expect(found[0]!.workspace).toBeNull();
     expect(found[1]!.workspace).toEqual({ id: 'ws-b', name: 'ws-b' });
-  });
-
-  it('refuses a data directory a newer controller laid out', async () => {
-    writeFileSync(join(dir, LAYOUT_FILE), JSON.stringify({ version: 3 }));
-    await expect(enrolledDataDirs(dir)).rejects.toThrow(/newer controller/);
-    writeFileSync(join(dir, LAYOUT_FILE), JSON.stringify({ version: 2 }));
-    expect(await enrolledDataDirs(dir)).toEqual([]);
   });
 
   it('finds nothing in a folder never enrolled', async () => {

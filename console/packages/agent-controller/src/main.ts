@@ -80,7 +80,6 @@ import {
   deviceRoot,
   ensureDataDir,
   expandHome,
-  writeLayoutVersion,
   resolveDataDir,
   serverWorkspacesDir,
 } from './paths';
@@ -414,7 +413,6 @@ async function enrollCommand(args: string[], box: boolean): Promise<number> {
           controllerId: enrolled.controller_id,
           workspace,
         });
-  if (target.dataDir !== base) await writeLayoutVersion(base);
   const { dataDir, layout, store } = await openState(target.dataDir);
   const secrets = secretStoreFor(secretStore, { dir: layout.secrets, dataDir }, runSecretCommand);
   try {
