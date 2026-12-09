@@ -24,6 +24,7 @@ from switch_core.accounts.deletion import (
     USER_REFERENCES,
     AccountDeletion,
     AccountDeletionIncomplete,
+    AccountDeletionRefused,
     Workspace,
     delete_account_rows,
 )
@@ -395,6 +396,37 @@ async def test_an_account_squatting_the_service_accounts_address_can_be_deleted(
 
     async with session_factory() as session:
         assert await session.get(User, squatter_id) is None
+
+
+async def test_deleting_the_service_account_is_refused_before_anything_goes(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """A caller that skipped `refusal` is stopped before its agents and its
+    place in the workspace are taken, not at the last step."""
+    deletion, _, _ = _deletion(session_factory)
+    async with session_factory() as session:
+        account = _service_account(seeded=True)
+        session.add(account)
+        await session.flush()
+        await _member(session, TENANT_ZERO_ID, account, "member")
+        agent = await _agent(session, TENANT_ZERO_ID, account, "helper")
+        await session.commit()
+        account_id, agent_id = account.id, agent.id
+        with pytest.raises(
+            AccountDeletionRefused, match="agent-registration service account"
+        ):
+            await deletion.delete(
+                session,
+                account,
+                [Workspace(TENANT_ZERO_ID, "Default", "member")],
+                actor_id=None,
+            )
+        await session.rollback()
+
+    async with session_factory() as session:
+        assert await session.get(User, account_id) is not None
+        assert await session.get(Agent, agent_id) is not None
+        assert await session.get(TenantMember, (TENANT_ZERO_ID, account_id)) is not None
 
 
 async def test_deleting_the_service_accounts_rows_fails_without_the_refusal(

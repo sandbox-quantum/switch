@@ -18,7 +18,6 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.bridges.agent.registration_bootstrap import (
-    BOOTSTRAP_KEY_TYPE,
     BOOTSTRAP_OWNER_MARKER_META_KEY,
     SERVICE_ACCOUNT_REMOVAL_REFUSAL,
 )
@@ -26,7 +25,6 @@ from switch_core.db.audit import AuditAction, OrganizationAuditAction
 from switch_core.db.models import (
     Agent,
     AgentController,
-    ApiKey,
     AuditEvent,
     CloudMachine,
     OrganizationAuditEvent,
@@ -48,6 +46,7 @@ from tests.switch_core.gateway.test_organization_routes import (
     _agent,
     _app,
     _client,
+    _in_the_default_workspace,
     _name,
     _workspace,
 )
@@ -178,25 +177,12 @@ async def _box(session_factory, box_id: str) -> CloudMachine:
     return box
 
 
-async def _registration_service_account(
-    session_factory, tenant_id: str, user_id: str
-) -> None:
-    """Make `user_id` the agent-registration service account, and `tenant_id`
-    the workspace holding the bootstrap key."""
+async def _service_account(session_factory, user_id: str) -> None:
+    """Make `user_id` the agent-registration service account."""
     async with session_factory() as session:
         account = await session.get(User, user_id)
         assert account is not None
         account.metadata_ = {BOOTSTRAP_OWNER_MARKER_META_KEY: True}
-        session.add(
-            ApiKey(
-                tenant_id=tenant_id,
-                user_id=user_id,
-                key_hash=f"bootstrap-{tenant_id}",
-                encrypted_key="unused-in-tests",
-                label="bootstrap",
-                type=BOOTSTRAP_KEY_TYPE,
-            )
-        )
         await session.commit()
 
 
@@ -365,10 +351,10 @@ class TestRemovingFromALinkedOrganization:
         self, session_factory
     ) -> None:
         ada, robot = _name("ada"), _name("robot")
-        tenant_id = await _workspace(
+        tenant_id = await _in_the_default_workspace(
             session_factory, {ada: ("admin", "org_admin"), robot: ("member", "member")}
         )
-        await _registration_service_account(session_factory, tenant_id, robot)
+        await _service_account(session_factory, robot)
         agent_id = await _owned_agent(session_factory, tenant_id, robot)
         app = _with(session_factory, _Directory(None))
         agents = _Agents(session_factory, None)
@@ -521,13 +507,13 @@ class TestRemovingFromOneOfItsWorkspaces:
     async def test_the_service_account_is_refused_before_its_agents_go(
         self, session_factory
     ) -> None:
-        """Where the shared token adds agents, deleting them would take every
-        agent added with it."""
+        """Deleting what it owns would take every agent added with the
+        shared token."""
         ada, robot = _name("ada"), _name("robot")
-        tenant_id = await _workspace(
+        tenant_id = await _in_the_default_workspace(
             session_factory, {ada: ("admin", "org_admin"), robot: ("member", "member")}
         )
-        await _registration_service_account(session_factory, tenant_id, robot)
+        await _service_account(session_factory, robot)
         agent_id = await _owned_agent(session_factory, tenant_id, robot)
         app = _app(session_factory)
         agents = _Agents(session_factory, None)

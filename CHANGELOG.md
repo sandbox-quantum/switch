@@ -59,15 +59,14 @@ version of their own to them without also giving them a release of their own.
   until the next restart and then let a revoked token work again.
   `switch-accounts delete` and account deletion refuse it, saying why, and an
   organization purge keeps it, as it keeps the server's administrator
-  account. It can't be removed from the workspace the shared token adds
-  agents to (the default workspace, or whichever holds the bootstrap key)
-  either: the workspace's Users page says why instead of offering Remove, and
-  the workspace, organization-workspace and organization member removals
-  refuse it, 409. It can still be removed from any other workspace, so one it
-  was added to by mistake can be emptied and deleted. An account something
-  else put at its address is not protected:
-  deleting it is how to clear the way for the real one, and the startup
-  error now says so instead of asking for a database edit.
+  account. It can't be removed from the default workspace either: the
+  workspace's Users page says why instead of offering Remove, and the
+  workspace, organization-workspace and organization member removals refuse
+  it, 409, before deleting anything it owns. It can still be removed from any
+  other workspace, so every other workspace can be emptied and deleted. An
+  account something else put at its address is not protected: deleting it is
+  how to clear the way for the real one, and the startup error now says when
+  to do that and when to keep the account and mark it instead.
 
 ### [0.33.3] - 2026-12-09
 

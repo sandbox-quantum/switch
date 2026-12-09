@@ -20,7 +20,6 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.authz import ORGANIZATION_ADMIN_ROLE
 from switch_core.bridges.agent.registration_bootstrap import (
-    BOOTSTRAP_KEY_TYPE,
     BOOTSTRAP_OWNER_MARKER_META_KEY,
     SERVICE_ACCOUNT_REMOVAL_REFUSAL,
 )
@@ -59,6 +58,7 @@ from tests.switch_core.gateway.test_organization_routes import (
     _agent,
     _app,
     _client,
+    _in_the_default_workspace,
     _key_exists,
     _name,
     _personal_key,
@@ -826,27 +826,17 @@ class TestRemoving:
         async with tenant_session(session_factory, tenant_id) as session:
             assert await session.get(TenantMember, (tenant_id, bob)) is not None
 
-    async def test_the_service_account_is_refused_where_the_shared_token_adds_agents(
+    async def test_the_service_account_is_refused_in_the_default_workspace(
         self, session_factory, directory: _Directory
     ) -> None:
         ada, robot = _name("ada"), _name("robot")
-        tenant_id = await _workspace(
+        tenant_id = await _in_the_default_workspace(
             session_factory, {ada: ("admin", "org_admin"), robot: ("member", "member")}
         )
         async with session_factory() as session:
             account = await session.get(User, robot)
             assert account is not None
             account.metadata_ = {BOOTSTRAP_OWNER_MARKER_META_KEY: True}
-            session.add(
-                ApiKey(
-                    tenant_id=tenant_id,
-                    user_id=ada,
-                    key_hash=f"bootstrap-{tenant_id}",
-                    encrypted_key="unused-in-tests",
-                    label="bootstrap",
-                    type=BOOTSTRAP_KEY_TYPE,
-                )
-            )
             await session.commit()
 
         async with _client(_with(session_factory, directory), ada, tenant_id) as client:

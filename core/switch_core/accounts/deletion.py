@@ -871,9 +871,13 @@ class AccountDeletion:
         partway carries its own (`AccountDeletionIncomplete.admin_changes`),
         which the caller sends too.
 
-        Raises `AccountDeletionRefused` before anything is changed if an
-        organization's last `org_admin` check no longer holds, and
+        Raises `AccountDeletionRefused` before anything is changed if `user`
+        is the agent-registration service account, which `delete_account_rows`
+        would refuse only after its machines and workspace rows had gone, or
+        if an organization's last `org_admin` check no longer holds, and
         `AccountDeletionIncomplete` when it fails partway."""
+        if is_bootstrap_owner(user):
+            raise AccountDeletionRefused(SERVICE_ACCOUNT_DELETION_REFUSAL)
         user_id = user.id
         target = Person(user.id, user.name, user.email)
         actor = target if actor_id == user.id else await self._person(actor_id)

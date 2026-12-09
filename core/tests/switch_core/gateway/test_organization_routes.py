@@ -29,6 +29,7 @@ from switch_core.connections.loader import CATALOG
 from switch_core.connections.sign_in_flows import SignInFlows
 from switch_core.db.audit import AuditAction, OrganizationAuditAction
 from switch_core.db.models import (
+    TENANT_ZERO_ID,
     Agent,
     ApiKey,
     AuditEvent,
@@ -225,6 +226,35 @@ async def _workspace(
             )
         await session.commit()
     return tenant_id
+
+
+async def _in_the_default_workspace(
+    session_factory: async_sessionmaker[AsyncSession],
+    members: dict[str, tuple[str, str]],
+) -> str:
+    """`members` (name -> (workspace role, organization role)) added to the
+    default workspace and the organization it belongs to, which the test
+    database seeds. Users are named by id."""
+    async with session_factory() as session:
+        for name, (workspace_role, organization_role) in members.items():
+            session.add(
+                User(id=name, name=name, email=f"{name}@example.invalid", role="user")
+            )
+            await session.flush()
+            session.add(
+                TenantMember(
+                    tenant_id=TENANT_ZERO_ID, user_id=name, role=workspace_role
+                )
+            )
+            session.add(
+                OrganizationMember(
+                    organization_id=TENANT_ZERO_ID,
+                    user_id=name,
+                    role=organization_role,
+                )
+            )
+        await session.commit()
+    return TENANT_ZERO_ID
 
 
 def _name(prefix: str) -> str:

@@ -1690,31 +1690,38 @@ class TestMemberRoutes:
             assert membership is not None and membership.role == "member"
 
     @pytest.mark.parametrize(
-        ("workspace", "holds_key", "stays"),
+        ("workspace", "role", "holds_key", "stays"),
         [
-            (TENANT_ZERO_ID, False, True),
-            (TENANT_A, True, True),
-            (TENANT_A, False, False),
+            (TENANT_ZERO_ID, "member", False, True),
+            (TENANT_ZERO_ID, "admin", False, True),
+            (TENANT_A, "member", True, False),
+            (TENANT_A, "member", False, False),
         ],
-        ids=["default-workspace", "holds-the-bootstrap-key", "elsewhere"],
+        ids=[
+            "default-workspace",
+            "made-admin-there",
+            "holds-a-bootstrap-key",
+            "elsewhere",
+        ],
     )
-    async def test_the_service_account_stays_where_the_shared_token_adds_agents(
+    async def test_the_service_account_stays_in_the_default_workspace(
         self,
         session_factory: async_sessionmaker[AsyncSession],
         workspace: str,
+        role: str,
         holds_key: bool,
         stays: bool,
     ) -> None:
         """Its row says why, and the route refuses when asked anyway.
-        Anywhere else it may be removed, so a workspace it was added to by
-        mistake can still be emptied and deleted."""
+        Anywhere else it may be removed, a workspace holding a bootstrap key
+        included, so every other workspace can still be emptied and deleted."""
         if workspace != TENANT_ZERO_ID:
             await _make_tenant(session_factory, workspace)
         admin_id = await _make_member(
             session_factory, name="sa-remover", tenant_id=workspace, role="admin"
         )
         bootstrap_id = await _make_member(
-            session_factory, name="robot", tenant_id=workspace, role="member"
+            session_factory, name="robot", tenant_id=workspace, role=role
         )
         async with session_factory() as session:
             bootstrap = await session.get(User, bootstrap_id)

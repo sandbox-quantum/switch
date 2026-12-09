@@ -1653,14 +1653,14 @@ async def _check_not_last_workspace_admin(
     workspaces: list[Tenant],
 ) -> None:
     """Raise 409 if `user_id` is the last admin of any of `workspaces`, or
-    is the agent-registration service account and one is where the shared
-    token adds agents."""
+    is the agent-registration service account and one is the default
+    workspace."""
     for tenant in workspaces:
         async with tenant_session(session_factory, tenant.id) as bound:
             member = await user_store.get(bound, user_id)
             if member is None:
                 raise RuntimeError(f"Organization member {user_id} has no user")
-            refusal = await service_account_removal_refusal(bound, member, tenant.id)
+            refusal = service_account_removal_refusal(member, tenant.id)
             if refusal is not None:
                 raise HTTPException(status_code=409, detail=refusal)
             role = await user_store.tenant_role(bound, tenant.id, user_id)
