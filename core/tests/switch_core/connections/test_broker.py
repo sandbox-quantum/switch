@@ -1616,9 +1616,9 @@ class TestPassThrough:
         assert (record.revoke_requested, record.encrypted_token) == (True, None)
         until = record.expires_at.astimezone(UTC)
         assert warning == (
-            "Agents no longer have access. Your Example token remains valid "
-            f"until {until:%b} {until.day}, {until:%H:%M} UTC, but Switch "
-            "will no longer use it."
+            "Agents no longer have access through Switch. The issued Example "
+            "token may remain valid on Example's side until "
+            f"{until:%b} {until.day}, {until:%H:%M} UTC."
         )
 
     async def test_withdrawing_access_marks_only_the_live_pass_through_tokens(
@@ -1663,7 +1663,7 @@ class TestPassThrough:
             }
         assert marked == {live_id: True, expired_id: False}
         assert warning is not None and warning.startswith(
-            "Agents no longer have access. Your Example token"
+            "Agents no longer have access through Switch. The issued Example token"
         )
 
     async def test_the_sweep_marks_a_pass_through_token_whose_owner_left(
@@ -1713,7 +1713,7 @@ class TestPassThrough:
             warning = await pt.broker.disconnect(session, pt.world.owner.id, "example")
         assert len(pt.vendor.connections_revoked) == 1
         assert warning is not None
-        assert "Your Example token remains valid until" in warning
+        assert "issued Example token may remain valid on" in warning
 
     async def test_a_disconnect_that_ends_the_tokens_does_not_say_they_live_on(
         self, session_factory, tmp_path
@@ -1741,7 +1741,7 @@ class TestPassThrough:
             warning = await pt.broker.disconnect(session, pt.world.owner.id, "example")
         assert warning is not None
         assert "Example could not revoke the sign-in" in warning
-        assert "Your Example token remains valid until" in warning
+        assert "issued Example token may remain valid on" in warning
 
     async def test_a_disconnect_that_sent_no_token_still_says_the_tokens_live_on(
         self, session_factory, tmp_path
@@ -1760,7 +1760,7 @@ class TestPassThrough:
             await session.commit()
             warning = await pt.broker.disconnect(session, pt.world.owner.id, "example")
         assert warning is not None
-        assert "Your Example token remains valid until" in warning
+        assert "issued Example token may remain valid on" in warning
 
     async def test_an_admin_revoking_the_connection_does_not_say_the_tokens_live_on(
         self, session_factory, tmp_path
@@ -1792,8 +1792,8 @@ class TestPassThrough:
         assert len(vendors["example"].connections_revoked) == 1
         assert len(vendors["other"].connections_revoked) == 1
         assert warning is not None
-        assert "Your Other token remains valid until" in warning
-        assert "Example" not in warning
+        assert "issued Other token may remain valid on" in warning
+        assert "Example token" not in warning
 
     async def test_a_reconnect_names_the_tokens_its_revocation_did_not_end(
         self, session_factory, tmp_path
@@ -1803,7 +1803,7 @@ class TestPassThrough:
         warning = await _reconnect_example(pt, session_factory)
         assert len(pt.vendor.connections_revoked) == 1
         assert warning is not None
-        assert "Your Example token remains valid until" in warning
+        assert "issued Example token may remain valid on" in warning
 
     async def test_a_reconnect_that_ends_the_tokens_does_not_say_they_live_on(
         self, session_factory, tmp_path
@@ -1836,7 +1836,7 @@ class TestPassThrough:
             await session.commit()
         warning = await _reconnect_example(pt, session_factory)
         assert warning is not None
-        assert "Your Example token remains valid until" in warning
+        assert "issued Example token may remain valid on" in warning
 
     async def test_a_reconnect_whose_revocation_fails_still_says_the_tokens_live_on(
         self, session_factory, tmp_path
@@ -1849,7 +1849,7 @@ class TestPassThrough:
         warning = await _reconnect_example(pt, session_factory)
         assert warning is not None
         assert "Example could not revoke the old sign-in" in warning
-        assert "Your Example token remains valid until" in warning
+        assert "issued Example token may remain valid on" in warning
 
     async def test_removing_the_grant_still_says_the_tokens_live_on(
         self, session_factory, tmp_path
@@ -1865,7 +1865,7 @@ class TestPassThrough:
         # Removing a grant revokes no sign-in, so the owner's token lives on.
         assert pt.vendor.connections_revoked == []
         assert warning is not None
-        assert "Your Example token remains valid until" in warning
+        assert "issued Example token may remain valid on" in warning
 
     async def test_a_disconnect_whose_revocation_ended_nothing_says_until_when(
         self, session_factory, tmp_path, monkeypatch
@@ -1883,7 +1883,7 @@ class TestPassThrough:
         async with session_factory() as session:
             warning = await pt.broker.disconnect(session, pt.world.owner.id, "example")
         assert warning is not None and warning.startswith(
-            "Agents no longer have access. Your Example token"
+            "Agents no longer have access through Switch. The issued Example token"
         )
 
     async def test_a_disconnect_says_where_to_end_the_sign_in_last(
@@ -1899,8 +1899,10 @@ class TestPassThrough:
         async with session_factory() as session:
             warning = await pt.broker.disconnect(session, pt.world.owner.id, "example")
         assert warning is not None
-        assert warning.startswith("Agents no longer have access. Your Example token")
-        assert warning.endswith("will no longer use it. Remove it in Example.")
+        assert warning.startswith(
+            "Agents no longer have access through Switch. The issued Example token"
+        )
+        assert warning.endswith("UTC. Remove it in Example.")
 
     async def test_a_reconnect_whose_revocation_ended_nothing_says_until_when(
         self, session_factory, tmp_path, monkeypatch
@@ -1916,7 +1918,7 @@ class TestPassThrough:
         monkeypatch.setattr(pt.vendor, "revoke_connection", ends_nothing)
         warning = await _reconnect(pt, session_factory, account_id="acct-2")
         assert warning is not None and warning.startswith(
-            "Agents no longer have access. Your Example token"
+            "Agents no longer have access through Switch. The issued Example token"
         )
 
     async def test_a_reconnect_revoked_where_that_ends_its_tokens_names_none(
@@ -1952,7 +1954,7 @@ class TestPassThrough:
         warning = await _reconnect(pt, session_factory, account_id="acct-1")
         assert pt.vendor.connections_revoked == []
         assert warning is not None and warning.startswith(
-            "Agents no longer have access. Your Example token"
+            "Agents no longer have access through Switch. The issued Example token"
         )
 
     async def test_a_reconnect_whose_revocation_failed_says_until_when(
@@ -1970,7 +1972,7 @@ class TestPassThrough:
         warning = await _reconnect(pt, session_factory, account_id="acct-2")
         assert warning is not None
         assert "Example could not revoke the old sign-in." in warning
-        assert "Your Example token remains valid until" in warning
+        assert "issued Example token may remain valid on" in warning
 
 
 # `example`, listing its MCP tools by level: its grants name a level.
@@ -2971,7 +2973,7 @@ class TestSharedGrant:
             "end the Other connection to the same account" in warning
         )
         # Nothing ended the tokens already handed out, so they are named.
-        assert "Your Example token remains valid until" in warning
+        assert "issued Example token may remain valid on" in warning
         async with session_factory() as session:
             warning = await broker.disconnect(session, owner.id, "other")
         assert len(vendors["other"].connections_revoked) == 1

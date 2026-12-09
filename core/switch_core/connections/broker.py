@@ -591,6 +591,11 @@ def _holds_token(secret: ConnectionSecret) -> bool:
     )
 
 
+def _and_list(names: list[str]) -> str:
+    """ "A", "A and B", "A, B and C"."""
+    return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
+
+
 def _passes_through(entry: Connection) -> bool:
     """Whether `entry` hands its agents the owner's own token."""
     token = entry.definition.token
@@ -1989,10 +1994,10 @@ class ServiceBroker:
             return ("google", project.group(1))
         return (service, client_id)
 
-    async def _kept_in_grant(self, service: str, signed_in: SignIn) -> str | None:
-        """The service of a connection Switch keeps in this workspace that
-        revoking `signed_in` at its vendor would also end, if any: the same
-        account's, in the same grant (`_shares_grant`), whoever holds it.
+    async def _kept_in_grant(self, service: str, signed_in: SignIn) -> list[str]:
+        """The services of the connections Switch keeps in this workspace
+        that revoking `signed_in` at its vendor would also end: the same
+        account's, in the same grant (`_shares_grant`), whoever holds them.
         Asked after the sign-in's own row is gone or replaced."""
         revoked: _HeldSignIn = (
             service,
@@ -2004,12 +2009,12 @@ class ServiceBroker:
             self._grant_of(service, signed_in.oauth_client_id, signed_in.choices)
             is None
         ):
-            return None
+            return []
         async with tenant_session(self._session_factory, require_tenant_id()) as own:
             kept = await self._store.list_account_connections(own, signed_in.account_id)
             await own.commit()
-        return next(
-            (
+        return sorted(
+            {
                 connection.service
                 for connection in kept
                 if self._shares_grant(
@@ -2021,8 +2026,7 @@ class ServiceBroker:
                     ),
                     revoked,
                 )
-            ),
-            None,
+            }
         )
 
     def _revocation_ends_tokens(self, service: str) -> bool:
@@ -3243,7 +3247,7 @@ class ServiceBroker:
             # At a vendor that revokes whole grants, revoking the same
             # account's old sign-in would end the new one too, or another
             # service's connection in the same grant.
-            and await self._kept_in_grant(service, replaced) is None
+            and not await self._kept_in_grant(service, replaced)
         ):
             revoker: ServiceAdapter | None
             try:
@@ -4112,20 +4116,32 @@ class ServiceBroker:
                     ended.add(service)
                 continue
             kept = await self._kept_in_grant(service, signed_in)
-            if kept is not None:
+            if kept:
                 logger.warning(
-                    "%s sign-in not revoked: it shares a grant with a kept %s "
-                    "connection",
+                    "%s sign-in not revoked: it shares a grant with kept %s "
+                    "connections",
                     service,
-                    kept,
+                    ", ".join(kept),
                 )
-                kept_entry = self._catalog.get(kept)
-                kept_name = kept if kept_entry is None else kept_entry.definition.name
+                kept_names = _and_list(
+                    [
+                        slug
+                        if (e := self._catalog.get(slug)) is None
+                        else e.definition.name
+                        for slug in kept
+                    ]
+                )
+                connections = "connection" if len(kept) == 1 else "connections"
+                last = (
+                    f"{kept_names} is disconnected too"
+                    if len(kept) == 1
+                    else f"{kept_names} are all disconnected too"
+                )
                 to_do.append(
                     f"Switch did not revoke the {name} sign-in, because that "
-                    f"would also end the {kept_name} connection to the same "
-                    "account: the vendor revokes both together. It ends when "
-                    f"{kept_name} is disconnected too."
+                    f"would also end the {kept_names} {connections} to the same "
+                    f"account: the vendor revokes them together. It ends when "
+                    f"{last}."
                 )
                 continue
             try:
@@ -4237,11 +4253,21 @@ class ServiceBroker:
             names = " and ".join(
                 self._catalog[slug].definition.name for slug in sorted(tokens)
             )
+            vendors = {
+                self._catalog[slug].definition.publisher
+                or self._catalog[slug].definition.name
+                for slug in tokens
+            }
+            side = (
+                f"{next(iter(vendors))}'s side"
+                if len(vendors) == 1
+                else "the vendors' side"
+            )
             until = max(tokens.values()).astimezone(UTC)
             warnings.append(
-                f"Agents no longer have access. Your {names} token remains valid "
-                f"until {until:%b} {until.day}, {until:%H:%M} UTC, but Switch "
-                "will no longer use it."
+                "Agents no longer have access through Switch. The issued "
+                f"{names} token may remain valid on {side} until "
+                f"{until:%b} {until.day}, {until:%H:%M} UTC."
             )
         for slug in sorted(keys):
             # A key that never expires: no date would be true.
