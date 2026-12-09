@@ -255,6 +255,13 @@ export interface AcpProviderHooks {
    */
   conversationMissing?(error: JsonRpcError): boolean;
   /**
+   * How long stopping a session waits, after cancelling its running turn, for
+   * the turn to end before the process is stopped. For an agent whose turns
+   * run in a daemon that outlives the process (Hermes' gateway), where the
+   * cancel is lost, and the turn runs on, if the process stops first.
+   */
+  stopWaitsForCancelMs?: number;
+  /**
    * The MCP server a tool call belongs to, when the agent says so. `servers`
    * names the session's registered servers. A permission request is asked
    * about with its own call first, then with the latest announcement or

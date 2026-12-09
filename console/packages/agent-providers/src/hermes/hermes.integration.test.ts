@@ -32,6 +32,12 @@ describeConformance('hermes', {
       ? 'the Hermes CLI, with its ACP extra, is not on PATH'
       : null;
   },
+  skip: {
+    'approval-required':
+      'Hermes asks only before the commands its own patterns flag, and `echo … > file` is not one: it runs unasked in every mode (Hermes 1.0.0, 2026-12-09). Edit approvals are covered by the unit tests.',
+    'approval-declined':
+      'Hermes asks only before the commands its own patterns flag, and `echo … > file` is not one: it runs unasked in every mode (Hermes 1.0.0, 2026-12-09). Edit approvals are covered by the unit tests.',
+  },
   mcpServers: { echo: echoMcpServerSpec() },
   // `HERMES_TEST_MODEL=custom:qwen3-8b-64k`, say; the configured default otherwise.
   ...(process.env.HERMES_TEST_MODEL ? { model: { id: process.env.HERMES_TEST_MODEL } } : {}),

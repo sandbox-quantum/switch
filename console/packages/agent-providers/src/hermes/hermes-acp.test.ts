@@ -80,7 +80,7 @@ async function setup(runtimeMode: RuntimeMode = 'approval-required') {
       sessionId: 'native',
       update: { sessionUpdate: 'tool_call', toolCallId, status: 'pending', ...update },
     });
-  return { events, server, toolCall };
+  return { adapter, events, server, toolCall };
 }
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 const offering = (...ids: string[]) => ({ availableModes: ids.map((id) => ({ id })) });
@@ -160,4 +160,62 @@ it('announces form elicitation, which Hermes asks its clarify questions through'
   expect(server.received[0]?.params).toMatchObject({
     clientCapabilities: { elicitation: { form: {} } },
   });
+});
+
+it('stops a session only once its cancelled turn has ended, since the turn runs in the gateway', async () => {
+  const { adapter, server } = await setup();
+  const prompt = await server.waitFor('session/prompt');
+  const order: string[] = [];
+  server.on('message', (message: { method?: string }) => {
+    if (message.method !== 'session/cancel') return;
+    order.push('cancel');
+    setTimeout(() => {
+      order.push('answered');
+      server.send({ id: prompt.id, result: { stopReason: 'cancelled' } });
+    }, 20);
+  });
+  server.on('exit', () => order.push('stopped'));
+  await adapter.stopSession('s');
+  expect(order).toEqual(['cancel', 'answered', 'stopped']);
+});
+
+it("asks a person about Hermes' edit and flagged-command requests, never offering its permanent grant", async () => {
+  const { events, server } = await setup();
+  // What Hermes 1.0.0 sends for an edit in its `default` mode.
+  server.send({
+    id: 80,
+    method: 'session/request_permission',
+    params: {
+      sessionId: 'native',
+      toolCall: { toolCallId: 'edit-approval-1', title: 'Approve edit: notes.txt', kind: 'edit' },
+      options: [
+        { optionId: 'allow_once', kind: 'allow_once', name: 'Allow edit' },
+        { optionId: 'deny', kind: 'reject_once', name: 'Deny' },
+      ],
+    },
+  });
+  // And for a command its patterns flag.
+  server.send({
+    id: 81,
+    method: 'session/request_permission',
+    params: {
+      sessionId: 'native',
+      toolCall: { toolCallId: 'tc-1', title: 'terminal: rm -rf build', kind: 'execute' },
+      options: [
+        { optionId: 'allow_once', kind: 'allow_once', name: 'Allow once' },
+        { optionId: 'allow_session', kind: 'allow_always', name: 'Allow for session' },
+        { optionId: 'allow_always', kind: 'allow_always', name: 'Allow always' },
+        { optionId: 'deny', kind: 'reject_once', name: 'Deny' },
+        { optionId: 'deny_always', kind: 'reject_always', name: 'Deny always' },
+      ],
+    },
+  });
+  await flush();
+  const opened = events.flatMap((e) => (e.type === 'request.opened' ? [e] : []));
+  expect(
+    opened.map((request) => [request.requestType, request.options.map((o) => o.label)])
+  ).toEqual([
+    ['file_change_approval', ['Allow edit', 'Deny', 'Cancel']],
+    ['command_execution_approval', ['Allow once', 'Allow for session', 'Deny', 'Cancel']],
+  ]);
 });

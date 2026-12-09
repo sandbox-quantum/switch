@@ -304,7 +304,10 @@ first turn.
 for its `HERMES_HOME`: it starts the daemon when none is running (the daemon
 exits once idle), and the session runs in the daemon, with the MCP servers
 sent in `session/new`. A daemon already running, such as the person's own
-background service, is used as it is. `HERMES_HOME` holds the install's
+background service, is used as it is. The daemon loses a cancel the viewer has
+not passed on yet, and runs the turn to its end, so stopping a session waits
+up to 10 s for its cancelled turn to end before stopping the process
+(`stopWaitsForCancelMs`). `HERMES_HOME` holds the install's
 dependency environment as well as its config and credentials, so it is passed
 through only as the machine sets it. Its ACP modes are edit-approval policies:
 `default` (ask before every edit) for approval-required and auto mode,

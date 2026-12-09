@@ -128,6 +128,9 @@ export const hermesAcp: AcpProviderHooks = {
     if (name === 'delegate_task') return 'subagent';
     return name?.startsWith('mcp__') ? 'mcp_tool_call' : undefined;
   },
+  // The turn runs in the gateway, which loses a cancel the viewer has not
+  // passed on yet, and runs the turn to its end, if the viewer stops first.
+  stopWaitsForCancelMs: 10_000,
   // Hermes asks its `clarify` questions as form elicitations when the client
   // answers them, and as a permission card otherwise.
   clientCapabilities: FORM_ELICITATION_CAPABILITIES,
