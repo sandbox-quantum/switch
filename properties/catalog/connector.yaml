@@ -44,3 +44,21 @@ properties:
       one fetch saves database connections rather than refreshes (the lock
       would keep them apart without it), so removing that is not a failure
       here.
+  - id: connector.tool-level-enforced
+    title: Vendor-labelled connectors require host-side tool-level enforcement
+    statement: >
+      Core refuses to issue a token for any `vendor_labels` connector to a
+      session host that does not declare tool-level enforcement, and connector
+      tool definitions keep read, write, and never-offered lists well-formed
+      and disjoint.
+    kind: safety
+    formality: semi-formal
+    levels: [code]
+    owner: platform
+    status: checked
+    notes: >
+      `connections/broker.py` (`require_level_enforcement`) and
+      `connections/loader.py` (`ConnectionTools`). Checked by
+      `test_tool_levels.py` over the loaded connector catalog and generated
+      tool lists. Host-side filtering of `readOnlyHint` and `never` tools is
+      additionally covered by `console/packages/agent-providers/src/host/vendor-mcp.test.ts`.

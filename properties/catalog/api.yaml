@@ -12,3 +12,22 @@ properties:
       (`properties/http`). The routes known to answer 500 or 503 are listed in
       `properties/http/baseline.json`; a route not in it fails the run. A NUL
       in a string is not generated, because it makes many routes answer 500.
+  - id: api.csrf-enforced
+    title: Cross-origin cookie mutations and sign-ins are refused
+    statement: >
+      Every state-changing HTTP request or WebSocket handshake carrying the
+      `switch_auth` cookie (including across repeated `Cookie` headers), and
+      every sign-in request even without a cookie, is refused with 403 or close
+      code 4403 unless its `Origin` or `Referer` normalises to a configured
+      server origin or it carries no `Origin`, `Referer`, or `Sec-Fetch-Site`.
+    kind: safety
+    formality: semi-formal
+    levels: [code]
+    owner: platform
+    status: checked
+    notes: >
+      `gateway/origin_check.py` (`OriginCheckMiddleware`, `refusal_rule`,
+      `check_extra_origin`). Checked by `test_origin_check.py` over generated
+      methods, repeated `Cookie` headers, `Authorization` headers, `Origin` /
+      `Referer` spoofs (subdomain, port, scheme, `null`), `Sec-Fetch-Site`, and
+      sign-in paths with or without a mount prefix.

@@ -180,18 +180,7 @@ KEPT["tenant_usage"] = (
 )
 # Known issues, each fixed in its own pull request; take an entry out when its
 # fix is merged. While one is here, the sweep cannot see that kind of leftover.
-KNOWN_ISSUES: dict[str, tuple[str, str]] = {
-    "bridge_message_map": (
-        "a card the person answered keeps their name on the agent's post "
-        "mapping (card_answer)",
-        "t.card_answer IS NOT NULL",
-    ),
-    "rooms": (
-        "a disconnected app's direct room keeps a former participant's name: "
-        "detaching clears the room's channel type, so erasure does not find it",
-        "t.bridge_id IS NULL AND t.channel_type IS NULL",
-    ),
-}
+KNOWN_ISSUES: dict[str, tuple[str, str]] = {}
 # Not a table of its own, so it joins `audit_events`' kept rows rather than
 # replacing them.
 _AUDIT_MEMBER_ADDED = (

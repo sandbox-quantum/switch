@@ -148,7 +148,11 @@ const accountMenuOpening = extract((state) => {
 });
 
 const errorBanners = extract((state) =>
-  Array.from(state.document.querySelectorAll('[role="alert"].MuiAlert-colorError'))
+  Array.from(
+    state.document.querySelectorAll(
+      '[role="alert"].MuiAlert-colorError, [role="alert"].text-foreground-destructive'
+    )
+  )
     .filter((element) => element.getClientRects().length > 0)
     .map((element) => (element.textContent ?? '').trim().slice(0, 200))
 );
@@ -213,28 +217,25 @@ const STILL_LOOKS = 3;
  * renames them makes every check stop with a reason, and `listChecked` fail.
  */
 function readRoomsPage(document: Document) {
-  const bar = document.querySelector('[data-testid="room-filters"]');
-  const search = bar?.querySelector('input[placeholder="Search rooms..."]') as
-    | HTMLInputElement
-    | null
-    | undefined;
-  const defaults =
-    bar !== null &&
-    search !== null &&
-    search !== undefined &&
-    search.value === '' &&
-    Array.from(bar.querySelectorAll('input.MuiSelect-nativeInput')).every((input) =>
-      ['', 'active'].includes((input as HTMLInputElement).value)
-    );
-  const footer = document.querySelector('.MuiTablePagination-displayedRows')?.textContent ?? '';
+  const panel = document.querySelector('[data-testid="room-list-panel"]');
+  const scope = panel?.getAttribute('data-scope') ?? null;
+  const state = panel?.getAttribute('data-state') ?? null;
+  const filtered = panel?.getAttribute('data-filtered') ?? null;
+  const ids = panel
+    ? Array.from(panel.querySelectorAll('[role="listitem"][data-room-id]'))
+        .map((row) => row.getAttribute('data-room-id') ?? '')
+        .sort()
+    : [];
   return {
-    defaults,
-    // The page shows a spinner in place of the table while it fetches.
-    loading: document.querySelector('.MuiDataGrid-root') === null,
-    total: footer.match(/of (\d+)/)?.[1] ?? null,
-    ids: Array.from(document.querySelectorAll('.MuiDataGrid-row[data-id]'))
-      .map((row) => row.getAttribute('data-id') ?? '')
-      .sort(),
+    defaults:
+      panel !== null &&
+      (scope === 'mine' || scope === 'all') &&
+      state === 'active' &&
+      filtered === 'false',
+    scope,
+    loading: document.querySelector('[aria-label="Loading rooms"]') !== null || panel === null,
+    total: panel === null ? null : String(ids.length),
+    ids,
   };
 }
 
@@ -278,14 +279,26 @@ const checkRooms = registerCustomAction('checkRooms', async (document, window) =
     if (before.total === null) return record({ skipped: 'no row count in the footer' });
     const response = await window.fetch(`${GATEWAY}/rooms`, { credentials: 'same-origin' });
     if (!response.ok) return record({ skipped: `the API answered ${response.status}` });
-    const rooms = (await response.json()) as { id: string; archived: boolean }[];
+    const rooms = (await response.json()) as {
+      id: string;
+      archived: boolean;
+      is_console_chat?: boolean;
+      channel_type?: string | null;
+      viewer_is_member?: boolean;
+    }[];
     const after = readRoomsPage(document);
     if (JSON.stringify(before) !== JSON.stringify(after)) {
       still = 0;
       skipped = 'the page kept changing';
       continue;
     }
-    const active = rooms.filter((room) => room.archived === false).map((room) => room.id);
+    const visible = rooms.filter(
+      (room) =>
+        room.archived === false &&
+        !(room.is_console_chat === true && room.channel_type === 'direct') &&
+        (after.scope === 'all' || room.viewer_is_member !== false)
+    );
+    const active = visible.map((room) => room.id);
     const unknown = after.ids.filter((id) => !active.includes(id));
     if (after.total === String(active.length) && unknown.length === 0) return conclude(null);
     still += 1;

@@ -196,13 +196,11 @@ jobs:
               - '.github/workflows/properties-scheduled.yml'
               - 'core/tests/switch_core/properties/**'
               - 'console/tooling-e2e/src/explore/spec/**'
-              # What the models in properties/specs follow, so a change to it
-              # runs them (and `properties/specs/README.md` maps each to its
-              # state).
-              - 'core/switch_core/bridges/agent/protocol/event_buffer.py'
-              - 'core/switch_core/bridges/agent/protocol/stream.py'
-              - 'core/switch_core/delivery/router.py'
-              - 'core/switch_core/db/stores/message_store.py'
+              - 'console/tooling-e2e/src/fast/**'
+              - 'console/packages/*/src/**/*.test.ts'
+              # Server code carries Antithesis assertions (checked by the gate)
+              # and backs the Quint models in properties/specs.
+              - 'core/switch_core/**'
             # The published Helm charts (switch, and the hosted controller's)
             # and what the release does to them before publishing (pins the
             # image digests into values.yaml).
