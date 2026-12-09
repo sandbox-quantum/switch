@@ -1265,6 +1265,35 @@ class TestNoClaimWithSeveralMemberships:
         assert response.status_code == 403
         assert response.json()["detail"]["error"] == TENANT_MEMBERSHIP_UNRESOLVED
 
+    async def test_flag_off_is_a_warning_not_an_error(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        user_id = await _make_user_with_memberships(
+            session_factory, name="unpicked", tenant_ids=[TENANT_ZERO_ID, TENANT_B]
+        )
+        token = create_jwt(
+            user_id,
+            "unpicked@example.invalid",
+            "user",
+            _KEYRING,
+            None,
+            session_version=0,
+            auth_time=datetime.now(UTC),
+            session_id=secrets.token_urlsafe(16),
+            identity_session=None,
+        )
+
+        with caplog.at_level("INFO", logger=gw_auth.logger.name):
+            async with _client(
+                _app(session_factory, choice_enabled=False), token
+            ) as client:
+                await client.get("/whoami")
+
+        [record] = [r for r in caplog.records if user_id in r.getMessage()]
+        assert record.levelname == "WARNING"
+
     async def test_flag_on_is_409_with_the_choices(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
@@ -1378,6 +1407,45 @@ class TestAUserWithNoMembership:
         detail = response.json()["detail"]
         assert detail["error"] == TENANT_MEMBERSHIP_UNRESOLVED
         assert user_id not in detail["message"]
+
+    async def test_it_is_logged_at_info_once_an_hour(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        caplog: pytest.LogCaptureFixture,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        async with session_factory() as session:
+            user = User(name="newcomer", email="newcomer@example.invalid", role="user")
+            session.add(user)
+            await session.commit()
+            user_id = user.id
+        token = create_jwt(
+            user_id,
+            "newcomer@example.invalid",
+            "user",
+            _KEYRING,
+            None,
+            session_version=0,
+            auth_time=datetime.now(UTC),
+            session_id=secrets.token_urlsafe(16),
+            identity_session=None,
+        )
+        clock = [1000.0]
+        monkeypatch.setattr(
+            gw_auth, "time", SimpleNamespace(monotonic=lambda: clock[0])
+        )
+
+        with caplog.at_level("INFO", logger=gw_auth.logger.name):
+            async with _client(_app(session_factory), token) as client:
+                statuses = [(await client.get("/whoami")).status_code]
+                clock[0] += 3599
+                statuses.append((await client.get("/whoami")).status_code)
+                clock[0] += 2
+                statuses.append((await client.get("/whoami")).status_code)
+
+        assert statuses == [403, 403, 403]
+        lines = [r for r in caplog.records if user_id in r.getMessage()]
+        assert [r.levelname for r in lines] == ["INFO", "INFO"]
 
 
 class TestConcurrentRequests:

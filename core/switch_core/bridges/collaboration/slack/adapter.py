@@ -733,6 +733,8 @@ def _channel_creation_refused(
 # Where Slack sends a slash command's answers, on its commercial and its
 # government cloud. Nothing else is posted to.
 _RESPONSE_URL_HOSTS = frozenset({"hooks.slack.com", "hooks.slack-gov.com"})
+# What `chat.postMessage` answers in a channel the app has not been added to.
+_APP_NOT_IN_CHANNEL_CODES = frozenset({"not_in_channel", "channel_not_found"})
 
 
 def _prompt_button(prompt: DirectPrompt, position: int, label: str) -> dict[str, Any]:
@@ -5387,9 +5389,30 @@ class SlackAdapter(PlatformAdapter):
         # to a root-level result (message_ref=None) rather than dropping the
         # command.
         shown = f"/{command}" + (f" {text}" if text else "")
-        running_ref = await self.admin_message(
-            channel_id, f"⚙️ Running `{shown}` — result will appear in this thread."
-        )
+        try:
+            running_ref = await self.admin_message(
+                channel_id, f"⚙️ Running `{shown}` — result will appear in this thread."
+            )
+        except SlackApiError as error:
+            if error.response.get("error") not in _APP_NOT_IN_CHANNEL_CODES:
+                raise
+            logger.info(
+                "/%s from %s in %s, a channel the Slack app is not in",
+                command,
+                user_id,
+                channel_id,
+            )
+            response_url = str(payload.get("response_url", ""))
+            if response_url:
+                app = (
+                    self.render_app_mention(self._bot_user_id)
+                    if self._bot_user_id
+                    else "the Switch app"
+                )
+                await self._answer_by_response_url(
+                    response_url, f"Add {app} to this channel to use /{command} here."
+                )
+            return
 
         if self._on_command:
             await self._on_command(

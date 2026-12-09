@@ -6,7 +6,9 @@ import functools
 import logging
 import math
 import secrets
+import time
 import weakref
+from collections import OrderedDict
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -1928,11 +1930,7 @@ async def _resolve_tenant_id(
         session_factory, user_id, memberships
     ):
         raise _archived_refusal()
-    logger.error(
-        "Cannot resolve a tenant for user %s: %d memberships and no selection",
-        user_id,
-        len(memberships),
-    )
+    _log_unresolved_tenant(user_id, len(memberships))
     raise HTTPException(
         status_code=403,
         detail={
@@ -1942,6 +1940,30 @@ async def _resolve_tenant_id(
                 "ask an administrator to check its membership."
             ),
         },
+    )
+
+
+# Each request repeats it, so a user's unresolved-tenant line is logged once an hour.
+_UNRESOLVED_LOG_QUIET_SECONDS = 3600.0
+_UNRESOLVED_LOG_MAX_USERS = 4096
+_unresolved_logged_at: OrderedDict[str, float] = OrderedDict()
+
+
+def _log_unresolved_tenant(user_id: str, memberships: int) -> None:
+    """No membership: yet to join a workspace. Several: the client chose none."""
+    now = time.monotonic()
+    logged_at = _unresolved_logged_at.get(user_id)
+    if logged_at is not None and now - logged_at < _UNRESOLVED_LOG_QUIET_SECONDS:
+        return
+    _unresolved_logged_at[user_id] = now
+    _unresolved_logged_at.move_to_end(user_id)
+    while len(_unresolved_logged_at) > _UNRESOLVED_LOG_MAX_USERS:
+        _unresolved_logged_at.popitem(last=False)
+    logger.log(
+        logging.INFO if memberships == 0 else logging.WARNING,
+        "Cannot resolve a tenant for user %s: %d memberships and no selection",
+        user_id,
+        memberships,
     )
 
 
