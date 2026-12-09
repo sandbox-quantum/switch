@@ -50,8 +50,8 @@ cannot avoid it (see [Revocation](#revocation-what-it-can-stop)).
 | Switch database | Stored as a message | Ciphertext only |
 | Machine disk | In transcripts and logs | Sealed at rest. Visible mode: the env of the process or a 0600 file |
 | Session host | Sees it in the conversation | Holds the value in memory |
-| Agent process (coding tool) | Has it | Handle mode: no. Visible mode: yes |
-| Model context and the model provider's logs | Yes | Handle mode: no, unless the agent finds it. Visible mode: yes, as soon as it is read |
+| Agent process (coding tool) | Has it | Hidden mode: no. Visible mode: yes |
+| Model context and the model provider's logs | Yes | Hidden mode: no, unless the agent finds it. Visible mode: yes, as soon as it is read |
 | Transcripts and room posts | Yes | Best-effort redaction only |
 
 **The rule: anything the agent process can read, the model can read, and the
@@ -67,14 +67,14 @@ A secret never goes through chat. There are two ways in.
 2. **An agent asks for it.** A new Switch tool (proposed):
 
    ```
-   request_secret(name, purpose, delivery)   # delivery: "handle" | "visible"
+   request_secret(name, purpose, delivery)   # delivery: "hidden" | "visible"
    ```
 
    It posts a private request card that only the agent's owner can answer.
    The owner answers it in Switch Console. On a chat platform, the card
    links to Console; the value is never typed into chat. The agent gets back
-   a result (`granted`, `declined`, `pending`) and, if granted, the handle or
-   the variable name. It never gets the value. The idea comes from the
+   a result (`granted`, `declined`, `pending`) and, if granted, the name of
+   the tool (hidden) or of the variable (visible). It never gets the value. The idea comes from the
    request-secret card in T3 Code, an open-source agent app.
 
 In both cases Console seals the value on the owner's device to the target
@@ -92,7 +92,7 @@ sequenceDiagram
   C->>O: private card (owner only)
   O->>O: type value, seal to machine key
   O->>C: ciphertext + grant (owner confirms)
-  C-->>A: granted: handle or variable name
+  C-->>A: granted: tool or variable name
   M->>C: launch: grant check, fetch ciphertext
   M->>M: open with private key, deliver
 ```
@@ -117,35 +117,50 @@ it, but the chat platform has stored it. Console should say: rotate the key.
 
 The owner picks one mode per grant.
 
-### Handle (hidden): for Switch's own tools
+### Hidden: a custom MCP server the machine serves
 
-The agent gets an opaque handle, for example `secret://EXAMPLE_API_KEY`. It
-can pass the handle only to Switch tools that take one. Candidates:
+In v1 the hidden mode has one consumer: a custom MCP server that the owner
+sets up with the grant. The agent never holds the value or a handle to it.
+It only sees the server's tools.
 
-- add a custom HTTP MCP server with an auth header (proposed tool);
-- a pasted-key service connection.
+The owner gives, in Console:
 
-The session host swaps in the value on the machine, the same way it already
-puts vendor tokens into the MCP servers it serves on loopback. Core cannot
-do the swap: it holds only ciphertext. The host adds the value to the
-session's redactions, and it refuses redirects, as for vendor servers.
+- the server's URL, which fixes the one allowed HTTPS origin
+  (`https://mcp.example.com/mcp` allows only `https://mcp.example.com`);
+- the header that carries the secret, with the secret as a placeholder
+  (`Authorization: Bearer {EXAMPLE_API_KEY}`).
 
-A handle must not become a way to send the key anywhere. So in v1 a handle
-grant names the one origin the value may go to (`https://api.example.com`).
-The host refuses any other.
+Core stores the URL and the header template as plain settings, and the value
+as ciphertext. The session host serves the server on loopback beside the
+vendor servers it already serves (see
+[Sessions](service-connections-v2.md#sessions)). On each call it renders the
+header on the machine, sends the request only to that origin over HTTPS,
+refuses redirects, and adds the value to the session's redactions. Core
+never sees the value.
+
+**Authority.** The grant is the authority. It is bound to the owner, the
+agent, the machine, the secret, the origin and the header. Another agent, or
+the same agent on another machine, cannot use it. The host checks the grant
+with Core at session launch and again while it serves calls, as it does for
+service tokens. When it cannot reach Core, it stops serving the server after
+a bounded time (proposed: the same hour as service tokens' `use_until`). A
+coding tool reads its MCP servers at launch, so a new grant reaches the next
+session.
 
 Honest limits:
 
-- **Same OS user.** The host runs as the same OS user as the agent. A handle
-  hides the key from casual reads, not from a determined agent with a shell.
-  It can read the host's memory or files.
+- **Same OS user.** The host runs as the same OS user as the agent. Hidden
+  mode hides the key from casual reads, not from a determined agent with a
+  shell. It can read the host's memory or files.
 - **The downstream server gets the value.** That is the point of sending it.
-- **Hiding a key does not limit what it can do.** The agent can make the tool
-  do anything the key allows. Use a narrowly scoped key.
-- **Not a general broker in v1.** Phase 1 covers only a short list of Switch
-  tools that take a handle. A broker for arbitrary scripts and HTTP calls is
-  phase 2. Its hard parts are which hosts and which operations to allow, and
-  redirects.
+- **Hiding a key does not limit what it can do.** The agent can make the
+  server do anything the key allows. Use a narrowly scoped key.
+- **Only MCP servers in v1.** A broker for arbitrary scripts and HTTP calls,
+  and handles an agent passes to tools, are phase 2. Their hard parts: which
+  hosts and operations to allow, redirects, and what a handle is bound to.
+
+A pasted-key service connection is not a consumer in v1: the broker on Core
+uses its key, so Core would need the value.
 
 ### Visible (env or file): for scripts and commands
 
@@ -157,6 +172,12 @@ sessions, or writes it to a 0600 file. Scripts and commands can then use it.
 - **An environment variable applies to new sessions.** A process's
   environment cannot change after launch, so a secret granted mid-session
   reaches a running session only as a file.
+- **Files have a lifecycle.** The host writes each file into a fresh private
+  directory (0700) for the session, outside the project folder, and gives
+  the agent its path. It deletes the directory when the session ends and
+  when the grant is revoked, and at start-up it deletes directories that
+  sessions left behind. This covers the files the host writes. Copies the
+  agent makes are out of its control.
 - **Reserved names.** A secret cannot overwrite a name Switch or the coding
   tool depends on. Reserved:
   - every `SWITCH_*` name (the runtime's `SWITCH_API_TOKEN`,
@@ -212,22 +233,31 @@ similar target fits here.
 - **Redaction is best effort.** Reuse the session's redactions: add each
   value as it is delivered. A model can encode or transform a value
   (base64, reversed, split), and exact-value matching misses that.
-- **Room posts need a new step.** The session's redactions cover what the
-  host writes. An agent's room posts go to Core through the Switch tools, and
-  only Switch Trust checks those today. Scrubbing granted values from posts
-  is proposed.
+- **Room posts are scrubbed on the machine.** Core cannot match values it
+  cannot decrypt, and values are never sent to Core for redaction. So the
+  session host scrubs granted values from what the agent sends through the
+  Switch tools it serves (messages, cards, captions) before they leave the
+  machine. This does not cover attachments, calls the agent makes to the
+  Switch API by another way, or posts from other machines. Switch Trust
+  still checks every post.
 
 ## Comparison with T3 Code
 
-As we read T3 Code's public source:
+As we read T3 Code's public source
+([pingdotgg/t3code](https://github.com/pingdotgg/t3code) at commit
+[`c3c0c17`](https://github.com/pingdotgg/t3code/tree/c3c0c17bf48d490379badcf65b8960048fc29136)).
+Sources: [user guide](https://github.com/pingdotgg/t3code/blob/c3c0c17bf48d490379badcf65b8960048fc29136/docs/user/secrets.md),
+[`request_secret` result](https://github.com/pingdotgg/t3code/blob/c3c0c17bf48d490379badcf65b8960048fc29136/packages/contracts/src/orchestratorMcp.ts),
+[secret store](https://github.com/pingdotgg/t3code/blob/c3c0c17bf48d490379badcf65b8960048fc29136/apps/server/src/auth/ServerSecretStore.ts),
+[secret evals](https://github.com/pingdotgg/t3code/blob/c3c0c17bf48d490379badcf65b8960048fc29136/evals/mcp-tool-use/secret-grading.ts).
 
 | | T3 Code | Switch (proposed) |
 |---|---|---|
 | Storage | Plaintext 0600 files, or a 1Password reference | Sealed to the machine. Core holds ciphertext |
 | Intake | Private request card | Private request card, answered in Console |
-| Hidden path | One-use reference, used by T3's server tools | Handle, swapped in by the session host |
+| Hidden path | One-use reference, used by T3's server tools | Custom MCP server, header rendered by the session host |
 | Visible path | A file that lasts 24 hours, plus env from settings | Env or file, per grant |
-| Output scrubbing | None. Relies on model behaviour and evals | Best-effort redaction |
+| Output scrubbing | None found. Relies on model behaviour and evals | Best-effort, on the machine |
 
 ## Phases
 
@@ -238,14 +268,14 @@ As we read T3 Code's public source:
 - Per-agent grants, confirmed by the owner.
 - Online grant check at launch, failing closed.
 - Visible delivery (env or file), with reserved names.
-- Handles for a short list of Switch tools, each bound to one origin.
+- Hidden delivery through custom MCP servers, each bound to one origin.
 - Delivery log.
-- Best-effort redaction, in transcripts and room posts.
+- Best-effort redaction on the machine, in transcripts and room posts.
 
 **Phase 2**
 
 - A general broker for scripts and HTTP (allowed hosts and operations,
-  redirects).
+  redirects), and opaque handles an agent passes to tools.
 - Secrets shared across a workspace.
 - Rotation reminders.
 
@@ -256,7 +286,6 @@ As we read T3 Code's public source:
 2. **Visible mode in v1.** Do we offer it at all, given that the model reads
    it?
 3. **Cloud machines.** Who holds the key, and what can the operator read?
-4. **Handle lifetime.** One use, or the whole session?
-5. **First tools.** Which Switch tools take a handle first?
-6. **Keys that never expire.** Do we warn, or refuse unless a setting like
+4. **Phase 2 handles.** One use or the whole session, and bound to what?
+5. **Keys that never expire.** Do we warn, or refuse unless a setting like
    `ALLOW_NON_EXPIRING_KEYS` allows them?
