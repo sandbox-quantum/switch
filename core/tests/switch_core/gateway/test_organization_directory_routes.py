@@ -257,6 +257,7 @@ def _creating_with(
         one_organization_one_workspace=True,
         dashboard_base_url="https://rooms.example.test",
         hosted_agents_enabled=False,
+        deployment_kind="switch_cloud",
     )
     return app
 

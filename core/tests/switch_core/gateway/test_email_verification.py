@@ -723,10 +723,10 @@ class TestTheConfirmationLink:
             response = await client.post("/auth/email/confirmation")
         assert response.status_code == 502, response.text
         # Retrying may never help (a relay refusing the address), so it says
-        # where to turn.
+        # where to turn: on Switch Cloud, its support address.
         assert response.json()["detail"] == (
-            "We couldn't send the email. Try again later, or ask your "
-            "administrator if it keeps happening."
+            "We couldn't send the email. Try again later, or contact "
+            "support@example.com if it keeps happening."
         )
         user = await _user(session_factory, user_id)
         assert user.email_confirmation_sent_at is None

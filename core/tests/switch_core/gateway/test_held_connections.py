@@ -290,6 +290,7 @@ def _config() -> SimpleNamespace:
         decision_endpoint_url=None,
         decision_api_key=None,
         feature_flags={"switch_cloud": False},
+        deployment_kind="self_hosted",
         default_routing=RoutingMode.FOLLOW_UPS,
         hosted_pool_size=0,
         **LOGIN_LIMIT_DEFAULTS,

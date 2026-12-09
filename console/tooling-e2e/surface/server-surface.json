@@ -1388,6 +1388,11 @@
       "flags": []
     },
     {
+      "route": "POST /gateway/chats/{room_id}/cards/{card_id}/press",
+      "auth": "session",
+      "flags": []
+    },
+    {
       "route": "POST /gateway/chats/{room_id}/controls",
       "auth": "session",
       "flags": []
