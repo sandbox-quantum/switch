@@ -373,7 +373,12 @@ class PackageStore:
     # ── Removal warnings ──────────────────────────────────────────────────
 
     async def list_rooms_for_packages_containing_reference(
-        self, session: AsyncSession, package_id: str, reference_id: str
+        self,
+        session: AsyncSession,
+        package_id: str,
+        reference_id: str,
+        *,
+        reader: Principal,
     ) -> list[tuple[str, str]]:
         """Rooms that would lose visibility of this reference if removed from this package
         (i.e. the package is attached to those rooms, and the reference isn't directly
@@ -382,6 +387,7 @@ class PackageStore:
             select(Room.id, Room.name)
             .join(room_packages, Room.id == room_packages.c.room_id)
             .where(room_packages.c.package_id == package_id)
+            .where(readable_by(reader))
             .where(
                 ~select(room_references.c.room_id)
                 .where(
@@ -394,12 +400,18 @@ class PackageStore:
         return [(rid, name) for rid, name in result.all()]
 
     async def list_rooms_for_packages_containing_document(
-        self, session: AsyncSession, package_id: str, document_id: str
+        self,
+        session: AsyncSession,
+        package_id: str,
+        document_id: str,
+        *,
+        reader: Principal,
     ) -> list[tuple[str, str]]:
         result = await session.execute(
             select(Room.id, Room.name)
             .join(room_packages, Room.id == room_packages.c.room_id)
             .where(room_packages.c.package_id == package_id)
+            .where(readable_by(reader))
             .where(
                 ~select(room_documents.c.room_id)
                 .where(

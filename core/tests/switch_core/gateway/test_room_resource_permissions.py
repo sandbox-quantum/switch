@@ -732,5 +732,44 @@ async def test_removing_from_a_package_names_only_readable_rooms(
         removed = await remove_reference_from_package(
             pkg.id, ref.id, session, svc, _ROOM_STORE, world.stranger, False
         )
+        assert removed.affected_room_ids == [world.public.id]
         assert removed.affected_room_names == ["public"]
-        assert removed.hidden_affected_rooms_count == 1
+        assert removed.hidden_affected_rooms_count == 0
+
+        await svc.add_reference_to_package(
+            session,
+            pkg.id,
+            ref.id,
+            principal=Principal(world.owner.id, is_admin=False, is_operator=False),
+        )
+        owner_affected = await svc.remove_reference_from_package(
+            session,
+            pkg.id,
+            ref.id,
+            principal=Principal(world.owner.id, is_admin=False, is_operator=False),
+        )
+        assert {name for _, name in owner_affected} == {"public", "hidden"}
+
+        doc = await svc.create_document(
+            session,
+            owner_id=world.owner.id,
+            read_visibility="public",
+            write_visibility="public",
+            name="doc",
+            description="",
+            instructions="",
+            content="",
+        )
+        await svc.add_document_to_package(
+            session,
+            pkg.id,
+            doc.id,
+            principal=Principal(world.owner.id, is_admin=False, is_operator=False),
+        )
+        doc_affected = await svc.remove_document_from_package(
+            session,
+            pkg.id,
+            doc.id,
+            principal=Principal(world.stranger.id, is_admin=False, is_operator=False),
+        )
+        assert doc_affected == [(world.public.id, "public")]
