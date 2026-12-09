@@ -179,6 +179,7 @@ ENV PATH=/opt/switch/controller/bin:/opt/switch/providers/bin:/usr/local/bin:/us
     FACTORY_DROID_AUTO_UPDATE_ENABLED=false \
     CLINE_NO_AUTO_UPDATE=1 \
     QWEN_CODE_SKIP_UPDATE_CHECK_ONCE=true \
+    QWEN_USAGE_STATISTICS_ENABLED=false \
     PI_SKIP_VERSION_CHECK=1 \
     JUNIE_SKIP_UPDATE_CHECK=1 \
     GOOSE_DISABLE_KEYRING=1

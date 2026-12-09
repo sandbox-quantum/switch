@@ -79,6 +79,12 @@ describe('the box image', () => {
         expect(env, runtime.id).toMatch(new RegExp(`\\b${name}=${value}\\b`));
   });
 
+  it("keeps Qwen Code's usage statistics and models.dev catalogue off, which the egress would refuse", () => {
+    // Qwen 0.29.7 otherwise calls Alibaba's RUM host and models.dev beside its
+    // model endpoint; with this set it calls only the endpoint.
+    expect(env).toMatch(/\bQWEN_USAGE_STATISTICS_ENABLED=false\b/);
+  });
+
   it('leaves off Kiro and Mistral Vibe, until their terms allow it, and DeepSeek Harness, a 0.x preview', () => {
     for (const id of ['kiro', 'mistral-vibe', 'deepseek-harness']) {
       expect(BOX_PROVIDERS, id).not.toContain(id);
