@@ -708,22 +708,36 @@ class TestLinkPrompts:
         assert "not answered by a tap here" in caplog.text
 
 
-class TestEmptyTaps:
-    """WhatsApp Web is known to deliver a tap on a button as an unsupported
-    message with nothing in it."""
+def empty_tap(kind: str, quoting: str) -> dict[str, Any]:
+    error = (
+        {"code": 131051, "title": "Message type unknown"}
+        if kind == "unsupported"
+        else {"code": 131000, "title": "Something went wrong"}
+    )
+    return inbound(
+        {
+            "id": "wamid.empty1",
+            "type": kind,
+            **(
+                {"interactive": {"type": "button_reply"}}
+                if kind == "interactive"
+                else {}
+            ),
+            "errors": [error],
+            "context": {"from": BUSINESS_NUMBER, "id": quoting},
+        }
+    )
 
-    def empty_tap(self, quoting: str) -> dict[str, Any]:
-        return inbound(
-            {
-                "id": "wamid.empty1",
-                "type": "unsupported",
-                "errors": [{"code": 131051, "title": "Message type unknown"}],
-                "context": {"from": BUSINESS_NUMBER, "id": quoting},
-            }
-        )
+
+@pytest.mark.parametrize("kind", ["unsupported", "interactive"])
+class TestEmptyTaps:
+    """WhatsApp Web is known to deliver a tap on a button with nothing in it:
+    reported both as an unsupported message and as an interactive one that
+    has no reply in it, only an error."""
 
     async def test_one_quoting_a_card_is_told_what_to_type(
         self,
+        kind: str,
         adapter: WhatsAppAdapter,
         graph: FakeGraph,
         heard: Heard,
@@ -731,8 +745,9 @@ class TestEmptyTaps:
     ) -> None:
         card_ref = await adapter.post_rich(PERSON_ID, "helper", card("Allow", "Deny"))
 
-        await deliver(adapter, self.empty_tap(card_ref))
+        await deliver(adapter, empty_tap(kind, card_ref))
 
+        assert pressed.presses == []
         assert heard.messages == []
         reply = graph.sends()[-1]
         assert reply["context"] == {"message_id": card_ref}
@@ -742,10 +757,11 @@ class TestEmptyTaps:
         )
 
     async def test_one_quoting_anything_else_is_relayed(
-        self, adapter: WhatsAppAdapter, graph: FakeGraph, heard: Heard
+        self, kind: str, adapter: WhatsAppAdapter, graph: FakeGraph, heard: Heard
     ) -> None:
-        await deliver(adapter, self.empty_tap("wamid.unknown"))
+        await deliver(adapter, empty_tap(kind, "wamid.unknown"))
 
         [message] = heard.messages
-        assert "does not deliver to businesses" in message.content
         assert graph.sends() == []
+        if kind == "unsupported":
+            assert "does not deliver to businesses" in message.content

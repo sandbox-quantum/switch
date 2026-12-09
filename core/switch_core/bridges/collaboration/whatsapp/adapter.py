@@ -243,9 +243,10 @@ class WhatsAppConnectionConfig(BridgeConnectionConfig):
         description=(
             "A permanent token for a system user of your Meta business, with "
             "the whatsapp_business_messaging and whatsapp_business_management "
-            "permissions. Business settings → Users → System users → Generate "
-            "new token. The temporary token on the app's API Setup page also "
-            "works, but expires after 24 hours."
+            "permissions. Business settings → Users → System users: add an "
+            "Admin system user, assign it the app, then Generate token with "
+            "expiry Never. The temporary token on the app's API Setup page "
+            "also works, but expires within hours."
         ),
     )
     app_id: str = Field(
@@ -259,7 +260,8 @@ class WhatsAppConnectionConfig(BridgeConnectionConfig):
         title="Phone number ID",
         description=(
             "The numeric ID of the business phone number, not the number "
-            "itself. App dashboard → WhatsApp → API Setup, under the 'From' "
+            "itself. App dashboard → Use cases → Connect with customers "
+            "through WhatsApp → Customize → API Setup, under the 'From' "
             "number."
         ),
     )
@@ -275,8 +277,9 @@ class WhatsAppConnectionConfig(BridgeConnectionConfig):
         title="Verify token",
         description=(
             "Any string you choose. Enter the same string as the Verify token "
-            "in the app's WhatsApp → Configuration → Webhook settings; Meta "
-            "sends it back when it checks the webhook address."
+            "in the webhook settings of the app's WhatsApp use case "
+            "(Customize → Configuration); Meta sends it back when it checks "
+            "the webhook address."
         ),
     )
 
@@ -296,7 +299,7 @@ class WhatsAppConnectionConfig(BridgeConnectionConfig):
         if not value.isdigit():
             raise ValueError(
                 "phone_number_id is the numeric ID shown under the 'From' "
-                "number on the app's WhatsApp → API Setup page, not the phone "
+                "number on the app's WhatsApp API Setup page, not the phone "
                 "number itself."
             )
         return value
@@ -836,7 +839,11 @@ class WhatsAppAdapter(PlatformAdapter):
             message, sender, sender_name, profile_name
         ):
             return
-        if kind == "unsupported" and await self._answer_empty_tap(message, sender):
+        if (
+            kind in ("interactive", "unsupported")
+            and tapped(message) is None
+            and await self._answer_empty_tap(message, sender)
+        ):
             return
         context = message.get("context") or {}
         root_id = context.get("id")
@@ -948,10 +955,11 @@ class WhatsAppAdapter(PlatformAdapter):
         return True
 
     async def _answer_empty_tap(self, message: dict[str, Any], sender: str) -> bool:
-        """WhatsApp Web can deliver a tap on a button as an unsupported
-        message with nothing in it. When it quotes a message this bridge drew
-        buttons on, tell the person what to do instead, and True; otherwise
-        False, and it is relayed as any unsupported message is."""
+        """WhatsApp Web can deliver a tap on a button with nothing in it,
+        as an unsupported message or as an interactive one carrying only an
+        error. When it quotes a message this bridge drew buttons on, tell the
+        person what to do instead, and True; otherwise False, and it is
+        relayed as any such message is."""
         card_ref = (message.get("context") or {}).get("id")
         hint = self._tap_hints.get(card_ref) if isinstance(card_ref, str) else None
         if hint is None:

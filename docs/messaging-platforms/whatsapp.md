@@ -25,20 +25,27 @@ address for the connection.
 ## 1. Create the Meta app
 
 1. Go to [developers.facebook.com/apps](https://developers.facebook.com/apps)
-   and choose **Create app**.
-2. For the use case, pick **Connect with customers through WhatsApp** (older
-   flows: app type **Business**). Attach it to your business portfolio.
-3. In the app dashboard, open **WhatsApp → API Setup**. Meta gives the app a
-   **test phone number** and lets you add up to five recipient numbers. Add
-   your own WhatsApp number there and confirm the code Meta sends to it.
+   and choose **Create app**. Meta refuses an app name containing "WhatsApp".
+2. For the use case, pick **Connect with customers through WhatsApp**, and
+   attach it to your business portfolio. Meta creates the app's WhatsApp
+   accounts in that portfolio, and they can't be moved to another one.
+3. Open the WhatsApp settings: **Use cases → Connect with customers through
+   WhatsApp → Customize**, then **API Setup**. Meta gives the app a **test
+   phone number** and lets you add up to five recipient numbers. Add your own
+   WhatsApp number there and confirm the code Meta sends to it.
+4. Fill in **App settings → Basic → Privacy policy URL**, then **Publish → Go
+   live**. While an app is unpublished, Meta delivers only the dashboard's test
+   webhooks, not real messages, so nothing written to the number would reach
+   Switch. An app that uses only its own business's WhatsApp accounts needs no
+   App Review to go live.
 
 ## 2. Collect the five connection values
 
 | Connection field | Where to find it | Why Switch needs it |
 |---|---|---|
-| **Access token** | A permanent token: **Business settings → Users → System users**. Add a system user (Admin), assign it the app and the WhatsApp account, then **Generate new token** with `whatsapp_business_messaging` and `whatsapp_business_management`. The temporary token on **API Setup** also works but expires after 24 hours. | Sends messages, uploads and downloads files, and marks messages read. `whatsapp_business_messaging` covers sending and media; `whatsapp_business_management` lets Switch read the phone number back to check the token when you save. |
+| **Access token** | A permanent token: **Business settings → Users → System users**. Add an **Admin** system user, which can reach every WhatsApp account and Messaging account in the portfolio. (An Employee system user needs both the WhatsApp account and the Messaging account assigned to it.) Assign it the app with **Manage app**, then **Generate token** with expiry **Never** and `whatsapp_business_messaging` and `whatsapp_business_management`. The temporary token on **API Setup** also works but expires within hours. | Sends messages, uploads and downloads files, and marks messages read. `whatsapp_business_messaging` covers sending and media; `whatsapp_business_management` lets Switch read the phone number back to check the token when you save. |
 | **App ID** | **App settings → Basic → App ID**. | Meta sets the webhook address per app, not per number, so one app can be connected to Switch only once. Switch checks that the token was issued for this app when you save. |
-| **Phone number ID** | **WhatsApp → API Setup**, the numeric **Phone number ID** under the *From* number. This is an ID, not the phone number itself. | Every Graph API call is made for this number. |
+| **Phone number ID** | **API Setup**, the numeric **Phone number ID** under the *From* number. This is an ID, not the phone number itself, nor the Messaging account ID beside it. | Every Graph API call is made for this number. |
 | **App secret** | **App settings → Basic → App secret** (choose *Show*). | Meta signs every webhook with it. Switch refuses any webhook that isn't signed with it, and checks the secret against the token when you save. Every Graph API call carries an `appsecret_proof` made with it, so **Require App Secret** (App settings → Advanced) can be turned on. |
 | **Verify token** | Any string you choose, for example from `openssl rand -hex 16`. | Meta sends it back when it checks the webhook address, which proves the address is yours. |
 
@@ -75,7 +82,8 @@ To use it:
 
 In the Meta app dashboard:
 
-1. Open **WhatsApp → Configuration → Webhook → Edit**.
+1. Open **Use cases → Connect with customers through WhatsApp → Customize →
+   Configuration**, then **Webhook → Edit**.
 2. Set **Callback URL** to the address Console showed, and **Verify token** to
    the same string you entered in Switch. Choose **Verify and save**. Meta
    sends a check to the address, and Switch answers it only if the verify
@@ -83,6 +91,9 @@ In the Meta app dashboard:
 3. Under **Webhook fields**, subscribe to **`messages`** only. Switch reads
    no other field: a delivery for one is acknowledged and ignored, with a
    warning in the switch-core log naming the field.
+
+If Meta's **Test** button reaches Switch but real messages don't, the app is
+not published yet (step 4 of *1. Create the Meta app*).
 
 Then write to the business number from your own WhatsApp. Until your WhatsApp
 account is linked to Switch, the number answers with how to link it (see
