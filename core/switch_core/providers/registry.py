@@ -112,7 +112,8 @@ class AgentProvider:
     """Whether it has an automatic review of its own that auto mode turns on:
     one that lets safe actions run and asks before risky ones. False where
     nothing of the provider's reviews an action (Pi, Kiro, Cline, DeepSeek
-    Harness) or its interface has no such mode (Cursor over ACP): clients do
+    Harness), no session mode turns its review on (Hermes), or its interface
+    has no such mode (Cursor over ACP): clients do
     not offer auto mode for it, and a new agent on it starts as
     `new_agent_auto_approve` says. Switch Console's `supportsAutoMode` on the
     provider's runtime is the same, which a test holds this to."""
@@ -496,9 +497,10 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
         flag=ADDITIONAL_AGENT_PROVIDERS,
         connector_type="Hermes CLI",
         # Hermes asks before edits and before the commands its own patterns
-        # flag; any other command runs unasked in every mode, so nothing
-        # reviews it in auto mode.
-        new_agent_auto_mode=False,
+        # flag (its `approvals.mode` may have a reviewer judge those), and runs
+        # any other command unasked in every mode. No ACP mode changes that,
+        # so auto mode has no review to turn on.
+        supports_auto_mode=False,
         tools=(
             ToolSpec(name="terminal", description="Executes shell commands"),
             ToolSpec(name="execute_code", description="Runs code"),

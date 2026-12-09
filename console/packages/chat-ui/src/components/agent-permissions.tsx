@@ -12,7 +12,7 @@ export const PERMISSION_COPY = {
     description: 'Safe actions run on their own; risky ones ask you first.',
     overridden: 'Bypass permissions is on and overrides it.',
     infoLabel: 'More info about auto mode',
-    info: "The agent's provider reviews each action before it runs: Claude Code, Codex, Goose, Junie, Qwen Code and Mistral Vibe use their own automatic review, and Antigravity approves edits and asks before commands. OpenCode and Factory Droid have no review, and GitHub Copilot's can let a risky command through: in auto mode they can run commands without asking, so a new agent on any of them starts with it off. Cursor, Pi, Kiro, Cline and DeepSeek Harness have no review of their own to turn on, so they offer no auto mode. Applies to every session, including ones started automatically.",
+    info: "The agent's provider reviews each action before it runs: Claude Code, Codex, Goose, Junie, Qwen Code and Mistral Vibe use their own automatic review, and Antigravity approves edits and asks before commands. OpenCode and Factory Droid have no review, and GitHub Copilot's can let a risky command through: in auto mode they can run commands without asking, so a new agent on any of them starts with it off. Cursor, Pi, Kiro, Cline, DeepSeek Harness and Hermes have no review of their own for auto mode to turn on, so they offer none. Applies to every session, including ones started automatically.",
   },
   autoApprove: {
     title: 'Bypass permissions',

@@ -143,7 +143,19 @@ describe("providerLabel", () => {
 });
 
 describe("each provider's auto mode, as the server serves it", () => {
-  const ids = ["copilot", "goose", "qwen", "mistral-vibe", "junie", "droid", "pi", "kiro", "cline", "deepseek-harness"];
+  const ids = [
+    "copilot",
+    "goose",
+    "qwen",
+    "mistral-vibe",
+    "junie",
+    "droid",
+    "pi",
+    "kiro",
+    "cline",
+    "deepseek-harness",
+    "hermes",
+  ];
   const served = ids.map((id) => servedProvider(id, id));
   const where = (has: (provider: (typeof served)[number]) => boolean) =>
     served.filter(has).map((provider) => provider.id);

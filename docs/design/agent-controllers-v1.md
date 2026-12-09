@@ -217,7 +217,7 @@ still ask a person. Left out on create, it is the provider's default for a new a
 whose auto mode has no review and answers every permission ask itself, for `droid`, whose
 auto mode runs commands up to a risk level, for `copilot`, whose Assisted review can let a
 risky command through, and for the providers with no auto mode
-(`supports_auto_mode` false: `cursor`, `pi`, `kiro`, `cline`, `deepseek-harness`). `auto_approve` is bypass, every permission
+(`supports_auto_mode` false: `cursor`, `pi`, `kiro`, `cline`, `deepseek-harness`, `hermes`). `auto_approve` is bypass, every permission
 check skipped, and wins over `auto_mode`. A definition stored before `auto_mode` existed has
 no such key and reads as `false` (`schemas.stored_definition`): the managed-agent view, the
 assignment entry and an agent's update all fill it in that way, so an existing agent keeps

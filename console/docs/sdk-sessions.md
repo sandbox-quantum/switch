@@ -475,8 +475,8 @@ OpenCode's own `--auto` does, and Droid runs edits, installs, builds and git
 pushes at its medium autonomy level, so no one sees those commands before they
 run; Copilot runs on its Assisted review, which weighs what the prompt asked
 and can let a risky command through. Their owners can still turn auto mode on,
-and the switch says what that means. Pi, Kiro, Cline and DeepSeek Harness have
-no review of their own to turn on (`supportsAutoMode` false), so auto mode is
+and the switch says what that means. Pi, Kiro, Cline, DeepSeek Harness and
+Hermes have no review for auto mode to turn on (`supportsAutoMode` false), so auto mode is
 not offered and their agents start with both off; Cursor, which has no auto
 mode either, starts with bypass on (`newAgentAutoApprove`).
 Agents that existed before auto mode keep the behaviour they had: auto mode

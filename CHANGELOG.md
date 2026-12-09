@@ -57,8 +57,8 @@ version of their own to them without also giving them a release of their own.
   On the experimental providers, a new agent created without a mode now starts
   asking its owner before acting on Factory Droid, whose auto mode runs edits,
   installs, builds and git pushes by a risk level rather than a review, and on
-  Pi, Kiro, Cline and DeepSeek Harness, which have no review of their own and
-  no longer offer auto mode. GitHub Copilot's auto mode is now its Assisted
+  Pi, Kiro, Cline, DeepSeek Harness and Hermes, which have no review for auto
+  mode to turn on and no longer offer it. GitHub Copilot's auto mode is now its Assisted
   permissions review, which can let a risky command through, so a new Copilot
   agent starts with it off too. The providers list serves
   `new_agent_auto_approve`, true for Cursor alone, which starts new agents
@@ -6823,9 +6823,9 @@ version of their own to them without also giving them a release of their own.
   its review lets what it judges safe run and asks about the rest, where
   before it asked about everything. It can let a risky command through, so a
   new Copilot agent starts with auto mode off, as new Factory Droid and
-  OpenCode agents do. Pi, Kiro, Cline and DeepSeek Harness have no review of
-  their own, so New agent no longer offers auto mode for them, and their new
-  agents ask before acting. The auto mode warning now reads "With this on,
+  OpenCode agents do. Pi, Kiro, Cline, DeepSeek Harness and Hermes have no
+  review for auto mode to turn on, so New agent no longer offers it for them,
+  and their new agents ask before acting. The auto mode warning now reads "With this on,
   <provider> can run risky commands without asking you."
 
 ### [0.42.1] - 2026-12-09

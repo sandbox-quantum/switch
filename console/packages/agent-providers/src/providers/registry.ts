@@ -95,8 +95,9 @@ export interface ProviderRuntime extends ProviderSupport {
   /**
    * Whether it has an automatic review of its own that auto mode turns on,
    * letting safe actions run and asking before risky ones. False where nothing
-   * of the provider's reviews an action (Pi, Kiro, Cline, DeepSeek Harness) or
-   * its interface has no such mode (Cursor over ACP): auto mode is not offered
+   * of the provider's reviews an action (Pi, Kiro, Cline, DeepSeek Harness),
+   * no session mode turns its review on (Hermes), or its interface has no such
+   * mode (Cursor over ACP): auto mode is not offered
    * for it, and `newAgentAutoMode` is not read. The same as
    * `supports_auto_mode` in switch-core's `providers/registry.py`.
    */
@@ -266,13 +267,11 @@ export const PROVIDER_RUNTIMES: readonly ProviderRuntime[] = [
   // Its CLI approves every tool or none; nothing reviews a call.
   acpProviderRuntime(clineAcp, NO_SUPPORT, NO_AUTO_MODE),
   acpProviderRuntime(junieAcp),
-  {
-    ...acpProviderRuntime(hermesAcp),
-    id: 'hermes',
-    // Hermes runs any command its own patterns do not flag without asking, in
-    // every mode, so nothing reviews it in auto mode.
-    newAgentAutoMode: false,
-  },
+  // Hermes asks before edits and before the commands its own patterns flag
+  // (its `approvals.mode` may have a reviewer judge those), and runs any other
+  // command unasked in every mode. No ACP mode changes that, so auto mode has
+  // no review to turn on.
+  acpProviderRuntime(hermesAcp, NO_SUPPORT, NO_AUTO_MODE),
 ];
 
 const RUNTIMES = new Map(PROVIDER_RUNTIMES.map((runtime) => [runtime.id, runtime]));

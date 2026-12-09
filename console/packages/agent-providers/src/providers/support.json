@@ -174,8 +174,8 @@
     "browser_sign_in": null,
     "cloud": null,
     "local_sign_in": false,
-    "supports_auto_mode": true,
-    "new_agent_auto_mode": false,
+    "supports_auto_mode": false,
+    "new_agent_auto_mode": true,
     "new_agent_auto_approve": false
   }
 }

@@ -319,8 +319,8 @@ async def create_agent(
             auto modes can run risky commands without asking, so a new agent on
             any of them asks its owner before each action; pass true for one
             only when the person asks for that after being told so.
-            Cursor, Pi, Kiro, Cline and DeepSeek Harness have no auto mode, so
-            they default to false. False with `auto_approve` also false asks
+            Cursor, Pi, Kiro, Cline, DeepSeek Harness and Hermes have no auto
+            mode, so they default to false. False with `auto_approve` also false asks
             for every action.
         auto_approve: Bypass permissions: the agent runs every tool without
             any permission check, and this overrides `auto_mode`. Defaults to

@@ -369,8 +369,8 @@ def test_auto_mode_is_offered_only_where_the_provider_reviews_actions() -> None:
         "qwen",
         "junie",
     }
-    assert unreviewed == {"opencode", "droid", "copilot", "hermes"}
-    assert without == {"cursor", "deepseek-harness", "pi", "kiro", "cline"}
+    assert unreviewed == {"opencode", "droid", "copilot"}
+    assert without == {"cursor", "deepseek-harness", "pi", "kiro", "cline", "hermes"}
     assert {p.id for p in agent_providers() if new_agent_auto_mode(p.id)} == reviewed
 
 

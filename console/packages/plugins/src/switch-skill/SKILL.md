@@ -1299,8 +1299,8 @@ does not manage agents, so say so rather than looking for another way.
   by default where the provider has such a review, except for `opencode`,
   `droid` and `copilot`, whose auto modes can run risky commands without
   asking, so they default off and the agent asks before each action; turn it
-  on for them only when the person asks for that; `pi`, `kiro`, `cline` and
-  `deepseek-harness` have no auto mode and default off), `auto_approve` (bypass:
+  on for them only when the person asks for that; `pi`, `kiro`, `cline`,
+  `deepseek-harness` and `hermes` have no auto mode and default off), `auto_approve` (bypass:
   skips every permission check and overrides `auto_mode`). New Cursor agents
   default to bypass on and auto mode off because Cursor's ACP interface has no
   automatic review; disclose that in the proposal. Respect an explicit request

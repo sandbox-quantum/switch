@@ -11,7 +11,7 @@ it('uses bypass for new Cursor agents because ACP has no Auto mode', () => {
 
 it('starts new agents asking where the provider has no review of its own', () => {
   // No auto mode to offer: it asks, rather than bypassing as Cursor does.
-  for (const provider of ['pi', 'kiro', 'cline', 'deepseek-harness']) {
+  for (const provider of ['pi', 'kiro', 'cline', 'deepseek-harness', 'hermes']) {
     expect(providerSupportsAutoMode(provider), provider).toBe(false);
     expect(newAgentPermissions(provider), provider).toEqual({
       autoMode: false,
