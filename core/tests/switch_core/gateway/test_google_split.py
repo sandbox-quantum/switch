@@ -239,6 +239,28 @@ class TestConnectingAProduct:
             connection = await _connection(session_factory, ada.id, service)
             assert connection.oauth_client_id == STATIC_CLIENT_ID
 
+    async def test_the_start_names_the_callback_it_comes_back_to(
+        self, session_factory
+    ) -> None:
+        """Switch Console checks the callback is Core's own before it opens
+        the browser, so the start names whose callback it is."""
+        harness, _ = _world(session_factory, SPLIT_CATALOG)
+        ada = await add_member(session_factory, "ada")
+        async with harness.client() as client:
+            started = await client.post(
+                _flows("google-drive"),
+                json={
+                    "port": PORT,
+                    "state": secrets.token_urlsafe(32),
+                    "completion_secret": secrets.token_urlsafe(32),
+                    "level": "read",
+                },
+                cookies=cookies_for(ada),
+            )
+        assert started.status_code == 200, started.text
+        assert started.json()["callback_url"] == CALLBACK
+        assert started.json()["callback_service"] == "google-workspace"
+
     async def test_naming_no_level_connects_at_the_highest(
         self, session_factory
     ) -> None:
