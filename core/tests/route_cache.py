@@ -102,6 +102,7 @@ def _include_router(self: FastAPI, router: APIRouter, **kwargs: Any) -> None:
             mine.dependency_overrides_provider = self
             mine.app = request_response(mine.get_route_handler())
         elif isinstance(mine, APIWebSocketRoute):
+            mine.dependency_overrides_provider = self
             mine.app = websocket_session(
                 get_websocket_app(
                     dependant=mine.dependant,

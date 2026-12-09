@@ -30,6 +30,8 @@ on that server, which drops them before building its own.
 
 from __future__ import annotations
 
+import hashlib
+import itertools
 import uuid
 from collections.abc import Callable, Sequence
 from pathlib import Path
@@ -44,6 +46,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 _CORE = Path(__file__).resolve().parents[1]
 _PREFIX = "migration_template_"
 _PROCESS = uuid.uuid4().hex[:8]
+_counter = itertools.count()
 
 _script_directory: ScriptDirectory | None = None
 # (revision, hook names) -> template database name
@@ -120,6 +123,17 @@ async def _sweep(postgres_url: str) -> None:
         await admin.dispose()
 
 
+def _template_name(revision: str) -> str:
+    """A Postgres database name unique to this process and within the 63-byte
+    identifier limit even for descriptive Alembic revision IDs."""
+    suffix = (
+        revision
+        if len(revision) <= 24
+        else f"{revision[:15]}_{hashlib.sha256(revision.encode()).hexdigest()[:8]}"
+    )
+    return f"{_PREFIX}{_PROCESS}_{next(_counter)}_{suffix}"
+
+
 async def _template(
     postgres_url: str, revision: str, hooks: Sequence[Callable[..., Any]]
 ) -> str:
@@ -140,7 +154,7 @@ async def _template(
     if postgres_url not in _swept:
         await _sweep(postgres_url)
         _swept.add(postgres_url)
-    name = f"{_PREFIX}{_PROCESS}_{len(_templates)}_{revision}"
+    name = _template_name(revision)
     source = (
         f' TEMPLATE "{_templates[(nearest, hook_names)]}"'
         if nearest is not None
@@ -151,8 +165,11 @@ async def _template(
     try:
         async with engine.begin() as connection:
             await connection.run_sync(_upgrade(revision, hooks))
-    finally:
+    except BaseException:
         await engine.dispose()
+        await _admin(postgres_url, f'DROP DATABASE IF EXISTS "{name}"')
+        raise
+    await engine.dispose()
     _templates[key] = name
     return name
 

@@ -408,8 +408,10 @@ def postgres_url() -> Iterator[str]:
                 # raised error would be reported per test, with the URL's
                 # password among the arguments pytest prints.
                 pytest.exit(str(refused), returncode=3)
-            yield external
-            asyncio.run(drop_templates(external))
+            try:
+                yield external
+            finally:
+                asyncio.run(drop_templates(external))
         return
     container = PostgresContainer("postgres:16-alpine").with_command(
         "postgres -c fsync=off -c synchronous_commit=off -c full_page_writes=off"
@@ -420,12 +422,10 @@ def postgres_url() -> Iterator[str]:
         container.start()
         host = container.get_container_host_ip()
         port = container.get_exposed_port(5432)
-        url = (
+        yield (
             f"postgresql+asyncpg://{container.username}:{container.password}"
             f"@{host}:{port}/{container.dbname}"
         )
-        yield url
-        asyncio.run(drop_templates(url))
     finally:
         _remove(container)
 
