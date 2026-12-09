@@ -407,6 +407,9 @@ class PackageStore:
         *,
         reader: Principal,
     ) -> list[tuple[str, str]]:
+        """Rooms that would lose visibility of this document if removed from this package
+        (i.e. the package is attached to those rooms, and the document isn't directly
+        attached to those rooms either)."""
         result = await session.execute(
             select(Room.id, Room.name)
             .join(room_packages, Room.id == room_packages.c.room_id)

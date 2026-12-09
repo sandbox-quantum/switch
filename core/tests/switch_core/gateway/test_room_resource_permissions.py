@@ -54,6 +54,7 @@ from switch_core.gateway.documents import (
 )
 from switch_core.gateway.packages import (
     detach_package_from_room,
+    remove_document_from_package,
     remove_reference_from_package,
 )
 from switch_core.gateway.references import (
@@ -766,6 +767,19 @@ async def test_removing_from_a_package_names_only_readable_rooms(
             doc.id,
             principal=Principal(world.owner.id, is_admin=False, is_operator=False),
         )
+        doc_removed = await remove_document_from_package(
+            pkg.id, doc.id, session, svc, _ROOM_STORE, world.stranger, False
+        )
+        assert doc_removed.affected_room_ids == [world.public.id]
+        assert doc_removed.affected_room_names == ["public"]
+        assert doc_removed.hidden_affected_rooms_count == 0
+
+        await svc.add_document_to_package(
+            session,
+            pkg.id,
+            doc.id,
+            principal=Principal(world.owner.id, is_admin=False, is_operator=False),
+        )
         doc_affected = await svc.remove_document_from_package(
             session,
             pkg.id,
@@ -773,3 +787,17 @@ async def test_removing_from_a_package_names_only_readable_rooms(
             principal=Principal(world.stranger.id, is_admin=False, is_operator=False),
         )
         assert doc_affected == [(world.public.id, "public")]
+
+        await svc.add_document_to_package(
+            session,
+            pkg.id,
+            doc.id,
+            principal=Principal(world.owner.id, is_admin=False, is_operator=False),
+        )
+        owner_doc_affected = await svc.remove_document_from_package(
+            session,
+            pkg.id,
+            doc.id,
+            principal=Principal(world.owner.id, is_admin=False, is_operator=False),
+        )
+        assert {name for _, name in owner_doc_affected} == {"public", "hidden"}
