@@ -1,0 +1,23 @@
+// User settings belong in settings.json.
+// This file is managed automatically.
+{
+  "authTokens": {
+    "https://github.com:octocat:github": {
+      "token": "token-placeholder"
+    },
+    "https://github.com:octocat": {
+      "token": "token-placeholder"
+    }
+  },
+  "loggedInUsers": [
+    {
+      "host": "https://github.com",
+      "login": "octocat",
+      "kind": "githubDotCom"
+    }
+  ],
+  "lastLoggedInUser": {
+    "host": "https://github.com",
+    "login": "octocat"
+  }
+}
