@@ -131,6 +131,47 @@ describe('giving a machine a provider login', () => {
     ).toEqual({ kind: 'setup-token', credential: 'sk-ant-oat-given' });
   });
 
+  it('seals a model provider key as the provider, the key and the model the CLI needs', async () => {
+    mocks.fetchManagementControllers.mockResolvedValue([
+      machine({ key: keys.publicKey, keyId: sealingKeyId(keys.publicKey) }),
+    ]);
+    const give = (provider: string, model: string) =>
+      managedAgentsController.giveMachineLogin({
+        serverId: 'server-1',
+        machineId: 'controller-1',
+        provider,
+        login: {
+          source: 'model-key',
+          provider: 'openai',
+          key: ' model-key-placeholder ',
+          model,
+          baseUrl: 'https://llm.example.test/v1',
+          region: '',
+        },
+        fingerprint: FINGERPRINT,
+      });
+    await give('goose', 'gpt-5.6');
+    const [, , provider, sealed] = mocks.giveMachineLogin.mock.calls[0]!;
+    expect(provider).toBe('goose');
+    const opened = openProviderLogin({ keys, controllerId: 'controller-1', provider, sealed });
+    expect(opened.kind).toBe('model-key');
+    expect(JSON.parse(opened.credential)).toEqual({
+      v: 1,
+      provider: 'openai',
+      key: 'model-key-placeholder',
+      model: 'gpt-5.6',
+      baseUrl: 'https://llm.example.test/v1',
+    });
+    // Refused before anything is sent: Goose needs a model, and Pi takes no endpoint.
+    await expect(give('goose', '')).rejects.toThrow(
+      'Goose needs the model to use with the OpenAI key.'
+    );
+    await expect(give('pi', 'gpt-5.6')).rejects.toThrow(
+      'Pi cannot be pointed at another OpenAI endpoint.'
+    );
+    expect(mocks.giveMachineLogin).toHaveBeenCalledOnce();
+  });
+
   it("sends this computer's own sign-in, for a provider that has one", async () => {
     mocks.fetchManagementControllers.mockResolvedValue([
       machine({ key: keys.publicKey, keyId: sealingKeyId(keys.publicKey) }),

@@ -1,12 +1,24 @@
+import type { ModelProvider } from '../model/model-key-login';
+
 /**
  * A provider login to give a machine: a key or token typed in (or a sign-in
  * file picked, `auth-json`), this
  * computer's own sign-in for the provider, read from its file, or (Claude
  * and Antigravity) Google Vertex AI, with a service account key pasted or picked, or this
- * computer's Google application-default sign-in.
+ * computer's Google application-default sign-in, or a model provider's key
+ * (`model-key`): the model provider, the key, and the model, endpoint and
+ * region, each blank where not given.
  */
 export type MachineLoginInput =
   | { source: 'typed'; kind: 'api-key' | 'setup-token' | 'auth-json'; credential: string }
+  | {
+      source: 'model-key';
+      provider: ModelProvider;
+      key: string;
+      model: string;
+      baseUrl: string;
+      region: string;
+    }
   | { source: 'this-computer' }
   | {
       source: 'vertex';

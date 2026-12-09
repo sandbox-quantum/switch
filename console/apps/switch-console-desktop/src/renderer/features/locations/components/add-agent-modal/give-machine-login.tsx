@@ -3,6 +3,7 @@ import type { BrowserSignInHost } from '@switch-console/chat-ui/contracts/machin
 import { browserSignInAccount } from '@switch-console/chat-ui/model/buddy-setup';
 import {
   browserSignInOffer,
+  type LoginKind,
   type LoginKindOption,
   providerLoginKinds,
 } from '@switch-console/chat-ui/model/provider-catalogue';
@@ -226,6 +227,7 @@ export function GiveMachineLogin({
   provider,
   onClose,
   ready,
+  only = null,
 }: {
   serverId: string;
   machine: OwnedMachine;
@@ -233,6 +235,8 @@ export function GiveMachineLogin({
   onClose: () => void;
   /** Awaited before anything is sent to the machine: Switch Cloud stopped is started first, after asking. */
   ready: () => Promise<void>;
+  /** The kinds of login to offer of those the machine can be given, as the key form offers only keys; null for all. */
+  only?: readonly LoginKind[] | null;
 }) {
   const queryClient = useQueryClient();
   const sealingKeyQueryKey = [MANAGED_AGENTS_KEY, serverId, 'sealing-key', machine.id];
@@ -263,7 +267,8 @@ export function GiveMachineLogin({
       </p>
     );
   const offered = machineLoginKinds(machine, provider);
-  const kinds = claudeOnVertex.data === true ? vertexFirst(offered.kinds) : offered.kinds;
+  const allowed = only ? offered.kinds.filter((kind) => only.includes(kind.value)) : offered.kinds;
+  const kinds = claudeOnVertex.data === true ? vertexFirst(allowed) : allowed;
   const { browserNote } = offered;
 
   return (
@@ -276,6 +281,7 @@ export function GiveMachineLogin({
         providerDisplayName(provider) ?? provider
       )}
       kinds={kinds}
+      modelKey={providerSupport(provider).modelKey}
       thisComputer
       browser={
         kinds.some((kind) => kind.value === 'browser')

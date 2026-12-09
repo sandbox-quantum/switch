@@ -6,6 +6,7 @@ import type {
   BrowserSignInState,
   MachineLoginInput,
 } from '../contracts/machine-logins';
+import type { ModelKeySupport } from '../model/model-key-login';
 import {
   browserAlternative,
   type LoginKind,
@@ -20,6 +21,13 @@ import { SegmentedControl } from '../primitives/segmented-control';
 import { Spinner } from '../primitives/spinner';
 import { Textarea } from '../primitives/textarea';
 import { BrowserSignInPanel } from './browser-sign-in';
+import {
+  ModelKeyDetails,
+  type ModelKeyDraft,
+  modelKeyDraft,
+  modelKeyDraftReady,
+  ModelKeyProvider,
+} from './model-key-fields';
 import { isOpenCodeKey, OpenCodeKeySteps } from './opencode-key-steps';
 
 /** Where an operation sent to a machine stands: still being worked on, done, or why not. */
@@ -50,6 +58,7 @@ export function GiveMachineLogin({
   providerName,
   account,
   kinds,
+  modelKey,
   thisComputer,
   browser,
   browserNote,
@@ -67,6 +76,8 @@ export function GiveMachineLogin({
   account: string;
   /** The ways the app can give this provider's login, the first picked at first. */
   kinds: LoginKindOption[];
+  /** How the provider takes a model provider's key, where `kinds` offers one; else null. */
+  modelKey: ModelKeySupport | null;
   /** The app runs on a computer whose own Google sign-in it can send (Console), not in a browser. */
   thisComputer: boolean;
   /** How the app runs a browser sign-in on the machine, when `kinds` offers one; else null. */
@@ -88,6 +99,9 @@ export function GiveMachineLogin({
   const [vertexSource, setVertexSource] = useState<VertexSource>('key');
   const [project, setProject] = useState('');
   const [region, setRegion] = useState(VERTEX_DEFAULT_REGION);
+  const [modelLogin, setModelLogin] = useState<ModelKeyDraft | null>(() =>
+    modelKey ? modelKeyDraft(modelKey) : null
+  );
   const [pickedFile, setPickedFile] = useState<string | null>(null);
   const [pickError, setPickError] = useState<string | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -98,6 +112,8 @@ export function GiveMachineLogin({
   const alternative = browserAlternative(provider, kinds);
   if (kinds.some((each) => each.value === 'browser') && !browser)
     throw new Error('A browser sign-in is offered without a way to run it.');
+  if (kinds.some((each) => each.value === 'model-key') && !modelKey)
+    throw new Error('A model provider key is offered without the model providers it can be for.');
 
   const giving = useMutation({
     mutationFn: () => {
@@ -115,7 +131,9 @@ export function GiveMachineLogin({
             }
           : kind === 'this-computer'
             ? { source: 'this-computer' }
-            : { source: 'typed', kind, credential };
+            : kind === 'model-key'
+              ? { source: 'model-key', key: credential, ...modelLogin! }
+              : { source: 'typed', kind, credential };
       return give(login);
     },
     // The login stays in its field while the machine checks it, to correct if it is refused.
@@ -167,13 +185,15 @@ export function GiveMachineLogin({
   const ready =
     (sealing === null || sealing.ready) &&
     (!needsCredential || credential.trim() !== '') &&
-    (kind !== 'vertex' || (project.trim() !== '' && region.trim() !== ''));
+    (kind !== 'vertex' || (project.trim() !== '' && region.trim() !== '')) &&
+    (kind !== 'model-key' || (modelKey !== null && modelKeyDraftReady(modelKey, modelLogin!)));
 
   const chooseKind = (next: LoginKind) => {
     setKind(next);
     setCredential('');
     setPickedFile(null);
     setPickError(null);
+    setModelLogin(modelKey ? modelKeyDraft(modelKey) : null);
     giving.reset();
     setOperationId(null);
     starting.reset();
@@ -246,6 +266,17 @@ export function GiveMachineLogin({
             <p className="text-xs text-foreground-muted">
               {loginHint(provider, name, kind, vertexSource)}
             </p>
+          )}
+          {kind === 'model-key' && modelKey && modelLogin && (
+            <ModelKeyProvider
+              support={modelKey}
+              draft={modelLogin}
+              disabled={waiting}
+              onChange={(next) => {
+                setModelLogin(next);
+                giving.reset();
+              }}
+            />
           )}
           {kind === 'browser' && alternative && !succeeded && (
             <p className="text-xs text-foreground-muted">
@@ -392,6 +423,14 @@ export function GiveMachineLogin({
                 disabled={waiting}
               />
             )}
+          {kind === 'model-key' && modelKey && modelLogin && (
+            <ModelKeyDetails
+              support={modelKey}
+              draft={modelLogin}
+              disabled={waiting}
+              onChange={setModelLogin}
+            />
+          )}
           {kind !== 'browser' && sealing?.note}
         </>
       )}

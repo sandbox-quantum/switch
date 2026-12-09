@@ -22,7 +22,9 @@ const runtime = (
   id,
   loginCommand: `${id} login`,
   ...autoMode,
+  terminalLogin: false,
   loginKinds: [],
+  modelKey: null,
   localSignIn: false,
   browserSignIn: null,
   box: null,
@@ -44,6 +46,7 @@ describe('buildAgentProviderCatalogue', () => {
         cliLabel: 'beta name',
         shortName: 'beta name',
         loginCommand: 'beta login',
+        consoleSignIn: true,
         knownAgentType: 'beta',
         supportsAutoMode: true,
         newAgentAutoMode: true,
@@ -52,6 +55,7 @@ describe('buildAgentProviderCatalogue', () => {
           id: 'beta',
           loginKinds: [],
           localSignIn: false,
+          modelKey: null,
           browserSignIn: null,
           cloud: null,
         },
@@ -147,8 +151,38 @@ describe('buildAgentProviderCatalogue', () => {
       id: 'acme',
       loginKinds: ['api-key', 'auth-json'],
       localSignIn: true,
+      modelKey: null,
       browserSignIn: { account: 'Acme' },
       cloud: { login: 'kept', browserSignIn: true, loginKinds: [] },
+    });
+  });
+
+  it('runs a sign-in itself only where it needs no terminal, or has a device flow', () => {
+    const signsIn = (overrides: { terminalLogin?: boolean; deviceLoginCommand?: string }) =>
+      buildAgentProviderCatalogue(
+        [plugin({ id: 'acme' })],
+        [{ ...runtime('acme'), ...overrides }]
+      )[0]?.consoleSignIn;
+    expect(signsIn({})).toBe(true);
+    expect(signsIn({ terminalLogin: true })).toBe(false);
+    expect(signsIn({ terminalLogin: true, deviceLoginCommand: 'acme login --device' })).toBe(true);
+  });
+
+  it('passes on how it takes a model provider key', () => {
+    const [entry] = buildAgentProviderCatalogue(
+      [plugin({ id: 'acme' })],
+      [
+        {
+          ...runtime('acme'),
+          loginKinds: ['model-key'],
+          modelKey: { providers: ['openai'], model: 'required', baseUrl: true },
+        },
+      ]
+    );
+    expect(entry?.support.modelKey).toEqual({
+      providers: ['openai'],
+      model: 'required',
+      baseUrl: true,
     });
   });
 });

@@ -181,6 +181,7 @@ class TestANewProvider:
         assert new_provider.browser_sign_in is None
         assert new_provider.cloud is None
         assert new_provider.local_sign_in is False
+        assert new_provider.model_key is None
         assert provider_ids()[-1] == "newcli"
 
     async def test_it_is_served_in_the_provider_list(
@@ -210,6 +211,7 @@ class TestANewProvider:
             "browser_sign_in": None,
             "cloud": None,
             "local_sign_in": False,
+            "model_key": None,
         }
         assert advanced.json()["providers"]["newcli"] == {"fields": []}
 

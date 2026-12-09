@@ -1,5 +1,8 @@
 import {
+  modelKeyLoginCredential,
+  modelKeyRefusal,
   parseGoogleCredentials,
+  parseModelKeyLogin,
   type ProviderLogin,
   sealProviderLogin,
   signsInThroughVertex,
@@ -67,6 +70,7 @@ import type {
 } from '@shared/core/managed-agents/managed-agents';
 import {
   type AgentProviderId,
+  providerDisplayName,
   providerSupport,
 } from '@shared/core/providers/agent-provider-registry';
 import { isLoopbackUrl } from '@shared/core/switch-servers/loopback';
@@ -595,6 +599,16 @@ async function loginToGive(
     });
     if (credential.length > 16384) throw new Error('The Google credential is too large to give.');
     return { kind: 'vertex', credential };
+  }
+  if (input.source === 'model-key') {
+    const credential = modelKeyLoginCredential(input);
+    const refusal = modelKeyRefusal(
+      providerDisplayName(provider) ?? provider,
+      providerSupport(provider).modelKey,
+      parseModelKeyLogin(credential)
+    );
+    if (refusal) throw new Error(refusal);
+    return { kind: 'model-key', credential };
   }
   if (input.source === 'typed') {
     const credential = input.credential.trim();

@@ -2,9 +2,9 @@ import { ProviderChoiceCard } from '@switch-console/chat-ui/components/provider-
 import { Button } from '@switch-console/chat-ui/primitives/button';
 import { Input } from '@switch-console/chat-ui/primitives/input';
 import { Spinner } from '@switch-console/chat-ui/primitives/spinner';
-import { asksForCode, linksIn } from '@switch-console/plugins/provider-login';
+import { asksForCode, deviceCodeIn, linksIn } from '@switch-console/plugins/provider-login';
 import { CircleAlert, ExternalLink } from 'lucide-react';
-import { useState } from 'react';
+import { type ReactNode, useState } from 'react';
 import { LogTail } from '@renderer/features/switch-servers/log-tail';
 import { AgentIcon } from '@renderer/lib/components/agent-icon';
 import { openExternalUrl } from '@renderer/lib/open-external';
@@ -104,9 +104,15 @@ export function SelectedPanel({
   installFailed = false,
   onCheckAgain,
   checked,
+  keyForm,
 }: {
   provider: BuddyProvider;
   login: Login | null;
+  /**
+   * Signing it in with a key given to this computer (`BuddyKeyForm`), where
+   * it takes one; null where it does not.
+   */
+  keyForm: ReactNode | null;
   /** What the last Check again found, or null. */
   checked: string | null;
   busy: SetupBusy;
@@ -120,7 +126,7 @@ export function SelectedPanel({
   installFailed?: boolean;
   onCheckAgain: () => void;
 }) {
-  const { loginCommand, docUrl } = requireProvider(provider.id);
+  const { loginCommand, docUrl, consoleSignIn } = requireProvider(provider.id);
   switch (provider.state) {
     case 'ready':
       return (
@@ -210,6 +216,41 @@ export function SelectedPanel({
           </>
         );
       const links = login ? linksIn(login.lines) : [];
+      const code = login && running ? deviceCodeIn(login.lines) : null;
+      const terminalFallback = (
+        <p className="text-xs text-foreground-muted">
+          Or run <code className="rounded bg-background-tertiary px-1">{loginCommand}</code> in a
+          terminal, then press Check again.
+        </p>
+      );
+      // Its own sign-in is a terminal app Console cannot run: a key, or the terminal.
+      if (!consoleSignIn)
+        return (
+          <>
+            <div className="space-y-1">
+              <p className="text-sm font-medium text-foreground">
+                Sign in to {provider.name} on this computer
+              </p>
+              <p className="text-xs text-foreground-muted">
+                {keyForm
+                  ? `Give ${provider.name} an API key here. It signs in with it on this computer, without a terminal.`
+                  : `${provider.name} signs in only in a terminal.`}
+              </p>
+              {provider.detail && (
+                <p className="text-xs text-foreground-warning">{provider.detail}</p>
+              )}
+            </div>
+            {keyForm}
+            <div className="flex flex-wrap items-center gap-2">
+              <Button variant="ghost" onClick={onCheckAgain} disabled={busy !== null}>
+                {busy === 'check' && <Spinner className="size-3.5" />}
+                Check again
+              </Button>
+            </div>
+            {checked && <p className="text-xs text-foreground-muted">{checked}</p>}
+            {terminalFallback}
+          </>
+        );
       return (
         <>
           <div className="space-y-1">
@@ -218,13 +259,26 @@ export function SelectedPanel({
             </p>
             <p className="text-xs text-foreground-muted">
               {running
-                ? 'Finish signing in in your browser. This page moves on by itself once it’s done.'
+                ? code
+                  ? 'Open the sign-in page and enter the code below. This page moves on by itself once it’s done.'
+                  : 'Finish signing in in your browser. This page moves on by itself once it’s done.'
                 : 'It opens your browser to sign in with your own account.'}
             </p>
             {provider.detail && !running && (
               <p className="text-xs text-foreground-warning">{provider.detail}</p>
             )}
           </div>
+          {code && (
+            <p className="flex items-center gap-2 text-sm" role="status">
+              <span className="text-foreground-muted">Code:</span>
+              <code
+                className="rounded bg-background-tertiary px-2 py-0.5 font-mono text-base tracking-wider select-all"
+                aria-label="Sign-in code"
+              >
+                {code}
+              </code>
+            </p>
+          )}
           {login && <LogTail lines={login.lines} placeholder="Starting the sign-in…" />}
           {links.length > 0 && (
             <div className="flex flex-wrap gap-2">
@@ -265,10 +319,8 @@ export function SelectedPanel({
             </Button>
           </div>
           {checked && !running && <p className="text-xs text-foreground-muted">{checked}</p>}
-          <p className="text-xs text-foreground-muted">
-            Or run <code className="rounded bg-background-tertiary px-1">{loginCommand}</code> in a
-            terminal, then press Check again.
-          </p>
+          {!running && keyForm}
+          {terminalFallback}
         </>
       );
     }

@@ -5,6 +5,7 @@ import { useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { BrowserSignInState } from '../contracts/machine-logins';
 import { browserSignInAccount } from '../model/buddy-setup';
+import { providerLoginKinds } from '../model/provider-catalogue';
 import { registeredSupport } from '../model/registered-provider-support.testing';
 import { GiveMachineLogin, type OperationOutcome } from './give-machine-login';
 import {
@@ -447,6 +448,7 @@ describe('GiveMachineLogin', () => {
         { value: 'api-key', label: 'API key' },
         { value: 'vertex', label: 'Vertex AI' },
       ],
+      modelKey: null,
       thisComputer: false,
       browser: null,
       browserNote: null,
@@ -460,6 +462,69 @@ describe('GiveMachineLogin', () => {
     };
     return props;
   }
+
+  it('gives a model provider key with the model the CLI needs, held back until it has one', async () => {
+    const give = vi.fn(async () => 'op-10');
+    const goose = registeredSupport('goose');
+    renderWith(
+      <GiveMachineLogin
+        {...form({
+          provider: 'goose',
+          providerName: 'Goose',
+          kinds: providerLoginKinds(goose, true),
+          modelKey: goose.modelKey,
+          give,
+        })}
+      />
+    );
+    expect(screen.getByText(/Goose runs on the model provider and model you pick/)).toBeVisible();
+    expect(screen.getByRole('combobox', { name: 'Model provider' })).toHaveTextContent('Anthropic');
+    await userEvent.type(screen.getByLabelText('API key', { selector: 'input' }), 'sk-test');
+    const signIn = screen.getByRole('button', { name: 'Sign in' });
+    expect(signIn).toBeDisabled();
+    await userEvent.type(screen.getByLabelText('Model'), 'claude-sonnet-5');
+    expect(screen.getByLabelText('Endpoint')).toBeVisible();
+    await userEvent.click(signIn);
+    expect(give).toHaveBeenCalledWith({
+      source: 'model-key',
+      provider: 'anthropic',
+      key: 'sk-test',
+      model: 'claude-sonnet-5',
+      baseUrl: '',
+      region: '',
+    });
+  });
+
+  it("names a provider's own key and where it comes from", () => {
+    renderWith(
+      <GiveMachineLogin
+        {...form({
+          provider: 'droid',
+          providerName: 'Factory Droid',
+          kinds: providerLoginKinds(registeredSupport('droid'), true),
+        })}
+      />
+    );
+    expect(screen.getByText(/Paste a Factory API key/)).toBeVisible();
+    expect(screen.queryByRole('combobox', { name: 'Model provider' })).toBeNull();
+  });
+
+  it('never offers Pi a Claude subscription, and asks for no endpoint', () => {
+    const pi = registeredSupport('pi');
+    renderWith(
+      <GiveMachineLogin
+        {...form({
+          provider: 'pi',
+          providerName: 'Pi',
+          kinds: providerLoginKinds(pi, true),
+          modelKey: pi.modelKey,
+        })}
+      />
+    );
+    expect(screen.getByText(/Claude Free, Pro and Max subscriptions cannot be used/)).toBeVisible();
+    expect(screen.queryByLabelText('Endpoint')).toBeNull();
+    expect(screen.getByText('Model (optional)')).toBeVisible();
+  });
 
   it('keeps the key in its field while the machine checks it, and only the outcome once signed in', async () => {
     let answer: OperationOutcome = { state: 'pending' };

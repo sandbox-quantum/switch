@@ -22,7 +22,9 @@ describe('providerLoginKinds', () => {
     expect(browser('cursor')).toEqual(['api-key']);
     expect(browser('opencode')).toEqual(['api-key', 'auth-json']);
     expect(browser('antigravity')).toEqual(['auth-json', 'vertex']);
-    expect(browser('pi')).toEqual([]);
+    expect(browser('pi')).toEqual(['model-key']);
+    expect(browser('droid')).toEqual(['api-key']);
+    expect(browser('kiro')).toEqual([]);
   });
 
   it("offers Console this computer's sign-in where a browser picks the file", () => {
@@ -42,6 +44,7 @@ describe('a provider whose support is its own', () => {
     id: 'newcli',
     loginKinds: ['api-key', 'auth-json'],
     localSignIn: false,
+    modelKey: null,
     browserSignIn: { account: 'New' },
     cloud: { login: 'kept', browserSignIn: false, loginKinds: [] },
   } as const;
@@ -65,6 +68,7 @@ describe('a provider whose support is its own', () => {
         id: 'newcli',
         login_kinds: ['api-key', 'auth-json'],
         local_sign_in: false,
+        model_key: null,
         browser_sign_in: { account: 'New' },
         cloud: { login: 'kept', browser_sign_in: false, login_kinds: [] },
       })
@@ -76,6 +80,7 @@ describe('a provider whose support is its own', () => {
       id: 'other',
       loginKinds: [],
       localSignIn: false,
+      modelKey: null,
       browserSignIn: null,
       cloud: null,
     });
@@ -105,7 +110,7 @@ describe('providerLoginKinds on a Switch Cloud box', () => {
   });
 
   it("leaves every other provider's logins as they are", () => {
-    for (const provider of ['claude', 'pi'])
+    for (const provider of ['claude', 'kiro'])
       for (const thisComputer of [true, false])
         expect(providerLoginKinds(s(provider), thisComputer, true)).toEqual(
           providerLoginKinds(s(provider), thisComputer)

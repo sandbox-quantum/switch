@@ -121,6 +121,9 @@ export function BuddyLoginForm({
       };
     }
     if (value === 'auth-json') return { source: 'typed', kind: 'auth-json', credential };
+    // Not offered here yet: no provider a box runs takes one.
+    if (value === 'model-key')
+      throw new Error('Give a model provider key from AI providers, on the machine’s row.');
     return { source: 'typed', kind: value, credential: credential.trim() };
   };
 

@@ -46,6 +46,7 @@ it('offers to check it again, which tries it, or to sign in again, with the reas
       onSignInCode: noop,
       onInstall: noop,
       onCheckAgain: noop,
+      keyForm: null,
     })
   );
   expect(html).toContain('couldn’t be confirmed');

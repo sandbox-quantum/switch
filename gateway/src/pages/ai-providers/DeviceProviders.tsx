@@ -21,6 +21,7 @@ import { localSignInDetail } from "@switch-console/chat-ui/components/remove-pro
 import { SHARED_UI_CLASS } from "@switch-console/chat-ui/model/scope";
 import type { ProviderLogin } from "@switch-console/chat-ui/model/seal-login";
 import type { Tone } from "@switch-console/chat-ui/primitives/tone-pill";
+import { modelKeyLoginCredential } from "@switch-console/chat-ui/model/model-key-login";
 import { vertexLoginCredential } from "@switch-console/chat-ui/model/vertex-login";
 import { QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -66,6 +67,7 @@ export function deviceName(device: Controller): string {
 /** The login a device is given, from what was pasted or picked in the form. */
 export function providerLogin(login: MachineLoginInput): ProviderLogin {
   if (login.source === "typed") return { kind: login.kind, credential: login.credential };
+  if (login.source === "model-key") return { kind: "model-key", credential: modelKeyLoginCredential(login) };
   if (login.source === "vertex" && login.credentials.from === "key")
     return {
       kind: "vertex",
@@ -230,6 +232,7 @@ export function DeviceLoginForm({
       providerName={providerName}
       account={browserSignInAccount(support, providerName)}
       kinds={browser ? [browser, ...pasted] : pasted}
+      modelKey={support.modelKey}
       thisComputer={false}
       browser={browser ? readyFirst(browserSignInHost(device, provider), ready) : null}
       browserNote={browserNote}

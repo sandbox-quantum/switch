@@ -16,9 +16,10 @@ from switch_core.providers.registry import (
 
 def capabilities_wire(provider: AgentProvider) -> dict[str, Any]:
     """What Switch can do for `provider` beyond running it, as clients read
-    it: the logins it can be given, its browser sign-in, Switch Cloud (without
-    its egress hosts, which only the deployment needs) and sending this
-    computer's sign-in."""
+    it: the logins it can be given (with the model providers a `model-key`
+    one can be for), its browser sign-in, Switch Cloud (without its egress
+    hosts, which only the deployment needs) and sending this computer's
+    sign-in."""
     cloud = provider.cloud
     return {
         "login_kinds": list(provider.login_kinds),
@@ -37,6 +38,15 @@ def capabilities_wire(provider: AgentProvider) -> dict[str, Any]:
             }
         ),
         "local_sign_in": provider.local_sign_in,
+        "model_key": (
+            None
+            if provider.model_key is None
+            else {
+                "providers": list(provider.model_key.providers),
+                "model": provider.model_key.model,
+                "base_url": provider.model_key.base_url,
+            }
+        ),
     }
 
 

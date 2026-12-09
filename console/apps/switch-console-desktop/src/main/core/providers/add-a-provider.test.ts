@@ -68,6 +68,8 @@ describe('a provider added as a plugin and a runtime', () => {
       cliLabel: 'Dummy CLI',
       shortName: 'Dummy',
       loginCommand: 'dummy-agent login',
+      // Its sign-in prints a page and exits, as Console runs it.
+      consoleSignIn: true,
       knownAgentType: 'dummy',
       // An ACP runtime's auto mode is the CLI's own review until it says not.
       supportsAutoMode: true,
@@ -78,6 +80,7 @@ describe('a provider added as a plugin and a runtime', () => {
         id: 'dummy',
         loginKinds: [],
         localSignIn: false,
+        modelKey: null,
         browserSignIn: null,
         cloud: null,
       },

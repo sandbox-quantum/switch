@@ -43,10 +43,35 @@ class UnknownProvider(ValueError):
     pass
 
 
-LoginKind = Literal["setup-token", "api-key", "auth-json", "vertex"]
+LoginKind = Literal["setup-token", "api-key", "auth-json", "vertex", "model-key"]
 """A kind of login Switch can give a machine for a provider, sealed to that
 machine (`management/sealed_logins.py`): a Claude setup token, an API key, the
-CLI's own sign-in file, or a Google Vertex AI login."""
+CLI's own sign-in file, a Google Vertex AI login, or a model provider's key
+(`model-key`, see `ModelKeySupport`)."""
+
+ModelProvider = Literal["anthropic", "openai", "google", "openrouter", "amazon-bedrock"]
+"""A model provider a `model-key` login can be for. Switch Console's
+`MODEL_PROVIDERS` (`agent-providers/src/model-key-login.ts`) is the same."""
+
+
+@dataclass(frozen=True)
+class ModelKeySupport:
+    """How a provider's CLI takes a `model-key` login: a model provider's own
+    key, and maybe the model, rather than an account of the CLI's own. The
+    login is sealed like any other, as JSON (`{"v": 1, "provider", "key",
+    "model"?, "baseUrl"?, "region"?}`); Switch Console's `modelKey` on the
+    provider's runtime is the same, which a test holds this to."""
+
+    providers: tuple[ModelProvider, ...]
+    """The model providers it can use with a key, in the order offered."""
+
+    model: Literal["required", "optional", "none"]
+    """Whether the login names a model: `required` where the CLI will not
+    start without one, `none` where the agent's own model setting chooses."""
+
+    base_url: bool
+    """Whether it can be pointed at another endpoint that speaks Anthropic's
+    or OpenAI's API (a gateway, a proxy, an OpenAI-compatible server)."""
 
 
 @dataclass(frozen=True)
@@ -145,6 +170,10 @@ class AgentProvider:
     cloud: CloudSupport | None = None
     """How it runs on a Switch Cloud box, or None where a box neither installs
     nor runs it."""
+
+    model_key: ModelKeySupport | None = None
+    """How it takes a model provider's key (`model-key` in `login_kinds`),
+    or None where it takes none."""
 
     local_sign_in: bool = False
     """Whether Switch Console can send another machine this computer's own
@@ -375,6 +404,13 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
         flag=ADDITIONAL_AGENT_PROVIDERS,
         # Pi never asks before a tool runs; only Switch's own gate does.
         supports_auto_mode=False,
+        # A model provider's key only: never a Claude Free, Pro or Max login.
+        login_kinds=("model-key",),
+        model_key=ModelKeySupport(
+            providers=("anthropic", "openai", "google", "openrouter", "amazon-bedrock"),
+            model="optional",
+            base_url=False,
+        ),
         tools=(
             ToolSpec(name="read", description="Reads file contents"),
             ToolSpec(name="bash", description="Executes shell commands"),
@@ -416,12 +452,19 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
         label="Mistral Vibe",
         sign_in_command="vibe-acp --setup",
         flag=ADDITIONAL_AGENT_PROVIDERS,
+        login_kinds=("api-key",),
     ),
     AgentProvider(
         id="goose",
         label="Goose",
         sign_in_command="goose configure",
         flag=ADDITIONAL_AGENT_PROVIDERS,
+        login_kinds=("model-key",),
+        model_key=ModelKeySupport(
+            providers=("anthropic", "openai", "google", "openrouter", "amazon-bedrock"),
+            model="required",
+            base_url=True,
+        ),
         connector_type="Goose CLI",
         tools=(
             ToolSpec(name="shell", description="Executes shell commands"),
@@ -435,6 +478,10 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
         label="Qwen Code",
         sign_in_command="qwen",
         flag=ADDITIONAL_AGENT_PROVIDERS,
+        login_kinds=("model-key",),
+        model_key=ModelKeySupport(
+            providers=("openai", "anthropic"), model="optional", base_url=True
+        ),
         tools=(
             ToolSpec(name="run_shell_command", description="Executes shell commands"),
             ToolSpec(name="write_file", description="Writes files"),
@@ -451,6 +498,7 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
         label="Factory Droid",
         sign_in_command="droid",
         flag=ADDITIONAL_AGENT_PROVIDERS,
+        login_kinds=("api-key",),
         connector_type="Droid CLI",
         # Auto mode is Droid's medium autonomy level: edits, installs, builds,
         # tests and git pushes run without asking, by the risk Droid gives each
@@ -479,6 +527,12 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
         label="Junie",
         sign_in_command="junie",
         flag=ADDITIONAL_AGENT_PROVIDERS,
+        login_kinds=("api-key", "model-key"),
+        model_key=ModelKeySupport(
+            providers=("anthropic", "openai", "google", "openrouter"),
+            model="optional",
+            base_url=False,
+        ),
         connector_type="Junie CLI",
         tools=(
             ToolSpec(name="Bash", description="Executes shell commands"),

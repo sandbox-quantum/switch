@@ -6,11 +6,15 @@ from __future__ import annotations
 import ast
 import json
 from pathlib import Path
-from typing import Any
+from typing import Any, get_args
 
 import pytest
 
-from switch_core.providers.registry import agent_providers, provider_ids
+from switch_core.providers.registry import (
+    ModelProvider,
+    agent_providers,
+    provider_ids,
+)
 from switch_core.providers.schema import auto_mode_wire, capabilities_wire
 
 _REPO = Path(__file__).resolve().parents[4]
@@ -93,3 +97,19 @@ def test_each_providers_support_agrees_with_itself(provider: Any) -> None:
             assert provider.browser_sign_in is not None
         assert set(provider.cloud.login_kinds) <= set(provider.login_kinds)
         assert provider.cloud.egress_hosts
+
+
+_MODEL_KEY_LOGIN = _REPO / "console/packages/agent-providers/src/model-key-login.ts"
+
+
+def test_a_model_key_login_names_the_model_providers_switch_console_does() -> None:
+    text = _MODEL_KEY_LOGIN.read_text()
+    listed = text[text.index("export const MODEL_PROVIDERS = [") :]
+    listed = listed[: listed.index("]")]
+    console = [part.strip().strip("'") for part in listed.split("[", 1)[1].split(",")]
+    assert [name for name in console if name] == list(get_args(ModelProvider))
+
+
+@pytest.mark.parametrize("provider", agent_providers(), ids=lambda p: p.id)
+def test_a_provider_takes_a_model_key_exactly_where_it_says_how(provider: Any) -> None:
+    assert ("model-key" in provider.login_kinds) == (provider.model_key is not None)

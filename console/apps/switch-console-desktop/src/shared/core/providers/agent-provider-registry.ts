@@ -29,6 +29,13 @@ export type AgentProviderDefinition = {
   shortName: string;
   /** The command a person runs on the execution machine to sign the CLI in. */
   loginCommand: string;
+  /**
+   * Whether Console can run the sign-in itself with no terminal (its device
+   * flow, or a sign-in command that prints a page and exits). False where
+   * the sign-in is a terminal app: Console offers the key form instead, and
+   * says to run `loginCommand` in a terminal.
+   */
+  consoleSignIn: boolean;
   /** The Switch gateway's known-agent type, sent when an agent registers. */
   knownAgentType: string;
   /**

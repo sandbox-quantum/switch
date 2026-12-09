@@ -1157,6 +1157,7 @@ function ProviderPage({
                         providerName={selected.name}
                         account={selected.account}
                         kinds={selected.logins.filter((each) => each.value === "browser")}
+                        modelKey={null}
                         thisComputer={false}
                         browser={browserSignInHost(controller, selected.id)}
                         browserNote={null}

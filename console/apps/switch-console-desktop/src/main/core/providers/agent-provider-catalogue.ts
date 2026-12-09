@@ -18,10 +18,13 @@ export function buildAgentProviderCatalogue(
     ProviderRuntime,
     | 'id'
     | 'loginCommand'
+    | 'terminalLogin'
+    | 'deviceLoginCommand'
     | 'newAgentAutoMode'
     | 'supportsAutoMode'
     | 'newAgentAutoApprove'
     | 'loginKinds'
+    | 'modelKey'
     | 'localSignIn'
     | 'browserSignIn'
     | 'box'
@@ -49,6 +52,7 @@ export function buildAgentProviderCatalogue(
     cliLabel: metadata.cliLabel ?? metadata.name,
     shortName: metadata.shortName ?? metadata.name,
     loginCommand: runtimeById.get(metadata.id)!.loginCommand,
+    consoleSignIn: consoleSignsIn(runtimeById.get(metadata.id)!),
     knownAgentType: metadata.knownAgentType ?? metadata.id,
     supportsAutoMode: runtimeById.get(metadata.id)!.supportsAutoMode,
     newAgentAutoMode: runtimeById.get(metadata.id)!.newAgentAutoMode,
@@ -57,16 +61,32 @@ export function buildAgentProviderCatalogue(
   }));
 }
 
+/**
+ * Whether Console can run the provider's sign-in with no terminal: its
+ * sign-in command, unless that is a terminal app with no device flow.
+ */
+function consoleSignsIn(runtime: Pick<ProviderRuntime, 'terminalLogin' | 'deviceLoginCommand'>) {
+  return !runtime.terminalLogin || runtime.deviceLoginCommand !== undefined;
+}
+
 /** What the interface reads of a runtime's support: plain data, as it crosses to the renderer. */
 function providerSupportOf(
   id: string,
-  runtime: Pick<ProviderRuntime, 'loginKinds' | 'localSignIn' | 'browserSignIn' | 'box'>
+  runtime: Pick<
+    ProviderRuntime,
+    'loginKinds' | 'modelKey' | 'localSignIn' | 'browserSignIn' | 'box'
+  >
 ): ProviderSupport {
-  const { box } = runtime;
+  const { box, modelKey } = runtime;
   return {
     id,
     loginKinds: [...runtime.loginKinds],
     localSignIn: runtime.localSignIn,
+    modelKey: modelKey && {
+      providers: [...modelKey.providers],
+      model: modelKey.model,
+      baseUrl: modelKey.baseUrl,
+    },
     browserSignIn: runtime.browserSignIn && { account: runtime.browserSignIn.account },
     cloud: box && {
       login: box.login,

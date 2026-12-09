@@ -14,11 +14,19 @@ const provider = (id: string, name: string) => ({
   cliLabel: name,
   shortName: name,
   loginCommand: `${id} login`,
+  consoleSignIn: true,
   knownAgentType: id,
   supportsAutoMode: true,
   newAgentAutoMode: true,
   newAgentAutoApprove: false,
-  support: { id, loginKinds: [], localSignIn: false, browserSignIn: null, cloud: null },
+  support: {
+    id,
+    loginKinds: [],
+    localSignIn: false,
+    modelKey: null,
+    browserSignIn: null,
+    cloud: null,
+  },
 });
 
 describe('agent provider catalogue', () => {
