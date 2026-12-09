@@ -1,6 +1,6 @@
 import { type MachineRest, type MachineAtRest, deviceRest } from "@switch-console/chat-ui/model/cloud-machine-state";
 import { useQuery } from "@tanstack/react-query";
-import { useCallback } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { AgentListEntry } from "../../data/api";
 import { useAuth } from "../../data/AuthContext";
 import { HOSTED_AGENTS } from "../../data/featureFlags";
@@ -9,6 +9,10 @@ import { providersQueryClient } from "../ai-providers/DeviceProviders";
 
 /** Often enough that a cloud device waking or going to sleep shows while the page is looked at. */
 const CLOUD_REST_REFRESH_MS = 15_000;
+
+/** How often an agent list is read again while agents are due back, and how long before one still offline is taken at its word. */
+const BACK_REREAD_MS = 5_000;
+const BACK_GIVE_UP_MS = 60_000;
 
 /** Why a device rests, by its id and connection state (`deviceRest`). */
 export type RestOf = (device: { id: string; state: string }) => MachineRest | null;
@@ -44,6 +48,44 @@ export function useCloudRests(): RestOf {
 export function agentRest(agent: Pick<AgentListEntry, "status" | "device">, restOf: RestOf): MachineRest | null {
   if (agent.status !== "offline" || agent.device === null || agent.device.removed) return null;
   return restOf({ id: agent.device.id, state: "offline" });
+}
+
+/**
+ * Reads an agent list again once a resting device is back. The list said its
+ * agents were offline while it rested, and nothing else reads it again, so
+ * without this they read Offline until the page is reloaded. They connect a
+ * few seconds after their device does: the list is read until none of them is
+ * offline, or for a minute.
+ */
+export function useRereadWhenBack(
+  agents: readonly Pick<AgentListEntry, "id" | "status" | "device">[],
+  restOf: RestOf,
+  reread: () => unknown,
+): void {
+  const rested = useRef(new Set<string>());
+  const [due, setDue] = useState(false);
+  useEffect(() => {
+    let waiting = false;
+    for (const agent of agents) {
+      if (agentRest(agent, restOf) !== null) rested.current.add(agent.id);
+      else if (agent.status !== "offline") rested.current.delete(agent.id);
+      else if (rested.current.has(agent.id)) waiting = true;
+    }
+    setDue(waiting);
+  }, [agents, restOf]);
+  useEffect(() => {
+    if (!due) return;
+    void reread();
+    const again = setInterval(() => void reread(), BACK_REREAD_MS);
+    const giveUp = setTimeout(() => {
+      rested.current.clear();
+      setDue(false);
+    }, BACK_GIVE_UP_MS);
+    return () => {
+      clearInterval(again);
+      clearTimeout(giveUp);
+    };
+  }, [due, reread]);
 }
 
 /** Why a managed agent's device rests (`deviceRest`), by the device the workspace's list places it on. */

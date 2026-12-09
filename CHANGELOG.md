@@ -52,6 +52,13 @@ version of their own to them without also giving them a release of their own.
 
 ### [Unreleased]
 
+#### Fixed
+- **The dashboard's Agents page shows your agents online once your Switch
+  Cloud device is awake.** The page read the agent list once, while the
+  device slept, so its agents went from "Waking up" to "Offline" and stayed
+  there until the page was reloaded. It now reads the list again when the
+  device is back.
+
 ### [0.33.3] - 2026-12-09
 
 #### Changed

@@ -320,6 +320,59 @@ describe("AgentListPage", () => {
     await waitFor(() => expect(cards()).toEqual(["scout"]));
   });
 
+  it("reads the list again when your sleeping cloud device is back, so its agent stops reading Offline", async () => {
+    signedInAs("member", { ...ALL_OFF, agent_management: true, hosted_agents: true });
+    const scout = (status: "online" | "offline") =>
+      agent("scout", "u1", {
+        status,
+        device: { id: "cloud-1", name: "Switch Cloud", owner_name: "Ada", removed: false },
+      });
+    const machine = (extra: Record<string, unknown>) => ({
+      available: true,
+      machines: [
+        {
+          machine_id: "m1",
+          stop_reason: null,
+          stopped_by_admin: false,
+          revision: 2,
+          instance_type: null,
+          error: null,
+          error_code: null,
+          retain_until: null,
+          heartbeat_at: null,
+          disk: null,
+          memory: null,
+          agents: ["scout"],
+          controller_id: "cloud-1",
+          backend: "box",
+          start: null,
+          ...extra,
+        },
+      ],
+    });
+    const calls = answer({
+      // The list is read while the device sleeps, then once it is back.
+      "GET /agents": [
+        [200, [scout("offline")]],
+        [200, [scout("online")]],
+      ],
+      "GET /hosted-machines": [
+        [200, machine({ state: "stopped", desired_state: "stopped", sleeping: true })],
+        [200, machine({ state: "ready", desired_state: "running", sleeping: false })],
+      ],
+    });
+    show();
+    await screen.findByText("Asleep");
+    expect(calls.filter((call) => call.path === "/agents")).toHaveLength(1);
+
+    // The device wakes: the next read of the cloud machines says it is ready.
+    await providersQueryClient.invalidateQueries({ queryKey: ["cloud-rests"] });
+
+    await screen.findByText("Online");
+    expect(screen.queryByText("Offline")).toBeNull();
+    expect(calls.filter((call) => call.path === "/agents")).toHaveLength(2);
+  });
+
   it("says what a missing owner means, and names a sub-agent's parent", async () => {
     signedInAs("admin");
     answer({

@@ -29,7 +29,7 @@ import {
 } from "../../data/api";
 import { AGENT_MANAGEMENT } from "../../data/featureFlags";
 import { type ListScope, agentsInScope, listScopeOf } from "../../data/listScope";
-import { type RestOf, agentRest, useCloudRests } from "../devices/cloudRests";
+import { type RestOf, agentRest, useCloudRests, useRereadWhenBack } from "../devices/cloudRests";
 import { useBuddyPending } from "../get-started/buddyPresence";
 import { useLoad } from "../workspace/useLoad";
 import { NewAgentDialog } from "./NewAgentDialog";
@@ -277,6 +277,7 @@ function AgentList({
 
   const all = useMemo(() => data ?? [], [data]);
   const rows = useMemo(() => [...agentsInScope(all, scope, userId)], [all, scope, userId]);
+  useRereadWhenBack(rows, restOf, refetch);
   // From every agent, not only the rows: a member's sub-agent may sit under
   // someone else's agent, whose name still belongs on its card.
   const nameById = useMemo(() => new Map(all.map((agent) => [agent.id, agent.name])), [all]);
