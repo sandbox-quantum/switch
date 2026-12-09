@@ -385,7 +385,7 @@ export function GiveMachineLogin({
               <Input
                 type="password"
                 autoComplete="off"
-                aria-label={kind === 'setup-token' ? 'Setup token' : 'API key'}
+                aria-label={kinds.find((each) => each.value === kind)?.label ?? 'API key'}
                 placeholder={isOpenCodeKey(provider, kind) ? 'oc_sk_…' : undefined}
                 value={credential}
                 onChange={(event) => setCredential(event.target.value)}

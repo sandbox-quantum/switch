@@ -4,6 +4,7 @@ import {
   BROWSER_SIGN_IN_UPDATE_NOTE,
   browserSignInKind,
   browserSignInOffer,
+  keptOnCloudDevice,
   loginHint,
   machineProviderOptions,
   providerLoginKinds,
@@ -23,6 +24,8 @@ describe('providerLoginKinds', () => {
     expect(browser('opencode')).toEqual(['api-key', 'auth-json']);
     expect(browser('antigravity')).toEqual(['auth-json', 'vertex']);
     expect(browser('pi')).toEqual([]);
+    for (const provider of ['copilot', 'droid', 'cline', 'junie'])
+      expect(browser(provider), provider).toEqual(['api-key']);
   });
 
   it("offers Console this computer's sign-in where a browser picks the file", () => {
@@ -110,6 +113,37 @@ describe('providerLoginKinds on a Switch Cloud box', () => {
         expect(providerLoginKinds(s(provider), thisComputer, true)).toEqual(
           providerLoginKinds(s(provider), thisComputer)
         );
+  });
+});
+
+describe('a flagged provider given only its own API key', () => {
+  it('is offered that key on a device and on a Switch Cloud box, by its own name, and no browser', () => {
+    for (const cloud of [false, true]) {
+      expect(providerLoginKinds(s('copilot'), true, cloud)).toEqual([
+        { value: 'api-key', label: 'GitHub token' },
+      ]);
+      expect(providerLoginKinds(s('droid'), false, cloud)).toEqual([
+        { value: 'api-key', label: 'API key' },
+      ]);
+      for (const provider of ['copilot', 'droid', 'cline', 'junie'])
+        expect(browserSignInKind(s(provider), cloud), provider).toBeNull();
+    }
+  });
+
+  it('is told where its key comes from', () => {
+    expect(loginHint('copilot', 'GitHub Copilot', 'api-key', 'key')).toContain(
+      'Copilot Requests permission'
+    );
+    expect(loginHint('droid', 'Factory Droid', 'api-key', 'key')).toContain('Factory API key');
+    expect(loginHint('cline', 'Cline CLI', 'api-key', 'key')).toContain('Cline API key');
+    expect(loginHint('junie', 'Junie', 'api-key', 'key')).toContain('junie.jetbrains.com/cli');
+  });
+
+  it('is removed from a Switch Cloud device like any given login, not signed out there', () => {
+    for (const provider of ['copilot', 'droid', 'cline', 'junie'])
+      expect(keptOnCloudDevice(s(provider)), provider).toBe(false);
+    for (const provider of ['cursor', 'antigravity'])
+      expect(keptOnCloudDevice(s(provider)), provider).toBe(true);
   });
 });
 

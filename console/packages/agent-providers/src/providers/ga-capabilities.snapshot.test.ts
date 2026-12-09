@@ -19,11 +19,22 @@ const connected = (provider: string, kind: string, credential = 'given-credentia
 });
 
 describe('the GA five, as before provider capabilities became data', () => {
-  it('takes a login handed to an agent host for exactly the GA five', () => {
+  it('takes a login handed to an agent host for the GA five, and the providers given an API key since', () => {
     const taken = providerRuntimeIds().filter(
       (provider) => hostedCredentialSchema.safeParse(connected(provider, 'api-key')).success
     );
-    expect(taken.sort()).toEqual(['antigravity', 'claude', 'codex', 'cursor', 'opencode']);
+    // Cline, Copilot, Droid and Junie opted into a given API key with Switch Cloud.
+    expect(taken.sort()).toEqual([
+      'antigravity',
+      'claude',
+      'cline',
+      'codex',
+      'copilot',
+      'cursor',
+      'droid',
+      'junie',
+      'opencode',
+    ]);
   });
 
   it('takes the same four kinds of login, and Vertex AI only for Claude and Antigravity', () => {

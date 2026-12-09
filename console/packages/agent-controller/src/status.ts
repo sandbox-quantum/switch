@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import {
   execProvider,
   findOnPath,
+  keepsSignInFiles,
   type ProviderReadiness,
   providerRuntime,
   providerUnsupportedReason,
@@ -602,11 +603,11 @@ export class ProviderStatuses {
           };
         }
       } else if (given) {
-        // A provider whose login a box keeps (Cursor, Antigravity) is never given one there: its own check is the whole answer.
+        // A provider whose browser sign-in a box keeps (Cursor, Antigravity) is never given one there: its own check is the whole answer.
         const keptOnBox =
           this.deps.box &&
           given.problem.code === 'provider_login_missing' &&
-          providerRuntime(provider).box?.login === 'kept';
+          keepsSignInFiles(providerRuntime(provider).box);
         if (!keptOnBox) {
           problem = given.problem;
           status = { ...status, auth_problem: problem.message.slice(0, 300) };

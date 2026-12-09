@@ -25,8 +25,12 @@ import type { ProviderLogger } from '../transport/stdio-json-rpc';
 import {
   ANTIGRAVITY_SUPPORT,
   CLAUDE_SUPPORT,
+  CLINE_SUPPORT,
   CODEX_SUPPORT,
+  COPILOT_SUPPORT,
   CURSOR_SUPPORT,
+  DROID_SUPPORT,
+  JUNIE_SUPPORT,
   NO_SUPPORT,
   OPENCODE_SUPPORT,
   type ProviderSupport,
@@ -174,7 +178,7 @@ export const PROVIDER_RUNTIMES: readonly ProviderRuntime[] = [
     checkSignIn: checkOpencodeSignInAnyLine,
   },
   acpProviderRuntime(antigravityAcp, ANTIGRAVITY_SUPPORT),
-  acpProviderRuntime(copilotAcp),
+  acpProviderRuntime(copilotAcp, COPILOT_SUPPORT),
   acpProviderRuntime(cursorAcp, CURSOR_SUPPORT),
   acpProviderRuntime(deepseekHarnessAcp),
   acpProviderRuntime(kiroAcp),
@@ -194,9 +198,9 @@ export const PROVIDER_RUNTIMES: readonly ProviderRuntime[] = [
   },
   acpProviderRuntime(gooseAcp),
   acpProviderRuntime(qwenAcp),
-  acpProviderRuntime(droidAcp),
-  acpProviderRuntime(clineAcp),
-  acpProviderRuntime(junieAcp),
+  acpProviderRuntime(droidAcp, DROID_SUPPORT),
+  acpProviderRuntime(clineAcp, CLINE_SUPPORT),
+  acpProviderRuntime(junieAcp, JUNIE_SUPPORT),
 ];
 
 const RUNTIMES = new Map(PROVIDER_RUNTIMES.map((runtime) => [runtime.id, runtime]));

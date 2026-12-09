@@ -94,11 +94,16 @@ describe('the GA five, as before provider capabilities became data', () => {
 
   it('the same providers can be picked on a cloud box before it has reported', () => {
     const onEveryCloudBox = REGISTERED_SUPPORT.filter((each) => each.cloud !== null);
+    // Cline, Copilot, Droid and Junie were put on Switch Cloud since, with their own API key.
     expect(onEveryCloudBox.map((each) => each.id).sort()).toEqual([
       'antigravity',
       'claude',
+      'cline',
       'codex',
+      'copilot',
       'cursor',
+      'droid',
+      'junie',
       'opencode',
     ]);
     const choices = providerChoices({
@@ -118,6 +123,30 @@ describe('the GA five, as before provider capabilities became data', () => {
     });
     expect(choices.filter((choice) => !choice.disabled).map((choice) => choice.id)).toEqual([
       ...GA,
+    ]);
+  });
+
+  it('a provider put on Switch Cloud with its own key can be picked there before the box has reported', () => {
+    const choices = providerChoices({
+      options: machineProviderOptions(
+        [
+          { id: 'copilot', name: 'GitHub Copilot' },
+          { id: 'kiro', name: 'Kiro CLI' },
+        ],
+        [],
+        false
+      ),
+      deviceName: 'Switch Cloud',
+      cloud: true,
+      started: false,
+      logins: (id) => ({
+        kinds: providerLoginKinds(registeredSupport(id), false, true),
+        browserNote: null,
+      }),
+      support: registeredSupport,
+    });
+    expect(choices.filter((choice) => !choice.disabled).map((choice) => choice.id)).toEqual([
+      'copilot',
     ]);
   });
 });

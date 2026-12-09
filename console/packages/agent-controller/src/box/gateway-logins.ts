@@ -47,7 +47,7 @@ export const BOX_BROWSER_SIGN_IN: readonly string[] = PROVIDER_RUNTIMES.filter(
  */
 export const SIGN_IN_PROXY_HOSTS: Readonly<Record<string, string>> = Object.fromEntries(
   PROVIDER_RUNTIMES.flatMap((runtime) =>
-    runtime.box ? [[runtime.id, runtime.box.signInProxyHost] as const] : []
+    runtime.box?.signInProxyHost ? [[runtime.id, runtime.box.signInProxyHost] as const] : []
   )
 );
 /** How often a sign-in asks the box's proxy again while it refuses the login (407). */

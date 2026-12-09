@@ -71,10 +71,13 @@ class CloudSupport:
     login: Literal["gateway", "kept"]
     """Where its login is held on a box. `gateway`: the controller's provider
     gateway holds it, and the agents' CLI gets only a base URL on the gateway
-    and an opaque token. `kept`: the CLI reads a login only from its own files,
-    so the box keeps it in the agents' home, where they could read it (a risk
-    accepted, as a box is one person's); removing it signs the provider out on
-    the box (`provider.sign_out`)."""
+    and an opaque token. `kept`: the gateway can't front the CLI's API, so the
+    agents' CLI holds the login itself, where they could read it (a risk
+    accepted, as a box is one person's and the login that person's own). A
+    browser sign-in's files are kept in the agents' home, and removing them
+    signs the provider out on the box (`provider.sign_out`); a given key
+    (`login_kinds`) goes in the agents' environment, and is withdrawn like any
+    given login."""
 
     browser_sign_in: bool
     """Whether a box signs it in through a browser. Needs `browser_sign_in`
@@ -361,6 +364,25 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
         sign_in_command="copilot login",
         flag=ADDITIONAL_AGENT_PROVIDERS,
         connector_type="GitHub Copilot CLI",
+        # A fine-grained token with the Copilot Requests permission
+        # (`COPILOT_GITHUB_TOKEN`), the CLI's documented headless sign-in.
+        login_kinds=("api-key",),
+        cloud=CloudSupport(
+            login="kept",
+            browser_sign_in=False,
+            login_kinds=("api-key",),
+            # GitHub's Copilot allowlist, less its browser sign-in: its API,
+            # each plan's API host, and GitHub's API for the token's user.
+            egress_hosts=(
+                "api.github.com",
+                "api.githubcopilot.com",
+                "api.individual.githubcopilot.com",
+                "api.business.githubcopilot.com",
+                "api.enterprise.githubcopilot.com",
+                "copilot-proxy.githubusercontent.com",
+                "origin-tracker.githubusercontent.com",
+            ),
+        ),
         tools=(
             ToolSpec(name="bash", description="Executes shell commands"),
             ToolSpec(name="view", description="Reads files and directories"),
@@ -418,12 +440,37 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
         sign_in_command="droid",
         flag=ADDITIONAL_AGENT_PROVIDERS,
         connector_type="Droid CLI",
+        # A Factory API key (`FACTORY_API_KEY`).
+        login_kinds=("api-key",),
+        cloud=CloudSupport(
+            login="kept",
+            browser_sign_in=False,
+            login_kinds=("api-key",),
+            # Factory's app and API, in the US and the EU, as droid 1.30.0
+            # names them.
+            egress_hosts=(
+                "app.factory.ai",
+                "api.factory.ai",
+                "app.eu.factory.ai",
+                "api.eu.factory.ai",
+            ),
+        ),
     ),
     AgentProvider(
         id="cline",
         label="Cline CLI",
         sign_in_command="cline auth",
         flag=ADDITIONAL_AGENT_PROVIDERS,
+        # A Cline API key (`CLINE_API_KEY`). Cline's own account sign-in has
+        # no headless flow, and its terms limit automation: not offered.
+        login_kinds=("api-key",),
+        cloud=CloudSupport(
+            login="kept",
+            browser_sign_in=False,
+            login_kinds=("api-key",),
+            # Cline's API and app, as cline 3.0.76 names them.
+            egress_hosts=("api.cline.bot", "app.cline.bot"),
+        ),
         tools=(
             ToolSpec(name="run_commands", description="Executes shell commands"),
             ToolSpec(name="read_files", description="Reads file contents"),
@@ -440,6 +487,25 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
         sign_in_command="junie",
         flag=ADDITIONAL_AGENT_PROVIDERS,
         connector_type="Junie CLI",
+        # A Junie API key (`JUNIE_API_KEY`), made at junie.jetbrains.com/cli.
+        login_kinds=("api-key",),
+        cloud=CloudSupport(
+            login="kept",
+            browser_sign_in=False,
+            login_kinds=("api-key",),
+            # Junie's own service, its model proxies and JetBrains AI, and
+            # the JetBrains account its key is checked against, as Junie
+            # 26.12.1's production settings name them.
+            egress_hosts=(
+                "junie.jetbrains.com",
+                "ingrazzio-cloud-prod.labs.jb.gg",
+                "ingrazzio-junie-prod.labs.jb.gg",
+                "api.jetbrains.ai",
+                "api.jetbrains.cloud",
+                "account.jetbrains.com",
+                "oauth.account.jetbrains.com",
+            ),
+        ),
         tools=(
             ToolSpec(name="Bash", description="Executes shell commands"),
             ToolSpec(name="Edit", description="Edits existing files"),
@@ -524,11 +590,17 @@ def browser_sign_in_offered(provider_id: str, cloud: bool) -> bool:
 
 
 def kept_on_box(provider_id: str) -> bool:
-    """Whether a box keeps `provider_id`'s login itself, in its agents' home,
-    rather than being given it through Switch. Raises UnknownProvider for a
-    provider Switch does not run."""
+    """Whether a box keeps `provider_id`'s browser sign-in itself, in its
+    agents' home, rather than being given it through Switch: a `kept`
+    provider a box signs in through a browser. A kept provider signed in only
+    with a given key is withdrawn like any given login. Raises UnknownProvider
+    for a provider Switch does not run."""
     provider = agent_provider(provider_id)
-    return provider.cloud is not None and provider.cloud.login == "kept"
+    return (
+        provider.cloud is not None
+        and provider.cloud.login == "kept"
+        and provider.cloud.browser_sign_in
+    )
 
 
 def with_new_agent_auto_mode(data: Any) -> Any:

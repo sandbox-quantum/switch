@@ -4,6 +4,7 @@ import { lstat, open, readdir, readFile, rm, rmdir } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { AGY_LOGIN, isLegacyAntigravityRuntime } from '../antigravity/runtime';
 import { refreshCodexAuthentication } from '../codex/home';
+import { providerRuntime } from '../providers/registry';
 import {
   parseVertexLogin,
   signsInThroughVertex,
@@ -70,8 +71,14 @@ export function applyHostedProvider(
         : credential.provider === 'cursor'
           ? 'CURSOR_API_KEY'
           : null;
-  if (!variable) throw new Error('This provider requires its native authentication file.');
-  env[variable] = credential.credential;
+  if (variable) {
+    env[variable] = credential.credential;
+    return;
+  }
+  // Any other provider's key goes where its runtime says (`loginEnvironment`).
+  const own = providerRuntime(credential.provider).loginEnvironment;
+  if (!own) throw new Error('This provider requires its native authentication file.');
+  Object.assign(env, own(root, credential));
 }
 
 async function writeAuthentication(root: string, relative: string, content: string): Promise<void> {

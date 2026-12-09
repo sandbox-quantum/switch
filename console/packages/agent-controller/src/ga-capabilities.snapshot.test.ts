@@ -15,12 +15,17 @@ import { BOX_PROVIDERS, PROVIDERS } from './providers';
  * each as it was.
  */
 describe('the GA five, as before provider capabilities became data', () => {
-  it('a box offers the same providers', () => {
+  it('a box offers the same providers, and those put on Switch Cloud since', () => {
+    // Cline, Copilot, Droid and Junie run on a box with their own API key, kept there.
     expect([...BOX_PROVIDERS].sort()).toEqual([
       'antigravity',
       'claude',
+      'cline',
       'codex',
+      'copilot',
       'cursor',
+      'droid',
+      'junie',
       'opencode',
     ]);
   });

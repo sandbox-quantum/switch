@@ -29,10 +29,12 @@ export type ProviderBox = {
   /**
    * Where its login is held on a box. `gateway`: the controller's provider
    * gateway holds it (`gatewayPlanFor`), and the agents' CLI gets only a base
-   * URL on the gateway and an opaque token. `kept`: the CLI reads a login
-   * only from its own files, so the box keeps its browser sign-in in the
-   * agents' home (`kept-logins.ts`), where they could read it: a risk
-   * accepted, as a box is one person's.
+   * URL on the gateway and an opaque token. `kept`: the gateway can't front
+   * the CLI's API, so the agents' CLI holds the login itself, where they
+   * could read it: a risk accepted, as a box is one person's. A browser
+   * sign-in's files are kept in the agents' home (`kept-logins.ts`), and a
+   * given key (`loginKinds`) goes in the agents' environment, through
+   * `loginEnvironment`.
    */
   login: 'gateway' | 'kept';
   /** Whether a box signs it in through a browser. Needs `browserSignIn`. */
@@ -42,9 +44,66 @@ export type ProviderBox = {
   /**
    * A host its browser sign-in reaches, asked of the box's egress proxy
    * before the sign-in starts. One of switch-core's `egress_hosts` for it.
+   * Null for a provider a box does not sign in through a browser.
    */
-  signInProxyHost: string;
+  signInProxyHost: string | null;
 };
+
+/**
+ * Whether a box keeps a browser sign-in's files for the provider in its
+ * agents' home (Cursor's, Antigravity's): removing them is its sign-out
+ * there. A `kept` provider signed in only with a given key has none.
+ */
+export function keepsSignInFiles(box: ProviderBox | null): boolean {
+  return box?.login === 'kept' && box.browserSignIn;
+}
+
+/**
+ * Support for a provider whose given login is an API key in one variable its
+ * CLI reads (`variable`), and which a box runs with that key kept in its
+ * agents' environment (`kept`): the gateway does not speak its API. On a box,
+ * only that key is offered: never a subscription or a shared login.
+ */
+function keyedSupport(variable: string): ProviderSupport {
+  return {
+    loginKinds: ['api-key'],
+    loginEnvironment: (_root, login) => ({ [variable]: login.credential }),
+    localSignIn: false,
+    browserSignIn: null,
+    box: { login: 'kept', browserSignIn: false, loginKinds: ['api-key'], signInProxyHost: null },
+  };
+}
+
+/** GitHub Copilot: a fine-grained token with the Copilot Requests permission, its documented headless sign-in. */
+export const COPILOT_SUPPORT = keyedSupport('COPILOT_GITHUB_TOKEN');
+/** Factory Droid: a Factory API key (`fk-…`). */
+export const DROID_SUPPORT = keyedSupport('FACTORY_API_KEY');
+/** Cline: a Cline account's API key. Cline's own account sign-in has no headless flow, so it is not offered. */
+export const CLINE_SUPPORT = keyedSupport('CLINE_API_KEY');
+/** Junie: a Junie API key, made at junie.jetbrains.com/cli. */
+export const JUNIE_SUPPORT = keyedSupport('JUNIE_API_KEY');
+
+/**
+ * The variables `support`'s given logins put the login itself in: those a
+ * kept provider's agents hold on a box, and what is cleared from an agent's
+ * configuration when its login is withdrawn.
+ */
+export function loginVariables(support: ProviderSupport, kinds = support.loginKinds): string[] {
+  const environment = support.loginEnvironment;
+  if (!environment) return [];
+  const marker = 'switch-login-variable-probe';
+  return [
+    ...new Set(
+      kinds
+        .filter((kind) => kind === 'api-key' || kind === 'setup-token')
+        .flatMap((kind) =>
+          Object.entries(environment('', { provider: '', kind, credential: marker }))
+            .filter(([, value]) => value === marker)
+            .map(([name]) => name)
+        )
+    ),
+  ];
+}
 
 export interface ProviderSupport {
   /**

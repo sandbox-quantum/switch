@@ -15,13 +15,29 @@ ARG CURSOR_AGENT_SHA256_ARM64=b0e67e5c4d0c3f21b2d3971be5eec0bb48b8ef8bb1dfd40b88
 ARG AGY_VERSION=1.5.21-6662629461196800
 ARG AGY_SHA512_AMD64=bc704c0539f15dcf6f9b0661a68a2a5c18d63ef5e87061b677200e0c2f44cb93ab8920fd3db609cd54b061559620734955112fdc64900ddaa7c48ad621dc06ae
 ARG AGY_SHA512_ARM64=1a8bba2c2a1397b614be1df2101c5dad3f238a56332831ff464079ddafa1e893f6b5a68fb05a0f316e50ae4b5297acba93c1ddef230bcfe1192d23c14c49623d
+# The flagged providers Switch Cloud runs, each at the version Switch Console's Install puts on a device (the plugin's
+# pin, which a test holds these to): Copilot, Droid, Cline, Qwen Code and Pi from npm, Goose and Junie as release
+# archives pinned by version and checksum. Kiro and Mistral Vibe stay off Switch Cloud until their terms allow it, and
+# DeepSeek Harness while it is a 0.x preview.
+ARG COPILOT_VERSION=1.0.124
+ARG DROID_VERSION=1.30.0
+ARG CLINE_VERSION=3.0.76
+ARG QWEN_VERSION=0.29.7
+ARG PI_VERSION=1.8.0
+ARG GOOSE_VERSION=1.62.0
+ARG GOOSE_SHA256_AMD64=f161f421c5ccf604b344d750dbeab85fa1b651a2fe6ea6e697f0b7a0762acdb2
+ARG GOOSE_SHA256_ARM64=f80b036eab623a0af7f51a56b73b0b3579844317cbec6fd1593b72794789d2f2
+# Junie's build number (`junie --version` says 26.12.1), with the checksums its own update feed publishes.
+ARG JUNIE_BUILD=4289.3
+ARG JUNIE_SHA256_AMD64=018b8d402d7fd63852ca4228133c4929c175f4e577ce9f5c4d52399acc9c9a6b
+ARG JUNIE_SHA256_ARM64=426253c1d47211c4ba35ec63e45a19de62114c0111a33a911250fcf82c438463
 ARG CONTROLLER_TGZ
 
 # Tools agents expect on a dev box, plus tini as PID 1 to reap the detached
 # agent and session hosts. No sudo, no compilers beyond what git needs.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
-      tini ca-certificates git gh openssh-client curl jq ripgrep less procps python3 \
+      tini ca-certificates git gh openssh-client curl jq ripgrep less procps python3 bzip2 unzip \
  && rm -rf /var/lib/apt/lists/*
 
 # Provider CLIs and the controller live under /opt, owned by root and
@@ -70,6 +86,52 @@ RUN set -eu; \
     HOME=/tmp/check AGY_CLI_DISABLE_AUTO_UPDATE=true "$p/bin/agy" --version; \
     rm -rf /tmp/check
 
+# The flagged providers' CLIs, in their own layer after the GA five's. npm keeps each package's licence beside it
+# (Copilot's licence allows it to be redistributed unmodified as part of a service, with that licence kept). Each
+# runs `--version` with its self-update off and a throwaway home, so the build never writes into one.
+RUN npm install --global --prefix /opt/switch/providers --include=optional \
+      "@github/copilot@${COPILOT_VERSION}" "@factory/cli@${DROID_VERSION}" "cline@${CLINE_VERSION}" \
+      "@qwen-code/qwen-code@${QWEN_VERSION}" "@earendil-works/pi-coding-agent@${PI_VERSION}" \
+ && npm cache clean --force \
+ && export HOME=/tmp/check COPILOT_AUTO_UPDATE=false FACTORY_DROID_AUTO_UPDATE_ENABLED=false \
+      CLINE_NO_AUTO_UPDATE=1 QWEN_CODE_SKIP_UPDATE_CHECK_ONCE=true PI_SKIP_VERSION_CHECK=1 \
+ && /opt/switch/providers/bin/copilot --version \
+ && /opt/switch/providers/bin/droid --version \
+ && /opt/switch/providers/bin/cline --version \
+ && /opt/switch/providers/bin/qwen --version \
+ && /opt/switch/providers/bin/pi --version \
+ && rm -rf /tmp/check /tmp/node-compile-cache
+
+# Goose (one Rust binary) and Junie (a launcher with its own Java runtime), each checked against its pinned checksum
+# before it is unpacked. Junie's installer keeps builds under the home and a shim that applies its updates; here the
+# build goes under /opt and `junie` is its own launcher, so nothing can update it in place.
+RUN set -eu; \
+    case "$(dpkg --print-architecture)" in \
+      amd64) goose_arch=x86_64; goose_sha=${GOOSE_SHA256_AMD64}; junie_arch=amd64; junie_sha=${JUNIE_SHA256_AMD64} ;; \
+      arm64) goose_arch=aarch64; goose_sha=${GOOSE_SHA256_ARM64}; junie_arch=aarch64; junie_sha=${JUNIE_SHA256_ARM64} ;; \
+      *) echo "no Goose or Junie build for $(dpkg --print-architecture)" >&2; exit 1 ;; \
+    esac; \
+    p=/opt/switch/providers; junie=$p/junie/${JUNIE_BUILD}; \
+    curl -fsSL -o /tmp/goose.tbz2 "https://github.com/aaif-goose/goose/releases/download/v${GOOSE_VERSION}/goose-${goose_arch}-unknown-linux-gnu.tar.bz2"; \
+    echo "${goose_sha}  /tmp/goose.tbz2" | sha256sum -c -; \
+    tar -xjf /tmp/goose.tbz2 --no-same-owner -C /tmp ./goose; \
+    install -m 0755 /tmp/goose "$p/bin/goose"; \
+    curl -fsSL -o /tmp/junie.zip "https://github.com/JetBrains/junie/releases/download/${JUNIE_BUILD}/junie-release-${JUNIE_BUILD}-linux-${junie_arch}.zip"; \
+    echo "${junie_sha}  /tmp/junie.zip" | sha256sum -c -; \
+    mkdir -p /tmp/junie "$junie"; unzip -q /tmp/junie.zip -d /tmp/junie; \
+    cp -a /tmp/junie/junie-app/. "$junie/"; \
+    printf '%s\n' '#!/bin/sh' \
+      '# Junie keeps its state in JUNIE_HOME, else under the home /etc/passwd names rather than $HOME, which on a split' \
+      "# box is not the agents' home. So it is the agents' home here, unless a session says otherwise." \
+      'export JUNIE_HOME="${JUNIE_HOME:-$HOME/.junie}"' \
+      "exec $junie/bin/junie \"\$@\"" > "$p/bin/junie"; \
+    chmod 0755 "$p/bin/junie"; \
+    rm -rf /tmp/goose.tbz2 /tmp/goose /tmp/junie.zip /tmp/junie; \
+    chown -R 0:0 "$junie"; chmod -R go-w "$p"; \
+    HOME=/tmp/check "$p/bin/goose" --version; \
+    HOME=/tmp/check JUNIE_SKIP_UPDATE_CHECK=1 "$p/bin/junie" --version; \
+    rm -rf /tmp/check /tmp/hsperfdata_root /root/.junie
+
 # No setuid or setgid file anywhere in the image: agents run as uid 2000 with privilege escalation off, so nothing
 # needs one, and this keeps that true if a pod setting ever changes. The list is printed before the bits are removed.
 # `find` runs with its errors visible and its exit code checked, so an unreadable tree fails the build rather than
@@ -99,6 +161,8 @@ COPY --chown=0:0 --chmod=0644 switch-session-path.sh /etc/profile.d/switch-sessi
 RUN mkdir -p /etc/switch && printf 'hosted agents box\n' > /etc/switch/box \
  && chown 0:0 /etc/switch/box && chmod 0444 /etc/switch/box
 
+# Each flagged provider's own update check is off, as its runtime's `selfUpdateOffEnv` turns it off for sessions too,
+# and Goose keeps its keys out of an OS keyring, which a box has none of.
 # OpenCode's own free backend (OpenCode Zen) is off: a box's egress doesn't reach it, and OpenCode's sign-in check would
 # read signed in with no login at all, so the box would never take up the ChatGPT sign-in Switch gives it.
 ENV PATH=/opt/switch/controller/bin:/opt/switch/providers/bin:/usr/local/bin:/usr/bin:/bin \
@@ -109,7 +173,14 @@ ENV PATH=/opt/switch/controller/bin:/opt/switch/providers/bin:/usr/local/bin:/us
     OPENCODE_DISABLE_AUTOUPDATE=1 \
     OPENCODE_CONFIG_CONTENT='{"disabled_providers":["opencode"]}' \
     AGY_CLI_DISABLE_AUTO_UPDATE=true \
-    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
+    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 \
+    COPILOT_AUTO_UPDATE=false \
+    FACTORY_DROID_AUTO_UPDATE_ENABLED=false \
+    CLINE_NO_AUTO_UPDATE=1 \
+    QWEN_CODE_SKIP_UPDATE_CHECK_ONCE=true \
+    PI_SKIP_VERSION_CHECK=1 \
+    JUNIE_SKIP_UPDATE_CHECK=1 \
+    GOOSE_DISABLE_KEYRING=1
 
 USER 2000:2000
 # Not /data/home: the runtime would create it as root inside the user's

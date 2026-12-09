@@ -87,6 +87,24 @@ export function supportOf(list: readonly ProviderSupport[], id: string): Provide
   return list.find((each) => each.id === id) ?? noProviderSupport(id);
 }
 
+/** What a provider's API key is called where "API key" would not say. */
+const KEY_LABELS: Record<string, string> = {
+  opencode: 'OpenCode Go API key',
+  copilot: 'GitHub token',
+};
+
+/** Where each provider's API key comes from, where a person wouldn't guess. */
+const KEY_HINTS: Record<string, string> = {
+  codex: 'Paste an OpenAI API key.',
+  opencode:
+    'Paste an OpenCode Go API key, made in your OpenCode account at opencode.ai. OpenCode then uses your OpenCode Go subscription.',
+  copilot:
+    'Paste a fine-grained GitHub personal access token with the Copilot Requests permission, made at github.com/settings/personal-access-tokens. Copilot then uses your own Copilot plan.',
+  droid: 'Paste a Factory API key (it starts `fk-`), made at app.factory.ai/settings/api-keys.',
+  cline: 'Paste a Cline API key, made in your Cline account at app.cline.bot.',
+  junie: 'Paste a Junie API key, made at junie.jetbrains.com/cli.',
+};
+
 /** How to get each provider's sign-in file, for a browser that picks it. */
 const SIGN_IN_FILES: Record<string, string> = {
   codex:
@@ -113,12 +131,7 @@ export function providerLoginKinds(
   return kinds.flatMap((kind): LoginKindOption[] => {
     if (kind === 'setup-token') return [{ value: 'setup-token', label: 'Setup token' }];
     if (kind === 'api-key')
-      return [
-        {
-          value: 'api-key',
-          label: provider.id === 'opencode' ? 'OpenCode Go API key' : 'API key',
-        },
-      ];
+      return [{ value: 'api-key', label: KEY_LABELS[provider.id] ?? 'API key' }];
     if (kind === 'vertex') return [{ value: 'vertex', label: 'Vertex AI' }];
     if (!thisComputer) return [{ value: 'auth-json', label: 'Sign-in file' }];
     return provider.localSignIn
@@ -128,12 +141,14 @@ export function providerLoginKinds(
 }
 
 /**
- * Whether a Switch Cloud device keeps the provider's sign-in itself (Cursor's
- * and Antigravity's, in its agents' home) rather than being given it through
- * Switch: removing it signs the provider out on the device.
+ * Whether a Switch Cloud device keeps the provider's browser sign-in itself
+ * (Cursor's and Antigravity's, in its agents' home) rather than being given it
+ * through Switch: removing it signs the provider out on the device. A key a
+ * device keeps for its agents (Copilot's, Droid's…) is given through Switch,
+ * and removed like any given login.
  */
 export function keptOnCloudDevice(provider: ProviderSupport): boolean {
-  return provider.cloud?.login === 'kept';
+  return provider.cloud?.login === 'kept' && provider.cloud.browserSignIn;
 }
 
 /** What a browser sign-in asks of the person, by provider, once the machine shows its page. */
@@ -236,10 +251,7 @@ export function loginHint(
     return SIGN_IN_FILES[provider] ?? `Pick the sign-in file ${name} writes when you sign in.`;
   if (kind === 'this-computer')
     return `The ${name} sign-in on this computer is sent, sealed for the machine.`;
-  if (provider === 'codex') return 'Paste an OpenAI API key.';
-  if (provider === 'opencode')
-    return 'Paste an OpenCode Go API key, made in your OpenCode account at opencode.ai. OpenCode then uses your OpenCode Go subscription.';
-  return `Paste a ${name} API key.`;
+  return KEY_HINTS[provider] ?? `Paste a ${name} API key.`;
 }
 
 /** A provider a machine may run an agent with, as it last reported it. */

@@ -119,7 +119,17 @@ GATEWAY_KINDS = ("agents", "refused")
 # The providers a controller runs (`agent-providers`), and the login states a
 # report can carry that mean a provider can't be used. `unknown` (the check
 # could not tell) is not counted. Anything else is `other`.
-PROVIDERS = ("claude", "codex", "opencode", "cursor", "antigravity")
+PROVIDERS = (
+    "claude",
+    "codex",
+    "opencode",
+    "cursor",
+    "antigravity",
+    "copilot",
+    "droid",
+    "cline",
+    "junie",
+)
 LOGIN_PROBLEMS = ("missing", "expired")
 # The kinds of cloud machine (`cloud_machines.backend`): a v1 machine and a
 # box. Anything else is left out of the gauges, and `other`

@@ -125,6 +125,36 @@ it("writes an OpenCode Go key as OpenCode's own login, in no variable", async ()
   expect(await clearHostedProvider(root, null)).toContain(path);
 });
 
+it("puts another provider's given key in the variable its runtime names, and writes no file", async () => {
+  for (const [provider, variable] of [
+    ['copilot', 'COPILOT_GITHUB_TOKEN'],
+    ['droid', 'FACTORY_API_KEY'],
+    ['cline', 'CLINE_API_KEY'],
+    ['junie', 'JUNIE_API_KEY'],
+  ] as const) {
+    const env: Record<string, string> = {};
+    await materializeHostedProvider(
+      root,
+      env,
+      { ...credential('fixture-key'), provider, kind: 'api-key' },
+      'fixture-cli'
+    );
+    expect(env, provider).toEqual({ [variable]: 'fixture-key' });
+  }
+  expect(await readdir(root)).toEqual([]);
+});
+
+it('refuses a given key for a provider Switch gives none to', async () => {
+  await expect(
+    materializeHostedProvider(
+      root,
+      {},
+      { ...credential('fixture-key'), provider: 'kiro', kind: 'api-key' },
+      'fixture-cli'
+    )
+  ).rejects.toThrow(/native authentication file/);
+});
+
 it('refuses an Antigravity ACP token for agy, which would never read it', async () => {
   const env: Record<string, string> = {};
   for (const binaryPath of ['agy', 'C:\\Users\\u\\AppData\\Local\\agy\\bin\\agy.exe'])

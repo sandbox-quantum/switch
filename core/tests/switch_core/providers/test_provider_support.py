@@ -62,9 +62,11 @@ def test_each_providers_support_is_switch_consoles(provider: Any) -> None:
     if console["cloud"] is not None:
         proxy_host = console["cloud"].pop("sign_in_proxy_host")
     assert capabilities_wire(provider) == console
-    if provider.cloud is not None:
+    if provider.cloud is not None and proxy_host is not None:
         # The box asks its proxy for this host before a browser sign-in.
         assert proxy_host in provider.cloud.egress_hosts
+    if provider.cloud is not None and provider.cloud.browser_sign_in:
+        assert proxy_host is not None
 
 
 @pytest.mark.parametrize(
@@ -93,3 +95,11 @@ def test_each_providers_support_agrees_with_itself(provider: Any) -> None:
             assert provider.browser_sign_in is not None
         assert set(provider.cloud.login_kinds) <= set(provider.login_kinds)
         assert provider.cloud.egress_hosts
+        # A box signs it in through a browser, or with a login it is given.
+        assert provider.cloud.browser_sign_in or provider.cloud.login_kinds
+
+
+def test_hosted_metrics_count_every_cloud_provider_by_name() -> None:
+    from switch_core.observability.hosted import PROVIDERS
+
+    assert set(PROVIDERS) == {p.id for p in agent_providers() if p.cloud is not None}

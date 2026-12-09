@@ -399,7 +399,12 @@ of these are needed:
 1. **The image.** In `deploy/hosted/box/image/Dockerfile`, add a version
    `ARG` (and a checksum for a tarball), install the CLI under
    `/opt/switch/providers`, run its `--version` at build time, and turn its
-   self-update off in the image's `ENV`.
+   self-update off in the image's `ENV`. `agent-controller/src/box/box-support.test.ts`
+   holds the `ARG` to the plugin's pinned version and the `ENV` to the
+   runtime's `selfUpdateOffEnv`: add the provider's line there. Check its
+   `--version` as the agents' user (uid 2000) with `HOME` set elsewhere than
+   `/data/home`, as on a split box: a CLI that follows the home
+   `/etc/passwd` names instead (Junie) needs its own state folder set.
 2. **How it signs in on a box (`box.login`):**
    - `gateway`: the controller's provider gateway holds the login, and the
      agents' CLI gets only a base URL on the gateway and an opaque token. Only
@@ -411,14 +416,25 @@ of these are needed:
      words for a login the box can't use, and for a key the provider refused,
      to `unusableLoginMessage` and `loginRejected` in
      `agent-controller/src/status.ts`, where the generic ones don't fit.
-   - `kept`: the CLI reads a login only from its own files, so the box keeps
-     its browser sign-in in the agents' home, where its agents could read it.
-     That risk is accepted for Cursor and Antigravity, because a box is one
-     person's. Name the files the sign-in writes in `KEPT_LOGIN_FILES`
-     (`plugins/src/provider-login/browser-sign-in.ts`), and have
-     `startBrowserSignIn` write them under its own home with `keepLoginFiles`.
-     The controller refuses to start if a kept provider has no files there.
-     Removing the login signs the provider out on the box.
+   - `kept`: the gateway can't front the CLI's API, so its agents hold the
+     login themselves, where they could read it. That risk is accepted
+     because a box is one person's and the login is that person's own. It
+     takes one of two forms, or both:
+     - **A given key** (Copilot, Droid, Cline, Junie): set `box.loginKinds`
+       to the kinds a box takes, only the person's own key (never a
+       subscription or a shared login), and nothing else is needed. The box
+       hands the key to the agents' environment through the runtime's
+       `loginEnvironment` (`keptLoginEnvironment` in
+       `agent-controller/src/box/kept-logins.ts`), and lets it into a split
+       box's agents container only in the variables that function sets
+       (`keptLoginVariables`). Removing it withdraws it like any given login.
+     - **A browser sign-in kept in files** (Cursor, Antigravity): name the
+       files the sign-in writes in `KEPT_LOGIN_FILES`
+       (`plugins/src/provider-login/browser-sign-in.ts`), and have
+       `startBrowserSignIn` write them under its own home with
+       `keepLoginFiles`. The controller refuses to start if a provider a box
+       signs in that way has no files there. Removing the login signs the
+       provider out on the box.
 3. **What a box offers:** `box.browserSignIn`, and `box.loginKinds` for the
    logins a box may be given. For a `gateway` provider, those are only the
    kinds the gateway fronts. `box.signInProxyHost` is a host its browser
@@ -428,13 +444,17 @@ of these are needed:
    sign-in reach from a box, including `signInProxyHost`. Each must be on a part
    every box has in
    `deploy/hosted/controller/src/switch_hosted_controller/egress_lists.py`.
-   That means `ai-providers` for a host only the gateway calls, or
-   `provider-clis` for one the agents' CLI calls itself. `test_provider_support.py`
-   holds every provider's hosts to those parts.
+   That means `ai-providers` for a host only the gateway calls, or, for one
+   the agents' CLI calls itself, `provider-clis` (a kept browser sign-in) or
+   a `provider-<id>` part of its own (a kept key: add it to `PROVIDER_PARTS`
+   there). `test_provider_support.py` holds every provider's hosts to those
+   parts. `box.signInProxyHost` is null for a provider a box doesn't sign in
+   through a browser.
 
 Hosted metrics still count box providers from their own list,
 `PROVIDERS` in `core/switch_core/observability/hosted.py`. Add the provider
-there too, or its counts land in `other`.
+there too, or its counts land in `other`; `test_provider_support.py` fails
+until it is.
 
 ### Onboarding: Get started and Meet switch-buddy
 

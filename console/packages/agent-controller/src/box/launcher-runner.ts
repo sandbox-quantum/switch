@@ -1,8 +1,14 @@
-import { type SharedHostConfig, watcherHealthFileSchema } from '@switch-console/agent-providers';
+import {
+  loginVariables,
+  PROVIDER_RUNTIMES,
+  type SharedHostConfig,
+  watcherHealthFileSchema,
+} from '@switch-console/agent-providers';
 import { z } from 'zod';
 import type { HostTickets } from '../host-tickets';
 import type { AgentObservation, AgentRunner, LaunchOptions, RelayCredentials } from '../runtime';
 import { isOpenCodeGatewayAuth } from './gateway-logins';
+import { keptLoginVariables } from './kept-logins';
 import type { LauncherLink } from './launcher-link';
 import type { HostFailure, ReplyCode } from './launcher-protocol';
 import type { OwnerMarkers } from './owner-marker';
@@ -17,12 +23,15 @@ import type { OwnerMarkers } from './owner-marker';
  */
 /**
  * Variables that can carry a credential. On a split box a given login must
- * never reach the agents container: logins come through the provider gateway
- * (Cursor's and Antigravity's browser sign-ins, kept in the agents' home, are
- * the exception, and never travel in a launch's environment). So
- * for each of these, a launch allows only an empty value (how a login is
- * cleared) or one of the gateway's own per-agent tokens (`swpg_…`), and
- * refuses anything else before anything is ordered.
+ * never reach the agents container: logins come through the provider gateway.
+ * Cursor's and Antigravity's browser sign-ins, kept in the agents' home, are
+ * one exception, and never travel in a launch's environment. The other is a
+ * key given for a provider whose agents hold it (`keptLoginVariables`:
+ * Copilot's, Droid's, Cline's, Junie's), allowed in its own variable only, for
+ * an agent or check on that provider. Otherwise, for each of these, a launch
+ * allows only an empty value (how a login is cleared) or one of the gateway's
+ * own per-agent tokens (`swpg_…`), and refuses anything else before anything
+ * is ordered.
  */
 export const CREDENTIAL_ENV_KEYS = [
   'ANTHROPIC_API_KEY',
@@ -39,7 +48,13 @@ export const CREDENTIAL_ENV_KEYS = [
   'OPENROUTER_API_KEY',
   'GH_TOKEN',
   'GITHUB_TOKEN',
+  'COPILOT_GITHUB_TOKEN',
 ] as const;
+
+/** Every variable a provider's given login goes in (`loginVariables`), held to the same rule. */
+const LOGIN_VARIABLES: readonly string[] = PROVIDER_RUNTIMES.flatMap((runtime) =>
+  loginVariables(runtime)
+);
 
 /** Any other name that looks like it carries a secret is held to the same rule. */
 const CREDENTIAL_NAME =
@@ -50,18 +65,25 @@ const isGatewayToken = (value: string) => GATEWAY_TOKEN.test(value);
 
 /**
  * The credential-carrying variables in `env` whose value is neither empty nor
- * a gateway token. OpenCode's inline sign-in (`OPENCODE_AUTH_CONTENT`) is held
+ * a gateway token, but those in `kept` (the provider's own kept-key
+ * variables). OpenCode's inline sign-in (`OPENCODE_AUTH_CONTENT`) is held
  * to the same rule: only the one `openCodeGatewayEnv` gives, around a gateway token.
  */
-export function credentialsCrossing(env: Record<string, string>): string[] {
+export function credentialsCrossing(
+  env: Record<string, string>,
+  kept: readonly string[] = []
+): string[] {
   return Object.entries(env)
     .filter(([name, value]) =>
-      name === 'OPENCODE_AUTH_CONTENT'
-        ? value !== '' && !isOpenCodeGatewayAuth(value, isGatewayToken)
-        : ((CREDENTIAL_ENV_KEYS as readonly string[]).includes(name) ||
-            CREDENTIAL_NAME.test(name)) &&
-          value !== '' &&
-          !isGatewayToken(value)
+      kept.includes(name)
+        ? false
+        : name === 'OPENCODE_AUTH_CONTENT'
+          ? value !== '' && !isOpenCodeGatewayAuth(value, isGatewayToken)
+          : ((CREDENTIAL_ENV_KEYS as readonly string[]).includes(name) ||
+              LOGIN_VARIABLES.includes(name) ||
+              CREDENTIAL_NAME.test(name)) &&
+            value !== '' &&
+            !isGatewayToken(value)
     )
     .map(([name]) => name)
     .sort();
@@ -143,10 +165,13 @@ export class LauncherRunner implements AgentRunner {
   async launch(agentId: string, template: SharedHostConfig, options: LaunchOptions): Promise<void> {
     const credentials = this.deps.credentials(agentId);
     if (!credentials) throw new Error('The agent has no relay credentials to launch with.');
-    const crossing = credentialsCrossing(template.start.input.env ?? {});
+    const crossing = credentialsCrossing(
+      template.start.input.env ?? {},
+      keptLoginVariables(template.start.provider)
+    );
     if (crossing.length > 0)
       throw new Error(
-        `Not launching: the agent’s start carries a credential (${crossing.join(', ')}), which never goes to the agents container on this box. Logins reach agents through the provider gateway.`
+        `Not launching: the agent’s start carries a credential (${crossing.join(', ')}), which never goes to the agents container on this box. Logins reach agents through the provider gateway, or as their provider's own kept key.`
       );
     const launchId = this.nextLaunch++;
     this.pending.set(agentId, launchId);

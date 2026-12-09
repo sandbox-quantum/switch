@@ -310,6 +310,35 @@ describe("AIProvidersPage", () => {
     expect(within(providerRow("Antigravity")).getByRole("button", { name: /^Sign in$/ })).toBeTruthy();
   });
 
+  it("gives a flagged provider its own key on Switch Cloud, by its own name and hint, with no browser sign-in", async () => {
+    const key = await sealingKey();
+    const calls = answer({
+      "GET /management/controllers": [
+        200,
+        [device("cloud-1", [report("copilot", { auth: "missing" })], { kind: "ec2", public_key: key })],
+      ],
+      "GET /management/providers": [200, { providers: [servedProvider("copilot", "GitHub Copilot")] }],
+      "GET /hosted-machines": [200, { available: true, machines: [] }],
+      "PUT /management/controllers/cloud-1/provider-logins/copilot": [200, { operation: { id: "op9" } }],
+      "GET /management/operations": [200, [{ id: "op9", state: "succeeded", result: { outcome: "ok" } }]],
+    });
+    renderPage();
+    await waitFor(
+      () => fireEvent.click(within(providerRow("GitHub Copilot")).getByRole("button", { name: /^Sign in$/ })),
+      { timeout: 5000 },
+    );
+    expect(screen.queryByRole("button", { name: "Start sign-in" })).toBeNull();
+    expect(screen.getByText(/Copilot Requests permission/)).toBeTruthy();
+    const form = screen.getByRole("group", { name: "" });
+    fireEvent.change(within(form).getByLabelText("GitHub token", { selector: "input" }), {
+      target: { value: "github_pat_not_real" },
+    });
+    fireEvent.click(within(form).getByRole("button", { name: "Sign in" }));
+    expect(await screen.findByText(/GitHub Copilot signs in on/)).toBeTruthy();
+    const given = calls.find((call) => call.method === "PUT");
+    expect(JSON.stringify(given?.body)).not.toContain("github_pat_not_real");
+  });
+
   it("never replaces a working login: Sign in only while the provider isn't signed in", async () => {
     answer({
       "GET /management/controllers": [

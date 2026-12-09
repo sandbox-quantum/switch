@@ -273,6 +273,8 @@ export {
 } from './providers/registry';
 export type { ProviderRuntime, ProviderRuntimeOptions } from './providers/registry';
 export {
+  keepsSignInFiles,
+  loginVariables,
   supportWire,
   GIVEN_LOGIN_KINDS,
   type GivenLoginKind,

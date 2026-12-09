@@ -30,6 +30,8 @@ import {
   SessionLinks,
   sharedConfigSchema,
   type SharedHostConfig,
+  loginVariables,
+  PROVIDER_RUNTIMES,
   type Supervision,
   type TakenOver,
   WATCH_FLAGS_FILE,
@@ -276,7 +278,14 @@ export async function probeWithLogin<T>(
  * from an agent's saved configuration when the login is withdrawn or the
  * agent removed; a launch writes them again from the login in use then.
  */
-const LOGIN_TOKEN_VARIABLES = ['ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN', 'CURSOR_API_KEY'];
+const LOGIN_TOKEN_VARIABLES = [
+  ...new Set([
+    'ANTHROPIC_API_KEY',
+    'CLAUDE_CODE_OAUTH_TOKEN',
+    'CURSOR_API_KEY',
+    ...PROVIDER_RUNTIMES.flatMap((runtime) => loginVariables(runtime)),
+  ]),
+];
 
 /** `config.json` without a login's token, or null when it holds none. */
 export function configWithoutLoginToken(text: string): string | null {

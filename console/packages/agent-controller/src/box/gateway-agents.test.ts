@@ -235,6 +235,46 @@ describe('a login the gateway can’t front', () => {
   });
 });
 
+describe('a key its provider’s agents hold on a box', () => {
+  const copilot = (revision: string) =>
+    given(revision, { provider: 'copilot', kind: 'api-key', credential: `github_pat_${revision}` });
+
+  it('is written to the file as on a person’s own machine, with no gateway token', async () => {
+    await ensure(null);
+    expect(await ensure(copilot('1'))).toBe('given');
+    const file = runtime.credentials.get(AGENT)!;
+    expect(file.providerLogin).toMatchObject({ provider: 'copilot', revision: '1' });
+    expect(file.gateway).toBeUndefined();
+    expect(deps.gateway.has(AGENT)).toBe(false);
+  });
+
+  it('a new revision restarts the host for it, after the turn; withdrawn, at once', async () => {
+    await ensure(copilot('1'));
+    expect(await ensure(copilot('1'))).toBe(false);
+    expect(await ensure(copilot('2'))).toBe('login');
+    expect(await ensure(null)).toBe('withdrawn');
+    expect(runtime.credentials.get(AGENT)!.providerLogin).toBeNull();
+  });
+
+  it('replacing a gateway-backed login stops its token at once', async () => {
+    await ensure(given('1'));
+    const token = runtime.credentials.get(AGENT)!.gateway!.token;
+    expect(await ensure(copilot('2'))).toBe('login');
+    expect(await callAs(deps, token)).toBe(401);
+    expect(runtime.credentials.get(AGENT)!.gateway).toBeUndefined();
+  });
+
+  it('only as the kinds a box takes for it, and never another person’s', () => {
+    const resolve = (login: GivenLogin, owner?: string) =>
+      resolveGateway(AGENT, owner, login, null, deps);
+    expect(resolve(copilot('1')).fileLogin).not.toBeNull();
+    // A Cursor key isn't a login a box takes: a box signs Cursor in with its browser.
+    expect(resolve(given('1', { provider: 'cursor', credential: 'k' })).refused).toBe(true);
+    expect(resolve(given('1', { provider: 'copilot', kind: 'auth-json' })).refused).toBe(true);
+    expect(resolve({ ...copilot('1'), owner: 'someone' }, 'owner').refused).toBe(true);
+  });
+});
+
 describe('the CLI environment', () => {
   it('names the gateway and the saved token, never the login', async () => {
     await ensure(given('1'));

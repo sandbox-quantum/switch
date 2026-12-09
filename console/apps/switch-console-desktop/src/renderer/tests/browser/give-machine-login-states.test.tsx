@@ -106,16 +106,16 @@ async function succeed() {
 describe('a login given to a machine, checked and then taken up', () => {
   it('a typed key', async () => {
     await render({});
-    type(container!.querySelector('input[aria-label="API key"]')!, 'oc_sk_0123456789abcdef');
+    type(container!.querySelector('input[aria-label="OpenCode Go API key"]')!, 'oc_sk_0123456789abcdef');
     await settle();
     await signIn();
-    expect(container!.querySelector<HTMLInputElement>('input[aria-label="API key"]')?.value).toBe(
+    expect(container!.querySelector<HTMLInputElement>('input[aria-label="OpenCode Go API key"]')?.value).toBe(
       'oc_sk_0123456789abcdef'
     );
     await shot('key-checking');
     await succeed();
     expect(container!.textContent).toContain('OpenCode signs in on Switch Cloud.');
-    expect(container!.querySelector('input[aria-label="API key"]')).toBeNull();
+    expect(container!.querySelector('input[aria-label="OpenCode Go API key"]')).toBeNull();
     await shot('key-signed-in');
   });
 

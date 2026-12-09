@@ -7,6 +7,7 @@ import pytest
 
 from switch_hosted_controller.egress_lists import (
     PARTS,
+    PROVIDER_PARTS,
     BoxEgress,
     EgressConfigError,
     EgressKubeApi,
@@ -113,11 +114,14 @@ def test_a_bad_default_part_is_refused(tmp_path):
 def test_an_unsplit_box_keeps_the_provider_hosts_on_its_own_login_as_today():
     box = BoxEgress("agents-user-bo", ())
     assert set(box.agent_hosts()) == (
-        set(PARTS["base"]) | set(PARTS["provider-clis"]) | set(PARTS["ai-providers"])
+        set(PARTS["base"])
+        | set(PARTS["provider-clis"])
+        | {host for part in PROVIDER_PARTS for host in PARTS[part]}
+        | set(PARTS["ai-providers"])
     )
     files = box_files(box)
     assert set(files) == {"bo.conf", "bo.list"}
-    assert "github.com" not in files["bo.list"]
+    assert "github.com" not in files["bo.list"].split()
 
 
 def test_a_split_box_moves_the_provider_hosts_to_the_controllers_login_only():
@@ -159,6 +163,41 @@ def test_every_box_lets_its_agents_cursor_and_antigravity_reach_their_providers(
                 assert host in files["ada.ctl.list"].split()
     with pytest.raises(EgressConfigError):
         parse_egress(json.dumps({"agents-user-ada": {"parts": ["provider-clis"]}}), BOXES, ())
+
+
+def test_every_box_lets_its_agents_reach_each_kept_key_providers_hosts():
+    """Copilot, Droid, Cline and Junie run on a box with the person's own key in the agents' environment: the
+    agents' CLI calls the provider itself, so on a split box its hosts are on the agents' login, not only the
+    controller's. Each provider's part is on for every box and isn't an operator's choice."""
+    assert PROVIDER_PARTS == tuple(sorted(PROVIDER_PARTS, key=list(PARTS).index))
+    assert {
+        name for name in PARTS if name.startswith("provider-") and name != "provider-clis"
+    } == set(PROVIDER_PARTS)
+    for split in (False, True):
+        box = BoxEgress("agents-user-ada", (), split=split)
+        files = box_files(box)
+        for host in (
+            "api.githubcopilot.com",
+            "api.factory.ai",
+            "api.cline.bot",
+            "junie.jetbrains.com",
+        ):
+            assert host in files["ada.list"].split()
+            if split:
+                assert host in files["ada.ctl.list"].split()
+    # None of them opens GitHub itself: that stays the operator's `github` part.
+    assert "github.com" not in BoxEgress("agents-user-ada", ()).agent_hosts()
+    for part in PROVIDER_PARTS:
+        with pytest.raises(EgressConfigError):
+            parse_egress(json.dumps({"agents-user-ada": {"parts": [part]}}), BOXES, ())
+
+
+def test_an_open_web_split_box_still_lets_its_agents_reach_their_kept_key_providers():
+    files = box_files(BoxEgress("agents-user-ada", (), split=True, open_web=True))
+    denied = next(line for line in files["ada.conf"].splitlines() if line.startswith("acl ai_ada"))
+    for part in PROVIDER_PARTS:
+        for host in PARTS[part]:
+            assert host not in denied.split()
 
 
 def test_github_downloads_are_off_unless_asked_for_on_their_own():

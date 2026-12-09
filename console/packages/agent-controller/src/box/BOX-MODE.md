@@ -43,8 +43,19 @@ Each item below is gated on box mode, with a test for box on and one showing box
   at start, and a check that runs too long is ended with its whole process group; leftover folders of removed
   agents are deleted after two checks; controller and agent host messages are capped at 1 MiB; a recorded process
   id that answers EPERM counts as alive; no device id is sent.
-- Only the providers the box image carries are offered: Claude Code, Codex, OpenCode, Cursor and Antigravity
-  (`providersFor` in `providers.ts`). Every other provider stays registered, for desktop and self-installed machines.
+- Only the providers the box image carries are offered: Claude Code, Codex, OpenCode, Cursor and Antigravity, and
+  GitHub Copilot, Factory Droid, Cline and Junie (`providersFor` in `providers.ts`, from each runtime's `box`). Every
+  other provider stays registered, for desktop and self-installed machines.
+- Copilot, Droid, Cline and Junie sign in on a box only with the person's own API key, given like any pasted login
+  (`box.login` of `kept`, with `box.loginKinds`): never a subscription, a shared login or a sign-in file. The gateway
+  doesn't speak their APIs, so the key goes in their agents' environment (`keptLoginEnvironment` in
+  `kept-logins.ts`, through the provider's `loginEnvironment`), and the agents' CLI calls the provider itself, on that
+  provider's own egress part. On a split box the key crosses into the agents container only in its provider's own
+  variable, for an agent or sign-in check on that provider (`keptLoginVariables`, `credentialsCrossing`); every other
+  credential still may not. **This relaxes the gateway's rule as Cursor's and Antigravity's kept sign-ins do**: every
+  agent on the box can read the key, so a prompt-injected agent could take it. Accepted because a box is one person's
+  and the key is that person's own. Unlike those two, the key is a login Switch gave: withdrawing it restarts the
+  agents without it, and Switch can take it back.
 - A browser sign-in (`provider.login` with `method: "browser"`) runs for every provider the box carries but
   OpenCode (`BOX_BROWSER_SIGN_IN` in `gateway-logins.ts`). The sign-in CLI runs in the controller; on a split box it gets the
   controller's own proxy login (`SWITCH_CONTROLLER_GATEWAY_PROXY`) in every proxy variable (`HTTPS_PROXY`,
@@ -112,6 +123,10 @@ Each item below is gated on box mode, with a test for box on and one showing box
   egress lists' `ai-providers` part names both, with the other hosts the gateway calls and Claude Code's sign-in
   host (`platform.claude.com`), and a split box gives that part to the controller's login only. Lists made anywhere
   else must name them for the controller's login too.
+- Copilot, Droid, Cline and Junie call their providers themselves too, with the person's key in the agents'
+  environment. Each has a part of its own in the hosted egress lists (`provider-copilot` and the others), on for
+  every box, since every box offers them. Their hosts are taken from each CLI's pinned build and the vendors' own
+  allow-lists, not watched on a live box; one a CLI reaches beyond those would be refused.
 - Cursor and Antigravity call their providers themselves, from the agents, with the real login on the box (see
   above). The `provider-clis` part names their hosts for every box's agents (and so for the controller, which runs
   their sign-in); a host Cursor's server names for its agent stream beyond those listed would be refused.

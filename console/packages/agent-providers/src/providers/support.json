@@ -77,9 +77,14 @@
     "local_sign_in": false
   },
   "copilot": {
-    "login_kinds": [],
+    "login_kinds": ["api-key"],
     "browser_sign_in": null,
-    "cloud": null,
+    "cloud": {
+      "login": "kept",
+      "browser_sign_in": false,
+      "login_kinds": ["api-key"],
+      "sign_in_proxy_host": null
+    },
     "local_sign_in": false
   },
   "kiro": {
@@ -107,21 +112,36 @@
     "local_sign_in": false
   },
   "droid": {
-    "login_kinds": [],
+    "login_kinds": ["api-key"],
     "browser_sign_in": null,
-    "cloud": null,
+    "cloud": {
+      "login": "kept",
+      "browser_sign_in": false,
+      "login_kinds": ["api-key"],
+      "sign_in_proxy_host": null
+    },
     "local_sign_in": false
   },
   "cline": {
-    "login_kinds": [],
+    "login_kinds": ["api-key"],
     "browser_sign_in": null,
-    "cloud": null,
+    "cloud": {
+      "login": "kept",
+      "browser_sign_in": false,
+      "login_kinds": ["api-key"],
+      "sign_in_proxy_host": null
+    },
     "local_sign_in": false
   },
   "junie": {
-    "login_kinds": [],
+    "login_kinds": ["api-key"],
     "browser_sign_in": null,
-    "cloud": null,
+    "cloud": {
+      "login": "kept",
+      "browser_sign_in": false,
+      "login_kinds": ["api-key"],
+      "sign_in_proxy_host": null
+    },
     "local_sign_in": false
   }
 }

@@ -14,6 +14,18 @@ installer (`https://antigravity.google/cli/install.sh`) reads. The CLIs' own upd
 `OPENCODE_DISABLE_AUTOUPDATE`, `AGY_CLI_DISABLE_AUTO_UPDATE`); Cursor's runs only in its interactive chat, which a box
 never starts.
 
+It also carries the flagged providers Switch Cloud runs, at the version Switch Console's Install puts on a device (each
+plugin's pin, which `agent-controller/src/box/box-support.test.ts` holds the `ARG`s to): GitHub Copilot
+(`@github/copilot`), Factory Droid (`@factory/cli`), Cline (`cline`), Qwen Code (`@qwen-code/qwen-code`) and Pi
+(`@earendil-works/pi-coding-agent`) from npm, Goose from its release tarball and Junie from its release archive, both
+checked against pinned checksums (Goose's from its GitHub release; Junie's from the update feed its installer reads,
+`https://raw.githubusercontent.com/jetbrains-junie/junie/main/update-info.jsonl`). Their own update checks are off in
+the image's `ENV`, as each runtime's `selfUpdateOffEnv`, which the same test holds. `junie` is a small wrapper that
+keeps Junie's state in the agents' home (`JUNIE_HOME`): Junie otherwise follows the home `/etc/passwd` names, not
+`$HOME`. Kiro and Mistral Vibe stay out until their terms allow running them for people on Switch Cloud, and DeepSeek
+Harness while it is a 0.x preview. These add about 780 MB to the image (arm64: 806 MB before, 1.59 GB after, as
+`docker image inspect` sizes it).
+
 The box cluster's own settings and manifests (the EKS add-on values, the `switch-box` priority class, the namespaces,
 policies and services) live in the deployment repository, which applies them and checks them against this
 repository's operator through `deploy/hosted/contract/`.

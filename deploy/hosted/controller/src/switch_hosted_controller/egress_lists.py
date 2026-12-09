@@ -106,12 +106,51 @@ PARTS: dict[str, tuple[str, ...]] = {
         "www.googleapis.com",
         "cloudcode-pa.googleapis.com",
     ),
+    # One part per provider whose agents call it with their own API key, kept on the box (`kept-logins.ts`, a given
+    # key in the agents' environment): the gateway doesn't speak its API. Each names only the hosts its CLI reaches
+    # with that key, as switch-core's `cloud.egress_hosts` for the provider (a core test holds the two together). A
+    # box offers every Switch Cloud provider (the controller's `BOX_PROVIDERS`), so each is on for every box's agents
+    # (and so the controller's), as `provider-clis` is; a part for a provider a box doesn't offer would be left off.
+    "provider-copilot": (
+        "api.github.com",
+        "api.githubcopilot.com",
+        "api.individual.githubcopilot.com",
+        "api.business.githubcopilot.com",
+        "api.enterprise.githubcopilot.com",
+        "copilot-proxy.githubusercontent.com",
+        "origin-tracker.githubusercontent.com",
+    ),
+    "provider-droid": (
+        "app.factory.ai",
+        "api.factory.ai",
+        "app.eu.factory.ai",
+        "api.eu.factory.ai",
+    ),
+    "provider-cline": ("api.cline.bot", "app.cline.bot"),
+    "provider-junie": (
+        "junie.jetbrains.com",
+        "ingrazzio-cloud-prod.labs.jb.gg",
+        "ingrazzio-junie-prod.labs.jb.gg",
+        "api.jetbrains.ai",
+        "api.jetbrains.cloud",
+        "account.jetbrains.com",
+        "oauth.account.jetbrains.com",
+    ),
 }
-OPTIONAL_PARTS = frozenset(PARTS) - {
-    "base",
-    "ai-providers",
-    "provider-clis",
-}  # ai-providers follows the split rule, and provider-clis is on for every box, not a choice
+# The per-provider parts every box has, as it offers every Switch Cloud provider.
+PROVIDER_PARTS = ("provider-copilot", "provider-droid", "provider-cline", "provider-junie")
+OPTIONAL_PARTS = (
+    frozenset(PARTS)
+    - {
+        "base",
+        "ai-providers",
+        "provider-clis",
+        "provider-copilot",
+        "provider-droid",
+        "provider-cline",
+        "provider-junie",
+    }
+)  # ai-providers follows the split rule, and provider-clis and each provider's part are on for every box, not a choice
 MAX_EXTRAS = 10
 HOST_RE = re.compile(r"(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}")
 BOX_ID_RE = re.compile(r"[a-z0-9]([a-z0-9-]{0,49}[a-z0-9])?")
@@ -160,7 +199,9 @@ class BoxEgress:
         """The box's own login's list. On an unsplit box the provider hosts stay on it, as today."""
         if self.fixed_hosts is not None:
             return sorted(self.fixed_hosts)
-        names = ["base", "provider-clis", *self.parts] + ([] if self.split else ["ai-providers"])
+        names = ["base", "provider-clis", *PROVIDER_PARTS, *self.parts] + (
+            [] if self.split else ["ai-providers"]
+        )
         return sorted({h for n in names for h in PARTS[n]} | set(self.extras))
 
     def ctl_hosts(self) -> list[str]:
