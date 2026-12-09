@@ -1,10 +1,12 @@
 import { execProvider } from '../provider-process';
 import {
   commandOutputs,
+  loginWontHelp,
   readiness,
   type ProviderReadiness,
   type SignInCheckInput,
 } from '../readiness';
+import { piNodeProblem } from './node-version';
 
 /**
  * The model a Pi session starts on when its agent names none, as Pi names
@@ -76,8 +78,13 @@ export const PI_INHERIT_ENV = [
   'ZAI_CODING_CN_API_KEY',
 ] as const;
 
+/**
+ * Never points at Pi's own `/login`: it offers a Claude Pro or Max sign-in,
+ * which Anthropic does not allow through Pi. Kept within the 300 characters
+ * a device's status carries.
+ */
 export const PI_SIGN_IN_REQUIRED =
-  "Pi has no model it can use on the execution machine. Run pi there and sign in with /login, or set a model provider's API key, or AWS credentials and a region for Amazon Bedrock, in its environment.";
+  "Pi has no model it can use on the execution machine. Give it a model provider's API key, or AWS credentials or a Bedrock API key and a region for Amazon Bedrock. Use an API key, not a Claude subscription: Anthropic does not allow one through Pi.";
 
 const NO_MODELS = /No models available/;
 
@@ -215,8 +222,12 @@ const MOST_ASKED = 8;
  * for, and `pi auth check --no-refresh` asks Pi about each one's (exit 0
  * ready, 1 not ready, 2 invalid). With none listed, one provider is still
  * asked, since a credentials file Pi cannot read lists nothing either.
+ * First, the Node.js Pi would run on: one older than Pi needs crashes it
+ * before it answers anything.
  */
 export async function checkPiSignIn(input: SignInCheckInput): Promise<ProviderReadiness> {
+  const node = await piNodeProblem(input.binaryPath, input.env);
+  if (node) return loginWontHelp(readiness('unknown', node));
   const listed = await run(input, ['--list-models']);
   const models = parsePiModelList(listed.stdout, listed.stderr);
   if (models.status === 'unknown') return models;

@@ -34,6 +34,12 @@ describe('reading what pi --list-models prints', () => {
     ).toBe('Signed in to mistral, openai.');
   });
 
+  it('says how to sign in within what a device’s status carries, and never through a Claude subscription', () => {
+    expect(PI_SIGN_IN_REQUIRED.length).toBeLessThanOrEqual(300);
+    expect(PI_SIGN_IN_REQUIRED).not.toContain('/login');
+    expect(PI_SIGN_IN_REQUIRED).toContain('not a Claude subscription');
+  });
+
   it('is signed out when Pi has no model it can use', () => {
     expect(parsePiModelList(NO_MODELS)).toMatchObject({
       status: 'unauthenticated',

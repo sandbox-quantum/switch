@@ -15,9 +15,9 @@ describe('pi host dependency', () => {
   it('installs the tested version into the user prefix on Linux', () => {
     expect(firstOption('linux')).toEqual({
       method: 'npm',
-      command: `npm install -g --prefix "$HOME/.local" @earendil-works/pi-coding-agent@${PI_VERSION}`,
+      command: `npm install -g --prefix "$HOME/.local" --ignore-scripts @earendil-works/pi-coding-agent@${PI_VERSION}`,
       updateCommand:
-        'npm install -g --prefix "$HOME/.local" @earendil-works/pi-coding-agent@latest',
+        'npm install -g --prefix "$HOME/.local" --ignore-scripts @earendil-works/pi-coding-agent@latest',
       uninstallCommand: 'npm uninstall -g --prefix "$HOME/.local" @earendil-works/pi-coding-agent',
       installedAt: ['.local/lib/node_modules/@earendil-works/pi-coding-agent/'],
       recommended: true,
@@ -28,10 +28,10 @@ describe('pi host dependency', () => {
     'installs the tested version globally on %s',
     (platform) => {
       expect(firstOption(platform).command).toBe(
-        `npm install -g @earendil-works/pi-coding-agent@${PI_VERSION}`
+        `npm install -g --ignore-scripts @earendil-works/pi-coding-agent@${PI_VERSION}`
       );
       expect(firstOption(platform).updateCommand).toBe(
-        'npm install -g @earendil-works/pi-coding-agent@latest'
+        'npm install -g --ignore-scripts @earendil-works/pi-coding-agent@latest'
       );
     }
   );

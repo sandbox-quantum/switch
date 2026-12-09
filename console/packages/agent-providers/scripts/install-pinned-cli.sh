@@ -26,7 +26,7 @@ case "$provider" in
     npm install -g "@github/copilot@$version" ;;
   pi)
     binary=pi version=1.8.0
-    npm install -g "@earendil-works/pi-coding-agent@$version" ;;
+    npm install -g --ignore-scripts "@earendil-works/pi-coding-agent@$version" ;;
   droid)
     # The doctor wording the sign-in check reads is droid 1.5.0's.
     binary=droid version=1.30.0

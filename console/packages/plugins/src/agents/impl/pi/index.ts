@@ -5,6 +5,7 @@ import { icon } from './icon';
 /**
  * The Pi release Install puts on a device. Update moves to npm's latest. On
  * Linux it installs into the user prefix, as OpenCode does (`linuxUserPrefix`).
+ * Its packages' install scripts are not run: Pi needs none of them.
  */
 export const PI_VERSION = '1.8.0';
 
@@ -12,6 +13,7 @@ const PI_HOST_DEPENDENCY = npmDependency({
   id: 'pi',
   package: '@earendil-works/pi-coding-agent',
   version: PI_VERSION,
+  installFlags: '--ignore-scripts',
   versionEnv: { PI_SKIP_VERSION_CHECK: '1' },
   linuxUserPrefix: true,
 });
