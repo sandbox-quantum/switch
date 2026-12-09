@@ -32,7 +32,7 @@ import KeyDialog from "./KeyDialog";
 import PasteDialog from "./PasteDialog";
 import ConnectWayDialog from "./ConnectWayDialog";
 import CustomConnectorDialog from "./CustomConnectorDialog";
-import { type CustomConnector, listCustomConnectors } from "./customConnectors";
+import { type CustomConnector, customBadge, listCustomConnectors } from "./customConnectors";
 import SignInChoicesDialog from "./SignInChoicesDialog";
 import { useLeaveToSignIn } from "./signIn";
 
@@ -54,11 +54,11 @@ function customCard(connector: CustomConnector): ConnectorCardView {
     slug: connector.slug,
     name: connector.name,
     description: connector.description || connector.url,
-    meta: `MCP server · ${connector.tools.length} tools`,
+    meta: `${connector.category} · ${connector.tools.length} tools`,
     comingSoon: false,
     blocked: false,
-    badge: { label: "Custom", tone: "muted" },
-    detail: null,
+    badge: customBadge(connector),
+    detail: `Added by ${connector.addedBy.name}`,
     quick: "connected",
     busy: false,
   };
@@ -205,7 +205,9 @@ export default function ConnectorsPage() {
   const cards = connections
     ? [
         ...custom
-          .filter((c) => `${c.name} ${c.description} ${c.url}`.toLocaleLowerCase().includes(needle))
+          .filter((c) =>
+            `${c.name} ${c.description} ${c.category} ${c.url} ${c.addedBy.name}`.toLocaleLowerCase().includes(needle),
+          )
           .map(customCard),
         ...inTab(connections, tab, query).map((connection) =>
           connectorCardView(
@@ -374,6 +376,7 @@ export default function ConnectorsPage() {
         <CustomConnectorDialog
           admin={admin}
           workspaceName={workspaceName}
+          me={{ id: session?.user.id ?? "", name: session?.user.name ?? "", email: session?.user.email ?? "" }}
           onClose={() => setAddingCustom(false)}
           onAdded={(connector) => {
             setAddingCustom(false);
