@@ -217,6 +217,25 @@ GitHub, checked against a pinned SHA-256), so those machines need to reach
 `github.com` over HTTPS. There is no build for Windows on Arm; an agents
 controller reports the tool's state among its tools.
 
+## Google's products as separate connectors
+
+With `google_split_connectors` in `FEATURE_FLAGS_ENABLED`, Google Drive,
+Docs, Sheets, Slides and Calendar are offered as connectors of their own, and
+Google Workspace is no longer connected anew: its connections keep working
+until their owners connect the products instead.
+
+They need nothing more from the operator than Google Workspace does: they sign
+in through the same Google client and come back to the same redirect URI. On
+the client's consent screen, also add the
+`https://www.googleapis.com/auth/calendar.events.readonly` scope, which Google
+Calendar's read level asks for.
+
+Each product is connected on its own, for Read or for Read and write, and
+Google's consent page lists only that product. Disconnecting one product while
+the same Google account has another connected leaves Google's access in place,
+since Google can only revoke all of it at once; disconnecting the last one
+revokes it.
+
 ## Switching it off
 
 Any of these lists Google Workspace as unavailable, with its reason, and stops

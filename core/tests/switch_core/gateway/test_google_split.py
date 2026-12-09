@@ -1,0 +1,336 @@
+"""Google's products as separate connectors (`google_split_connectors`),
+against a fake Google.
+
+Each product signs in through Google Workspace's app and comes back to its
+callback, asks only for its own scope at the level the person picks, and
+Google Workspace is no longer connected anew once they replace it. With the
+flag off none of it is offered.
+"""
+
+from __future__ import annotations
+
+import secrets
+from datetime import timedelta
+from urllib.parse import parse_qs, urlsplit
+
+import httpx
+import pytest
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from switch_core.connections.adapters.oauth import OAuthClientCredentials
+from switch_core.connections.broker import ServiceBroker
+from switch_core.connections.flows import ServiceFlows
+from switch_core.connections.loader import (
+    CATALOG,
+    Connection,
+    app_owner,
+    offered_catalog,
+    with_access_profiles,
+)
+from switch_core.connections.registry import ClientRegistration, build_adapters
+from switch_core.connections.sign_in_flows import SignInFlows
+from switch_core.db.models import ServiceConnection, User
+from switch_core.db.stores.service_connection_store import ServiceConnectionStore
+from switch_core.db.stores.workspace_service_store import WorkspaceServiceStore
+from switch_core.feature_flags import GOOGLE_SPLIT_CONNECTORS, KNOWN_FEATURE_FLAGS
+from switch_core.gateway.service_connections import (
+    router as service_connections_router,
+)
+from switch_core.gateway.service_flows import router as service_flows_router
+from tests.conftest import TEST_KEYRING
+from tests.switch_core.connections.fake_vendor import (
+    GOOGLE_AUTHORIZE,
+    GOOGLE_SCOPE,
+    STATIC_CLIENT_ID,
+    STATIC_CLIENT_SECRET,
+    FakeGoogle,
+)
+from tests.switch_core.connections.service_harness import SERVER_CATALOG
+from tests.switch_core.management.harness import (
+    Harness,
+    add_member,
+    build_harness,
+    cookies_for,
+)
+
+PUBLIC = "https://switch.example.com"
+PORT = 43123
+CALLBACK = f"{PUBLIC}/gateway/service-connections/google-workspace/flows/callback"
+IDENTITY = ["openid", f"{GOOGLE_SCOPE}userinfo.email"]
+SPLIT_CATALOG = offered_catalog(
+    CATALOG,
+    {**dict.fromkeys(KNOWN_FEATURE_FLAGS, False), GOOGLE_SPLIT_CONNECTORS: True},
+)
+PRODUCTS = [
+    "google-drive",
+    "google-docs",
+    "google-sheets",
+    "google-slides",
+    "google-calendar",
+]
+STORE = ServiceConnectionStore()
+
+
+def _flows(service: str) -> str:
+    return f"/gateway/service-connections/{service}/flows"
+
+
+def _world(
+    session_factory: async_sessionmaker[AsyncSession],
+    catalog: dict[str, Connection],
+) -> tuple[Harness, FakeGoogle]:
+    google = FakeGoogle()
+    client = OAuthClientCredentials(
+        STATIC_CLIENT_ID,
+        STATIC_CLIENT_SECRET,
+        authentication=None,
+        pinned_choices={},
+    )
+    adapters = build_adapters(
+        catalog,
+        github_app=None,
+        # One client, by every entry that signs in through it, as
+        # `ConnectorApps.oauth_clients` hands them out.
+        oauth_clients={
+            slug: client
+            for slug, entry in catalog.items()
+            if app_owner(entry.definition) == "google-workspace"
+        },
+        http=google.client(),
+        registration=ClientRegistration(
+            session_factory=session_factory,
+            keyring=TEST_KEYRING,
+            public_url=PUBLIC,
+            server_name="switch.example.com",
+        ),
+    )
+    broker = ServiceBroker(
+        session_factory=session_factory,
+        keyring=TEST_KEYRING,
+        catalog=catalog,
+        adapters=adapters,
+        organization_apps=None,
+        disabled={},
+        store=STORE,
+        token_retention=timedelta(days=30),
+        workspace_services=WorkspaceServiceStore(),
+        workspace_gate=False,
+        public_url=PUBLIC,
+        allow_non_expiring_keys=False,
+    )
+    harness = build_harness(session_factory)
+    harness.gateway_app.state.service_broker = broker
+    harness.gateway_app.state.service_flows = ServiceFlows(
+        PUBLIC,
+        {},
+        SignInFlows(harness.session_factory, TEST_KEYRING),
+        "auto",
+        frozenset(),
+    )
+    harness.gateway_app.include_router(service_connections_router)
+    harness.gateway_app.include_router(service_flows_router)
+    return harness, google
+
+
+async def _start(
+    client: httpx.AsyncClient, user: User, service: str, body: dict[str, object]
+) -> httpx.Response:
+    return await client.post(
+        _flows(service),
+        json={
+            "port": PORT,
+            "state": secrets.token_urlsafe(32),
+            "completion_secret": secrets.token_urlsafe(32),
+            **body,
+        },
+        cookies=cookies_for(user),
+    )
+
+
+async def _connect(
+    google: FakeGoogle,
+    client: httpx.AsyncClient,
+    user: User,
+    service: str,
+    level: str | None,
+) -> dict[str, str]:
+    """Switch Console's side and the person's browser, through Core's
+    callback, to the connection: what the vendor's consent page was asked."""
+    state = secrets.token_urlsafe(32)
+    secret = secrets.token_urlsafe(32)
+    started = await client.post(
+        _flows(service),
+        json={
+            "port": PORT,
+            "state": state,
+            "completion_secret": secret,
+            **({} if level is None else {"level": level}),
+        },
+        cookies=cookies_for(user),
+    )
+    assert started.status_code == 200, started.text
+    left = await client.get(started.json()["url"].removeprefix(PUBLIC))
+    assert left.status_code == 307
+    cookie = {f"switch_service_{state}": left.cookies[f"switch_service_{state}"]}
+    assert left.headers["location"].startswith(GOOGLE_AUTHORIZE)
+    back = urlsplit(google.authorize(left.headers["location"]))
+    returned = await client.get(f"{back.path}?{back.query}", cookies=cookie)
+    assert returned.status_code == 303, returned.text
+    code = parse_qs(back.query)["code"][0]
+    completed = await client.post(
+        f"{_flows(service)}/{state}/complete",
+        json={"completion_secret": secret, "code": code},
+        cookies=cookies_for(user),
+    )
+    assert completed.status_code == 200, completed.text
+    return google.authorizations[-1]
+
+
+async def _connection(
+    session_factory: async_sessionmaker[AsyncSession], user_id: str, service: str
+) -> ServiceConnection:
+    async with session_factory() as session:
+        connection = await session.scalar(
+            select(ServiceConnection).where(
+                ServiceConnection.user_id == user_id,
+                ServiceConnection.service == service,
+            )
+        )
+    assert connection is not None
+    return connection
+
+
+class TestConnectingAProduct:
+    @pytest.mark.parametrize(
+        ("level", "scope"),
+        [("read", "documents.readonly"), ("write", "documents")],
+    )
+    async def test_it_asks_only_for_its_own_scope_at_the_level_picked(
+        self, session_factory, level, scope
+    ) -> None:
+        harness, google = _world(session_factory, SPLIT_CATALOG)
+        ada = await add_member(session_factory, "ada")
+        async with harness.client() as client:
+            asked = await _connect(google, client, ada, "google-docs", level)
+        assert asked["scope"].split() == [*IDENTITY, GOOGLE_SCOPE + scope]
+        assert "include_granted_scopes" not in asked
+        connection = await _connection(session_factory, ada.id, "google-docs")
+        assert connection.consent == level
+        assert set(connection.granted_scopes) == {
+            f"{GOOGLE_SCOPE}userinfo.email",
+            "openid",
+            GOOGLE_SCOPE + scope,
+        }
+
+    async def test_it_signs_in_through_google_workspaces_app_and_callback(
+        self, session_factory
+    ) -> None:
+        """One client the operator registered once: its redirect URI is the
+        one Google Workspace already had."""
+        harness, google = _world(session_factory, SPLIT_CATALOG)
+        ada = await add_member(session_factory, "ada")
+        async with harness.client() as client:
+            for service in PRODUCTS:
+                asked = await _connect(google, client, ada, service, None)
+                assert asked["client_id"] == STATIC_CLIENT_ID
+                assert asked["redirect_uri"] == CALLBACK
+        for service in PRODUCTS:
+            connection = await _connection(session_factory, ada.id, service)
+            assert connection.oauth_client_id == STATIC_CLIENT_ID
+
+    async def test_naming_no_level_connects_at_the_highest(
+        self, session_factory
+    ) -> None:
+        """A Console from before levels sends none."""
+        harness, google = _world(session_factory, SPLIT_CATALOG)
+        ada = await add_member(session_factory, "ada")
+        async with harness.client() as client:
+            asked = await _connect(google, client, ada, "google-sheets", None)
+        assert asked["scope"].split() == [*IDENTITY, f"{GOOGLE_SCOPE}spreadsheets"]
+        connection = await _connection(session_factory, ada.id, "google-sheets")
+        assert connection.consent == "write"
+
+    async def test_a_level_the_entry_does_not_offer_is_refused(
+        self, session_factory
+    ) -> None:
+        """drive.file reads and writes the same files: Drive offers one level
+        under it."""
+        catalog = with_access_profiles(SPLIT_CATALOG, {"google-drive": "drive-file"})
+        harness, _ = _world(session_factory, catalog)
+        ada = await add_member(session_factory, "ada")
+        async with harness.client() as client:
+            refused = await _start(client, ada, "google-drive", {"level": "read"})
+            listed = await client.get(
+                "/gateway/service-connections", cookies=cookies_for(ada)
+            )
+        assert refused.status_code == 409
+        assert refused.json()["detail"] == (
+            "Google Drive can't be connected for read access."
+        )
+        [drive] = [
+            e for e in listed.json()["connections"] if e["slug"] == "google-drive"
+        ]
+        assert drive["connect_levels"] == ["write"]
+
+
+class TestGoogleWorkspaceReplaced:
+    async def test_it_is_not_connected_anew(self, session_factory) -> None:
+        harness, _ = _world(session_factory, SPLIT_CATALOG)
+        ada = await add_member(session_factory, "ada")
+        async with harness.client() as client:
+            refused = await _start(client, ada, "google-workspace", {})
+        assert refused.status_code == 403
+        assert refused.json()["detail"] == (
+            "Google Workspace is replaced by Google Drive, Google Docs, Google "
+            "Sheets, Google Slides and Google Calendar. Connect those instead."
+        )
+
+    async def test_a_connection_made_before_keeps_working(
+        self, session_factory
+    ) -> None:
+        before, google = _world(session_factory, SERVER_CATALOG)
+        ada = await add_member(session_factory, "ada")
+        async with before.client() as client:
+            await _connect(google, client, ada, "google-workspace", None)
+        after, _ = _world(session_factory, SPLIT_CATALOG)
+        async with after.client() as client:
+            listed = await client.get(
+                "/gateway/service-connections", cookies=cookies_for(ada)
+            )
+        [workspace] = [
+            e for e in listed.json()["connections"] if e["slug"] == "google-workspace"
+        ]
+        assert workspace["status"] == "active"
+        assert workspace["replaced_by"] == PRODUCTS
+
+
+class TestTheFlag:
+    async def test_off_the_products_are_not_offered(self, session_factory) -> None:
+        harness, _ = _world(session_factory, SERVER_CATALOG)
+        ada = await add_member(session_factory, "ada")
+        async with harness.client() as client:
+            listed = await client.get(
+                "/gateway/service-connections", cookies=cookies_for(ada)
+            )
+            refused = await _start(client, ada, "google-docs", {"level": "read"})
+        slugs = {entry["slug"] for entry in listed.json()["connections"]}
+        assert not slugs & set(PRODUCTS)
+        [workspace] = [
+            e for e in listed.json()["connections"] if e["slug"] == "google-workspace"
+        ]
+        assert workspace["replaced_by"] == []
+        assert workspace["connect_levels"] == ["read", "write"]
+        assert refused.status_code == 404
+
+    async def test_on_each_product_offers_both_levels(self, session_factory) -> None:
+        harness, _ = _world(session_factory, SPLIT_CATALOG)
+        ada = await add_member(session_factory, "ada")
+        async with harness.client() as client:
+            listed = await client.get(
+                "/gateway/service-connections", cookies=cookies_for(ada)
+            )
+        offered = {entry["slug"]: entry for entry in listed.json()["connections"]}
+        for service in PRODUCTS:
+            assert offered[service]["connect_levels"] == ["read", "write"]
+            assert offered[service]["replaced_by"] == []

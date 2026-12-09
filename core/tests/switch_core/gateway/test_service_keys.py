@@ -74,13 +74,11 @@ def vendor() -> KeyVendor:
 
 @pytest.fixture
 def catalog(tmp_path: Path, monkeypatch) -> dict[str, Connection]:
-    """The shipped catalog and `example`, connected with a key. The gateway's
-    routes answer the catalog the server loaded at import."""
+    """The shipped catalog and `example`, connected with a key."""
     root = tmp_path / "catalog"
     shutil.copytree(CATALOG_ROOT, root)
     _write_example(root, API_KEY_ENTRY)
     loaded = load_catalog(root)
-    monkeypatch.setattr("switch_core.gateway.service_connections.CATALOG", loaded)
     return loaded
 
 

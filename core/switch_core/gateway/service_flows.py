@@ -48,9 +48,10 @@ from switch_core.connections.flows import (
     ServiceFlow,
     ServiceFlows,
     SignInRefusedError,
+    connect_level,
     get_service_flows,
 )
-from switch_core.connections.loader import ChoicesError
+from switch_core.connections.loader import AccessLevel, ChoicesError
 from switch_core.db.models import ServiceConnection, Tenant, User, require_tenant_id
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.user_store import UserStore
@@ -127,6 +128,9 @@ class StartFlow(BaseModel):
     # What the person picked before signing in, for an entry that asks
     # (`auth.oauth.choices`); a Console from before them sends none.
     choices: dict[str, str] | None = None
+    # The level to connect at (`connect_levels`); a Console from before
+    # levels sends none, and connects at the highest the entry offers.
+    level: AccessLevel | None = None
 
 
 class StartWebFlow(BaseModel):
@@ -138,6 +142,9 @@ class StartWebFlow(BaseModel):
     choices: dict[
         Annotated[str, Field(max_length=64)], Annotated[str, Field(max_length=256)]
     ] = Field(default_factory=dict, max_length=4)
+    # The level to connect at (`connect_levels`); a page from before levels
+    # sends none, and connects at the highest the entry offers.
+    level: AccessLevel | None = None
 
 
 class PastedAddress(BaseModel):
@@ -238,6 +245,7 @@ async def start_web(
     comes back to the connector's page with the flow's id."""
     try:
         await broker.require_workspace_enabled(session, service)
+        broker.require_connectable_anew(service)
         definition, adapter = await broker.sign_in(session, service)
     except ServiceError as error:
         return service_refusal(error)
@@ -259,6 +267,7 @@ async def start_web(
             user_id=user.id,
             owner_label=f"{user.name} ({user.email}) in {tenant.name}",
             choices=choices,
+            level=connect_level(definition, body.level),
         )
     except FlowError as error:
         raise HTTPException(409, str(error)) from None
@@ -279,6 +288,7 @@ async def start_paste(
     that address to `…/{id}/paste`. Needs no admin at the vendor."""
     try:
         await broker.require_workspace_enabled(session, service)
+        broker.require_connectable_anew(service)
         definition, adapter = await broker.sign_in(session, service)
     except ServiceError as error:
         return service_refusal(error)
@@ -296,6 +306,7 @@ async def start_paste(
             user_id=user.id,
             owner_label=f"{user.name} ({user.email}) in {tenant.name}",
             choices=choices,
+            level=connect_level(definition, body.level),
         )
     except FlowError as error:
         raise HTTPException(409, str(error)) from None
@@ -389,6 +400,7 @@ async def start(
     case the vendor refuses it."""
     try:
         await broker.require_workspace_enabled(session, service)
+        broker.require_connectable_anew(service)
         definition, adapter = await broker.sign_in(session, service)
     except ServiceError as error:
         return service_refusal(error)
@@ -409,6 +421,7 @@ async def start(
             completion_secret=body.completion_secret,
             owner_label=f"{user.name} ({user.email}) in {tenant.name}",
             choices=choices,
+            level=connect_level(definition, body.level),
         )
     except FlowError as error:
         raise HTTPException(409, str(error)) from None
@@ -494,7 +507,7 @@ async def authorize(
         secure=secure_cookie(flow.stored.redirect_uri),
         httponly=True,
         samesite="lax",
-        path=_cookie_path(service),
+        path=_cookie_path(flow.callback_service),
     )
     return response
 
@@ -517,7 +530,7 @@ async def callback(
     state = request.query_params.get("state", "")
     try:
         flow = await flows.flow(state)
-        if flow.service != service:
+        if flow.callback_service != service:
             raise FlowError(INTERRUPTED)
     except FlowError:
         return _page("Connections", LOST, 400)
@@ -555,7 +568,7 @@ def _returned(flow: ServiceFlow, target: str) -> Response:
     )
     response.delete_cookie(
         _cookie(flow.state),
-        path=_cookie_path(flow.service),
+        path=_cookie_path(flow.callback_service),
         secure=secure_cookie(flow.stored.redirect_uri),
         httponly=True,
         samesite="lax",

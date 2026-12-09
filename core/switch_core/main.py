@@ -124,7 +124,11 @@ from switch_core.connections.app_credentials import ConnectorApps
 from switch_core.connections.app_signals import ConnectorAppSignals
 from switch_core.connections.broker import ServiceBroker
 from switch_core.connections.github_move import move_github_connections
-from switch_core.connections.loader import CATALOG, with_access_profiles
+from switch_core.connections.loader import (
+    CATALOG,
+    offered_catalog,
+    with_access_profiles,
+)
 from switch_core.connections.maintenance import (
     maintenance_loop as service_token_maintenance_loop,
 )
@@ -2672,9 +2676,13 @@ def build_connector_apps(
     registration: ClientRegistration,
 ) -> ConnectorApps:
     """Each connector's app, over the catalog as this server offers it: an
-    entry may reach less here (`SERVICE_ACCESS_PROFILES`). Not yet loaded."""
+    entry may reach less here (`SERVICE_ACCESS_PROFILES`), and one behind a
+    feature flag that is off is left out. Not yet loaded."""
     return ConnectorApps(
-        catalog=with_access_profiles(CATALOG, config.service_access_profiles),
+        catalog=offered_catalog(
+            with_access_profiles(CATALOG, config.service_access_profiles),
+            config.feature_flags,
+        ),
         config=config,
         environ=os.environ,
         session_factory=session_factory,
@@ -2724,7 +2732,13 @@ def build_service_broker(
             registration=registration,
         ),
         organization_apps=organization_apps,
-        disabled=config.disabled_services,
+        # A service whose feature flag is off may still be switched off here:
+        # one the catalog lacks altogether is still refused.
+        disabled={
+            slug: reason
+            for slug, reason in config.disabled_services.items()
+            if slug in catalog or slug not in CATALOG
+        },
         store=ServiceConnectionStore(),
         token_retention=timedelta(days=config.service_token_retention_days),
         workspace_services=WorkspaceServiceStore(),

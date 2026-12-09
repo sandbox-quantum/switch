@@ -34,15 +34,19 @@ from switch_core.connections.broker import (
     effective_tools,
     get_service_broker,
 )
-from switch_core.connections.flows import ServiceFlows, get_service_flows
+from switch_core.connections.flows import (
+    ServiceFlows,
+    connect_levels,
+    get_service_flows,
+)
 from switch_core.connections.loader import (
-    CATALOG,
     AccessLevel,
     ApiKeyField,
     ConnectionDefinition,
     ConnectionMethod,
     PasteMethod,
     PasteMethodName,
+    app_owner,
 )
 from switch_core.connections.oauth_clients import core_callback
 from switch_core.db.models import (
@@ -93,7 +97,7 @@ async def _owned_agent(session: AsyncSession, agent_id: str, user: User) -> Agen
 async def _grant_view(
     session: AsyncSession, broker: ServiceBroker, agent: Agent, grant: ServiceGrant
 ) -> dict:
-    entry = CATALOG.get(grant.service)
+    entry = broker.catalog.get(grant.service)
     access: AccessLevel = "write" if grant.access == "write" else "read"
     connection = await STORE.get_connection(session, grant.owner_id, grant.service)
     return {
@@ -162,7 +166,7 @@ async def list_service_connections(
     }
     switches = await broker.workspace_switches(session)
     entries = []
-    for entry in CATALOG.values():
+    for entry in broker.catalog.values():
         definition = entry.definition
         connection = connections.get(definition.slug)
         standing = await broker.standing(session, definition.slug)
@@ -290,6 +294,13 @@ async def list_service_connections(
                 # where it returns only to Switch Console's listener, and for
                 # a key.
                 "web_sign_in": web_sign_in,
+                # The levels a person may connect at, lowest first, for a
+                # client to offer before signing in; the sign-in asks for the
+                # highest where none is named.
+                "connect_levels": connect_levels(definition),
+                # The entries that replace this one: it is not connected
+                # anew, and its connections keep working until moved.
+                "replaced_by": list(definition.replaced_by),
                 # What the vendor's admin must allow before a web sign-in can
                 # come back here, with this server's callback to allow; null
                 # where the vendor needs nothing, or the web can't sign in.
@@ -389,7 +400,7 @@ async def list_service_agents(
 ) -> list[dict[str, Any]]:
     """The person's own agents in this workspace, each with its grant on
     `service` if it has one, and whether others can address it."""
-    _enabled_entry(service)
+    _enabled_entry(broker, service)
     agents = list(
         await session.scalars(
             select(Agent)
@@ -442,15 +453,15 @@ async def get_tool_levels(
     """What each level of the person's connection to `service` offers, where
     the vendor's own tool labels decide: `read`, the tools it marks
     read-only; `write`, the rest; `never`, those no grant is offered."""
-    _enabled_entry(service)
+    _enabled_entry(broker, service)
     try:
         return await broker.tool_levels(session, owner_id=user.id, service=service)
     except ServiceError as error:
         return service_refusal(error)
 
 
-def _enabled_entry(service: str) -> None:
-    entry = CATALOG.get(service)
+def _enabled_entry(broker: ServiceBroker, service: str) -> None:
+    entry = broker.catalog.get(service)
     if entry is None or not entry.definition.enabled:
         raise HTTPException(status_code=404, detail=f"No service named {service!r}.")
 
@@ -465,7 +476,7 @@ async def service_in_workspace(
     """Who in this workspace uses `service`, for its admins: everyone
     connected, with how many of their agents are granted it, and every agent
     granted it, whoever owns it."""
-    _enabled_entry(service)
+    _enabled_entry(broker, service)
     tenant_id = require_tenant_id()
     standing = await broker.standing(session, service)
     granted = {
@@ -584,7 +595,7 @@ def web_allow_list(
         "admin": oauth.allow_list.admin,
         "steps": oauth.allow_list.steps,
         "docs": oauth.allow_list.docs,
-        "callback_url": core_callback(flows.public_url, definition.slug),
+        "callback_url": core_callback(flows.public_url, app_owner(definition)),
     }
 
 
@@ -639,11 +650,12 @@ async def connect_with_key(
     """
     try:
         await broker.require_workspace_enabled(session, service)
+        broker.require_connectable_anew(service)
         await session.commit()
         checked = await broker.check_key(service, body.fields)
     except ServiceError as error:
         return service_refusal(error)
-    name = CATALOG[service].definition.name
+    name = broker.catalog[service].definition.name
     linked = await _link_pasted(
         session,
         broker,
@@ -692,6 +704,7 @@ async def connect_with_paste(
     """
     try:
         await broker.require_workspace_enabled(session, service)
+        broker.require_connectable_anew(service)
         checked = await broker.check_paste(
             session, service, body.method, body.fields, body.choices
         )
@@ -704,7 +717,7 @@ async def connect_with_paste(
         service,
         checked,
         method=body.method,
-        taken=f"This {CATALOG[service].definition.name} account",
+        taken=f"This {broker.catalog[service].definition.name} account",
     )
     if isinstance(linked, JSONResponse):
         return linked

@@ -8,6 +8,15 @@ links:
   documentation: https://developers.google.com/workspace
   support: https://support.google.com/a
   privacy: https://policies.google.com/privacy
+# Where google_split_connectors is on, each product is its own connector,
+# signing in through this entry's app; this one is then no longer connected
+# anew. With the flag off the five are not offered, and neither is this.
+replaced_by:
+  - google-drive
+  - google-docs
+  - google-sheets
+  - google-slides
+  - google-calendar
 adapter: oauth
 auth:
   type: oauth

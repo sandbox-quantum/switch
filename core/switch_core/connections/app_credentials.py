@@ -63,6 +63,7 @@ from switch_core.connections.loader import (
     Connection,
     ConnectionDefinition,
     RedirectMode,
+    app_owner,
 )
 from switch_core.connections.registry import (
     ClientRegistration,
@@ -196,11 +197,13 @@ class AppSpec:
 
 
 def app_specs(catalog: Mapping[str, Connection]) -> dict[str, AppSpec]:
+    """The apps the operator sets up, by the entry that owns each: an entry
+    that signs in through another's app (`shares_app`) has none of its own."""
     specs = {}
     for slug, entry in catalog.items():
         definition = entry.definition
         kind = app_kind(definition)
-        if not definition.enabled or kind is None:
+        if not definition.enabled or kind is None or app_owner(definition) != slug:
             continue
         variables: tuple[str, ...]
         if kind == "github_app":
@@ -485,16 +488,18 @@ class ConnectorApps:
     async def apply(
         self, service: str, *, broker: ServiceBroker, state: State
     ) -> EffectiveCredentials:
-        """Resolve `service`'s app again and put it to work at once."""
+        """Resolve `service`'s app again and put it to work at once, for it
+        and every entry that signs in through it."""
         effective = await self.reload(service)
-        broker.replace_adapter(
-            service,
-            self.build(
-                service,
-                github_app=effective.github_app,
-                oauth_client=effective.oauth_client,
-            ),
-        )
+        for user in self.users(service):
+            broker.replace_adapter(
+                user,
+                self.build(
+                    user,
+                    github_app=effective.github_app,
+                    oauth_client=effective.oauth_client,
+                ),
+            )
         if effective.spec.kind == "github_app":
             install_github_app(state, effective.github_app)
         return effective
@@ -516,7 +521,21 @@ class ConnectorApps:
             registration=self._registration,
         )
 
+    def users(self, service: str) -> list[str]:
+        """The entries that sign in through `service`'s app: it, and those
+        that share it."""
+        return [
+            slug
+            for slug, entry in self._catalog.items()
+            if app_owner(entry.definition) == service
+        ]
+
     def effective(self, service: str) -> EffectiveCredentials:
+        """The app `service` signs in through: its own, or the one it
+        shares."""
+        entry = self._catalog.get(service)
+        if entry is not None:
+            service = app_owner(entry.definition)
         effective = self._effective.get(service)
         if effective is None:
             raise KeyError(f"{service} has no connector app, or apps are not loaded.")
@@ -529,10 +548,12 @@ class ConnectorApps:
         return None
 
     def oauth_clients(self) -> dict[str, OAuthClientCredentials]:
+        """Each static client, by every entry that signs in through it."""
         return {
-            service: client
+            user: client
             for service in self.specs
             if (client := self.effective(service).oauth_client) is not None
+            for user in self.users(service)
         }
 
     def _configuration(self, spec: AppSpec) -> _Configured | None:

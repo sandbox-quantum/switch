@@ -61,6 +61,7 @@ from switch_core.connections.loader import (
     AccessLevel,
     ConnectionDefinition,
     RedirectMode,
+    app_owner,
 )
 from switch_core.connections.oauth_clients import (
     core_callback,
@@ -109,6 +110,38 @@ NOT_THIS_SIGN_IN = (
     "This address is from a sign-in you didn't start here. Paste the one "
     "from the sign-in you just opened."
 )
+
+
+def connect_levels(definition: ConnectionDefinition) -> list[AccessLevel]:
+    """The levels a person may connect `definition` at: each one it names,
+    lowest first. Unscoped access is write alone: no scope can narrow it."""
+    access = definition.access
+    if access is None:
+        return []
+    if access.unscoped:
+        return ["write"]
+    levels: list[AccessLevel] = []
+    if access.read is not None:
+        levels.append("read")
+    if access.write is not None:
+        levels.append("write")
+    return levels
+
+
+def connect_level(
+    definition: ConnectionDefinition, asked: AccessLevel | None
+) -> AccessLevel:
+    """The level a sign-in asks for: `asked`, or, where the person named
+    none (a Console or page from before levels), the highest the entry
+    offers, which grants may then use up to."""
+    levels = connect_levels(definition)
+    if not levels:
+        raise FlowError(f"{definition.name} names no access level to connect at.")
+    if asked is None:
+        return levels[-1]
+    if asked not in levels:
+        raise FlowError(f"{definition.name} can't be connected for {asked} access.")
+    return asked
 
 
 def client_changed(name: str) -> str:
@@ -183,6 +216,13 @@ class ServiceFlow:
         """Core's callback the vendor sends the browser back to, in core
         mode, which the vendor may refuse until its admin allow-lists it."""
         return self.stored.redirect_uri if self.mode == "core" else None
+
+    @property
+    def callback_service(self) -> str:
+        """The entry whose callback the sign-in comes back to: the one whose
+        app it signs in through. A flow started before flows kept it went
+        through its own entry's."""
+        return str(self.stored.details.get("callback_service", self.service))
 
     @property
     def status(self) -> str:
@@ -323,9 +363,10 @@ class ServiceFlows:
         completion_secret: str,
         owner_label: str,
         choices: dict[str, str],
+        level: AccessLevel,
     ) -> ServiceFlow:
-        """Start a sign-in with `choices`, already checked against the
-        entry's (`OAuthClient.checked_choices`)."""
+        """Start a sign-in at `level` (`connect_level`) with `choices`,
+        already checked against the entry's (`OAuthClient.checked_choices`)."""
         mode = self.mode(definition)
         if mode is None:
             raise FlowError(
@@ -350,6 +391,7 @@ class ServiceFlows:
             completion_secret=completion_secret,
             owner_label=owner_label,
             choices=choices,
+            level=level,
             marks={},
         )
 
@@ -361,8 +403,10 @@ class ServiceFlows:
         user_id: str,
         owner_label: str,
         choices: dict[str, str],
+        level: AccessLevel,
     ) -> ServiceFlow:
-        """A flow the gateway starts, which finishes at Core's callback, with
+        """A flow the gateway starts, which finishes at Core's callback, at
+        `level` (`connect_level`) and with
         `choices` already checked against the entry's
         (`OAuthClient.checked_choices`)."""
         if not self.web_ready(definition):
@@ -380,6 +424,7 @@ class ServiceFlows:
             completion_secret=secrets.token_urlsafe(32),
             owner_label=owner_label,
             choices=choices,
+            level=level,
             marks=RETURNS_TO_WEB,
         )
 
@@ -391,8 +436,10 @@ class ServiceFlows:
         user_id: str,
         owner_label: str,
         choices: dict[str, str],
+        level: AccessLevel,
     ) -> ServiceFlow:
-        """A flow the gateway starts that comes back to the loopback address,
+        """A flow the gateway starts, at `level` (`connect_level`), that comes
+        back to the loopback address,
         which a vendor takes without its admin's approval. Nothing listens
         there: the person copies the address the browser lands on and pastes
         it back (`finish_paste`). Only for an entry that offers it
@@ -416,6 +463,7 @@ class ServiceFlows:
             completion_secret=secrets.token_urlsafe(32),
             owner_label=owner_label,
             choices=choices,
+            level=level,
             marks=RETURNS_BY_PASTE,
         )
 
@@ -505,15 +553,14 @@ class ServiceFlows:
         completion_secret: str,
         owner_label: str,
         choices: dict[str, str],
+        level: AccessLevel,
         marks: dict[str, str],
     ) -> ServiceFlow:
         access = definition.access
         assert access is not None
-        # Connecting asks for everything a grant may need: write where the
-        # service has it. The grant is then on or off.
-        consent: AccessLevel = "write" if access.write is not None else "read"
-        level = access.write or access.read
-        assert level is not None and level.scopes is not None
+        consent = connect_level(definition, level)
+        asked = access.write if consent == "write" else access.read
+        assert asked is not None and asked.scopes is not None
         try:
             stored = await self._flows.start(
                 kind=KIND,
@@ -526,20 +573,21 @@ class ServiceFlows:
                 redirect_uri=(
                     loopback_redirect(port)
                     if mode == "loopback"
-                    else core_callback(self._public_url or "", definition.slug)
+                    else core_callback(self._public_url or "", app_owner(definition))
                 ),
                 owner_label=owner_label,
                 details={
                     "name": definition.name,
+                    "callback_service": app_owner(definition),
                     "unscoped": access.unscoped,
                     "consent": consent,
-                    "scopes": list(level.scopes),
+                    "scopes": list(asked.scopes),
                     # None where the entry offers no read level: a sign-in
                     # short of the write scopes is then refused.
                     "read_scopes": (
                         None if access.read is None else access.read.answered_scopes
                     ),
-                    "write_scopes": level.answered_scopes if consent == "write" else [],
+                    "write_scopes": asked.answered_scopes if consent == "write" else [],
                     "consent_markers": (
                         None
                         if access.consent is None

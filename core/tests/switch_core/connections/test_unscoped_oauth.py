@@ -85,6 +85,7 @@ async def test_unscoped_sign_in_records_explicit_consent_without_invented_scopes
         completion_secret="example-completion",
         owner_label="Example owner",
         choices={},
+        level="write",
     )
     details = repository.start.call_args.kwargs["details"]
     assert details["unscoped"] is True

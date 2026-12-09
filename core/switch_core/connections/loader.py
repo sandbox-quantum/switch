@@ -40,6 +40,8 @@ from urllib.parse import urlsplit
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
+from switch_core.feature_flags import KNOWN_FEATURE_FLAGS
+
 logger = logging.getLogger(__name__)
 
 CATALOG_ROOT = Path(__file__).parent / "catalog"
@@ -338,9 +340,14 @@ class OAuthClient(BaseModel):
     choices: list[ApiKeyField] = Field(default_factory=list, max_length=4)
     allow_list: AllowList | None = None
     manual_sign_in: bool = False
+    # Another entry whose app this one signs in through: one client the
+    # operator registers once, for several products of one vendor.
+    shares_app: str | None = Field(default=None, pattern=SLUG_PATTERN)
 
     @model_validator(mode="after")
     def _consistent(self) -> "OAuthClient":
+        if self.shares_app is not None and self.registration != "static":
+            raise ValueError("shares_app is for a static client")
         if self.allow_list is not None and "core" not in self.redirect:
             raise ValueError("allow_list is for an entry that lists core")
         if self.manual_sign_in and "loopback" not in self.redirect:
@@ -1188,6 +1195,14 @@ class ConnectionDefinition(BaseModel):
         Annotated[str, Field(pattern=SLUG_PATTERN)], AccessProfile
     ] = Field(default_factory=dict)
     tools: ConnectionTools | None = None
+    # The feature flag (`switch_core.feature_flags`) the entry is offered
+    # under: with it off, the server leaves the entry out (`offered_catalog`).
+    flag: str | None = None
+    # The entries that take this one's place: it is no longer connected anew,
+    # and its connections keep working until their owners move.
+    replaced_by: list[Annotated[str, Field(pattern=SLUG_PATTERN)]] = Field(
+        default_factory=list
+    )
 
     @model_validator(mode="after")
     def _enabled_is_complete(self) -> "ConnectionDefinition":
@@ -1250,6 +1265,15 @@ class ConnectionDefinition(BaseModel):
                 "a pasted credential is checked with a GET of the identity url: "
                 "an entry with paste methods reads its identity from a url"
             )
+        if self.flag is not None and self.flag not in KNOWN_FEATURE_FLAGS:
+            raise ValueError(f"flag names an unknown feature flag: {self.flag}")
+        if self.replaced_by:
+            if not self.enabled:
+                raise ValueError("only an enabled entry is replaced")
+            if len(set(self.replaced_by)) != len(self.replaced_by):
+                raise ValueError("replaced_by names an entry twice")
+            if self.slug in self.replaced_by:
+                raise ValueError("an entry does not replace itself")
         return self
 
     def _check_access_profiles(self) -> None:
@@ -1273,12 +1297,16 @@ class ConnectionDefinition(BaseModel):
         for name, profile in self.access_profiles.items():
             if profile.access.unscoped:
                 raise ValueError(f"access profile {name} cannot be unscoped")
-            # A grant keeps its level when the server changes profile.
-            if (profile.access.read is None) != (self.access.read is None) or (
-                profile.access.write is None
-            ) != (self.access.write is None):
+            # A grant keeps its level when the server changes profile. A
+            # profile whose scopes cannot make a sign-in read-only (Google's
+            # drive.file) names the write level alone, and a read connection
+            # is then asked to connect again.
+            if (profile.access.write is None) != (self.access.write is None) or (
+                profile.access.read is not None and self.access.read is None
+            ):
                 raise ValueError(
-                    f"access profile {name} must name the levels the entry does"
+                    f"access profile {name} must name the entry's write level, "
+                    "and no level the entry lacks"
                 )
             if any(
                 level is not None and level.scopes is None
@@ -1782,7 +1810,113 @@ def load_catalog(root: Path) -> dict[str, Connection]:
     if not catalog:
         raise CatalogError("The connection catalog is empty.")
     _check_server_names(catalog)
+    _check_shared_apps(catalog)
+    _check_replacements(catalog)
     return catalog
+
+
+def _check_shared_apps(catalog: dict[str, Connection]) -> None:
+    """An entry that signs in through another's app (`shares_app`) asks the
+    same endpoints with the same client, and comes back to the same callback,
+    so the operator registers and saves one app for both."""
+    for slug, entry in catalog.items():
+        oauth = entry.definition.auth.oauth
+        if oauth is None or oauth.shares_app is None:
+            continue
+        owner = catalog.get(oauth.shares_app)
+        owner_oauth = None if owner is None else owner.definition.auth.oauth
+        if owner is None or owner_oauth is None:
+            raise CatalogError(
+                f"Connection {slug} shares the app of {oauth.shares_app}, which "
+                "is not an OAuth entry in the catalog."
+            )
+        if owner_oauth.shares_app is not None:
+            raise CatalogError(
+                f"Connection {slug} shares the app of {oauth.shares_app}, which "
+                "shares another's: name that one."
+            )
+        if not entry.definition.enabled or not owner.definition.enabled:
+            raise CatalogError(
+                f"Connection {slug} and the entry whose app it shares are enabled."
+            )
+        if owner.definition.flag not in (None, entry.definition.flag):
+            raise CatalogError(
+                f"Connection {slug} shares the app of {oauth.shares_app}, which "
+                "is offered under another feature flag."
+            )
+        differs = [
+            name
+            for name in (
+                "registration",
+                "client_settings",
+                "redirect",
+                "authorization_url",
+                "token_url",
+                "revocation_url",
+                "revocation_ends_grant",
+                "revocation_ends_tokens",
+                "choices",
+            )
+            if getattr(oauth, name) != getattr(owner_oauth, name)
+        ]
+        if differs:
+            raise CatalogError(
+                f"Connection {slug} shares the app of {oauth.shares_app} but "
+                f"differs from it in {', '.join(differs)}."
+            )
+
+
+def _check_replacements(catalog: dict[str, Connection]) -> None:
+    """The entries that replace another can be connected in its place."""
+    for slug, entry in catalog.items():
+        for replacement in entry.definition.replaced_by:
+            other = catalog.get(replacement)
+            if other is None or not other.definition.enabled:
+                raise CatalogError(
+                    f"Connection {slug} is replaced by {replacement}, which is "
+                    "not an enabled entry in the catalog."
+                )
+            if other.definition.replaced_by:
+                raise CatalogError(
+                    f"Connection {slug} is replaced by {replacement}, which is "
+                    "replaced in turn."
+                )
+
+
+def app_owner(definition: ConnectionDefinition) -> str:
+    """The entry whose app `definition` signs in through: the one it shares
+    (`shares_app`), else its own. Saved apps, organizations' apps and the
+    sign-in callback are kept under that entry's slug."""
+    oauth = definition.auth.oauth
+    if oauth is not None and oauth.shares_app is not None:
+        return oauth.shares_app
+    return definition.slug
+
+
+def offered_catalog(
+    catalog: dict[str, Connection], feature_flags: Mapping[str, bool]
+) -> dict[str, Connection]:
+    """`catalog` without the entries whose feature flag is off. An entry
+    left in is replaced only by entries that are offered too."""
+    offered = {
+        slug: entry
+        for slug, entry in catalog.items()
+        if entry.definition.flag is None or feature_flags[entry.definition.flag]
+    }
+    for slug, entry in offered.items():
+        replaced_by = [
+            replacement
+            for replacement in entry.definition.replaced_by
+            if replacement in offered
+        ]
+        if replaced_by != entry.definition.replaced_by:
+            offered[slug] = Connection(
+                definition=entry.definition.model_copy(
+                    update={"replaced_by": replaced_by}
+                ),
+                skill_files=entry.skill_files,
+            )
+    return offered
 
 
 def apps_in_review(catalog: dict[str, Connection], named: list[str]) -> frozenset[str]:

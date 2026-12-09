@@ -36,7 +36,6 @@ from switch_core.connections.adapters.github_placement import (
     grant_state,
     missing_repositories,
 )
-from switch_core.connections.loader import CATALOG
 from switch_core.db.models import (
     Agent,
     MessagingInstall,
@@ -478,7 +477,7 @@ async def _services(
         return []
     names = {agent.id: agent.display_name or agent.name for agent in agents}
     entries = []
-    for entry in CATALOG.values():
+    for entry in broker.catalog.values():
         definition = entry.definition
         if not definition.enabled:
             continue

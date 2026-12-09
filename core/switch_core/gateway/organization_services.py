@@ -39,7 +39,6 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.connections.broker import ServiceBroker, get_service_broker
-from switch_core.connections.loader import CATALOG
 from switch_core.db.audit import (
     OrganizationAuditAction,
     record_organization_audit_event,
@@ -83,14 +82,16 @@ SETTINGS = OrganizationServiceStore()
 WORKSPACES = WorkspaceServiceStore()
 
 
-def _services() -> list[str]:
+def _services(broker: ServiceBroker) -> list[str]:
     return [
-        entry.definition.slug for entry in CATALOG.values() if entry.definition.enabled
+        entry.definition.slug
+        for entry in broker.catalog.values()
+        if entry.definition.enabled
     ]
 
 
-def _definition_name(service: str) -> str:
-    entry = CATALOG.get(service)
+def _definition_name(broker: ServiceBroker, service: str) -> str:
+    entry = broker.catalog.get(service)
     if entry is None or not entry.definition.enabled:
         raise HTTPException(status_code=404, detail=f"No service named {service!r}.")
     return entry.definition.name
@@ -133,7 +134,7 @@ async def _reach(
     A workspace's rows are readable only bound to it, so each is read on its
     own short session, a few at a time, after the request's has let its
     connection go."""
-    services = _services()
+    services = _services(broker)
 
     async def visit(
         workspace: Tenant,
@@ -233,7 +234,7 @@ async def _withdraw(
     ]
     if failed:
         warnings.append(
-            f"Switch couldn't withdraw {_definition_name(service)} in "
+            f"Switch couldn't withdraw {_definition_name(broker, service)} in "
             f"{', '.join(failed)} yet. It finishes within five minutes; until "
             "then, access already given to agents there may keep working."
         )
@@ -331,7 +332,7 @@ async def list_organization_services(
         {service: _setting_of(row) for service, row in settings.items()},
     )
     services = []
-    for entry in CATALOG.values():
+    for entry in broker.catalog.values():
         definition = entry.definition
         if not definition.enabled:
             continue
@@ -385,7 +386,7 @@ async def set_organization_service(
     """Set `service` on or off for the organization's workspaces, locked or
     not. Where that leaves it off, what was issued for it is withdrawn."""
     organization_id = await _admin_of(session, user_store, organization_store, user)
-    _definition_name(service)
+    _definition_name(broker, service)
     row = (await SETTINGS.list_settings(session, organization_id)).get(service)
     previous = None if row is None else _setting_of(row)
     setting = OrganizationSetting(enabled=body.enabled, locked=body.locked)
@@ -418,7 +419,7 @@ async def clear_organization_service(
     its own switch, or its default. Where that leaves it off, what was issued
     for it is withdrawn."""
     organization_id = await _admin_of(session, user_store, organization_store, user)
-    name = _definition_name(service)
+    name = _definition_name(broker, service)
     row = (await SETTINGS.list_settings(session, organization_id)).get(service)
     if row is None:
         raise HTTPException(

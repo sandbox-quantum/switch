@@ -25,7 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from switch_core.bridges.agent.api.service_routes import router as service_router
 from switch_core.connections.broker import ServiceBroker
 from switch_core.connections.flows import ServiceFlows
-from switch_core.connections.loader import CATALOG
+from switch_core.connections.loader import CATALOG, offered_catalog
 from switch_core.connections.sign_in_flows import SignInFlows
 from switch_core.db.models import (
     TENANT_ZERO_ID,
@@ -39,6 +39,7 @@ from switch_core.db.models import (
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.service_connection_store import ServiceConnectionStore
 from switch_core.db.stores.workspace_service_store import WorkspaceServiceStore
+from switch_core.feature_flags import KNOWN_FEATURE_FLAGS
 from switch_core.gateway.service_connections import (
     router as service_connections_router,
 )
@@ -60,6 +61,9 @@ from tests.switch_core.management.harness import (
 STORE = ServiceConnectionStore()
 RESOURCES = {"installation_id": 7, "repository_ids": [70, 71]}
 
+# The catalog as a server with no feature flag on offers it.
+SERVER_CATALOG = offered_catalog(CATALOG, dict.fromkeys(KNOWN_FEATURE_FLAGS, False))
+
 
 def build_service_harness(
     session_factory: async_sessionmaker[AsyncSession],
@@ -71,7 +75,7 @@ def build_service_harness(
     broker = ServiceBroker(
         session_factory=session_factory,
         keyring=TEST_KEYRING,
-        catalog=CATALOG,
+        catalog=SERVER_CATALOG,
         adapters={"github": vendor},
         organization_apps=None,
         disabled={},

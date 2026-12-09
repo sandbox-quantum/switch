@@ -1,0 +1,104 @@
+slug: google-sheets
+name: Google Sheets
+category: Productivity
+description: Read and edit Google Sheets, as you.
+enabled: true
+publisher: Google
+links:
+  documentation: https://developers.google.com/workspace/sheets
+  support: https://support.google.com/docs
+  privacy: https://policies.google.com/privacy
+# One of Google's products as its own connector, in place of Google Workspace.
+flag: google_split_connectors
+adapter: oauth
+auth:
+  type: oauth
+  # Google's refresh tokens survive their use.
+  refresh: reusable
+  oauth:
+    # Signs in through Google Workspace's app: one Google client, registered
+    # and saved once, called back at Google Workspace's callback. Each
+    # product's sign-in asks only for its own scopes and gets a token of its
+    # own, since include_granted_scopes is not asked for.
+    shares_app: google-workspace
+    registration: static
+    client_settings: GOOGLE_WORKSPACE
+    redirect: [core]
+    # Google refuses a made-up code before it compares the redirect URI, so a
+    # client missing Switch's passes the check and fails the first sign-in.
+    unchecked: >-
+      Switch can't check the redirect URI. Connect once to confirm.
+    authorization_url: https://accounts.google.com/o/oauth2/v2/auth
+    token_url: https://oauth2.googleapis.com/token
+    revocation_url: https://oauth2.googleapis.com/revoke
+    # Google revokes the account's whole grant to the client's project, not
+    # one token: every product connected for the same account through it.
+    revocation_ends_grant: true
+    revocation_ends_tokens: true
+    # Offline access for a refresh token, consent so a later sign-in gets one
+    # again, and the account chooser first.
+    prompt: consent select_account
+    authorization_params: { access_type: offline }
+  identity:
+    url: https://openidconnect.googleapis.com/v1/userinfo
+    account_id: sub
+    label: email
+# Google's access tokens lived 3,599 s when measured.
+token: { kind: pass_through, max_lifetime: 3600 }
+cli:
+  name: google-sheets
+  binary: gws
+  token_env: GOOGLE_WORKSPACE_CLI_TOKEN
+  config_env: GOOGLE_WORKSPACE_CLI_CONFIG_DIR
+  # The first argument: this product's service, or `schema`, which reads
+  # Google's public API descriptions.
+  allow: [sheets, schema]
+  # --api-version picks another API version; --sanitize sends answers to
+  # another Google service.
+  deny: [auth, gmail, admin, chat, --api-version, --sanitize]
+  path_flags: { --upload: read, --output: write, -o: write }
+  path_args: []
+  output_cap_bytes: 65536
+  timeout_s: 120
+  # A refused token ends gws with its API error, 1, and Google's 401.
+  token_refused: { exit_code: 1, json_path: error.code, value: 401 }
+  # The same build as every entry that runs gws (test_loader checks).
+  release:
+    version: 0.22.5
+    targets:
+      darwin-arm64:
+        url: https://github.com/googleworkspace/cli/releases/download/v0.22.5/google-workspace-cli-aarch64-apple-darwin.tar.gz
+        sha256: 1d2a9ffd5bc9b2c2c4b48630daf082fad13d9e57d741988a2c248eed562f7dac
+        path: gws
+      darwin-x64:
+        url: https://github.com/googleworkspace/cli/releases/download/v0.22.5/google-workspace-cli-x86_64-apple-darwin.tar.gz
+        sha256: 51f9bd731404d4bba26c36e2e30dd68c56dccd1f834c01252cb0b14d6a6544b2
+        path: gws
+      # The musl builds, which run on glibc and musl systems alike.
+      linux-arm64:
+        url: https://github.com/googleworkspace/cli/releases/download/v0.22.5/google-workspace-cli-aarch64-unknown-linux-musl.tar.gz
+        sha256: e700fe63524932b10ec2130b47ece90aa850e66005fe52ccfc4cf8767bf9919a
+        path: gws
+      linux-x64:
+        url: https://github.com/googleworkspace/cli/releases/download/v0.22.5/google-workspace-cli-x86_64-unknown-linux-musl.tar.gz
+        sha256: 4db473dde4b1ab872e4ff35d769b0d4af1f1a6441a605e79d5cf8ada9c87e920
+        path: gws
+      win32-x64:
+        url: https://github.com/googleworkspace/cli/releases/download/v0.22.5/google-workspace-cli-x86_64-pc-windows-msvc.zip
+        sha256: 407705d695dc83d48b1c5f50d71b5aa64095bf6f17d5b439b2e9a373bbe67ec2
+        path: gws.exe
+access:
+  # Both levels read the account's id and address. Read and write asks for
+  # the product's write scope alone, which reads too, so Google's consent page
+  # lists one line for it.
+  read:
+    scopes:
+      - openid
+      - https://www.googleapis.com/auth/userinfo.email
+      - https://www.googleapis.com/auth/spreadsheets.readonly
+  write:
+    scopes:
+      - openid
+      - https://www.googleapis.com/auth/userinfo.email
+      - https://www.googleapis.com/auth/spreadsheets
+tools: { mode: pass_through }

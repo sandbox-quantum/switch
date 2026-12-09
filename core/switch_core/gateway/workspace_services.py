@@ -34,7 +34,6 @@ from switch_core.connections.broker import (
     get_service_broker,
     organization_locked,
 )
-from switch_core.connections.loader import CATALOG
 from switch_core.db.audit import AuditAction, record_audit_event
 from switch_core.db.models import (
     Organization,
@@ -113,7 +112,7 @@ async def list_workspace_services(
     above = await STORE.organization_settings(session) if organizations else {}
     switches = await STORE.switches(
         session,
-        [entry.definition.slug for entry in CATALOG.values()],
+        [entry.definition.slug for entry in broker.catalog.values()],
         organizations=organizations,
     )
     authors = {setting.updated_by for setting in settings.values()} | {
@@ -148,7 +147,7 @@ async def list_workspace_services(
         )
         granted = await _counts(session, ServiceGrant.agent_id, ServiceGrant)
     services = []
-    for entry in CATALOG.values():
+    for entry in broker.catalog.values():
         definition = entry.definition
         if not definition.enabled:
             continue
@@ -243,7 +242,7 @@ async def set_workspace_service(
     could not be revoked yet, which the periodic tick keeps trying, and until
     when those no vendor can revoke alone stay valid.
     """
-    entry = CATALOG.get(service)
+    entry = broker.catalog.get(service)
     if entry is None or not entry.definition.enabled:
         raise HTTPException(status_code=404, detail=f"No service named {service!r}.")
     if organizations:
@@ -293,7 +292,7 @@ async def clear_workspace_service(
     off, what was issued for it is withdrawn, as switching it off does.
     Refused while the organization has it locked, as switching it is: the
     workspace's own choice is what applies once it unlocks."""
-    entry = CATALOG.get(service)
+    entry = broker.catalog.get(service)
     if entry is None or not entry.definition.enabled:
         raise HTTPException(status_code=404, detail=f"No service named {service!r}.")
     none_here = HTTPException(

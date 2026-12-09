@@ -15,12 +15,15 @@ from switch_core.connections.loader import (
     ChoicesError,
     ConnectionDefinition,
     LevelAccess,
+    app_owner,
     apps_in_review,
     choice_key,
     load_catalog,
+    offered_catalog,
     url_placements,
     with_access_profiles,
 )
+from switch_core.feature_flags import GOOGLE_SPLIT_CONNECTORS, KNOWN_FEATURE_FLAGS
 
 PLACEHOLDERS = {
     "azure-devops",
@@ -57,6 +60,11 @@ def test_shipped_catalog_enables_its_live_connectors():
         "bitbucket",
         "cloudflare",
         "datadog",
+        "google-calendar",
+        "google-docs",
+        "google-drive",
+        "google-sheets",
+        "google-slides",
         "google-workspace",
         "gitlab",
         "notion",
@@ -82,6 +90,11 @@ def test_shipped_catalog_enables_its_live_connectors():
         "datadog",
         "github",
         "gitlab",
+        "google-calendar",
+        "google-docs",
+        "google-drive",
+        "google-sheets",
+        "google-slides",
         "google-workspace",
         "linear",
         "marketo",
@@ -3271,7 +3284,7 @@ def test_rejects_a_profile_without_the_entrys_levels(catalog_copy):
     path.write_text(text[:start] + "tools: { mode: pass_through }\n")
     with pytest.raises(
         CatalogError,
-        match="(?s)google-workspace is invalid.*must name the levels the entry does",
+        match="(?s)google-workspace is invalid.*must name the entry.s write level",
     ):
         load_catalog(catalog_copy)
 
@@ -3448,3 +3461,139 @@ def test_rejects_an_identity_call_that_sends_the_key_nowhere():
     changes = {"method": "GET", "form": None, "headers": {}}
     with pytest.raises(ValueError, match="sends the key in headers or a form"):
         ConnectionDefinition.model_validate(_marketo_identity(**changes))
+
+
+GOOGLE_PRODUCTS = {
+    "google-drive": ("drive", "drive.readonly", "drive"),
+    "google-docs": ("docs", "documents.readonly", "documents"),
+    "google-sheets": ("sheets", "spreadsheets.readonly", "spreadsheets"),
+    "google-slides": ("slides", "presentations.readonly", "presentations"),
+    "google-calendar": ("calendar", "calendar.events.readonly", "calendar.events"),
+}
+ALL_FLAGS_OFF = dict.fromkeys(KNOWN_FEATURE_FLAGS, False)
+
+
+@pytest.mark.parametrize("slug", sorted(GOOGLE_PRODUCTS))
+def test_each_google_product_asks_only_for_its_own_scope(slug):
+    service, read_scope, write_scope = GOOGLE_PRODUCTS[slug]
+    definition = CATALOG[slug].definition
+    assert definition.flag == GOOGLE_SPLIT_CONNECTORS
+    access = definition.access
+    assert access is not None and access.read is not None
+    assert access.write is not None
+    identity = ["openid", f"{GOOGLE}userinfo.email"]
+    assert access.read.scopes == [*identity, f"{GOOGLE}{read_scope}"]
+    # Google's write scope reads too, so the consent page lists one line.
+    assert access.write.scopes == [*identity, f"{GOOGLE}{write_scope}"]
+    cli = definition.cli
+    assert cli is not None
+    assert (cli.name, cli.allow) == (slug, [service, "schema"])
+    assert {"auth", "gmail", "--api-version", "--sanitize"} <= set(cli.deny)
+    skill = CATALOG[slug].skill_files["SKILL.md"]
+    assert skill.startswith(f"---\nname: {slug}\n")
+    assert "separate connectors" in skill
+
+
+@pytest.mark.parametrize("slug", sorted(GOOGLE_PRODUCTS))
+def test_each_google_product_signs_in_through_google_workspaces_app(slug):
+    oauth = CATALOG[slug].definition.auth.oauth
+    workspace = CATALOG["google-workspace"].definition.auth.oauth
+    assert oauth is not None and workspace is not None
+    assert oauth.shares_app == "google-workspace"
+    assert app_owner(CATALOG[slug].definition) == "google-workspace"
+    assert oauth.model_dump(exclude={"shares_app"}) == workspace.model_dump(
+        exclude={"shares_app"}
+    )
+
+
+def test_every_entry_that_runs_gws_pins_the_same_build():
+    releases = {
+        slug: entry.definition.cli.release
+        for slug, entry in CATALOG.items()
+        if entry.definition.cli is not None and entry.definition.cli.binary == "gws"
+    }
+    assert set(releases) == {"google-workspace", *GOOGLE_PRODUCTS}
+    assert len({release.model_dump_json() for release in releases.values()}) == 1
+
+
+def test_google_drive_offers_drive_file_as_one_level_without_restricted_scopes():
+    entry = CATALOG["google-drive"]
+    profile = entry.definition.access_profiles["drive-file"]
+    # drive.file reads and writes the same files, so no read level is named.
+    assert profile.access.read is None and profile.access.write is not None
+    assert profile.access.write.scopes == [
+        "openid",
+        f"{GOOGLE}userinfo.email",
+        f"{GOOGLE}drive.file",
+    ]
+    skill = entry.skill_files[profile.skill]
+    assert skill.startswith("---\nname: google-drive\n")
+    offered = with_access_profiles(CATALOG, {"google-drive": "drive-file"})
+    assert offered["google-drive"].definition.access == profile.access
+
+
+def test_the_split_is_offered_only_with_its_flag_on():
+    off = offered_catalog(CATALOG, ALL_FLAGS_OFF)
+    assert not set(GOOGLE_PRODUCTS) & set(off)
+    # Google Workspace stays connectable as it always was.
+    assert off["google-workspace"].definition.replaced_by == []
+    assert set(off) == set(CATALOG) - set(GOOGLE_PRODUCTS)
+    on = offered_catalog(CATALOG, {**ALL_FLAGS_OFF, GOOGLE_SPLIT_CONNECTORS: True})
+    assert set(on) == set(CATALOG)
+    assert on["google-workspace"].definition.replaced_by == [
+        "google-drive",
+        "google-docs",
+        "google-sheets",
+        "google-slides",
+        "google-calendar",
+    ]
+
+
+def test_a_server_profile_naming_a_flagged_off_entry_still_starts():
+    offered = offered_catalog(
+        with_access_profiles(CATALOG, {"google-drive": "drive-file"}), ALL_FLAGS_OFF
+    )
+    assert "google-drive" not in offered
+
+
+def test_rejects_an_unknown_feature_flag(catalog_copy):
+    path = catalog_copy / "google-docs" / "connection.yaml"
+    path.write_text(
+        path.read_text().replace(
+            "flag: google_split_connectors", "flag: google_split_connector"
+        )
+    )
+    with pytest.raises(CatalogError, match="unknown feature flag"):
+        load_catalog(catalog_copy)
+
+
+def test_rejects_an_app_shared_with_an_entry_that_differs(catalog_copy):
+    path = catalog_copy / "google-docs" / "connection.yaml"
+    path.write_text(
+        path.read_text().replace(
+            "token_url: https://oauth2.googleapis.com/token",
+            "token_url: https://oauth2.example.com/token",
+        )
+    )
+    with pytest.raises(CatalogError, match="differs from it in token_url"):
+        load_catalog(catalog_copy)
+
+
+def test_rejects_an_app_shared_with_an_entry_that_shares_another(catalog_copy):
+    path = catalog_copy / "google-sheets" / "connection.yaml"
+    path.write_text(
+        path.read_text().replace(
+            "shares_app: google-workspace", "shares_app: google-docs"
+        )
+    )
+    with pytest.raises(CatalogError, match="shares another's"):
+        load_catalog(catalog_copy)
+
+
+def test_rejects_a_replacement_that_is_not_in_the_catalog(catalog_copy):
+    path = catalog_copy / "google-workspace" / "connection.yaml"
+    path.write_text(
+        path.read_text().replace("  - google-calendar\n", "  - google-tasks\n")
+    )
+    with pytest.raises(CatalogError, match="replaced by google-tasks"):
+        load_catalog(catalog_copy)

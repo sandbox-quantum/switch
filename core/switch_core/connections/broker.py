@@ -33,6 +33,7 @@ import hashlib
 import json
 import logging
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
@@ -898,6 +899,12 @@ class ServiceBroker:
         # owner, service), for callers that ask while it is.
         self._fetching: dict[tuple[str, str, str], asyncio.Task[AccessToken]] = {}
 
+    @property
+    def catalog(self) -> Mapping[str, Connection]:
+        """The catalog as this server offers it: what people are shown and
+        may connect."""
+        return self._catalog
+
     def require_level_enforcement(self, service: str, *, enforces: bool) -> None:
         """Refuse a token for `service` to a session host that does not say it
         offers a grant only its level's tools, where the vendor's own labels
@@ -946,6 +953,25 @@ class ServiceBroker:
                 retryable=False,
             )
         return definition, choice.adapter
+
+    def require_connectable_anew(self, service: str) -> None:
+        """Refuse a new connection to `service` where other entries replace
+        it (`replaced_by`): its people connect those instead, while the
+        connections it has keep working."""
+        definition = self._entry(service).definition
+        if not definition.replaced_by:
+            return
+        names = [self._entry(slug).definition.name for slug in definition.replaced_by]
+        listed = (
+            names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
+        )
+        raise ServiceError(
+            403,
+            FORBIDDEN,
+            f"{definition.name} is replaced by {listed}. Connect "
+            f"{'it' if len(names) == 1 else 'those'} instead.",
+            retryable=False,
+        )
 
     def server_switched_off(self, service: str) -> str | None:
         """Why the server switched `service` off for every workspace

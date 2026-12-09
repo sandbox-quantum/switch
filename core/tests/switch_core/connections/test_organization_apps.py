@@ -192,10 +192,12 @@ class _Server:
         )
 
 
-async def _client_in(broker: ServiceBroker, tenant_id: str) -> str | None:
-    """The OAuth client `tenant_id` signs in to Google Workspace through."""
+async def _client_in(
+    broker: ServiceBroker, tenant_id: str, service: str = GOOGLE
+) -> str | None:
+    """The OAuth client `tenant_id` signs in to `service` through."""
     async with tenant_session(broker._session_factory, tenant_id) as session:
-        _, adapter = await broker.sign_in(session, GOOGLE)
+        _, adapter = await broker.sign_in(session, service)
     return adapter.current_client_id({})
 
 
@@ -219,6 +221,27 @@ class TestWhichApp:
         assert await _client_in(broker, with_app) == "organization-client-id"
         assert await _client_in(broker, without_app) == SERVER_CLIENT
         assert await _client_in(broker, no_organization) == SERVER_CLIENT
+
+    async def test_the_google_products_go_through_the_app_saved_for_google_workspace(
+        self, rls_harness: RLSHarness, tmp_path: Path
+    ) -> None:
+        own, with_app = await _workspace(rls_harness.owner, in_organization=True)
+        _, no_organization = await _workspace(rls_harness.owner, in_organization=False)
+        assert own is not None
+        await _save(rls_harness.owner, own, "organization-client-id")
+        server = _Server(rls_harness.restricted, tmp_path)
+        broker = await server.start()
+
+        assert await _client_in(broker, with_app, "google-docs") == (
+            "organization-client-id"
+        )
+        assert await _client_in(broker, no_organization, "google-docs") == (
+            SERVER_CLIENT
+        )
+
+        await _save(rls_harness.owner, own, "second-client")
+        server.organization_apps.changed(own, GOOGLE)
+        assert await _client_in(broker, with_app, "google-docs") == "second-client"
 
     async def test_github_goes_through_the_organizations_app(
         self, rls_harness: RLSHarness, tmp_path: Path
@@ -316,7 +339,7 @@ class TestWhichApp:
             rls_harness.restricted, tmp_path, public_url="http://switch.example.test"
         )
 
-        app = server.organization_apps._build(row)
+        app = server.organization_apps._build(row, row.service)
 
         assert app.adapter is None
         assert app.problem == cannot_work_here("GitHub")

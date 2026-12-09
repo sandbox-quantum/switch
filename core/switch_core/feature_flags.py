@@ -113,6 +113,13 @@ ADDITIONAL_MESSAGING_PLATFORMS = "additional_messaging_platforms"
 # can name one; an agent already defined on one keeps running.
 ADDITIONAL_AGENT_PROVIDERS = "additional_agent_providers"
 
+# Google's products as separate connectors: Google Drive, Docs, Sheets, Slides
+# and Calendar, each with its own levels, signing in through the Google
+# Workspace entry's app, which they replace. With it off the five entries are
+# left out of the catalog the server offers (`connections/loader.py`,
+# `offered_catalog`) and Google Workspace is connected as before.
+GOOGLE_SPLIT_CONNECTORS = "google_split_connectors"
+
 # Flags that need another flag on: the server refuses a configuration with
 # the key on and any of its values off, and tools that turn flags off one at a
 # time (scripts/e2e_surface.py) turn the dependants off with it.
@@ -181,5 +188,6 @@ KNOWN_FEATURE_FLAGS: frozenset[str] = frozenset(
         GATEWAY_ONBOARDING,
         ADDITIONAL_MESSAGING_PLATFORMS,
         ADDITIONAL_AGENT_PROVIDERS,
+        GOOGLE_SPLIT_CONNECTORS,
     }
 )

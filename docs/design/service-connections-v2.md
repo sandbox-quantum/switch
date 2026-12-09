@@ -1477,6 +1477,44 @@ To roll back: add `google-workspace` to `DISABLED_SERVICES`, set the entry's
 `GOOGLE_WORKSPACE_CLIENT_CONFIG_PATH`). Each lists
 it as unavailable, with its reason, and the next token request fails.
 
+### Google's products as separate connectors
+
+Behind the `google_split_connectors` feature flag, each Google product is a
+connector of its own: `google-drive`, `google-docs`, `google-sheets`,
+`google-slides` and `google-calendar`. A person connects only the product an
+agent needs, and Google's consent page lists only that product's scope.
+
+- **One app.** Each entry names `shares_app: google-workspace`: it signs in
+  through Google Workspace's client, from configuration, saved under Connector
+  apps or saved by an organization, and comes back to Google Workspace's
+  callback, so the operator registers and saves one client and one redirect
+  URI. The loader refuses an entry that shares an app but differs from its
+  owner in registration, client settings, redirect, endpoints, revocation or
+  choices. The flow keeps which callback it uses (`callback_service`).
+- **Its own sign-in and token.** No `include_granted_scopes` is asked for, so
+  each product's sign-in gets a token holding that product's scopes only, even
+  for an account already connected to another product.
+- **Levels before connecting.** A sign-in asks for the level the person picks
+  (`level` on the flow's start, one of the entry's `connect_levels`); with
+  none, the highest, as before levels. Read asks for the product's read-only
+  scope, Read and write for its write scope alone, which reads too. Calendar's
+  read level is `calendar.events.readonly`, events only.
+- **Drive on a server without Google's security assessment** takes the
+  `drive-file` profile, which names the write level alone: `drive.file`
+  reads and writes the same files, so a read level would only be a label.
+- **Revocation.** Google revokes an account's whole grant to the client's
+  project, so disconnecting one product must not revoke while the same account
+  keeps another connected through the same project; that check compares across
+  services.
+- **The old entry** names the five in `replaced_by`: it is no longer connected
+  anew, with a sentence naming them, while its connections and grants keep
+  working until their owners move.
+
+With the flag off, the server's catalog leaves the five out
+(`offered_catalog`): nobody is shown or can connect them, `google-workspace`
+has no `replaced_by`, and settings that name them (`SERVICE_ACCESS_PROFILES`,
+`DISABLED_SERVICES`, `SERVICE_APPS_IN_REVIEW`) still let the server start.
+
 ## BigQuery
 
 Google's remote BigQuery MCP server, `https://bigquery.googleapis.com/mcp`,

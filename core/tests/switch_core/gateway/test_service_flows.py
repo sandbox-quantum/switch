@@ -2793,11 +2793,6 @@ class TestChoices:
         self, session_factory, tmp_path, monkeypatch
     ) -> None:
         world = _sites_world(session_factory, tmp_path / "catalog", web=False)
-        # The list answers the catalog the server loaded at import.
-        monkeypatch.setattr(
-            "switch_core.gateway.service_connections.CATALOG",
-            load_catalog(tmp_path / "catalog"),
-        )
         ada = await add_member(session_factory, "ada")
         grace = await add_member(session_factory, "grace")
         async with world.harness.client() as client:

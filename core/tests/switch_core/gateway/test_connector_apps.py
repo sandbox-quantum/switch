@@ -32,7 +32,7 @@ from switch_core.connections.app_credentials import (
 )
 from switch_core.connections.broker import ServiceBroker
 from switch_core.connections.flows import ServiceFlows
-from switch_core.connections.loader import CATALOG, Connection
+from switch_core.connections.loader import Connection
 from switch_core.connections.oauth_clients import loopback_redirect
 from switch_core.connections.registry import ClientRegistration, build_adapters
 from switch_core.connections.sign_in_flows import SignInFlows
@@ -64,7 +64,11 @@ from tests.switch_core.connections.fake_vendor import (
     STATIC_CLIENT_SECRET,
     FakeGoogle,
 )
-from tests.switch_core.connections.service_harness import agent_with_key, bound_to
+from tests.switch_core.connections.service_harness import (
+    SERVER_CATALOG,
+    agent_with_key,
+    bound_to,
+)
 from tests.switch_core.connections.standing import read_only, reconnect_reason
 from tests.switch_core.management.harness import Harness, build_harness, cookies_for
 
@@ -262,7 +266,7 @@ class World:
         # Settings beyond the public URL, such as a configured GitHub App.
         self.config: dict[str, object] = {}
         # The catalog as the server offers it, after SERVICE_ACCESS_PROFILES.
-        self.catalog: dict[str, Connection] = CATALOG
+        self.catalog: dict[str, Connection] = SERVER_CATALOG
         self.harness: Harness = build_harness(session_factory)
         self.session_factory = session_factory
 

@@ -99,8 +99,6 @@ def _world(
     shutil.copytree(CATALOG_ROOT, root)
     _write_example(root, PASTE_ENTRY)
     catalog = load_catalog(root)
-    # The routes answer the catalog the server loaded at import.
-    monkeypatch.setattr("switch_core.gateway.service_connections.CATALOG", catalog)
     sites = FakeSites("example.test", SITE)
     sites[SITE].account = {"id": "acct-eu", "email": "ada@eu.example.test"}
     harness, _ = build_service_harness(

@@ -86,7 +86,7 @@ async def harness(
         session_factory, vendor, workspace_gate=True
     )
     organization_apps = OrganizationApps(
-        apps=cast(ConnectorApps, SimpleNamespace(specs={})),
+        apps=cast(ConnectorApps, SimpleNamespace(specs={}, catalog={})),
         store=OrganizationAppCredentialStore(TEST_KEYRING),
     )
     broker._organization_apps = organization_apps
