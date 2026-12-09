@@ -1,6 +1,7 @@
 """A command typed in the app's direct chat runs in the room that chat is,
 the sender's room with their switch-buddy, when the sender's linked Switch
-account owns it.
+account owns it, unless it would change who or what is in the room: a buddy
+chat stays just the person and their buddy.
 
 Anywhere else the chat answers with the lobby notice and the command runs
 nowhere: a chat with no room yet (a command never makes one), a room someone
@@ -23,8 +24,13 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.bridges.agent.agent_change_requests import CONFIRM_COMMAND
+from switch_core.bridges.agent.commands import COMMANDS_BY_NAME
 from switch_core.bridges.collaboration.adapter import LOBBY_DEPRECATION_NOTICE
-from switch_core.bridges.collaboration.collaboration_core import CollaborationCore
+from switch_core.bridges.collaboration.collaboration_core import (
+    BUDDY_CHAT_REFUSAL,
+    BUDDY_CHAT_REFUSED_COMMANDS,
+    CollaborationCore,
+)
 from switch_core.bridges.collaboration.models import InboundCommand
 from switch_core.clients.admin_messages import AGENT_CHANGE_KEY
 from switch_core.db.models import (
@@ -261,6 +267,60 @@ class TestTheSendersOwnBuddyRoom:
         assert adapter.notices == []
         ((_, answer),) = adapter.answers
         assert "ada" in answer
+
+
+class TestABuddyChatStaysThePersonAndTheirBuddy:
+    async def test_inviting_an_agent_is_refused_and_nothing_runs(
+        self, world: _World
+    ) -> None:
+        core, adapter, human, created = await _core(
+            world, await _room(world, world.ada)
+        )
+
+        await core._handle_inbound_command(_command("invite-agent", "@release-bot"))
+
+        assert human.rows == []
+        assert created == []
+        assert [n[1] for n in adapter.notices] == [BUDDY_CHAT_REFUSAL]
+        assert BUDDY_CHAT_REFUSAL == (
+            "🚫 This chat is just you and your switch-buddy, so it can't take "
+            "other agents or room changes. Ask your buddy, or use a room in "
+            "Switch."
+        )
+
+    @pytest.mark.parametrize("command", sorted(BUDDY_CHAT_REFUSED_COMMANDS))
+    async def test_every_room_change_is_refused(
+        self, world: _World, command: str
+    ) -> None:
+        core, adapter, human, _ = await _core(world, await _room(world, world.ada))
+
+        await core._handle_inbound_command(_command(command, "@someone"))
+
+        assert human.rows == []
+        assert [n[1] for n in adapter.notices] == [BUDDY_CHAT_REFUSAL]
+
+    async def test_a_session_control_still_runs(self, world: _World) -> None:
+        room = await _room(world, world.ada)
+        core, adapter, human, _ = await _core(world, room)
+
+        await core._handle_inbound_command(_command("invite-agent", "@release-bot"))
+        await core._handle_inbound_command(_command("reset", "@switch-buddy-ada"))
+
+        assert _commands_run(human) == ["reset"]
+        assert [n[1] for n in adapter.notices] == [BUDDY_CHAT_REFUSAL]
+
+    def test_every_refused_command_is_a_real_one(self) -> None:
+        assert BUDDY_CHAT_REFUSED_COMMANDS <= set(COMMANDS_BY_NAME)
+
+    async def test_someone_else_s_room_gets_the_lobby_notice_instead(
+        self, world: _World
+    ) -> None:
+        core, adapter, human, _ = await _core(world, await _room(world, world.bob))
+
+        await core._handle_inbound_command(_command("invite-agent", "@release-bot"))
+
+        assert human.rows == []
+        assert [n[1] for n in adapter.notices] == [LOBBY_DEPRECATION_NOTICE]
 
 
 class TestARoomTheSenderDoesNotOwn:

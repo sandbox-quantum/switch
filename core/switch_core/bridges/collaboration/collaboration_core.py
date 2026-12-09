@@ -369,6 +369,34 @@ _READ_BACK_ON_STOP_SECONDS = 5.0
 # Set inside a read-back, so what it hands on is not held behind itself.
 _READING_BACK: ContextVar[bool] = ContextVar("bridge_reading_back", default=False)
 
+# The in-room commands a buddy chat (the app's direct chat that is a person's
+# room with their switch-buddy) refuses: each changes who or what is in the
+# room, or how a message there reaches an agent. A buddy chat stays just the
+# person and their buddy, so another agent, another person, an alias, a room
+# admin or a routing choice has no place in it; a room in Switch is where
+# those belong.
+BUDDY_CHAT_REFUSED_COMMANDS = frozenset(
+    {
+        "invite-agent",
+        "remove-agent",
+        "remove-user",
+        "set-alias",
+        "remove-alias",
+        "add-room-admin",
+        "remove-room-admin",
+        "assign-agent",
+        "unassign-agent",
+        "routing",
+        "follow-ups",
+        "auto-route",
+    }
+)
+
+BUDDY_CHAT_REFUSAL = (
+    "🚫 This chat is just you and your switch-buddy, so it can't take other "
+    "agents or room changes. Ask your buddy, or use a room in Switch."
+)
+
 
 def _is_thread_reply(content: Mapping[str, object]) -> bool:
     relates = content.get("m.relates_to")
@@ -3492,8 +3520,13 @@ class CollaborationCore:
         A command on an agent change (`CONFIRM_COMMAND`, which a press on its
         notice runs) is not held to owning the room: the notice was posted
         there for the agent's owner, and the command lets only that owner act
-        on it."""
+        on it.
+
+        Even in their own buddy room, a command that would change who or what
+        is in it (`BUDDY_CHAT_REFUSED_COMMANDS`) is refused, and the sender
+        told why."""
         rooms = self._channel_to_room.get(cmd.channel_id)
+        refusal: str | None = None
         if (
             rooms is None
             or cmd.command == "start"
@@ -3502,10 +3535,19 @@ class CollaborationCore:
                 and not await self._owns_room(cmd.sender_id, rooms[0])
             )
         ):
-            await self._adapter.admin_message(
+            refusal = self._adapter.lobby_notice(cmd.command)
+        elif cmd.command in BUDDY_CHAT_REFUSED_COMMANDS:
+            logger.info(
+                "Refused %s from %s in buddy chat %s: a buddy chat takes no "
+                "room changes",
+                cmd.command,
+                cmd.sender_name,
                 cmd.channel_id,
-                self._adapter.lobby_notice(cmd.command),
-                cmd.root_id or cmd.message_ref,
+            )
+            refusal = BUDDY_CHAT_REFUSAL
+        if refusal is not None:
+            await self._adapter.admin_message(
+                cmd.channel_id, refusal, cmd.root_id or cmd.message_ref
             )
             return None
         return rooms
