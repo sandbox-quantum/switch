@@ -52,6 +52,73 @@ version of their own to them without also giving them a release of their own.
 
 ### [Unreleased]
 
+#### Added
+- **Google Chat tells one person what only they need to know.** A notice
+  about your own message (it was blocked or redacted, the answer to an
+  account command, an answer to a card that did not land) is shown in the
+  space to you alone,
+  instead of to everyone in it. If Google Chat will not take it privately, it
+  is posted in the space as before.
+- **Direct rooms and tap-to-link on Google Chat.** A direct room uses the
+  chat the person already has with the Switch app, and linking a Google Chat
+  account can be confirmed by tapping a number there, as on Slack, Discord
+  and Teams. Google Chat lets an app write only to someone who has opened a
+  chat with it, so anyone else is told to open one first, and the code still
+  works.
+- **Edits, deletions and departures on Google Chat reach the room.** When
+  someone edits or deletes their message in Google Chat the room's copy
+  follows, a person who leaves a space leaves the room, and a deleted space
+  unlinks its room. This needs the connection's Workspace Events settings;
+  subscriptions made by an earlier version are asked for the new events when
+  the bridge next starts.
+- **Google Chat rooms link to their space.** A room carries the address of
+  its space or direct chat, the connection the address of Google Chat, and
+  the no-agents notice offers `/invite-agent`.
+
+#### Changed
+- **Google Chat threads stay threads.** A reply in a Google Chat thread
+  reaches the room as a reply to the message that started it, and an agent's
+  answer is posted in the same thread instead of starting a new one.
+- **Google Chat slash commands run the command.** `/invite-agent` and the
+  other commands registered for the Switch app were relayed to agents as
+  text. They now run, named by what was typed, so the connection's slash
+  command map is only needed for a command registered under another name.
+  The map can be typed in the connection form as `1=invite-agent, 2=help`;
+  a filled-in map used to be refused there.
+- **A Google Chat space that only delivers mentions says so.** Without its
+  Workspace Events subscription a space hands Switch only messages that
+  mention the Switch app. An agent's greeting and the no-agents notice now
+  say to mention the app, and the connection's status says how many spaces
+  Google refused and why.
+- **When Google Chat refuses a message, the room is told.** A refused post
+  gets a notice in the Switch room saying why, and a rate-limited one is
+  retried and then posted later instead of dropped. Several files sent at
+  once are one notice naming each file.
+- **People on Google Chat appear under their names.** Google often sends
+  only an ID with a message, and the sender was then called "User". Switch
+  now reads the name from the space's members, and corrects the people
+  already recorded as "User" the next time they write.
+- **Markdown reads right in Google Chat.** `*italic*` showed as bold,
+  headings showed their `#` and tables their pipes. Italic is now italic, a
+  heading is a bold line and a table is a monospace block with its columns
+  lined up.
+- **One Google Chat connection per Pub/Sub subscription.** A second
+  connection naming a subscription another one pulls is refused, since each
+  would get only some of its events.
+
+#### Fixed
+- **A Google Chat topic given by its name works.** The Workspace Events
+  topic was sent to Google as typed, though Google expects the full
+  `projects/…/topics/…` path. A short name, as the setup guide shows it, is
+  now completed with the project ID.
+- **A Google Chat app in many spaces reads all of them.** Listing spaces and
+  subscriptions stopped at the first page, so spaces past it were not
+  subscribed after a restart. A listing Google refuses is now a warning in
+  the server log.
+- **Adding the Switch app to a Google Chat space is handled once** when
+  Google delivers the event twice, and a person joining a direct chat is no
+  longer recorded as joining a public space.
+
 ### [0.33.3] - 2026-12-09
 
 #### Changed
