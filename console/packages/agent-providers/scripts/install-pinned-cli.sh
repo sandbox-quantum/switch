@@ -50,8 +50,10 @@ case "$provider" in
     uv tool install "mistral-vibe==$version" ;;
   kiro)
     binary=kiro-cli version=3.10.0
-    # --force: the script refuses to run without a terminal otherwise.
-    curl -fsSL https://cli.kiro.dev/install | bash -s -- --force --no-modify-path --version "$version" ;;
+    # --force: the script refuses to run without a terminal otherwise. Its
+    # background updates are turned off as an install from Switch does.
+    curl -fsSL https://cli.kiro.dev/install | bash -s -- --force --no-modify-path --version "$version"
+    "$LOCAL_BIN/kiro-cli" settings app.disableAutoupdates true ;;
   deepseek-harness)
     # As the plugin installs it (DSH_INSTALL_VERSION, DSH_ALLOW_SCRIPTS).
     binary=dsh version=0.2.1-rc.5

@@ -101,6 +101,7 @@ reported as not run.
 | pi | 1.5.0 | 8/10 (2026-11-05) | Run with `mistral/devstral-medium-latest`: set a provider's API key in the shell (the test passes `*_API_KEY` through), `SWITCH_PI_MODEL` to a `provider/model` that `pi --list-models` shows, and `SWITCH_PI_BIN` to run a `pi` other than the one on the PATH. Pi has no tool that asks the user (its `question` tool is an example extension, which errors outside the TUI) and no subagent tool, so `user-input` and `subagent` are skipped. Pi never asks before a tool runs: the Switch extension asks the adapter about every call, and auto mode approves edits and asks before commands, as Pi has no automatic review. A mid-turn message queues as its own turn. Without a credential Pi still starts, on a placeholder model that refuses every prompt, so the adapter reads the model from `get_state` and asks for a sign-in. |
 | pi | 1.8.0 | 8/10 on Amazon Bedrock (2026-12-09) | Run on `amazon-bedrock/eu.anthropic.claude-sonnet-5` with short-lived AWS credentials and `AWS_REGION` in the shell, which the test now passes through with the other variables a host passes every provider. `user-input` and `subagent` are skipped for the reasons above, which still hold in 1.8.0. The chosen-model test passed with `SWITCH_PI_SECOND_MODEL=amazon-bedrock/eu.anthropic.claude-haiku-4-5-20251001-v1:0`. The sign-in check reports `Signed in to amazon-bedrock.` once AWS credentials are in the environment, and signed out without them. |
 | kiro (ACP) | 3.0.0 | 9/10 (2026-11-04) | Kiro runs Switch's sessions on its V3 engine (it recognises the client); the run with the engine forced to V3 by flag matched. `user-input` is skipped: Kiro offers its `user_input` tool only in its spec workflows, so in the default `vibe` mode (and V2's default agent) it asks in prose and ends the turn. Once, the first session after a controller started was refused `session/set_model` (its `session/new` named no `model` option yet); the host's retry started it, and six more starts with a model did not repeat it. The suite skips itself until `kiro-cli whoami` says signed in; set `KIRO_API_KEY` in the shell to run it with a key, which the test passes through. |
+| kiro (ACP) | 3.10.0 (pinned) | not recorded (2026-12-09) | No Kiro account was signed in, so no model turn ran. Checked signed out on 3.10.0: install, `--version`, `whoami` signed out and with a made-up `KIRO_API_KEY` (which it takes as given), the device flow printing its page and code without a terminal, and `kiro-cli acp` starting a session on that made-up key (`session/new` succeeds; only a turn would fail). The CI lane runs once `PROVIDER_ENV_KIRO` holds a `KIRO_API_KEY`, which needs a paid Kiro plan. |
 | mistral-vibe (ACP) | vibe-acp 3.1.0 | 10/10 (2026-11-06) | Run on Vibe's default model, Mistral Medium 3.5 (`mistral-vibe-cli-latest`), with the key in `$VIBE_HOME/.env`. A key set as `MISTRAL_API_KEY` in the shell works too; the test passes it, and `VIBE_HOME`, through. |
 | goose (ACP) | 1.57.0 | 9/10 (2026-11-04, Amazon Linux 2023) | `user-input` skipped: Goose uses ACP form elicitation, which the generic client does not advertise (`userInput: false`); without the skip the scenario times out at 180s waiting for `user-input.requested`. Real-CLI scenarios run one at a time with 65s spacing; full back-to-back suite can hit Gemini free-tier limits. |
 | goose (ACP) | 1.62.0 | 9/10 on Amazon Bedrock (2026-12-09, macOS) | Run with `GOOSE_PROVIDER: aws_bedrock` and `GOOSE_MODEL: eu.anthropic.claude-sonnet-5` in Goose's config, and short-lived AWS credentials and `AWS_REGION` in the shell, which the test now passes through with the other variables a host passes every provider. `user-input` is skipped as above. The sign-in check reads only the configured provider and model, so it says signed in whether or not AWS credentials are present; a missing credential fails the first turn. |
@@ -237,7 +238,27 @@ the single auth method `kiro-login`, and refuses `session/new` with "run
 (`{"account":null}` and exit 1 signed out, an `accountType` signed in,
 `ApiKey` for a `KIRO_API_KEY`) and falls back to that handshake when it cannot
 read the answer; it never sends `authenticate`. `KIRO_API_KEY` is passed
-through from the machine.
+through from the machine, and is a login Switch can give a machine (Kiro API
+keys come with paid Kiro plans only). `whoami` takes a key as given, even a
+made-up one, and so does `kiro-cli acp`, which starts a session on any key;
+Recheck and a login given to the machine try it with `kiro-cli chat
+--list-models`, which asks Kiro for the key's profile and models without using
+credits ("service error" for a key Kiro does not take, "dispatch failure"
+offline, on 3.10.0). A login stored on the machine wins over the key, and
+`kiro-cli login` refuses to start while one is set: with both, the check says
+signed in and warns that the key is unused (`KIRO_KEY_UNUSED`), which the
+device row shows beside "Signed in". A machine nobody sits at signs in through
+`kiro-cli login --use-device-flow`, which prints an AWS Builder ID page and
+code without a terminal and leaves the login on the machine; Console's own
+sign-in runs it too. Accounts made with Google, GitHub or IAM Identity Center
+sign in on the machine itself or with a key.
+
+Updates: the session host sets `KIRO_NO_AUTO_UPDATE=1`, which Kiro reads on
+Windows only. On macOS and Linux only Kiro's own `app.disableAutoupdates`
+setting stops its background updates, so Install from Switch, which installs
+the tested release, turns it on in the person's Kiro settings (`kiro-cli
+settings --delete app.disableAutoupdates` undoes it). A Kiro installed some
+other way keeps its own settings and may update itself.
 
 V3's permission requests name the tool under the request's `_meta.kiro`
 (`toolId`, `command`, `mcpTool`) and leave the tool call's `kind` out, so the
