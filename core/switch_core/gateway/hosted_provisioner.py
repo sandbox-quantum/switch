@@ -32,6 +32,7 @@ from fastapi import APIRouter, Depends, Query, Request, Response
 from fastapi import Path as PathParam
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.box_cluster import box_cluster_on
@@ -200,6 +201,7 @@ class ProvisionResult(BaseModel):
 MAX_WAIT_S = 25
 # How often a waiting claim looks again.
 _POLL_S = 0.5
+_DEADLOCK_DETECTED = "40P01"
 
 
 def _refusal_reason(status: int) -> str:
@@ -292,15 +294,23 @@ async def _claim_once(
         row = await hosted_pool_store.get(session, pool_box_id)
         return row is None or row.state != "requested"
 
-    claimed = await claim_provision(
-        session,
-        datetime.now(UTC),
-        is_blocked,
-        capabilities=capabilities,
-        pool_blocked=pool_blocked,
-        template_revision=template_revision,
-    )
-    await session.commit()
+    for attempt in range(2):
+        try:
+            claimed = await claim_provision(
+                session,
+                datetime.now(UTC),
+                is_blocked,
+                capabilities=capabilities,
+                pool_blocked=pool_blocked,
+                template_revision=template_revision,
+            )
+            await session.commit()
+            break
+        except DBAPIError as error:
+            # A deadlock rolled the whole claim back, so it is safe to run once more.
+            if attempt or getattr(error.orig, "sqlstate", None) != _DEADLOCK_DETECTED:
+                raise
+            await session.rollback()
     if claimed is None:
         return None
     return ProvisionClaim(
