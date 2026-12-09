@@ -446,6 +446,26 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
         flag=ADDITIONAL_AGENT_PROVIDERS,
         # Kiro trusts tools by list or not at all; nothing reviews a call.
         supports_auto_mode=False,
+        # A Kiro API key (paid Kiro plans only), or its device flow with an
+        # AWS Builder ID, which leaves the login on the machine. Kept off
+        # Switch Cloud for now (no `cloud`).
+        login_kinds=("api-key",),
+        browser_sign_in=BrowserSignIn(account="AWS Builder ID"),
+        # Its built-in tools, as Kiro CLI 3.10.0's own tool reference names them.
+        tools=(
+            ToolSpec(name="shell", description="Executes shell commands"),
+            ToolSpec(name="read", description="Reads files, directories and images"),
+            ToolSpec(name="write", description="Creates and edits files"),
+            ToolSpec(name="glob", description="Finds files by pattern"),
+            ToolSpec(name="grep", description="Searches file contents"),
+            ToolSpec(name="code", description="Searches code by symbol and pattern"),
+            ToolSpec(name="web_search", description="Searches the web"),
+            ToolSpec(name="web_fetch", description="Fetches web pages"),
+            ToolSpec(name="use_aws", description="Makes AWS CLI calls"),
+            ToolSpec(name="subagent", description="Delegates to subagents"),
+            ToolSpec(name="task", description="Keeps a task list"),
+            ToolSpec(name="knowledge", description="Keeps knowledge across sessions"),
+        ),
     ),
     AgentProvider(
         id="mistral-vibe",

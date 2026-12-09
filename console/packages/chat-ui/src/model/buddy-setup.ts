@@ -1,6 +1,11 @@
 import type { SetupStageState } from '../components/setup-checklist';
 import type { BrowserSignInState } from '../contracts/machine-logins';
-import type { LoginKindOption, MachineProviderOption, ProviderSupport } from './provider-catalogue';
+import {
+  type LoginKindOption,
+  type MachineProviderOption,
+  offCloudTag,
+  type ProviderSupport,
+} from './provider-catalogue';
 
 /**
  * Setting switch-buddy up on a machine the person does not sit at (their
@@ -81,6 +86,8 @@ export function providerChoices(input: {
         tone: 'ready',
         disabled: false,
       } as const;
+    const offCloud = cloud ? offCloudTag(support) : null;
+    if (offCloud) return { ...card, tag: offCloud, tone: 'plain', disabled: true } as const;
     if (cloud && (problem === 'not installed' || problem === 'not available'))
       return { ...card, tag: 'Coming soon', tone: 'plain', disabled: true } as const;
     if (problem === 'not installed')

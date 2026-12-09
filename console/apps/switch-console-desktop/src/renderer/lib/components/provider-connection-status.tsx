@@ -104,9 +104,10 @@ export function ProviderConnectionStatus({
                   ? 'Backend connected'
                   : 'Signed in'
                 : 'Sign-in not verified';
-  const reason =
-    checking || ready
-      ? null
+  const reason = checking
+    ? null
+    : ready
+      ? (data.warning ?? null)
       : query.error
         ? 'Could not reach this host. Check the connection and try again.'
         : (data?.message ?? null);

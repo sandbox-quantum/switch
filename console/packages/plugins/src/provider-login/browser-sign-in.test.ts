@@ -68,6 +68,22 @@ fi
 echo "Authenticated as someone"
 `;
 
+/**
+ * Stands in for `kiro-cli login --use-device-flow`: the page and code 3.10.0
+ * prints, its spinner, then it keeps the login itself. Like Kiro, it refuses
+ * to start while a KIRO_API_KEY is set.
+ */
+const FAKE_KIRO = `#!/bin/sh
+[ "$*" = "login --use-device-flow" ] || { echo "bad args: $*"; exit 2; }
+[ -z "$KIRO_API_KEY" ] || { echo "error: Already authenticated via KIRO_API_KEY. To logout unset KIRO_API_KEY"; exit 1; }
+printf '\\nConfirm the following code in the browser\\nCode: WXYZ-ABCD\\n\\n'
+printf 'Open this URL: https://view.awsapps.com/start/#/device?user_code=WXYZ-ABCD\\n'
+printf '\\033[?25l Logging in...'
+sleep 0.2
+[ "$FAKE_FAIL" = 1 ] && { printf '\\nerror: the device code expired\\n'; exit 1; }
+printf '\\nLogged in successfully\\n'
+`;
+
 let dir: string;
 
 beforeEach(async () => {
@@ -208,6 +224,33 @@ describe.runIf(unix)('startBrowserSignIn', { timeout: 30_000 }, () => {
     process.env.FAKE_FAIL = '1';
     const { signIn } = start('cursor', await fake('agent', FAKE_CURSOR));
     await expect(signIn.done).rejects.toThrow(/agent login ended \(exit 1\)[\s\S]*expired/);
+  });
+
+  it('signs Kiro in on the machine itself by device flow, with no KIRO_API_KEY in the way', async () => {
+    const before = process.env.KIRO_API_KEY;
+    process.env.KIRO_API_KEY = 'synthetic-key';
+    try {
+      const { signIn, pages } = start('kiro', await fake('kiro-cli', FAKE_KIRO));
+      await expect(signIn.done).resolves.toEqual({ kind: 'kept-on-machine' });
+      expect(pages).toEqual([
+        {
+          url: 'https://view.awsapps.com/start/#/device?user_code=WXYZ-ABCD',
+          userCode: 'WXYZ-ABCD',
+          needsCode: false,
+        },
+      ]);
+    } finally {
+      if (before === undefined) delete process.env.KIRO_API_KEY;
+      else process.env.KIRO_API_KEY = before;
+    }
+  });
+
+  it('fails when Kiro ends without signing in', async () => {
+    process.env.FAKE_FAIL = '1';
+    const { signIn } = start('kiro', await fake('kiro-cli', FAKE_KIRO));
+    await expect(signIn.done).rejects.toThrow(
+      /kiro-cli login --use-device-flow ended \(exit 1\)[\s\S]*device code expired/
+    );
   });
 
   it('signs Antigravity in on the machine itself with the code pasted back as a line', async () => {

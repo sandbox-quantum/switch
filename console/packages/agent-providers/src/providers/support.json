@@ -119,8 +119,10 @@
     "model_key": null
   },
   "kiro": {
-    "login_kinds": [],
-    "browser_sign_in": null,
+    "login_kinds": ["api-key"],
+    "browser_sign_in": {
+      "account": "AWS Builder ID"
+    },
     "cloud": null,
     "local_sign_in": false,
     "supports_auto_mode": false,

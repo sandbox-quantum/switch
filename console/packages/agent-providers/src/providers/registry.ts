@@ -31,6 +31,7 @@ import {
   DROID_SUPPORT,
   GOOSE_SUPPORT,
   JUNIE_SUPPORT,
+  KIRO_SUPPORT,
   MISTRAL_VIBE_SUPPORT,
   NO_SUPPORT,
   OPENCODE_SUPPORT,
@@ -268,7 +269,7 @@ export const PROVIDER_RUNTIMES: readonly ProviderRuntime[] = [
   // asks before every tool that does more than read.
   acpProviderRuntime(deepseekHarnessAcp, NO_SUPPORT, NO_AUTO_MODE),
   // Kiro trusts tools by list or not at all; nothing reviews a call.
-  acpProviderRuntime(kiroAcp, NO_SUPPORT, NO_AUTO_MODE),
+  acpProviderRuntime(kiroAcp, KIRO_SUPPORT, NO_AUTO_MODE),
   acpProviderRuntime(mistralVibeAcp, MISTRAL_VIBE_SUPPORT),
   {
     ...PI_SUPPORT,

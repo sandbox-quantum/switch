@@ -57,7 +57,8 @@ describe('the GA five, as before provider capabilities became data', () => {
   });
 
   it('a machine signs the same providers in through a browser', () => {
-    expect([...BROWSER_SIGN_IN_PROVIDERS].sort()).toEqual([
+    const ga = ['claude', 'codex', 'opencode', 'antigravity', 'cursor'];
+    expect(BROWSER_SIGN_IN_PROVIDERS.filter((id) => ga.includes(id)).sort()).toEqual([
       'antigravity',
       'claude',
       'codex',

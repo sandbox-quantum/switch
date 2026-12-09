@@ -24,7 +24,7 @@ describe('the GA five, as before provider capabilities became data', () => {
       (provider) => hostedCredentialSchema.safeParse(connected(provider, 'api-key')).success
     );
     // Flagged providers that take a key since (the key form, Give login).
-    const optedIn = ['droid', 'goose', 'junie', 'mistral-vibe', 'pi', 'qwen'];
+    const optedIn = ['droid', 'goose', 'junie', 'kiro', 'mistral-vibe', 'pi', 'qwen'];
     expect(taken.filter((provider) => !optedIn.includes(provider)).sort()).toEqual([
       'antigravity',
       'claude',

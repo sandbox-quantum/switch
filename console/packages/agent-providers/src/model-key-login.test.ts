@@ -267,10 +267,23 @@ describe("each CLI's variables for a model provider key", () => {
       '/root'
     );
     expect(keyed).toEqual({ FACTORY_API_KEY: KEY });
+    const kiro: Record<string, string> = {};
+    applyHostedProvider(
+      kiro,
+      { status: 'connected', revision: '1', provider: 'kiro', kind: 'api-key', credential: KEY },
+      '/root'
+    );
+    expect(kiro).toEqual({ KIRO_API_KEY: KEY });
     expect(() =>
       applyHostedProvider(
         {},
-        { status: 'connected', revision: '1', provider: 'kiro', kind: 'api-key', credential: KEY },
+        {
+          status: 'connected',
+          revision: '1',
+          provider: 'hermes',
+          kind: 'api-key',
+          credential: KEY,
+        },
         '/root'
       )
     ).toThrow('This provider requires its native authentication file.');

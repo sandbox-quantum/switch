@@ -12,7 +12,9 @@ import pytest
 
 from switch_core.providers.registry import (
     ModelProvider,
+    agent_provider,
     agent_providers,
+    browser_sign_in_offered,
     provider_ids,
 )
 from switch_core.providers.schema import auto_mode_wire, capabilities_wire
@@ -113,3 +115,17 @@ def test_a_model_key_login_names_the_model_providers_switch_console_does() -> No
 @pytest.mark.parametrize("provider", agent_providers(), ids=lambda p: p.id)
 def test_a_provider_takes_a_model_key_exactly_where_it_says_how(provider: Any) -> None:
     assert ("model-key" in provider.login_kinds) == (provider.model_key is not None)
+
+
+def test_kiro_takes_a_key_or_a_device_flow_on_a_machine_of_your_own_and_is_off_cloud() -> (
+    None
+):
+    kiro = agent_provider("kiro")
+    assert kiro.login_kinds == ("api-key",)
+    assert kiro.browser_sign_in is not None
+    assert kiro.browser_sign_in.account == "AWS Builder ID"
+    assert browser_sign_in_offered("kiro", cloud=False)
+    assert not browser_sign_in_offered("kiro", cloud=True)
+    assert kiro.cloud is None
+    assert kiro.flag is not None
+    assert {"shell", "read", "write"} <= {tool.name for tool in kiro.tools}

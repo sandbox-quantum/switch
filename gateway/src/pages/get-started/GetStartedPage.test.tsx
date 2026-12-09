@@ -813,6 +813,17 @@ describe("GetStartedPage", () => {
     expect(screen.queryByRole("button", { name: "Sign in to Pi" })).toBeNull();
   });
 
+  it("says Kiro, kept off Switch Cloud, runs on your own computer rather than coming soon", async () => {
+    management.fetchProviders.mockResolvedValue([...SERVER_PROVIDERS, servedProvider("kiro", "Kiro CLI")]);
+    device.snapshot = snapshot({ controller: reporting(["claude", "codex"]) });
+    renderPage();
+    await screen.findByText(PROVIDER_ASK);
+    const kiro = () => screen.getByRole("button", { name: /^Kiro CLI/, pressed: false }) as HTMLButtonElement;
+    await waitFor(() => expect(kiro().textContent).toMatch(/Runs on your own computer/));
+    expect(kiro().disabled).toBe(true);
+    expect(kiro().textContent).not.toMatch(/Coming soon/);
+  });
+
   it("leaves a picked provider alone above its login, with the login's first field focused", async () => {
     device.snapshot = snapshot({ controller: reporting(["claude", "codex"]) });
     renderPage();
@@ -979,6 +990,21 @@ describe("GetStartedPage", () => {
       { timeout: 6000 }
     );
     expect(screen.getByRole("button", { name: /Signed in on/ })).toBeTruthy();
+  }, 15000);
+
+  it("signs Kiro in on a device of your own with an AWS Builder ID or a Kiro API key", async () => {
+    management.fetchProviders.mockResolvedValue([...SERVER_PROVIDERS, servedProvider("kiro", "Kiro CLI")]);
+    device.snapshot = snapshot({ available: false, machine: null, controller: null });
+    setControllers([reporting(["kiro"])]);
+    renderPage();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Set up AI provider" }, { timeout: 6000 }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Kiro CLI/, pressed: false }, { timeout: 6000 }));
+    expect(screen.getByLabelText("Sign in with browser").getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByText("Sign in with your AWS Builder ID account")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Sign in with AWS Builder ID" })).toBeTruthy();
+    fireEvent.click(screen.getByLabelText("Kiro API key"));
+    expect(screen.getByText(/Only paid Kiro plans/)).toBeTruthy();
   }, 15000);
 
   it("uses local device when cloud unavailable and device is online", async () => {

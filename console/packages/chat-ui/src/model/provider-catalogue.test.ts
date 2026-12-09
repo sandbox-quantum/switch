@@ -6,6 +6,7 @@ import {
   browserSignInOffer,
   loginHint,
   machineProviderOptions,
+  offCloudTag,
   providerLoginKinds,
   providerReportSettled,
   providerSupportFromServer,
@@ -24,7 +25,8 @@ describe('providerLoginKinds', () => {
     expect(browser('antigravity')).toEqual(['auth-json', 'vertex']);
     expect(browser('pi')).toEqual(['model-key']);
     expect(browser('droid')).toEqual(['api-key']);
-    expect(browser('kiro')).toEqual([]);
+    expect(browser('kiro')).toEqual(['api-key']);
+    expect(browser('hermes')).toEqual([]);
   });
 
   it("offers Console this computer's sign-in where a browser picks the file", () => {
@@ -109,8 +111,13 @@ describe('providerLoginKinds on a Switch Cloud box', () => {
       ]);
   });
 
+  it('offers a provider kept off Switch Cloud nothing there', () => {
+    for (const thisComputer of [true, false])
+      expect(providerLoginKinds(s('kiro'), thisComputer, true)).toEqual([]);
+  });
+
   it("leaves every other provider's logins as they are", () => {
-    for (const provider of ['claude', 'kiro'])
+    for (const provider of ['claude', 'hermes'])
       for (const thisComputer of [true, false])
         expect(providerLoginKinds(s(provider), thisComputer, true)).toEqual(
           providerLoginKinds(s(provider), thisComputer)
@@ -128,12 +135,30 @@ describe('loginHint', () => {
     expect(loginHint('opencode', 'OpenCode', 'api-key', 'key')).toContain('OpenCode Go API key');
   });
 
+  it('asks Kiro for a Kiro API key, saying only paid plans have one', () => {
+    expect(providerLoginKinds(s('kiro'), true)).toEqual([
+      { value: 'api-key', label: 'Kiro API key' },
+    ]);
+    const hint = loginHint('kiro', 'Kiro CLI', 'api-key', 'key');
+    expect(hint).toContain('app.kiro.dev');
+    expect(hint).toContain('Only paid Kiro plans');
+    expect(hint).toContain('kiro-cli logout');
+  });
+
   it("names each provider's own sign-in file", () => {
     expect(loginHint('codex', 'Codex', 'auth-json', 'key')).toContain('~/.codex/auth.json');
     expect(loginHint('opencode', 'OpenCode', 'auth-json', 'key')).toContain(
       '~/.local/share/opencode/auth.json'
     );
     expect(loginHint('antigravity', 'Antigravity', 'auth-json', 'key')).toContain('acp_token.json');
+  });
+});
+
+describe('offCloudTag', () => {
+  it('says Kiro runs on your own computer, and leaves the rest to their usual words', () => {
+    expect(offCloudTag(s('kiro'))).toBe('Runs on your own computer');
+    expect(offCloudTag(s('pi'))).toBeNull();
+    expect(offCloudTag(s('claude'))).toBeNull();
   });
 });
 
@@ -222,6 +247,12 @@ describe('browserSignInKind', () => {
     expect(browserSignInKind(s('opencode'), true)).toBeNull();
     expect(browserSignInKind(s('pi'), false)).toBeNull();
     expect(browserSignInKind(s('pi'), true)).toBeNull();
+  });
+
+  it('signs Kiro in by device flow on a machine of your own, never on Switch Cloud', () => {
+    expect(browserSignInKind(s('kiro'), false)?.value).toBe('browser');
+    expect(browserSignInKind(s('kiro'), true)).toBeNull();
+    expect(loginHint('kiro', 'Kiro CLI', 'browser', 'key')).toContain('AWS Builder ID');
   });
 
   it('says what each browser sign-in asks, and what to paste back', () => {
