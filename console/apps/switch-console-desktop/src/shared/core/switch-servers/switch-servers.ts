@@ -942,6 +942,10 @@ export type RemoteBridgeType = {
   /** Whether connections of this type receive events on an address of their
    * own, which the operator has to give the platform. */
   receivesWebhooks: boolean;
+  /** For a type that receives webhooks, whether the server has a public
+   * address for the platform to send them to; null for a type that receives
+   * none, or a server that predates the field. */
+  publicAddress: boolean | null;
   fields: BridgeConfigField[];
   /** Whether this platform can create channels at all — read from the
    * adapter class, so it is answerable before any connection of this type

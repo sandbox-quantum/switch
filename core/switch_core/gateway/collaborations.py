@@ -319,6 +319,7 @@ async def list_bridge_types(
     collab_lifecycle: Annotated[
         CollaborationBridgeLifecycleService, Depends(get_collab_lifecycle)
     ],
+    config: Annotated[SwitchConfig, Depends(get_config)],
     _user: Annotated[User, Depends(get_current_user)],
 ) -> list[BridgeTypeInfo]:
     types: list[BridgeTypeInfo] = []
@@ -334,6 +335,11 @@ async def list_bridge_types(
                 docs_slug=platform.docs_slug,
                 icon_svg=platform.icon_svg,
                 receives_webhooks=adapter_cls.receives_webhooks,
+                public_address=(
+                    bool(config.messaging_public_url)
+                    if adapter_cls.receives_webhooks
+                    else None
+                ),
                 config_schema=collab_lifecycle.get_config_schema(t),
                 channel_creation_supported=adapter_cls.supports_channel_creation,
                 directory_search_supported=adapter_cls.supports_directory_search,

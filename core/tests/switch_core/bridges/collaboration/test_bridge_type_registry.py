@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -28,6 +29,11 @@ from switch_core.bridges.collaboration.telegram.adapter import (
     TelegramAdapter,
     TelegramConnectionConfig,
 )
+from switch_core.bridges.collaboration.whatsapp.adapter import (
+    WhatsAppAdapter,
+    WhatsAppConnectionConfig,
+)
+from switch_core.gateway.collaborations import list_bridge_types
 from switch_core.keys import Keyring
 from tests.ownership import SoleOwner
 from tests.switch_core.bridges.collaboration.test_lifecycle_tenant_binding import (
@@ -340,3 +346,24 @@ def test_validate_connection_config_unknown_type_raises() -> None:
     service = _service()
     with pytest.raises(ValueError, match="Unknown bridge type"):
         service.validate_connection_config("does-not-exist", {})
+
+
+@pytest.mark.parametrize(
+    ("public_url", "expected"),
+    [("https://switch.example.com", True), (None, False)],
+)
+async def test_a_webhook_platform_says_whether_the_server_has_a_public_address(
+    public_url: str | None, expected: bool
+) -> None:
+    service = _service()
+    service.register_adapter("slack", SlackAdapter, SlackConnectionConfig)
+    service.register_adapter("whatsapp", WhatsAppAdapter, WhatsAppConnectionConfig)
+
+    types = await list_bridge_types(
+        collab_lifecycle=service,
+        config=SimpleNamespace(messaging_public_url=public_url),  # type: ignore[arg-type]
+        _user=None,  # type: ignore[arg-type]
+    )
+
+    public = {t.key: t.public_address for t in types}
+    assert public == {"slack": None, "whatsapp": expected}

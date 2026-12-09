@@ -29,7 +29,7 @@ import {
   isGuidedPlatform,
   isMissingRequired,
   missingFieldsMessage,
-  needsPublicAddress,
+  publicAddressMissing,
 } from '../model/connect-messaging-app';
 import { Button } from '../primitives/button';
 import { Checkbox } from '../primitives/checkbox';
@@ -132,8 +132,9 @@ export type ConnectMessagingAppHost = {
   types: CreateRoomQuery<MessagingAppType[]>;
   /** Asked only of an admin; left idle for anyone else. */
   offers: CreateRoomQuery<MessagingAppOffers>;
-  /** Whether the internet could not reach this server, so a platform that sends it
-   * messages (`needsPublicAddress`) would deliver nothing. */
+  /** Whether the internet most likely could not reach this server, judged from its
+   * own address: asked only of a server that doesn't say whether it has a public
+   * address for a platform that sends it messages (`publicAddressMissing`). */
   serverUnreachable: boolean;
   platformLabel: (platform: string) => string;
   docsUrl: (platform: string) => string;
@@ -168,11 +169,13 @@ export type ConnectMessagingAppHost = {
 /** Why a platform that sends this server its messages would deliver none here. */
 function PublicAddressNote({
   label,
+  reason,
   words,
   openGuide,
 }: {
   label: string;
-  words: Pick<MessagingAppWords, 'thisServer' | 'yourServers'>;
+  reason: 'unset' | 'private';
+  words: Pick<MessagingAppWords, 'thisServer' | 'yourServers' | 'onTheServer'>;
   openGuide: () => void;
 }) {
   return (
@@ -181,8 +184,18 @@ function PublicAddressNote({
       className="rounded-md border border-border bg-background-1 px-3 py-2 text-xs text-foreground"
     >
       {label} sends every message to {words.yourServers} own address, so it needs a public HTTPS
-      address that {label} can reach. {capitalized(words.thisServer)} runs on your computer or a
-      private network, so {label} messages would not arrive. Run Switch somewhere public first; the{' '}
+      address that {label} can reach.{' '}
+      {reason === 'unset' ? (
+        <>
+          {capitalized(words.thisServer)} has none configured, so {label} messages would not arrive.
+          Set MESSAGING_PUBLIC_URL {words.onTheServer} first; the{' '}
+        </>
+      ) : (
+        <>
+          {capitalized(words.thisServer)} runs on your computer or a private network, so {label}{' '}
+          messages would not arrive. Run Switch somewhere public first; the{' '}
+        </>
+      )}
       <button type="button" className="underline underline-offset-2" onClick={openGuide}>
         {label} setup guide
       </button>{' '}
@@ -251,6 +264,7 @@ export const ConnectMessagingAppDialog = observer(function ConnectMessagingAppDi
 
   const types = useMemo(() => typesQuery.data ?? [], [typesQuery.data]);
   const selectedType = types.find((t) => t.key === typeKey) ?? null;
+  const addressMissing = selectedType && publicAddressMissing(selectedType, host.serverUnreachable);
   const guided = isGuidedPlatform(selectedType?.key) && hasWorkspace;
   // The guide asks for its tokens as required, whatever the schema says.
   const formFields = connectFormFields(
@@ -520,9 +534,10 @@ export const ConnectMessagingAppDialog = observer(function ConnectMessagingAppDi
 
               {showForm && selectedType && (
                 <>
-                  {needsPublicAddress(selectedType) && host.serverUnreachable && (
+                  {addressMissing && (
                     <PublicAddressNote
                       label={platformLabel(selectedType.key)}
+                      reason={addressMissing}
                       words={words}
                       openGuide={() =>
                         void host.openExternal(

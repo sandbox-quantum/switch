@@ -518,6 +518,7 @@ describe('the connect form for a platform with no guided setup', () => {
       channelCreationSupported: true,
       directorySearchSupported: true,
       receivesWebhooks: false,
+      publicAddress: null,
     },
     {
       key: 'telegram',
@@ -525,6 +526,7 @@ describe('the connect form for a platform with no guided setup', () => {
       channelCreationSupported: false,
       directorySearchSupported: false,
       receivesWebhooks: false,
+      publicAddress: null,
     },
     {
       key: 'teams',
@@ -538,6 +540,7 @@ describe('the connect form for a platform with no guided setup', () => {
       channelCreationSupported: true,
       directorySearchSupported: true,
       receivesWebhooks: false,
+      publicAddress: null,
     },
     {
       key: 'whatsapp',
@@ -546,6 +549,7 @@ describe('the connect form for a platform with no guided setup', () => {
       channelCreationSupported: false,
       directorySearchSupported: false,
       receivesWebhooks: true,
+      publicAddress: null,
     },
   ];
   const servers = switchServersStore.servers as unknown as Array<Record<string, unknown>>;
@@ -643,6 +647,34 @@ describe('the connect form for a platform with no guided setup', () => {
     expect(note?.textContent).toContain('WhatsApp sends every message to');
     expect(note?.textContent).toContain('needs a public HTTPS address that WhatsApp can reach');
     expect(findButton(el, 'WhatsApp setup guide')).toBeDefined();
+  });
+
+  it('goes by the server where it says whether it has a public address', async () => {
+    servers[0] = { ...dev, url: 'http://127.0.0.1:8123', managed: true, managementKind: 'local' };
+    listBridgeTypes.mockResolvedValue(
+      TYPES.map((t) => (t.key === 'whatsapp' ? { ...t, publicAddress: true } : t))
+    );
+    const el = await renderFor('whatsapp');
+
+    expect(el.textContent).not.toContain('needs a public HTTPS address');
+  });
+
+  it('says to set the address where the server has none, wherever it runs', async () => {
+    servers[0] = {
+      ...dev,
+      url: 'https://switch.example.com',
+      managed: false,
+      managementKind: null,
+    };
+    listBridgeTypes.mockResolvedValue(
+      TYPES.map((t) => (t.key === 'whatsapp' ? { ...t, publicAddress: false } : t))
+    );
+    const el = await renderFor('whatsapp');
+
+    const note = el.querySelector('[role="note"]');
+    expect(note?.textContent).toContain('needs a public HTTPS address that WhatsApp can reach');
+    expect(note?.textContent).toContain('This server has none configured');
+    expect(note?.textContent).toContain('Set MESSAGING_PUBLIC_URL on the server first');
   });
 
   it('says nothing of the kind for a server at a public address', async () => {

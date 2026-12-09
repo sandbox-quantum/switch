@@ -1101,6 +1101,11 @@ class BridgeTypeInfo(BaseModel):
     # address of their own (`/messaging/bridges/<id>/events`), which the operator has to
     # give the platform.
     receives_webhooks: bool
+    # For a type that receives webhooks, whether this server has a public
+    # address for the platform to send them to (`MESSAGING_PUBLIC_URL`):
+    # without one its connections show no address and refuse to start. None
+    # for a type that receives none.
+    public_address: bool | None
     config_schema: dict[str, Any]
     # Whether this platform can create channels at all. Read from the adapter
     # class, so it is answerable before any connection of this type exists —

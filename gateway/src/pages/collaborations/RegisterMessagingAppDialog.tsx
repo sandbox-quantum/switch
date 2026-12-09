@@ -120,6 +120,7 @@ async function messagingAppTypes() {
     channelCreationSupported: type.channel_creation_supported,
     directorySearchSupported: type.directory_search_supported ?? true,
     receivesWebhooks: type.receives_webhooks,
+    publicAddress: type.public_address ?? null,
     docsSlug: type.docs_slug ?? null,
   }));
 }

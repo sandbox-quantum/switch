@@ -8,6 +8,7 @@ import {
   isMissingRequired,
   missingFieldsMessage,
   needsPublicAddress,
+  publicAddressMissing,
 } from './connect-messaging-app';
 
 function field(key: string, label: string, required: boolean): BridgeConfigField {
@@ -122,5 +123,32 @@ describe('which platforms need a public address', () => {
   it('is none of the platforms Switch dials out to', () => {
     expect(needsPublicAddress({ key: 'slack', receivesWebhooks: false })).toBe(false);
     expect(needsPublicAddress({ key: 'telegram', receivesWebhooks: false })).toBe(false);
+  });
+});
+
+describe('whether a platform that calls Switch would deliver nothing', () => {
+  const whatsapp = (publicAddress: boolean | null) => ({
+    key: 'whatsapp',
+    receivesWebhooks: true,
+    publicAddress,
+  });
+
+  it('goes by the server where it says, whatever its own address looks like', () => {
+    expect(publicAddressMissing(whatsapp(true), true)).toBeNull();
+    expect(publicAddressMissing(whatsapp(false), false)).toBe('unset');
+  });
+
+  it('falls back to the address Switch is reached at where the server does not say', () => {
+    expect(publicAddressMissing(whatsapp(null), true)).toBe('private');
+    expect(publicAddressMissing(whatsapp(null), false)).toBeNull();
+    expect(
+      publicAddressMissing({ key: 'teams', receivesWebhooks: false, publicAddress: null }, true)
+    ).toBe('private');
+  });
+
+  it('is never said of a platform Switch dials out to', () => {
+    expect(
+      publicAddressMissing({ key: 'slack', receivesWebhooks: false, publicAddress: null }, true)
+    ).toBeNull();
   });
 });

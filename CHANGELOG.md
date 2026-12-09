@@ -6823,8 +6823,10 @@ version of their own to them without also giving them a release of their own.
 #### Changed
 - **A messaging app that needs a public address says so for every platform
   that receives webhooks**, not only Microsoft Teams, naming the platform and
-  linking its setup guide. WhatsApp rooms are labelled WhatsApp in the rooms
-  list.
+  linking its setup guide. It goes by whether the server has a public address
+  set (`MESSAGING_PUBLIC_URL`), so a local server behind a tunnel isn't
+  warned, and a public one without the setting is. WhatsApp rooms are
+  labelled WhatsApp in the rooms list.
 
 ### [0.42.1] - 2026-12-09
 

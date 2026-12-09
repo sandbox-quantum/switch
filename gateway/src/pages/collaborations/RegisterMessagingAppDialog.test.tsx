@@ -241,6 +241,35 @@ describe("RegisterMessagingAppDialog", () => {
     expect(screen.getByRole("button", { name: "WhatsApp setup guide" })).toBeTruthy();
   });
 
+  it.each([
+    [true, null],
+    [false, "Set MESSAGING_PUBLIC_URL in Switch’s configuration first"],
+  ])("goes by the server when it says whether it has a public address (%s)", async (publicAddress, said) => {
+    api.fetchBridgeTypes.mockResolvedValue([
+      ...TYPES,
+      {
+        key: "whatsapp",
+        config_schema: { type: "object", properties: { access_token: { ...TOKEN, title: "Access Token" } } },
+        channel_creation_supported: false,
+        docs_slug: null,
+        directory_search_supported: false,
+        receives_webhooks: true,
+        public_address: publicAddress,
+      },
+    ]);
+    api.fetchInstallablePlatforms.mockResolvedValue(offered([]));
+    renderDialog("whatsapp");
+
+    // The dialog's query cache outlives a test, so wait for this test's answer.
+    if (said === null) {
+      await screen.findByLabelText("Name");
+      await waitFor(() => expect(screen.queryByRole("note")).toBeNull());
+    } else {
+      const note = await screen.findByText(/Switch has none configured/);
+      expect(note.textContent).toContain(said);
+    }
+  });
+
   it("hands over the address a webhook platform delivers to, with a copy button", async () => {
     api.fetchInstallablePlatforms.mockResolvedValue(offered([]));
     api.createBridge.mockResolvedValue({

@@ -180,6 +180,21 @@ export function needsPublicAddress(
   return type.receivesWebhooks || type.key === 'teams';
 }
 
+/**
+ * Why a platform that calls Switch would deliver nothing here, or null when it
+ * can: `unset` where the server says it has no public address for it, and
+ * `private` where the server doesn't say and Switch is reached at a private
+ * address, so is most likely not reachable from the internet either.
+ */
+export function publicAddressMissing(
+  type: Pick<MessagingAppType, 'key' | 'receivesWebhooks' | 'publicAddress'>,
+  serverUnreachable: boolean
+): 'unset' | 'private' | null {
+  if (!needsPublicAddress(type)) return null;
+  if (type.publicAddress !== null) return type.publicAddress ? null : 'unset';
+  return serverUnreachable ? 'private' : null;
+}
+
 /** The platforms whose own-app setup is walked through step by step. */
 export const GUIDED_PLATFORMS = ['slack'] as const;
 export type GuidedPlatform = (typeof GUIDED_PLATFORMS)[number];
