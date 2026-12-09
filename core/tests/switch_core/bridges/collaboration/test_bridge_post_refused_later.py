@@ -207,7 +207,7 @@ async def test_the_room_is_told_once_addressed_to_the_agent(world: _World) -> No
     assert notice["thread_root_id"] == "$short"
     assert notice["body"] == (
         "⚠️ scout's message didn't reach WhatsApp after all, so people there "
-        f"can't see it: {REASON} Until a message gets through there, Switch "
+        f"can't see it: {REASON} Until someone writes there again, Switch "
         "won't repeat this notice."
     )
     assert notice["extra_content"][RELAY_FAILED_ABOUT_KEY] == "agent-scout"
@@ -228,6 +228,35 @@ async def test_a_report_made_again_is_not_told_again(world: _World) -> None:
     await _core(world, told)._handle_post_refused(_refused("wamid.9"))
 
     assert len(told) == 1
+
+
+async def test_a_post_taken_since_does_not_unblock_the_next_late_refusal(
+    world: _World,
+) -> None:
+    """Outside WhatsApp's 24-hour window every send is taken and then
+    refused, so a post being taken says nothing about the next one. Told for
+    each, an agent answering the notice would be told again about its answer."""
+    told: list[dict[str, Any]] = []
+    core = _core(world, told)
+
+    await core._handle_post_refused(_refused("wamid.9"))
+    core._relay_got_through(CHAT, "post", "wamid.taken")
+    await core._handle_post_refused(_refused("wamid.1"))
+
+    assert [t["thread_root_id"] for t in told] == ["$short"]
+
+
+async def test_after_the_person_writes_a_late_refusal_is_told_again(
+    world: _World,
+) -> None:
+    told: list[dict[str, Any]] = []
+    core = _core(world, told)
+
+    await core._handle_post_refused(_refused("wamid.9"))
+    core._heard_from(CHAT)
+    await core._handle_post_refused(_refused("wamid.1"))
+
+    assert [t["thread_root_id"] for t in told] == ["$short", "$long"]
 
 
 async def test_a_later_part_finds_its_message_and_says_part_of(

@@ -1134,7 +1134,7 @@ class TestInboundMessages:
 
         assert heard.messages[0].channel_id == "US.13491208655302741918"
         assert heard.messages[0].channel_name == "ada"
-        assert heard.messages[0].sender_name == "ada"
+        assert heard.messages[0].sender_name == "ada_US.13491208655302741918"
         (sent,) = graph.sends()
         assert sent["recipient"] == "US.13491208655302741918"
         assert "to" not in sent

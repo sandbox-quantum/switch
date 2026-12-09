@@ -2388,19 +2388,17 @@ def _profile(contacts: list[dict[str, Any]], user_id: str) -> _Profile:
 
 
 def _handle(profile: _Profile, user_id: str) -> str:
-    """The handle Switch addresses this person by.
+    """The handle Switch addresses this person by: their WhatsApp username,
+    or else their profile name joined up to survive being written as `@name`,
+    with their id appended either way.
 
-    A WhatsApp username is unique, so it is the handle as it stands, as a
-    Telegram username is. A profile name is free text and not unique, so it is
-    joined up to survive being written as `@name` and the person's id is
-    appended, as Telegram's adapter does: two people sharing a handle would
-    share a room identity. The id is the business-scoped one, never the phone
-    number, which would otherwise be shown wherever the handle is.
+    The id keeps two people with the same profile name apart, and keeps a
+    username from being an agent's name, which Switch would take for that
+    agent and refuse. It is the business-scoped id, never the phone number,
+    which would otherwise be shown wherever the handle is.
     """
-    if profile.username:
-        return profile.username
-    joined = "".join((profile.name or "").split())
-    return f"{joined}_{user_id}" if joined else user_id
+    stem = profile.username or "".join((profile.name or "").split())
+    return f"{stem}_{user_id}" if stem else user_id
 
 
 def _is_user_id(text: str) -> bool:

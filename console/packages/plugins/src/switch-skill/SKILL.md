@@ -910,7 +910,8 @@ by the bridge, that AI agents can read it and Switch stores its messages.
   `!invite-agent`, `!remove-agent` and the other commands that change the
   room (aliases and the like) are refused there with "This chat is just you
   and your switch-buddy, so it can't take other agents or room changes."
-  They reach other agents through the buddy.
+  They reach other agents through the buddy. A person's chat with their
+  switch-buddy on Telegram refuses them the same way.
 - **`remove_agent_from_room`** — take an agent out of a room by name, the
   opposite of `invite_agent_to_room`; any session it had there is
   disconnected. You need not be in the room. Allowed when your owner is the
@@ -921,8 +922,8 @@ by the bridge, that AI agents can read it and Switch stores its messages.
   in a room with `!remove-agent @agent-name` (a slash command where
   `/invite-agent` is one, `/remove_agent` on Telegram), under the same rule:
   the room's owner or a room admin, or the agent's own owner. As with inviting, the tool is refused in a direct or
-  group conversation, where the command still works (except on WhatsApp,
-  which refuses it).
+  group conversation, where the command still works (except in a person's
+  chat with their switch-buddy on Telegram or WhatsApp, which refuses it).
 - **`add_users_to_room`** — add human users to an existing room, the
   counterpart to `invite_agent_to_room`. Name each person by their username on
   the room's messaging app, or the e-mail address of their account there (not

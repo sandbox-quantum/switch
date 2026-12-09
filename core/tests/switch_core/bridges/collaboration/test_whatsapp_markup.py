@@ -76,6 +76,14 @@ class TestOutbound:
             ("ask @switch-buddy", "ask @switch-buddy"),
             ("mail ada@example.com", "mail ada@example.com"),
             ("`@AdaLovelace_US.1349`", "`@AdaLovelace_US.1349`"),
+            (
+                "see https://example.com/@AdaLovelace_US.1349",
+                "see https://example.com/@AdaLovelace_US.1349",
+            ),
+            (
+                "[her page](https://example.com/@AdaLovelace_US.1349)",
+                "her page (https://example.com/@AdaLovelace_US.1349)",
+            ),
         ],
     )
     def test_a_person_is_named_never_by_the_id_switch_gave_them(
@@ -114,24 +122,6 @@ class TestInbound:
 
     def test_markup_inside_code_is_left_alone(self) -> None:
         assert to_markdown("```*not bold*```") == "`*not bold*`"
-
-    @pytest.mark.parametrize(
-        ("markdown", "whatsapp"),
-        [
-            ("@AdaLovelace_US.1349 can you look?", "Ada Lovelace can you look?"),
-            ("thanks @AdaLovelace_US.1349.", "thanks Ada Lovelace."),
-            ("ask @GraceHopper_US.2222", "ask GraceHopper"),
-            ("ask @US.3333", "ask WhatsApp user"),
-            ("ask @switch-buddy", "ask @switch-buddy"),
-            ("mail ada@example.com", "mail ada@example.com"),
-            ("`@AdaLovelace_US.1349`", "`@AdaLovelace_US.1349`"),
-        ],
-    )
-    def test_a_person_is_named_never_by_the_id_switch_gave_them(
-        self, markdown: str, whatsapp: str
-    ) -> None:
-        people = {"AdaLovelace_US.1349": "Ada Lovelace"}
-        assert to_whatsapp(markdown, people) == whatsapp
 
     def test_nested_placeholders_do_not_expand_exponentially(self) -> None:
         blocks = [

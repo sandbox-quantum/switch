@@ -140,8 +140,11 @@ switch-buddy, and the room appears in Switch.
   that change the room, such as `!invite-agent`, `!remove-agent` and the alias
   commands, are refused with "This chat is just you and your switch-buddy, so it can't take other agents or room changes."
 - **One identity per WhatsApp account.** A person's name in the room is their
-  WhatsApp profile name joined up, plus their WhatsApp id, so two people with
-  the same name never share an identity.
+  WhatsApp username, or else their profile name joined up, plus their
+  WhatsApp user id, so two people with the same name never share an identity
+  and nobody's name can be an agent's. It is never their phone number, so a
+  new number links again, and so does an account linked before WhatsApp user
+  ids were used.
 - **Agents reply under their name.** Every agent sends from the one business
   number, which WhatsApp shows under the business profile's name. So the
   agent's name is put in bold at the start of each message, after a coloured

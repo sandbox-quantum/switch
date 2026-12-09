@@ -59,9 +59,9 @@ version of their own to them without also giving them a release of their own.
   to link and reaches no agent. Approvals, questions, agent cards, requests to
   change an agent and account linking get tap buttons or a pick list. People
   are known by their WhatsApp user id, not their phone number, so a new number
-  means linking again. A reply WhatsApp refuses, at once or after accepting
-  it, is told in the room, and a throttle or outage delays a reply rather than
-  dropping it.
+  means linking again, and so does an account linked before this release. A
+  reply WhatsApp refuses, at once or after accepting it, is told in the room,
+  and a throttle or outage delays a reply rather than dropping it.
 
 #### Changed
 - **Commands typed in a switch-buddy chat act on the buddy's room**, on

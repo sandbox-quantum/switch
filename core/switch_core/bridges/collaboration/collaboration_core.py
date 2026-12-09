@@ -1089,7 +1089,7 @@ class CollaborationCore:
         # Always, not only where approval cards are drawn: a link prompt's
         # buttons (CHOO-4121) come back this way on every platform with any.
         self._adapter.set_interaction_handler(
-            self._traced("interaction", self._handle_inbound_interaction)
+            self._traced("interaction", self._hearing(self._handle_inbound_interaction))
         )
         if self._activity_publisher is not None:
             self._adapter.set_activity_resolver(
@@ -1104,10 +1104,11 @@ class CollaborationCore:
         )
         await self._adapter.start(
             on_message=self._traced(
-                "message", self._held_for_read_back(self._handle_post)
+                "message", self._hearing(self._held_for_read_back(self._handle_post))
             ),
             on_command=self._traced(
-                "command", self._held_for_read_back(self._handle_inbound_command)
+                "command",
+                self._hearing(self._held_for_read_back(self._handle_inbound_command)),
             ),
             on_agent_joined=self._traced(
                 "agent_joined", self._handle_agent_joined_channel
@@ -1328,6 +1329,18 @@ class CollaborationCore:
             )
         finally:
             self._let_held_go()
+
+    def _hearing(
+        self, handle: Callable[[_InboundEventT], Awaitable[object]]
+    ) -> Callable[[_InboundEventT], Awaitable[object]]:
+        """`handle`, noting first that someone wrote in the event's channel
+        (`_heard_from`)."""
+
+        async def hearing(event: _InboundEventT) -> object:
+            self._heard_from(event.channel_id)
+            return await handle(event)
+
+        return hearing
 
     def _held_for_read_back(
         self, handle: Callable[[_InboundEventT], Awaitable[object]]
@@ -3942,11 +3955,11 @@ class CollaborationCore:
                 thread_root_id=row.thread_root_event_id,
             ),
             about_event_id=row.transport_event_id,
-            what="post",
+            what="late",
             body=(
                 f"⚠️ {whose} didn't reach {self._adapter.platform_name} after "
-                f"all, so people there can't see it: {event.reason} Until a "
-                "message gets through there, Switch won't repeat this notice."
+                f"all, so people there can't see it: {event.reason} Until "
+                "someone writes there again, Switch won't repeat this notice."
             ),
         )
         async with tenant_session(
@@ -6775,7 +6788,7 @@ class CollaborationCore:
         event: TransportMessage,
         *,
         about_event_id: str,
-        what: Literal["post", "partial", "card"],
+        what: Literal["post", "partial", "card", "late"],
         body: str,
     ) -> None:
         """Tell the room, under the message, that it did not reach the
@@ -6904,6 +6917,18 @@ class CollaborationCore:
             )
             return False
         return posted is not None
+
+    def _heard_from(self, channel_id: str) -> None:
+        """Someone wrote in `channel_id`, so the next post there that the
+        platform takes and later refuses is told again. Until then a late
+        refusal is told once (`_handle_post_refused`): a platform that refuses
+        every post late, as WhatsApp does outside its 24-hour window, still
+        takes each one first, so a post getting through proves nothing."""
+        self._relay_failures_told = frozenset(
+            told
+            for told in self._relay_failures_told
+            if told[:2] != (channel_id, "late")
+        )
 
     def _relay_got_through(self, channel_id: str, what: str, ref: str | None) -> None:
         """Something of `what` reached the channel as `ref`: the next failure

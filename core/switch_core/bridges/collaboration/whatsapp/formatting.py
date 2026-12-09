@@ -32,7 +32,7 @@ _MD_LINK_RE = re.compile(r"\[([^\]\n]*)\]\(([^)\s]+)\)")
 # An `@handle` as Switch writes one for a person on WhatsApp: a WhatsApp
 # username, or a profile name joined up with the person's business-scoped id
 # after it. Not one inside a word or an e-mail address.
-_MENTION_RE = re.compile(r"(?<![\w@])@(\w[\w.-]*)")
+_MENTION_RE = re.compile(r"(?<![\w@/])@(\w[\w.-]*)")
 _HANDLE_WITH_ID_RE = re.compile(r"(.+)_[A-Z]{2}\.\w+")
 _USER_ID_RE = re.compile(r"[A-Z]{2}\.\w+")
 

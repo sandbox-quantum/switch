@@ -408,6 +408,23 @@ def _bodies_sent(wa: _Connection, text: str) -> list[dict[str, Any]]:
     ]
 
 
+def _accepting_as(
+    wamids: dict[str, str],
+) -> Callable[[httpx.Request], httpx.Response]:
+    """Meta accepting every message: one whose text carries a key of `wamids`
+    as the wamid given for it, anything else as a wamid of its own."""
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        text = json.loads(request.content).get("text", {}).get("body", "")
+        wamid = next(
+            (wamid for key, wamid in wamids.items() if key in text),
+            f"wamid.{uuid.uuid4().hex}",
+        )
+        return httpx.Response(200, json={"messages": [{"id": wamid}]})
+
+    return answer
+
+
 @pytest_asyncio.fixture(loop_scope="session")
 async def whatsapp(
     harness: Harness,
@@ -491,6 +508,31 @@ async def test_a_stranger_is_told_once_how_to_link_and_gets_no_room(
         assert "hello from a stranger" not in bodies
         assert "still nobody answering?" not in bodies
     assert wa.graph.receipts() == []
+
+
+async def test_a_username_that_is_an_agents_name_is_not_taken_for_its_echo(
+    whatsapp: _Connection,
+) -> None:
+    """A WhatsApp username is the person's whole handle, so it can be an
+    agent's name. No agent posts in a chat with the number, so nothing there
+    is an agent's message coming back."""
+    wa = whatsapp
+    owner_id = await _member(wa.harness, wa.tenant_id, "owner")
+    await _buddy(wa.harness, wa.tenant_id, owner_id, "helper-bot")
+    payload = inbound(
+        {"id": "wamid.named", "type": "text", "text": {"body": "hello"}},
+        sender=STRANGER.phone,
+        user_id=STRANGER.user_id,
+        name=STRANGER.name,
+    )
+    payload["entry"][0]["changes"][0]["value"]["contacts"][0]["profile"]["username"] = (
+        "@helper-bot"
+    )
+
+    await wa.deliver("wamid.named", payload)
+
+    (notice,) = wa.sends_to(STRANGER)
+    assert "isn't linked to a Switch account" in notice["text"]["body"]
 
 
 async def test_a_strangers_command_gets_the_lobby_hello_and_no_room(
@@ -634,3 +676,35 @@ async def test_what_whatsapp_will_not_carry_is_told_in_the_room_once(
 
     await _eventually(delivered_late, "the fourth reply to be sent after the wait")
     assert len(await _notices(wa, room)) == 2
+
+    # In a chat that refuses every reply only after taking it, as WhatsApp
+    # does once its window closes, the room is told once rather than about
+    # every reply, until the person writes again.
+    def refusals_settled(count: int) -> Callable[[], Awaitable[bool]]:
+        async def check() -> bool:
+            receipts = await wa.scoped(
+                select(MessagingEventReceipt).where(
+                    MessagingEventReceipt.external_event_id.startswith(
+                        f"{wa.bridge_id}\x1fpost_refused\x1f"
+                    )
+                )
+            )
+            return len(receipts) == count and all(
+                r.handled_at is not None for r in receipts
+            )
+
+        return check
+
+    wa.graph.on("POST", messages, _accepting_as({"fifth reply": "wamid.fifth"}))
+    await _reply(wa, buddy_id, room, "fifth reply")
+    await _eventually(sent("fifth reply"), "the fifth reply to be sent")
+    await wa.post(failed_status("wamid.fifth", 131026))
+    await _eventually(refusals_settled(2), "the fifth reply's refusal to settle")
+    assert len(await _notices(wa, room)) == 2
+
+    await wa.say(ADA, "wamid.back", "still there?")
+    wa.graph.on("POST", messages, _accepting_as({"sixth reply": "wamid.sixth"}))
+    await _reply(wa, buddy_id, room, "sixth reply")
+    await _eventually(sent("sixth reply"), "the sixth reply to be sent")
+    await wa.post(failed_status("wamid.sixth", 131026))
+    await _eventually(told(3), "the room to be told again after Ada wrote")
