@@ -224,3 +224,77 @@ def strip_bot_mention(
             tail = tail[1:]
         result = head + tail
     return result.strip()
+
+
+def slash_command_annotation(
+    annotations: list[dict[str, Any]] | None,
+) -> dict[str, Any] | None:
+    """The annotation marking the slash command a message ran, if it ran one."""
+    for ann in annotations or []:
+        if ann.get("type") == "SLASH_COMMAND":
+            return ann
+    return None
+
+
+def slash_command_args(
+    text: str,
+    argument_text: str | None,
+    annotations: list[dict[str, Any]] | None,
+) -> str:
+    """What was typed after a slash command.
+
+    The annotation says where the command sits in the text, so it is cut out
+    when it gives a span. Otherwise `argumentText` is the body without it. A
+    command name still at the head of either is dropped, so the command never
+    receives its own name as an argument.
+    """
+    ann = slash_command_annotation(annotations)
+    typed = str((ann or {}).get("slashCommand", {}).get("commandName") or "")
+    start = (ann or {}).get("startIndex")
+    length = (ann or {}).get("length")
+    if isinstance(start, int) and isinstance(length, int):
+        args = (text[:start] + text[start + length :]).strip()
+    else:
+        args = (argument_text if argument_text is not None else text).strip()
+    if typed and (args == typed or args.startswith(typed + " ")):
+        args = args[len(typed) :].strip()
+    return args
+
+
+# A message's resource name is `spaces/S/messages/THREAD.MESSAGE`, and the
+# message that started thread `spaces/S/threads/THREAD` is
+# `spaces/S/messages/THREAD.THREAD`. Google writes names this way but does not
+# promise to; the two functions below are the only places that rely on it, and
+# each answers None for a name of any other shape.
+_THREAD_NAME = re.compile(r"^(spaces/[^/]+)/threads/([^/.]+)$")
+_MESSAGE_NAME = re.compile(r"^(spaces/[^/]+)/messages/([^/.]+)\.[^/.]+$")
+
+
+def thread_root_message(thread_name: str | None) -> str | None:
+    """The name of the message that started `thread_name`."""
+    found = _THREAD_NAME.match(thread_name or "")
+    if found is None:
+        return None
+    space, thread = found.groups()
+    return f"{space}/messages/{thread}.{thread}"
+
+
+def thread_of_message(message_name: str | None) -> str | None:
+    """The name of the thread `message_name` sits in."""
+    found = _MESSAGE_NAME.match(message_name or "")
+    if found is None:
+        return None
+    space, thread = found.groups()
+    return f"{space}/threads/{thread}"
+
+
+def reply_root(message: dict[str, Any]) -> str | None:
+    """The message a thread reply answers under, or None for a top-level
+    message.
+
+    Every Chat message names a thread, its own when it starts one, so
+    `threadReply` is what tells a reply from a top-level message.
+    """
+    if not message.get("threadReply"):
+        return None
+    return thread_root_message(message.get("thread", {}).get("name"))

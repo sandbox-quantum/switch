@@ -13,6 +13,8 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 
 from switch_core.bridges.collaboration.adapter import (
     MessagePartlySent,
+    PlatformRefused,
+    PlatformThrottled,
     RequestCard,
     RequestReference,
     TurnActivity,
@@ -29,6 +31,7 @@ from switch_core.bridges.collaboration.google_chat.client import (
     CHAT_API_BASE,
     PUBSUB_API_BASE,
     GoogleChatClient,
+    GoogleChatRefused,
 )
 from switch_core.bridges.collaboration.google_chat.formatting import (
     markdown_to_google_chat,
@@ -563,8 +566,167 @@ class TestGoogleChatInboundConsumer:
         assert inbound_msg.content == "hello assistant"
         assert inbound_msg.sender_name == "Alice"
         assert inbound_msg.message_ref == "spaces/SPACE1/messages/MSG100"
-        assert inbound_msg.root_id == "spaces/SPACE1/threads/THREAD555"
+        # Every Chat message names a thread; one that is not a reply in it is
+        # top-level and has no root.
+        assert inbound_msg.root_id is None
         assert inbound_msg.self_mention_token == "bot"
+
+    @pytest.mark.asyncio
+    async def test_a_thread_reply_names_the_message_that_started_the_thread(
+        self,
+    ) -> None:
+        adapter = GoogleChatAdapter(_make_config())
+        seen: list[InboundMessage] = []
+
+        async def on_message(msg: InboundMessage) -> None:
+            seen.append(msg)
+
+        adapter.consumer.set_callbacks(on_message=on_message)
+
+        payload = {
+            "type": "MESSAGE",
+            "space": {"name": "spaces/SPACE1", "type": "SPACE"},
+            "message": {
+                "name": "spaces/SPACE1/messages/THREAD555.REPLY9",
+                "text": "a reply",
+                "threadReply": True,
+                "sender": {"name": "users/U1", "displayName": "Alice", "type": "HUMAN"},
+                "thread": {"name": "spaces/SPACE1/threads/THREAD555"},
+            },
+        }
+
+        assert await adapter.consumer._handle_interaction_event(payload, "evt-r")
+        # The root is the ref the thread's first message was relayed under, so
+        # core can find the room message it answers.
+        assert seen[0].root_id == "spaces/SPACE1/messages/THREAD555.THREAD555"
+
+    @pytest.mark.asyncio
+    async def test_a_slash_command_runs_the_command_instead_of_reaching_agents(
+        self,
+    ) -> None:
+        """Chat delivers a slash command as a MESSAGE carrying `slashCommand`."""
+        adapter = GoogleChatAdapter(
+            _make_config(slash_command_map={"1": "invite-agent"})
+        )
+        commands: list[InboundCommand] = []
+        messages: list[InboundMessage] = []
+
+        async def on_command(cmd: InboundCommand) -> None:
+            commands.append(cmd)
+
+        async def on_message(msg: InboundMessage) -> None:
+            messages.append(msg)
+
+        adapter.consumer.set_callbacks(on_command=on_command, on_message=on_message)
+
+        payload = {
+            "type": "MESSAGE",
+            "space": {"name": "spaces/SPACE1", "type": "SPACE", "displayName": "Eng"},
+            "user": {"name": "users/U1", "displayName": "Bob", "type": "HUMAN"},
+            "message": {
+                "name": "spaces/SPACE1/messages/T1.T1",
+                "text": "/invite-agent scout",
+                "argumentText": " scout",
+                "slashCommand": {"commandId": "1"},
+                "sender": {"name": "users/U1", "displayName": "Bob", "type": "HUMAN"},
+                "thread": {"name": "spaces/SPACE1/threads/T1"},
+                "annotations": [
+                    {
+                        "type": "SLASH_COMMAND",
+                        "startIndex": 0,
+                        "length": 13,
+                        "slashCommand": {
+                            "commandName": "/invite-agent",
+                            "commandId": "1",
+                        },
+                    }
+                ],
+            },
+        }
+
+        assert await adapter.consumer._handle_interaction_event(payload, "evt-s")
+        assert messages == []
+        assert len(commands) == 1
+        assert commands[0].command == "invite-agent"
+        assert commands[0].args == "scout"
+        assert commands[0].sender_id == "users/U1"
+        assert commands[0].sender_name == "Bob"
+        assert commands[0].message_ref == "spaces/SPACE1/messages/T1.T1"
+        assert commands[0].root_id is None
+        assert commands[0].channel_name == "Eng"
+
+        # Pub/Sub redelivers; the command runs once.
+        assert await adapter.consumer._handle_interaction_event(payload, "evt-s2")
+        assert len(commands) == 1
+
+    @pytest.mark.asyncio
+    async def test_a_slash_command_nobody_mapped_is_named_by_what_was_typed(
+        self,
+    ) -> None:
+        adapter = GoogleChatAdapter(_make_config(slash_command_map=None))
+        commands: list[InboundCommand] = []
+
+        async def on_command(cmd: InboundCommand) -> None:
+            commands.append(cmd)
+
+        adapter.consumer.set_callbacks(on_command=on_command)
+
+        payload = {
+            "type": "MESSAGE",
+            "space": {"name": "spaces/SPACE1", "type": "SPACE"},
+            "message": {
+                "name": "spaces/SPACE1/messages/T2.T2",
+                "text": "/invite-agent scout",
+                "argumentText": " scout",
+                "slashCommand": {"commandId": "7"},
+                "sender": {"name": "users/U1", "displayName": "Bob", "type": "HUMAN"},
+                "annotations": [
+                    {
+                        "type": "SLASH_COMMAND",
+                        "slashCommand": {
+                            "commandName": "/invite-agent",
+                            "commandId": "7",
+                        },
+                    }
+                ],
+            },
+        }
+
+        assert await adapter.consumer._handle_interaction_event(payload, "evt-u")
+        assert commands[0].command == "invite-agent"
+        assert commands[0].args == "scout"
+
+    @pytest.mark.asyncio
+    async def test_a_quick_command_runs_the_command(self) -> None:
+        """A quick command arrives as APP_COMMAND with no message."""
+        adapter = GoogleChatAdapter(_make_config(slash_command_map={"3": "help"}))
+        commands: list[InboundCommand] = []
+
+        async def on_command(cmd: InboundCommand) -> None:
+            commands.append(cmd)
+
+        adapter.consumer.set_callbacks(on_command=on_command)
+
+        payload = {
+            "type": "APP_COMMAND",
+            "space": {"name": "spaces/SPACE1", "type": "SPACE"},
+            "user": {"name": "users/U1", "displayName": "Bob", "type": "HUMAN"},
+            "appCommandMetadata": {
+                "appCommandId": 3,
+                "appCommandType": "QUICK_COMMAND",
+            },
+        }
+
+        assert await adapter.consumer._handle_interaction_event(payload, "evt-q")
+        assert len(commands) == 1
+        assert commands[0].command == "help"
+        assert commands[0].args == ""
+        assert commands[0].sender_name == "Bob"
+        # Nothing was posted in the space, so there is no post to answer under.
+        assert commands[0].message_ref is None
+
+        assert await adapter.consumer._handle_interaction_event(payload, "evt-q")
+        assert len(commands) == 1
 
     @pytest.mark.asyncio
     async def test_bot_own_messages_ignored(self) -> None:
@@ -618,34 +780,6 @@ class TestGoogleChatInboundConsumer:
         assert cmd_event is not None
         assert cmd_event.command == "help"
         assert cmd_event.args == "me please"
-
-    @pytest.mark.asyncio
-    async def test_numeric_slash_command_mapping(self) -> None:
-        adapter = GoogleChatAdapter(
-            _make_config(slash_command_map={"1": "invite-agent"})
-        )
-        cmd_event: InboundCommand | None = None
-
-        async def on_command(cmd: InboundCommand) -> None:
-            nonlocal cmd_event
-            cmd_event = cmd
-
-        adapter.consumer.set_callbacks(on_command=on_command)
-
-        payload = {
-            "type": "SLASH_COMMAND",
-            "space": {"name": "spaces/SPACE1"},
-            "user": {"name": "users/U1", "displayName": "Bob"},
-            "message": {"text": "/invite-agent scout"},
-            "appCommandPayload": {"appCommandMetadata": {"appCommandId": 1}},
-        }
-
-        await adapter.consumer._handle_slash_command(
-            payload, "spaces/SPACE1", "channel_public", "General"
-        )
-        assert cmd_event is not None
-        assert cmd_event.command == "invite-agent"
-        assert cmd_event.args == "/invite-agent scout"
 
 
 # ── 3. Deduplication (Interaction Event vs Workspace CloudEvent) ─────────────
@@ -995,7 +1129,33 @@ class TestGoogleChatAttachments:
         assert ref == "spaces/S1/messages/OUT_1"
         text_sent = adapter.client.create_message.call_args[1]["text"]
         assert "Here are the results" in text_sent
-        assert "couldn't be relayed: analysis.csv" in text_sent
+        assert (
+            "📎 analysis.csv (7 bytes) wasn't sent to Google Chat. It's in the Switch room."
+            in text_sent
+        )
+
+    @pytest.mark.asyncio
+    async def test_several_files_of_one_send_are_one_notice(self) -> None:
+        adapter = GoogleChatAdapter(_make_config())
+        adapter.client.create_message = AsyncMock(
+            return_value={"name": "spaces/S1/messages/OUT_3"}
+        )
+
+        await adapter.send_attachments(
+            channel_id="spaces/S1",
+            sender_name="Scout",
+            files=[
+                OutboundAttachment(filename="a.csv", mimetype="text/csv", data=b"1"),
+                OutboundAttachment(filename="b.csv", mimetype="text/csv", data=b"22"),
+            ],
+        )
+
+        adapter.client.create_message.assert_awaited_once()
+        text_sent = adapter.client.create_message.call_args[1]["text"]
+        assert (
+            "2 files weren't sent to Google Chat: a.csv (1 bytes), b.csv (2 bytes)"
+            in (text_sent)
+        )
 
     @pytest.mark.asyncio
     async def test_an_unrelayed_filename_cannot_mention_anyone(self) -> None:
@@ -1016,7 +1176,7 @@ class TestGoogleChatAttachments:
         )
 
         text_sent = adapter.client.create_message.call_args[1]["text"]
-        assert "couldn't be relayed: @\u200ball-hands.csv" in text_sent
+        assert "📎 @\u200ball-hands.csv (12 bytes) wasn't sent" in text_sent
 
 
 # ── 6. Formatting, Threading & Message Splitting ─────────────────────────────
@@ -1139,6 +1299,59 @@ class TestGoogleChatFormattingAndThreading:
             space_id="spaces/S1",
             text="*Scout (AI agent)*: Replying to thread",
             thread_name="spaces/S1/threads/T123",
+        )
+
+    @pytest.mark.asyncio
+    async def test_a_reply_under_a_message_goes_to_that_message_s_thread(
+        self,
+    ) -> None:
+        """Core names a thread by its root message; Chat wants the thread."""
+        adapter = GoogleChatAdapter(_make_config())
+        every_sender_an_agent(adapter)
+        adapter.client.create_message = AsyncMock(
+            return_value={"name": "spaces/S1/messages/T123.R1"}
+        )
+        adapter.client.get_message = AsyncMock()
+
+        await adapter.send_message(
+            channel_id="spaces/S1",
+            sender_name="Scout",
+            content="Replying",
+            thread_root_id="spaces/S1/messages/T123.T123",
+        )
+
+        assert (
+            adapter.client.create_message.call_args.kwargs["thread_name"]
+            == "spaces/S1/threads/T123"
+        )
+        adapter.client.get_message.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_a_root_message_of_another_shape_is_asked_for_its_thread(
+        self,
+    ) -> None:
+        adapter = GoogleChatAdapter(_make_config())
+        every_sender_an_agent(adapter)
+        adapter.client.create_message = AsyncMock(
+            return_value={"name": "spaces/S1/messages/x"}
+        )
+        adapter.client.get_message = AsyncMock(
+            return_value={"thread": {"name": "spaces/S1/threads/T9"}}
+        )
+
+        await adapter.send_message(
+            channel_id="spaces/S1",
+            sender_name="Scout",
+            content="Replying",
+            thread_root_id="spaces/S1/messages/client-custom-id",
+        )
+
+        adapter.client.get_message.assert_awaited_once_with(
+            "spaces/S1/messages/client-custom-id"
+        )
+        assert (
+            adapter.client.create_message.call_args.kwargs["thread_name"]
+            == "spaces/S1/threads/T9"
         )
 
     @pytest.mark.asyncio
@@ -1774,3 +1987,173 @@ class TestGoogleChatReviewFollowUps:
             await adapter.consumer._handle_interaction_event(payload, "evt")
 
         assert received == ["spaces/S1/messages/SHARED"] * 2
+
+
+# ── Refusals, rate limits and what a space lets Switch hear ──────────────────
+
+
+def _answering(responses: list[httpx.Response]) -> GoogleChatClient:
+    """A client whose HTTP calls are answered with `responses`, in order."""
+    auth = MagicMock(spec=GoogleAuthManager)
+    auth.get_service_account_token = AsyncMock(return_value="token")
+    http = MagicMock(spec=GuardedAsyncClient)
+    http.request = AsyncMock(side_effect=responses)
+    return GoogleChatClient(auth, http_client=http)
+
+
+def _google_error(status: int, code: str, **headers: str) -> httpx.Response:
+    return httpx.Response(
+        status,
+        json={"error": {"code": status, "status": code, "message": "no"}},
+        headers=headers,
+    )
+
+
+class TestGoogleChatRefusals:
+    @pytest.mark.asyncio
+    async def test_a_throttled_post_is_sent_again_after_the_wait_asked_for(
+        self,
+    ) -> None:
+        client = _answering(
+            [
+                _google_error(429, "RESOURCE_EXHAUSTED", **{"Retry-After": "2"}),
+                httpx.Response(200, json={"name": "spaces/S1/messages/T.T"}),
+            ]
+        )
+        with patch(
+            "switch_core.bridges.collaboration.google_chat.client.asyncio.sleep",
+            new=AsyncMock(),
+        ) as slept:
+            res = await client.create_message("spaces/S1", text="hi")
+
+        assert res["name"] == "spaces/S1/messages/T.T"
+        slept.assert_awaited_once_with(2.0)
+
+    @pytest.mark.asyncio
+    async def test_a_post_still_throttled_is_handed_back_to_be_posted_later(
+        self,
+    ) -> None:
+        adapter = GoogleChatAdapter(_make_config())
+        adapter.client = _answering(
+            [_google_error(429, "RESOURCE_EXHAUSTED", **{"Retry-After": "40"})] * 3
+        )
+        with (
+            patch(
+                "switch_core.bridges.collaboration.google_chat.client.asyncio.sleep",
+                new=AsyncMock(),
+            ),
+            pytest.raises(PlatformThrottled) as raised,
+        ):
+            await adapter.send_message("spaces/S1", "", "hi")
+
+        assert raised.value.retry_after == 40.0
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("status", "code", "reachable"),
+        [
+            (403, "PERMISSION_DENIED", False),
+            (404, "NOT_FOUND", False),
+            (400, "INVALID_ARGUMENT", True),
+        ],
+    )
+    async def test_a_post_google_chat_declines_is_reported_as_refused(
+        self, status: int, code: str, reachable: bool
+    ) -> None:
+        adapter = GoogleChatAdapter(_make_config())
+        adapter.client = _answering([_google_error(status, code)])
+
+        with pytest.raises(PlatformRefused) as raised:
+            await adapter.send_message("spaces/S1", "", "hi")
+
+        assert raised.value.channel_reachable is reachable
+
+    @pytest.mark.asyncio
+    async def test_a_failure_on_google_s_side_is_not_a_refusal(self) -> None:
+        adapter = GoogleChatAdapter(_make_config())
+        adapter.client = _answering([_google_error(503, "UNAVAILABLE")])
+
+        with pytest.raises(GoogleChatRefused) as raised:
+            await adapter.send_message("spaces/S1", "", "hi")
+
+        assert GoogleChatAdapter.classify_refusal(raised.value) == "transient"
+
+    def test_refusals_are_told_apart_for_retrying(self) -> None:
+        def kind(status: int) -> str:
+            return GoogleChatAdapter.classify_refusal(
+                GoogleChatRefused("no", status=status)
+            )
+
+        assert kind(429) == "transient"
+        assert kind(500) == "transient"
+        assert kind(403) == "bounded"
+        assert kind(404) == "bounded"
+        assert kind(400) == "permanent"
+        assert GoogleChatAdapter.classify_refusal(RuntimeError("?")) == "transient"
+
+    def test_two_bridges_cannot_pull_one_subscription(self) -> None:
+        short = GoogleChatAdapter.exclusive_resource(
+            {"project_id": "p1", "subscription_id": "sub"}
+        )
+        full = GoogleChatAdapter.exclusive_resource(
+            {"project_id": "other", "subscription_id": "projects/p1/subscriptions/sub"}
+        )
+        assert short == full
+        assert short is not None and "projects/p1/subscriptions/sub" in short
+        assert (
+            GoogleChatAdapter.exclusive_resource(
+                {"project_id": "p1", "subscription_id": "another"}
+            )
+            != short
+        )
+
+
+class TestGoogleChatMentionOnlySpaces:
+    @pytest.mark.asyncio
+    async def test_a_space_without_a_subscription_hears_only_mentions(self) -> None:
+        adapter = GoogleChatAdapter(_make_config())  # no user OAuth
+        adapter.client.get_space = AsyncMock(
+            return_value={"name": "spaces/S1", "spaceType": "SPACE"}
+        )
+
+        assert await adapter.sees_only_replies_and_commands("spaces/S1") is True
+        greeting = await adapter.agent_greeting("spaces/S1", "scout", "tag me")
+        assert "mention the Switch app and @scout together" in greeting
+
+    @pytest.mark.asyncio
+    async def test_a_direct_chat_with_the_app_hears_everything(self) -> None:
+        adapter = GoogleChatAdapter(_make_config())
+        adapter.client.get_space = AsyncMock(
+            return_value={"name": "spaces/DM1", "spaceType": "DIRECT_MESSAGE"}
+        )
+
+        assert await adapter.sees_only_replies_and_commands("spaces/DM1") is False
+        assert await adapter.agent_greeting("spaces/DM1", "scout", "tag me") == "tag me"
+
+    @pytest.mark.asyncio
+    async def test_a_subscribed_space_hears_everything_until_google_refuses_it(
+        self,
+    ) -> None:
+        adapter = GoogleChatAdapter(
+            _make_config(
+                user_client_id="id", user_client_secret="s", user_refresh_token="r"
+            )
+        )
+        adapter.client.get_space = AsyncMock(
+            return_value={"name": "spaces/S1", "spaceType": "SPACE"}
+        )
+        adapter.client.create_workspace_events_subscription = AsyncMock(
+            return_value={"name": "subscriptions/1"}
+        )
+        await adapter.workspace_events_mgr.ensure_space_subscription("spaces/S1")
+        assert await adapter.sees_only_replies_and_commands("spaces/S1") is False
+        assert await adapter.attention() is None
+
+        adapter.client.create_workspace_events_subscription = AsyncMock(
+            side_effect=BridgeOperationError("PERMISSION_DENIED (HTTP 403): no")
+        )
+        await adapter.workspace_events_mgr.ensure_space_subscription("spaces/S2")
+        assert await adapter.sees_only_replies_and_commands("spaces/S2") is True
+        attention = await adapter.attention()
+        assert attention is not None
+        assert "1 space" in attention and "PERMISSION_DENIED" in attention

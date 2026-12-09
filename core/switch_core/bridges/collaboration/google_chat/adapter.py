@@ -17,6 +17,9 @@ from switch_core.bridges.collaboration.adapter import (
     AgentIdentity,
     MessagePartlySent,
     PlatformAdapter,
+    PlatformRefused,
+    PlatformThrottled,
+    RefusalKind,
     RequestCard,
     RichContent,
     RichContentFailed,
@@ -30,7 +33,10 @@ from switch_core.bridges.collaboration.google_chat.cards import (
     render_request_card,
     render_turn_activity_card,
 )
-from switch_core.bridges.collaboration.google_chat.client import GoogleChatClient
+from switch_core.bridges.collaboration.google_chat.client import (
+    GoogleChatClient,
+    GoogleChatRefused,
+)
 from switch_core.bridges.collaboration.google_chat.consumer import (
     InboundConsumer,
     channel_type_of_space,
@@ -38,6 +44,7 @@ from switch_core.bridges.collaboration.google_chat.consumer import (
 from switch_core.bridges.collaboration.google_chat.formatting import (
     markdown_to_google_chat,
     split_message_chunks,
+    thread_of_message,
 )
 from switch_core.bridges.collaboration.google_chat.subscriptions import (
     WorkspaceEventsManager,
@@ -56,7 +63,9 @@ from switch_core.bridges.collaboration.models import (
     InboundCommand,
     InboundMessage,
     InboundUserJoin,
+    OutboundAttachment,
     RetireOutcome,
+    readable_size,
 )
 from switch_core.outbound import OutboundPolicy, guarded_async_client
 
@@ -176,6 +185,7 @@ class GoogleChatAdapter(PlatformAdapter):
             slash_command_map=config.slash_command_map,
             max_attachment_bytes=self._max_attachment_bytes,
         )
+        self._channel_types: dict[str, ChannelType] = {}
         self._session_factory: async_sessionmaker[AsyncSession] | None = None
         self._tenant_id: str | None = None
         self._bridge_id: str | None = None
@@ -246,9 +256,39 @@ class GoogleChatAdapter(PlatformAdapter):
                 ) from exc
 
     @classmethod
+    def exclusive_resource(cls, connection_config: dict[str, object]) -> str | None:
+        """One bridge per Pub/Sub subscription: two pulling the same one would
+        each get some of its events and neither all of them."""
+        project = str(connection_config.get("project_id") or "")
+        subscription = str(connection_config.get("subscription_id") or "")
+        if not subscription:
+            return None
+        if "/" not in subscription:
+            subscription = f"projects/{project}/subscriptions/{subscription}"
+        return f"Google Cloud Pub/Sub subscription {subscription}"
+
+    @classmethod
+    def classify_refusal(cls, exc: BaseException) -> RefusalKind:
+        """A rate limit or a failure on Google's side clears; an app not in
+        the space may be added in a moment; any other refusal of a request is
+        refused again."""
+        refused = exc if isinstance(exc, GoogleChatRefused) else exc.__cause__
+        if not isinstance(refused, GoogleChatRefused):
+            return "transient"
+        if refused.status == 429 or refused.status >= 500:
+            return "transient"
+        if refused.status in (403, 404):
+            return "bounded"
+        return "permanent"
+
+    @classmethod
     def classify_failure(cls, exc: BaseException) -> FailureReason | None:
         if isinstance(exc, BridgeCredentialError):
             return "auth_failed"
+        if isinstance(exc, GoogleChatRefused) and exc.status == 403:
+            return "auth_failed"
+        if isinstance(exc, GoogleChatRefused) and exc.status == 404:
+            return "config_invalid"
         if isinstance(exc, (httpx.ConnectError, httpx.TimeoutException)):
             return "network"
         if isinstance(exc, BridgeOperationError):
@@ -314,6 +354,7 @@ class GoogleChatAdapter(PlatformAdapter):
         formatted = self._render_outbound(body_text)
         chunks = split_message_chunks(formatted)
         first_ref: str | None = None
+        thread_root_id = await self._thread_for(thread_root_id)
 
         for index, chunk in enumerate(chunks):
             try:
@@ -324,7 +365,7 @@ class GoogleChatAdapter(PlatformAdapter):
                 )
             except (BridgeOperationError, httpx.HTTPError) as exc:
                 if first_ref is None:
-                    raise
+                    raise self._post_refusal(exc) from exc
                 await self._note_truncation(
                     channel_id, thread_root_id, index, len(chunks), exc
                 )
@@ -339,6 +380,206 @@ class GoogleChatAdapter(PlatformAdapter):
                 first_ref = msg_name
 
         return first_ref
+
+    def _post_refusal(self, error: Exception) -> Exception:
+        """The exception a refusal of a whole post is raised as.
+
+        `PlatformRefused` where Google Chat said no for good, so the bridge
+        says so in the room; `PlatformThrottled` where it is still answering
+        429 after the waits inside one send, so the message is posted later;
+        the error itself for anything else, such as an answer that never came.
+        """
+        if not isinstance(error, GoogleChatRefused):
+            return error
+        if error.status == 429:
+            return PlatformThrottled(str(error), retry_after=error.retry_after or 30.0)
+        if error.status in (403, 404):
+            return PlatformRefused(
+                str(error),
+                reason=(
+                    "Google Chat says the Switch app can't post in this space. "
+                    "It may have been removed from it, or the space may be gone."
+                ),
+                channel_reachable=False,
+            )
+        if 400 <= error.status < 500:
+            return PlatformRefused(
+                str(error),
+                reason="Google Chat wouldn't accept it as written.",
+                channel_reachable=True,
+            )
+        return error
+
+    # ── Files an agent sends ─────────────────────────────────────────────────
+
+    async def send_attachment(
+        self,
+        channel_id: str,
+        sender_name: str,
+        filename: str,
+        mimetype: str,
+        data: bytes,
+        caption: str | None = None,
+        thread_root_id: str | None = None,
+    ) -> str | None:
+        return await self._send_files_notice(
+            channel_id,
+            sender_name,
+            [(filename, len(data))],
+            caption=caption,
+            thread_root_id=thread_root_id,
+        )
+
+    async def send_attachments(
+        self,
+        channel_id: str,
+        sender_name: str,
+        files: list[OutboundAttachment],
+        caption: str | None = None,
+        thread_root_id: str | None = None,
+    ) -> str | None:
+        return await self._send_files_notice(
+            channel_id,
+            sender_name,
+            [(file.filename, len(file.data)) for file in files],
+            caption=caption,
+            thread_root_id=thread_root_id,
+        )
+
+    async def send_unrelayed_attachment(
+        self,
+        channel_id: str,
+        sender_name: str,
+        filename: str,
+        size: int | None,
+        *,
+        caption: str | None,
+        thread_root_id: str | None,
+    ) -> str | None:
+        return await self._send_files_notice(
+            channel_id,
+            sender_name,
+            [(filename, size)],
+            caption=caption,
+            thread_root_id=thread_root_id,
+        )
+
+    async def _send_files_notice(
+        self,
+        channel_id: str,
+        sender_name: str,
+        files: list[tuple[str, int | None]],
+        *,
+        caption: str | None,
+        thread_root_id: str | None,
+    ) -> str | None:
+        """One post, as the agent, for every file of one send, saying Google
+        Chat did not get them (`relays_files`): the caption, then a line naming
+        each file with its size (`None` where nothing says how big it is).
+
+        Google Chat takes an upload only from a signed-in person, never from
+        an app, so the files stay in the Switch room.
+        """
+        escape = self.escape_label_for_body
+        named = [
+            escape(name) if size is None else f"{escape(name)} ({readable_size(size)})"
+            for name, size in files
+        ]
+        if len(named) == 1:
+            line = (
+                f"📎 {named[0]} wasn't sent to {self.display_name}. It's in the "
+                "Switch room."
+            )
+        else:
+            line = (
+                f"📎 {len(named)} files weren't sent to {self.display_name}: "
+                f"{', '.join(named)}. They're in the Switch room."
+            )
+        body = f"{caption}\n\n{line}" if caption else line
+        return await self.send_message(
+            channel_id, sender_name, self.translate_outbound(body), thread_root_id
+        )
+
+    # ── What a space lets Switch hear ────────────────────────────────────────
+
+    async def _is_direct(self, channel_id: str) -> bool:
+        known = self._channel_types.get(channel_id)
+        if known is None:
+            try:
+                known = await self.get_channel_type(channel_id)
+            except (BridgeOperationError, httpx.HTTPError):
+                return False
+        return known == "direct"
+
+    async def sees_only_replies_and_commands(self, channel_id: str) -> bool:
+        """Chat hands an app only the messages that mention it, its commands
+        and presses on its cards. A space is read in full through a Workspace
+        Events subscription, so one without it, because the connection was set
+        up without one or Google refused it, hears no more than that. A direct
+        chat with the app delivers everything."""
+        space = self.client._normalize_space_name(channel_id)
+        if self.workspace_events_mgr.reads_whole_space(space):
+            return False
+        return not await self._is_direct(channel_id)
+
+    async def agent_greeting(
+        self, channel_id: str, agent_name: str, greeting: str
+    ) -> str:
+        if not await self.sees_only_replies_and_commands(channel_id):
+            return greeting
+        return (
+            f"Hi! I'm {agent_name}. Switch only sees messages here that mention "
+            f"the Switch app, so mention the Switch app and @{agent_name} "
+            "together when you need me."
+        )
+
+    def replies_and_commands_hint(self) -> str:
+        return (
+            "Switch only sees messages here that mention the Switch app. To add "
+            "an agent, mention the Switch app and type `!invite-agent "
+            "@agent-name`; once an agent is in the room, mention the Switch app "
+            "together with the agent's @name to talk to it."
+        )
+
+    async def attention(self) -> str | None:
+        failures = self.workspace_events_mgr.failures
+        if not failures:
+            return None
+        count = len(failures)
+        spaces = "1 space" if count == 1 else f"{count} spaces"
+        return (
+            f"Google would not let Switch read every message in {spaces}, so "
+            "agents there only see messages that mention the Switch app. Check "
+            "that the Google Workspace Events API is on, that the account behind "
+            "the refresh token is a member of each space, and that the Pub/Sub "
+            f"topic lets Google publish to it. Google said: {next(iter(failures.values()))}"
+        )
+
+    async def _thread_for(self, thread_root_id: str | None) -> str | None:
+        """The Chat thread to post in for a reply under `thread_root_id`.
+
+        Core names a thread by its root message, the ref that message was
+        relayed or sent under, and Chat wants the thread's own name. The name
+        is read off the message's; when it cannot be, the message is asked
+        which thread it is in. A thread name is passed through. None, which
+        posts at the top of the space, when neither says.
+        """
+        if thread_root_id is None or "/threads/" in thread_root_id:
+            return thread_root_id
+        thread = thread_of_message(thread_root_id)
+        if thread is not None:
+            return thread
+        try:
+            message = await self.client.get_message(thread_root_id)
+        except (BridgeOperationError, httpx.HTTPError) as exc:
+            logger.warning(
+                "Could not find the Google Chat thread of %s, so the reply to it "
+                "is posted at the top of the space: %s",
+                thread_root_id,
+                exc,
+            )
+            return None
+        return message.get("thread", {}).get("name") or None
 
     async def _note_truncation(
         self,
@@ -419,7 +660,7 @@ class GoogleChatAdapter(PlatformAdapter):
             res = await self.client.create_message(
                 space_id=channel_id,
                 cards_v2=[card],
-                thread_name=thread_root_id,
+                thread_name=await self._thread_for(thread_root_id),
             )
             msg_ref = res.get("name")
             if not msg_ref:
@@ -480,7 +721,9 @@ class GoogleChatAdapter(PlatformAdapter):
 
     async def get_channel_type(self, channel_id: str) -> ChannelType:
         space = await self.client.get_space(channel_id)
-        return channel_type_of_space(space) or "channel_public"
+        channel_type = channel_type_of_space(space) or "channel_public"
+        self._channel_types[channel_id] = channel_type
+        return channel_type
 
     async def add_agents_to_channel(
         self, channel_id: str, agent_names: list[str]

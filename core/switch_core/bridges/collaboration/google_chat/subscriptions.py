@@ -37,12 +37,30 @@ class WorkspaceEventsManager:
         self._pubsub_topic = pubsub_topic
         self._has_user_oauth = has_user_oauth
         self._subscriptions: dict[str, WorkspaceEventsSubscription] = {}
+        # Spaces whose subscription Google refused, and what it said. A space
+        # here hears only what Chat hands the app itself: mentions of it,
+        # commands and card presses.
+        self._failures: dict[str, str] = {}
         self._renewal_task: asyncio.Task[None] | None = None
         self._running = False
 
     @property
     def active_subscriptions(self) -> dict[str, WorkspaceEventsSubscription]:
         return dict(self._subscriptions)
+
+    @property
+    def enabled(self) -> bool:
+        """Whether this connection is set up to read whole spaces at all."""
+        return bool(self._has_user_oauth and self._pubsub_topic)
+
+    @property
+    def failures(self) -> dict[str, str]:
+        return dict(self._failures)
+
+    def reads_whole_space(self, space_name: str) -> bool:
+        """Whether every message in `space_name` reaches Switch, not only the
+        ones Chat hands the app."""
+        return self.enabled and space_name not in self._failures
 
     def start(self) -> None:
         """Start the proactive renewal loop on the lease-holding pod."""
@@ -109,6 +127,7 @@ class WorkspaceEventsManager:
                 subscription_name=sub_name,
                 expires_at=expires_at,
             )
+            self._failures.pop(space_name, None)
             logger.info(
                 "Created Workspace Events subscription for %s: %s (expires in %ds)",
                 space_name,
@@ -138,6 +157,7 @@ class WorkspaceEventsManager:
                             subscription_name=sub_name,
                             expires_at=expires_at,
                         )
+                        self._failures.pop(space_name, None)
                         return
                 except Exception as adopt_exc:
                     logger.debug(
@@ -145,8 +165,10 @@ class WorkspaceEventsManager:
                         space_name,
                         adopt_exc,
                     )
+            self._failures[space_name] = err_str
             logger.warning(
-                "Failed to create Workspace Events subscription for %s: %s",
+                "Failed to create Workspace Events subscription for %s, so only "
+                "messages that mention the app arrive from it: %s",
                 space_name,
                 exc,
             )

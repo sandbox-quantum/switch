@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any, cast
 
@@ -38,6 +39,61 @@ def _format_google_error(resp: httpx.Response) -> str:
     except Exception:
         pass
     return f"HTTP {resp.status_code}: {resp.text[:300]}"
+
+
+# How many times a post Google Chat answers 429 to is sent, and the longest one
+# wait between two of them, so a throttled post holds its room's delivery for a
+# few seconds at most before it is handed back to be posted later.
+THROTTLED_ATTEMPTS = 3
+MAX_THROTTLE_WAIT_SECONDS = 5.0
+
+
+class GoogleChatRefused(BridgeOperationError):
+    """Google Chat answered a call with an error.
+
+    `status` is the HTTP status, `code` Google's own name for it
+    (`PERMISSION_DENIED`, `NOT_FOUND`, `RESOURCE_EXHAUSTED`) where the body
+    gave one, and `retry_after` the wait a 429 asked for, in seconds.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        status: int,
+        code: str | None = None,
+        retry_after: float | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.status = status
+        self.code = code
+        self.retry_after = retry_after
+
+
+def _retry_after(resp: httpx.Response) -> float | None:
+    raw = resp.headers.get("Retry-After")
+    if raw is None:
+        return None
+    try:
+        return max(0.0, float(raw))
+    except ValueError:
+        return None
+
+
+def _refused(what: str, resp: httpx.Response) -> GoogleChatRefused:
+    code: str | None = None
+    try:
+        err = resp.json().get("error")
+        if isinstance(err, dict) and isinstance(err.get("status"), str):
+            code = err["status"] or None
+    except Exception:
+        pass
+    return GoogleChatRefused(
+        f"{what}: {_format_google_error(resp)}",
+        status=resp.status_code,
+        code=code,
+        retry_after=_retry_after(resp),
+    )
 
 
 class GoogleChatClient:
@@ -117,6 +173,29 @@ class GoogleChatClient:
             err_msg = _format_google_error(resp)
             raise BridgeCredentialError(f"Google API authentication failed: {err_msg}")
 
+        return resp
+
+    async def _post_request(
+        self,
+        method: str,
+        url: str,
+        *,
+        params: dict[str, Any] | None = None,
+        json_data: Any = None,
+    ) -> httpx.Response:
+        """A call that writes a message, sent again after the wait Google Chat
+        asks for while it answers 429, a few times and no more."""
+        for attempt in range(1, THROTTLED_ATTEMPTS + 1):
+            resp = await self._request(method, url, params=params, json_data=json_data)
+            if resp.status_code != 429 or attempt == THROTTLED_ATTEMPTS:
+                return resp
+            wait = _retry_after(resp)
+            await asyncio.sleep(
+                min(
+                    wait if wait is not None else float(attempt),
+                    MAX_THROTTLE_WAIT_SECONDS,
+                )
+            )
         return resp
 
     # ── Cloud Pub/Sub API ────────────────────────────────────────────────────────
@@ -236,12 +315,9 @@ class GoogleChatClient:
             # thread name must be in format spaces/{space}/threads/{thread}
             body["thread"] = {"name": thread_name}
 
-        resp = await self._request("POST", url, params=params, json_data=body)
+        resp = await self._post_request("POST", url, params=params, json_data=body)
         if resp.status_code not in (200, 201):
-            err = _format_google_error(resp)
-            raise BridgeOperationError(
-                f"Google Chat refused create_message in {space_name}: {err}"
-            )
+            raise _refused(f"Google Chat refused create_message in {space_name}", resp)
         return cast(dict[str, Any], resp.json())
 
     async def get_message(self, message_name: str) -> dict[str, Any]:
@@ -249,10 +325,7 @@ class GoogleChatClient:
         url = f"{self.chat_api_base}/{message_name}"
         resp = await self._request("GET", url)
         if resp.status_code != 200:
-            err = _format_google_error(resp)
-            raise BridgeOperationError(
-                f"Google Chat could not fetch message {message_name}: {err}"
-            )
+            raise _refused(f"Google Chat could not fetch message {message_name}", resp)
         return cast(dict[str, Any], resp.json())
 
     async def patch_message(
@@ -277,16 +350,15 @@ class GoogleChatClient:
         if not update_mask:
             update_mask = ",".join(masks)
 
-        resp = await self._request(
+        resp = await self._post_request(
             "PATCH",
             url,
             params={"updateMask": update_mask},
             json_data=body,
         )
         if resp.status_code != 200:
-            err = _format_google_error(resp)
-            raise BridgeOperationError(
-                f"Google Chat refused patch_message for {message_name}: {err}"
+            raise _refused(
+                f"Google Chat refused patch_message for {message_name}", resp
             )
         return cast(dict[str, Any], resp.json())
 
@@ -295,9 +367,8 @@ class GoogleChatClient:
         url = f"{self.chat_api_base}/{message_name}"
         resp = await self._request("DELETE", url)
         if resp.status_code not in (200, 204):
-            err = _format_google_error(resp)
-            raise BridgeOperationError(
-                f"Google Chat refused delete_message for {message_name}: {err}"
+            raise _refused(
+                f"Google Chat refused delete_message for {message_name}", resp
             )
 
     async def download_media(
@@ -342,10 +413,7 @@ class GoogleChatClient:
         url = f"{self.chat_api_base}/{space_name}"
         resp = await self._request("GET", url)
         if resp.status_code != 200:
-            err = _format_google_error(resp)
-            raise BridgeOperationError(
-                f"Google Chat could not fetch space {space_name}: {err}"
-            )
+            raise _refused(f"Google Chat could not fetch space {space_name}", resp)
         return cast(dict[str, Any], resp.json())
 
     async def list_spaces(self) -> list[dict[str, Any]]:
@@ -367,9 +435,8 @@ class GoogleChatClient:
         url = f"{self.chat_api_base}/{space_name}/members/app"
         resp = await self._request("DELETE", url)
         if resp.status_code not in (200, 204):
-            err = _format_google_error(resp)
-            raise BridgeOperationError(
-                f"Google Chat could not remove the app from {space_name}: {err}"
+            raise _refused(
+                f"Google Chat could not remove the app from {space_name}", resp
             )
 
     # ── Google Workspace Events API ──────────────────────────────────────────────

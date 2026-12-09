@@ -12,6 +12,9 @@ from switch_core.bridges.collaboration.google_chat.client import GoogleChatClien
 from switch_core.bridges.collaboration.google_chat.formatting import (
     bot_mention_annotations,
     is_app_user,
+    reply_root,
+    slash_command_annotation,
+    slash_command_args,
     strip_bot_mention,
 )
 from switch_core.bridges.collaboration.google_chat.subscriptions import (
@@ -414,10 +417,19 @@ class InboundConsumer:
                 event_id,
             )
 
-        # Legacy or numeric slash command interaction
-        if event_type == "SLASH_COMMAND" or "appCommandPayload" in payload:
-            return await self._handle_slash_command(
-                payload, space_name, channel_type, space_display_name
+        # A quick command, picked from the app's menu with nothing typed. The
+        # metadata sits at the top of the event, or under `appCommandPayload`
+        # in the Workspace add-on form of it.
+        if (
+            event_type == "APP_COMMAND"
+            or "appCommandMetadata" in payload
+            or "appCommandPayload" in payload
+        ):
+            return await self._handle_claimed(
+                f"command:{event_id}",
+                lambda: self._dispatch_quick_command(
+                    payload, space_name, channel_type, space_display_name
+                ),
             )
 
         logger.debug("Unhandled interaction event type: %s", event_type)
@@ -466,25 +478,29 @@ class InboundConsumer:
             f"click:{event_id}", lambda: on_interaction(interaction)
         )
 
-    async def _handle_slash_command(
+    def _command_name(self, command_id: object, typed: object = None) -> str:
+        """The Switch command a Chat command id runs.
+
+        Chat identifies a command by the number it was registered under. The
+        connection's `slash_command_map` says which command that is; without an
+        entry, the name the person typed is used, since the setup guide has the
+        commands registered under their Switch names.
+        """
+        key = str(command_id or "")
+        name = self.slash_command_map.get(key) or str(typed or "") or f"command_{key}"
+        return name.lstrip("/")
+
+    async def _dispatch_quick_command(
         self,
         payload: dict[str, Any],
         space_name: str,
         channel_type: ChannelType,
         channel_name: str | None,
-    ) -> bool:
+    ) -> None:
+        metadata = payload.get("appCommandMetadata") or payload.get(
+            "appCommandPayload", {}
+        ).get("appCommandMetadata", {})
         user = payload.get("user", {})
-        message = payload.get("message", {})
-        cmd_meta = payload.get("appCommandPayload", {}).get("appCommandMetadata", {})
-        cmd_id = str(cmd_meta.get("appCommandId") or "")
-
-        cmd_name = self.slash_command_map.get(cmd_id) or f"command_{cmd_id}"
-        args = strip_bot_mention(
-            message.get("text", ""),
-            message.get("argumentText"),
-            message.get("annotations"),
-        )
-
         if self.on_command:
             await self.on_command(
                 InboundCommand(
@@ -492,14 +508,11 @@ class InboundConsumer:
                     channel_type=channel_type,
                     sender_id=user.get("name", ""),
                     sender_name=user.get("displayName", "User"),
-                    command=cmd_name.lstrip("/"),
-                    args=args,
-                    message_ref=message.get("name"),
-                    root_id=message.get("thread", {}).get("name"),
+                    command=self._command_name(metadata.get("appCommandId")),
+                    args="",
                     channel_name=channel_name,
                 )
             )
-        return True
 
     async def _handle_chat_message_event(
         self,
@@ -541,7 +554,36 @@ class InboundConsumer:
 
         raw_text = message.get("text", "")
         annotations = message.get("annotations", [])
-        thread_name = message.get("thread", {}).get("name")
+        root_id = reply_root(message)
+
+        # A slash command is a message like any other on the wire, marked by
+        # `slashCommand`. It runs the command; it is not something said to the
+        # room's agents.
+        slash = message.get("slashCommand")
+        if slash:
+            typed = (slash_command_annotation(annotations) or {}).get(
+                "slashCommand", {}
+            )
+            if self.on_command:
+                await self.on_command(
+                    InboundCommand(
+                        channel_id=space_name,
+                        channel_type=channel_type,
+                        sender_id=sender.get("name", ""),
+                        sender_name=sender.get("displayName", "User"),
+                        command=self._command_name(
+                            slash.get("commandId"), typed.get("commandName")
+                        ),
+                        args=slash_command_args(
+                            raw_text, message.get("argumentText"), annotations
+                        ),
+                        message_ref=message_name,
+                        root_id=root_id,
+                        channel_name=space_display_name,
+                    )
+                )
+            return
+
         self_mentioned = bool(bot_mention_annotations(annotations))
         clean_text = strip_bot_mention(
             raw_text, message.get("argumentText"), annotations
@@ -559,7 +601,7 @@ class InboundConsumer:
                         command=parts[0],
                         args=parts[1] if len(parts) > 1 else "",
                         message_ref=message_name,
-                        root_id=thread_name,
+                        root_id=root_id,
                         channel_name=space_display_name,
                     )
                 )
@@ -615,7 +657,7 @@ class InboundConsumer:
                     sender_name=sender.get("displayName", "User"),
                     content=clean_text,
                     message_ref=message_name,
-                    root_id=thread_name,
+                    root_id=root_id,
                     channel_name=space_display_name,
                     attachments=inbound_attachments,
                     attachment_failures=attachment_failures,
