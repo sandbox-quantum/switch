@@ -217,7 +217,7 @@ describe("the Connectors catalogue", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Connect Drive" }));
     const dialog = await screen.findByRole("dialog", { name: "Connect Drive" });
     expect(calls.filter((call) => call.method === "POST")).toEqual([]);
-    fireEvent.click(within(within(dialog).getByTestId("connect-level-choice")).getByRole("button", { name: "Read" }));
+    fireEvent.click(within(within(dialog).getByTestId("connect-level-choice")).getByRole("button", { name: "Read only" }));
     fireEvent.click(within(dialog).getByRole("button", { name: /^Continue to / }));
     await waitFor(() => expect(assign).toHaveBeenCalledWith("https://switch.example.test/authorize?state=flow-1"));
     expect(calls).toContainEqual({ method: "POST", path: "/service-connections/drive/flows/web" });

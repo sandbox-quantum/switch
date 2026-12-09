@@ -4,7 +4,7 @@ import { SegmentedControl } from '../primitives/segmented-control';
 export type ConnectLevel = 'read' | 'write';
 
 export const CONNECT_LEVEL_LABEL: Record<ConnectLevel, string> = {
-  read: 'Read',
+  read: 'Read only',
   write: 'Read and write',
 };
 
@@ -25,17 +25,18 @@ export function ConnectLevelChoice({
   onChange: (level: ConnectLevel) => void;
 }) {
   return (
-    <div className="flex flex-col items-start gap-1.5" data-testid="connect-level-choice">
+    <div className="flex flex-col items-start gap-2" data-testid="connect-level-choice">
+      <p className="text-sm text-foreground-muted">Access level</p>
       <SegmentedControl
         value={value}
         onChange={onChange}
         options={levels.map((level) => ({ value: level, label: CONNECT_LEVEL_LABEL[level] }))}
         ariaLabel={`Access to connect ${name} with`}
       />
-      <p className="text-xs text-foreground-muted">
+      <p className="text-sm text-foreground-muted">
         {value === 'read'
-          ? `Agents you grant ${name} can read what you can, and every change is refused.`
-          : `Agents you grant ${name} can read and change what you can.`}
+          ? `Agents can view what you can in ${name}, but not change it.`
+          : `Agents can view and change what you can in ${name}.`}
       </p>
     </div>
   );

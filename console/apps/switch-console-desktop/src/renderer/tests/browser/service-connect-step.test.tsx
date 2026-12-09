@@ -378,8 +378,8 @@ it('asks which level to sign in at, and signs in at the one picked', async () =>
 
   const choice = dialog().querySelector<HTMLElement>('[data-testid="connect-level-choice"]')!;
   expect(button(/^read and write$/i, choice)!.getAttribute('aria-pressed')).toBe('true');
-  await act(async () => button(/^read$/i, choice)!.click());
-  expect(choice.textContent).toContain('every change is refused');
+  await act(async () => button(/^read only$/i, choice)!.click());
+  expect(choice.textContent).toContain('but not change it');
   await act(async () => button(/^connect example/i, dialog())!.click());
   expect(switchServers.startServiceConnection).toHaveBeenCalledWith(
     'server',
@@ -409,7 +409,7 @@ it('signs in again at the level connected at before', async () => {
   );
 
   const choice = dialog().querySelector<HTMLElement>('[data-testid="connect-level-choice"]')!;
-  expect(button(/^read$/i, choice)!.getAttribute('aria-pressed')).toBe('true');
+  expect(button(/^read only$/i, choice)!.getAttribute('aria-pressed')).toBe('true');
   await act(async () => button(/^connect example/i, dialog())!.click());
   expect(switchServers.startServiceConnection).toHaveBeenCalledWith(
     'server',

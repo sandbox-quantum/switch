@@ -14,6 +14,7 @@ import {
   DialogTitle,
 } from "@switch-console/chat-ui/primitives/dialog";
 import { useState } from "react";
+import BrandTile from "../../components/connectors/BrandTile";
 import type { ServiceConnection } from "../../data/api";
 
 /**
@@ -28,7 +29,7 @@ export default function ConnectLevelDialog({
   onClose,
   onContinue,
 }: {
-  connection: Pick<ServiceConnection, "name" | "publisher" | "consent">;
+  connection: Pick<ServiceConnection, "slug" | "name" | "publisher" | "consent">;
   levels: ConnectLevel[];
   onClose: () => void;
   onContinue: (level: ConnectLevel) => void;
@@ -38,11 +39,14 @@ export default function ConnectLevelDialog({
   return (
     <Dialog open onOpenChange={(next) => !next && onClose()}>
       <DialogContent>
-        <DialogHeader>
+        <DialogHeader className="gap-3">
+          <BrandTile slug={connection.slug} name={connection.name} size={32} />
           <DialogTitle>Connect {connection.name}</DialogTitle>
         </DialogHeader>
-        <DialogContentArea className="gap-3">
-          <DialogDescription>What should agents be able to do in {connection.name}?</DialogDescription>
+        <DialogContentArea className="gap-4">
+          <DialogDescription>
+            Sign in with {vendor} to connect your account. You choose which agents can use it.
+          </DialogDescription>
           {level !== null && (
             <ConnectLevelChoice name={connection.name} levels={levels} value={level} onChange={setLevel} />
           )}
