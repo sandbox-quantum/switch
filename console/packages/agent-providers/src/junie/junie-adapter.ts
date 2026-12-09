@@ -443,6 +443,8 @@ export const junieAcp: AcpProviderHooks = {
   selfUpdateOffEnv: { JUNIE_SKIP_UPDATE_CHECK: '1' },
   inheritEnv: [
     'JUNIE_API_KEY',
+    // Where the curl install's launcher keeps its builds, when not under $HOME.
+    'JUNIE_DATA',
     'JUNIE_HOME',
     'JUNIE_LLM_PROVIDER',
     ...OWN_PROVIDER_ENV,
