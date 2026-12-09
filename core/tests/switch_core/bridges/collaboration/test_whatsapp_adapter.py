@@ -1149,6 +1149,26 @@ class TestInboundMessages:
         assert message.sender_id == PERSON_ID
         assert PERSON not in message.sender_name
 
+    async def test_a_reply_goes_to_the_number_the_persons_message_carried(
+        self, adapter: WhatsAppAdapter, heard: Heard, graph: FakeGraph
+    ) -> None:
+        await deliver(adapter, text("wamid.in10", "hello"))
+        await adapter.send_message(PERSON_ID, "helper", "hi")
+
+        (sent,) = graph.sends()
+        assert sent["to"] == PERSON
+        assert "recipient" not in sent
+
+    async def test_a_user_id_where_the_number_goes_is_not_taken_for_one(
+        self, adapter: WhatsAppAdapter, heard: Heard, graph: FakeGraph
+    ) -> None:
+        await deliver(adapter, text("wamid.in10", "hello", sender=PERSON_ID))
+        await adapter.send_message(PERSON_ID, "helper", "hi")
+
+        (sent,) = graph.sends()
+        assert sent["recipient"] == PERSON_ID
+        assert "to" not in sent
+
     async def test_a_message_without_a_scoped_id_is_not_relayed(
         self, adapter: WhatsAppAdapter, heard: Heard, caplog: pytest.LogCaptureFixture
     ) -> None:
@@ -1307,6 +1327,28 @@ class TestInboundMessages:
 
         assert refused == []
         assert "wamid.out2" in caplog.text and "couldn't deliver it" in caplog.text
+
+    async def test_a_status_naming_only_a_known_number_is_told_to_the_room(
+        self, adapter: WhatsAppAdapter, heard: Heard
+    ) -> None:
+        refused: list[InboundPostRefused] = []
+
+        async def told(event: InboundPostRefused) -> None:
+            refused.append(event)
+
+        adapter.set_post_refused_handler(told)
+        await deliver(adapter, text("wamid.in1", "hello"))
+        payload = failed_status("wamid.out2", 131047)
+        del payload["entry"][0]["changes"][0]["value"]["statuses"][0][
+            "recipient_user_id"
+        ]
+        await deliver(adapter, payload)
+
+        assert refused == [
+            InboundPostRefused(
+                channel_id=PERSON_ID, message_ref="wamid.out2", reason=WINDOW_CLOSED
+            )
+        ]
 
     async def test_a_message_in_the_same_body_is_not_held_behind_a_failure(
         self, adapter: WhatsAppAdapter

@@ -400,6 +400,12 @@ class WhatsAppAdapter(PlatformAdapter):
         # How each person is shown where an `@handle` names them, since
         # WhatsApp has no mentions (`to_whatsapp`): by handle.
         self._people: dict[str, str] = {}
+        # Each person's phone number by business-scoped user id, as their
+        # messages carry it. Replies go to the number when it is known: a test
+        # number's list of allowed recipients matches phone numbers only, and
+        # refuses a user id with 131030 even for someone on it. In memory, so
+        # until a person writes again after a restart, replies go by user id.
+        self._phone_numbers: dict[str, str] = {}
         # Sends no room message stands for (the working reaction, a private
         # notice, the note that a message was cut short), so a late failure
         # of one is logged rather than looked for in a room.
@@ -766,7 +772,9 @@ class WhatsAppAdapter(PlatformAdapter):
                 message_ref,
                 _describe_error(error),
             )
-        channel_id = status.get("recipient_user_id")
+        channel_id = status.get("recipient_user_id") or self._user_id_of(
+            status.get("recipient_id")
+        )
         if message_ref in self._unrelayed_refs or not isinstance(channel_id, str):
             logger.error(
                 "WhatsApp gave up on message %s to %s, which no room message "
@@ -814,6 +822,7 @@ class WhatsAppAdapter(PlatformAdapter):
             )
             return
         sender = str(sender_id)
+        self._note_phone_number(sender, message, contacts)
         if kind == "reaction":
             await self._report_reaction(sender, message)
             return
@@ -1284,6 +1293,53 @@ class WhatsAppAdapter(PlatformAdapter):
                 text,
             )
 
+    def _user_id_of(self, number: Any) -> str | None:
+        """The user id of the person with phone number `number`, if known."""
+        return next(
+            (uid for uid, known in self._phone_numbers.items() if known == number),
+            None,
+        )
+
+    def _note_phone_number(
+        self,
+        user_id: str,
+        message: dict[str, Any],
+        contacts: list[dict[str, Any]],
+    ) -> None:
+        """Remember the phone number `message` or its contact gives for
+        `user_id`. WhatsApp leaves it out for someone who has a username, and
+        only ever digits count, never a user id in its place."""
+        candidates = [message.get("from")] + [
+            contact.get("wa_id")
+            for contact in contacts
+            if contact.get("user_id") == user_id
+        ]
+        for number in candidates:
+            if isinstance(number, str) and number.isdigit():
+                self._phone_numbers[user_id] = number
+                return
+
+    def _addressed(
+        self, channel_id: str, payload: dict[str, Any], thread_root_id: str | None
+    ) -> dict[str, Any]:
+        """`payload` addressed to the chat, quoting `thread_root_id` when it is
+        a WhatsApp message."""
+        addressed = {**self._address(channel_id), **payload}
+        if thread_root_id and thread_root_id.startswith("wamid."):
+            addressed["context"] = {"message_id": thread_root_id}
+        return addressed
+
+    def _address(self, channel_id: str) -> dict[str, str]:
+        """Who a message goes to: the person's phone number when it is known,
+        else their business-scoped user id. The API takes the two in
+        different fields."""
+        number = (
+            channel_id if channel_id.isdigit() else self._phone_numbers.get(channel_id)
+        )
+        if number:
+            return {"recipient_type": "individual", "to": number}
+        return {"recipient_type": "individual", "recipient": channel_id}
+
     async def _send(
         self,
         channel_id: str,
@@ -1292,7 +1348,7 @@ class WhatsAppAdapter(PlatformAdapter):
     ) -> str:
         """Send one message to a chat, quoting `thread_root_id` when it is a
         WhatsApp message, and return its id. Fails as `_waiting_out` says."""
-        addressed = _addressed(channel_id, payload, thread_root_id)
+        addressed = self._addressed(channel_id, payload, thread_root_id)
         return await self._waiting_out(
             channel_id, "a message", lambda: self._client.send(addressed)
         )
@@ -1588,7 +1644,7 @@ class WhatsAppAdapter(PlatformAdapter):
         # turn's other updates behind it, and the publisher tries again.
         try:
             ref = await self._client.send(
-                _addressed(
+                self._addressed(
                     channel_id,
                     {
                         "type": "reaction",
@@ -2245,26 +2301,6 @@ def _expiry(expires_at: datetime | None) -> str:
 
 def _text(body: str) -> dict[str, Any]:
     return {"type": "text", "text": {"body": body, "preview_url": False}}
-
-
-def _addressed(
-    channel_id: str, payload: dict[str, Any], thread_root_id: str | None
-) -> dict[str, Any]:
-    """`payload` addressed to the chat, quoting `thread_root_id` when it is a
-    WhatsApp message."""
-    addressed = {**_address(channel_id), **payload}
-    if thread_root_id and thread_root_id.startswith("wamid."):
-        addressed["context"] = {"message_id": thread_root_id}
-    return addressed
-
-
-def _address(channel_id: str) -> dict[str, str]:
-    """Who a message goes to. A chat is named by the person's phone number,
-    or by the business-scoped user id WhatsApp sends instead for someone who
-    has a username, and the API takes the two in different fields."""
-    if channel_id.isdigit():
-        return {"recipient_type": "individual", "to": channel_id}
-    return {"recipient_type": "individual", "recipient": channel_id}
 
 
 def _change_values(payload: Any) -> list[dict[str, Any]]:

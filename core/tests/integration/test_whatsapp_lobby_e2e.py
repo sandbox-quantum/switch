@@ -212,7 +212,7 @@ class _Connection:
         return accounts[0] if accounts else None
 
     def sends_to(self, person: _Person) -> list[dict[str, Any]]:
-        return [s for s in self.graph.sends() if s.get("recipient") == person.user_id]
+        return [s for s in self.graph.sends() if s.get("to") == person.phone]
 
 
 async def _eventually(
@@ -469,8 +469,8 @@ async def test_a_stranger_is_told_once_how_to_link_and_gets_no_room(
     await wa.say(STRANGER, "wamid.stranger1", "hello from a stranger")
 
     (notice,) = wa.graph.sends()
-    assert notice["recipient"] == STRANGER.user_id
-    assert "to" not in notice
+    assert notice["to"] == STRANGER.phone
+    assert "recipient" not in notice
     assert notice["context"] == {"message_id": "wamid.stranger1"}
     assert (
         "WhatsApp account isn't linked to a Switch account" in (notice["text"]["body"])

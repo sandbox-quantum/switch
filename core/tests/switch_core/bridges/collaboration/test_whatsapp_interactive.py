@@ -45,6 +45,7 @@ from .test_whatsapp_adapter import (
     HELPER,
     MESSAGES,
     OK,
+    PERSON,
     PERSON_ID,
     FakeGraph,
     Heard,
@@ -691,7 +692,7 @@ class TestLinkPrompts:
         await deliver(adapter, tap("sw:ptok:2", "47", kind="list_reply"))
 
         [reply] = graph.sends()
-        assert reply["recipient"] == PERSON_ID
+        assert reply["to"] == PERSON
         assert reply["context"] == {"message_id": CARD_REF}
         assert reply["text"]["body"] == "Linked *Ada*."
 

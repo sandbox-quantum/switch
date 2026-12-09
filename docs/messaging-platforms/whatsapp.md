@@ -91,9 +91,27 @@ In the Meta app dashboard:
 3. Under **Webhook fields**, subscribe to **`messages`** only. Switch reads
    no other field: a delivery for one is acknowledged and ignored, with a
    warning in the switch-core log naming the field.
+4. Subscribe the app to the number's WhatsApp account. Meta sends a number's
+   messages only to apps subscribed to its account, and its setup does not
+   always subscribe yours. Check with the **Messaging account ID** from **API
+   Setup** and the access token:
+
+   ```
+   curl "https://graph.facebook.com/v26.0/<Messaging account ID>/subscribed_apps" \
+     -H "Authorization: Bearer <access token>"
+   ```
+
+   If your app isn't in the list, subscribe it with the same call as a
+   `POST` (`curl -X POST …`). An account listing only Meta's own *WA DevX
+   Webhook Events* app is not subscribed to yours. The dashboard has no
+   button for this; without a terminal, use the [Graph API
+   Explorer](https://developers.facebook.com/tools/explorer): pick your app,
+   paste the access token, and `POST` `<Messaging account ID>/subscribed_apps`.
 
 If Meta's **Test** button reaches Switch but real messages don't, the app is
-not published yet (step 4 of *1. Create the Meta app*).
+not published yet (step 4 of *1. Create the Meta app*), or it is not
+subscribed to the WhatsApp account (step 4 above). The Test button works
+without either.
 
 Then write to the business number from your own WhatsApp. Until your WhatsApp
 account is linked to Switch, the number answers with how to link it (see

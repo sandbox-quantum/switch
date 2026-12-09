@@ -105,8 +105,10 @@ _CHAT_REASONS: Mapping[int, str] = {
     ),
     131030: (
         "the connection uses a WhatsApp test number, and this person isn't on "
-        "its list of allowed recipients. Add them in the Meta app's WhatsApp "
-        "settings, or connect a production number."
+        "its list of allowed recipients, or Switch doesn't know their phone "
+        "number yet, which that list goes by (their next message gives it). "
+        "Add them in the Meta app's WhatsApp settings, or connect a production "
+        "number."
     ),
     130497: (
         "WhatsApp doesn't let this business account message people in this "
