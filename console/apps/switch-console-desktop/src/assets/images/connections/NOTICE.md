@@ -72,9 +72,17 @@ written out as the equivalent `fill` attributes and its ids removed.
   cancel out). Fetched 2026-11-10. Vendor permission has not been verified;
   trademark of its owner. Terms: Google's brand guidelines
   (https://about.google/brand-resource-center/brand-elements/).
-  `google-calendar.svg`, `google-docs.svg`, `google-drive.svg`,
-  `google-sheets.svg` and `google-slides.svg` are copies of this file, for
-  the connectors each of those products has of its own.
+- **Google Calendar, Docs, Drive, Sheets and Slides** (`google-calendar.svg`,
+  `google-docs.svg`, `google-drive.svg`, `google-sheets.svg`,
+  `google-slides.svg`): each product's full-colour icon, the 192px SVG Google
+  serves from its product logo store at
+  `https://www.gstatic.com/images/branding/productlogos/<product>_2020q4/<version>/192px.svg`
+  (`calendar` v13, `docs` v12, `drive` v10, `sheets` v11, `slides` v12),
+  reduced to its drawing paths and colours, with the `viewBox` cropped from
+  `0 0 192 192` to the artwork so each sits at the same size as the other
+  logos. Fetched 2026-12-09. Vendor permission has not been verified;
+  trademarks of their owner. Terms: Google's brand guidelines
+  (https://about.google/brand-resource-center/brand-elements/).
 - **Microsoft 365** (`microsoft-365.svg`): the Microsoft 365 app icon,
   `m365_48x1.svg` from Microsoft's Fluent UI brand-icon CDN,
   https://res.cdn.office.net/files/fabric-cdn-prod_20240129.001/assets/brand-icons/product/svg/m365_48x1.svg
