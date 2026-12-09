@@ -1,8 +1,11 @@
-import { mkdir, readdir, rm, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { chmod, mkdir, readdir, rm, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, posix } from 'node:path';
 import { z } from 'zod';
+import { dirMode } from './host-permissions';
 
 export const SKILL_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+export const RESERVED_SKILL_NAMES = new Set(['switch']);
 
 export const managedSkillSchema = z.strictObject({
   name: z.string().regex(SKILL_NAME_RE),
@@ -57,9 +60,10 @@ async function syncSkillsDir(
   const existing = await readdir(skillsRoot, { withFileTypes: true }).catch(() => null);
   const wanted = new Set<string>();
   const written: Array<{ skill: ManagedSkill; dir: string }> = [];
-  await mkdir(skillsRoot, { recursive: true });
+  await mkdir(skillsRoot, { recursive: true, mode: dirMode(0o700) });
+  await chmod(skillsRoot, dirMode(0o700));
   for (const skill of skills) {
-    if (!SKILL_NAME_RE.test(skill.name)) continue;
+    if (!SKILL_NAME_RE.test(skill.name) || RESERVED_SKILL_NAMES.has(skill.name)) continue;
     wanted.add(skill.name);
     const dir = join(skillsRoot, skill.name);
     await rm(dir, { recursive: true, force: true });
@@ -84,15 +88,22 @@ async function syncSkillsDir(
  */
 export async function prepareClaudeSkillsPlugin(
   root: string,
+  sessionId: string,
   skills: readonly ManagedSkill[]
 ): Promise<string | null> {
-  const pluginDir = join(root, 'provider-home', 'claude-skills-plugin');
-  if (skills.length === 0) {
+  const key = createHash('sha256').update(sessionId).digest('hex');
+  const pluginDir = join(root, 'provider-home', 'claude-skills-plugin', key);
+  const filtered = skills.filter(
+    (s) => SKILL_NAME_RE.test(s.name) && !RESERVED_SKILL_NAMES.has(s.name)
+  );
+  if (filtered.length === 0) {
     await rm(pluginDir, { recursive: true, force: true });
     return null;
   }
   const manifestDir = join(pluginDir, '.claude-plugin');
-  await mkdir(manifestDir, { recursive: true });
+  await mkdir(pluginDir, { recursive: true, mode: dirMode(0o700) });
+  await chmod(pluginDir, dirMode(0o700));
+  await mkdir(manifestDir, { recursive: true, mode: dirMode(0o700) });
   await writeFile(
     join(manifestDir, 'plugin.json'),
     JSON.stringify(
@@ -105,7 +116,7 @@ export async function prepareClaudeSkillsPlugin(
     ),
     'utf8'
   );
-  await syncSkillsDir(join(pluginDir, 'skills'), skills);
+  await syncSkillsDir(join(pluginDir, 'skills'), filtered);
   return pluginDir;
 }
 
@@ -148,14 +159,19 @@ export function parseSkillDescription(content: string): string {
  */
 export async function prepareFallbackSkillsDirectory(
   root: string,
+  sessionId: string,
   skills: readonly ManagedSkill[]
 ): Promise<{ dir: string; context: string } | null> {
-  const skillsRoot = join(root, 'provider-home', 'skills');
-  if (skills.length === 0) {
+  const key = createHash('sha256').update(sessionId).digest('hex');
+  const skillsRoot = join(root, 'provider-home', 'skills', key);
+  const filtered = skills.filter(
+    (s) => SKILL_NAME_RE.test(s.name) && !RESERVED_SKILL_NAMES.has(s.name)
+  );
+  if (filtered.length === 0) {
     await rm(skillsRoot, { recursive: true, force: true });
     return null;
   }
-  const written = await syncSkillsDir(skillsRoot, skills);
+  const written = await syncSkillsDir(skillsRoot, filtered);
   if (written.length === 0) return null;
   const bullets = written.map(({ skill, dir }) => {
     const desc = parseSkillDescription(skill.content);

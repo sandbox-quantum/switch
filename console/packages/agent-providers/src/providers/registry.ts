@@ -145,7 +145,7 @@ export const PROVIDER_RUNTIMES: readonly ProviderRuntime[] = [
         skills: [
           ...(skill ? [{ name: 'switch', content: skill }] : []),
           ...serviceSkills,
-          ...(agentSkills ?? []),
+          ...(agentSkills ?? []).filter((s) => s.name !== 'switch'),
         ],
       }),
     checkSignIn: checkOpencodeSignInAnyLine,

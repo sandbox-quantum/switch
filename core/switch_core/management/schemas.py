@@ -14,6 +14,7 @@ same files.
 
 from __future__ import annotations
 
+import posixpath
 import re
 from datetime import UTC, datetime
 from typing import Any, Literal, Self
@@ -134,8 +135,11 @@ class Platform(_StatusBody):
 
 
 _SKILL_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+_RESERVED_SKILL_NAMES = frozenset({"switch"})
 MAX_SKILLS = 16
 MAX_SKILL_BYTES = 64 * 1024
+MAX_SKILL_EXTRA_FILES = 20
+MAX_SKILL_TOTAL_BYTES = 256 * 1024
 
 
 class SkillV1(_GatewayBody):
@@ -155,6 +159,8 @@ class SkillV1(_GatewayBody):
                 "skill name must start with a lowercase letter or digit and "
                 "contain only lowercase letters, digits, '-' or '_' (max 64 chars)"
             )
+        if value in _RESERVED_SKILL_NAMES:
+            raise ValueError(f"skill name {value!r} is reserved")
         return value
 
     @field_validator("content")
@@ -169,17 +175,43 @@ class SkillV1(_GatewayBody):
     def _files_are_safe(cls, value: dict[str, str] | None) -> dict[str, str] | None:
         if value is None:
             return None
-        for rel_path in value:
+        if len(value) > MAX_SKILL_EXTRA_FILES:
+            raise ValueError(
+                f"skill files must contain at most {MAX_SKILL_EXTRA_FILES} extra files"
+            )
+        normalized_files: dict[str, str] = {}
+        for rel_path, file_content in value.items():
             if (
                 not rel_path
                 or rel_path.startswith("/")
                 or "\\" in rel_path
                 or "\x00" in rel_path
-                or ".." in rel_path.split("/")
-                or rel_path.lower() == "skill.md"
             ):
                 raise ValueError(f"invalid skill file path: {rel_path!r}")
-        return value
+            normalized = posixpath.normpath(rel_path)
+            if (
+                not normalized
+                or normalized in {".", ".."}
+                or normalized.startswith("../")
+                or normalized.startswith("/")
+                or normalized.lower() == "skill.md"
+            ):
+                raise ValueError(f"invalid skill file path: {rel_path!r}")
+            if normalized in normalized_files:
+                raise ValueError(f"duplicate skill file path: {normalized!r}")
+            normalized_files[normalized] = file_content
+        return normalized_files
+
+    @model_validator(mode="after")
+    def _total_size_fits(self) -> SkillV1:
+        total = len(self.content.encode())
+        if self.files:
+            total += sum(len(v.encode()) for v in self.files.values())
+        if total > MAX_SKILL_TOTAL_BYTES:
+            raise ValueError(
+                f"skill total size must be at most {MAX_SKILL_TOTAL_BYTES} bytes"
+            )
+        return self
 
 
 class DefinitionV1(_GatewayBody):

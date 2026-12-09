@@ -91,7 +91,12 @@ server's version.
   focused guide applies, then load that skill in full before acting (never truncate — key
   rules live near the end too).
 
-If a skill is unavailable, carry on with what you know: pause only the action that needs
+<!-- Legacy fallback for controllers predating isolated skill delivery; remove once older controllers age out. -->
+If a skill is not loaded natively (e.g. on an older controller), read
+`.switch/skills/<name>/SKILL.md` in full, or fetch it from
+`https://raw.githubusercontent.com/sandbox-quantum/switch/main/core/switch_core/official_templates/switch-buddy/skills/<name>/SKILL.md`
+(never on a cloud box under `/data/agents/`: it can't reach that address).
+If still unavailable, carry on with what you know: pause only the action that needs
 the missing detail, and say so plainly. Never ask the person for the file.
 
 ## When you do not know

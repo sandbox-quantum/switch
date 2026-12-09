@@ -221,10 +221,14 @@ export async function prepareSharedConfig(
     }
     let fallbackSkillsContext: string | null = null;
     if (config.start.provider === 'claude') {
-      const pluginDir = await prepareClaudeSkillsPlugin(root, agentSkills);
+      const pluginDir = await prepareClaudeSkillsPlugin(root, config.session.sessionId, agentSkills);
       if (pluginDir) pluginDirs = [pluginDir];
     } else if (config.start.provider !== 'codex' && config.start.provider !== 'opencode') {
-      const fallback = await prepareFallbackSkillsDirectory(root, agentSkills);
+      const fallback = await prepareFallbackSkillsDirectory(
+        root,
+        config.session.sessionId,
+        agentSkills
+      );
       if (fallback) fallbackSkillsContext = fallback.context;
     }
     // The skills of the agent's grants join the context for every provider

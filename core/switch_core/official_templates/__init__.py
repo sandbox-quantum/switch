@@ -33,10 +33,9 @@ from functools import cache
 from pathlib import Path
 from typing import Any
 
-from switch_core.system_skills import load_template_system_skills
-
 import yaml
 
+from switch_core.system_skills import load_template_system_skills
 from switch_core.template_use_cases import USE_CASES, UseCase, is_use_case
 
 OFFICIAL_PREFIX = "official:"

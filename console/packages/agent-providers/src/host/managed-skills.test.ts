@@ -46,9 +46,10 @@ describe('managed-skills', () => {
     expect(parseSkillDescription('# No frontmatter')).toBe('');
   });
 
-  it('prepares a session-only Claude Code local plugin with multi-file skills and prunes removed ones', async () => {
+  it('prepares a session-only Claude Code local plugin with multi-file skills, blocks reserved switch, isolates concurrent sessions, and prunes removed ones', async () => {
     const root = await makeTemp('switch-claude-skills-');
-    const pluginDir = await prepareClaudeSkillsPlugin(root, [
+    const pluginDir = await prepareClaudeSkillsPlugin(root, 'sess-1', [
+      { name: 'switch', content: '# Must be ignored\n' },
       {
         name: 'release-checklist',
         content: '---\nname: release-checklist\ndescription: Release steps\n---\n# Steps\n',
@@ -59,11 +60,18 @@ describe('managed-skills', () => {
         content: '---\nname: triage\ndescription: Triage\n---\n',
       },
     ]);
-    expect(pluginDir).toBe(join(root, 'provider-home', 'claude-skills-plugin'));
+    expect(pluginDir).not.toBeNull();
+    const pluginDir2 = await prepareClaudeSkillsPlugin(root, 'sess-2', [
+      { name: 'triage', content: '# Session 2\n' },
+    ]);
+    expect(pluginDir2).not.toBe(pluginDir);
     const manifest = JSON.parse(
       await readFile(join(pluginDir!, '.claude-plugin', 'plugin.json'), 'utf8')
     );
     expect(manifest.name).toBe('switch-skills');
+    await expect(lstat(join(pluginDir!, 'skills', 'switch'))).rejects.toMatchObject({
+      code: 'ENOENT',
+    });
     expect(
       await readFile(join(pluginDir!, 'skills', 'release-checklist', 'SKILL.md'), 'utf8')
     ).toContain('# Steps');
@@ -78,13 +86,17 @@ describe('managed-skills', () => {
     });
 
     // Removing a skill prunes it; passing empty removes the plugin directory.
-    await prepareClaudeSkillsPlugin(root, [{ name: 'triage', content: '# Updated\n' }]);
+    await prepareClaudeSkillsPlugin(root, 'sess-1', [{ name: 'triage', content: '# Updated\n' }]);
     await expect(
       lstat(join(pluginDir!, 'skills', 'release-checklist'))
     ).rejects.toMatchObject({ code: 'ENOENT' });
 
-    expect(await prepareClaudeSkillsPlugin(root, [])).toBeNull();
+    expect(await prepareClaudeSkillsPlugin(root, 'sess-1', [])).toBeNull();
     await expect(lstat(pluginDir!)).rejects.toMatchObject({ code: 'ENOENT' });
+    // Session 2's plugin directory is untouched.
+    expect(await readFile(join(pluginDir2!, 'skills', 'triage', 'SKILL.md'), 'utf8')).toBe(
+      '# Session 2\n'
+    );
   });
 
   it('installs Switch skills into Codex isolated session home without touching ~/.codex and lets local skills win on clash', async () => {
@@ -165,15 +177,17 @@ describe('managed-skills', () => {
     ).toBe('Release notes template');
   });
 
-  it('builds an isolated fallback skills directory and progressive-disclosure index for other providers', async () => {
+  it('builds an isolated fallback skills directory and progressive-disclosure index for other providers, blocking reserved switch', async () => {
     const root = await makeTemp('switch-fallback-skills-');
-    const result = await prepareFallbackSkillsDirectory(root, [
+    const result = await prepareFallbackSkillsDirectory(root, 'sess-1', [
+      { name: 'switch', content: '---\nname: switch\ndescription: Shadow\n---\n' },
       {
         name: 'switch-buddy-onboarding',
         content: '---\nname: switch-buddy-onboarding\ndescription: Walk a new user through onboarding.\n---\n# Steps\n',
       },
     ]);
     expect(result).not.toBeNull();
+    expect(result!.context).not.toContain('**switch**');
     expect(result!.context).toContain('**switch-buddy-onboarding** — Walk a new user through onboarding.');
     expect(result!.context).toContain(join(result!.dir, 'switch-buddy-onboarding', 'SKILL.md'));
     expect(

@@ -7,10 +7,7 @@ page's Library skills list.
 
 from __future__ import annotations
 
-from functools import cache
 from pathlib import Path
-
-_OFFICIAL_TEMPLATES_DIR = Path(__file__).parent / "official_templates"
 
 
 def load_template_system_skills(folder: Path) -> list[dict[str, str]]:
@@ -36,17 +33,3 @@ def load_template_system_skills(folder: Path) -> list[dict[str, str]]:
                 }
             )
     return skills
-
-
-@cache
-def shipped_system_skill_names() -> frozenset[str]:
-    """Short names of all system skills shipped by official templates."""
-    names: set[str] = set()
-    if not _OFFICIAL_TEMPLATES_DIR.is_dir():
-        return frozenset()
-    for folder in _OFFICIAL_TEMPLATES_DIR.iterdir():
-        if not folder.is_dir():
-            continue
-        for skill in load_template_system_skills(folder):
-            names.add(skill["name"])
-    return frozenset(names)
