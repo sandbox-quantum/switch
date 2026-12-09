@@ -31,8 +31,7 @@ export const TAIL_SCRIPT = String.raw`${IS_PROCESS_ALIVE}const { createHash } = 
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const args = process.argv.slice(process.argv[1] === '[eval]' ? 2 : 1);
-const [sessionId = '', baseArg = ''] = args[0] === '--' ? args.slice(1) : args;
+const [sessionId = '', baseArg = ''] = process.argv.slice(1);
 const say = (value) => process.stdout.write(JSON.stringify(value) + '\n');
 if (
   !sessionId ||

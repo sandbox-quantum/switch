@@ -159,7 +159,7 @@ it('refuses path traversal and flag-like session ids without reading outside the
     await expect(journal.tail('agent', malicious)).rejects.toThrow(JournalUnavailableError);
     const { stdout } = await promisify(execFile)(
       process.execPath,
-      ['-e', TAIL_SCRIPT, '[eval]', malicious, ''],
+      ['-e', TAIL_SCRIPT, '--', malicious, ''],
       { env: { ...process.env, HOME: base } }
     );
     expect(JSON.parse(stdout.trim())).toEqual({ missing: true });

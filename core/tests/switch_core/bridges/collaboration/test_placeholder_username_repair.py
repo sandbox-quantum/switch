@@ -21,6 +21,7 @@ from switch_core.bridges.collaboration.teams.adapter import (
     TeamsAdapter,
     TeamsConnectionConfig,
 )
+from switch_core.db.models import require_tenant_id
 
 _TEAMS_ID = "29:1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789"
 
@@ -40,6 +41,7 @@ class _Store:
     def __init__(self, user: Any) -> None:
         self._user = user
         self.renames: list[tuple[str, str]] = []
+        self.rename_tenants: list[str] = []
         self.reads = 0
 
     async def get_by_external_id(
@@ -50,6 +52,7 @@ class _Store:
 
     async def rename(self, session: Any, user_id: str, external_username: str) -> None:
         self.renames.append((user_id, external_username))
+        self.rename_tenants.append(require_tenant_id())
         self._user.external_username = external_username
 
 
@@ -89,6 +92,7 @@ def _core(stored_name: str, *, adapter: Any = None, human_actor: Any = None) -> 
     core = object.__new__(CollaborationCore)
     core._session_factory = lambda: _FakeSession()  # type: ignore[attr-defined]
     core._bridge_id = "bridge-1"  # type: ignore[attr-defined]
+    core._bridge_tenant_id = "tenant-1"  # type: ignore[attr-defined]
     core._bridge_type = "teams"  # type: ignore[attr-defined]
     core._adapter = adapter or _teams_adapter()  # type: ignore[attr-defined]
     core._external_user_store = _Store(user)  # type: ignore[attr-defined]
@@ -132,6 +136,7 @@ async def test_an_id_is_replaced_by_the_name_and_the_account_renamed() -> None:
     await core._repair_placeholder_username("aad-1", "ada.lovelace")
 
     assert core._external_user_store.renames == [("eu-1", "ada.lovelace")]
+    assert core._external_user_store.rename_tenants == ["tenant-1"]
     assert human_actor.names == ["ada.lovelace"]
 
 

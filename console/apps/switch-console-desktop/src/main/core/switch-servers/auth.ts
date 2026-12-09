@@ -3,7 +3,6 @@ import { createServer, type ServerResponse } from 'node:http';
 import { signInErrorMessage } from '@switch-console/chat-ui/model/sign-in-options';
 import { err, ok, type Result } from '@switch-console/shared';
 import { BrowserWindow, session as electronSession, shell } from 'electron';
-import { getDomain } from 'tldts';
 import { z } from 'zod';
 import { appReturnUrl, bringToFront } from '@main/app/deeplinks';
 import { DEVTOOLS_ENABLED } from '@main/app/devtools';
@@ -25,7 +24,7 @@ import { authKitViewPage, type SignInPage } from './authkit-view';
 import { CLIENT_HEADERS } from './client-header';
 import { consoleIdentityHeaders } from './console-identity';
 import { describeNetworkFailure } from './network-failure';
-import { keepSeparateDashboard } from './server-address';
+import { keepSeparateDashboard, onTheSameDomain } from './server-address';
 import { getSessionCookie, setSessionCookie } from './servers-store';
 
 const SWITCH_AUTH_COOKIE = 'switch_auth';
@@ -88,17 +87,6 @@ function webGatewayUrl(server: SwitchServer, path: string): string {
  * Switch sign-in callback counts: a proxy with a sign-in of its own in front of
  * the dashboard returns somewhere else, and is left to run.
  */
-function registrableDomain(hostname: string): string | null {
-  return getDomain(hostname, { allowPrivateDomains: true });
-}
-
-function onTheSameDomain(a: string, b: string): boolean {
-  const [hostA, hostB] = [new URL(a).hostname, new URL(b).hostname];
-  if (hostA === hostB) return true;
-  const domain = registrableDomain(hostA);
-  return domain !== null && domain === registrableDomain(hostB);
-}
-
 export function callbackHostHop(startUrl: string, redirectUrl: string): string | null {
   let start: URL;
   let callback: URL;

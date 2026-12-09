@@ -40,8 +40,11 @@ export function takeLinkStart(bridgeId: string): string | null {
     if (typeof kept.path !== "string" || typeof kept.at !== "number") return null;
     // Only a page of this dashboard: never somewhere a stored value could send the browser.
     const path = dashboardLocation(kept.path);
-    if (path === null || !path.startsWith("/") || path.startsWith("//") || path.includes("\\")) return null;
-    const base = window.location?.origin || "https://switch.local";
+    if (path === null) return null;
+    const base =
+      window.location?.origin && window.location.origin !== "null"
+        ? window.location.origin
+        : "https://switch.local";
     const url = new URL(path, base);
     if (
       url.origin !== new URL(base).origin ||

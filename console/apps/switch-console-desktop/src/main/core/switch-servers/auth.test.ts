@@ -30,7 +30,10 @@ vi.mock('@main/utils/externalLinks', () => ({
   requestExternalLinkOpen,
 }));
 vi.mock('./servers-store', () => ({ getSessionCookie, setSessionCookie }));
-vi.mock('./server-address', () => ({ keepSeparateDashboard }));
+vi.mock('./server-address', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./server-address')>()),
+  keepSeparateDashboard,
+}));
 const consoleIdentityHeaders = vi.hoisted(() =>
   vi.fn(async (): Promise<Record<string, string>> => ({}))
 );

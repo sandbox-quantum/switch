@@ -68,13 +68,16 @@ const CMD_EXE_META = /([()\][%!^"`<>&|;, *?\t=])/g;
 const LINE_BREAK = /[\r\n]/;
 
 /**
- * cmd.exe expands `%VAR%` (including dynamic variables like `%=C:%` and
- * modifiers like `%VAR:~start,length%` and `%VAR:old=new%`) and batch
- * parameters (`%0`–`%9`, `%*`, `%~…`) before it processes carets or quotes, so
- * caret escaping cannot suppress percent expansion. A lone `%` not followed by
- * a parameter specifier or a closing `%` (`50%`, `--format=%s`) is fine.
+ * cmd.exe expands `%VAR%` (including dynamic variables like `%=C:%`,
+ * non-alphanumeric variable names like `%1%` or `%-var%`, and modifiers like
+ * `%VAR:~start,length%` and `%VAR:old=new%`) before it processes carets or
+ * quotes, so caret escaping cannot suppress percent expansion — including when
+ * two `%` signs span separate arguments on the assembled command line. Batch
+ * parameters (`%0`–`%9`, `%*`, `%~…`) are not expanded on a `cmd /c` command
+ * line, so a lone `%` (`50%`, `https://host/pkg%20name.tgz`, `--format=%s`) is
+ * fine.
  */
-const PERCENT_EXPANSION = /%(?:[^%]*%|[0-9*~])/;
+const PERCENT_EXPANSION = /%[^%]*%/;
 
 /** Thrown for a value that cannot be put on a cmd.exe command line safely. */
 export class CmdExeLineBreakError extends Error {
