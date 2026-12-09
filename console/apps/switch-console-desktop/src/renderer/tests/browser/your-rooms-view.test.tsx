@@ -45,6 +45,7 @@ vi.mock('@renderer/features/chats/stores/chats', async () => {
       serverId: 'srv',
       chats: new Map<string, unknown>(),
       unlisted: new Set<string>(),
+      removed: new Set<string>(),
       archived: new Map<string, unknown>(),
       archivedError: null,
       unreadCounts: new Map<string, number>(),
@@ -78,7 +79,7 @@ vi.mock('@renderer/features/switch-servers/switch-servers-store', () => ({
     statusFor: () => ({ connected: true, user: { id: 'me' } }),
   },
 }));
-// The store's own rule for "yours": owned, a member, or an agent of yours inside.
+// The store's own rule for "yours": you own the room or are in it yourself.
 vi.mock('@renderer/features/switch-servers/switch-rooms-store', () => ({
   switchRoomsStore: {
     workspacesNotSignedIn: [],
@@ -90,6 +91,10 @@ vi.mock('@renderer/features/switch-servers/switch-rooms-store', () => ({
         ? rooms.list.all
         : rooms.list.all.filter((room) => room.ownerId === 'me' || room.viewerIsMember),
     readableRoomsInWorkspace: () => rooms.list.all,
+    isYourRoom: (roomId: string) => {
+      const room = rooms.list.all.find((each) => each.id === roomId);
+      return room !== undefined && (room.ownerId === 'me' || room.viewerIsMember);
+    },
     noteRooms: () => {},
     roomPermissions: () => ({ canArchive: serverState.canArchive, canManage: false }),
     refreshRoomState: async () => {},

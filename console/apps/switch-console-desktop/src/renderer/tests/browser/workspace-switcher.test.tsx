@@ -397,10 +397,12 @@ describe('the workspaces the switcher offers', () => {
  */
 describe('a workspace that cannot be opened', () => {
   it('refuses one this account is no longer a member of', async () => {
+    // The switcher lists a workspace this account has left only while it is
+    // still the open one, so it is open here.
     await openSwitcher(
       [server('srv-1', 'Acme')],
       [workspace('ws-a', 'srv-1'), workspace('ws-gone', 'srv-1', { role: null })],
-      'ws-a'
+      'ws-gone'
     );
 
     const gone = row('ws-gone');

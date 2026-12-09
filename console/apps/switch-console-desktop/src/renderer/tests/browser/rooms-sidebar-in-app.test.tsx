@@ -55,7 +55,7 @@ vi.mock('@renderer/features/workspaces/workspaces-store', () => ({
   workspacesStore: { idOnServerInScope: (serverId: string | null) => (serverId ? 'ws' : null) },
 }));
 vi.mock('@renderer/features/switch-servers/use-listed-rooms', () => ({
-  useListedRoomsInActiveScope: () => ROOMS,
+  useYourRoomsInActiveScope: () => ROOMS,
 }));
 vi.mock('@renderer/features/managed-agents/managed-agent-list', () => ({
   ManagedAgentList: () => null,
