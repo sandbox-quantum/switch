@@ -797,8 +797,37 @@ def stored_definition(definition: dict[str, Any]) -> dict[str, Any]:
     return {**definition, "auto_mode": definition.get("auto_mode", False)}
 
 
+def _merge_assignment_skills(
+    base_skills: list[dict[str, Any]],
+    attached_skills: list[dict[str, Any]] | None,
+) -> list[dict[str, Any]]:
+    """Combine template/system skills with attached Library skills, deduping by
+    `name` (system/template first) and capping at `MAX_SKILLS`."""
+    merged: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for skill in base_skills:
+        name = str(skill.get("name") or "")
+        if not name or name in seen:
+            continue
+        seen.add(name)
+        merged.append(skill)
+    for skill in attached_skills or []:
+        name = str(skill.get("name") or "")
+        if not name or name in seen:
+            continue
+        if len(merged) >= MAX_SKILLS:
+            break
+        seen.add(name)
+        merged.append(skill)
+    return merged
+
+
 def assignment_entry(
-    row: AgentDefinitionRow, agent: Agent, *, workspace_archived: bool
+    row: AgentDefinitionRow,
+    agent: Agent,
+    *,
+    workspace_archived: bool,
+    attached_skills: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """An `AgentAssignment`: the stored v1 definition, plus the agent's `name`,
     `display_name` and `icon_url` read from its own row.
@@ -813,6 +842,9 @@ def assignment_entry(
     suspended agent is assigned stopped the same way, until its suspension is
     lifted (`accounts/suspension.py`)."""
     definition = row.definition
+    effective_skills = _merge_assignment_skills(
+        list(definition.get("skills") or []), attached_skills
+    )
     stopped = workspace_archived or agent.suspended_at is not None
     return {
         "agent_id": row.agent_id,
@@ -827,7 +859,7 @@ def assignment_entry(
             "model": definition.get("model"),
             "advanced_config": definition.get("advanced_config", {}),
             "instructions": definition.get("instructions", ""),
-            **({"skills": definition["skills"]} if definition.get("skills") else {}),
+            **({"skills": effective_skills} if effective_skills else {}),
             "auto_mode": definition.get("auto_mode", False),
             "auto_approve": definition.get("auto_approve", False),
             "directory": definition.get("directory"),

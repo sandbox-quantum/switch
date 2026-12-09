@@ -92,6 +92,7 @@ from switch_core.db.stores.hosted_machine_store import (
     owner_stopped,
 )
 from switch_core.db.stores.service_connection_store import ServiceConnectionStore
+from switch_core.db.stores.skill_store import SkillStore
 from switch_core.db.stores.switch_core_process_store import SwitchCoreProcessStore
 from switch_core.db.stores.template_install_store import TemplateInstallStore
 from switch_core.db.tenant_lookup import tenants_with_login_checks_to_sweep
@@ -145,6 +146,7 @@ from switch_core.quotas import (
     require_controller_room,
     require_enrollment_code_room,
 )
+from switch_core.skill_validation import render_skill_markdown
 from switch_core.telemetry.attribution import Attribution, current_attribution
 from switch_core.telemetry.catalogue import PROVIDER
 from switch_core.telemetry.milestones import reach
@@ -902,10 +904,33 @@ class ManagementService:
             session, principal.tenant_id, controller.id
         )
         archived = await is_archived(session, principal.tenant_id)
+        attached_by_agent = await SkillStore().list_for_agents(
+            session, [agent.id for _, agent in rows]
+        )
+
+        def _wire_skills(agent_id: str) -> list[dict[str, Any]]:
+            wire: list[dict[str, Any]] = []
+            for skill in attached_by_agent.get(agent_id, ()):
+                entry: dict[str, Any] = {
+                    "name": skill.slug,
+                    "content": render_skill_markdown(
+                        skill.slug, skill.description, skill.content
+                    ),
+                }
+                if isinstance(skill.files, dict) and skill.files:
+                    entry["files"] = dict(skill.files)
+                wire.append(entry)
+            return wire
+
         return {
             "revision": controller.assignment_revision,
             "agents": [
-                assignment_entry(row, agent, workspace_archived=archived)
+                assignment_entry(
+                    row,
+                    agent,
+                    workspace_archived=archived,
+                    attached_skills=_wire_skills(agent.id),
+                )
                 for row, agent in rows
             ],
         }
@@ -2655,6 +2680,28 @@ class ManagementService:
         for row in placed:
             await self._bind(session, tenant_id, row)
         self._nudge(tenant_id, revisions)
+
+    async def agent_skills_changed(
+        self,
+        session: AsyncSession,
+        tenant_id: str,
+        agent_ids: list[str],
+    ) -> dict[str, int]:
+        """Bump definitions and controller assignment revisions for `agent_ids`
+        after Library skills were attached, detached, edited, or deleted.
+        Caller commits `session` and passes the returned map to `nudge_controllers`."""
+        if not agent_ids:
+            return {}
+        bumped = await self.definitions.bump_revisions(session, tenant_id, agent_ids)
+        controller_ids = {row.controller_id for row in bumped if row.controller_id}
+        if not controller_ids:
+            return {}
+        return await self._bump_and_collect(session, tenant_id, controller_ids)
+
+    def nudge_controllers(self, tenant_id: str, revisions: dict[str, int]) -> None:
+        """Notify controllers after a skill-related change has committed."""
+        if revisions:
+            self._nudge(tenant_id, revisions)
 
     async def agents_suspension_changed(
         self,

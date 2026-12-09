@@ -216,3 +216,91 @@ class TestSkillsCRUDAndAttachments:
                 skill.id, alice, session, _SKILL_STORE, _USER_STORE
             )
             assert surviving.attached_agents == []
+
+    async def test_attached_skills_merge_into_assignment_and_respect_combined_cap(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        from switch_core.db.models import AgentDefinition, require_tenant_id
+        from switch_core.db.stores.agent_definition_store import AgentDefinitionStore
+        from switch_core.management.schemas import assignment_entry
+        from switch_core.skill_validation import MAX_SKILLS, render_skill_markdown
+
+        def_store = AgentDefinitionStore()
+        async with session_factory() as session:
+            alice = await add_user(session, name="alice3")
+            agent = await add_agent(session, name="buddy-like", owner_id=alice.id)
+            system_skills = [
+                {"name": f"sys-{i}", "content": f"# Sys {i}"} for i in range(MAX_SKILLS - 1)
+            ]
+            row = AgentDefinition(
+                tenant_id=require_tenant_id(),
+                agent_id=agent.id,
+                owner_id=alice.id,
+                controller_id=None,
+                revision=1,
+                desired_state="running",
+                definition={
+                    "provider": "claude",
+                    "instructions": "Be helpful.",
+                    "skills": system_skills,
+                },
+            )
+            session.add(row)
+            await session.flush()
+
+            s1 = await create_skill(
+                SkillCreateRequest(
+                    slug="release-notes",
+                    description="Draft release notes.",
+                    content="# Plain markdown without frontmatter\n",
+                    files={"templates/slack.md": "Slack template"},
+                ),
+                alice,
+                session,
+                _SKILL_STORE,
+            )
+            s2 = await create_skill(
+                SkillCreateRequest(slug="one-too-many", content="# Extra"),
+                alice,
+                session,
+                _SKILL_STORE,
+            )
+
+            # First Library skill fits (MAX_SKILLS - 1 + 1 == MAX_SKILLS).
+            await attach_skill_to_agent(
+                agent.id, s1.id, alice, session, _AGENT_STORE, _SKILL_STORE
+            )
+            # Second exceeds combined cap (system + Library > MAX_SKILLS).
+            with pytest.raises(HTTPException) as exc:
+                await attach_skill_to_agent(
+                    agent.id, s2.id, alice, session, _AGENT_STORE, _SKILL_STORE
+                )
+            assert exc.value.status_code == 422
+
+            # Assignment entry merges system + rendered Library skill with frontmatter & files.
+            attached = await _SKILL_STORE.list_for_agents(session, [agent.id])
+            wire_attached = [
+                {
+                    "name": s.slug,
+                    "content": render_skill_markdown(s.slug, s.description, s.content),
+                    **({"files": dict(s.files)} if s.files else {}),
+                }
+                for s in attached[agent.id]
+            ]
+            entry = assignment_entry(
+                row, agent, workspace_archived=False, attached_skills=wire_attached
+            )
+            delivered = entry["definition"]["skills"]
+            assert len(delivered) == MAX_SKILLS
+            lib_entry = next(s for s in delivered if s["name"] == "release-notes")
+            assert "name: release-notes" in lib_entry["content"]
+            assert "description: Draft release notes." in lib_entry["content"]
+            assert "# Plain markdown without frontmatter" in lib_entry["content"]
+            assert lib_entry["files"] == {"templates/slack.md": "Slack template"}
+
+            # Bumping definition revisions increments revision cleanly.
+            bumped = await def_store.bump_revisions(
+                session, require_tenant_id(), [agent.id]
+            )
+            assert len(bumped) == 1
+            assert bumped[0].revision == 2

@@ -10,6 +10,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from switch_core.db.models import Agent, Skill, User, require_tenant_id
+from switch_core.db.stores.agent_definition_store import AgentDefinitionStore
 from switch_core.db.stores.agent_store import AgentStore
 from switch_core.db.stores.skill_store import SkillStore
 from switch_core.db.stores.user_store import UserStore
@@ -19,6 +20,7 @@ from switch_core.gateway.dependencies import (
     get_session,
     get_user_store,
 )
+from switch_core.management.dependencies import get_management_optional
 from switch_core.skill_validation import (
     MAX_SKILLS,
     extract_frontmatter_description,
@@ -30,10 +32,27 @@ from switch_core.skill_validation import (
 
 router = APIRouter()
 _skill_store = SkillStore()
+_definition_store = AgentDefinitionStore()
 
 
 def get_skill_store() -> SkillStore:
     return _skill_store
+
+
+async def _notify_agent_skills_changed(
+    session: AsyncSession, agent_ids: list[str]
+) -> dict[str, int]:
+    """Bump managed agent definitions + controller revisions before commit."""
+    mgmt = get_management_optional()
+    if mgmt is None or not agent_ids:
+        return {}
+    return await mgmt.agent_skills_changed(session, require_tenant_id(), agent_ids)
+
+
+def _nudge_after_commit(revisions: dict[str, int]) -> None:
+    mgmt = get_management_optional()
+    if mgmt is not None and revisions:
+        mgmt.nudge_controllers(require_tenant_id(), revisions)
 
 
 class SkillAttachedAgent(BaseModel):
@@ -308,6 +327,10 @@ async def update_skill(
             content=body.content,
             files=body.files,
         )
+        agents = await store.list_skill_agents(session, updated.id)
+        revisions = await _notify_agent_skills_changed(
+            session, [a.id for a in agents]
+        )
         await session.commit()
     except IntegrityError as exc:
         await session.rollback()
@@ -315,7 +338,7 @@ async def update_skill(
             status_code=409,
             detail=f"You already have a skill named '{body.slug}'",
         ) from exc
-    agents = await store.list_skill_agents(session, updated.id)
+    _nudge_after_commit(revisions)
     return _to_detail(updated, owner_name=user.name, attached_agents=agents)
 
 
@@ -327,8 +350,10 @@ async def delete_skill(
     store: Annotated[SkillStore, Depends(get_skill_store)],
 ) -> Response:
     skill = await _require_owned_skill(session, store, skill_id, user)
-    await store.delete(session, skill.id)
+    affected_agent_ids = await store.delete(session, skill.id)
+    revisions = await _notify_agent_skills_changed(session, affected_agent_ids)
     await session.commit()
+    _nudge_after_commit(revisions)
     return Response(status_code=204)
 
 
@@ -372,13 +397,27 @@ async def attach_skill_to_agent(
     skill = await _require_owned_skill(session, store, skill_id, user)
     existing = await store.list_agent_skills(session, agent_id)
     already = any(s.id == skill.id for s in existing)
-    if not already and len(existing) >= MAX_SKILLS:
-        raise HTTPException(
-            status_code=422,
-            detail=f"An agent can have at most {MAX_SKILLS} skills attached",
+    if not already:
+        def_row = await _definition_store.get_for_agent(
+            session, require_tenant_id(), agent_id
         )
-    await store.attach_to_agent(session, agent_id, skill.id)
+        system_names = {
+            str(s.get("name") or "")
+            for s in (def_row.definition.get("skills") or [])
+            if isinstance(s, dict) and s.get("name")
+        } if def_row is not None else set()
+        combined_names = system_names | {s.slug for s in existing} | {skill.slug}
+        if len(combined_names) > MAX_SKILLS:
+            raise HTTPException(
+                status_code=422,
+                detail=f"An agent can have at most {MAX_SKILLS} skills total (including built-in template skills)",
+            )
+    added = await store.attach_to_agent(session, agent_id, skill.id)
+    revisions = (
+        await _notify_agent_skills_changed(session, [agent_id]) if added else {}
+    )
     await session.commit()
+    _nudge_after_commit(revisions)
     counts = await store.attached_agent_counts(session, [skill.id])
     return _to_summary(
         skill,
@@ -398,6 +437,10 @@ async def detach_skill_from_agent(
     store: Annotated[SkillStore, Depends(get_skill_store)],
 ) -> Response:
     await _require_owned_agent(session, agent_store, agent_id, user)
-    await store.detach_from_agent(session, agent_id, skill_id)
+    removed = await store.detach_from_agent(session, agent_id, skill_id)
+    revisions = (
+        await _notify_agent_skills_changed(session, [agent_id]) if removed else {}
+    )
     await session.commit()
+    _nudge_after_commit(revisions)
     return Response(status_code=204)

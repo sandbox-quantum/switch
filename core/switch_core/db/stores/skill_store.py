@@ -128,6 +128,23 @@ class SkillStore:
         )
         return list(result.scalars().all())
 
+    async def list_for_agents(
+        self, session: AsyncSession, agent_ids: list[str]
+    ) -> dict[str, list[Skill]]:
+        """Batch-load Library skills attached to any of `agent_ids`, keyed by agent_id."""
+        if not agent_ids:
+            return {}
+        result = await session.execute(
+            select(agent_skills.c.agent_id, Skill)
+            .join(Skill, agent_skills.c.skill_id == Skill.id)
+            .where(agent_skills.c.agent_id.in_(agent_ids))
+            .order_by(Skill.slug.asc())
+        )
+        grouped: dict[str, list[Skill]] = {}
+        for agent_id, skill in result.all():
+            grouped.setdefault(agent_id, []).append(skill)
+        return grouped
+
     async def list_skill_agents(
         self, session: AsyncSession, skill_id: str
     ) -> list[Agent]:
