@@ -27,10 +27,12 @@ function services({
   bridge,
   resume,
   handOff,
+  refusalOf = () => null,
 }: {
   bridge: RemoteBridge;
   resume: () => Promise<ChatSummary | null>;
   handOff: () => Promise<ChatSummary>;
+  refusalOf?: BuddySetupServices['refusalOf'];
 }): BuddySetupServices {
   return {
     scope: 't1',
@@ -39,7 +41,7 @@ function services({
     useIdentities: () => ({ identities: LINKED, error: null, refresh: () => {} }),
     resume,
     handOff,
-    refusalOf: () => null,
+    refusalOf,
     failureText: (cause, fallback) => (cause instanceof Error ? cause.message : fallback),
     // A one-to-one chat has no name of its own.
     roomChannel: async () => ({ channelName: null, channelUrl: CHAT_LINK, createdAt: null }),
@@ -112,6 +114,30 @@ describe('BuddySetupCards on Microsoft Teams', () => {
     expect(screen.getByText(/only you and switch-buddy-ada are in it/)).toBeTruthy();
     fireEvent.click(await screen.findByRole('button', { name: /Open Microsoft Teams/ }));
     expect(given.openChannel).toHaveBeenCalledWith(CHAT_LINK, 'Microsoft Teams');
+  });
+
+  it('says the chat with the Switch app is already a room, and how to go on', async () => {
+    const inUse = new Error('in use');
+    const message =
+      'Your chat with the Switch app in Microsoft Teams is already a room in Switch with other agents.';
+    renderCards(
+      services({
+        bridge: TEAMS,
+        resume: async () => null,
+        handOff: async () => {
+          throw inUse;
+        },
+        refusalOf: (cause) => (cause === inUse ? { code: 'CHAT_IN_USE', message } : null),
+      })
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: /Open chat and continue/ }));
+
+    expect(
+      await screen.findByText('Your Microsoft Teams chat with the Switch app is already a room')
+    ).toBeTruthy();
+    expect(screen.getByText(message)).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy();
   });
 
   it('says why the chat was not opened', async () => {

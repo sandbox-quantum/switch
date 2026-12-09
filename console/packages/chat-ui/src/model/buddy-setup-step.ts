@@ -69,17 +69,23 @@ export function buddySetupCardsEnabled(
 }
 
 /**
- * A hand-off the server refused for the person's linked accounts: more than
- * one on the bridge, or not the one it was started for. Its message is the
+ * A hand-off the server refused for something the person can act on: more
+ * than one linked account on the bridge, not the one it was started for, or
+ * (on Teams, which keeps one chat with the app per person) that chat already
+ * being a room that cannot be theirs with the agent. Its message is the
  * server's own, written for the person.
  */
 export type BuddyRefusal = {
-  code: 'ACCOUNTS_AMBIGUOUS' | 'LINKED_ACCOUNT_CHANGED';
+  code: 'ACCOUNTS_AMBIGUOUS' | 'LINKED_ACCOUNT_CHANGED' | 'CHAT_IN_USE';
   message: string;
 };
 
-/** The refusal codes a hand-off answers for the person's linked accounts. */
-export const REFUSAL_CODES: readonly string[] = ['ACCOUNTS_AMBIGUOUS', 'LINKED_ACCOUNT_CHANGED'];
+/** The refusal codes a hand-off answers with a card of its own. */
+export const REFUSAL_CODES: readonly string[] = [
+  'ACCOUNTS_AMBIGUOUS',
+  'LINKED_ACCOUNT_CHANGED',
+  'CHAT_IN_USE',
+];
 
 /** A hand-off resumed on one connection: its chat, null for none started, refused, or failed. */
 export type BuddyResume = ChatSummary | null | BuddyRefusal | 'failed';

@@ -599,17 +599,25 @@ export function BuddySetupCards<B extends RemoteBridge>({
           title={
             step.refusal.code === 'ACCOUNTS_AMBIGUOUS'
               ? `More than one ${label} account is linked`
-              : `Your linked ${label} account changed`
+              : step.refusal.code === 'CHAT_IN_USE'
+                ? `Your ${label} chat with the Switch app is already a room`
+                : `Your linked ${label} account changed`
           }
           description={
             step.refusal.code === 'ACCOUNTS_AMBIGUOUS'
               ? `Unlink the ${label} account you no longer use, then retry.`
-              : words.restart
+              : step.refusal.code === 'CHAT_IN_USE'
+                ? 'Continue there as it says, then retry.'
+                : words.restart
           }
           error={step.refusal.message}
           footer={
             <div className="flex flex-wrap items-center gap-3">
-              {step.refusal.code === 'ACCOUNTS_AMBIGUOUS' ? (
+              {step.refusal.code === 'CHAT_IN_USE' ? (
+                <Button variant="outline" onClick={retry}>
+                  Retry
+                </Button>
+              ) : step.refusal.code === 'ACCOUNTS_AMBIGUOUS' ? (
                 <>
                   <Button onClick={services.manageLinkedAccounts}>Manage linked accounts</Button>
                   <Button variant="outline" onClick={retry}>
