@@ -10,7 +10,8 @@ over without knowing it is refused when it records progress.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator
+import contextlib
+from collections.abc import AsyncIterator, Collection
 from datetime import timedelta
 
 import pytest
@@ -18,13 +19,18 @@ from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.db.models import Message, SwitchCoreProcess
-from switch_core.db.stores.delivery_cursor_store import DeliveryCursorStore
+from switch_core.db.stores.delivery_cursor_store import (
+    CursorAdvance,
+    DeliveryCursorStore,
+)
 from switch_core.db.stores.ownership_lease_store import OwnershipLeaseStore
 from switch_core.db.stores.room_store import RoomStore
 from switch_core.observability.metrics import MetricsRegistry, install, uninstall
+from switch_core.ownership import Fence
 from switch_core.process_lease import LEASE_TTL
+from switch_core.tenant_context import current_tenant_id
 from switch_core.transport import InboundMembership, InboundMessage
-from switch_core.transport.cursors import BACKLOG_MAX_AGE
+from switch_core.transport.cursors import BACKLOG_MAX_AGE, ConsumerCursors, CursorWriter
 from switch_core.transport.postgres import PostgresTransport
 from tests.ownership import Holder, start_holder
 from tests.switch_core.statement_counts import StatementCounts
@@ -320,3 +326,107 @@ class TestTheWriter:
         five = await write(5)
 
         assert five == one
+
+    async def test_tenants_sharing_client_and_room_ids_keep_distinct_pending_cursors(
+        self,
+    ) -> None:
+        class _FakeSession:
+            async def commit(self) -> None:
+                return None
+
+        @contextlib.asynccontextmanager
+        async def fake_session_factory() -> AsyncIterator[_FakeSession]:
+            yield _FakeSession()
+
+        written_by_tenant: dict[str, list[CursorAdvance]] = {}
+        fail_tenants: set[str] = set()
+
+        class _FakeCursorStore:
+            async def advance(
+                self,
+                session: object,
+                *,
+                process_id: str,
+                advances: Collection[CursorAdvance],
+            ) -> set[tuple[str, str]]:
+                tenant = current_tenant_id()
+                assert tenant is not None
+                if tenant in fail_tenants:
+                    raise RuntimeError(f"write failed for {tenant}")
+                rows = list(advances)
+                written_by_tenant.setdefault(tenant, []).extend(rows)
+                return {(row.client_id, row.room_id) for row in rows}
+
+        class _FakeLeaseStore:
+            async def held(
+                self,
+                session: object,
+                *,
+                kind: str,
+                tokens: dict[str, int],
+                process_id: str,
+            ) -> set[str]:
+                return set(tokens)
+
+        store = _FakeCursorStore()
+        writer = CursorWriter(
+            session_factory=fake_session_factory,  # type: ignore[arg-type]
+            cursors=store,  # type: ignore[arg-type]
+            leases=_FakeLeaseStore(),  # type: ignore[arg-type]
+            process_id="process-1",
+        )
+        fence_a = Fence(
+            kind="client",
+            key="default-agent",
+            process_id="process-1",
+            token=1,
+            unheld_since=None,
+        )
+        fence_b = Fence(
+            kind="client",
+            key="default-agent",
+            process_id="process-1",
+            token=2,
+            unheld_since=None,
+        )
+        consumer_a = ConsumerCursors(
+            writer=writer,
+            store=store,  # type: ignore[arg-type]
+            tenant_id="tenant-a",
+            client_id="default-agent",
+            fence=fence_a,
+            actor_role="agent",
+            on_lost=lambda _: None,
+        )
+        consumer_b = ConsumerCursors(
+            writer=writer,
+            store=store,  # type: ignore[arg-type]
+            tenant_id="tenant-b",
+            client_id="default-agent",
+            fence=fence_b,
+            actor_role="agent",
+            on_lost=lambda _: None,
+        )
+
+        consumer_a.advance("room-main", 50)
+        consumer_a.advance("room-main", 30)
+        consumer_b.advance("room-main", 10)
+        assert writer.pending == 2
+
+        fail_tenants.add("tenant-a")
+        with pytest.raises(RuntimeError, match="tenant-a"):
+            await writer.flush()
+
+        assert [(r.client_id, r.room_id, r.seq) for r in written_by_tenant["tenant-b"]] == [
+            ("default-agent", "room-main", 10)
+        ]
+        assert "tenant-a" not in written_by_tenant
+        assert writer.pending == 1
+
+        fail_tenants.clear()
+        await writer.flush()
+
+        assert [(r.client_id, r.room_id, r.seq) for r in written_by_tenant["tenant-a"]] == [
+            ("default-agent", "room-main", 50)
+        ]
+        assert writer.pending == 0
