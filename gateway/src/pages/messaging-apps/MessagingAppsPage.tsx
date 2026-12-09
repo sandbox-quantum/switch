@@ -41,6 +41,7 @@ import DeleteConnectionText from "../collaborations/DeleteConnectionText";
 import { deleteConnection, installsBacking } from "../collaborations/deleteConnection";
 import DisconnectAppDialog from "../collaborations/DisconnectAppDialog";
 import RegisterMessagingAppDialog from "../collaborations/RegisterMessagingAppDialog";
+import TeamPlacementNotice from "../collaborations/TeamPlacementNotice";
 import TeamsPlacementDialog from "../collaborations/TeamsPlacementDialog";
 import { useAppLogos } from "./appLogos";
 import { accountHandle, statusColor } from "./chatAccounts";
@@ -548,6 +549,13 @@ function ConnectedApps({
   const controls = useMemo<RowControls>(() => ({ savingId, save, actionsOf }), [savingId, save, actionsOf]);
 
   const needsAttention = rows.filter((row) => row.attention);
+  // Teams connections Switch is in no team on, while channel creation is on:
+  // not shown to an admin who turned it off on purpose.
+  const needsTeam = rows.flatMap((row) =>
+    row.team_placement_supported && row.channel_creation_enabled && row.channel_creation_blocker
+      ? [{ row, reason: row.channel_creation_blocker }]
+      : [],
+  );
 
   return (
     <Box component="section" aria-label={`Connected to ${workspaceName}`}>
@@ -567,6 +575,15 @@ function ConnectedApps({
           }
           approving={approvingId === row.bridge_id}
           onApproveAgain={() => void approveAgain(row)}
+        />
+      ))}
+
+      {needsTeam.map(({ row, reason }) => (
+        <TeamPlacementNotice
+          key={row.bridge_id}
+          displayName={row.display_name}
+          reason={reason}
+          onManage={row.can_manage ? () => setTeamsTarget(row) : null}
         />
       ))}
 

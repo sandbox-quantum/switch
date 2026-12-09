@@ -119,6 +119,7 @@ const bridge = (id: string, type: string, displayName: string) => ({
   displayName,
   status: 'active',
   canCreateChannels: true,
+  channelCreationBlocker: null,
   channelIdsRefused: null,
   privateChannels: null,
   privateChannelNeedsLinkedAccount: false,

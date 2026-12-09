@@ -28,6 +28,9 @@ prose.
 A line wrapped in pieces never yields a piece that reads as a fence: a piece
 that would start with a fence run is indented past the three spaces a fence
 may have.
+
+`split_fenced_code` reads fences by the same rules, for a caller that treats
+code differently from the prose around it.
 """
 
 from __future__ import annotations
@@ -87,6 +90,62 @@ def _closes(line: str, fence: _Fence) -> bool:
         return False
     run = _marker_run(text)
     return run >= len(fence.marker) and not text[run:].strip()
+
+
+@dataclass(frozen=True)
+class FencedCode:
+    """A fenced code block, as `split_fenced_code` finds it.
+
+    `source` is the block as written, fences included. `code` is what the
+    block shows: the lines between its fences, each with up to the opener's
+    own indentation taken off, as CommonMark has it."""
+
+    source: str
+    info: str
+    code: str
+
+
+def split_fenced_code(content: str) -> list[str | FencedCode]:
+    """`content` as runs of lines outside any fence and the fenced code
+    blocks between them, in order.
+
+    Joining the parts with newlines, a block by its `source`, gives back
+    `content`. A fence never closed runs to the end of the text, as
+    CommonMark reads it."""
+    if _TICK * 3 not in content and _TILDE * 3 not in content:
+        return [content]
+    parts: list[str | FencedCode] = []
+    prose: list[str] = []
+    lines = content.split("\n")
+    at = 0
+    while at < len(lines):
+        fence = _opening_fence(lines[at])
+        if fence is None:
+            prose.append(lines[at])
+            at += 1
+            continue
+        if prose:
+            parts.append("\n".join(prose))
+            prose = []
+        indent = len(fence.line) - len(fence.line.lstrip(" "))
+        end = at + 1
+        while end < len(lines) and not _closes(lines[end], fence):
+            end += 1
+        stop = min(end + 1, len(lines))
+        parts.append(
+            FencedCode(
+                source="\n".join(lines[at:stop]),
+                info=fence.info,
+                code="\n".join(
+                    line[min(indent, len(line) - len(line.lstrip(" "))) :]
+                    for line in lines[at + 1 : end]
+                ),
+            )
+        )
+        at = stop
+    if prose:
+        parts.append("\n".join(prose))
+    return parts
 
 
 def _first_cut_floor(line: str) -> int:

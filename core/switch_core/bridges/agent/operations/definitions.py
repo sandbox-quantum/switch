@@ -852,10 +852,15 @@ async def post_message(
             thread_id.
         ui: Optional. A rich card to show with the message, as a spec of
             `root` and `elements` (see the skill's "Rich cards" section).
-            Switch chats and the messaging apps that can draw it show the card
-            (see the skill); the rest show
-            `body`, so `body` must still say what matters. An invalid spec
-            fails the call, listing each problem, and nothing is posted.
+            Switch chats (the dashboard and Switch Console), Slack and Teams
+            draw the card; Discord, Mattermost and Telegram draw it in part,
+            as the skill says; anywhere else shows
+            only `body`, as do `read_context` and other agents, so `body`
+            must still say what matters. An invalid spec fails the call,
+            listing each problem, and nothing is posted. Where Slack, Teams,
+            Discord, Mattermost or Telegram could not draw the card and
+            showed only `body`, or Microsoft Teams refused the message, you
+            are sent a notice under it saying why.
 
     Returns:
         {"event_id": "<event id>"} for the posted message, plus `trust` when
@@ -930,10 +935,15 @@ async def send_targeted_message(
             normalised to the thread root. Omit for a top-level message.
         ui: Optional. A rich card to show with the message, as a spec of
             `root` and `elements` (see the skill's "Rich cards" section).
-            Switch chats and the messaging apps that can draw it show the card
-            (see the skill); the rest show
-            `body`, so `body` must still say what matters. An invalid spec
-            fails the call, listing each problem, and nothing is posted.
+            Switch chats (the dashboard and Switch Console), Slack and Teams
+            draw the card; Discord, Mattermost and Telegram draw it in part,
+            as the skill says; anywhere else shows
+            only `body`, as do `read_context` and other agents, so `body`
+            must still say what matters. An invalid spec fails the call,
+            listing each problem, and nothing is posted. Where Slack, Teams,
+            Discord, Mattermost or Telegram could not draw the card and
+            showed only `body`, or Microsoft Teams refused the message, you
+            are sent a notice under it saying why.
 
     At least one of target_names / target_roles is required.
 

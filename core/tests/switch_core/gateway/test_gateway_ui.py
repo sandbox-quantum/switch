@@ -149,6 +149,9 @@ def test_the_page_list_is_exactly_the_dashboards_routes() -> None:
         "/agents",
         "/agents/4b1d",
         "/workspace",
+        "/open/rooms",
+        "/open/agent/a-1",
+        "/open/messaging-apps/connect",
     ],
 )
 def test_a_dashboard_path_is_a_page(path: str) -> None:
@@ -167,6 +170,8 @@ def test_a_dashboard_path_is_a_page(path: str) -> None:
         "/v1/management/controllers",
         "/version",
         "",
+        "/open",
+        "/opened/rooms",
     ],
 )
 def test_any_other_path_is_not_a_page(path: str) -> None:

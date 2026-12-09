@@ -608,6 +608,33 @@ class RoomService:
         except Exception:
             logger.warning("Could not tell room %s: %s", room.id, body, exc_info=True)
 
+    async def _tell_channel_setup(self, room: Room, note: str) -> None:
+        """Say in `room` what has to be done on the platform before Switch can
+        post in the channel just made for it (`CreatedChannel.setup_note`).
+
+        Posted for whoever looks at the room in Switch, since the channel is
+        the one place the note cannot reach. The channel is already made and
+        bound, so a note that does not post is logged and the room stands."""
+        admin = self._admin(room.tenant_id)
+        if admin is None:
+            logger.error(
+                "No admin client is running for tenant %s, so room %s was not told: %s",
+                room.tenant_id,
+                room.id,
+                note,
+            )
+            return
+        try:
+            with tenant_scope(room.tenant_id):
+                await admin.send_admin(
+                    room.transport_room_id,
+                    f"⚠️ {note}",
+                    message_type=AdminMessageType.CHANNEL_SETUP,
+                    thread_root_id=None,
+                )
+        except Exception:
+            logger.error("Could not tell room %s: %s", room.id, note, exc_info=True)
+
     def on_room_agents_changed(
         self, listener: Callable[[str, list[str]], Awaitable[None]]
     ) -> None:
@@ -1571,6 +1598,8 @@ class RoomService:
         # The name of a channel made here for the room, which the room then
         # follows through the channel's renames (`NAME_SOURCE_KEY`).
         created_channel_name: str | None = None
+        # What someone has to do before Switch can post in that channel.
+        channel_setup_note: str | None = None
         # The person a new channel is for, put in it below.
         creator: ExternalUser | None = None
         if collaboration_core and external_channel_id is None:
@@ -1613,6 +1642,7 @@ class RoomService:
                 )
                 external_channel_id = created.id
                 created_channel_name = created.name
+                channel_setup_note = created.setup_note
 
         # Guard the channel from the moment it exists until the room↔channel
         # mapping is registered. Creating the channel makes the bot auto-join
@@ -1901,6 +1931,15 @@ class RoomService:
         self.room_changed(room.tenant_id, room.id)
         if fallback is not None:
             failed_attachments.insert(0, fallback)
+        if channel_setup_note is not None:
+            await self._tell_channel_setup(room, channel_setup_note)
+            failed_attachments.append(
+                {
+                    "kind": "channel_setup",
+                    "id": external_channel_id,
+                    "error": channel_setup_note,
+                }
+            )
         return RoomCreateResult(room=room, failed_attachments=failed_attachments)
 
     async def _seed_aliases(
@@ -2076,10 +2115,15 @@ class RoomService:
         join_event_listeners: list[str] | None = None,
         added_by_kind: Literal["user", "agent", "system"] = "user",
         with_agents: Callable[[AsyncSession], Awaitable[None]] | None = None,
+        once_recorded: Callable[[], Awaitable[None]] | None = None,
     ) -> int:
         """`with_agents` runs in the transaction that records the agents, so
-        what it writes commits with them or not at all. Returns how many this
-        call put in: of two concurrent adds of one agent, one adds it."""
+        what it writes commits with them or not at all. `once_recorded` runs
+        after that commit and before any agent's membership row is written,
+        and only when this call put an agent in: what it posts lands ahead of
+        the agents' greetings, which their membership rows set off. Returns
+        how many this call put in: of two concurrent adds of one agent, one
+        adds it."""
         by_name = agent_ids is None and agent_names is not None
         if by_name:
             assert agent_names is not None
@@ -2136,6 +2180,19 @@ class RoomService:
                     await with_agents(session)
                 await session.commit()
 
+            if inserted and once_recorded is not None:
+                # Best effort, as the room's other notices are: the agent is
+                # recorded, so it is invited whether or not this was said.
+                try:
+                    await once_recorded()
+                except Exception:
+                    logger.warning(
+                        "Could not say agents %s were added to room %s; "
+                        "inviting them anyway",
+                        new_agent_ids,
+                        room.id,
+                        exc_info=True,
+                    )
             await self._invite_clients(room.transport_room_id, agent_clients)
 
             async with self._session_factory() as session:
@@ -2856,6 +2913,7 @@ class RoomService:
             raise ValueError(f"Bridge not running: {bridge_id}")
 
         created_channel_name: str | None = None
+        channel_setup_note: str | None = None
         creator: ExternalUser | None = None
         if external_channel_id is None:
             await self._require_channel_creation(bridge_id)
@@ -2869,6 +2927,7 @@ class RoomService:
             )
             external_channel_id = created.id
             created_channel_name = created.name
+            channel_setup_note = created.setup_note
         else:
             await self._check_existing_channel(
                 collaboration_core,
@@ -2922,6 +2981,8 @@ class RoomService:
             and channel_type == "channel_private"
         ):
             raise self._creator_left_out(collaboration_core)
+        if channel_setup_note is not None:
+            await self._tell_channel_setup(room, channel_setup_note)
 
         logger.info("Linked bridge %s to room %s", bridge_id, room_id)
 
@@ -3202,6 +3263,7 @@ class RoomService:
         )
 
         created_channel_name: str | None = None
+        channel_setup_note: str | None = None
         creator: ExternalUser | None = None
         creator_left_out = False
         if external_channel_id is None:
@@ -3216,6 +3278,7 @@ class RoomService:
             )
             external_channel_id = created.id
             created_channel_name = created.name
+            channel_setup_note = created.setup_note
         else:
             await self._check_existing_channel(
                 new_bridge,
@@ -3336,6 +3399,8 @@ class RoomService:
             bridge_id,
             external_channel_id,
         )
+        if channel_setup_note is not None:
+            await self._tell_channel_setup(room, channel_setup_note)
         if creator_left_out:
             raise self._creator_left_out(new_bridge)
 

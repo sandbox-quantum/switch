@@ -122,6 +122,7 @@ from switch_core.delivery.conversation import (
     ConversationRoute,
     ConversationRules,
     RoomConversation,
+    UntaggedReach,
     is_small_talk,
     may_follow,
 )
@@ -746,13 +747,22 @@ class _GroupStep:
     complete: bool
 
 
+@dataclass(frozen=True)
+class _Arrival:
+    """The agent whose arrival a row is, and how a message that tags nobody
+    reaches it in the room as it arrives, which its greeting says."""
+
+    recipient: AgentRecipient
+    reach: UntaggedReach
+
+
 @dataclass
 class _Plan:
     """What was decided for one row, before it is written."""
 
     deliveries: list[tuple[AgentRecipient, Delivery]] = field(default_factory=list)
     # The agent whose arrival this row is, when it is one.
-    arrival: AgentRecipient | None = None
+    arrival: _Arrival | None = None
     group: _GroupStep | None = None
     # A message no rule delivered, which the decision service is asked about
     # once it has committed (`delivery/decision.py`): recorded in
@@ -873,7 +883,7 @@ class Routed:
         plan = self._plan
         if plan.arrival is not None:
             router.services.connections.controllers.room_joined(
-                plan.arrival.agent.id, reads.room_id
+                plan.arrival.recipient.agent.id, reads.room_id
             )
         if self._deadline_in is not None:
             router.flush_groups_after(reads.tenant_id, self._deadline_in)
@@ -893,11 +903,12 @@ class Routed:
                     )
                 )
         if plan.arrival is not None:
-            arrival = plan.arrival
+            arrival = plan.arrival.recipient
+            reach = plan.arrival.reach
             work.append(
                 (
                     _owed_by(arrival),
-                    _bind(arrival, lambda _row: arrival.greet(), row),
+                    _bind(arrival, lambda _row: arrival.greet(reach), row),
                 )
             )
         warning = router.mention_warning(reads, row)
@@ -2540,7 +2551,10 @@ class MessageRouter:
             and event.membership == "join"
             and event.prev_membership != "join"
         ):
-            plan.arrival = self._recipient(reads, joining)
+            arrival = self._recipient(reads, joining)
+            plan.arrival = _Arrival(
+                recipient=arrival, reach=await arrival.untagged_reach(session)
+            )
         return plan
 
     async def _decide_custom(
@@ -2578,6 +2592,7 @@ class MessageRouter:
             member=member,
             tenant_id=reads.tenant_id,
             meta=reads.meta,
+            routing=self.routing_of(reads.meta),
             transport_room_id=reads.transport_room_id,
             actor=self._poster(reads.tenant_id, member),
             addressing=reads.addressing,

@@ -89,6 +89,7 @@ describe('updateBridgeOnServer', () => {
         homeUrl: null,
         channelCreationSupported: true,
         canCreateChannels: false,
+        channelCreationBlocker: null,
         directorySearchSupported: true,
         directorySearchHint: 'Your name or handle',
         attention: null,

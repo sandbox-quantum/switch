@@ -46,6 +46,7 @@ from switch_core.delivery.addressing import (
     addressable_text,
     named_agents,
 )
+from switch_core.events import typed_command
 from switch_core.providers.registry import agent_providers
 from switch_core.ui_spec import (
     UI_CONTENT_KEY,
@@ -445,7 +446,7 @@ def _command_text(message: Message) -> str:
         # Without an `@` the command addresses every agent in the room.
         text = line.format(agent="everyone")
     else:
-        return f"!{command} {args}".strip() if args else f"!{command}"
+        return typed_command(str(command), text_args)
     return f"{text} by {message.sender_name}" if message.sender_name else text
 
 

@@ -1,4 +1,4 @@
-from collections.abc import Collection
+from collections.abc import Collection, Iterable
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, cast
@@ -54,6 +54,17 @@ class LinkRelease:
 
     claim: bool
     request: bool
+
+
+def claimed_handle(claimed: Iterable[ExternalUser], bridge_id: str) -> str | None:
+    """The handle to mention a person by on `bridge_id`, from the accounts
+    they have claimed (`ExternalUserStore.get_by_user`); None when they have
+    claimed none there. Claiming is not exclusive and one person may hold
+    several accounts on a bridge, so the first by name is taken: a second
+    account cannot change who is mentioned between one message and the
+    next."""
+    here = sorted(u.external_username for u in claimed if u.bridge_id == bridge_id)
+    return here[0] if here else None
 
 
 class ExternalUserStore:
