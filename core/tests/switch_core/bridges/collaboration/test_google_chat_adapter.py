@@ -40,7 +40,6 @@ from switch_core.bridges.collaboration.google_chat.consumer import (
     MAX_HANDLER_ATTEMPTS,
 )
 from switch_core.bridges.collaboration.google_chat.formatting import (
-    markdown_to_google_chat,
     split_message_chunks,
     strip_bot_mention,
 )
@@ -454,6 +453,42 @@ class TestGoogleChatConfigurationAndCredentials:
                     cfg.model_dump(), outbound_policy=OutboundPolicy.parse("")
                 )
 
+    @pytest.mark.asyncio
+    async def test_a_project_with_no_chat_app_is_told_to_finish_configuring_it(
+        self,
+    ) -> None:
+        cfg = _make_config()
+        with (
+            patch(
+                "switch_core.bridges.collaboration.google_chat.auth.GoogleAuthManager.get_service_account_token",
+                new=AsyncMock(return_value="fake-token"),
+            ),
+            patch(
+                "switch_core.bridges.collaboration.google_chat.client.GoogleChatClient.get_subscription",
+                new=AsyncMock(return_value={}),
+            ),
+            patch(
+                "switch_core.bridges.collaboration.google_chat.client.GoogleChatClient.list_spaces",
+                new=AsyncMock(
+                    side_effect=BridgeOperationError(
+                        "Google Chat could not list spaces: NOT_FOUND (HTTP 404): "
+                        "Google Chat app not found."
+                    )
+                ),
+            ),
+        ):
+            with pytest.raises(BridgeCredentialError) as raised:
+                await GoogleChatAdapter.verify_credentials(
+                    cfg.model_dump(), outbound_policy=OutboundPolicy.parse("")
+                )
+
+        assert str(raised.value) == (
+            "Project test-project-123 has no Google Chat app yet. In the Google "
+            "Cloud console, open the Google Chat API's Configuration page, fill "
+            "it in and save it, then check again. Google said: Google Chat could "
+            "not list spaces: NOT_FOUND (HTTP 404): Google Chat app not found."
+        )
+
     def test_a_tenant_cannot_point_the_api_at_another_host(self) -> None:
         """The service-account token goes with every call, so the hosts are
         Google's whatever the connection config says."""
@@ -563,12 +598,14 @@ class TestGoogleChatInboundConsumer:
                 "type": "SPACE",
                 "displayName": "Engineering",
             },
+            "user": {"name": "users/U7", "displayName": "Dana", "type": "HUMAN"},
         }
 
         success = await adapter.consumer._handle_interaction_event(payload, "evt-1")
         assert success is True
         assert app_joined_event is not None
         assert app_joined_event.channel_id == "spaces/AAAABBBB"
+        assert app_joined_event.added_by_external_user_id == "users/U7"
         assert app_joined_event.channel_name == "Engineering"
         adapter.workspace_events_mgr.ensure_space_subscription.assert_called_once_with(
             "spaces/AAAABBBB"
@@ -711,9 +748,11 @@ class TestGoogleChatInboundConsumer:
         assert commands[0].args == "scout"
         assert commands[0].sender_id == "users/U1"
         assert commands[0].sender_name == "Bob"
-        assert commands[0].message_ref == "spaces/SPACE1/messages/T1.T1"
         assert commands[0].root_id is None
         assert commands[0].channel_name == "Eng"
+        # Chat shows the command to Bob alone and threads nothing under it.
+        assert commands[0].message_ref is None
+        assert commands[0].reply_ref == "users/U1"
 
         # Pub/Sub redelivers; the command runs once.
         assert await adapter.consumer._handle_interaction_event(payload, "evt-s2")
@@ -1428,14 +1467,10 @@ class TestGoogleChatAttachments:
 
 
 class TestGoogleChatFormattingAndThreading:
-    def test_markdown_to_google_chat(self) -> None:
+    def test_markdown_is_sent_as_written_for_google_chat_to_draw(self) -> None:
         md = "This is **bold**, this is ~~strike~~, and [Google](https://google.com). Code: `inline` and ```\nblock\n```"
-        converted = markdown_to_google_chat(md)
-        assert "*bold*" in converted
-        assert "~strike~" in converted
-        assert "<https://google.com|Google>" in converted
-        assert "`inline`" in converted
-        assert "```\nblock\n```" in converted
+
+        assert GoogleChatAdapter(_make_config()).translate_outbound(md) == md
 
     @pytest.mark.asyncio
     async def test_a_raw_mention_in_agent_text_notifies_nobody(self) -> None:
@@ -1485,8 +1520,8 @@ class TestGoogleChatFormattingAndThreading:
         )
         notice = adapter.client.create_message.call_args_list[-1][1]
         assert notice["text"] == (
-            f"_Only 1 of {partial.total} parts of this message could be delivered; "
-            "Google Chat refused the rest._"
+            f"*Only 1 of {partial.total} parts of this message could be delivered; "
+            "Google Chat refused the rest.*"
         )
         assert notice["thread_name"] == "spaces/S1/threads/T123"
 
@@ -1542,7 +1577,7 @@ class TestGoogleChatFormattingAndThreading:
 
         adapter.client.create_message.assert_called_once_with(
             space_id="spaces/S1",
-            text="*Scout (AI agent)*: Replying to thread",
+            text="**Scout (AI agent)**: Replying to thread",
             thread_name="spaces/S1/threads/T123",
         )
 

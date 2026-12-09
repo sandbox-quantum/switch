@@ -15,9 +15,6 @@ from switch_core.bridges.collaboration.google_chat.adapter import (
     GoogleChatConnectionConfig,
 )
 from switch_core.bridges.collaboration.google_chat.client import GoogleChatRefused
-from switch_core.bridges.collaboration.google_chat.formatting import (
-    markdown_to_google_chat,
-)
 from switch_core.bridges.collaboration.models import (
     BridgeCredentialError,
     ChannelCreationUnsupported,
@@ -44,6 +41,21 @@ def _adapter_answering(responses: list[httpx.Response]) -> GoogleChatAdapter:
 _POSTED = {"name": "spaces/S1/messages/N.N"}
 
 
+def _slash_command(*, root_id: str | None) -> InboundCommand:
+    """A slash command as the consumer reports one: no post to thread under,
+    and its sender named as the one to answer."""
+    return InboundCommand(
+        channel_id="spaces/S1",
+        channel_type="channel_public",
+        sender_id="users/U1",
+        sender_name="Alice",
+        command="invite-agent",
+        args="scout",
+        root_id=root_id,
+        reply_ref="users/U1",
+    )
+
+
 class TestGoogleChatPrivateNotices:
     def test_a_notice_for_one_person_is_shown_to_them_alone(self) -> None:
         assert GoogleChatAdapter.private_notice_delivery == "ephemeral"
@@ -64,7 +76,8 @@ class TestGoogleChatPrivateNotices:
 
         assert _sent(adapter) == [
             {
-                "text": "Your message was *blocked*.",
+                "text": "Your message was **blocked**.",
+                "markupSyntax": "MARKUP_SYNTAX_MARKDOWN",
                 "thread": {"name": "spaces/S1/threads/T"},
                 "privateMessageViewer": {"name": "users/U1"},
             }
@@ -91,6 +104,7 @@ class TestGoogleChatPrivateNotices:
 
         assert _sent(adapter)[1] == {
             "text": "blocked",
+            "markupSyntax": "MARKUP_SYNTAX_MARKDOWN",
             "privateMessageViewer": {"name": "users/U1"},
         }
 
@@ -154,7 +168,74 @@ class TestGoogleChatPrivateNotices:
         )
 
         assert _sent(adapter) == [
-            {"text": "Linked.", "privateMessageViewer": {"name": "users/U1"}}
+            {
+                "text": "Linked.",
+                "markupSyntax": "MARKUP_SYNTAX_MARKDOWN",
+                "privateMessageViewer": {"name": "users/U1"},
+            }
+        ]
+
+    @pytest.mark.asyncio
+    async def test_a_slash_command_is_answered_privately_at_the_top_of_the_space(
+        self,
+    ) -> None:
+        adapter = _adapter_answering([httpx.Response(200, json=_POSTED)])
+
+        await adapter.answer_command(_slash_command(root_id=None), "**Scout** joined.")
+
+        assert _sent(adapter) == [
+            {
+                "text": "**Scout** joined.",
+                "markupSyntax": "MARKUP_SYNTAX_MARKDOWN",
+                "privateMessageViewer": {"name": "users/U1"},
+            }
+        ]
+
+    @pytest.mark.asyncio
+    async def test_a_slash_command_run_in_a_thread_is_answered_privately_there(
+        self,
+    ) -> None:
+        adapter = _adapter_answering([httpx.Response(200, json=_POSTED)])
+
+        await adapter.answer_command(
+            _slash_command(root_id="spaces/S1/messages/T.T"), "Done."
+        )
+
+        assert _sent(adapter) == [
+            {
+                "text": "Done.",
+                "markupSyntax": "MARKUP_SYNTAX_MARKDOWN",
+                "thread": {"name": "spaces/S1/threads/T"},
+                "privateMessageViewer": {"name": "users/U1"},
+            }
+        ]
+
+    @pytest.mark.asyncio
+    async def test_a_slash_command_google_will_not_answer_privately_is_answered_in_the_space(
+        self,
+    ) -> None:
+        adapter = _adapter_answering(
+            [_google_error(403, "PERMISSION_DENIED"), httpx.Response(200, json=_POSTED)]
+        )
+
+        await adapter.answer_command(_slash_command(root_id=None), "Done.")
+
+        assert _sent(adapter)[1] == {
+            "text": "**Switch**: Done.",
+            "markupSyntax": "MARKUP_SYNTAX_MARKDOWN",
+        }
+
+    @pytest.mark.asyncio
+    async def test_a_slash_command_in_a_direct_chat_is_answered_plainly(self) -> None:
+        adapter = _adapter_answering([httpx.Response(200, json=_POSTED)])
+        command = _slash_command(root_id=None).model_copy(
+            update={"channel_type": "direct"}
+        )
+
+        await adapter.answer_command(command, "Done.")
+
+        assert _sent(adapter) == [
+            {"text": "**Switch**: Done.", "markupSyntax": "MARKUP_SYNTAX_MARKDOWN"}
         ]
 
     @pytest.mark.asyncio
@@ -174,6 +255,7 @@ class TestGoogleChatPrivateNotices:
         assert _sent(adapter) == [
             {
                 "text": "That request was already answered.",
+                "markupSyntax": "MARKUP_SYNTAX_MARKDOWN",
                 "thread": {"name": "spaces/S1/threads/T"},
                 "privateMessageViewer": {"name": "users/U1"},
             }
@@ -244,7 +326,7 @@ class TestGoogleChatDirectMessages:
 
         assert ref == "spaces/DM1/messages/P.P"
         body = _sent(adapter)[1]
-        assert body["text"] == "Is this *you*? Tap the number Switch shows."
+        assert body["text"] == "Is this **you**? Tap the number Switch shows."
         buttons = body["cardsV2"][0]["card"]["sections"][0]["widgets"][0]["buttonList"][
             "buttons"
         ]
@@ -295,7 +377,11 @@ class TestGoogleChatDirectMessages:
         request = adapter.client._http_client.request.call_args  # type: ignore[attr-defined]
         assert request.args[0] == "PATCH"
         assert request.kwargs["params"] == {"updateMask": "text,cardsV2"}
-        assert request.kwargs["json"] == {"text": "Linked to *alice*.", "cardsV2": []}
+        assert request.kwargs["json"] == {
+            "text": "Linked to **alice**.",
+            "markupSyntax": "MARKUP_SYNTAX_MARKDOWN",
+            "cardsV2": [],
+        }
 
     @pytest.mark.asyncio
     async def test_a_prompt_that_cannot_be_replaced_does_not_raise(self) -> None:
@@ -322,75 +408,70 @@ class TestGoogleChatDirectMessages:
 
 class TestGoogleChatMarkdown:
     @pytest.mark.parametrize(
-        ("markdown", "chat"),
+        "markdown",
         [
-            ("*italic* and **bold**", "_italic_ and *bold*"),
-            ("**bold with *italic* inside**", "*bold with _italic_ inside*"),
-            ("***both***", "*_both_*"),
-            (
-                "_already italic_ and snake_case_name",
-                "_already italic_ and snake_case_name",
-            ),
-            ("* first\n* second with *stress*", "* first\n* second with _stress_"),
-            ("2 * 3 * 4 = 24", "2 * 3 * 4 = 24"),
-            ("`*not italic*` but *italic*", "`*not italic*` but _italic_"),
-            (
-                "```\n# not a heading\n*x*\n| a | b |\n|---|---|\n```",
-                "```\n# not a heading\n*x*\n| a | b |\n|---|---|\n```",
-            ),
-            ("# Title\n\nBody", "*Title*\n\nBody"),
-            ("### **Results** for *today* ###", "*Results for _today_*"),
-            ("#hashtag and C# stay", "#hashtag and C# stay"),
-            ("## Notes on C#", "*Notes on C#*"),
-            ("~~gone~~ [docs](https://x.test/a)", "~gone~ <https://x.test/a|docs>"),
+            "*italic* and **bold** and ***both***",
+            "# Title\n\n### Results for *today*\n\nBody",
+            "~~gone~~ [docs](https://x.test/a)",
+            "- first\n- second with *stress*\n\n1. one\n2. two",
+            "`*not italic*` and snake_case_name and 2 * 3 * 4 = 24",
+            "```python\n# not a heading\n*x*\n| a | b |\n|---|---|\n```",
+            "| Name | Role |\n|:-----|-----:|\n| **Alice** | `admin` |\n| Bob | Dev |",
         ],
     )
-    def test_markdown_is_written_the_way_google_chat_reads_it(
-        self, markdown: str, chat: str
+    def test_markdown_is_sent_as_written_for_google_chat_to_draw(
+        self, markdown: str
     ) -> None:
-        assert markdown_to_google_chat(markdown) == chat
+        adapter = GoogleChatAdapter(_make_config())
 
-    def test_a_table_is_drawn_as_aligned_monospace(self) -> None:
-        markdown = (
-            "Results:\n"
-            "\n"
-            "| Name | Role |\n"
-            "|:-----|-----:|\n"
-            "| **Alice** | `admin` |\n"
-            "| Bob | Dev |\n"
-            "\n"
-            "*Done*"
+        assert adapter.translate_outbound(markdown) == markdown
+
+    def test_a_mention_written_into_markdown_reaches_nobody(self) -> None:
+        adapter = GoogleChatAdapter(_make_config())
+
+        assert (
+            adapter.translate_outbound("**Heads up** <users/all> and <users/123>")
+            == "**Heads up** <\u200busers/all> and <\u200busers/123>"
         )
 
-        assert markdown_to_google_chat(markdown) == (
-            "Results:\n"
-            "\n"
-            "```\n"
-            "Name  | Role\n"
-            "------+------\n"
-            "Alice | admin\n"
-            "Bob   | Dev\n"
-            "```\n"
-            "\n"
-            "_Done_"
+    def test_a_name_cannot_forge_a_link_or_a_mention_in_markdown(self) -> None:
+        adapter = GoogleChatAdapter(_make_config())
+
+        assert (
+            adapter.escape_label_for_body("[pay](https://x.test) <users/all> @all")
+            == "[pay]\u200b(https://x.test) <\u200busers/all> @\u200ball"
         )
 
-    def test_a_line_with_pipes_and_no_rule_under_it_is_not_a_table(self) -> None:
-        assert markdown_to_google_chat("a | b\nc | d") == "a | b\nc | d"
+    @pytest.mark.asyncio
+    async def test_every_text_posted_says_it_is_markdown(self) -> None:
+        adapter = _adapter_answering([httpx.Response(200, json=_POSTED)])
 
-    def test_a_short_table_row_is_padded_and_a_link_keeps_its_address(self) -> None:
-        markdown = (
-            "| Page | Link |\n|---|---|\n| Home | [open](https://x.test) |\n| Only |"
-        )
+        await adapter.client.create_message("spaces/S1", text="# Title")
 
-        assert markdown_to_google_chat(markdown) == (
-            "```\n"
-            "Page | Link\n"
-            "-----+----------------------\n"
-            "Home | open (https://x.test)\n"
-            "Only |\n"
-            "```"
-        )
+        assert _sent(adapter) == [
+            {"text": "# Title", "markupSyntax": "MARKUP_SYNTAX_MARKDOWN"}
+        ]
+
+    @pytest.mark.asyncio
+    async def test_every_text_edit_says_it_is_markdown(self) -> None:
+        adapter = _adapter_answering([httpx.Response(200, json=_POSTED)])
+
+        await adapter.update_message("spaces/S1", "spaces/S1/messages/N.N", "**new**")
+
+        request = adapter.client._http_client.request.call_args  # type: ignore[attr-defined]
+        assert request.kwargs["params"] == {"updateMask": "text"}
+        assert request.kwargs["json"] == {
+            "text": "**new**",
+            "markupSyntax": "MARKUP_SYNTAX_MARKDOWN",
+        }
+
+    @pytest.mark.asyncio
+    async def test_a_card_with_no_words_states_no_markup(self) -> None:
+        adapter = _adapter_answering([httpx.Response(200, json=_POSTED)])
+
+        await adapter.client.create_message("spaces/S1", cards_v2=[{"cardId": "c"}])
+
+        assert _sent(adapter) == [{"cardsV2": [{"cardId": "c"}]}]
 
 
 class TestGoogleChatLinksAndHints:

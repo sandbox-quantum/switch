@@ -20,9 +20,6 @@ from switch_core.bridges.collaboration.adapter import (
 from switch_core.bridges.collaboration.google_chat import client as client_module
 from switch_core.bridges.collaboration.google_chat.adapter import GoogleChatAdapter
 from switch_core.bridges.collaboration.google_chat.client import GoogleChatRefused
-from switch_core.bridges.collaboration.google_chat.formatting import (
-    markdown_to_google_chat,
-)
 from switch_core.bridges.collaboration.models import (
     BridgeOperationError,
     InboundMessage,
@@ -437,22 +434,20 @@ class TestGoogleChatRichOutcomes:
             "updateMask": "cardsV2"
         }
 
-    def test_fallback_text_is_written_in_google_chat_s_formatting(self) -> None:
+    def test_fallback_text_is_written_in_markdown(self) -> None:
         adapter = GoogleChatAdapter(_make_config())
 
         text = adapter.rich_fallback_text(_approval("rm -rf /tmp/x"))
 
-        assert "**" not in text
-        assert text.startswith("*")
+        assert text.startswith("**")
         assert "`a1`" in text
 
     def test_a_literal_holding_a_backtick_is_not_cut_short(self) -> None:
         markup = GoogleChatAdapter(_make_config()).rich_markup()
 
-        assert markup.bold("Working") == "*Working*"
+        assert markup.bold("Working") == "**Working**"
         assert markup.code("ls") == "`ls`"
-        assert markup.code("echo `date`") == "```echo `date````"
-        assert markup.code("a ``` b") == "a ``` b"
+        assert markup.code("echo `date`") == "`` echo `date` ``"
 
 
 class TestGoogleChatCardThreads:
@@ -700,33 +695,10 @@ class TestGoogleChatEditsOutOfOrder:
 
 
 class TestGoogleChatTables:
-    @pytest.mark.timeout(10)
-    def test_a_ragged_table_is_not_padded_into_megabytes(self) -> None:
-        """One wide row among many narrow ones once drew every row as wide:
-        this table came out over four million characters long."""
+    def test_a_table_is_sent_as_written_however_ragged(self) -> None:
         text = "|h|\n|-|\n" + "|" * 2005 + "\n" + "\n".join(["|x|"] * 1000)
-        assert len(text) == 6013
 
-        drawn = markdown_to_google_chat(text)
-
-        assert len(drawn) <= 3 * len(text)
-        assert drawn.startswith("```\nh\n")
-        assert drawn.count("\nx") == 1000
-
-    def test_a_table_too_wide_to_line_up_keeps_its_rows_as_written(self) -> None:
-        wide = "word " * 40
-        text = f"| name | note |\n|---|---|\n| a | {wide}|\n| b | short |"
-
-        assert markdown_to_google_chat(text) == (
-            f"```\nname | note\na | {wide.strip()}\nb | short\n```"
-        )
-
-    def test_an_ordinary_table_still_lines_up(self) -> None:
-        text = "| name | n |\n|---|---|\n| alpha | 1 |\n| b |"
-
-        assert markdown_to_google_chat(text) == (
-            "```\nname  | n\n------+--\nalpha | 1\nb     |\n```"
-        )
+        assert GoogleChatAdapter(_make_config()).translate_outbound(text) == text
 
 
 class TestGoogleChatCardText:

@@ -645,7 +645,12 @@ class InboundConsumer:
         if event_type == "ADDED_TO_SPACE":
             return await self._handle_claimed(
                 f"added:{event_id}",
-                lambda: self._app_added(space_name, channel_type, space_display_name),
+                lambda: self._app_added(
+                    space_name,
+                    channel_type,
+                    space_display_name,
+                    payload.get("user", {}).get("name") or None,
+                ),
             )
 
         if event_type == "REMOVED_FROM_SPACE":
@@ -687,6 +692,7 @@ class InboundConsumer:
         space_name: str,
         channel_type: ChannelType,
         space_display_name: str | None,
+        added_by: str | None,
     ) -> None:
         logger.info("Chat app added to space: %s (%s)", space_name, space_display_name)
         # Without its Workspace Events subscription a space delivers only what
@@ -698,6 +704,7 @@ class InboundConsumer:
                     channel_id=space_name,
                     channel_type=channel_type,
                     channel_name=space_display_name,
+                    added_by_external_user_id=added_by,
                 )
             )
 
@@ -826,7 +833,9 @@ class InboundConsumer:
 
         # A slash command is a message like any other on the wire, marked by
         # `slashCommand`. It runs the command; it is not something said to the
-        # room's agents.
+        # room's agents. Chat shows it to whoever ran it and nobody else, and
+        # a reply under it starts a thread of its own, so it carries no
+        # `message_ref` to thread under and names its sender to answer alone.
         slash = message.get("slashCommand")
         if slash:
             typed = (slash_command_annotation(annotations) or {}).get(
@@ -845,9 +854,9 @@ class InboundConsumer:
                         args=slash_command_args(
                             raw_text, message.get("argumentText"), annotations
                         ),
-                        message_ref=message_name,
                         root_id=root_id,
                         channel_name=space_display_name,
+                        reply_ref=sender.get("name") or None,
                     )
                 )
             return

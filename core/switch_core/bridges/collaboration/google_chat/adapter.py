@@ -47,7 +47,6 @@ from switch_core.bridges.collaboration.google_chat.consumer import (
 )
 from switch_core.bridges.collaboration.google_chat.formatting import (
     ThreadsSeen,
-    markdown_to_google_chat,
     space_of_message,
     split_message_chunks,
 )
@@ -77,7 +76,6 @@ from switch_core.bridges.collaboration.models import (
     error_kind_for_status,
     readable_size,
 )
-from switch_core.bridges.collaboration.session.renderers import Markup
 from switch_core.outbound import OutboundPolicy, guarded_async_client
 
 logger = logging.getLogger(__name__)
@@ -102,30 +100,12 @@ _PROMPT_NO_DIRECT_CHAT = (
 )
 
 
+# What Google answers a project whose Chat API is on and whose Chat app was
+# never configured, lowercased.
+_NO_CHAT_APP = "chat app not found"
+
 # How long a throttled card waits when Google Chat names no wait of its own.
 _DEFAULT_THROTTLE_WAIT_SECONDS = 30.0
-
-
-class _GoogleChatMarkup(Markup):
-    """The neutral renderer's marks as Google Chat's text formatting reads
-    them: one asterisk each side for bold, and a code span that cannot hold a
-    backtick."""
-
-    def bold(self, text: str) -> str:
-        return f"*{text}*"
-
-    def code(self, text: str) -> str:
-        """A literal in a code span, or in a code block when it holds a
-        backtick, which would close a span. One holding a block's own fence
-        is left as plain text."""
-        if "`" not in text:
-            return f"`{text}`"
-        if "```" not in text:
-            return f"```{text}```"
-        return text
-
-
-_GOOGLE_CHAT_MARKUP = _GoogleChatMarkup()
 
 
 class GoogleChatConnectionConfig(BridgeConnectionConfig):
@@ -353,6 +333,13 @@ class GoogleChatAdapter(PlatformAdapter):
             except BridgeCredentialError:
                 raise
             except Exception as exc:
+                if _NO_CHAT_APP in str(exc).lower():
+                    raise BridgeCredentialError(
+                        f"Project {config.project_id} has no Google Chat app "
+                        "yet. In the Google Cloud console, open the Google Chat "
+                        "API's Configuration page, fill it in and save it, then "
+                        f"check again. Google said: {exc}"
+                    ) from exc
                 raise BridgeCredentialError(
                     f"Google Chat API check failed. Verify Chat API is enabled in project {config.project_id}: {exc}"
                 ) from exc
@@ -463,13 +450,11 @@ class GoogleChatAdapter(PlatformAdapter):
         *,
         room_wide_mention: bool = False,
     ) -> str | None:
-        # `content` arrives rendered: every caller runs `translate_outbound`
-        # first, and rendering it again would read Chat's `*bold*` as
-        # Markdown's italic.
+        # `content` arrives rendered: every caller runs `translate_outbound`.
         body_text = content
         if sender_name:
             label = (await self.agent_rendering(sender_name)).body_label
-            body_text = f"*{label}*: {content}"
+            body_text = f"**{label}**: {content}"
 
         chunks = split_message_chunks(_defuse_raw_mentions(body_text))
         first_ref: str | None = None
@@ -677,6 +662,38 @@ class GoogleChatAdapter(PlatformAdapter):
                 if refused.status in (400, 403, 404):
                     raise PrivateNoticeRefused(str(refused)) from refused
                 raise
+
+    async def answer_command(self, command: InboundCommand, text: str) -> None:
+        """Answer a slash command to whoever ran it and nobody else, as Chat
+        showed the command itself only to them (`command.reply_ref`).
+
+        The answer sits at the top of the space, or in the thread the command
+        was typed in: a reply under the command would start a thread of its
+        own. Where Google will not take it privately it is said in the same
+        place for everyone, with a warning. Any other command is answered as
+        the base answers it.
+        """
+        if command.reply_ref is None or command.channel_type == "direct":
+            await super().answer_command(command, text)
+            return
+        try:
+            await self.notify_privately(
+                channel_id=command.channel_id,
+                channel_name=command.channel_name,
+                user_id=command.reply_ref,
+                content=text,
+                thread_root_id=command.root_id,
+            )
+            return
+        except Exception:
+            logger.warning(
+                "Could not answer the slash command %s privately on Google "
+                "Chat: answering in %s instead, where everyone in it sees it",
+                command.command,
+                command.channel_id,
+                exc_info=True,
+            )
+        await self.admin_message(command.channel_id, text, command.root_id)
 
     async def tell_actor(
         self,
@@ -938,8 +955,8 @@ class GoogleChatAdapter(PlatformAdapter):
             await self.client.create_message(
                 space_id=channel_id,
                 text=(
-                    f"_Only {delivered} of {total} parts of this message could be "
-                    "delivered; Google Chat refused the rest._"
+                    f"*Only {delivered} of {total} parts of this message could be "
+                    "delivered; Google Chat refused the rest.*"
                 ),
                 thread_name=thread_root_id,
             )
@@ -971,9 +988,6 @@ class GoogleChatAdapter(PlatformAdapter):
     ) -> None:
         # Google Chat REST API does not support bot typing indicators; no-op
         pass
-
-    def rich_markup(self) -> Markup:
-        return _GOOGLE_CHAT_MARKUP
 
     async def _card_of(self, agent_name: str, content: RichContent) -> dict[str, Any]:
         label = (await self.agent_rendering(agent_name)).field_label
@@ -1133,11 +1147,12 @@ class GoogleChatAdapter(PlatformAdapter):
         return text
 
     def _render_outbound(self, text: str) -> str:
-        """Markdown as Google Chat formatting, with any mention already in it
-        shown as written: a zero-width space after its `<` leaves it legible
-        and unresolved, so text an agent echoed cannot notify a person, or the
-        whole space with `<users/all>`."""
-        return _defuse_raw_mentions(markdown_to_google_chat(text))
+        """Markdown as written, which Google Chat draws itself: headings,
+        emphasis, links, lists, code and tables (`client.MARKUP_SYNTAX`). Any
+        mention already in it is shown as written: a zero-width space after
+        its `<` leaves it legible and unresolved, so text an agent echoed
+        cannot notify a person, or the whole space with `<users/all>`."""
+        return _defuse_raw_mentions(text)
 
 
 def _defuse_raw_mentions(text: str) -> str:

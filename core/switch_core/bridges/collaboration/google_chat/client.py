@@ -22,6 +22,10 @@ logger = logging.getLogger(__name__)
 CHAT_API_BASE = "https://chat.googleapis.com/v1"
 PUBSUB_API_BASE = "https://pubsub.googleapis.com/v1"
 WORKSPACE_EVENTS_API_BASE = "https://workspaceevents.googleapis.com/v1"
+# Google Chat reads a message's text as Markdown or as its older markup,
+# whichever the app's configuration page picks. Every text states Markdown, so
+# it is drawn the same whatever that page says.
+MARKUP_SYNTAX = "MARKUP_SYNTAX_MARKDOWN"
 
 
 def _format_google_error(resp: httpx.Response) -> str:
@@ -345,6 +349,7 @@ class GoogleChatClient:
         body: dict[str, Any] = {}
         if text:
             body["text"] = text
+            body["markupSyntax"] = MARKUP_SYNTAX
         if cards_v2:
             body["cardsV2"] = cards_v2
         if thread_name:
@@ -380,6 +385,7 @@ class GoogleChatClient:
         body: dict[str, Any] = {}
         if text is not None:
             body["text"] = text
+            body["markupSyntax"] = MARKUP_SYNTAX
             masks.append("text")
         if cards_v2 is not None:
             body["cardsV2"] = cards_v2
