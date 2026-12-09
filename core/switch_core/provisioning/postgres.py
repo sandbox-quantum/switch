@@ -97,10 +97,10 @@ class PostgresProvisioning:
 
     async def hand_over(
         self, tenant_id: str, room_id: str, message_id: str, agent_id: str
-    ) -> bool:
+    ) -> None:
         """The router decides the message again for the agent
         (`MessageRouter.hand_over`)."""
-        return await self._router.hand_over(tenant_id, room_id, message_id, agent_id)
+        await self._router.hand_over(tenant_id, room_id, message_id, agent_id)
 
     async def create_room(self, name: str, topic: str) -> str:
         """Mint the id the caller will store on its own room row.

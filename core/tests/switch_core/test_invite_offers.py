@@ -78,15 +78,15 @@ async def _agent(
 async def _suggested(
     session_factory: SessionFactory,
     *,
-    external_user_id: str | None,
-    user_id: str | None,
+    sender_id: str | None,
+    claimant_ids: list[str],
 ) -> list[str]:
     async with tenant_session(session_factory, TENANT_ZERO_ID) as session:
         offers = await suggested_invites(
             session,
             room_id="room-1",
-            external_user_id=external_user_id,
-            user_id=user_id,
+            sender_id=sender_id,
+            claimant_ids=claimant_ids,
         )
     return [offer.agent_label for offer in offers]
 
@@ -103,7 +103,9 @@ async def test_the_adders_own_agents_come_first_then_open_ones_by_recency(
     await _agent(session_factory, "open-never")
     await _agent(session_factory, "someone-elses", restricted=True, seen_hours_ago=0)
 
-    assert await _suggested(session_factory, external_user_id="U1", user_id=adder) == [
+    assert await _suggested(
+        session_factory, sender_id="ext-1", claimant_ids=[adder]
+    ) == [
         "mine",
         "open-fresh",
         "open-stale",
@@ -117,12 +119,33 @@ async def test_an_unlinked_adder_is_offered_only_open_agents(
     await _agent(session_factory, "mine", restricted=True, owner_id=adder)
     await _agent(session_factory, "open")
 
-    assert await _suggested(session_factory, external_user_id="U1", user_id=None) == [
+    assert await _suggested(session_factory, sender_id="ext-1", claimant_ids=[]) == [
         "open"
     ]
-    assert await _suggested(session_factory, external_user_id=None, user_id=None) == [
+    assert await _suggested(session_factory, sender_id=None, claimant_ids=[]) == [
         "open"
     ]
+
+
+async def test_an_agent_that_names_the_adders_chat_account_is_suggested(
+    session_factory: SessionFactory,
+) -> None:
+    """Judged as the invite rule judges the press: a rule naming the chat
+    account by its record admits it whether or not anyone linked it."""
+    named, _ = await make_agent(
+        session_factory,
+        "named",
+        addressing_policy={
+            "rules": [
+                {"rooms": "*", "room_groups": "*", "users": ["ext-1"], "agents": []}
+            ]
+        },
+    )
+
+    assert await _suggested(session_factory, sender_id="ext-1", claimant_ids=[]) == [
+        named.name
+    ]
+    assert await _suggested(session_factory, sender_id="ext-2", claimant_ids=[]) == []
 
 
 async def test_subagents_and_suspended_agents_are_never_suggested(
@@ -132,7 +155,7 @@ async def test_subagents_and_suspended_agents_are_never_suggested(
     await _agent(session_factory, "child", parent=parent)
     await _agent(session_factory, "benched", suspended=True)
 
-    assert await _suggested(session_factory, external_user_id=None, user_id=None) == [
+    assert await _suggested(session_factory, sender_id=None, claimant_ids=[]) == [
         "parent"
     ]
 
@@ -143,7 +166,7 @@ async def test_at_most_a_row_of_agents_is_suggested(
     for i in range(MAX_SUGGESTED_INVITES + 2):
         await _agent(session_factory, f"open-{i}")
 
-    suggested = await _suggested(session_factory, external_user_id=None, user_id=None)
+    suggested = await _suggested(session_factory, sender_id=None, claimant_ids=[])
 
     assert len(suggested) == MAX_SUGGESTED_INVITES
 

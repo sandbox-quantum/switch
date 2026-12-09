@@ -2299,7 +2299,7 @@ class MessageRouter:
 
     async def hand_over(
         self, tenant_id: str, room_id: str, message_id: str, agent_id: str
-    ) -> bool:
+    ) -> None:
         """Decide the room message `message_id` again for the agent
         `agent_id`, which has joined the room since the message was written,
         as it would have been decided had the agent been in the room then.
@@ -2310,15 +2310,12 @@ class MessageRouter:
         budget let the sender through, a refusal posted when they do not, and
         a session started or an offline notice when it has none. A message
         that does not name the agent, or that it already has, is not handed
-        over again.
+        over again, and owes nothing more.
 
-        Returns whether the agent was handed the message as one of its own
-        events. False, with nothing done, when the room, the message or the
-        agent's membership is gone.
+        Nothing is handed over, and a warning says why, when the room or the
+        message is gone, the agent is not a member, or the room takes no
+        posts (frozen or archived), where no agent is woken.
         """
-        recipient: AgentRecipient | None = None
-        delivery: Delivery | None = None
-        stored = False
         async with tenant_session(self.services.session_factory, tenant_id) as session:
             reads = await self._reads_now(session, tenant_id, room_id)
             message = await session.scalar(
@@ -2327,33 +2324,45 @@ class MessageRouter:
                     Message.transport_event_id == message_id,
                 )
             )
-            if reads is None or message is None:
-                logger.info(
-                    "Hand-over: room=%s message=%s agent=%s outcome=gone",
-                    room_id,
-                    message_id,
-                    agent_id,
-                )
-                return False
-            member = next((m for m in reads.members if m.agent.id == agent_id), None)
-            row = to_inbound(
-                message,
-                (await self._messages.attachments_for(session, [message.id])).get(
-                    message.id, []
-                ),
-                transport_room_id=reads.transport_room_id,
+            member = (
+                next((m for m in reads.members if m.agent.id == agent_id), None)
+                if reads is not None
+                else None
             )
-            if member is None or not isinstance(row, InboundMessage):
-                logger.info(
-                    "Hand-over: room=%s message=%s agent=%s outcome=%s",
+            row = (
+                to_inbound(
+                    message,
+                    (await self._messages.attachments_for(session, [message.id])).get(
+                        message.id, []
+                    ),
+                    transport_room_id=reads.transport_room_id,
+                )
+                if reads is not None and message is not None
+                else None
+            )
+            gone: str | None = None
+            if reads is None or message is None:
+                gone = "the room or the message is gone"
+            elif reads.read_only is not None:
+                gone = f"the room is {reads.read_only}"
+            elif member is None:
+                gone = "the agent is not in the room"
+            elif not isinstance(row, InboundMessage):
+                gone = "it is not a message"
+            if gone is not None:
+                logger.warning(
+                    "Hand-over: room=%s message=%s agent=%s not handed over: %s",
                     room_id,
                     message_id,
                     agent_id,
-                    "not_a_member" if member is None else "not_a_message",
+                    gone,
                 )
-                return False
+                return
+            assert reads is not None and member is not None
+            assert isinstance(row, InboundMessage)
             recipient = self._recipient(reads, member)
             delivery = await recipient.decide_message(session, row)
+            stored = False
             if delivery.own_event is not None:
                 own = delivery.own_event(row)
                 stored = (
@@ -2375,9 +2384,12 @@ class MessageRouter:
             room_id,
             message_id,
             agent_id,
-            "delivered" if stored else "not_delivered",
+            "delivered"
+            if stored
+            else "refused"
+            if delivery.own_event is None and delivery.after is not None
+            else "not_delivered",
         )
-        assert recipient is not None and delivery is not None
         if stored:
             self.services.event_buffer.ring(agent_id)
         # A message the agent has already been handed, or one it left the
@@ -2387,7 +2399,6 @@ class MessageRouter:
         if owes and delivery.after is not None:
             await recipient.actor.connect()
             await delivery.after(row)
-        return stored
 
     async def _tell_room(
         self, tenant_id: str, room_id: str, transport_room_id: str

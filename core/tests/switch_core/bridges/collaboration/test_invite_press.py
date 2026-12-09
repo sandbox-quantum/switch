@@ -15,6 +15,7 @@ import pytest
 
 from switch_core.bridges.collaboration import collaboration_core
 from switch_core.bridges.collaboration.collaboration_core import CollaborationCore
+from switch_core.bridges.collaboration.inbound_limits import BridgeLimitReached
 from switch_core.bridges.collaboration.models import InboundInteraction
 from switch_core.clients.admin_messages import ADMIN_MARKER
 from switch_core.invite_offers import (
@@ -22,6 +23,7 @@ from switch_core.invite_offers import (
     InviteOffer,
     invite_offers_content,
 )
+from switch_core.room_service import RoomAgentsFull
 from switch_core.transport import InboundMessage as TransportMessage
 
 TRANSPORT_ROOM = "!r:switch.local"
@@ -54,8 +56,15 @@ class _Agents:
 
 
 class _Rooms:
-    def __init__(self, agent_ids: list[str]) -> None:
+    def __init__(self, agent_ids: list[str], **state: Any) -> None:
         self.agent_ids = agent_ids
+        self.room = SimpleNamespace(
+            **{"id": "room-uuid", "frozen_at": None, "archived_at": None, **state}
+        )
+
+    async def get(self, session: Any, room_id: str) -> Any:
+        assert room_id == "room-uuid"
+        return self.room
 
     async def get_agent_ids(self, session: Any, room_id: str) -> list[str]:
         assert room_id == "room-uuid"
@@ -65,10 +74,15 @@ class _Rooms:
 class _RoomService:
     def __init__(self) -> None:
         self.added: list[tuple[str, list[str]]] = []
+        # What the next add answers: how many agents it put in, or the
+        # exception it raises.
+        self.answer: int | Exception | None = None
 
     async def add_agents_to_room(self, room_id: str, *, agent_names: list[str]) -> int:
         self.added.append((room_id, agent_names))
-        return len(agent_names)
+        if isinstance(self.answer, Exception):
+            raise self.answer
+        return len(agent_names) if self.answer is None else self.answer
 
 
 class _Provisioning:
@@ -77,9 +91,8 @@ class _Provisioning:
 
     async def hand_over(
         self, tenant_id: str, room_id: str, message_id: str, agent_id: str
-    ) -> bool:
+    ) -> None:
         self.handed.append((tenant_id, room_id, message_id, agent_id))
-        return True
 
 
 class _Messages:
@@ -98,10 +111,13 @@ def _bridge(
     *,
     in_room: list[str] | None = None,
     notices: dict[str, Any] | None = None,
-    human: bool = True,
+    human: bool | Exception = True,
     linked: bool = True,
+    **room_state: Any,
 ) -> SimpleNamespace:
     async def ensure_human(**_kw: Any) -> Any:
+        if isinstance(human, Exception):
+            raise human
         return (
             SimpleNamespace(transport_user_id="@ext_alice:switch.local")
             if human
@@ -121,7 +137,7 @@ def _bridge(
         _ensure_human_in_room=ensure_human,
         _session_factory=_session,
         _agent_store=_Agents(),
-        _room_store=_Rooms(in_room or []),
+        _room_store=_Rooms(in_room or [], **room_state),
         _client_store=SimpleNamespace(),
         _external_user_store=SimpleNamespace(),
         _connections=SimpleNamespace(live_connection_ids=lambda: set()),
@@ -241,7 +257,91 @@ async def test_an_agent_already_in_the_room_is_not_added_again(
     assert bridge._room_service.added == []
     assert bridge._adapter.settled == [(HELPER.id, "✅ Helper is in the room")]
     assert bridge._adapter.told == ["Helper is already in this room."]
+    # Put in some other way since the notice: it still gets what it was asked.
+    assert bridge._provisioning.handed == [("tenant-1", "room-uuid", "$ask", HELPER.id)]
+
+
+async def test_a_press_that_loses_the_race_to_add_says_the_agent_is_in(
+    refusals: dict[str, str | None],
+) -> None:
+    """Two presses at once: the one whose add put nobody in does not claim it."""
+    bridge = _bridge()
+    bridge._room_service.answer = 0
+
+    await CollaborationCore._handle_invite_press(bridge, _press())
+
+    assert bridge._adapter.settled == [(HELPER.id, "✅ Helper is in the room")]
+    assert bridge._adapter.told == ["Helper is already in this room."]
+
+
+@pytest.mark.parametrize(
+    ("state", "said"),
+    [
+        ("frozen_at", "🧊 No agent was invited: a workspace admin has frozen"),
+        ("archived_at", "No agent was invited: this room is archived"),
+    ],
+)
+async def test_a_room_that_takes_no_posts_invites_nobody(
+    refusals: dict[str, str | None], state: str, said: str
+) -> None:
+    offer = InviteOffer(agent_id=HELPER.id, agent_label="Helper", message_id="$ask")
+    bridge = _bridge(notices={"$notice": _notice([offer])}, **{state: "2026-12-09"})
+
+    await CollaborationCore._handle_invite_press(bridge, _press())
+
+    [told] = bridge._adapter.told
+    assert told.startswith(said)
+    assert bridge._room_service.added == []
+    assert bridge._adapter.settled == []
     assert bridge._provisioning.handed == []
+
+
+async def test_a_full_room_is_told_to_the_presser(
+    refusals: dict[str, str | None],
+) -> None:
+    bridge = _bridge()
+    bridge._room_service.answer = RoomAgentsFull("a room holds at most 50 agents.")
+
+    await CollaborationCore._handle_invite_press(bridge, _press())
+
+    assert bridge._adapter.told == [
+        "🚫 Helper can't join this room: a room holds at most 50 agents."
+    ]
+    assert bridge._adapter.settled == []
+
+
+async def test_a_bridge_at_its_people_limit_is_told_to_the_presser(
+    refusals: dict[str, str | None],
+) -> None:
+    bridge = _bridge(human=BridgeLimitReached("This workspace is at its limit."))
+
+    await CollaborationCore._handle_invite_press(bridge, _press())
+
+    assert bridge._adapter.told == [
+        "🚫 No agent was invited. This workspace is at its limit."
+    ]
+    assert bridge._room_service.added == []
+
+
+async def test_a_hand_over_that_fails_is_told_once_the_agent_is_in(
+    refusals: dict[str, str | None],
+) -> None:
+    offer = InviteOffer(agent_id=HELPER.id, agent_label="Helper", message_id="$ask")
+    bridge = _bridge(notices={"$notice": _notice([offer])})
+
+    async def broken(*_args: Any) -> None:
+        raise RuntimeError("database went away")
+
+    bridge._provisioning.hand_over = broken
+
+    await CollaborationCore._handle_invite_press(bridge, _press())
+
+    assert bridge._room_service.added == [("room-uuid", ["helper"])]
+    assert bridge._adapter.settled == [(HELPER.id, "✅ Alice added Helper")]
+    assert bridge._adapter.told == [
+        "Helper is in the room, but Switch couldn't pass it the message that "
+        "tagged it. Mention it again to ask it."
+    ]
 
 
 async def test_an_agent_that_no_longer_exists_is_not_invited(

@@ -130,18 +130,19 @@ async def suggested_invites(
     session: AsyncSession,
     *,
     room_id: str,
-    external_user_id: str | None,
-    user_id: str | None,
+    sender_id: str | None,
+    claimant_ids: list[str],
 ) -> list[InviteOffer]:
     """The agents to suggest in a new room's welcome, at most
     `MAX_SUGGESTED_INVITES`: the ones the person who added Switch could
     invite themselves, so no button they press is refused.
 
     That is the agents whose addressing policy admits that person, judged as
-    a message from their chat account (`external_user_id`) would be, with the
-    Switch user who linked it (`user_id`) when there is one. Their own agents
-    come first, then the rest, each most recently active first. With nobody
-    known it is the agents open to anyone. Subagents and suspended agents are
+    a message from their chat account is (`AddressingResolver.permitted`):
+    `sender_id` is the account's `ExternalUser` id, and `claimant_ids` the
+    Switch users who linked it. Agents those users own come first, then the
+    rest, each most recently active first. With nobody known (`sender_id`
+    None) it is the agents open to anyone. Subagents and suspended agents are
     never suggested.
 
     `session` is bound to the room's tenant.
@@ -161,21 +162,25 @@ async def suggested_invites(
     candidates: list[tuple[Agent, datetime | None]] = [
         (agent, seen)
         for agent, seen in rows
-        if can_address(
-            parse_policy(agent.addressing_policy),
-            room_id=room_id,
-            group_id=None,
-            sender_kind="user",
-            sender_id=external_user_id or "",
-            sender_user_ids=[user_id] if user_id is not None else [],
-            sender_owner_user_id=None,
-            owner_user_id=agent.owner_id,
+        if parse_policy(agent.addressing_policy).is_open()
+        or (
+            sender_id is not None
+            and can_address(
+                parse_policy(agent.addressing_policy),
+                room_id=room_id,
+                group_id=None,
+                sender_kind="user",
+                sender_id=sender_id,
+                sender_user_ids=claimant_ids,
+                sender_owner_user_id=None,
+                owner_user_id=agent.owner_id,
+            )
         )
     ]
 
     def order(candidate: tuple[Agent, datetime | None]) -> tuple[bool, float, str]:
         agent, seen = candidate
-        own = user_id is not None and agent.owner_id == user_id
+        own = agent.owner_id is not None and agent.owner_id in claimant_ids
         return (not own, -seen.timestamp() if seen is not None else 0.0, agent.name)
 
     candidates.sort(key=order)

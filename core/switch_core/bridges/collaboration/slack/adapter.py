@@ -175,9 +175,6 @@ _SEND_ATTEMPTS = 3
 # These responses confirm that Slack rejected the format before publication.
 # Never retry an uncertain delivery as another message merely to change format.
 _BLOCK_FORMAT_ERRORS = {"invalid_blocks", "invalid_blocks_format", "block_mismatch"}
-
-# The most text a section block holds.
-_SECTION_TEXT_MAX = 3000
 _SLACK_UNCERTAIN_POST_ERRORS = {
     "internal_error",
     "fatal_error",
@@ -2852,28 +2849,19 @@ class SlackAdapter(PlatformAdapter):
         message_type: str | None,
         offers: Sequence[InviteOffer],
     ) -> str | None:
-        """The notice as a Block Kit section posted as the Switch app, with a
-        row of Invite buttons under it. Each button's `action_id` names its
-        agent, since Slack wants them unique on a message, and a press reads
-        back as `INVITE_ACTION` (`_handle_interactive`). A notice longer than
-        a section takes, or blocks Slack refuses, posts as the plain notice."""
-        if not self._web_client:
-            logger.error("Cannot post admin message: Slack client not connected")
-            return None
+        """The notice as section blocks posted as the Switch app, as
+        `admin_card` draws one, with a row of Invite buttons under it. Each
+        button's `action_id` names its agent, since Slack wants them unique on
+        a message, and a press reads back as `INVITE_ACTION`
+        (`_handle_interactive`). A notice too long for one message, or blocks
+        Slack refuses, posts as the plain notice."""
         text = self.translate_outbound(content)
-        if len(text) > _SECTION_TEXT_MAX:
-            logger.warning(
-                "A notice for Slack channel %s is %d characters, over the %d a "
-                "section takes; it is posted without its Invite buttons",
-                channel_id,
-                len(text),
-                _SECTION_TEXT_MAX,
-            )
+        if not self._web_client or len(text) > _MESSAGE_TEXT_MAX:
             return await self.admin_message(
                 channel_id, content, thread_root_id, message_type=message_type
             )
         blocks: list[dict[str, Any]] = [
-            {"type": "section", "text": {"type": "mrkdwn", "text": text}},
+            *self._admin_card_blocks(text, None),
             {
                 "type": "actions",
                 "elements": [

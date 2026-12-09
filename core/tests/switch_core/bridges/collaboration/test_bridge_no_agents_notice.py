@@ -3,6 +3,8 @@ from __future__ import annotations
 from types import SimpleNamespace
 from typing import Any
 
+import pytest
+
 from switch_core.bridges.collaboration import collaboration_core
 from switch_core.bridges.collaboration.adapter import PlatformAdapter
 from switch_core.bridges.collaboration.collaboration_core import CollaborationCore
@@ -98,9 +100,9 @@ def _fake_bridge(  # noqa: ANN202
         return owner_id
 
     async def _suggested_invites(
-        room_id: str, added_by: str | None, owner: str | None
+        room_id: str, added_by: str | None
     ) -> list[InviteOffer]:
-        asked.append((room_id, added_by, owner))
+        asked.append((room_id, added_by))
         return list(suggested or [])
 
     async def _adopt_existing_room(channel_id: str) -> tuple[str, str] | None:
@@ -126,13 +128,11 @@ def _fake_bridge(  # noqa: ANN202
         asked=asked,
         soon=[],
     )
-    bridge._post_no_agents_notice = lambda room_id, channel_id, added_by, owner: (
-        CollaborationCore._post_no_agents_notice(
-            bridge, room_id, channel_id, added_by, owner
-        )
+    bridge._post_no_agents_notice = lambda room_id, channel_id, added_by: (
+        CollaborationCore._post_no_agents_notice(bridge, room_id, channel_id, added_by)
     )
-    bridge._no_agents_notice_soon = lambda room_id, channel_id, added_by, owner: (
-        bridge.soon.append((room_id, channel_id, added_by, owner))
+    bridge._no_agents_notice_soon = lambda room_id, channel_id, added_by: (
+        bridge.soon.append((room_id, channel_id, added_by))
     )
     return bridge
 
@@ -298,14 +298,14 @@ async def test_a_channel_the_app_was_just_added_to_waits_before_saying_it_has_no
     )
 
     assert bridge.notices == []
-    assert bridge.soon == [("room-uuid", "C0BGC39BFSR", None, None)]
+    assert bridge.soon == [("room-uuid", "C0BGC39BFSR", None)]
 
 
 async def test_the_welcome_offers_the_agents_it_suggests_as_invite_buttons() -> None:
     """Whoever added Switch is who the suggestions are for: the account the
-    platform named, and the Switch user who linked it."""
+    platform named."""
     offer = InviteOffer(agent_id="agent-1", agent_label="Helper", message_id=None)
-    bridge = _fake_bridge(agent_ids=[], suggested=[offer], owner_id="user-1")
+    bridge = _fake_bridge(agent_ids=[], suggested=[offer])
 
     await CollaborationCore._create_room_for_channel(
         bridge,
@@ -315,10 +315,10 @@ async def test_the_welcome_offers_the_agents_it_suggests_as_invite_buttons() -> 
         added_by_external_user_id="U1",
         app_joined=True,
     )
-    room_id, channel_id, added_by, owner = bridge.soon[0]
-    await bridge._post_no_agents_notice(room_id, channel_id, added_by, owner)
+    room_id, channel_id, added_by = bridge.soon[0]
+    await bridge._post_no_agents_notice(room_id, channel_id, added_by)
 
-    assert bridge.asked == [("room-uuid", "U1", "user-1")]
+    assert bridge.asked == [("room-uuid", "U1")]
     [(channel, content, offers)] = bridge.invite_notices
     assert channel == "C1"
     assert offers == [offer]
@@ -357,7 +357,7 @@ async def _waited(agent_ids: list[str]) -> list[tuple[str, str, str | None]]:
     bridge._room_store = _Rooms()
     bridge._bridge_tenant_id = "tenant-1"
     bridge._session_factory = lambda: _Session()
-    await CollaborationCore._run_no_agents_notice(bridge, "room-uuid", "C1", None, None)
+    await CollaborationCore._run_no_agents_notice(bridge, "room-uuid", "C1", None)
     return bridge.notices
 
 
@@ -370,3 +370,48 @@ async def test_the_wait_ends_with_the_notice_when_none_did(monkeypatch) -> None:
     monkeypatch.setattr(collaboration_core, "NO_AGENTS_NOTICE_GRACE_SECONDS", 0)
     notices = await _waited([])
     assert len(notices) == 1 and notices[0][2] == "no_agents"
+
+
+async def test_suggestions_judge_the_adder_as_the_invite_rule_will(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """By the account's record and everyone who linked it, as a press from it
+    is judged; an account Switch has not seen is nobody known."""
+    judged: list[tuple[str | None, list[str]]] = []
+
+    async def suggested(
+        session: object, *, room_id: str, sender_id: str | None, claimant_ids: list[str]
+    ) -> list[InviteOffer]:
+        judged.append((sender_id, claimant_ids))
+        return []
+
+    class _Accounts:
+        async def get_by_external_id(
+            self, session: object, bridge_id: str, external_id: str
+        ) -> object:
+            assert bridge_id == "bridge-1"
+            return SimpleNamespace(id="ext-row-1") if external_id == "U1" else None
+
+        async def claimant_ids(self, session: object, account_id: str) -> list[str]:
+            assert account_id == "ext-row-1"
+            return ["user-1", "user-2"]
+
+    class _Session:
+        async def __aenter__(self) -> _Session:
+            return self
+
+        async def __aexit__(self, *exc: object) -> None:
+            return None
+
+    monkeypatch.setattr(collaboration_core, "suggested_invites", suggested)
+    bridge = SimpleNamespace(
+        _bridge_id="bridge-1",
+        _bridge_tenant_id="tenant-1",
+        _session_factory=lambda: _Session(),
+        _external_user_store=_Accounts(),
+    )
+
+    for added_by in ("U1", "U-never-seen", None):
+        await CollaborationCore._suggested_invites(bridge, "room-uuid", added_by)
+
+    assert judged == [("ext-row-1", ["user-1", "user-2"]), (None, []), (None, [])]

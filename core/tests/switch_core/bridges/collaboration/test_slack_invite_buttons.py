@@ -216,3 +216,17 @@ def test_a_settle_slack_refuses_does_not_raise() -> None:
     )
 
     assert client.updated == []
+
+
+def test_a_notice_longer_than_a_section_keeps_its_buttons() -> None:
+    adapter, client = _adapter()
+
+    _run(
+        adapter.admin_invite_message(
+            "C1", "word " * 900, None, message_type="no_agents", offers=OFFERS
+        )
+    )
+
+    [posted] = client.posted
+    kinds = [block["type"] for block in posted["blocks"]]
+    assert kinds == ["section", "section", "actions"]
