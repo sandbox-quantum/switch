@@ -6,12 +6,6 @@ import type { ConnectorApp, ConnectorAppCheck } from "../../data/api";
 import ConnectorAppCard from "./ConnectorAppCard";
 import { SIDE_PANEL_PAPER } from "./SetupDialog";
 
-/** "a", "a and b", "a, b and c". */
-function namesInWords(names: string[]): string {
-  if (names.length <= 1) return names.join("");
-  return `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
-}
-
 /** A heading over some of the apps, and why they are together. */
 export type AppGroup = { key: string; title: string; hint: string | null; apps: ConnectorApp[] };
 
@@ -195,9 +189,19 @@ export function AppPanel({
             </IconButton>
           </Stack>
           {(app.serves ?? []).length > 0 && (
-            <Typography variant="body2" color="text.secondary" data-testid="app-serves">
-              Also used by {namesInWords(app.serves ?? [])}. Saving, replacing or removing it changes all of them.
-            </Typography>
+            <Box data-testid="app-serves">
+              <Typography variant="overline" color="text.secondary">
+                Also used by
+              </Typography>
+              <Stack direction="row" useFlexGap spacing={0.75} sx={{ flexWrap: "wrap", mt: 0.5 }}>
+                {(app.serves ?? []).map((name) => (
+                  <Chip key={name} size="small" variant="outlined" label={name} />
+                ))}
+              </Stack>
+              <Typography variant="body2" color="text.secondary" sx={{ mt: 0.75 }}>
+                Saving, replacing or removing it changes all of them.
+              </Typography>
+            </Box>
           )}
           {notice}
           <ConnectorAppCard

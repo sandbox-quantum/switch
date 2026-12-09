@@ -93,9 +93,13 @@ describe("ConnectorAppsPage", () => {
     serve(listOf(app({ serves: ["Google Calendar", "Google Docs", "Google Drive"] }), GITHUB));
     render(<ConnectorAppsPage />);
     const panel = await screen.findByRole("region", { name: "Google Workspace app" });
-    expect(within(panel).getByTestId("app-serves").textContent).toBe(
-      "Also used by Google Calendar, Google Docs and Google Drive. Saving, replacing or removing it changes all of them.",
-    );
+    const serves = within(panel).getByTestId("app-serves");
+    expect(within(serves).getAllByText(/^Google /).map((chip) => chip.textContent)).toEqual([
+      "Google Calendar",
+      "Google Docs",
+      "Google Drive",
+    ]);
+    expect(serves.textContent).toContain("Saving, replacing or removing it changes all of them.");
     cleanup();
 
     window.history.pushState({}, "", "/settings/org/connector-apps?set_up=github");
