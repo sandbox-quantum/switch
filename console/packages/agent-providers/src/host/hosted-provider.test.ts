@@ -149,7 +149,7 @@ it('refuses a given key for a provider Switch gives none to', async () => {
     materializeHostedProvider(
       root,
       {},
-      { ...credential('fixture-key'), provider: 'kiro', kind: 'api-key' },
+      { ...credential('fixture-key'), provider: 'hermes', kind: 'api-key' },
       'fixture-cli'
     )
   ).rejects.toThrow(/native authentication file/);
