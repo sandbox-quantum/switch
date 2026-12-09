@@ -59,12 +59,11 @@ version of their own to them without also giving them a release of their own.
   space to you alone,
   instead of to everyone in it. If Google Chat will not take it privately, it
   is posted in the space as before.
-- **Direct rooms and tap-to-link on Google Chat.** A direct room uses the
-  chat the person already has with the Switch app, and linking a Google Chat
-  account can be confirmed by tapping a number there, as on Slack, Discord
-  and Teams. Google Chat lets an app write only to someone who has opened a
-  chat with it, so anyone else is told to open one first, and the code still
-  works.
+- **Tap-to-link on Google Chat.** Linking a Google Chat account can be
+  confirmed by tapping a number in the chat the person already has with the
+  Switch app, as on Slack, Discord and Teams. Google Chat lets an app write
+  only to someone who has opened a chat with it, so anyone else is told to
+  open one first, and the code still works.
 - **Edits, deletions and departures on Google Chat reach the room.** When
   someone edits or deletes their message in Google Chat the room's copy
   follows, a person who leaves a space leaves the room, and a deleted space
@@ -101,7 +100,8 @@ version of their own to them without also giving them a release of their own.
 - **Markdown reads right in Google Chat.** `*italic*` showed as bold,
   headings showed their `#` and tables their pipes. Italic is now italic, a
   heading is a bold line and a table is a monospace block with its columns
-  lined up.
+  lined up. A table too wide or too long to line up keeps its rows as
+  written.
 - **One Google Chat connection per Pub/Sub subscription.** A second
   connection naming a subscription another one pulls is refused, since each
   would get only some of its events.
@@ -118,6 +118,26 @@ version of their own to them without also giving them a release of their own.
 - **Adding the Switch app to a Google Chat space is handled once** when
   Google delivers the event twice, and a person joining a direct chat is no
   longer recorded as joining a public space.
+- **A Google Chat event that fails is tried again.** An event Switch could
+  not handle, or was handling when the server stopped, was recorded as taken
+  and never handled. It is now delivered and handled again, and dropped with
+  an error in the server log after five failures in a row.
+- **Google Chat subscriptions survive their first renewal.** Google answers a
+  request to create or renew a Workspace Events subscription with an
+  operation, and Switch kept the operation's name as the subscription's, so
+  the renewal four hours later failed. Switch now waits for the operation and
+  reports one that failed.
+- **A subscription that delivers elsewhere is not taken for this
+  connection's.** A Workspace Events subscription for another Pub/Sub topic,
+  or one Google has suspended, was adopted as if it delivered here, and the
+  space went quiet. The connection's status now names it.
+- **Text on a Google Chat card is shown as written.** Google Chat reads card
+  text as HTML, so `<directory>` in a command disappeared and a link in an
+  approval could show one address and open another.
+- **A Google Chat card is not posted twice after a timeout.** A card whose
+  post got no answer was treated as refused and could be posted again. A
+  rate-limited card is now posted after the wait Google asks for, and a card
+  whose thread is gone is no longer moved to a new thread.
 
 ### [0.33.3] - 2026-12-09
 

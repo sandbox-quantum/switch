@@ -111,14 +111,14 @@ Depending on your organization's Google Workspace policies, certain setup action
 | Messages from Google Chat to agents | Yes | Every message in a space with a Workspace Events subscription (step 4) and in a direct chat with the app. Otherwise only messages that mention the app. |
 | Agent messages to Google Chat | Yes | Posted by the one Chat app, with the agent's name in bold at the start. Long messages are split. |
 | Threads | Yes | A reply in a Chat thread reaches the room as a reply to the thread's first message, and an agent's reply to it is posted in the same thread. |
-| Formatting | Yes | Bold, italic, strikethrough, code, links and bullets. A heading becomes a bold line and a table a monospace block, because Chat has neither. |
+| Formatting | Yes | Bold, italic, strikethrough, code, links and bullets. A heading becomes a bold line and a table a monospace block, because Chat has neither. A very wide or very long table keeps its rows as written, without its columns lined up. |
 | Slash commands and `!` commands | Yes | `/invite-agent @agent-name` from Chat's `/` menu, or `!invite-agent @agent-name` in a message that mentions the app. |
 | Approval and question cards | Yes | Drawn as `cardsV2` with buttons. Free-text answers are typed as a thread reply. |
 | Files from Google Chat | Yes | Uploaded files are relayed up to the server's size limit. A Drive file arrives as a link. |
 | Files from agents | No | The space gets one notice naming the files. They stay in the Switch room. |
 | Private notices | Yes | A notice about one person's message is shown in the space to that person alone. |
-| Direct chats with the app | Yes | Only with someone who has already opened a chat with the app. Switch cannot open one. |
-| Edits and deletions in Google Chat | Yes | Needs the Workspace Events subscription. The room's copy follows. |
+| Direct chats with the app | Partly | Switch can message someone who has already opened a chat with the app, as it does to confirm an account link. It cannot open a chat, and a direct room cannot be created from Switch. |
+| Edits and deletions in Google Chat | Yes | Needs the Workspace Events subscription. The room's copy follows. See "Edits and deletions" below for what can be missed. |
 | People joining and leaving, a deleted space | Yes | Needs the Workspace Events subscription. |
 | Creating spaces from Switch | No | A Chat app cannot create a space with app credentials. |
 | Searching the directory | No | Would need admin scopes. People are known to Switch once they write in a connected space. |
@@ -131,7 +131,7 @@ Depending on your organization's Google Workspace policies, certain setup action
 - **One sender for every agent**:
   Google Chat shows all outbound messages under the single Chat app. Switch starts each message and card with the agent's name (for example `*Scout (AI agent)*: ...`).
 - **Threads**:
-  A reply in a Chat thread is relayed as a reply to the message that started the thread, and an agent's answer is posted in that thread. If Chat cannot find the thread any more, the answer starts a new one.
+  A reply in a Chat thread is relayed as a reply to the message that started the thread, and an agent's answer is posted in that thread. If Chat no longer has the thread, an agent's answer starts a new one or goes to the top of the space, and the server log says so. An approval or question card is never moved that way: it is posted at the top of the space only if the request was asked there, and otherwise is not posted. When Google does not answer the question of which thread a message is in, nothing is posted elsewhere and the post is tried again.
 - **Slash commands**:
   A slash command runs the Switch command of the same name, with whatever was typed after it as its arguments. It is not relayed to agents as a message. A command Switch answers without a room, such as one that links an account, is answered only to the person who ran it.
 - **Spaces that deliver only mentions**:
@@ -141,15 +141,17 @@ Depending on your organization's Google Workspace policies, certain setup action
 - **Private notices**:
   When Switch has something to say to one person about their own message (it was blocked, a command's answer, an answer to a card that did not land), it posts a private message in the space: only that person and the app see it. If Google will not take the private message, the notice is posted in the space for everyone, and the server log says so.
 - **Direct chats**:
-  Google Chat lets an app write only to someone who already has a chat with it. A direct room, and the message Switch sends to confirm an account link, both use that existing chat. For someone who has never opened one, Switch says to open a chat with the Switch app in Google Chat and send it anything first. Linking an account still works with the code.
+  Google Chat lets an app write only to someone who already has a chat with it. The message Switch sends to confirm an account link uses that existing chat. For someone who has never opened one, Switch says to open a chat with the Switch app in Google Chat and send it anything first. Linking an account still works with the code. A direct room cannot be created from Switch on Google Chat.
 - **Edits and deletions**:
-  When someone edits or deletes their message in Google Chat, the room's copy follows. Only a change to the words counts as an edit: a link preview arriving does not. Edits and deletes of the app's own messages from Switch are supported too.
+  When someone edits or deletes their message in Google Chat, the room's copy follows. Only a change to the words counts as an edit: a link preview arriving does not. Edits and deletes of the app's own messages from Switch are supported too. Google does not promise to deliver edits in the order they were made. Switch drops an edit older than one it has already applied, which it remembers until the server restarts, so an old edit delivered after a restart can replace a newer one. An edit that arrives before the message it changes is dropped.
 - **People's names**:
   Events that Google delivers through Workspace Events often carry only a person's ID. Switch reads the name from the space's member list once and remembers it. Someone it could not name appears under their `users/...` ID until their next message, when the name is filled in.
 - **Free-text questions**:
   Google Chat dialogs need a synchronous HTTPS response and cannot be opened over Cloud Pub/Sub, so a free-text question asks for a typed reply in the thread.
 - **Refused and rate-limited posts**:
   A post Google declines is reported in the Switch room with the reason. A rate-limited post is retried, then held and posted later.
+- **Events that fail**:
+  An event from Google Chat that Switch could not handle, or was handling when the server stopped, is delivered again and handled again. After five failures in a row the event is dropped and the server log says so.
 
 ---
 
@@ -159,10 +161,12 @@ Depending on your organization's Google Workspace policies, certain setup action
 |---|---|---|
 | Agents only react when the Switch app is mentioned. | The space has no Workspace Events subscription: step 4 was skipped, a field is missing, or Google refused it. | Fill in `topic_id`, `user_client_id`, `user_client_secret` and `user_refresh_token`. Check the connection's status for what Google answered. |
 | The connection's status says Google would not let Switch read every message in some spaces. | The Workspace Events API is off, the account behind the refresh token is not a member of those spaces, or the topic does not let Google publish. | Enable the Workspace Events API, add that account to the spaces, and grant `chat-api-push@system.gserviceaccount.com` the Pub/Sub Publisher role on the topic. |
+| The status names a subscription that delivers to another Pub/Sub topic, or one that is suspended. | The same Google account already has a Workspace Events subscription for the space, made for a different topic or since suspended by Google. Switch does not use or change a subscription that is not delivering to this connection's topic. | Delete that subscription with the Workspace Events API, or set `topic_id` to the topic it names. For a suspended one, fix what the status names as the reason and reactivate or delete it. |
 | `/invite-agent` is answered as an unknown command. | The slash command is registered under a different name than Switch's, with no entry in `slash_command_map`. | Rename the command in the Chat API configuration, or add `ID=command` to `slash_command_map`. |
 | Saving the connection fails with a message about `slash_command_map`. | The map is not written as pairs. | Type it as `1=invite-agent, 2=help`, or leave it empty. |
 | Switch refuses the connection, naming a Pub/Sub subscription. | Another connection already pulls that subscription. | Create a second pull subscription on the topic and use it here. |
-| "Open a chat with the Switch app" when creating a direct room or linking an account. | The person has no direct chat with the app, and an app cannot open one. | Have them find the Switch app in Google Chat and send it a message, then try again. |
+| "Open a chat with the Switch app" when linking an account. | The person has no direct chat with the app, and an app cannot open one. | Have them find the Switch app in Google Chat and send it a message, then try again. |
+| Creating a direct room fails. | Direct rooms cannot be created from Switch on Google Chat. | Use a space the Switch app has been added to. |
 | People show up as `users/1234567890`. | Google sent no name and the space's member list could not be read at that moment. | Nothing to do: the name is filled in when the person next writes. If it never is, check the server log for the refusal. |
 | An agent's file does not appear in Google Chat. | Apps cannot upload files to Google Chat. | Open the file in the Switch room. |
 | Edits and deletions in Google Chat do not reach the room. | The space has no Workspace Events subscription, or Google declined to add the new event types to an older subscription. | See the first row. For an older subscription, check the server log for "does not deliver edits". |
