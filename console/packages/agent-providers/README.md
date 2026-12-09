@@ -402,9 +402,23 @@ is quoted. Its sign-in check reads the sign-in Cline saved
 level is its brave mode, a session config option rather than an ACP mode:
 Safe (`off`) for approval-required, Auto (`brave-auto`) for auto mode, Brave
 (`on`) for full access, chosen from the choices the session offers; its ACP
-modes (default, plan) are workflows and are left alone. Its "Always allow" writes
-`~/.junie/allowlist.json`, which every later run reads, so `allow_always` and
-`reject_always` are never offered. An MCP tool call is marked with
+modes (default, plan) are workflows and are left alone. Junie keeps its state
+(its sign-in, allowlist, sessions and logs) in `JUNIE_HOME`, else in `.junie`
+under the home the system's user database names, not `$HOME`, so every Junie
+process Switch starts (sessions, sign-in checks, the test prompt) gets
+`JUNIE_HOME` set to `.junie` in the home it was given, unless one is set
+already (`withJunieHome`). An agent run as a user of its own (a controller with
+`--separate-users`, a Switch Cloud box) then has a Junie home of its own, and
+on the person's own computer, where `$HOME` is their home, Junie keeps using
+theirs, with the login they made in a terminal: Junie 26.12.1 keys its macOS
+keychain item by the path of its home, so a home per agent there would lose
+it. Its "Always allow" writes `allowlist.json` in that home, which every later
+run with the same home reads, so `allow_always` and `reject_always` are never
+offered: no agent's approval carries over to another. Rules a person adds in a
+terminal Junie on the same home do apply to agents that share it. The agent
+controller's version probe runs with a home of its own, so it is given
+`JUNIE_DATA` under the controller's home, where Junie's curl install keeps its
+builds. An MCP tool call is marked with
 `_meta.is_mcp_tool_call` and titled `<server>/<tool>` (`echo/switch_echo`), as
 is the permission request for it, which is how a Switch tool call is told from
 a connector's; the model sees the tool as `mcp_<server>_<tool>`. A delegated

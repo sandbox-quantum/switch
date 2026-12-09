@@ -163,22 +163,65 @@ describe('Junie’s test prompt', () => {
     const binaryPath = await cli(
       'junie',
       { stdout: await captured('junie/26.12.1/task-malformed-key.stdout'), exitCode: 1 },
-      ['JUNIE_SKIP_UPDATE_CHECK']
+      ['JUNIE_SKIP_UPDATE_CHECK', 'JUNIE_HOME']
     );
     const result = await verifyJunieSignIn({
       binaryPath,
       cwd: dir,
-      env: { PATH, JUNIE_API_KEY: 'placeholder' },
+      env: { PATH, HOME: join(dir, 'home'), JUNIE_API_KEY: 'placeholder' },
     });
     expect(result?.status).toBe('unauthenticated');
     const run = await ran();
     expect(run.env.JUNIE_SKIP_UPDATE_CHECK).toBe('1');
+    // In the home it was given, not the one the user database names.
+    if (process.platform !== 'win32') expect(run.env.JUNIE_HOME).toBe(join(dir, 'home', '.junie'));
     expect(run.args).toContain('--output-format');
     const project = run.args[run.args.indexOf('--project') + 1]!;
     expect(basename(project)).toMatch(/^junie-test-prompt-/);
     expect(basename(run.cwd)).toBe(basename(project));
     // Removed once the task has answered.
     expect(existsSync(project)).toBe(false);
+  });
+
+  it('gives a provider key of its own the model a session would run on, which a task does not pick', async () => {
+    const session = JSON.stringify(
+      (await captured('junie/26.12.1/acp-anthropic-key.jsonl'))
+        .split('\n')
+        .filter(Boolean)
+        .map((line) => JSON.parse(line) as { id?: number })
+        .find((line) => line.id === 2)
+    );
+    const ok = await captured('junie/26.12.1/task-ok.stdout');
+    const noModel = await captured('junie/26.12.1/task-no-sign-in.stdout');
+    const binaryPath = await writeNodeCli(
+      dir,
+      'junie',
+      `const { writeFileSync } = require('node:fs');
+       if (process.argv.includes('--acp=true')) {
+         require('node:readline').createInterface({ input: process.stdin }).on('line', (line) => {
+           const { id, method } = JSON.parse(line);
+           if (method === 'initialize')
+             process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, result: { protocolVersion: 1, authMethods: [] } }) + '\\n');
+           if (method === 'session/new')
+             process.stdout.write(JSON.stringify({ ...${session}, id }) + '\\n');
+         });
+       } else {
+         writeFileSync(${JSON.stringify(join(dir, 'ran.json'))}, JSON.stringify({ args: process.argv.slice(2), cwd: process.cwd(), env: { JUNIE_MODEL: process.env.JUNIE_MODEL ?? null } }));
+         process.stdout.write(process.env.JUNIE_MODEL ? ${JSON.stringify(ok)} : ${JSON.stringify(noModel)});
+       }`
+    );
+    const result = await verifyJunieSignIn({
+      binaryPath,
+      cwd: dir,
+      env: {
+        PATH,
+        JUNIE_API_KEY: '',
+        JUNIE_ANTHROPIC_API_KEY: 'placeholder',
+        JUNIE_LLM_PROVIDER: 'anthropic',
+      },
+    });
+    expect(result?.status).toBe('authenticated');
+    expect((await ran()).env.JUNIE_MODEL).toBe('claude-sonnet-5');
   });
 
   it('has nothing to try for a JetBrains account, which its check already asked about', async () => {

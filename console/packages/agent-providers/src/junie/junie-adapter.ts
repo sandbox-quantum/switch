@@ -1,7 +1,7 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createAcpAdapter, type AcpAdapter } from '../acp/acp-adapter';
+import { checkAcpSignIn, createAcpAdapter, type AcpAdapter } from '../acp/acp-adapter';
 import type { AcpAdapterOptions, AcpConnection, AcpProviderHooks } from '../acp/hooks';
 import {
   modelConfigOption,
@@ -58,6 +58,24 @@ const OWN_PROVIDER_ENV = [
 /** The first variable in `env` that gives Junie a model provider of its own. */
 export function junieOwnProvider(env: Record<string, string>): string | undefined {
   return OWN_PROVIDER_ENV.find((name) => env[name]?.trim());
+}
+
+/**
+ * `env` with JUNIE_HOME naming `.junie` in the home the session was given.
+ * Junie keeps its state there (its sign-in, its allowlist, its sessions and
+ * logs), and without JUNIE_HOME it takes the home the system's user database
+ * names, not $HOME: an agent run as a user of its own, or a controller started
+ * with a home of its own, would otherwise read and write the machine user's
+ * `~/.junie`. Where $HOME is that home (Console on the person's own computer)
+ * nothing changes. A JUNIE_HOME already set is kept; on Windows, where Junie's
+ * home is the profile, and without a HOME, `env` is returned as it is.
+ */
+export function withJunieHome(
+  env: Record<string, string>,
+  platform: NodeJS.Platform
+): Record<string, string> {
+  if (platform === 'win32' || env.JUNIE_HOME?.trim() || !env.HOME?.trim()) return env;
+  return { ...env, JUNIE_HOME: join(env.HOME, '.junie') };
 }
 
 const AUTH_STATUS_TIMEOUT_MS = 10_000;
@@ -206,7 +224,7 @@ const JUNIE_TEST_PROMPT = 'Reply with the word OK and nothing else.';
 const JUNIE_TEST_PROMPT_TIMEOUT_MS = 60_000;
 /** What Junie says when it refuses a key or has no sign-in it can use. */
 const REFUSED =
-  /Cannot find authorization|failed to parse token|NO_?LICENSE|\b401\b|Unauthori[sz]ed|invalid (api )?(key|token)/i;
+  /Cannot find authorization|failed to parse token|NO_?LICENSE|\b401\b|Unauthori[sz]ed|invalid (x-)?(api[ -]?)?(key|token)/i;
 
 /**
  * Reads what `junie --output-format json --task …` printed: one JSON object,
@@ -247,6 +265,37 @@ export function parseJunieTaskReply(stdout: string, stderr: string): ProviderRea
 }
 
 /**
+ * The model a session runs on when its current model is a model provider's
+ * of one's own (`v1:14:byok:anthropic:claude-sonnet-5` is `claude-sonnet-5`),
+ * the id `JUNIE_MODEL` takes; undefined for any other.
+ */
+export function junieByokModel(options: AcpConfigOption[]): string | undefined {
+  const current = modelConfigOption(options)?.currentValue;
+  return typeof current === 'string' ? /:byok:[^:]+:(.+)$/.exec(current)?.[1] : undefined;
+}
+
+/** The model Junie's ACP mode picks for an empty session in `input.cwd`, if a provider's own. */
+async function junieSessionModel(input: SignInCheckInput): Promise<string | undefined> {
+  let model: string | undefined;
+  await checkAcpSignIn(
+    {
+      ...junieAcp,
+      checkSignIn: async ({ cwd, handshake, connection }) => {
+        await handshake();
+        const session = await connection().request<AcpSessionResult>('session/new', {
+          cwd,
+          mcpServers: [],
+        });
+        model = junieByokModel(session.configOptions ?? []);
+        return readiness('unknown', 'Junie was asked which model a session would run on.');
+      },
+    },
+    input
+  );
+  return model;
+}
+
+/**
  * Sends Junie one short task with the key in the environment (JUNIE_API_KEY,
  * or a model provider's own), in an empty folder of its own, and reads
  * whether it answered: Junie takes a key as given until a model call, and
@@ -258,9 +307,17 @@ export function parseJunieTaskReply(stdout: string, stderr: string): ProviderRea
 export async function verifyJunieSignIn(
   input: SignInCheckInput
 ): Promise<ProviderReadiness | null> {
-  if (!input.env.JUNIE_API_KEY?.trim() && !junieOwnProvider(input.env)) return null;
+  const ownProvider = !input.env.JUNIE_API_KEY?.trim() && junieOwnProvider(input.env);
+  if (!input.env.JUNIE_API_KEY?.trim() && !ownProvider) return null;
   const dir = await mkdtemp(join(tmpdir(), 'junie-test-prompt-'));
   try {
+    // A task, unlike a session, picks no model for a provider key of one's
+    // own and answers "Cannot find authorization" (Junie 26.12.1), so with no
+    // JUNIE_MODEL it is given the model a session would run on.
+    const model =
+      ownProvider && !input.env.JUNIE_MODEL?.trim()
+        ? await junieSessionModel({ ...input, cwd: dir })
+        : undefined;
     let stdout: string;
     let stderr: string;
     try {
@@ -277,7 +334,14 @@ export async function verifyJunieSignIn(
         ],
         {
           cwd: dir,
-          env: { ...input.env, JUNIE_SKIP_UPDATE_CHECK: '1' },
+          env: withJunieHome(
+            {
+              ...input.env,
+              JUNIE_SKIP_UPDATE_CHECK: '1',
+              ...(model ? { JUNIE_MODEL: model } : {}),
+            },
+            process.platform
+          ),
           timeout: JUNIE_TEST_PROMPT_TIMEOUT_MS,
           maxBuffer: 4 * 1024 * 1024,
         }
@@ -370,7 +434,7 @@ export const junieAcp: AcpProviderHooks = {
   launch: ({ binaryPath, env }) => ({
     command: binaryPath,
     args: ['--acp=true', '--skip-update-check'],
-    env,
+    env: withJunieHome(env, process.platform),
   }),
   loginCommand: JUNIE_LOGIN,
   terminalLogin: true,
@@ -419,8 +483,9 @@ export const junieAcp: AcpProviderHooks = {
   sessionConfigOptions: (runtimeMode, options) => ({
     brave_mode: junieBraveMode(runtimeMode, options),
   }),
-  // "Always allow" adds the action to ~/.junie/allowlist.json, which every
-  // later run of Junie reads, in and outside Switch.
+  // "Always allow" adds the action to allowlist.json in Junie's home, which
+  // every later run with that home reads (every agent sharing the machine
+  // user's home, and Junie in a terminal), so no session ever chooses it.
   persistentPermissionKinds: ['allow_always', 'reject_always'],
   mcpServerOf: junieMcpServer,
   itemType: (toolCall) => (junieSubagent(toolCall) ? 'subagent' : undefined),

@@ -36,7 +36,12 @@ import { parseCopilotConfig, parseCopilotTestReply } from './copilot/sign-in';
 import { parseDshTestReply } from './deepseek-harness/deepseek-harness-acp';
 import { parseDroidDoctor } from './droid/droid-adapter';
 import { gooseKeyReadiness, parseGooseInfo, parseGooseRunReply } from './goose/sign-in';
-import { junieReadiness, junieSessionReport, parseJunieTaskReply } from './junie/junie-adapter';
+import {
+  junieByokModel,
+  junieReadiness,
+  junieSessionReport,
+  parseJunieTaskReply,
+} from './junie/junie-adapter';
 import { kiroKeyTestReadiness, parseKiroWhoami } from './kiro/kiro-acp';
 import { parseVibeAuthStatus, parseVibeTestReply } from './mistral-vibe/mistral-vibe-acp';
 import { parsePiAuthCheck, parsePiModelList, piAuthReadiness } from './pi/sign-in';
@@ -333,11 +338,31 @@ describe('Junie', () => {
     expect(junieReadiness(report).status).toBe('unknown');
   });
 
-  it('26.12.1: reads a task refused for no sign-in and for a key it cannot read', () => {
-    for (const name of ['task-no-sign-in', 'task-malformed-key'])
+  it('26.12.1: reads a task refused for no sign-in, a key it cannot read and a key Anthropic refuses', () => {
+    for (const name of ['task-no-sign-in', 'task-malformed-key', 'task-bad-anthropic-key'])
       expect(parseJunieTaskReply(fixture(`junie/26.12.1/${name}.stdout`), '')).toMatchObject({
         status: 'unauthenticated',
       });
+    expect(
+      parseJunieTaskReply(fixture('junie/26.12.1/task-bad-anthropic-key.stdout'), '').message
+    ).toContain('Anthropic: invalid x-api-key');
+  });
+
+  it('26.12.1: reads a task answered as signed in', () => {
+    expect(parseJunieTaskReply(fixture('junie/26.12.1/task-ok.stdout'), '')).toMatchObject({
+      status: 'authenticated',
+    });
+  });
+
+  it('26.12.1: reads the model a session on an Anthropic key of its own runs on', () => {
+    const session = message('junie/26.12.1/acp-anthropic-key.jsonl', 2).result as {
+      configOptions: Parameters<typeof junieByokModel>[0];
+    };
+    expect(junieByokModel(session.configOptions)).toBe('claude-sonnet-5');
+    const signedOut = message('junie/26.12.1/acp-signed-out.jsonl', 2).result as {
+      configOptions: Parameters<typeof junieByokModel>[0];
+    };
+    expect(junieByokModel(signedOut.configOptions)).toBeUndefined();
   });
 });
 
@@ -410,6 +435,7 @@ describe('a capture a reader does not know', () => {
       'cline/3.0.76/prompt-ok.stdout',
       'cline/3.0.76/providers-openai-compatible.txt',
       'junie/26.12.1/acp-signed-out.jsonl',
+      'junie/26.12.1/task-ok.stdout',
       'mistral-vibe/3.2.2/auth-status-api-key.stdout',
       'mistral-vibe/3.2.2/prompt-ok.stdout',
       'deepseek-harness/0.2.2-rc.5/headless-ok.stdout',

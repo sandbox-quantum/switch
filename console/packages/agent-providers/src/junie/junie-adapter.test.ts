@@ -1,4 +1,5 @@
 import type * as fs from 'node:fs/promises';
+import { join } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { checkAcpSignIn } from '../acp/acp-adapter';
 import type { AcpConfigOption } from '../acp/protocol';
@@ -95,6 +96,7 @@ const {
   junieSessionReport,
   junieSubagent,
   readinessFromAuthStatus,
+  withJunieHome,
 } = await import('./junie-adapter');
 
 beforeEach(() => {
@@ -139,14 +141,42 @@ const configSet = (server: FakeAppServer, configId: string) =>
   )?.params;
 
 describe('sessions', () => {
-  it('runs junie in ACP mode without update checks, on the environment it was given', async () => {
+  it('runs junie in ACP mode without update checks, with its home in the home it was given', async () => {
     const { server } = await setup();
     expect(spawned.at(-1)).toEqual({
       command: 'junie',
       args: ['--acp=true', '--skip-update-check'],
-      env: { HOME: '/home/dev' },
+      env:
+        process.platform === 'win32'
+          ? { HOME: '/home/dev' }
+          : { HOME: '/home/dev', JUNIE_HOME: join('/home/dev', '.junie') },
     });
     expect(server.received.some((m) => m.method === 'authenticate')).toBe(false);
+  });
+
+  it('keeps a JUNIE_HOME the session was given', async () => {
+    await setup({ env: { HOME: '/home/dev', JUNIE_HOME: '/srv/junie' } });
+    expect(spawned.at(-1)?.env).toEqual({ HOME: '/home/dev', JUNIE_HOME: '/srv/junie' });
+  });
+
+  it("points Junie's home at the session's home rather than the user database's", () => {
+    expect(withJunieHome({ HOME: '/agents/a1/home', PATH: '/bin' }, 'linux')).toEqual({
+      HOME: '/agents/a1/home',
+      PATH: '/bin',
+      JUNIE_HOME: join('/agents/a1/home', '.junie'),
+    });
+    expect(withJunieHome({ HOME: '/agents/a1/home', JUNIE_HOME: ' ' }, 'darwin')).toEqual({
+      HOME: '/agents/a1/home',
+      JUNIE_HOME: join('/agents/a1/home', '.junie'),
+    });
+    expect(withJunieHome({ HOME: '/h', JUNIE_HOME: '/kept' }, 'linux')).toEqual({
+      HOME: '/h',
+      JUNIE_HOME: '/kept',
+    });
+    expect(withJunieHome({ PATH: '/bin' }, 'linux')).toEqual({ PATH: '/bin' });
+    expect(withJunieHome({ HOME: 'C:\\Users\\dev' }, 'win32')).toEqual({
+      HOME: 'C:\\Users\\dev',
+    });
   });
 
   it.each([
