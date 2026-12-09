@@ -60,6 +60,7 @@ function app(overrides: Partial<ConnectorApp> = {}): ConnectorApp {
     ],
     needs_public_url: true,
     scopes: [],
+    serves: [],
     setup_blocked: null,
     read_only: false,
     lacks_write: [],
@@ -795,6 +796,7 @@ const ASANA = app({
   redirect_uri: ASANA_REDIRECTS[0]!,
   redirect_uris: ASANA_REDIRECTS,
   scopes: [],
+  serves: [],
 });
 
 describe('Asana', () => {

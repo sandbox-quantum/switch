@@ -163,6 +163,21 @@ export function ConnectorAppProfile({
         </header>
       </div>
 
+      {app.serves.length > 0 && (
+        <section aria-label="Also used by" className="flex flex-col gap-2">
+          <h2 className="text-sm font-semibold text-foreground">Also used by</h2>
+          <ul className="flex flex-wrap gap-1.5">
+            {app.serves.map((name) => (
+              <li key={name}>
+                <Badge variant="outline">{name}</Badge>
+              </li>
+            ))}
+          </ul>
+          <p className="text-sm text-foreground-muted">
+            Saving, replacing or removing it changes all of them.
+          </p>
+        </section>
+      )}
       {needs && (
         <p
           role="status"

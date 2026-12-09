@@ -76,6 +76,8 @@ export const connectorAppSchema = z.object({
   needs_public_url: z.boolean().default(true),
   /** The scopes a sign-in asks for, where the vendor's app must list them. */
   scopes: z.array(z.string()).default([]),
+  /** The other connectors that sign in through this app, by name. */
+  serves: z.array(z.string()).default([]),
   /** Why it can't be set up here, before any vendor is asked. */
   setup_blocked: z.string().nullable(),
   /**
