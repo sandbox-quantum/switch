@@ -852,7 +852,8 @@ async def post_message(
             thread_id.
         ui: Optional. A rich card to show with the message, as a spec of
             `root` and `elements` (see the skill's "Rich cards" section).
-            Platforms that can draw it (Slack) show the card; the rest show
+            Switch chats and the messaging apps that can draw it show the card
+            (see the skill); the rest show
             `body`, so `body` must still say what matters. An invalid spec
             fails the call, listing each problem, and nothing is posted.
 
@@ -929,7 +930,8 @@ async def send_targeted_message(
             normalised to the thread root. Omit for a top-level message.
         ui: Optional. A rich card to show with the message, as a spec of
             `root` and `elements` (see the skill's "Rich cards" section).
-            Platforms that can draw it (Slack) show the card; the rest show
+            Switch chats and the messaging apps that can draw it show the card
+            (see the skill); the rest show
             `body`, so `body` must still say what matters. An invalid spec
             fails the call, listing each problem, and nothing is posted.
 
