@@ -29,6 +29,9 @@ export const chatSummarySchema = z.object({
   channelName: z.string().nullable(),
   agents: z.array(chatAgentSchema),
   canManage: z.boolean(),
+  /** The viewer may add agents and people: anyone in the chat may. Absent from a server
+   * older than that, where only the manager could (`canAddToChat`). */
+  canAddMembers: z.boolean().optional(),
   /** The viewer owns one of the agents, which keeps them in the room: they cannot leave it. */
   ownsAgent: z.boolean().default(false),
   /** The people in the chat, by user id, sorted; empty from a server older than group chats. */

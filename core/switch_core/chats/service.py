@@ -566,6 +566,21 @@ class ChatService:
                 "Only the room's owner can do that.",
             )
 
+    async def _require_participant(
+        self, session: AsyncSession, user: User, room: Room
+    ) -> None:
+        """Adding agents and people to a chat: anyone in it may, besides its
+        manager. Taking them out stays the manager's (`_require_manager`)."""
+        if self.can_manage(user, room):
+            return
+        client = await self.member_client(session, user.id)
+        if client is None or not await self._is_in_room(session, client.id, room.id):
+            raise ChatError(
+                403,
+                "NOT_IN_ROOM",
+                "Only someone in the room can add agents or people to it.",
+            )
+
     # ── Agent owners ─────────────────────────────────────────────────────────
 
     async def joins_as_owner(
@@ -1320,7 +1335,7 @@ class ChatService:
     async def admit_member(
         self, tenant_id: str, actor: User, room_id: str, target_user_id: str
     ) -> Room:
-        """Put a tenant member in a room for a manager, with the checks
+        """Put a tenant member in a room for someone in it, with the checks
         Console's Add makes, but not reported as one: a template or an agent's
         tool putting the person a room was made for in it."""
         room, _ = await self._admit(
@@ -1339,7 +1354,7 @@ class ChatService:
     ) -> tuple[Room, bool]:
         async with tenant_session(self.session_factory, tenant_id) as session:
             room = await self._visible_room(session, tenant_id, actor, room_id)
-            self._require_manager(actor, room)
+            await self._require_participant(session, actor, room)
             target = await self._require_tenant_member(
                 session, tenant_id, target_user_id
             )
@@ -1539,11 +1554,11 @@ class ChatService:
     async def add_agent(
         self, tenant_id: str, actor: User, room_id: str, agent_id: str
     ) -> Room:
-        """Manager only, and only an agent the manager may use in this room.
-        Already in is success. A second agent makes a direct chat a group."""
+        """Anyone in the room, and only an agent they may use in it. Already
+        in is success. A second agent makes a direct chat a group."""
         async with tenant_session(self.session_factory, tenant_id) as session:
             room = await self._visible_room(session, tenant_id, actor, room_id)
-            self._require_manager(actor, room)
+            await self._require_participant(session, actor, room)
             await self._require_may_use_agent(
                 session,
                 tenant_id,
@@ -1834,13 +1849,13 @@ class ChatService:
     ) -> list[str]:
         """The ids of the agents the user could add: to a new chat when
         `room_id` is None, filed in `new_group_id` if given, else to that
-        room, which they must manage, less the agents already in it. The rule
+        room, which they must be in, less the agents already in it. The rule
         `_require_may_use_agent` applies."""
         target_room_id, present = "", set[str]()
         group_id = new_group_id if room_id is None else None
         if room_id is not None:
             room = await self._visible_room(session, tenant_id, user, room_id)
-            self._require_manager(user, room)
+            await self._require_participant(session, user, room)
             target_room_id, group_id = room.id, room.group_id
             present = set(await self._room_store.get_agent_ids(session, room.id))
         agents = (

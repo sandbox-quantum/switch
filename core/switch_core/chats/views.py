@@ -97,6 +97,8 @@ class ChatSummary(CamelModel):
     channel_name: str | None
     agents: list[ChatAgent]
     can_manage: bool
+    # Whether the viewer may add agents and people: anyone in the room may.
+    can_add_members: bool
     # The viewer owns one of the agents, which keeps them in the room.
     owns_agent: bool
     # The people in the room, sorted, so any membership change re-sends the summary.
@@ -363,6 +365,7 @@ async def chat_summaries(
                     for agent, alias, owner_name in rows
                 ],
                 can_manage=can_manage[room.id],
+                can_add_members=can_manage[room.id] or viewer_id in member_user_ids,
                 owns_agent=any(agent.owner_id == viewer_id for agent, _, _ in rows),
                 member_count=len(member_user_ids),
                 member_user_ids=member_user_ids,
