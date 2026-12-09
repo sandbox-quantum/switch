@@ -53,27 +53,22 @@ function roomAccessOf(read: 'public' | 'private'): 'public' | 'private' {
   return read === 'private' ? 'private' : 'public';
 }
 
-function bridgePlatformLabel(type: string | null): string {
-  if (!type) return '';
-  const labels: Record<string, string> = {
-    slack: 'Slack',
-    mattermost: 'Mattermost',
-    discord: 'Discord',
-    teams: 'Teams',
-    telegram: 'Telegram',
-  };
-  return labels[type] ?? type;
-}
-
+/**
+ * A room as a card. A bridged room with no name for its connection is labelled
+ * by `platformLabel`, the app's own source for platform names, so a platform
+ * this package has never heard of is not shown as its raw key.
+ */
 export function roomCard(
   room: RoomSummary,
   viewer: {
     id: string | null;
     listedIds?: ReadonlySet<string>;
-  }
+  },
+  platformLabel: (bridgeType: string) => string
 ): RoomCard {
   const isConsoleChat = room.isConsoleChat;
-  const bridged = room.bridgeType !== null;
+  const bridgeType = room.bridgeType;
+  const bridged = bridgeType !== null;
   return {
     id: room.id,
     name: room.name,
@@ -81,9 +76,7 @@ export function roomCard(
     appKey: bridged
       ? (room.bridgeId ?? `${room.bridgeType}:${room.bridgeDisplayName ?? ''}`)
       : CONSOLE_APP_KEY,
-    appLabel: bridged
-      ? (room.bridgeDisplayName ?? bridgePlatformLabel(room.bridgeType))
-      : CONSOLE_APP_LABEL,
+    appLabel: bridged ? (room.bridgeDisplayName ?? platformLabel(bridgeType)) : CONSOLE_APP_LABEL,
     bridgeType: room.bridgeType,
     privateChannel: isConsoleChat || room.channelType === 'channel_private',
     isConsoleChat,

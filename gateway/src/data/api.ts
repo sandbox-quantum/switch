@@ -1169,6 +1169,8 @@ export interface BridgeTypeInfo {
   docs_slug: string | null;
   // Whether its people can be searched, which linking an account needs.
   directory_search_supported: boolean;
+  // Whether its connections receive the platform's events on an address of their own.
+  receives_webhooks: boolean;
 }
 
 export async function fetchBridges(): Promise<BridgeDetail[] | null> {

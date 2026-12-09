@@ -517,12 +517,14 @@ describe('the connect form for a platform with no guided setup', () => {
       fields: [field('bot_token', 'Bot Token', true), field('guild_id', 'Guild Id')],
       channelCreationSupported: true,
       directorySearchSupported: true,
+      receivesWebhooks: false,
     },
     {
       key: 'telegram',
       fields: [field('bot_token', 'Bot Token', true), field('bot_username', 'Bot Username')],
       channelCreationSupported: false,
       directorySearchSupported: false,
+      receivesWebhooks: false,
     },
     {
       key: 'teams',
@@ -535,6 +537,15 @@ describe('the connect form for a platform with no guided setup', () => {
       ],
       channelCreationSupported: true,
       directorySearchSupported: true,
+      receivesWebhooks: false,
+    },
+    {
+      key: 'whatsapp',
+      displayName: 'WhatsApp',
+      fields: [field('access_token', 'Access Token', true)],
+      channelCreationSupported: false,
+      directorySearchSupported: false,
+      receivesWebhooks: true,
     },
   ];
   const servers = switchServersStore.servers as unknown as Array<Record<string, unknown>>;
@@ -606,8 +617,10 @@ describe('the connect form for a platform with no guided setup', () => {
     const el = await renderFor('teams');
 
     const note = el.querySelector('[role="note"]');
-    expect(note?.textContent).toContain('needs a public HTTPS address that Microsoft can reach');
-    expect(findButton(el, 'Teams setup guide')).toBeDefined();
+    expect(note?.textContent).toContain(
+      'needs a public HTTPS address that Microsoft Teams can reach'
+    );
+    expect(findButton(el, 'Microsoft Teams setup guide')).toBeDefined();
     // Before the first thing it asks for.
     expect(
       note!.compareDocumentPosition(typedInputs(el)[0]!) & Node.DOCUMENT_POSITION_FOLLOWING
@@ -620,6 +633,16 @@ describe('the connect form for a platform with no guided setup', () => {
       'Team ID',
       'Public HTTPS address',
     ]);
+  });
+
+  it('says the same of any platform that receives webhooks, naming it', async () => {
+    servers[0] = { ...dev, url: 'http://127.0.0.1:8123', managed: true, managementKind: 'local' };
+    const el = await renderFor('whatsapp');
+
+    const note = el.querySelector('[role="note"]');
+    expect(note?.textContent).toContain('WhatsApp sends every message to');
+    expect(note?.textContent).toContain('needs a public HTTPS address that WhatsApp can reach');
+    expect(findButton(el, 'WhatsApp setup guide')).toBeDefined();
   });
 
   it('says nothing of the kind for a server at a public address', async () => {

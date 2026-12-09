@@ -7,6 +7,7 @@ import {
   fieldDefaults,
   isMissingRequired,
   missingFieldsMessage,
+  needsPublicAddress,
 } from './connect-messaging-app';
 
 function field(key: string, label: string, required: boolean): BridgeConfigField {
@@ -109,5 +110,17 @@ describe('what the form posts', () => {
     expect(
       connectionConfigFor(fields, { bot_token: '  tok  ', greet: false, team: ' ', stale: 'x' })
     ).toEqual({ bot_token: 'tok', greet: false });
+  });
+});
+
+describe('which platforms need a public address', () => {
+  it('is every platform whose connections receive webhooks, and Teams', () => {
+    expect(needsPublicAddress({ key: 'whatsapp', receivesWebhooks: true })).toBe(true);
+    expect(needsPublicAddress({ key: 'teams', receivesWebhooks: false })).toBe(true);
+  });
+
+  it('is none of the platforms Switch dials out to', () => {
+    expect(needsPublicAddress({ key: 'slack', receivesWebhooks: false })).toBe(false);
+    expect(needsPublicAddress({ key: 'telegram', receivesWebhooks: false })).toBe(false);
   });
 });

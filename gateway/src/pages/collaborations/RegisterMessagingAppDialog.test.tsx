@@ -219,6 +219,28 @@ describe("RegisterMessagingAppDialog", () => {
     );
   });
 
+  it("says a platform that receives webhooks needs a public address, where Switch is at a private one", async () => {
+    // jsdom serves the page from localhost, a private address.
+    api.fetchBridgeTypes.mockResolvedValue([
+      ...TYPES,
+      {
+        key: "whatsapp",
+        config_schema: { type: "object", properties: { access_token: { ...TOKEN, title: "Access Token" } } },
+        channel_creation_supported: false,
+        docs_slug: null,
+        directory_search_supported: false,
+        receives_webhooks: true,
+      },
+    ]);
+    api.fetchInstallablePlatforms.mockResolvedValue(offered([]));
+    renderDialog("whatsapp");
+
+    const note = await screen.findByRole("note");
+    expect(note.textContent).toContain("WhatsApp sends every message to Switch’s own address");
+    expect(note.textContent).toContain("needs a public HTTPS address that WhatsApp can reach");
+    expect(screen.getByRole("button", { name: "WhatsApp setup guide" })).toBeTruthy();
+  });
+
   it("hands over the address a webhook platform delivers to, with a copy button", async () => {
     api.fetchInstallablePlatforms.mockResolvedValue(offered([]));
     api.createBridge.mockResolvedValue({

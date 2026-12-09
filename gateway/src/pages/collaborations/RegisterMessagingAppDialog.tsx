@@ -119,6 +119,7 @@ async function messagingAppTypes() {
     fields: bridgeConfigFields(type.config_schema),
     channelCreationSupported: type.channel_creation_supported,
     directorySearchSupported: type.directory_search_supported ?? true,
+    receivesWebhooks: type.receives_webhooks,
     docsSlug: type.docs_slug ?? null,
   }));
 }
@@ -223,7 +224,7 @@ function ConnectApp({
     types,
     offers,
     // Reached at a private address, Switch is most likely not reachable from the internet either.
-    teamsUnreachable: privateAddress(window.location.origin),
+    serverUnreachable: privateAddress(window.location.origin),
     platformLabel,
     docsUrl,
     icons: bridgeIcons,

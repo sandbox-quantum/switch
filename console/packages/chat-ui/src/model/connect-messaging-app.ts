@@ -1,4 +1,4 @@
-import type { BridgeConfigField } from '../contracts/switch-servers';
+import type { BridgeConfigField, MessagingAppType } from '../contracts/switch-servers';
 
 /** Field names that hold a credential and are typed masked, where the schema
  * gives no `format: "password"` hint. */
@@ -165,6 +165,19 @@ export function privateAddress(url: string): boolean {
     host.endsWith('.local') ||
     PRIVATE_HOST.test(host)
   );
+}
+
+/**
+ * Whether a platform delivers its messages by calling Switch, so it can only
+ * work with a Switch it can reach from the internet: one whose connections
+ * receive webhooks, or Microsoft Teams, which pushes to a listener of its own
+ * rather than to the webhook address the server gives a connection, so its
+ * type does not say so.
+ */
+export function needsPublicAddress(
+  type: Pick<MessagingAppType, 'key' | 'receivesWebhooks'>
+): boolean {
+  return type.receivesWebhooks || type.key === 'teams';
 }
 
 /** The platforms whose own-app setup is walked through step by step. */
