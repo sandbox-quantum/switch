@@ -26,8 +26,11 @@ name: Provider conformance
 #   PROVIDER_ENV_PI                a model provider's key (ANTHROPIC_API_KEY,
 #                                  say) and SWITCH_PI_MODEL (provider/model)
 #   PROVIDER_ENV_DROID             FACTORY_API_KEY, and DROID_MODEL
-#   PROVIDER_ENV_QWEN              DASHSCOPE_API_KEY, or OPENAI_API_KEY with
-#                                  OPENAI_BASE_URL and OPENAI_MODEL
+#   PROVIDER_ENV_QWEN              OPENAI_API_KEY, OPENAI_BASE_URL and
+#                                  OPENAI_MODEL for an OpenAI-compatible
+#                                  endpoint serving a Qwen model (Model
+#                                  Studio, QwenCloud); DASHSCOPE_API_KEY
+#                                  alone does not sign Qwen in
 #   PROVIDER_ENV_CLINE             CLINE_API_KEY (CLINE_PROVIDER and
 #                                  CLINE_MODEL for another provider), and
 #                                  CLINE_TEST_MODEL
