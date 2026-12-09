@@ -83,8 +83,14 @@ describe('a new agent’s permission switches', () => {
     expect([form().supportsAutoMode, form().unreviewedAutoMode]).toEqual([false, null]);
   });
 
-  it('start in auto mode for Copilot, whose auto mode is its own review', async () => {
+  it('offer auto mode for Copilot, its own review, but start asking, as it can let a risky command through', async () => {
     const { form } = await renderForm('copilot');
+    expect([form().autoMode, form().autoApprove]).toEqual([false, false]);
+    expect([form().supportsAutoMode, form().unreviewedAutoMode]).toEqual([true, 'GitHub Copilot']);
+  });
+
+  it('start in auto mode for Goose, whose auto mode is its own review', async () => {
+    const { form } = await renderForm('goose');
     expect([form().autoMode, form().autoApprove, form().supportsAutoMode]).toEqual([
       true,
       false,
@@ -103,7 +109,7 @@ describe('a new agent’s permission switches', () => {
 describe('the auto mode description', () => {
   it('warns for OpenCode that commands then run without review', () => {
     expect(autoModeDescription(['OpenCode'], false)).toBe(
-      'OpenCode has no automatic review: with this on, commands can run without asking.'
+      'With this on, OpenCode can run risky commands without asking you.'
     );
   });
 

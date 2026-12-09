@@ -315,10 +315,10 @@ async def create_agent(
         auto_mode: Auto mode: the provider's own automatic review lets safe
             actions run without asking and still asks a person before risky
             ones. Null for the provider's default: on where the provider has
-            such a review. OpenCode's and Factory Droid's auto modes have none
-            and run commands without asking, so a new agent on either asks its
-            owner before each action; pass true for one only when the person
-            asks for that after being told commands will then run unreviewed.
+            such a review. OpenCode's, Factory Droid's and GitHub Copilot's
+            auto modes can run risky commands without asking, so a new agent on
+            any of them asks its owner before each action; pass true for one
+            only when the person asks for that after being told so.
             Cursor, Pi, Kiro, Cline and DeepSeek Harness have no auto mode, so
             they default to false. False with `auto_approve` also false asks
             for every action.

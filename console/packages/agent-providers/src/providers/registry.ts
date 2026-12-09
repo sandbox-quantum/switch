@@ -137,11 +137,11 @@ export const REVIEWED_AUTO_MODE: ProviderAutoMode = {
 };
 
 /**
- * Auto mode that no review stands behind (OpenCode answers every ask itself;
- * Droid runs commands up to a risk level): offered, but a new agent starts
- * asking its owner.
+ * Auto mode that can run a risky command unasked (OpenCode answers every ask
+ * itself; Droid runs commands up to a risk level; Copilot's review lets some
+ * through): offered, but a new agent starts asking its owner.
  */
-export const UNREVIEWED_AUTO_MODE: ProviderAutoMode = {
+export const OPT_IN_AUTO_MODE: ProviderAutoMode = {
   supportsAutoMode: true,
   newAgentAutoMode: false,
   newAgentAutoApprove: false,
@@ -216,7 +216,7 @@ export const PROVIDER_RUNTIMES: readonly ProviderRuntime[] = [
     unsupportedPlatforms: {},
     // OpenCode's auto mode answers every permission ask itself, as its own
     // `--auto` does: no person and no classifier sees a command first.
-    ...UNREVIEWED_AUTO_MODE,
+    ...OPT_IN_AUTO_MODE,
     createAdapter: ({ binaryPath, logger, skill, serviceSkills }) =>
       createOpencodeRuntimeAdapter({
         binaryPath,
@@ -226,7 +226,10 @@ export const PROVIDER_RUNTIMES: readonly ProviderRuntime[] = [
     checkSignIn: checkOpencodeSignInAnyLine,
   },
   acpProviderRuntime(antigravityAcp, ANTIGRAVITY_SUPPORT),
-  acpProviderRuntime(copilotAcp),
+  // Auto mode is Copilot's Assisted review (`copilotPermissions`). It weighs
+  // what the prompt asked, and let an explicitly asked `rm -rf` of a folder
+  // through in two of three runs, so a new agent starts asking.
+  acpProviderRuntime(copilotAcp, NO_SUPPORT, OPT_IN_AUTO_MODE),
   // Cursor's ACP interface has no auto mode, and asking before every action
   // was judged too much for it.
   acpProviderRuntime(cursorAcp, CURSOR_SUPPORT, {
@@ -259,7 +262,7 @@ export const PROVIDER_RUNTIMES: readonly ProviderRuntime[] = [
   // Auto mode is Droid's medium autonomy level: edits, installs, builds, tests
   // and git pushes run without asking, by the risk Droid gives each command
   // rather than a review of it.
-  acpProviderRuntime(droidAcp, NO_SUPPORT, UNREVIEWED_AUTO_MODE),
+  acpProviderRuntime(droidAcp, NO_SUPPORT, OPT_IN_AUTO_MODE),
   // Its CLI approves every tool or none; nothing reviews a call.
   acpProviderRuntime(clineAcp, NO_SUPPORT, NO_AUTO_MODE),
   acpProviderRuntime(junieAcp),

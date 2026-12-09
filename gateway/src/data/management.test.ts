@@ -152,8 +152,8 @@ describe("each provider's auto mode, as the server serves it", () => {
     expect(where(providerHasAutoMode)).toEqual(["copilot", "goose", "qwen", "mistral-vibe", "junie", "droid"]);
   });
 
-  it("starts a new agent asking where auto mode would run commands unreviewed", () => {
-    expect(where(providerAutoModeUnreviewed)).toEqual(["droid"]);
+  it("starts a new agent asking where auto mode can run a risky command unasked", () => {
+    expect(where(providerAutoModeUnreviewed)).toEqual(["copilot", "droid"]);
   });
 
   it("never starts a new agent of these with bypass on", () => {

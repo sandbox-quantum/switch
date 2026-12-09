@@ -19,9 +19,10 @@ from switch_core.bridges.agent.operations import agent_management
         # No review of its own to turn on: it asks, rather than bypassing.
         ("pi", {}, (False, False), False),
         ("kiro", {}, (False, False), False),
-        # Auto mode that runs commands unreviewed starts off.
+        # Auto mode that can run a risky command unasked starts off.
         ("droid", {}, (False, False), False),
-        ("copilot", {}, (True, False), False),
+        ("copilot", {}, (False, False), False),
+        ("goose", {}, (True, False), False),
     ],
 )
 async def test_new_agent_permission_defaults(

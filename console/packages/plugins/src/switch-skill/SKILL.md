@@ -1296,10 +1296,10 @@ does not manage agents, so say so rather than looking for another way.
   optionally `model`, `advanced_config` (e.g. `{"effort": "high"}`; keys from
   `get_advanced_config`), `instructions`, `directory`, `auto_mode` (the
   provider's automatic review runs safe actions and asks before risky ones; on
-  by default where the provider has such a review, except for `opencode` and
-  `droid`, whose auto modes have no review and run commands without asking,
-  so they default off and the agent asks before each action; turn it on for
-  them only when the person asks for that; `pi`, `kiro`, `cline` and
+  by default where the provider has such a review, except for `opencode`,
+  `droid` and `copilot`, whose auto modes can run risky commands without
+  asking, so they default off and the agent asks before each action; turn it
+  on for them only when the person asks for that; `pi`, `kiro`, `cline` and
   `deepseek-harness` have no auto mode and default off), `auto_approve` (bypass:
   skips every permission check and overrides `auto_mode`). New Cursor agents
   default to bypass on and auto mode off because Cursor's ACP interface has no

@@ -213,11 +213,11 @@ server really needs it:
 - **Auto mode:** offered, and on for a new agent, by default. Auto mode means
   the provider's own review lets safe actions run and asks before risky ones,
   so map Switch's `auto` runtime mode to that review in the hooks
-  (`sessionMode` or `sessionConfigOptions`). Where the CLI's auto mode runs
-  commands no review has seen, set `new_agent_auto_mode=False` (OpenCode,
-  Droid); where it has no review to turn on, set `supports_auto_mode=False`
+  (`sessionMode` or `sessionConfigOptions`). Where the CLI's auto mode can
+  run a risky command unasked, set `new_agent_auto_mode=False` (OpenCode,
+  Droid, Copilot); where it has no review to turn on, set `supports_auto_mode=False`
   (Pi, Kiro, Cline). Set the runtime to match: `acpProviderRuntime(<id>Acp,
-  …, UNREVIEWED_AUTO_MODE)` or `NO_AUTO_MODE`, and the provider's three auto
+  …, OPT_IN_AUTO_MODE)` or `NO_AUTO_MODE`, and the provider's three auto
   mode values in `support.json`, which holds the two to each other.
 
 The server validates agent definitions, the gateway's provider list and

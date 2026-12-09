@@ -153,9 +153,10 @@ class AgentProvider:
 
     new_agent_auto_mode: bool = True
     """Whether a new agent on it starts in auto mode when whoever creates it
-    does not say. False where nothing reviews an action before it runs in
-    auto mode: room text reaches an agent as a prompt, so anyone who can post
-    in its rooms could have commands run on its owner's machine. Such an agent
+    does not say. False where auto mode can run a risky command unasked,
+    because nothing reviews it (OpenCode, Droid) or the review lets one
+    through (Copilot): room text reaches an agent as a prompt, so anyone who
+    can post in its rooms could have commands run on its owner's machine. Such an agent
     starts asking its owner instead, who can still turn auto mode on. Switch
     Console's `newAgentAutoMode` on the provider's runtime is the same, which
     a test holds this to."""
@@ -386,7 +387,10 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
         sign_in_command="copilot login",
         flag=ADDITIONAL_AGENT_PROVIDERS,
         # Auto mode is its Assisted permissions: an LLM review approves what
-        # it judges safe and asks about the rest.
+        # it judges safe and asks about the rest. It weighs what the prompt
+        # asked, and let an explicitly asked `rm -rf` of a folder through in
+        # two of three runs, so a new agent starts asking.
+        new_agent_auto_mode=False,
         connector_type="GitHub Copilot CLI",
         tools=(
             ToolSpec(name="bash", description="Executes shell commands"),

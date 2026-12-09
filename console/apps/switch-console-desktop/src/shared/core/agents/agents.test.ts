@@ -18,9 +18,13 @@ it('starts new agents asking where the provider has no review of its own', () =>
       autoApprove: false,
     });
   }
-  // Auto mode that runs commands no review has seen starts off.
-  expect(newAgentPermissions('droid')).toEqual({ autoMode: false, autoApprove: false });
+  // Auto mode that can run a risky command unasked starts off.
+  for (const provider of ['droid', 'copilot'])
+    expect(newAgentPermissions(provider), provider).toEqual({
+      autoMode: false,
+      autoApprove: false,
+    });
   // Auto mode that is the provider's own review starts on.
-  for (const provider of ['copilot', 'goose', 'qwen', 'junie', 'mistral-vibe'])
+  for (const provider of ['goose', 'qwen', 'junie', 'mistral-vibe'])
     expect(newAgentPermissions(provider), provider).toEqual({ autoMode: true, autoApprove: false });
 });

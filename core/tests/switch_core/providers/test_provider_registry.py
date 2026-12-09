@@ -364,13 +364,12 @@ def test_auto_mode_is_offered_only_where_the_provider_reviews_actions() -> None:
         "claude",
         "codex",
         "antigravity",
-        "copilot",
         "mistral-vibe",
         "goose",
         "qwen",
         "junie",
     }
-    assert unreviewed == {"opencode", "droid", "hermes"}
+    assert unreviewed == {"opencode", "droid", "copilot", "hermes"}
     assert without == {"cursor", "deepseek-harness", "pi", "kiro", "cline"}
     assert {p.id for p in agent_providers() if new_agent_auto_mode(p.id)} == reviewed
 
@@ -402,7 +401,7 @@ def test_only_a_provider_without_auto_mode_starts_new_agents_with_bypass_on() ->
         ("opencode", False),
         ("droid", False),
         ("pi", False),
-        ("copilot", True),
+        ("copilot", False),
     ],
 )
 def test_a_definition_without_auto_mode_takes_the_providers_default(

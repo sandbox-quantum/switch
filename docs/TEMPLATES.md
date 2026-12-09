@@ -386,10 +386,10 @@ controller; `isolated` runs it as a process of its own.
 
 **`auto_mode`**. Auto mode: the provider's own automatic review decides
 which actions need approval, so safe ones run without asking and risky ones
-still ask a person. Default `true`, except for `opencode` and `droid`, whose
-auto modes have no review and run commands without asking, so an agent on
-either defaults to `false` and asks before each action; set `true` for one
-only when that is what its owner wants. `cursor`, `pi`, `kiro`, `cline` and
+still ask a person. Default `true`, except for `opencode`, `droid` and
+`copilot`, whose auto modes can run risky commands without asking, so an agent
+on any of them defaults to `false` and asks before each action; set `true` for
+one only when that is what its owner wants. `cursor`, `pi`, `kiro`, `cline` and
 `deepseek-harness` have no auto mode, so it defaults to `false` for them.
 
 **`auto_approve`**. Bypass: the agent runs every tool without any permission
