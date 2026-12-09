@@ -64,12 +64,14 @@ async def test_a_failed_hand_in_logs_one_warning_with_ids_and_the_error_type_onl
 
     bridge = SimpleNamespace(
         _bridge_type="mattermost",
+        _bridge_display_name="Test workspace",
         _adapter=object.__new__(MattermostAdapter),
         _channel_to_room={"chan-123": ("room-1", "!room:switch.local")},
         _bridge_tenant_id="tenant-1",
         _room_tenant=room_tenant,
         # A message event takes no membership slot (`_inbound_slot`).
         _inbound_slot=lambda _kind: contextlib.nullcontext(),
+        log_scope=lambda _channel_id=None: contextlib.nullcontext(),
     )
     traced = CollaborationCore._traced(bridge, "message", handler)  # type: ignore[arg-type]
 

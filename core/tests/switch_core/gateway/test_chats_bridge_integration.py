@@ -320,6 +320,7 @@ async def _fake_collab_core_full(
     vars(ns).update(
         _bridge_id=bridge.id,
         _bridge_type="fake",
+        _bridge_display_name="Test workspace",
         _adapter=adapter,
         _human_user_ids=set(),
         _not_human_user_ids=set(),

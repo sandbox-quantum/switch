@@ -80,6 +80,7 @@ def _bridge(
 
     core = object.__new__(CollaborationCore)
     core._bridge_type = "slack"  # type: ignore[attr-defined]
+    core._bridge_display_name = "Test workspace"  # type: ignore[attr-defined]
     core._bridge_id = "slack-1"  # type: ignore[attr-defined]
     core._session_factory = _session_factory  # type: ignore[assignment]
     core._external_user_store = SimpleNamespace(get_by_user=_get_by_user)  # type: ignore[assignment]

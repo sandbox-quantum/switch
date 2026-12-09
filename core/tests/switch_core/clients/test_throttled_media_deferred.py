@@ -8,6 +8,7 @@ platform only asked to have later: that one must reach the transport as
 
 from __future__ import annotations
 
+import contextlib
 from types import SimpleNamespace
 from typing import Any
 
@@ -26,7 +27,9 @@ def _consumer(raises: Exception) -> WorkspaceConsumer:
     consumer = object.__new__(WorkspaceConsumer)
     consumer.actor = SimpleNamespace(transport_user_id="@bridge:s")  # type: ignore[assignment]
     consumer._collaboration_core = SimpleNamespace(  # type: ignore[assignment]
-        bridge_type="slack", handle_outbound_media=handle_outbound_media
+        bridge_type="slack",
+        handle_outbound_media=handle_outbound_media,
+        log_scope=contextlib.nullcontext,
     )
     return consumer
 

@@ -44,7 +44,8 @@ import asyncio
 import logging
 import secrets
 from collections import OrderedDict, deque
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import Literal, cast
@@ -94,6 +95,7 @@ from switch_core.db.stores.session_activity_store import (
     ApprovalRequestStore,
 )
 from switch_core.delivery.addressing import AddressingResolver
+from switch_core.logging_context import bind_log_context, log_context
 from switch_core.session_activity.bridge_turns import (
     TurnView,
     status_state,
@@ -111,6 +113,7 @@ from switch_core.sessions.presentation import (
     notification_recipient,
     request_card_recipient,
 )
+from switch_core.tenant_context import tenant_scope
 
 logger = logging.getLogger(__name__)
 
@@ -246,6 +249,7 @@ class AgentSessionActivityPublisher:
         adapter: PlatformAdapter,
         bridge_id: str,
         bridge_type: str,
+        bridge_name: str,
         tenant_id: str,
         listener: AgentSessionActivityListener,
         session_factory: async_sessionmaker[AsyncSession],
@@ -254,6 +258,7 @@ class AgentSessionActivityPublisher:
         self._adapter = adapter
         self._bridge_id = bridge_id
         self._bridge_type = bridge_type
+        self._bridge_name = bridge_name
         self._tenant_id = tenant_id
         self._listener = listener
         self._sessions = session_factory
@@ -420,45 +425,68 @@ class AgentSessionActivityPublisher:
     async def _run(self) -> None:
         while True:
             key, lane = await self._next()
-            try:
-                await self._handle(key)
-            except asyncio.CancelledError:
-                raise
-            except RichContentThrottled as throttled:
-                if lane == _CLOCK:
-                    continue
-                # Routine under load: the cooldown logs the workspace-wide hold.
-                logger.debug(
-                    "%s asked bridge %s to wait %.1fs; retrying %s then.",
-                    self._adapter.platform_name,
-                    self._bridge_id,
-                    throttled.retry_after,
+            with self._publication_scope(key):
+                await self._publish(key, lane)
+
+    @contextmanager
+    def _publication_scope(self, key: _Key) -> Iterator[None]:
+        """The tenant, and the bridge and session every line logged while
+        publishing `key` names; `_target` adds the room and channel."""
+        with (
+            tenant_scope(self._tenant_id),
+            log_context(
+                bridge="collaboration",
+                platform=self._bridge_type,
+                bridge_id=self._bridge_id,
+                bridge_name=self._bridge_name,
+                agent_id=key[1] if len(key) > 2 else None,
+                session_id=key[2] if len(key) > 2 else None,
+                room_id=None,
+                channel_id=None,
+            ),
+        ):
+            yield
+
+    async def _publish(self, key: _Key, lane: int) -> None:
+        try:
+            await self._handle(key)
+        except asyncio.CancelledError:
+            raise
+        except RichContentThrottled as throttled:
+            if lane == _CLOCK:
+                return
+            # Routine under load: the cooldown logs the workspace-wide hold.
+            logger.debug(
+                "%s asked bridge %s to wait %.1fs; retrying %s then.",
+                self._adapter.platform_name,
+                self._bridge_id,
+                throttled.retry_after,
+                key,
+            )
+            self._enqueue_later(key, throttled.retry_after, _SOON)
+        except _ThreadNotMappedYet:
+            self._enqueue_later(key, _THREAD_WAIT_SECONDS, lane)
+        except Exception as error:
+            reason = self._give_up_on(key, error)
+            if reason is not None:
+                logger.error(
+                    "Could not publish %s on bridge %s, and %s; dropping it: %s",
                     key,
-                )
-                self._enqueue_later(key, throttled.retry_after, _SOON)
-            except _ThreadNotMappedYet:
-                self._enqueue_later(key, _THREAD_WAIT_SECONDS, lane)
-            except Exception as error:
-                reason = self._give_up_on(key, error)
-                if reason is not None:
-                    logger.error(
-                        "Could not publish %s on bridge %s, and %s; dropping it: %s",
-                        key,
-                        self._bridge_id,
-                        reason,
-                        error,
-                        exc_info=error,
-                    )
-                    continue
-                # The delivery loop: one key failing must not stop the rest.
-                delay = self._retries.next(key)
-                logger.exception(
-                    "Could not publish %s on bridge %s; trying again in %.0fs.",
-                    key,
                     self._bridge_id,
-                    delay,
+                    reason,
+                    error,
+                    exc_info=error,
                 )
-                self._enqueue_later(key, delay, _SOON)
+                return
+            # The delivery loop: one key failing must not stop the rest.
+            delay = self._retries.next(key)
+            logger.exception(
+                "Could not publish %s on bridge %s; trying again in %.0fs.",
+                key,
+                self._bridge_id,
+                delay,
+            )
+            self._enqueue_later(key, delay, _SOON)
 
     async def _tick_forever(self) -> None:
         while True:
@@ -598,6 +626,8 @@ class AgentSessionActivityPublisher:
         if found is None or found[0].bridge_id != self._bridge_id:
             return None
         room, member = found
+        # Not unbound here: `_run` unbinds it with the rest of the key's scope.
+        bind_log_context(room_id=room_id, channel_id=room.external_channel_id)
         if not room.external_channel_id:
             logger.warning(
                 "Room %s is on bridge %s but has no channel; nothing is published there.",

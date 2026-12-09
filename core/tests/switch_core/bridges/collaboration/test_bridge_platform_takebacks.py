@@ -88,6 +88,8 @@ def _refusing_relay(core: CollaborationCore, error: Exception) -> _RefusingRelay
     relay = _RefusingRelay(error)
     core._adapter = _ArchivingAdapter()  # type: ignore[assignment]
     core._bridge_type = "slack"
+    core._bridge_id = "bridge-1"
+    core._bridge_display_name = "Test workspace"
     core._workspace_consumer_transport_user_id = "@bridge:test"
     core._relay_outbound_message = relay  # type: ignore[method-assign]
 

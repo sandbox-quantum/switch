@@ -45,6 +45,7 @@ def _bridge() -> CollaborationCore:
     bridge._bridge_id = "bridge-1"
     bridge._bridge_tenant_id = BRIDGE_TENANT
     bridge._bridge_type = "slack"
+    bridge._bridge_display_name = "Test workspace"
     bridge._adapter = SlackAdapter.__new__(SlackAdapter)
     bridge._channel_to_room = {}
     bridge._room_to_channel = {}
@@ -110,6 +111,7 @@ async def test_a_failing_inbound_handler_is_counted_and_still_raises(
     assert _points(registry, "switch.bridge.errors") == {
         (
             ("bridge", "collaboration"),
+            ("bridge_name", "Test workspace"),
             ("direction", "inbound"),
             ("kind", "other"),
             ("platform", "slack"),
@@ -139,6 +141,7 @@ def test_a_failing_outbound_relay_is_counted_and_still_raises(registry) -> None:
     assert collected["switch.bridge.errors"] == {
         (
             ("bridge", "collaboration"),
+            ("bridge_name", "Test workspace"),
             ("direction", "outbound"),
             ("kind", "other"),
             ("platform", "slack"),
@@ -178,6 +181,7 @@ def test_a_failing_outbound_relay_says_what_kind_of_error_it_was(
     assert _points(registry, "switch.bridge.errors") == {
         (
             ("bridge", "collaboration"),
+            ("bridge_name", "Test workspace"),
             ("direction", "outbound"),
             ("kind", kind),
             ("platform", "slack"),

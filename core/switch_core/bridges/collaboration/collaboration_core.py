@@ -816,6 +816,7 @@ class CollaborationCore:
                 adapter=adapter,
                 bridge_id=bridge_id,
                 bridge_type=bridge_type,
+                bridge_name=bridge_display_name,
                 tenant_id=bridge_tenant_id,
                 listener=session_activity_listener,
                 session_factory=session_factory,
@@ -857,6 +858,40 @@ class CollaborationCore:
         """The collaboration platform this bridge talks to."""
         return self._bridge_type
 
+    def log_scope(
+        self, channel_id: str | None = None
+    ) -> contextlib.AbstractContextManager[None]:
+        """Name this bridge, and the channel and its room when given, on every
+        line logged inside."""
+        fields: dict[str, str | None] = {}
+        if channel_id:
+            room_ids = self._channel_to_room.get(channel_id)
+            fields = {
+                "channel_id": channel_id,
+                "room_id": room_ids[0] if room_ids else None,
+            }
+        return log_context(
+            bridge="collaboration",
+            platform=self._bridge_type,
+            bridge_id=self._bridge_id,
+            bridge_name=self._bridge_display_name,
+            **fields,
+        )
+
+    @contextlib.asynccontextmanager
+    async def _channel_scope(self, channel_id: str) -> AsyncIterator[None]:
+        """Work on one channel: bound to its room's tenant (the bridge's while
+        it has no room), as `_traced` binds an inbound event, and logged with
+        `log_scope`."""
+        room_ids = self._channel_to_room.get(channel_id)
+        tenant_id = (
+            self._bridge_tenant_id
+            if room_ids is None
+            else await self._room_tenant(room_ids[0])
+        )
+        with tenant_scope(tenant_id), self.log_scope(channel_id):
+            yield
+
     @contextmanager
     def _counted_outbound(self, kind: str) -> Iterator[None]:
         """Count one relay out to the platform, time it, and count its failure.
@@ -892,6 +927,7 @@ class CollaborationCore:
                     {
                         "bridge": "collaboration",
                         "platform": self._bridge_type,
+                        "bridge_name": self._bridge_display_name,
                         "direction": "outbound",
                         "kind": classify_bridge_error(exc, type(self._adapter)),
                     },
@@ -950,11 +986,8 @@ class CollaborationCore:
         async def traced(event: _InboundEventT) -> None:
             event_id = uuid.uuid4().hex[:16]
             with (
-                log_context(
-                    request_id=f"{self._bridge_type}-{event_id}",
-                    bridge="collaboration",
-                    platform=self._bridge_type,
-                ),
+                log_context(request_id=f"{self._bridge_type}-{event_id}"),
+                self.log_scope(event.channel_id),
                 attributed("messaging_app", person=None),
             ):
                 metrics().increment(
@@ -1001,6 +1034,7 @@ class CollaborationCore:
                                 {
                                     "bridge": "collaboration",
                                     "platform": self._bridge_type,
+                                    "bridge_name": self._bridge_display_name,
                                     "direction": "inbound",
                                     "kind": classify_bridge_error(
                                         exc, type(self._adapter)
@@ -1206,30 +1240,33 @@ class CollaborationCore:
         assert isinstance(self._adapter, SupportsReadBack)
         start = max(since - margin, datetime.now(UTC) - BACKLOG_MAX_AGE)
         reading = _READING_BACK.set(True)
-        try:
-            handed = await self._adapter.read_back(start, sorted(self._channel_to_room))
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            logger.warning(
-                "Could not read back what was said in bridge %s's channels since "
-                "%s, while no process listened; anything said then %s",
-                self._bridge_id,
-                start.isoformat(),
-                self._unread(),
-                exc_info=True,
-            )
-            return
-        finally:
-            _READING_BACK.reset(reading)
-        self._read_back_owed = None
-        if handed:
-            logger.info(
-                "Read back %d message(s) said in bridge %s's channels since %s",
-                handed,
-                self._bridge_id,
-                start.isoformat(),
-            )
+        with tenant_scope(self._bridge_tenant_id), self.log_scope():
+            try:
+                handed = await self._adapter.read_back(
+                    start, sorted(self._channel_to_room)
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.warning(
+                    "Could not read back what was said in bridge %s's channels "
+                    "since %s, while no process listened; anything said then %s",
+                    self._bridge_id,
+                    start.isoformat(),
+                    self._unread(),
+                    exc_info=True,
+                )
+                return
+            finally:
+                _READING_BACK.reset(reading)
+            self._read_back_owed = None
+            if handed:
+                logger.info(
+                    "Read back %d message(s) said in bridge %s's channels since %s",
+                    handed,
+                    self._bridge_id,
+                    start.isoformat(),
+                )
 
     async def _until_listening(self, adapter: SupportsReadBack) -> bool:
         """Whether the platform's live events reach the adapter, waiting for
@@ -1498,7 +1535,7 @@ class CollaborationCore:
         `no_tenant` for the same reason the bridge's own task does it: this is
         a task, and a task keeps whatever context created it. The work inside
         binds the bridge's tenant for itself."""
-        with no_tenant():
+        with no_tenant(), self.log_scope():
             await self._run_agent_identities_unbound()
 
     async def _run_agent_identities_unbound(self) -> None:
@@ -1674,7 +1711,7 @@ class CollaborationCore:
     async def _run_channel_type_refresh(self) -> None:
         """Wrapper for the background channel-type refresh; see
         `_run_agent_identities` for why it exists and unbinds the tenant."""
-        with no_tenant():
+        with no_tenant(), self.log_scope():
             try:
                 await self._refresh_channel_types()
             except asyncio.CancelledError:
@@ -1725,7 +1762,7 @@ class CollaborationCore:
     async def _run_connection_notices(self) -> None:
         """Tell every channel of this bridge still owed the connection
         notice; see `_run_agent_identities` for why it unbinds the tenant."""
-        with no_tenant():
+        with no_tenant(), self.log_scope():
             try:
                 async with tenant_session(
                     self._session_factory, self._bridge_tenant_id
@@ -1833,7 +1870,7 @@ class CollaborationCore:
         """Wrapper for the background member sync; see `_run_agent_identities`
         for why it exists and unbinds the tenant. One channel failing does not
         stop the rest."""
-        with no_tenant():
+        with no_tenant(), self.log_scope():
             try:
                 rest: list[str] = []
                 paused = False
@@ -1866,16 +1903,18 @@ class CollaborationCore:
                         # bot's replies are waiting behind.
                         await asyncio.sleep(self.MEMBER_SYNC_PAUSE)
                     paused = True
-                    try:
-                        await self.sync_channel_members(channel_id)
-                    except asyncio.CancelledError:
-                        raise
-                    except Exception:
-                        logger.exception(
-                            "Could not line up %s channel %s's members with its room",
-                            self._bridge_type,
-                            channel_id,
-                        )
+                    async with self._channel_scope(channel_id):
+                        try:
+                            await self.sync_channel_members(channel_id)
+                        except asyncio.CancelledError:
+                            raise
+                        except Exception:
+                            logger.exception(
+                                "Could not line up %s channel %s's members with "
+                                "its room",
+                                self._bridge_type,
+                                channel_id,
+                            )
             except asyncio.CancelledError:
                 logger.info(
                     "%s member sync cancelled before finishing", self._bridge_type
@@ -4191,7 +4230,7 @@ class CollaborationCore:
         task.add_done_callback(self._member_sync_tasks.discard)
 
     async def _run_no_agents_notice(self, room_id: str, channel_id: str) -> None:
-        with no_tenant():
+        with no_tenant(), self.log_scope(channel_id):
             try:
                 await asyncio.sleep(NO_AGENTS_NOTICE_GRACE_SECONDS)
                 async with tenant_session(
@@ -5454,8 +5493,7 @@ class CollaborationCore:
             logger.debug("[BRIDGE-OUT] no channel mapping for room %s", room.room_id)
             return
 
-        room_id, _ = self._channel_to_room[channel_id]
-        with tenant_scope(await self._room_tenant(room_id)):
+        async with self._channel_scope(channel_id):
             async with self._unlinked_if_archived(channel_id):
                 with self._counted_outbound("message"):
                     await self._relay_outbound_message(channel_id, event)
@@ -5850,8 +5888,7 @@ class CollaborationCore:
             logger.debug("[BRIDGE-OUT] no channel mapping for room %s", room.room_id)
             return
 
-        room_id, _ = self._channel_to_room[channel_id]
-        with tenant_scope(await self._room_tenant(room_id)):
+        async with self._channel_scope(channel_id):
             async with self._unlinked_if_archived(channel_id):
                 with self._counted_outbound("media"):
                     await self._relay_outbound_media(room, channel_id, event, client)
@@ -6223,7 +6260,8 @@ class CollaborationCore:
             logger.error("No channel found for room %s", room_id)
             return
 
-        await self._adapter.send_typing(channel_id, agent_name, is_typing)
+        with self.log_scope(channel_id):
+            await self._adapter.send_typing(channel_id, agent_name, is_typing)
 
     # ── Protection sync ──────────────────────────────────────────────────────
 
@@ -6388,6 +6426,7 @@ class CollaborationCore:
             {
                 "bridge": "collaboration",
                 "platform": self._bridge_type,
+                "bridge_name": self._bridge_display_name,
                 "direction": "outbound",
                 "kind": classify_bridge_error(refused, type(self._adapter)),
             },

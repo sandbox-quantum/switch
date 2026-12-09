@@ -302,6 +302,8 @@ async def _tenant(*_args: Any, **_kwargs: Any) -> str:
 def _bridge(adapter: _Recording) -> CollaborationCore:
     core = object.__new__(CollaborationCore)
     core._bridge_type = "slack"  # type: ignore[attr-defined]
+    core._bridge_id = "bridge-1"  # type: ignore[attr-defined]
+    core._bridge_display_name = "Test workspace"  # type: ignore[attr-defined]
     core._adapter = adapter  # type: ignore[assignment]
     core._human_user_ids = set()  # type: ignore[assignment]
     core._workspace_consumer_transport_user_id = "@bridge:switch.local"  # type: ignore[assignment]
