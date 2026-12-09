@@ -116,6 +116,7 @@ export const droidAcp: AcpProviderHooks = {
     env,
   }),
   loginCommand: DROID_LOGIN,
+  selfUpdateOffEnv: { FACTORY_DROID_AUTO_UPDATE_ENABLED: 'false' },
   inheritEnv: [
     'FACTORY_API_KEY',
     'FACTORY_HOME_OVERRIDE',

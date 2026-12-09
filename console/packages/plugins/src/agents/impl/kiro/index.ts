@@ -1,7 +1,18 @@
 import { definePlugin, registerPluginBehavior } from '@switch-console/core/agents/plugins';
 import { icon } from './icon';
 
-const KIRO_INSTALL_COMMAND = 'curl -fsSL https://cli.kiro.dev/install | bash';
+/**
+ * The Kiro CLI release Install puts on a device. `--force` replaces an
+ * installation without asking on a terminal, which an install from Switch does
+ * not have. Update runs the script without a version, which installs the
+ * latest. Kiro's Windows installer takes no version, so Windows installs the
+ * latest.
+ */
+export const KIRO_VERSION = '3.10.0';
+export const KIRO_INSTALL_COMMAND = `curl -fsSL https://cli.kiro.dev/install | bash -s -- --version ${KIRO_VERSION} --force`;
+export const KIRO_UPDATE_COMMAND = 'curl -fsSL https://cli.kiro.dev/install | bash -s -- --force';
+/** The latest release Kiro's own installer and updater read. */
+export const KIRO_MANIFEST_URL = 'https://prod.download.cli.kiro.dev/stable/latest/manifest.json';
 /**
  * Kiro's documented Windows install, `irm 'https://cli.kiro.dev/install.ps1' | iex`
  * (https://kiro.dev/docs/getting-started/installation/), run through `powershell -c` so it
@@ -30,17 +41,21 @@ export const plugin = definePlugin(
     hostDependency: {
       id: 'kiro',
       binaryNames: ['kiro-cli'],
+      versionEnv: { KIRO_NO_AUTO_UPDATE: '1' },
       installCommands: {
         macos: [
           {
             method: 'curl',
             command: KIRO_INSTALL_COMMAND,
+            updateCommand: KIRO_UPDATE_COMMAND,
           },
         ],
         linux: [
           {
             method: 'curl',
             command: KIRO_INSTALL_COMMAND,
+            updateCommand: KIRO_UPDATE_COMMAND,
+            installedAt: ['.local/bin/kiro-cli'],
           },
         ],
         windows: [
@@ -80,7 +95,21 @@ export const plugin = definePlugin(
   { icon }
 );
 
+/** The version in Kiro's release manifest, or null when it names none. */
+export function kiroManifestVersion(manifest: unknown): string | null {
+  const version = (manifest as { version?: unknown } | null)?.version;
+  return typeof version === 'string' && version.trim() ? version.trim() : null;
+}
+
+/** Kiro's latest release, from the manifest its own installer reads. */
+export async function latestKiroVersion(): Promise<string | null> {
+  const response = await fetch(KIRO_MANIFEST_URL, { signal: AbortSignal.timeout(10_000) });
+  if (!response.ok) throw new Error(`Kiro's release manifest answered ${response.status}.`);
+  return kiroManifestVersion(await response.json());
+}
+
 export const provider = registerPluginBehavior(plugin, {
+  hostDependency: { resolveLatestVersion: latestKiroVersion },
   prompt: {
     buildCommand: () => {
       throw new Error('Kiro CLI runs through the ACP session host.');

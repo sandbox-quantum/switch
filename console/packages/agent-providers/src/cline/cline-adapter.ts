@@ -179,6 +179,7 @@ export const clineAcp: AcpProviderHooks = {
   launch: clineLaunch,
   mcpServersAtLaunch: true,
   loginCommand: CLINE_LOGIN,
+  selfUpdateOffEnv: { CLINE_NO_AUTO_UPDATE: '1' },
   inheritEnv: ['CLINE_API_KEY', 'CLINE_DIR', 'CLINE_DATA_DIR', 'CLINE_PROVIDER_SETTINGS_PATH'],
   // Reads the sign-in Cline saved rather than asking the agent: its
   // `initialize` lists every sign-in method whether or not one is in use, and

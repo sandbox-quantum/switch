@@ -353,6 +353,8 @@ export interface DependencyDescriptor {
   commands: string[];
   /** Args passed when probing for a version string. Defaults to ['--version']. */
   versionArgs?: string[];
+  /** Environment the version probe runs with (`HostDependencyDescriptor.versionEnv`). */
+  versionEnv?: Readonly<Record<string, string>>;
   /**
    * Minimum acceptable version (dotted, e.g. '18.0.0'). When set and the probed
    * version is lower, the dependency resolves to `error` (not `available`) with an

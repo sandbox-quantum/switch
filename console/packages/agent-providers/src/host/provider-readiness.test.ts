@@ -23,6 +23,34 @@ describe('a Cursor API key', () => {
   });
 });
 
+describe.skipIf(process.platform === 'win32')('a sign-in check', () => {
+  it('runs the CLI with its own updating turned off', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'readiness-self-update-'));
+    try {
+      // Passes `droid doctor`'s auth check only when the check turned updates off.
+      const droid = join(dir, 'droid');
+      await writeFile(
+        droid,
+        [
+          '#!/bin/sh',
+          'if [ "$FACTORY_DROID_AUTO_UPDATE_ENABLED" = false ]; then status=pass; else status=fail; fi',
+          'printf \'{"results":[{"id":"auth.verify","status":"%s"}]}\\n\' "$status"',
+        ].join('\n')
+      );
+      await chmod(droid, 0o755);
+      const readiness = await checkProviderReadiness({
+        provider: 'droid',
+        binaryPath: droid,
+        cwd: dir,
+        env: { PATH: process.env.PATH ?? '' },
+      });
+      expect(readiness.status).toBe('authenticated');
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('provider authentication', () => {
   it('recognizes signed-out Claude without assuming an installed CLI is ready', () => {
     expect(parseClaudeAuthStatus('{"loggedIn":false}').status).toBe('unauthenticated');

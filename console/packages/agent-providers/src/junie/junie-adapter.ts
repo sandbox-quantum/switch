@@ -273,6 +273,9 @@ export const junieAcp: AcpProviderHooks = {
     env,
   }),
   loginCommand: JUNIE_LOGIN,
+  // The same as `--skip-update-check`: Junie otherwise downloads a newer build
+  // and starts it next time.
+  selfUpdateOffEnv: { JUNIE_SKIP_UPDATE_CHECK: '1' },
   inheritEnv: [
     'JUNIE_API_KEY',
     'JUNIE_HOME',

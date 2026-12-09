@@ -7,6 +7,7 @@ import { sessionSchema } from '@switch-console/shared/session-v1';
 import { z } from 'zod';
 import type { CodexKeyringLogin, HttpMcpServerSpec, ProviderSessionStartInput } from '../adapter';
 import { codexSourceHome, managedCodexSandbox, prepareCodexSessionHome } from '../codex/home';
+import { withSelfUpdateOff } from '../providers/registry';
 import { codexKeyringReaderEnvironment } from './agent-env';
 import { agentHasOwnUser } from './host-permissions';
 import { type HostedCredential, hostedCredentialSchema } from './provider-login';
@@ -248,6 +249,7 @@ export async function prepareSharedConfig(
       };
     }
   }
+  input.env = withSelfUpdateOff(config.start.provider, input.env);
   for (const [name, spec] of Object.entries(vendors)) {
     if (name === 'switch' || name in input.mcpServers)
       throw new Error(`A granted service's MCP server is named ${name}, which is taken.`);

@@ -1347,6 +1347,27 @@ describe('PathProviderLocator', () => {
   });
 });
 
+describe('the version of a CLI that updates itself', () => {
+  let dir: string;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'controller-self-update-'));
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  it('is read with its updating off, so it is the version installed', async () => {
+    // Copilot runs a build it downloaded for itself unless COPILOT_AUTO_UPDATE is false.
+    await writeNodeCli(
+      dir,
+      'copilot',
+      `console.log(process.env.COPILOT_AUTO_UPDATE === 'false' ? '1.0.123' : '1.0.124')`
+    );
+    const located = await new PathProviderLocator(() => dir, join(dir, 'probe-home')).locate(
+      'copilot'
+    );
+    expect(located?.version).toBe('1.0.123');
+  });
+});
+
 describe('a CLI whose version cannot be read', () => {
   let dir: string;
   beforeEach(() => {

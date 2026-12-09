@@ -50,6 +50,7 @@ export const plugin = definePlugin(
         binaryNames: ['dsh'],
         installFlags: DSH_ALLOW_SCRIPTS,
         versionSuffix: `@${DSH_INSTALL_VERSION}`,
+        linuxUserPrefix: true,
         installDocs: 'https://github.com/deepseek-ai/deepseek-harness#run-from-npm',
       })
     ),

@@ -157,7 +157,12 @@ export class PathProviderLocator implements ProviderLocator {
         return { path: candidate, version: null, versionProblem: null };
       return {
         path: candidate,
-        ...(await readVersion(candidate, dependency.versionArgs ?? ['--version'], this.probeHome)),
+        ...(await readVersion(
+          candidate,
+          dependency.versionArgs ?? ['--version'],
+          dependency.versionEnv ?? {},
+          this.probeHome
+        )),
       };
     }
     return null;
@@ -168,6 +173,7 @@ export class PathProviderLocator implements ProviderLocator {
 async function readVersion(
   binary: string,
   args: string[],
+  versionEnv: Readonly<Record<string, string>>,
   home: string
 ): Promise<{ version: string | null; versionProblem: string | null }> {
   try {
@@ -176,6 +182,7 @@ async function readVersion(
       timeout: VERSION_TIMEOUT_MS,
       env: {
         ...process.env,
+        ...versionEnv,
         HOME: home,
         XDG_CONFIG_HOME: join(home, '.config'),
         XDG_DATA_HOME: join(home, '.local', 'share'),

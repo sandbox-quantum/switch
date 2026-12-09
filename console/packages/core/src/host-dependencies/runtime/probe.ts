@@ -164,11 +164,18 @@ export async function runVersionProbe(
   resolvedPath: string | null,
   args: string[],
   ctx: IExecutionContext,
-  timeoutMs: number = VERSION_PROBE_TIMEOUT_MS
+  timeoutMs: number = VERSION_PROBE_TIMEOUT_MS,
+  env?: { vars: Readonly<Record<string, string>>; platform: Platform }
 ): Promise<ProbeResult> {
   const bin = resolvedPath ?? command;
+  // Through `env`, which every POSIX host has, so the same works over SSH.
+  // Windows has no such command, and its probe runs without them.
+  const vars = env && targetPlatform(env.platform) !== 'windows' ? Object.entries(env.vars) : [];
+  const [file, argv] = vars.length
+    ? ['env', [...vars.map(([name, value]) => `${name}=${value}`), bin, ...args]]
+    : [bin, args];
   try {
-    const { stdout, stderr } = await ctx.exec(bin, args, { timeout: timeoutMs });
+    const { stdout, stderr } = await ctx.exec(file, argv, { timeout: timeoutMs });
     return { command, path: resolvedPath, stdout, stderr, exitCode: 0, timedOut: false };
   } catch (err: unknown) {
     if (isTransportFailure(err)) throw err;

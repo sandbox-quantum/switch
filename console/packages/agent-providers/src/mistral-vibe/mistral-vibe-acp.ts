@@ -78,6 +78,9 @@ export const mistralVibeAcp: AcpProviderHooks = {
   }),
   loginCommand: MISTRAL_VIBE_LOGIN,
   // Where Vibe keeps its `.env` key, its config and the sessions it resumes.
+  // Vibe's `enable_update_checks` and `enable_auto_update`, through its
+  // `VIBE_` settings variables.
+  selfUpdateOffEnv: { VIBE_ENABLE_UPDATE_CHECKS: 'false', VIBE_ENABLE_AUTO_UPDATE: 'false' },
   inheritEnv: ['VIBE_HOME'],
   // `authMethods` offers browser sign-in whether or not a key is saved, and
   // `authenticate` would open the browser. `_auth/status` is Vibe's read-only

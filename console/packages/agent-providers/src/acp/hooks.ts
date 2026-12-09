@@ -165,6 +165,12 @@ export interface AcpProviderHooks {
    * common vendor keys are already passed through for every provider.
    */
   inheritEnv?: readonly string[];
+  /**
+   * What turns the CLI's own updating off, set on every session the host
+   * starts (the runtime's `selfUpdateOffEnv`). Omit for a CLI that never
+   * updates itself.
+   */
+  selfUpdateOffEnv?: Readonly<Record<string, string>>;
   /** The platforms the agent cannot run on, each with the reason a person is told. */
   unsupportedPlatforms?: Partial<Record<NodeJS.Platform, string>>;
   /**
