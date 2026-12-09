@@ -162,6 +162,10 @@ export const cursorAcp: AcpProviderHooks = {
   },
   launch: ({ binaryPath, env }) => ({ command: binaryPath, args: ['acp'], env }),
   loginCommand: CURSOR_LOGIN,
+  // Grok Build's `grok` signs in by device code without a terminal; Cursor's
+  // `agent login` already prints its page and waits.
+  deviceLoginCommandFor: (binaryPath) =>
+    /^grok(\.exe)?$/i.test(win32.basename(binaryPath)) ? 'grok login --device-code' : undefined,
   checkSignIn: async ({ binaryPath, cwd, env }) => {
     // `about` and `status` answer "Not logged in" whatever API key they run
     // with, so a key cannot be checked without spending a request: it is taken

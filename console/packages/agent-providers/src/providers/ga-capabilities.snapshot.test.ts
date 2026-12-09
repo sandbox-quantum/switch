@@ -19,11 +19,19 @@ const connected = (provider: string, kind: string, credential = 'given-credentia
 });
 
 describe('the GA five, as before provider capabilities became data', () => {
-  it('takes a login handed to an agent host for exactly the GA five', () => {
+  it('takes a login handed to an agent host for the GA five, and the providers opted in since', () => {
     const taken = providerRuntimeIds().filter(
       (provider) => hostedCredentialSchema.safeParse(connected(provider, 'api-key')).success
     );
-    expect(taken.sort()).toEqual(['antigravity', 'claude', 'codex', 'cursor', 'opencode']);
+    // Flagged providers that take a key since (the key form, Give login).
+    const optedIn = ['droid', 'goose', 'junie', 'mistral-vibe', 'pi', 'qwen'];
+    expect(taken.filter((provider) => !optedIn.includes(provider)).sort()).toEqual([
+      'antigravity',
+      'claude',
+      'codex',
+      'cursor',
+      'opencode',
+    ]);
   });
 
   it('takes the same four kinds of login, and Vertex AI only for Claude and Antigravity', () => {

@@ -101,11 +101,15 @@ export function linesOf(text: string): string[] {
 /** A device code as Codex and OpenCode show one to type on its page: `ABCD-12345`. */
 const DEVICE_CODE = /\b[A-Z0-9]{4,}-[A-Z0-9]{4,}\b/;
 
-/** The one-time code a device sign-in prints to type on its page, or null. */
+/**
+ * The one-time code a device sign-in prints to type on its page, or null.
+ * Read beside a link as well as on a line of its own (Copilot's "visit <link>
+ * and enter code ABCD-1234"), but never from inside one, whose query can
+ * carry it or something like it.
+ */
 export function deviceCodeIn(lines: readonly string[]): string | null {
   for (const line of lines) {
-    if (/https?:\/\//.test(line)) continue;
-    const match = DEVICE_CODE.exec(line);
+    const match = DEVICE_CODE.exec(line.replace(URL_PATTERN, ' '));
     if (match) return match[0];
   }
   return null;

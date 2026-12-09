@@ -307,6 +307,7 @@ export const clineAcp: AcpProviderHooks = {
   launch: clineLaunch,
   mcpServersAtLaunch: true,
   loginCommand: CLINE_LOGIN,
+  terminalLogin: true,
   selfUpdateOffEnv: { CLINE_NO_AUTO_UPDATE: '1' },
   // With `CLINE_API_KEY` set, `CLINE_PROVIDER` and `CLINE_MODEL` pick the
   // provider and default model Cline's ACP mode uses (Bedrock, say, which

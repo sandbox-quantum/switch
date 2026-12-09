@@ -146,6 +146,7 @@ export const qwenAcp: AcpProviderHooks = {
   },
   launch: ({ binaryPath, env }) => ({ command: binaryPath, args: ['--acp'], env }),
   loginCommand: QWEN_LOGIN,
+  terminalLogin: true,
   // Qwen reads its provider settings from QWEN_HOME (default ~/.qwen), and
   // its built-in providers each read their own key. The OpenAI, Anthropic,
   // Gemini, DashScope and Coding Plan keys are passed through already.

@@ -220,6 +220,16 @@ export {
   vertexLoginCredential,
   vertexLoginSchema,
 } from './vertex-login';
+export {
+  MODEL_PROVIDERS,
+  type ModelKeyLogin,
+  modelKeyLoginCredential,
+  modelKeyRefusal,
+  type ModelKeySupport,
+  type ModelProvider,
+  modelProviderLabel,
+  parseModelKeyLogin,
+} from './model-key-login';
 export { cliToolsBase, readCliToolStatuses } from './host/cli-binaries';
 export {
   SessionHostFailedError,
@@ -239,7 +249,12 @@ export { codexSourceHome, prepareCodexSessionHome } from './codex/home';
 export { readSharedCredentials, sharedConfigSchema } from './host/shared-config';
 export type { SharedHostConfig } from './host/shared-config';
 
-export { loginCommandOf, providerReadinessSchema, worthTrying } from './readiness';
+export {
+  consoleLoginCommandOf,
+  loginCommandOf,
+  providerReadinessSchema,
+  worthTrying,
+} from './readiness';
 export { isSafeId, safeId } from './safe-id';
 export {
   cliConversationListSchema,
@@ -277,6 +292,7 @@ export type { ProviderRuntime, ProviderRuntimeOptions } from './providers/regist
 export {
   supportWire,
   GIVEN_LOGIN_KINDS,
+  GIVEN_LOGIN_VARIABLES,
   type GivenLoginKind,
   type ProviderBox,
   type ProviderSupport,

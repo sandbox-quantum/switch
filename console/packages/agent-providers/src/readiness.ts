@@ -55,6 +55,27 @@ export function loginCommandOf(
   return provider.loginCommandFor?.(binaryPath) ?? provider.loginCommand;
 }
 
+/**
+ * The sign-in command Console runs for the executable at `binaryPath`, with
+ * no terminal: the provider's device flow where it has one, else its
+ * sign-in command (`loginCommandOf`).
+ */
+export function consoleLoginCommandOf(
+  provider: {
+    loginCommand: string;
+    loginCommandFor?(binaryPath: string): string;
+    deviceLoginCommand?: string;
+    deviceLoginCommandFor?(binaryPath: string): string | undefined;
+  },
+  binaryPath: string
+): string {
+  return (
+    provider.deviceLoginCommandFor?.(binaryPath) ??
+    provider.deviceLoginCommand ??
+    loginCommandOf(provider, binaryPath)
+  );
+}
+
 export function signInWith(loginCommand: string): string {
   return `Run ${loginCommand} on this device to sign in.`;
 }

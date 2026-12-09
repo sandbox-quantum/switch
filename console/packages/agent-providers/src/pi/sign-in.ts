@@ -6,6 +6,13 @@ import {
   type SignInCheckInput,
 } from '../readiness';
 
+/**
+ * The model a Pi session starts on when its agent names none, as Pi names
+ * models (`<provider>/<model>`): the one a login given to the machine names
+ * (`PI_SUPPORT`). Pi reads no variable for it, so its adapter selects it.
+ */
+export const PI_LOGIN_MODEL = 'SWITCH_PI_LOGIN_MODEL';
+
 /** Pi has no sign-in command of its own: `/login` is a command inside its interactive mode. */
 export const PI_LOGIN = 'pi';
 

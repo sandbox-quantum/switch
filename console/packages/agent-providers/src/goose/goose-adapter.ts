@@ -86,6 +86,7 @@ export const gooseAcp: AcpProviderHooks = {
   },
   launch: ({ binaryPath, env }) => ({ command: binaryPath, args: ['acp'], env }),
   loginCommand: GOOSE_LOGIN,
+  terminalLogin: true,
   inheritEnv: ['GOOSE_PROVIDER', 'GOOSE_MODEL', 'GOOSE_DISABLE_KEYRING'],
   // `goose info -v` and the provider's key, where this check can read it
   // (`checkGooseSignIn`); a key is tried when a login is given or rechecked.

@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 import { createInterface } from 'node:readline';
 import {
-  loginCommandOf,
+  consoleLoginCommandOf,
   opencodeV1DatabaseEnv,
   providerRuntime,
 } from '@switch-console/agent-providers';
@@ -28,9 +28,10 @@ class ProviderLoginRunner {
   start(providerId: string): { attemptId: string } {
     requireProvider(providerId);
     // The command for the CLI found here: an older runtime of a provider can
-    // sign in with a command of its own.
+    // sign in with a command of its own, and one whose sign-in is a terminal
+    // app is run by its device flow, where it has one.
     const dependency = localDependencyManager.get(providerId);
-    const loginCommand = loginCommandOf(providerRuntime(providerId), dependency?.path ?? '');
+    const loginCommand = consoleLoginCommandOf(providerRuntime(providerId), dependency?.path ?? '');
     // Only OpenCode 1 is given a database of its own; OpenCode 2 reads the shared one.
     const opencode1 =
       providerId === 'opencode' && !(Number.parseInt(dependency?.version ?? '', 10) >= 2);

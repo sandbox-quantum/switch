@@ -52,6 +52,7 @@ export const copilotAcp: AcpProviderHooks = {
   },
   launch: ({ binaryPath, env }) => ({ command: binaryPath, args: ['--acp', '--stdio'], env }),
   loginCommand: COPILOT_LOGIN,
+  deviceLoginCommand: `${COPILOT_LOGIN} --device-code`,
   // The variables `copilot help environment` lists for signing in and for a
   // custom model provider, and GH_HOST, the GitHub host Copilot signs in to
   // when COPILOT_GH_HOST names none. GH_TOKEN and GITHUB_TOKEN, which Copilot

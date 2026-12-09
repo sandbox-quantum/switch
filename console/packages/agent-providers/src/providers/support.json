@@ -13,7 +13,8 @@
     "local_sign_in": false,
     "supports_auto_mode": true,
     "new_agent_auto_mode": true,
-    "new_agent_auto_approve": false
+    "new_agent_auto_approve": false,
+    "model_key": null
   },
   "codex": {
     "login_kinds": ["api-key", "auth-json"],
@@ -29,7 +30,8 @@
     "local_sign_in": true,
     "supports_auto_mode": true,
     "new_agent_auto_mode": true,
-    "new_agent_auto_approve": false
+    "new_agent_auto_approve": false,
+    "model_key": null
   },
   "opencode": {
     "login_kinds": ["api-key", "auth-json"],
@@ -45,7 +47,8 @@
     "local_sign_in": true,
     "supports_auto_mode": true,
     "new_agent_auto_mode": false,
-    "new_agent_auto_approve": false
+    "new_agent_auto_approve": false,
+    "model_key": null
   },
   "antigravity": {
     "login_kinds": ["auth-json", "vertex"],
@@ -61,7 +64,8 @@
     "local_sign_in": true,
     "supports_auto_mode": true,
     "new_agent_auto_mode": true,
-    "new_agent_auto_approve": false
+    "new_agent_auto_approve": false,
+    "model_key": null
   },
   "cursor": {
     "login_kinds": ["api-key"],
@@ -77,7 +81,8 @@
     "local_sign_in": false,
     "supports_auto_mode": false,
     "new_agent_auto_mode": true,
-    "new_agent_auto_approve": true
+    "new_agent_auto_approve": true,
+    "model_key": null
   },
   "deepseek-harness": {
     "login_kinds": [],
@@ -86,16 +91,22 @@
     "local_sign_in": false,
     "supports_auto_mode": false,
     "new_agent_auto_mode": true,
-    "new_agent_auto_approve": false
+    "new_agent_auto_approve": false,
+    "model_key": null
   },
   "pi": {
-    "login_kinds": [],
+    "login_kinds": ["model-key"],
     "browser_sign_in": null,
     "cloud": null,
     "local_sign_in": false,
     "supports_auto_mode": false,
     "new_agent_auto_mode": true,
-    "new_agent_auto_approve": false
+    "new_agent_auto_approve": false,
+    "model_key": {
+      "providers": ["anthropic", "openai", "google", "openrouter", "amazon-bedrock"],
+      "model": "optional",
+      "base_url": false
+    }
   },
   "copilot": {
     "login_kinds": [],
@@ -104,7 +115,8 @@
     "local_sign_in": false,
     "supports_auto_mode": true,
     "new_agent_auto_mode": false,
-    "new_agent_auto_approve": false
+    "new_agent_auto_approve": false,
+    "model_key": null
   },
   "kiro": {
     "login_kinds": [],
@@ -113,43 +125,56 @@
     "local_sign_in": false,
     "supports_auto_mode": false,
     "new_agent_auto_mode": true,
-    "new_agent_auto_approve": false
+    "new_agent_auto_approve": false,
+    "model_key": null
   },
   "mistral-vibe": {
-    "login_kinds": [],
+    "login_kinds": ["api-key"],
     "browser_sign_in": null,
     "cloud": null,
     "local_sign_in": false,
     "supports_auto_mode": true,
     "new_agent_auto_mode": true,
-    "new_agent_auto_approve": false
+    "new_agent_auto_approve": false,
+    "model_key": null
   },
   "goose": {
-    "login_kinds": [],
+    "login_kinds": ["model-key"],
     "browser_sign_in": null,
     "cloud": null,
     "local_sign_in": false,
     "supports_auto_mode": true,
     "new_agent_auto_mode": true,
-    "new_agent_auto_approve": false
+    "new_agent_auto_approve": false,
+    "model_key": {
+      "providers": ["anthropic", "openai", "google", "openrouter", "amazon-bedrock"],
+      "model": "required",
+      "base_url": true
+    }
   },
   "qwen": {
-    "login_kinds": [],
+    "login_kinds": ["model-key"],
     "browser_sign_in": null,
     "cloud": null,
     "local_sign_in": false,
     "supports_auto_mode": true,
     "new_agent_auto_mode": true,
-    "new_agent_auto_approve": false
+    "new_agent_auto_approve": false,
+    "model_key": {
+      "providers": ["openai", "anthropic"],
+      "model": "optional",
+      "base_url": true
+    }
   },
   "droid": {
-    "login_kinds": [],
+    "login_kinds": ["api-key"],
     "browser_sign_in": null,
     "cloud": null,
     "local_sign_in": false,
     "supports_auto_mode": true,
     "new_agent_auto_mode": false,
-    "new_agent_auto_approve": false
+    "new_agent_auto_approve": false,
+    "model_key": null
   },
   "cline": {
     "login_kinds": [],
@@ -158,16 +183,22 @@
     "local_sign_in": false,
     "supports_auto_mode": false,
     "new_agent_auto_mode": true,
-    "new_agent_auto_approve": false
+    "new_agent_auto_approve": false,
+    "model_key": null
   },
   "junie": {
-    "login_kinds": [],
+    "login_kinds": ["api-key", "model-key"],
     "browser_sign_in": null,
     "cloud": null,
     "local_sign_in": false,
     "supports_auto_mode": true,
     "new_agent_auto_mode": true,
-    "new_agent_auto_approve": false
+    "new_agent_auto_approve": false,
+    "model_key": {
+      "providers": ["anthropic", "openai", "google", "openrouter"],
+      "model": "optional",
+      "base_url": false
+    }
   },
   "hermes": {
     "login_kinds": [],
@@ -176,6 +207,7 @@
     "local_sign_in": false,
     "supports_auto_mode": false,
     "new_agent_auto_mode": true,
-    "new_agent_auto_approve": false
+    "new_agent_auto_approve": false,
+    "model_key": null
   }
 }

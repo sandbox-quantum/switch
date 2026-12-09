@@ -138,6 +138,45 @@ describe('a sign-in drawn in a terminal', () => {
   });
 });
 
+describe('a device sign-in run without a terminal', () => {
+  // Each as the CLI wrote it with stdin and stdout piped, the code replaced.
+  it("reads Copilot's `copilot login --device-code` (1.0.124): the code beside its page", () => {
+    const lines = linesOf(
+      'To authenticate, visit https://github.com/login/device and enter code ABCD-1234\n' +
+        'Waiting for authorization...\n'
+    );
+    expect(linksIn(lines)).toEqual(['https://github.com/login/device']);
+    expect(deviceCodeIn(lines)).toBe('ABCD-1234');
+    expect(asksForCode(lines)).toBe(false);
+  });
+
+  it("reads Kiro's `kiro-cli login --use-device-flow` (3.10.0) through its spinner", () => {
+    const raw =
+      '\nConfirm the following code in the browser\nCode: WXYZ-ABCD\n\n' +
+      'Open this URL: https://view.awsapps.com/start/#/device?user_code=WXYZ-ABCD\n' +
+      '\x1b[?25l\u25b0\u25b1\u25b1\u25b1\u25b1\u25b1\u25b1 Logging in...\u25b0\u25b0\u25b1\u25b1\u25b1\u25b1\u25b1 Logging in...';
+    const lines = linesOf(terminalText(raw));
+    expect(linksIn(lines)).toEqual(['https://view.awsapps.com/start/#/device?user_code=WXYZ-ABCD']);
+    expect(deviceCodeIn(lines)).toBe('WXYZ-ABCD');
+    expect(asksForCode(lines)).toBe(false);
+  });
+
+  it("reads Grok Build's `grok login --device-code` (1.0.106)", () => {
+    const lines = linesOf(
+      'https://accounts.x.ai/oauth2/device?user_code=QRST-UVWX\n' +
+        'Confirm this code in your browser:\nQRST-UVWX\nWaiting for authorization...\n'
+    );
+    expect(linksIn(lines)).toEqual(['https://accounts.x.ai/oauth2/device?user_code=QRST-UVWX']);
+    expect(deviceCodeIn(lines)).toBe('QRST-UVWX');
+  });
+
+  it('never reads a code out of a link alone', () => {
+    expect(
+      deviceCodeIn(['Open https://example.com/device?user_code=ABCD-EFGH to continue'])
+    ).toBeNull();
+  });
+});
+
 describe('callsBackHere', () => {
   it('spots an authorize link that calls back to this computer', () => {
     expect(

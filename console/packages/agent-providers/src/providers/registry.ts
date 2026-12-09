@@ -28,9 +28,15 @@ import {
   CLAUDE_SUPPORT,
   CODEX_SUPPORT,
   CURSOR_SUPPORT,
+  DROID_SUPPORT,
+  GOOSE_SUPPORT,
+  JUNIE_SUPPORT,
+  MISTRAL_VIBE_SUPPORT,
   NO_SUPPORT,
   OPENCODE_SUPPORT,
+  PI_SUPPORT,
   type ProviderSupport,
+  QWEN_SUPPORT,
 } from './support';
 
 export interface ProviderRuntimeOptions {
@@ -66,6 +72,20 @@ export interface ProviderRuntime extends ProviderSupport {
    * `loginCommand` for every one. Read it through `loginCommandOf`.
    */
   loginCommandFor?(binaryPath: string): string;
+  /**
+   * A sign-in Console can run with no terminal where `loginCommand` cannot:
+   * a device flow, which prints a page and a code and exits once the person
+   * signed in. Read it through `consoleLoginCommandOf`.
+   */
+  deviceLoginCommand?: string;
+  /** `deviceLoginCommand` for the executable at `binaryPath`, where it depends on which one it is. */
+  deviceLoginCommandFor?(binaryPath: string): string | undefined;
+  /**
+   * Whether `loginCommand` is a terminal app that cannot run without a
+   * terminal: Console then runs `deviceLoginCommand` instead, or offers the
+   * key form where there is none.
+   */
+  terminalLogin: boolean;
   /**
    * Environment variables the CLI reads (credentials, endpoints) that a
    * session host passes through from the machine's environment.
@@ -167,6 +187,9 @@ export function acpProviderRuntime(
     id: hooks.provider,
     loginCommand: hooks.loginCommand,
     ...(hooks.loginCommandFor ? { loginCommandFor: hooks.loginCommandFor } : {}),
+    ...(hooks.deviceLoginCommand ? { deviceLoginCommand: hooks.deviceLoginCommand } : {}),
+    ...(hooks.deviceLoginCommandFor ? { deviceLoginCommandFor: hooks.deviceLoginCommandFor } : {}),
+    terminalLogin: hooks.terminalLogin ?? false,
     inheritEnv: hooks.inheritEnv ?? [],
     selfUpdateOffEnv: hooks.selfUpdateOffEnv ?? {},
     unsupportedPlatforms: hooks.unsupportedPlatforms ?? {},
@@ -187,6 +210,7 @@ export const PROVIDER_RUNTIMES: readonly ProviderRuntime[] = [
     ...CLAUDE_SUPPORT,
     id: 'claude',
     loginCommand: CLAUDE_LOGIN,
+    terminalLogin: false,
     inheritEnv: [],
     selfUpdateOffEnv: {},
     unsupportedPlatforms: {},
@@ -200,6 +224,7 @@ export const PROVIDER_RUNTIMES: readonly ProviderRuntime[] = [
     ...CODEX_SUPPORT,
     id: 'codex',
     loginCommand: CODEX_LOGIN,
+    terminalLogin: false,
     inheritEnv: [],
     selfUpdateOffEnv: {},
     unsupportedPlatforms: {},
@@ -212,6 +237,7 @@ export const PROVIDER_RUNTIMES: readonly ProviderRuntime[] = [
     ...OPENCODE_SUPPORT,
     id: 'opencode',
     loginCommand: OPENCODE_LOGIN,
+    terminalLogin: false,
     inheritEnv: [],
     selfUpdateOffEnv: {},
     unsupportedPlatforms: {},
@@ -243,11 +269,13 @@ export const PROVIDER_RUNTIMES: readonly ProviderRuntime[] = [
   acpProviderRuntime(deepseekHarnessAcp, NO_SUPPORT, NO_AUTO_MODE),
   // Kiro trusts tools by list or not at all; nothing reviews a call.
   acpProviderRuntime(kiroAcp, NO_SUPPORT, NO_AUTO_MODE),
-  acpProviderRuntime(mistralVibeAcp),
+  acpProviderRuntime(mistralVibeAcp, MISTRAL_VIBE_SUPPORT),
   {
-    ...NO_SUPPORT,
+    ...PI_SUPPORT,
     id: 'pi',
     loginCommand: PI_LOGIN,
+    // A bare `pi` is its interactive mode, where `/login` signs in.
+    terminalLogin: true,
     inheritEnv: PI_INHERIT_ENV,
     // Pi never updates itself; this stops its startup check for a newer release.
     selfUpdateOffEnv: { PI_SKIP_VERSION_CHECK: '1' },
@@ -258,15 +286,15 @@ export const PROVIDER_RUNTIMES: readonly ProviderRuntime[] = [
       createPiAdapter({ binaryPath, ...(logger ? { logger } : {}) }),
     checkSignIn: checkPiSignIn,
   },
-  acpProviderRuntime(gooseAcp),
-  acpProviderRuntime(qwenAcp),
+  acpProviderRuntime(gooseAcp, GOOSE_SUPPORT),
+  acpProviderRuntime(qwenAcp, QWEN_SUPPORT),
   // Auto mode is Droid's medium autonomy level: edits, installs, builds, tests
   // and git pushes run without asking, by the risk Droid gives each command
   // rather than a review of it.
-  acpProviderRuntime(droidAcp, NO_SUPPORT, OPT_IN_AUTO_MODE),
+  acpProviderRuntime(droidAcp, DROID_SUPPORT, OPT_IN_AUTO_MODE),
   // Its CLI approves every tool or none; nothing reviews a call.
   acpProviderRuntime(clineAcp, NO_SUPPORT, NO_AUTO_MODE),
-  acpProviderRuntime(junieAcp),
+  acpProviderRuntime(junieAcp, JUNIE_SUPPORT),
   // Hermes asks before edits and before the commands its own patterns flag
   // (its `approvals.mode` may have a reviewer judge those), and runs any other
   // command unasked in every mode. No ACP mode changes that, so auto mode has

@@ -104,6 +104,7 @@ export const mistralVibeAcp: AcpProviderHooks = {
     ),
   }),
   loginCommand: MISTRAL_VIBE_LOGIN,
+  terminalLogin: true,
   // Where Vibe keeps its `.env` key, its config and the sessions it resumes.
   // Vibe's `enable_update_checks` and `enable_auto_update`, through its
   // `VIBE_` settings variables.

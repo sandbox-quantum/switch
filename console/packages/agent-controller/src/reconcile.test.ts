@@ -143,6 +143,46 @@ describe('reconcile', () => {
     });
   });
 
+  it("gives an agent a key given from Console's key form in the variables its CLI reads", async () => {
+    givenLogin = {
+      status: 'connected',
+      provider: 'droid',
+      revision: '3',
+      kind: 'api-key',
+      credential: 'factory-key-placeholder',
+    };
+    await reconcile(assignment(agent({}, { provider: 'droid' })), deps());
+    expect(runtime.launches()[0]!.template.start.input.env).toMatchObject({
+      FACTORY_API_KEY: 'factory-key-placeholder',
+    });
+  });
+
+  it('gives an agent a model provider key as its provider, model and key', async () => {
+    givenLogin = {
+      status: 'connected',
+      provider: 'goose',
+      revision: '4',
+      kind: 'model-key',
+      credential: JSON.stringify({
+        v: 1,
+        provider: 'amazon-bedrock',
+        key: 'bedrock-key-placeholder',
+        model: 'eu.anthropic.claude-sonnet-5',
+        region: 'eu-central-1',
+      }),
+    };
+    await reconcile(assignment(agent({}, { provider: 'goose' })), deps());
+    const [launch] = runtime.launches();
+    expect(launch!.options.isolation).toBe('isolated');
+    expect(launch!.template.start.input.env).toMatchObject({
+      GOOSE_PROVIDER: 'aws_bedrock',
+      GOOSE_MODEL: 'eu.anthropic.claude-sonnet-5',
+      GOOSE_DISABLE_KEYRING: '1',
+      AWS_BEARER_TOKEN_BEDROCK: 'bedrock-key-placeholder',
+      AWS_REGION: 'eu-central-1',
+    });
+  });
+
   it('does nothing more once the revision is applied and running', async () => {
     await reconcile(assignment(agent()), deps());
     runtime.calls.length = 0;

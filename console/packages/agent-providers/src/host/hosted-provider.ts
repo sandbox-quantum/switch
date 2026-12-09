@@ -4,6 +4,7 @@ import { lstat, open, readdir, readFile, rm, rmdir } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { AGY_LOGIN, isLegacyAntigravityRuntime } from '../antigravity/runtime';
 import { refreshCodexAuthentication } from '../codex/home';
+import { providerRuntime } from '../providers/registry';
 import {
   parseVertexLogin,
   signsInThroughVertex,
@@ -56,6 +57,14 @@ export function applyHostedProvider(
     return;
   }
   if (credential.kind === 'auth-json') return;
+  // A model provider's key, and maybe its model and endpoint: the variables
+  // the provider's CLI reads them from (its runtime's `loginEnvironment`).
+  if (credential.kind === 'model-key') {
+    const environment = providerRuntime(credential.provider).loginEnvironment;
+    if (!environment) throw new Error(`Switch gives ${credential.provider} no model provider key.`);
+    Object.assign(env, environment(root, credential));
+    return;
+  }
   if (!/^[\x21-\x7e]+$/.test(credential.credential))
     throw new Error('Provider credential format is invalid.');
   // An OpenCode Go key goes in OpenCode's own login file (`materializeHostedProvider`).
@@ -70,8 +79,15 @@ export function applyHostedProvider(
         : credential.provider === 'cursor'
           ? 'CURSOR_API_KEY'
           : null;
-  if (!variable) throw new Error('This provider requires its native authentication file.');
-  env[variable] = credential.credential;
+  if (variable) {
+    env[variable] = credential.credential;
+    return;
+  }
+  // Any other provider's key goes where its runtime's `loginEnvironment` says.
+  const environment = providerRuntime(credential.provider).loginEnvironment;
+  if (!environment || credential.kind !== 'api-key')
+    throw new Error('This provider requires its native authentication file.');
+  Object.assign(env, environment(root, credential));
 }
 
 async function writeAuthentication(root: string, relative: string, content: string): Promise<void> {
