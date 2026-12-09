@@ -1168,7 +1168,7 @@ async def wake_controller_machine(
     session: AsyncSession,
     controller_id: str,
     now: datetime,
-    trigger: Literal["message", "agent_placed", "returned"],
+    trigger: Literal["message", "agent_placed", "returned", "provider_setup"],
 ) -> CloudMachine | None:
     """The cloud machine running `controller_id`, started again if it was put
     to sleep when idle, and kept awake otherwise. A machine its owner stopped

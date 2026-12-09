@@ -35,6 +35,7 @@ export function device(id: string, extra: Partial<WorkspaceDevice> = {}): Worksp
     can_edit: true,
     can_recheck: true,
     can_remove: true,
+    cloud_rest: null,
     ...extra,
   };
 }

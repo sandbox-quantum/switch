@@ -69,6 +69,7 @@ from switch_core.telemetry.buddies import (
     buddies_by_client,
     find_buddy,
 )
+from switch_core.telemetry.catalogue import EmittedValue
 from switch_core.telemetry.milestones import reach
 from switch_core.telemetry.origins import (
     AgentOrigin,
@@ -84,6 +85,7 @@ from switch_core.telemetry.snapshot import (
     normalise_known_agent_type,
     normalise_platform,
 )
+from switch_core.tenant_context import tenant_scope
 from switch_core.transport.observer import ParticipantMessage
 
 logger = logging.getLogger(__name__)
@@ -442,6 +444,19 @@ class MessageTelemetry:
             # was never reported, and leaving it counted is what says so.
             self._in_hand -= 1
 
+    def _emit_in(
+        self,
+        tenant_id: str,
+        event: str,
+        attribution: Attribution,
+        **properties: EmittedValue,
+    ) -> None:
+        """`emit_as` with `tenant_id` bound while it is emitted: this worker
+        runs outside any request, and a workspace left out of telemetry is
+        told by the one bound at that moment (`telemetry/excluded.py`)."""
+        with tenant_scope(tenant_id):
+            self._telemetry.emit_as(event, attribution, **properties)
+
     async def _report(self, item: _Observed | _AgentAddressed) -> None:
         if isinstance(item, _AgentAddressed):
             await self._report_addressed(item)
@@ -489,7 +504,8 @@ class MessageTelemetry:
                 seconds_since_agent_reply = round(now - answered, 1)
             if self._awaiting_reply.get(room_key) is None:
                 self._awaiting_reply.put(room_key, now)
-        self._telemetry.emit_as(
+        self._emit_in(
+            message.tenant_id,
             "message_sent",
             observed.attribution,
             sender_kind=sender_kind,
@@ -530,7 +546,8 @@ class MessageTelemetry:
                 source=observed.attribution.source,
             )
             spoke = self._person_spoke.get(room_key)
-            self._telemetry.emit_as(
+            self._emit_in(
+                message.tenant_id,
                 "buddy_replied",
                 Attribution(
                     source=observed.attribution.source, person=speaking_buddy.owner
@@ -545,7 +562,8 @@ class MessageTelemetry:
         elif sender_kind in ("user", "member"):
             self._person_spoke.put(room_key, time.monotonic())
             if room.buddy_in_room == "true":
-                self._telemetry.emit_as(
+                self._emit_in(
+                    message.tenant_id,
                     "buddy_message_sent",
                     _buddy_message_attribution(observed.attribution, room),
                     sender_kind=sender_kind,
@@ -583,7 +601,8 @@ class MessageTelemetry:
             from_owner = "unknown"
         else:
             from_owner = "true" if sender and sender == agent[1] else "false"
-        self._telemetry.emit_as(
+        self._emit_in(
+            item.tenant_id,
             "agent_message_received",
             # The person who asked, when Switch can name them, and the chat
             # account they asked from, which counts them when it cannot. Read

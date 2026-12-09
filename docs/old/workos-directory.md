@@ -551,12 +551,49 @@ platform operator, on a linked organization with no admin, is told the admin
 has to be made in WorkOS. The workspace pages and the organization's Users
 page offer no workspace changes (see Workspaces).
 
-The service does not let a person remove themselves, so Switch does not
-offer it on a linked organization. Switch refuses
-`DELETE /organizations/current/members/{id}` with the caller's own id with
-409 and does not ask the service. Another
-Org Admin can remove them. Leaving (`POST /organizations/{id}/leave`) is
-refused for every member of a linked organization, Org Admins included.
+## Leaving a linked organization
+
+Anyone in a linked organization can leave it themselves, whatever their
+role: from Account in the dashboard, from Settings → Account in Switch
+Console, and, for an Org Admin, from their own row on the organization's
+Users page. The members service does not let a person remove themselves, so
+leaving does not go through it. Switch deletes the person's WorkOS
+memberships of the organization itself, with `WORKOS_API_KEY`, in every
+status (active, inactive and pending), as deleting an account does. It
+deletes them rather than deactivating them, so an invitation or invite link
+can bring the person back, and neither a sign-in nor the daily check adds
+them back meanwhile. One WorkOS membership serves every product that shares
+the environment, so leaving here also takes them out of the organization in
+Switch Trust, and the dialog says so.
+
+`GET /organizations/{id}/leave` says what leaving would do, changing
+nothing: the workspaces they leave, who receives what they own in each, what
+they own there, and why leaving would be refused, if it would.
+`POST /organizations/{id}/leave` leaves. While they own agents in its
+workspaces, it is refused with what they own listed until they ask again
+with `delete_owned`, which deletes their agents, devices and Switch Cloud
+machines there first. It is refused, with nothing changed, for:
+
+- the last Org Admin, counted both in Switch and in WorkOS as it stands,
+  since Switch's copy can lag WorkOS;
+- the last admin of a workspace that other people are in.
+
+WorkOS is asked before anything changes in Switch. If WorkOS refuses or
+can't be reached, nothing else changes; what was already deleted at their
+request stays deleted, and they can try again. Once WorkOS has removed them,
+Switch takes them out of every workspace of the organization as an Org
+Admin's removal does: their keys and service connections go, what they own
+passes to the workspace's other admin or, where it has none (as in a linked
+organization's workspace, whose Org Admins hold no admin membership), to the
+organization's longest-standing other Org Admin. The organization's audit
+log records that they left, its Org Admins are e-mailed when an Org Admin
+leaves, and the session moves to a workspace of another organization, or to
+none. If Switch fails after WorkOS removed them, the answer says so, and the
+mirror finishes the removal.
+
+`DELETE /organizations/current/members/{id}` with the caller's own id is
+the same leave. Removing anyone else still goes through the members service
+with the admin's own token.
 
 ## Not done yet
 

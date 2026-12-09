@@ -189,11 +189,13 @@ export function AutoApproveRow({
 /**
  * Whether an existing agent may create agents on its owner's machines, as a
  * row of its settings. The server holds the value; the app saves a change as
- * it is made.
+ * it is made. Someone who does not own the agent reads it in words about its
+ * owner ("its owner's devices") rather than "your devices".
  */
 export function CanManageAgentsSetting({
   agentName,
   machineWord,
+  ownedByViewer,
   checked,
   disabled,
   onChange,
@@ -203,6 +205,8 @@ export function CanManageAgentsSetting({
   agentName: string | null;
   /** What the app calls a computer that runs agents. */
   machineWord: 'machine' | 'device';
+  /** The signed-in person owns the agent. */
+  ownedByViewer: boolean;
   checked: boolean;
   disabled: boolean;
   onChange: (checked: boolean) => void;
@@ -213,9 +217,15 @@ export function CanManageAgentsSetting({
       title={agentName ? `${agentName}: can manage agents` : 'Can manage agents'}
       info={{
         label: 'More info about managing agents',
-        content: `The agent can see your ${machineWord}s and managed agents, and create new agents that run on your ${machineWord}s and belong to you. Agents it creates do not get this permission.`,
+        content: ownedByViewer
+          ? `The agent can see your ${machineWord}s and managed agents, and create new agents that run on your ${machineWord}s and belong to you. Agents it creates do not get this permission.`
+          : `The agent can see its owner's ${machineWord}s and managed agents, and create new agents that run on its owner's ${machineWord}s and belong to its owner. Agents it creates do not get this permission.`,
       }}
-      description={`Let this agent create agents on your ${machineWord}s.`}
+      description={
+        ownedByViewer
+          ? `Let this agent create agents on your ${machineWord}s.`
+          : `Let this agent create agents on its owner's ${machineWord}s.`
+      }
       control={
         <Switch
           aria-label="Can manage agents"

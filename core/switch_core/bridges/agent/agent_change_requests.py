@@ -10,7 +10,9 @@ moving its working folder, machine or provider, opening who may address it,
 or new instructions for an agent that skips every permission check once the
 change is made; a new agent with bypass on or a folder other than its
 machine's own workspace for it; and giving another agent its owner's
-connection to a service (`set_agent_service`). It is posted in the room the
+connection to a service (`set_agent_service`); and a rule letting more
+people or agents talk to an agent (`request_agent_rule`), which an agent may
+also ask for itself. It is posted in the room the
 asking agent is connected to and kept in Postgres (`AgentRequests`) until the
 owner confirms it there with `!agent-change <name> confirm`, or the notice's
 Approve button where the platform draws one, within ten minutes. One nobody
@@ -45,7 +47,12 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.accounts.suspension import owner_is_suspended
-from switch_core.addressing import ANY, AddressingPolicy, parse_policy
+from switch_core.addressing import (
+    ANY,
+    AddressingPolicy,
+    AddressingRule,
+    parse_policy,
+)
 from switch_core.agent_display_name import agent_label_with_identifier
 from switch_core.bridges.agent.protocol.agent_core import VALID_AGENT_NAME_RE
 from switch_core.bridges.agent.protocol.agent_detail import addressing_policy_for
@@ -297,6 +304,14 @@ async def apply_change_request(protocol: AgentCore, request: ChangeRequest) -> N
         if warning:
             logger.warning("Granting %s to agent %s: %s", service, agent_id, warning)
         return
+    if kind == "addressing_rule":
+        await add_addressing_rule(
+            protocol,
+            agent_id=str(action["agent_id"]),
+            owner_id=request.owner_id,
+            rule=AddressingRule.model_validate(action["rule"]),
+        )
+        return
     if kind == "agent_change":
         agent_id = str(action["agent_id"])
         changes_data = action.get("changes")
@@ -357,6 +372,36 @@ async def apply_change_request(protocol: AgentCore, request: ChangeRequest) -> N
         )
         return
     raise RuntimeError(f"Unknown confirmed change request action kind: {kind!r}")
+
+
+async def add_addressing_rule(
+    protocol: AgentCore, *, agent_id: str, owner_id: str, rule: AddressingRule
+) -> None:
+    """Add `rule` to the rules the agent `agent_id` has now, keeping every
+    one of them; a rule it already has is not added twice.
+
+    Raises ValueError when the agent is no longer `owner_id`'s, or answers
+    anyone already: a rule there would shut out everyone it does not name."""
+    async with protocol.session_factory() as session:
+        target = await protocol.agent_store.get(session, agent_id)
+        if target is None or target.owner_id != owner_id:
+            raise ValueError(f"Agent not found: {agent_id}")
+        policy = parse_policy(target.addressing_policy)
+        if policy.is_open():
+            raise ValueError(
+                f"Nothing was changed: anyone in {target.name}'s rooms can "
+                "already talk to it."
+            )
+        if rule in policy.rules:
+            return
+        await protocol.agent_store.update(
+            session,
+            agent_id,
+            addressing_policy=AddressingPolicy(
+                rules=[*policy.rules, rule]
+            ).model_dump(),
+        )
+        await session.commit()
 
 
 def changed_fields(changes: ManagedAgentChanges) -> tuple[str, ...]:
@@ -718,6 +763,8 @@ def made_result(request: ChangeRequest, approver: str) -> str:
         made = "was created"
     elif kind == "service_grant":
         made = "was given access"
+    elif kind == "addressing_rule":
+        made = "has the new rule"
     else:
         made = "was changed"
     return f"✅ **Approved by {approver}** · {request.agent_name} {made}"
@@ -1046,6 +1093,62 @@ async def hold_service_grant(
                 "service": service,
                 "access": access,
                 "resources": dict(resources),
+            },
+        ),
+    )
+
+
+async def hold_addressing_rule(
+    protocol: AgentCore,
+    *,
+    room_id: str,
+    caller_id: str,
+    owner: User,
+    agent: Agent,
+    rule: AddressingRule,
+    who: Sequence[str],
+    where: str,
+) -> dict[str, Any]:
+    """Hold, for its owner to confirm in `room_id`, adding `rule` to who may
+    talk to `agent`, and return what the asking agent is told. `who` names
+    the people and agents it lets in (empty for anyone) and `where` says the
+    rooms, both in words for the notice."""
+    caller, transport_room_id = await _caller_and_room(protocol, caller_id, room_id)
+    itself = caller.id == agent.id
+    label = agent_label_with_identifier(agent.display_name, agent.name)
+    subjects = ", ".join(_shown(name) for name in who) if who else "anyone"
+    return await _hold(
+        protocol,
+        room_id=room_id,
+        transport_room_id=transport_room_id,
+        confirming=("addressing_rule",),
+        request=ChangeRequest(
+            requested_by_id=caller.id,
+            requested_by=caller.name,
+            requested_by_label=agent_label_with_identifier(
+                caller.display_name, caller.name
+            ),
+            owner_id=owner.id,
+            owner_name=owner.name,
+            agent_name=agent.name,
+            agent_id=agent.id,
+            asks_to=(
+                "let more people or agents talk to it"
+                if itself
+                else f"let more people or agents talk to **{label}**"
+            ),
+            fields=("addressing_rule",),
+            summary=(
+                f"let {subjects} talk to it {where}",
+                "its other rules stay as they are",
+            ),
+            before={},
+            apply=None,
+            action={
+                "kind": "addressing_rule",
+                "tenant_id": require_tenant_id(),
+                "agent_id": agent.id,
+                "rule": rule.model_dump(),
             },
         ),
     )

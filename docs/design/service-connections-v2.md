@@ -64,7 +64,7 @@ mcp:
 access:
   read:  { scopes: [...] }
   write: { scopes: [...] }
-tools: { mode: pass_through } # the vendor's tool list as it is, until classified
+tools: { mode: pass_through } # the vendor's tool list as it is, until classified (`listed`)
 ```
 
 The loader stays strict and refuses an entry whose fields contradict its
@@ -211,6 +211,79 @@ Connect it again.": nothing it holds is read to fill the choice in. What a
 disconnect, or a connect that replaces a connection, says Switch could not
 revoke follows the row's `method`, which the broker hands the adapter beside
 the secret, so such keys say they are pasted keys rather than a sign-in.
+
+### Choices an app pins
+
+Some vendors put the customer's account in the host: Snowflake's account is
+`https://{account}.snowflakecomputing.com`, with its own authorization
+server, and its OAuth client is made inside that account. A choice from a
+fixed list cannot name an account, and a free-text URL would let anyone
+point Core at any host. So a choice may instead be typed to a `pattern`:
+
+```yaml
+auth:
+  oauth:
+    registration: static
+    authorization_url: https://{account}.example.com/oauth/authorize
+    token_url: https://{account}.example.com/oauth/token
+    choices:
+      - { name: account, label: Account, secret: false,
+          pattern: "[a-z0-9]+(-[a-z0-9]+)+" }
+mcp:
+  servers:
+    - { name: example, url: "https://{account}.example.com/api/{database}/mcp" }
+```
+
+Such a choice is **pinned by the app**: whoever saves the entry's static
+client (the server's operator, or an organization admin for the
+organization's own app) types it with the client ID and secret. It is kept
+with the app, in the row's `settings["choices"]`, or in the client's
+configuration file as `"choices": {...}` beside `client_id` and
+`client_secret`. People who sign in never type or pick it: `sign_in_choices`
+offers each pinned choice as its one value (`pinned: true`), and leaves it
+out while no app pins it. A start that names another value is refused with
+422. Because the secret and the account come from the same row, a client's
+secret is only ever sent to the token URL of the account it was made in.
+
+The rules:
+
+- Only a `registration: static` entry takes a pinned choice: a client Core
+  registers has no app to pin it.
+- A URL may hold a pinned choice only as a whole host label followed by at
+  least two labels the template fixes (`{account}.example.com`), or as a
+  whole path segment. The loader refuses it beside other text, in a domain
+  of one label, in the query, and anywhere else. The pattern is matched in
+  full, must compile, and must not match an empty value.
+- Each value is checked against its pattern and its place each time it is
+  used: when the app is saved (before the vendor is asked), when it is
+  loaded, and before every URL is rendered. In a host it must be one DNS
+  label and never an `xn--` label, which can spell a look-alike; in a path,
+  one unreserved segment that is not `.` or `..`. A stored value changed
+  behind the check reaches no host.
+- Core's outbound client already follows no redirects and refuses private,
+  loopback and link-local addresses (`outbound.py`). The session host checks
+  a granted MCP server's address again before it calls it: HTTPS, the
+  default port, no user, a host name of two or more DNS labels, none of them
+  `xn--`, and not an IP address.
+- The account id is `<host>:<vendor id>` (`ConnectionDefinition.tenant_of`:
+  the host of the first URL with a pinned choice in its host, or else the
+  pinned values), and the label names the host, since a vendor's user ids
+  are its own only inside one account. A connection made for other values
+  than the app now pins must reconnect: its status is
+  `needs_reauthorization` with reason `choices_changed`, and its grants stop.
+  A save that changes the pinned values is refused with 409 unless it says
+  `replace`; the dialogs first show how many people must reconnect
+  (`/impact?new_pins=true`).
+- A URL whose authority has user info or a port holds no pinned choice in
+  its host.
+- The connector-apps API takes `choices` with a save (left out, the saved
+  ones stay) and answers each app's `choice_fields` and saved `choices`. The
+  dashboard's and Switch Console's app dialogs ask for them beside the
+  client ID and secret.
+- An entry whose every choice is pinned asks people nothing, so it can be
+  connected from the web dashboard where its sign-ins return to Core.
+
+A list choice and a pinned choice may sit in the same entry.
 
 ### Pasted credentials beside a sign-in
 
@@ -488,11 +561,43 @@ hash shipped in the catalog, never a newer one a vendor publishes.
 A pass-through service's grant names no level, tools or resources: the broker
 gives it the connection's level and refuses one that names any, and issuing
 reads the level from the connection as it is now, so reconnecting read-only
-narrows every grant at once. Console and the dashboard show such a service as a
+narrows every grant at once.
+
+An OAuth entry whose MCP tools are listed by level (`tools: { mode: listed }`)
+is the exception: its grants still hand the agent the owner's own token, but
+each names a level, Read by default, and may name tools like any other grant.
+The session host serves the vendor's MCP servers to the session and calls the
+vendor itself, so the token never reaches the CLI. For such a grant, the
+grants list carries `listed_tools`, the tools its level and tool choice give.
+The host lists only those, and refuses a call to any other without sending it
+to the vendor. A vendor tool on neither list is offered to no grant, so a tool
+the vendor adds stays hidden until the entry lists it. This holds a grant to
+reading where the vendor's own consent cannot be read back (Stripe). It is
+Switch's check, not the vendor's: the token itself can still do what the
+connection allows. Such an entry names a read and a write level, takes no
+pasted credential, and the catalog says so as `grant_levels`, for Console to
+show a Read or Read and write choice under the switch. A write grant still
+needs a write connection. Console and the dashboard show such a service as a
 switch beside GitHub's grant and repository picker, saying that the agent acts
 as its owner there, that off stops its sessions within a minute, and, for a
 token that lives longer than an hour, that a token already handed out may
 keep working until it expires.
+
+An entry may instead take its levels from the vendor's own tool annotations
+(`tools: { mode: vendor_labels }`). Its grants name a level, as above, but no
+tools: the grants list carries `vendor_read_only`, true for a read grant, and
+the host then offers only the tools the vendor's `tools/list` annotates
+`readOnlyHint: true`, refusing a call to any other. A write grant is offered
+every tool. A tool without the annotation counts as write, so a tool the vendor
+adds lands on the safe side and the entry needs no change. The annotations are
+the vendor's, not Switch's, and the MCP specification calls them hints, so the
+catalog says so as `levels_from_vendor` and Console tells people. The entry may
+name `never`, tools no grant is offered whatever their annotation (money
+movement); the grants list carries them as `withheld_tools`.
+`GET /gateway/service-connections/{service}/tool-levels` reads the vendor's
+tool list with the owner's own token, under the MCP identity call's limits,
+and answers what each level offers (`read`, `write`, `never`); the grant card
+shows it under the level choice, read only when opened.
 
 `GET /gateway/service-connections/{service}/agents` lists the caller's own
 agents in the workspace, each with whether it holds a grant on the service and
@@ -857,8 +962,8 @@ Only an OAuth entry can be unscoped, and its Read and Write scope lists must
 be empty. The authorization request omits `scope`, and consent always records
 Write, never Read. The opt-in does not make the tools read-only. An unscoped
 entry has no access profiles, and no access profile can be unscoped. Entries
-without the opt-in still need non-empty scopes. Core does not enforce a
-narrower level through the listed tools.
+without the opt-in still need non-empty scopes. Only listing the entry's
+tools (see Grants) holds a grant to a narrower level.
 
 An OAuth entry may offer a `write` level and no `read` level, for a vendor
 whose scopes cannot make a sign-in read-only (Sentry and GitLab). Every
@@ -1588,6 +1693,48 @@ To connect: Settings, Connections in Switch Console, then Salesforce. To roll
 back, add `salesforce` to `DISABLED_SERVICES`, set the entry's `enabled: false`,
 or remove its app.
 
+## Snowflake
+
+The Snowflake-managed MCP server, on the pinned account above. The
+community's earlier Snowflake work (a programmatic access token, held to a
+pattern) gave the pattern field this is built on; a token is still not
+offered, since it lives up to a year and Switch never hands an agent a
+long-lived key.
+
+- Each account is its own authorization server and takes no dynamic
+  registration. An account administrator creates the MCP server, a role with
+  `USAGE` on it, on a warehouse and on only the objects its tools need, and a
+  security integration (`OAUTH_CLIENT = CUSTOM`, confidential, refresh
+  tokens issued, `OAUTH_USE_SECONDARY_ROLES = NONE`, the role in
+  `ALLOWED_ROLES_LIST`). Its client ID and secret, from
+  `SYSTEM$SHOW_OAUTH_CLIENT_SECRETS`, are saved as the app with four pinned
+  choices: `account` (the org-account identifier, a host label), and
+  `database`, `schema` and `server` (path segments of the MCP server).
+- Sign-ins return to Core's own callback: Snowflake takes only TLS redirect
+  URIs unless the integration allows others.
+- The endpoints are named: `/oauth/authorize` and `/oauth/token-request` on
+  the account's host. The MCP server advertises protected-resource metadata
+  only where External OAuth is bound.
+- Scopes: `refresh_token` and `session:role:all`, the person's default role.
+  The token answer names the role it signed in under (`session:role:<ROLE>`,
+  measured), not `session:role:all`, so the level sets `granted_scopes:
+  [refresh_token]`: the scopes a token answer must name to reach it.
+  The role decides what the server's tools may do, so there is one level,
+  labelled "Read and write".
+- Identity: Snowflake has no call that names the token's user without running
+  SQL, which trial accounts refuse through the MCP server. The token
+  response names it (`username`) when a code is exchanged, so the entry
+  reads it there (`identity.token_response`). The account id is
+  `<account host>:<username>`.
+- No revocation endpoint: an administrator removes a person's sign-ins with
+  `ALTER USER ... REMOVE DELEGATED AUTHORIZATIONS`, or disables the
+  integration.
+- Documented, to measure on a real account: access tokens last 10 minutes
+  (an integration may set up to an hour, so `max_lifetime: 3600`), refresh
+  tokens 90 days and reused unless the integration makes them single-use,
+  and `username` in the token response.
+- Not offered: legacy locator hosts with a region, PrivateLink hosts,
+  `snowflakecomputing.cn`, External OAuth, and tokens.
 ## Supabase
 
 Built from sign-in runs against a free Supabase organization through
@@ -1630,12 +1777,38 @@ configuring on the server. To roll back, add `supabase` to
 `DISABLED_SERVICES`, or set the entry's `enabled: false`.
 
 
+## Stripe
+
+Built from sign-in runs against Stripe sandboxes through Stripe's hosted MCP
+server, with dynamically registered clients:
+
+- Stripe's only scope is `mcp`. Its consent page picks accounts or sandboxes
+  and sets Read or Write for each, but the token's scope is `mcp` either way,
+  and under Read the server still lists `stripe_api_write`; a write then
+  answers 403 `insufficient_scope` (measured 7 Dec). Switch cannot read the
+  choice back, so every connection is recorded as write.
+- The levels follow Stripe's own annotations (`vendor_labels`), so the level
+  is each grant's and the entry names no tool by level. A sandbox's tool list
+  on 8 Dec had 13 tools: nine annotated read-only, which a Read grant is
+  offered, `stripe_api_write` and `atlas_company_formation` annotated
+  destructive, and `send_stripe_feedback` and `stripe_implementation_planner`
+  with neither. Every change to Stripe data goes through `stripe_api_write`.
+  The Treasury money tools (`send_money`, `transfer_money`,
+  `convert_currency`, `setup_recipient`) and `atlas_company_formation` are
+  `never` offered. A grant made before the entry had levels was stored at its
+  connection's level, write, so it keeps Read and write.
+- Not done yet: reading Stripe's 403 back to mark a connection read-only,
+  passing Stripe's `error_description` to the agent, and a live-mode policy
+  from `livemode`.
+
 ## Not yet
 
-- Shared workspace connections, and a per-workspace OAuth client: every
-  connection is a person's own, and every workspace signs in through the
-  deployment's one client per vendor. A workspace's switch only turns a
+- Shared workspace connections: every connection is a person's own. A
+  workspace signs in through its organization's app where it saved one, else
+  the deployment's one client per vendor. A workspace's switch only turns a
   service on or off.
+- A pinned choice typed by the person connecting, for a vendor with no admin
+  step, and a client ID metadata document for a vendor that takes one.
 - `grants.changed` on the agent and controller streams: a grant change reaches
   a running session within half a minute, by the host reading the grants
   again, not at once.

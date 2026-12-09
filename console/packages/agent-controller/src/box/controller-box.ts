@@ -60,7 +60,7 @@ import {
 } from './gateway-logins';
 import { heldGatewayProxy, signInProxyEnv } from './gateway-proxy';
 import { boxHubValve } from './hub-valve';
-import { isKeptLoginProvider, writeKeptLogin } from './kept-logins';
+import { forgetKeptLogin, isKeptLoginProvider, writeKeptLogin } from './kept-logins';
 import type { LauncherLink, LinkState } from './launcher-link';
 import type { LauncherMeasure } from './launcher-measure';
 import type { LauncherRunner } from './launcher-runner';
@@ -572,6 +572,31 @@ export class BoxController {
           );
       },
     };
+  }
+
+  /**
+   * Signs Cursor or Antigravity out on the box: the login files a browser
+   * sign-in kept where the agents read them are removed (the launcher's home
+   * on a split box). Null once done, or why it couldn't be.
+   */
+  async forgetKeptLogin(provider: string): Promise<{ code: string; message: string } | null> {
+    if (!isKeptLoginProvider(provider))
+      return {
+        code: 'operation_unsupported',
+        message: `Switch Cloud keeps no ${provider} sign-in on the box to sign out of.`,
+      };
+    const split = this.split;
+    if (!split) {
+      await forgetKeptLogin(homedir(), provider);
+      return null;
+    }
+    const reply = await split.link.order({ kind: 'forget-login', provider });
+    if (!reply.ok)
+      return {
+        code: 'internal',
+        message: `The agents container did not sign ${provider} out (${reply.code ?? 'failed'}).`,
+      };
+    return null;
   }
 
   // -- Providers, status and reconciling -------------------------------------

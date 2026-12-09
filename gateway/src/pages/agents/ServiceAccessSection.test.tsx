@@ -10,8 +10,15 @@ import {
   type ServiceGrants,
 } from "../../data/api";
 import { useAuth } from "../../data/AuthContext";
-import ServiceAccessSection, { BY_COMMAND, BY_ORGANIZATION_ADMIN, GitHubGrantForm, setUpByOrganizationAdmin } from "./ServiceAccessSection";
+import ServiceAccessSection, {
+  BY_COMMAND,
+  BY_ORGANIZATION_ADMIN,
+  GitHubGrantForm,
+  repositoryNames,
+  setUpByOrganizationAdmin,
+} from "./ServiceAccessSection";
 import { serviceConnection } from "../../test/serviceConnection";
+import { accountChangedIntro } from "../connectors/GrantReach";
 
 vi.mock("../../data/AuthContext", () => ({
   useAuth: vi.fn(() => ({
@@ -54,6 +61,7 @@ const agent: AgentDetail = {
   can_rename: true,
   can_edit_options: true,
   can_transfer: true,
+  can_delete: true,
   transfer_blocked_reason: null,
   suspension: null,
   can_change_manage_agents: true,
@@ -117,12 +125,28 @@ const GRANTED: ServiceGrants = {
       tool_mode: "deny",
       tools: [],
       effective_tools: [],
+      account_changed: false,
       resources: { installation_id: 7, repository_ids: [70] },
+      reach: null,
       summary: "helper can read and push to 1 repository, acting as the GitHub App.",
     },
   ],
   addressing_open: true,
 };
+
+describe("a GitHub grant's repositories", () => {
+  const connected = { ...GITHUB, method: "oauth", sso_hidden_organizations: [] } as GitHubConnection;
+  const grant = (resources: Record<string, unknown>) => ({ ...GRANTED.grants[0]!, resources });
+
+  it("are named as kept with the grant, else as the viewer still sees them", () => {
+    expect(
+      repositoryNames(null, grant({ installation_id: 7, repository_ids: [70], repository_names: ["o/kept"] })),
+    ).toEqual(["o/kept"]);
+    expect(repositoryNames(connected, grant({ installation_id: 7, repository_ids: [70] }))).toEqual([
+      "example-org/project",
+    ]);
+  });
+});
 
 describe("ServiceAccessSection", () => {
   afterEach(() => {
@@ -135,7 +159,7 @@ describe("ServiceAccessSection", () => {
     const updated = vi.fn();
     renderSection(<ServiceAccessSection agent={agent} canGrant onAgentUpdated={updated} />);
     expect(await screen.findByText(GRANTED.grants[0]!.summary)).toBeTruthy();
-    expect(await screen.findByText("example-org/project")).toBeTruthy();
+    expect(await screen.findByTitle("example-org/project")).toBeTruthy();
     expect(screen.getByText(/show as the Switch GitHub App/)).toBeTruthy();
     expect(screen.getByText(/Not available on Windows yet/)).toBeTruthy();
 
@@ -150,6 +174,47 @@ describe("ServiceAccessSection", () => {
     expect(OWNER_ONLY_POLICY.rules).toEqual([
       expect.objectContaining({ owner: true, owner_agents: false, users: [], agents: [] }),
     ]);
+  });
+
+  it("says a grant made for another account gives no access", async () => {
+    mockServer({ ...GRANTED, grants: [{ ...GRANTED.grants[0]!, account_changed: true }] });
+    renderSection(<ServiceAccessSection agent={agent} canGrant onAgentUpdated={vi.fn()} />);
+    expect((await screen.findByTestId("grant-warning-github")).textContent).toBe("No access · granted as another GitHub account");
+    fireEvent.click(screen.getByRole("button", { name: "Fix access" }));
+    expect((await screen.findByTestId("account-changed-intro")).textContent).toBe(
+      accountChangedIntro("helper", "GitHub", null),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Choose repositories" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("says a GitHub grant is short of repositories before the connectors are read", async () => {
+    mockServer({
+      ...GRANTED,
+      grants: [
+        {
+          ...GRANTED.grants[0]!,
+          reach: {
+            state: "partial",
+            checked_at: null,
+            repositories: [
+              { id: 1, name: "example-org/project", state: "ok", reason: null, fix_url: null },
+              { id: 2, name: "example-org/gone", state: "missing", reason: "unreachable", fix_url: null },
+            ],
+          },
+        },
+      ],
+    });
+    renderSection(<ServiceAccessSection agent={agent} canGrant onAgentUpdated={vi.fn()} />);
+    expect((await screen.findByTestId("grant-warning-github")).textContent).toBe("Partial access · 1 of 2 repositories");
+    expect(screen.getByRole("button", { name: "Fix access" })).toBeTruthy();
+  });
+
+  it("offers no Fix access on a grant made as another account where it can't be granted again", async () => {
+    mockServer({ ...GRANTED, grants: [{ ...GRANTED.grants[0]!, account_changed: true }] });
+    renderSection(<ServiceAccessSection agent={agent} canGrant={false} onAgentUpdated={vi.fn()} />);
+    expect(await screen.findByTestId("grant-warning-github")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Fix access" })).toBeNull();
   });
 
   it("says what removing a grant does, and does not, on the agent's own machine", async () => {
@@ -258,7 +323,9 @@ describe("ServiceAccessSection", () => {
             tool_mode: "deny",
             tools: [],
             effective_tools: [],
+            account_changed: false,
             resources: {},
+            reach: null,
             summary: "helper reads and writes Example as you.",
           },
         ],
@@ -382,7 +449,9 @@ describe("ServiceAccessSection", () => {
             tool_mode: "allow",
             tools: [],
             effective_tools: [],
+            account_changed: false,
             resources: {},
+            reach: null,
             summary: "helper reads Example as you.",
           },
         ],

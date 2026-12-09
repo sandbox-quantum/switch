@@ -177,9 +177,11 @@ class _Seed:
         self._n += 1
         return f"{prefix}-{self._n}"
 
-    async def admin(self) -> User:
+    async def operator(self) -> User:
+        """Who reads every room and agent in the workspace, as only the
+        operator does: the lists asked about are their longest."""
         async with self._session_factory() as session:
-            user = User(name="owner", email="owner@example.com", role="user")
+            user = User(name="owner", email="owner@example.com", role="admin")
             session.add(user)
             await session.flush()
             session.add(
@@ -387,7 +389,7 @@ class TestRoomList:
         adapter: _Adapter,
     ) -> None:
         seed = _Seed(session_factory)
-        user = await seed.admin()
+        user = await seed.operator()
         app = _app(session_factory, statement_counts, pool_checkouts)
 
         async with _client(app, user) as client:
@@ -422,7 +424,7 @@ class TestRoomList:
         adapter: _Adapter,
     ) -> None:
         seed = _Seed(session_factory)
-        user = await seed.admin()
+        user = await seed.operator()
         app = _app(session_factory, statement_counts, pool_checkouts)
 
         async with _client(app, user) as client:
@@ -445,7 +447,7 @@ class TestRoomList:
         adapter: _Adapter,
     ) -> None:
         seed = _Seed(session_factory)
-        user = await seed.admin()
+        user = await seed.operator()
         async with session_factory() as session:
             for name, metadata in (
                 ("chat", {"chat_operation_id": "op-1"}),
@@ -479,7 +481,7 @@ class TestRoomList:
         adapter: _Adapter,
     ) -> None:
         seed = _Seed(session_factory)
-        user = await seed.admin()
+        user = await seed.operator()
         await seed.rooms(3)
         app = _app(session_factory, statement_counts, pool_checkouts)
 
@@ -503,7 +505,7 @@ class TestRoomList:
         # Names whose order depends on collation: Python puts "Bob" before
         # "ada", which a locale-aware database collation would not.
         seed = _Seed(session_factory)
-        user = await seed.admin()
+        user = await seed.operator()
         async with session_factory() as session:
             room = Room(
                 transport_room_id="!chat-order:test",
@@ -540,7 +542,7 @@ class TestRoomList:
         adapter: _Adapter,
     ) -> None:
         seed = _Seed(session_factory)
-        user = await seed.admin()
+        user = await seed.operator()
         await seed.rooms(4)
         app = _app(session_factory, statement_counts, pool_checkouts)
 
@@ -558,7 +560,7 @@ class TestAgentList:
         pool_checkouts: PoolCheckouts,
     ) -> None:
         seed = _Seed(session_factory)
-        user = await seed.admin()
+        user = await seed.operator()
         app = _app(session_factory, statement_counts, pool_checkouts)
 
         async with _client(app, user) as client:
@@ -586,7 +588,7 @@ class TestAgentDetail:
         pool_checkouts: PoolCheckouts,
     ) -> None:
         seed = _Seed(session_factory)
-        user = await seed.admin()
+        user = await seed.operator()
         app = _app(session_factory, statement_counts, pool_checkouts)
 
         async with _client(app, user) as client:
@@ -617,7 +619,7 @@ class TestAgentDetail:
         # An admin may read every room, which is what the detail used to read
         # in full to learn which of the agent's rooms to name.
         seed = _Seed(session_factory)
-        user = await seed.admin()
+        user = await seed.operator()
         app = _app(session_factory, statement_counts, pool_checkouts)
         subject = await seed.subject_agent(2)
         path = f"/agents/{subject.id}"
@@ -658,7 +660,7 @@ class TestAgentRooms:
         pool_checkouts: PoolCheckouts,
     ) -> None:
         seed = _Seed(session_factory)
-        user = await seed.admin()
+        user = await seed.operator()
         app = _app(session_factory, statement_counts, pool_checkouts)
 
         async with _client(app, user) as client:
@@ -684,7 +686,7 @@ class TestAgentRooms:
         pool_checkouts: PoolCheckouts,
     ) -> None:
         seed = _Seed(session_factory)
-        user = await seed.admin()
+        user = await seed.operator()
         app = _app(session_factory, statement_counts, pool_checkouts)
         await seed.rooms(3)
         subject = await seed.subject_agent(3)
@@ -708,7 +710,7 @@ class TestAgentRooms:
         pool_checkouts: PoolCheckouts,
     ) -> None:
         seed = _Seed(session_factory)
-        user = await seed.admin()
+        user = await seed.operator()
         app = _app(session_factory, statement_counts, pool_checkouts)
         await seed.rooms(1)
         first, second = seed.members
@@ -729,7 +731,7 @@ class TestAgentRooms:
         pool_checkouts: PoolCheckouts,
     ) -> None:
         seed = _Seed(session_factory)
-        user = await seed.admin()
+        user = await seed.operator()
         app = _app(session_factory, statement_counts, pool_checkouts)
 
         async with _client(app, user) as client:
@@ -749,7 +751,7 @@ async def test_a_room_the_agent_has_had_a_turn_in_says_so(
     """Console ticks "tell the buddy what you work on" from this: a turn in a
     room means someone addressed the agent there."""
     seed = _Seed(session_factory)
-    user = await seed.admin()
+    user = await seed.operator()
     app = _app(session_factory, statement_counts, pool_checkouts)
     subject = await seed.subject_agent(2)
     async with session_factory() as session:

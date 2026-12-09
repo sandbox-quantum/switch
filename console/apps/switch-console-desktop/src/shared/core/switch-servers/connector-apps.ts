@@ -9,7 +9,12 @@ import { z } from 'zod';
  * last four characters, a private key its fingerprint.
  */
 
-export const connectorAppFieldSchema = z.enum(['client_id', 'client_secret', 'private_key']);
+export const connectorAppFieldSchema = z.enum([
+  'client_id',
+  'client_secret',
+  'private_key',
+  'choices',
+]);
 export type ConnectorAppField = z.infer<typeof connectorAppFieldSchema>;
 
 /** Whether a secret is set, and how the operator recognises it; never the secret. */
@@ -35,6 +40,23 @@ export const connectorAppSchema = z.object({
   /** The client saved here, when there is one. */
   saved_client_id: z.string().nullable(),
   fields: z.object({ slug: z.string().nullable().optional() }),
+  /**
+   * What the app pins, for a vendor whose app is made in one account (its
+   * host): each value asked for when the app is saved, held to `pattern` in
+   * full. A server older than this sends none.
+   */
+  choice_fields: z
+    .array(
+      z.object({
+        name: z.string(),
+        label: z.string(),
+        help: z.string().nullable(),
+        pattern: z.string(),
+      })
+    )
+    .default([]),
+  /** The values saved for `choice_fields`. */
+  choices: z.record(z.string(), z.string()).default({}),
   secrets: z.record(z.string(), connectorAppSecretSchema),
   /** Saved here, but configuration is set, so Switch uses that. */
   saved_ignored: z.boolean(),
@@ -153,6 +175,8 @@ export type SaveConnectorAppInput = {
   private_key?: string;
   /** Switching to another app on purpose: everyone connected must reconnect. */
   replace: boolean;
+  /** The values the app pins (`choice_fields`); left out, the saved ones stay. */
+  choices?: Record<string, string>;
 };
 
 /**

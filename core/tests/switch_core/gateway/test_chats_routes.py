@@ -126,17 +126,20 @@ async def test_a_member_who_does_not_manage_cannot_join_or_invite(
     agent = await chats.agent("helper", owner=chats.alice)
     room_id = await chats.new_chat(chats.alice, agent, "c1")
 
+    # A private chat they are not in is not there for them, whatever they
+    # ask of it: it answers as an unknown id does.
     self_join = await chats.invite(chats.bob, room_id, chats.bob)
-    assert self_join.status_code == 403
-    assert _code(self_join) == "NOT_A_MANAGER"
+    assert self_join.status_code == 404
+    assert _code(self_join) == "ROOM_NOT_FOUND"
 
     read = await chats.client.get(
         f"/chats/{room_id}/messages", headers=chats.as_user(chats.bob)
     )
-    assert read.status_code == 403
+    assert read.status_code == 404
+    assert _code(read) == "ROOM_NOT_FOUND"
 
 
-async def test_a_manager_invites_tenant_members_and_may_join_themselves(
+async def test_a_manager_invites_tenant_members(
     chats: _Harness,
 ) -> None:
     agent = await chats.agent("helper", owner=chats.alice)
@@ -157,15 +160,16 @@ async def test_a_manager_invites_tenant_members_and_may_join_themselves(
     assert outsider.status_code == 422
     assert _code(outsider) == "NOT_A_TENANT_MEMBER"
 
-    # A tenant admin manages every room, so may add themselves to this one.
+    # A chat is its people's: administering the workspace manages nobody
+    # else's, so an admin may not add themselves to it, or read it, and is
+    # not told it is there.
     joined = await chats.invite(chats.admin, room_id, chats.admin)
-    assert joined.status_code == 200
-    members = await chats.client.get(
-        f"/chats/{room_id}/members", headers=chats.as_user(chats.admin)
+    assert joined.status_code == 404
+    assert _code(joined) == "ROOM_NOT_FOUND"
+    unread = await chats.client.get(
+        f"/chats/{room_id}/messages", headers=chats.as_user(chats.admin)
     )
-    assert [m for m in members.json()["members"] if m["isOwner"]] == [
-        {"userId": chats.alice.id, "name": "alice", "isOwner": True}
-    ]
+    assert unread.status_code == 404
 
 
 async def test_losing_the_tenant_role_revokes_access(chats: _Harness) -> None:
@@ -182,7 +186,7 @@ async def test_losing_the_tenant_role_revokes_access(chats: _Harness) -> None:
     read = await chats.client.get(
         f"/chats/{room_id}/messages", headers=chats.as_user(chats.bob)
     )
-    assert read.status_code == 403
+    assert read.status_code == 404
     listed = await chats.client.get("/chats", headers=chats.as_user(chats.bob))
     assert listed.json() == {"chats": [], "nextCursor": None}
 
@@ -205,7 +209,7 @@ async def test_removing_a_member_and_leaving(chats: _Harness) -> None:
     read = await chats.client.get(
         f"/chats/{room_id}/messages", headers=chats.as_user(chats.bob)
     )
-    assert read.status_code == 403
+    assert read.status_code == 404
 
     left = await chats.client.delete(
         f"/chats/{room_id}/members/{chats.admin.id}", headers=chats.as_user(chats.admin)
@@ -722,7 +726,7 @@ async def test_uploads_are_idempotent_and_media_is_scoped_to_the_room(
     stranger = await chats.client.get(
         f"/chats/{room_id}/media", params={"uri": uri}, headers=chats.as_user(chats.bob)
     )
-    assert stranger.status_code == 403
+    assert stranger.status_code == 404
 
 
 async def test_an_upload_at_the_size_limit_is_staged_and_one_byte_more_is_not(
@@ -899,7 +903,7 @@ async def test_a_member_removed_after_a_failed_send_cannot_retry_it(
     )
     assert removed.status_code == 204
     retried = await chats.send(chats.bob, room_id, "s1", "hi")
-    assert retried.status_code == 403
+    assert retried.status_code == 404
     assert await chats.message_rows(room_id) == []
 
 
@@ -996,7 +1000,7 @@ async def test_archived_chats_are_listed_only_to_their_members(
     )
     assert page.status_code == 200
     assert [m["body"] for m in page.json()["messages"]][-1] == "kept"
-    assert await _reads(chats, chats.alice, private) == 403
+    assert await _reads(chats, chats.alice, private) == 404
 
 
 async def test_only_a_manager_unarchives_a_chat(chats: _Harness) -> None:
@@ -1892,6 +1896,12 @@ async def test_an_agent_owner_cannot_leave_or_be_removed(chats: _Harness) -> Non
     room_id = await chats.new_chat(chats.alice, agent, "c1")
     assert (await _listed(chats, chats.alice))[room_id]["ownsAgent"] is True
 
+    # Someone who may manage the chat besides its owner: the operator.
+    async with chats.factory() as session:
+        await session.execute(
+            update(User).where(User.id == chats.admin.id).values(role="admin")
+        )
+        await session.commit()
     removed = await chats.client.delete(
         f"/chats/{room_id}/members/{chats.alice.id}",
         headers=chats.as_user(chats.admin),
@@ -2130,7 +2140,7 @@ async def test_room_activity_is_the_rooms_steps_and_requests_in_every_state(
     refused = await chats.client.get(
         f"/chats/{mine}/activity", headers=chats.as_user(chats.bob)
     )
-    assert refused.status_code == 403
+    assert refused.status_code == 404
 
 
 async def test_room_activity_keeps_open_requests_past_retention(

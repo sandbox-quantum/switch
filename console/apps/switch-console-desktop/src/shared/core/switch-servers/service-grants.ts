@@ -1,5 +1,26 @@
 import { z } from 'zod';
 
+/** One repository a GitHub grant chose, as Switch last checked it with GitHub. */
+export const grantRepositorySchema = z.object({
+  id: z.number(),
+  /** Null where GitHub no longer shows it to the grant's owner. */
+  name: z.string().nullable(),
+  state: z.enum(['ok', 'missing']),
+  /** Why a missing one is missing (`not_in_installation`, `sso_hidden`, …); null for one reached. */
+  reason: z.string().nullable(),
+  /** The page on GitHub where a missing one is fixed; null where there is none. */
+  fix_url: z.string().nullable(),
+});
+export type GrantRepository = z.infer<typeof grantRepositorySchema>;
+
+/** How much of what a GitHub grant chose its App reaches. */
+export const grantReachSchema = z.object({
+  state: z.enum(['ok', 'partial', 'no_access']),
+  checked_at: z.string(),
+  repositories: z.array(grantRepositorySchema),
+});
+export type GrantReach = z.infer<typeof grantReachSchema>;
+
 /** A grant giving an agent access to its owner's connection to a service. */
 export const serviceGrantSchema = z.object({
   service: z.string(),
@@ -13,6 +34,11 @@ export const serviceGrantSchema = z.object({
    * gives no access until it is made again. An older server leaves it out.
    */
   account_changed: z.boolean().optional(),
+  /**
+   * How much of what a GitHub grant chose its App reaches, as Switch last
+   * checked; null where it has not checked. An older server leaves it out.
+   */
+  reach: grantReachSchema.nullable().optional(),
 });
 export type ServiceGrant = z.infer<typeof serviceGrantSchema>;
 

@@ -65,7 +65,7 @@ from tests.switch_core.connections.fake_vendor import (
     FakeGoogle,
 )
 from tests.switch_core.connections.service_harness import agent_with_key, bound_to
-from tests.switch_core.connections.standing import read_only
+from tests.switch_core.connections.standing import read_only, reconnect_reason
 from tests.switch_core.management.harness import Harness, build_harness, cookies_for
 
 PUBLIC = "https://switch.example.com"
@@ -75,6 +75,13 @@ LOOPBACK_PUBLIC = "http://127.0.0.1:8000"
 APPS = "/gateway/connector-apps"
 GOOGLE = "google-workspace"
 AIRTABLE = "airtable"
+SNOWFLAKE = "snowflake"
+SNOWFLAKE_PINS = {
+    "account": "myorg-myaccount",
+    "database": "SALES",
+    "schema": "PUBLIC",
+    "server": "SWITCH_MCP",
+}
 AIRTABLE_CALLBACK = f"{PUBLIC}/gateway/service-connections/{AIRTABLE}/flows/callback"
 AIRTABLE_SECRET = "example-airtable-secret-0000"
 BIGQUERY = "bigquery"
@@ -225,6 +232,22 @@ class FakeAirtable:
         return httpx.Response(404)
 
 
+class FakeSnowflake:
+    """One account's token endpoint, as an app check asks it."""
+
+    def __init__(self) -> None:
+        self.token_requests: list[httpx.Request] = []
+
+    def handle(self, request: httpx.Request) -> httpx.Response:
+        if request.url.path != "/oauth/token-request":
+            return httpx.Response(404)
+        self.token_requests.append(request)
+        form = parse_qs(request.content.decode())
+        if form.get("client_secret") != [STATIC_CLIENT_SECRET]:
+            return httpx.Response(401, json={"error": "invalid_client"})
+        return httpx.Response(400, json={"error": "invalid_grant"})
+
+
 class World:
     def __init__(
         self, session_factory: async_sessionmaker[AsyncSession], public_url: str | None
@@ -232,6 +255,7 @@ class World:
         self.google = FakeGoogle()
         self.github = FakeGitHub()
         self.airtable = FakeAirtable()
+        self.snowflake = FakeSnowflake()
         self.unreachable = False
         self.vendor_calls: list[str] = []
         self.public_url = public_url
@@ -250,6 +274,8 @@ class World:
             return self.github.handle(request)
         if request.url.host in ("mcp.airtable.com", "airtable.com"):
             return self.airtable.handle(request)
+        if request.url.host.endswith(".snowflakecomputing.com"):
+            return self.snowflake.handle(request)
         return self.google.handle(request)
 
     async def install(self, environ: dict[str, str] | None = None) -> ConnectorApps:
@@ -300,6 +326,7 @@ class World:
             config.service_sign_in_redirect,
             SignInFlows(self.session_factory, TEST_KEYRING),
             "auto",
+            frozenset(),
         )
         app.include_router(connector_apps_router)
         app.include_router(service_connections_router)
@@ -502,6 +529,7 @@ class TestOnlyTheOperator:
             "gitlab",
             "salesforce",
             "asana",
+            SNOWFLAKE,
         }
         assert apps["salesforce"]["needs_public_url"] is True
         assert apps[GOOGLE]["source"] == "none"
@@ -1223,6 +1251,163 @@ class TestAirtable:
         assert await _rows(session_factory) == []
 
 
+class TestPinnedAccount:
+    async def test_the_list_asks_for_the_account_snowflake_pins(
+        self, world: World, operator
+    ) -> None:
+        await world.install()
+        async with world.harness.client() as client:
+            listed = await client.get(APPS, cookies=cookies_for(operator))
+        apps = {entry["slug"]: entry for entry in listed.json()["apps"]}
+        assert [field["name"] for field in apps[SNOWFLAKE]["choice_fields"]] == [
+            "account",
+            "database",
+            "schema",
+            "server",
+        ]
+        assert (
+            apps[SNOWFLAKE]["choice_fields"][0]["pattern"] == "[a-z0-9]+(-[a-z0-9]+)+"
+        )
+        assert apps[SNOWFLAKE]["choices"] == {}
+        # Every other app pins nothing.
+        assert apps[GOOGLE]["choice_fields"] == []
+
+    async def test_an_app_is_checked_at_its_own_account_and_kept_with_it(
+        self, world: World, operator, session_factory
+    ) -> None:
+        await world.install()
+        async with world.harness.client() as client:
+            cookies = cookies_for(operator)
+            saved = await client.put(
+                f"{APPS}/{SNOWFLAKE}",
+                json=_google_body(choices=SNOWFLAKE_PINS),
+                cookies=cookies,
+            )
+            # A later save that leaves the account out keeps it.
+            again = await client.put(
+                f"{APPS}/{SNOWFLAKE}", json=_google_body(), cookies=cookies
+            )
+            listed = await client.get(APPS, cookies=cookies)
+        assert saved.status_code == 200, saved.text
+        assert again.status_code == 200, again.text
+        assert {str(request.url) for request in world.snowflake.token_requests} == {
+            "https://myorg-myaccount.snowflakecomputing.com/oauth/token-request"
+        }
+        [row] = await _rows(session_factory)
+        assert row.settings == {"choices": SNOWFLAKE_PINS}
+        apps = {entry["slug"]: entry for entry in listed.json()["apps"]}
+        assert apps[SNOWFLAKE]["choices"] == SNOWFLAKE_PINS
+
+    @pytest.mark.parametrize(
+        ("choices", "says"),
+        [
+            (None, "Enter the Account."),
+            ({**SNOWFLAKE_PINS, "account": "evil.test"}, "Account is not in the form"),
+            ({**SNOWFLAKE_PINS, "server": "../x"}, "MCP server is not in the form"),
+            ({**SNOWFLAKE_PINS, "region": "eu"}, "Snowflake has no setting region."),
+        ],
+    )
+    async def test_an_account_not_in_snowflakes_form_asks_no_one(
+        self, world: World, operator, session_factory, choices, says
+    ) -> None:
+        await world.install()
+        body = _google_body() if choices is None else _google_body(choices=choices)
+        async with world.harness.client() as client:
+            refused = await client.put(
+                f"{APPS}/{SNOWFLAKE}", json=body, cookies=cookies_for(operator)
+            )
+        assert refused.status_code == 422, refused.text
+        assert refused.json()["field"] == "choices"
+        assert says in refused.json()["detail"]
+        assert world.snowflake.token_requests == []
+        assert world.vendor_calls == []
+        assert await _rows(session_factory) == []
+
+    async def test_another_account_is_saved_only_on_purpose_and_ends_connections(
+        self, world: World, operator, session_factory
+    ) -> None:
+        await world.install()
+        store = ServiceConnectionStore()
+        moved = {**SNOWFLAKE_PINS, "server": "OTHER_MCP"}
+        async with world.harness.client() as client:
+            cookies = cookies_for(operator)
+            first = await client.put(
+                f"{APPS}/{SNOWFLAKE}",
+                json=_google_body(choices=SNOWFLAKE_PINS),
+                cookies=cookies,
+            )
+            assert first.status_code == 200, first.text
+            user = await _user(session_factory, "ada")
+            async with session_factory() as session:
+                tenant_id = await _tenant_id(session, "default")
+            async with tenant_session(session_factory, tenant_id) as session:
+                await store.save_connection(
+                    session,
+                    user_id=user.id,
+                    service=SNOWFLAKE,
+                    consent="write",
+                    granted_scopes=[],
+                    account_id="myorg-myaccount.snowflakecomputing.com:ADA",
+                    external_identity="ADA",
+                    encrypted_secret=TEST_KEYRING.encrypt("{}"),
+                    oauth_client_id=STATIC_CLIENT_ID,
+                    method="oauth",
+                    choices=SNOWFLAKE_PINS,
+                )
+                await session.commit()
+            same_pins = await client.get(
+                f"{APPS}/{SNOWFLAKE}/impact",
+                params={"client_id": STATIC_CLIENT_ID},
+                cookies=cookies,
+            )
+            new_pins = await client.get(
+                f"{APPS}/{SNOWFLAKE}/impact",
+                params={"client_id": STATIC_CLIENT_ID, "new_pins": "true"},
+                cookies=cookies,
+            )
+            refused = await client.put(
+                f"{APPS}/{SNOWFLAKE}",
+                json=_google_body(choices=moved),
+                cookies=cookies,
+            )
+            [row] = await _rows(session_factory)
+            assert row.settings == {"choices": SNOWFLAKE_PINS}
+            replaced = await client.put(
+                f"{APPS}/{SNOWFLAKE}",
+                json=_google_body(choices=moved, replace=True),
+                cookies=cookies,
+            )
+        assert same_pins.json()["connected_members"] == 0
+        assert new_pins.json()["connected_members"] == 1
+        assert refused.status_code == 409, refused.text
+        assert "would have to reconnect" in refused.json()["detail"]
+        assert replaced.status_code == 200, replaced.text
+        [row] = await _rows(session_factory)
+        assert row.settings == {"choices": moved}
+        async with tenant_session(session_factory, tenant_id) as session:
+            connection = await store.get_connection(session, user.id, SNOWFLAKE)
+        assert connection is not None
+        broker = world.harness.gateway_app.state.service_broker
+        assert await reconnect_reason(broker, connection) == (
+            "choices_changed",
+            "Snowflake was connected for another account or server than its app "
+            "now uses. Connect it again.",
+        )
+
+    async def test_the_saved_account_is_held_to_a_size(
+        self, world: World, operator
+    ) -> None:
+        await world.install()
+        async with world.harness.client() as client:
+            refused = await client.put(
+                f"{APPS}/{SNOWFLAKE}",
+                json=_google_body(choices={**SNOWFLAKE_PINS, "server": "x" * 256}),
+                cookies=cookies_for(operator),
+            )
+        assert refused.status_code == 422, refused.text
+        assert world.snowflake.token_requests == []
+
+
 class TestImportAndRemove:
     async def test_copying_configuration_in_needs_nothing_retyped(
         self, world: World, operator, session_factory, tmp_path: Path
@@ -1270,6 +1455,7 @@ class TestImportAndRemove:
             "connected_members": 0,
             "workspaces": 0,
             "agent_grants": 0,
+            "grant_accounts": [],
         }
         assert gone.status_code == 404
         assert await _rows(session_factory) == []
@@ -1373,6 +1559,7 @@ class TestCheckAndImpact:
                                 tool_mode="deny",
                                 tools=[],
                                 resources={},
+                                chosen_resources={},
                                 account_id="account-ada-default",
                                 created_by=user.id,
                             )
@@ -1395,11 +1582,13 @@ class TestCheckAndImpact:
             "connected_members": 3,
             "workspaces": 2,
             "agent_grants": 2,
+            "grant_accounts": [],
         }
         assert same.json() == {
             "connected_members": 0,
             "workspaces": 0,
             "agent_grants": 0,
+            "grant_accounts": [],
         }
         [google] = [a for a in listed.json()["apps"] if a["slug"] == GOOGLE]
         assert (
@@ -1467,6 +1656,7 @@ class TestGitHubManifest:
                     "redirect_url": "http://127.0.0.1:4100/created",
                     "organization": "example-org",
                     "only_owner": True,
+                    "name_tag": "a1b2c3",
                 },
                 cookies=cookies_for(operator),
             )
@@ -1522,7 +1712,11 @@ class TestGitHubManifest:
             assert saved.status_code == 200, saved.text
             started = await client.post(
                 f"{APPS}/github/manifest",
-                json={"redirect_url": f"{PUBLIC}/connector-apps", "only_owner": False},
+                json={
+                    "redirect_url": f"{PUBLIC}/connector-apps",
+                    "only_owner": False,
+                    "name_tag": "a1b2c3",
+                },
                 cookies=cookies,
             )
             converted = await client.post(
@@ -1563,7 +1757,11 @@ class TestGitHubManifest:
                 (
                     await client.post(
                         f"{APPS}/github/manifest",
-                        json={"redirect_url": url, "only_owner": False},
+                        json={
+                            "redirect_url": url,
+                            "only_owner": False,
+                            "name_tag": "a1b2c3",
+                        },
                         cookies=cookies,
                     )
                 ).status_code
@@ -1584,7 +1782,11 @@ class TestGitHubManifest:
         async with world.harness.client() as client:
             started = await client.post(
                 f"{APPS}/github/manifest",
-                json={"redirect_url": f"{PUBLIC}/connector-apps", "only_owner": False},
+                json={
+                    "redirect_url": f"{PUBLIC}/connector-apps",
+                    "only_owner": False,
+                    "name_tag": "a1b2c3",
+                },
                 cookies=cookies_for(operator),
             )
         assert started.status_code == 200, started.text
@@ -1614,6 +1816,7 @@ class TestGitHubManifest:
                 json={
                     "redirect_url": "http://127.0.0.1:4100/created",
                     "only_owner": False,
+                    "name_tag": "a1b2c3",
                 },
                 cookies=cookies_for(operator),
             )

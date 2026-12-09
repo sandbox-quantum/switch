@@ -57,6 +57,8 @@ function keyed(
     server_setup_needed: false,
     read_only_reason: null,
     pass_through: true,
+    grant_levels: false,
+    levels_from_vendor: false,
     token_lifetime: 3600,
     agent_access_note: null,
     loopback_ports: null,

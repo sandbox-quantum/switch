@@ -56,10 +56,12 @@
     "remove_agent_service",
     "remove_users_from_room",
     "request_agent_deletion",
+    "request_agent_rule",
     "run_template",
     "save_template",
     "send_targeted_message",
     "set_agent_service",
+    "suggest_agent_rule",
     "unarchive_room",
     "unlink_rooms",
     "update_agent_detail",
@@ -810,6 +812,11 @@
       "flags": []
     },
     {
+      "route": "GET /gateway/organizations/{organization_id}/leave",
+      "auth": "session",
+      "flags": []
+    },
+    {
       "route": "GET /gateway/packages",
       "auth": "session",
       "flags": []
@@ -991,6 +998,11 @@
     },
     {
       "route": "GET /gateway/service-connections/{service}/flows/{flow_id}",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "GET /gateway/service-connections/{service}/tool-levels",
       "auth": "session",
       "flags": []
     },
@@ -1262,6 +1274,16 @@
     },
     {
       "route": "POST /gateway/agents/{agent_id}/key/rotate",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "POST /gateway/agents/{agent_id}/service-grants/{service}/check",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "POST /gateway/agents/{agent_id}/service-grants/{service}/drop",
       "auth": "session",
       "flags": []
     },

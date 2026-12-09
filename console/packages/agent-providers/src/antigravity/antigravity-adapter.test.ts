@@ -366,7 +366,7 @@ it('tells a signed-out agy session how to sign in', async () => {
       mcpServers: {},
       connectorMcpServers: [],
     })
-  ).rejects.toThrow('Sign in on the execution machine with agy acp --login.');
+  ).rejects.toThrow('Run agy acp --login on this device to sign in.');
 });
 it('does not send someone to sign in for an MCP server’s or tool’s authorization failing', async () => {
   acp.signedOut = true;
@@ -393,7 +393,7 @@ it('points a signed-out legacy session at the legacy sign-in command', async () 
       mcpServers: {},
       connectorMcpServers: [],
     })
-  ).rejects.toThrow('Sign in on the execution machine with antigravity-acp --login.');
+  ).rejects.toThrow('Run antigravity-acp --login on this device to sign in.');
 });
 it('refuses legacy CLI conversation IDs before starting a process', async () => {
   await expect(

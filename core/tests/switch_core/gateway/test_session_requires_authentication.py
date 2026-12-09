@@ -174,9 +174,11 @@ _ROUTES_THAT_NEVER_BIND_A_TENANT = {
     ("GET", "/organizations"),
     ("POST", "/organizations"),
     # The organizations the caller is left in with none of their workspaces,
-    # and leaving one: there is no workspace of theirs to bind. Each opens an
-    # `organization_session` of its own — see `leave_organization`.
+    # and leaving one, or seeing what leaving would do: there may be no
+    # workspace of theirs to bind. Each opens an `organization_session` of
+    # its own — see `leave_organization`.
     ("GET", "/organizations/without-workspace"),
+    ("GET", "/organizations/{organization_id}/leave"),
     ("POST", "/organizations/{organization_id}/leave"),
     # Accepting an invitation binds the tenant the *token* names, which is
     # neither the one on the caller's session nor one they belong to yet. It

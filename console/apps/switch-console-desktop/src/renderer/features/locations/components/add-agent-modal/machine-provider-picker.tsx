@@ -72,6 +72,7 @@ export function MachineProviderPicker({
           machine={machine}
           provider={provider}
           onClose={onClose}
+          ready={() => Promise.resolve()}
         />
       )}
     />

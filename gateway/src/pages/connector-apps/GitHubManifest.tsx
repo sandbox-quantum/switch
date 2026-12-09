@@ -1,14 +1,13 @@
 import { ExternalLink } from "lucide-react";
 import {
   Alert,
+  AlertTitle,
   Box,
   Button,
   Checkbox,
   CircularProgress,
-  Dialog,
   DialogActions,
   DialogContent,
-  DialogTitle,
   FormControlLabel,
   InputAdornment,
   Link,
@@ -23,9 +22,13 @@ import {
   type ConnectorAppScope,
   type CreatedGitHubApp,
   convertGitHubAppManifest,
+  type CurrentOrganization,
+  fetchCurrentOrganization,
   startGitHubAppManifest,
 } from "../../data/api";
 import {
+  githubAppName,
+  githubAppNameTag,
   isGitHubLogin,
   manifestSummary,
   onlyOwnerName,
@@ -126,7 +129,23 @@ export function GitHubOneClick({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const orgName = organization.trim();
-  const ready = owner === "account" || isGitHubLogin(orgName);
+  // An organization's App is named for the Switch organization it is for.
+  const [switchOrganization, setSwitchOrganization] = useState<CurrentOrganization | null>(null);
+  useEffect(() => {
+    if (scope !== "organization") return;
+    fetchCurrentOrganization()
+      .then(setSwitchOrganization)
+      .catch((err) => setError(err instanceof Error ? err.message : String(err)));
+  }, [scope]);
+  // New for each App made: GitHub keeps a deleted App's name for a while.
+  const [nameTag] = useState(githubAppNameTag);
+  const appName =
+    scope === "server"
+      ? githubAppName(publicUrl, null, nameTag)
+      : switchOrganization === null
+        ? "…"
+        : githubAppName(publicUrl, switchOrganization, nameTag);
+  const ready = (owner === "account" || isGitHubLogin(orgName)) && (scope === "server" || switchOrganization !== null);
 
   const create = async () => {
     setBusy(true);
@@ -137,6 +156,7 @@ export function GitHubOneClick({
         redirect_url: returnAddress(),
         organization: owner === "organization" ? orgName : null,
         only_owner: onlyOwner,
+        name_tag: nameTag,
       });
       const pending: Pending = {
         state,
@@ -224,7 +244,7 @@ export function GitHubOneClick({
             component="dl"
             sx={{ m: 0, border: 1, borderColor: "divider", borderRadius: 1.5, px: 1.5 }}
           >
-            {manifestSummary(publicUrl, onlyOwner ? onlyOwnerName(owner, orgName) : "Any account").map((row) => (
+            {manifestSummary(appName, onlyOwner ? onlyOwnerName(owner, orgName) : "Any account").map((row) => (
               <Box
                 key={row.label}
                 sx={{
@@ -268,24 +288,26 @@ export function GitHubOneClick({
   );
 }
 
-type Return =
+/** What coming back from GitHub came to, for the panel of the app it was for. */
+export type GitHubReturn = { service: string } & (
   | { kind: "saving" }
   | { kind: "done"; created: CreatedGitHubApp; asked: string | null }
-  | { kind: "failed"; message: string };
+  | { kind: "failed"; message: string }
+);
+
+// A setup this browser has no record of can only have been GitHub's.
+const GITHUB_SERVICE = "github";
 
 /**
  * Back from GitHub with a code: trade it for the App's keys and save them,
  * once, and say how that went. Only a code that comes back with the state
  * this browser sent is used, so nobody else's App can be slipped in.
  */
-export function GitHubManifestReturn({
-  scope,
-  onSaved,
-}: {
-  scope: ConnectorAppScope;
-  onSaved: () => void;
-}) {
-  const [shown, setShown] = useState<Return | null>(null);
+export function useGitHubManifestReturn(
+  scope: ConnectorAppScope,
+  onSaved: () => void,
+): [GitHubReturn | null, () => void] {
+  const [shown, setShown] = useState<GitHubReturn | null>(null);
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -296,79 +318,66 @@ export function GitHubManifestReturn({
     window.history.replaceState(null, "", returnAddress());
     if (pending === null) {
       setShown({
+        service: GITHUB_SERVICE,
         kind: "failed",
         message:
           "This setup was started in another tab or over an hour ago, so Switch can't save it. If GitHub made the App, delete it in GitHub's Developer settings and start again here.",
       });
       return;
     }
+    const service = pending.service;
     if (pending.state !== state) {
       setShown({
+        service,
         kind: "failed",
         message:
           "GitHub sent back a different setup from the one started here, so nothing was saved. Start again.",
       });
       return;
     }
-    setShown({ kind: "saving" });
-    convertGitHubAppManifest(scope, pending.service, code).then(
+    setShown({ service, kind: "saving" });
+    convertGitHubAppManifest(scope, service, code).then(
       ({ created }) => {
-        setShown({ kind: "done", created, asked: pending.organization });
+        setShown({ service, kind: "done", created, asked: pending.organization });
         onSaved();
       },
       (err: unknown) =>
-        setShown({ kind: "failed", message: err instanceof Error ? err.message : String(err) }),
+        setShown({ service, kind: "failed", message: err instanceof Error ? err.message : String(err) }),
     );
   }, [scope, onSaved]);
 
-  if (shown === null) return null;
-  const close = () => setShown(null);
+  return [shown, () => setShown(null)];
+}
+
+/** How saving the App GitHub made went, at the top of its panel. */
+export function GitHubReturnNotice({ shown }: { shown: GitHubReturn }) {
+  if (shown.kind === "saving")
+    return (
+      <Alert severity="info" icon={<CircularProgress size={18} />} data-testid="github-return">
+        Saving the App GitHub made…
+      </Alert>
+    );
+  if (shown.kind === "failed")
+    return (
+      <Alert severity="error" data-testid="github-return">
+        <AlertTitle>GitHub isn&apos;t set up</AlertTitle>
+        {shown.message}
+      </Alert>
+    );
+  const mismatch = ownerMismatch(shown.asked, shown.created.owner);
   return (
-    <Dialog
-      open
-      onClose={shown.kind === "saving" ? undefined : close}
-      fullWidth
-      maxWidth="sm"
-    >
-      <DialogTitle>
-        {shown.kind === "saving"
-          ? "Saving the App GitHub made…"
-          : shown.kind === "done"
-            ? "GitHub is set up"
-            : "GitHub isn't set up"}
-      </DialogTitle>
-      <DialogContent>
-        {shown.kind === "saving" && <CircularProgress size={24} />}
-        {shown.kind === "done" && (
-          <Typography variant="body1">
-            {shown.created.name} was created on {shown.created.owner} and saved. People can
-            connect GitHub now.
-          </Typography>
-        )}
-        {shown.kind === "done" && ownerMismatch(shown.asked, shown.created.owner) && (
-          <Alert severity="warning" sx={{ mt: 2 }}>
-            {ownerMismatch(shown.asked, shown.created.owner)}
-          </Alert>
-        )}
-        {shown.kind === "failed" && <Alert severity="error">{shown.message}</Alert>}
-      </DialogContent>
-      {shown.kind !== "saving" && (
-        <DialogActions>
-          {shown.kind === "done" && (
-            <Button
-              href={shown.created.html_url}
-              target="_blank"
-              rel="noreferrer"
-              endIcon={<ExternalLink size={16} />}
-            >
-              View on GitHub
-            </Button>
-          )}
-          <Button variant="contained" onClick={close}>
-            Done
-          </Button>
-        </DialogActions>
-      )}
-    </Dialog>
+    <Stack spacing={1.5} data-testid="github-return">
+      <Alert severity="success">
+        <AlertTitle>GitHub is set up</AlertTitle>
+        {shown.created.name} was created on {shown.created.owner} and saved. People can connect GitHub
+        now.
+        <Box sx={{ mt: 0.75 }}>
+          <Link href={shown.created.html_url} target="_blank" rel="noreferrer">
+            View on GitHub <ExternalLink size={12} style={{ verticalAlign: "middle" }} />
+          </Link>
+        </Box>
+      </Alert>
+      {mismatch && <Alert severity="warning">{mismatch}</Alert>}
+    </Stack>
   );
 }

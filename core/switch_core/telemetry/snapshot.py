@@ -69,6 +69,7 @@ from switch_core.db.session_scope import tenant_session
 from switch_core.db.tenant_lookup import all_tenant_ids
 from switch_core.telemetry.catalogue import KNOWN_RUNTIMES, connector_count_property
 from switch_core.telemetry.deployment import CONNECTOR_ADDED_PREFIX, claims_named
+from switch_core.telemetry.excluded import ExcludedWorkspaces
 from switch_core.telemetry.internal import internal_email_condition
 
 logger = logging.getLogger(__name__)
@@ -1089,8 +1090,37 @@ async def _internal_among(session: AsyncSession, user_ids: set[str]) -> int:
     )
 
 
+async def counted_tenant_ids(
+    session_factory: async_sessionmaker[AsyncSession],
+    excluded: ExcludedWorkspaces | None,
+) -> list[str]:
+    """Every tenant the counts are made over: all of them but the workspaces
+    left out of telemetry (`telemetry/excluded.py`). One whose name could not
+    be read is counted, as its events are sent."""
+    tenant_ids = list(await all_tenant_ids(session_factory))
+    if excluded is None or not excluded.on:
+        return tenant_ids
+    counted: list[str] = []
+    for tenant_id in tenant_ids:
+        try:
+            if await excluded.excluded(tenant_id):
+                continue
+        except Exception:
+            logger.warning(
+                "Usage counts: could not tell whether tenant %s is left out of "
+                "telemetry; it is counted.",
+                tenant_id,
+                exc_info=True,
+            )
+        counted.append(tenant_id)
+    return counted
+
+
 async def collect_usage(
-    session_factory: async_sessionmaker[AsyncSession], *, now: datetime | None = None
+    session_factory: async_sessionmaker[AsyncSession],
+    *,
+    now: datetime | None = None,
+    excluded: ExcludedWorkspaces | None = None,
 ) -> UsageCounts:
     """Every tenant's numbers, summed into one set of deployment totals.
 
@@ -1108,7 +1138,7 @@ async def collect_usage(
     # than none at all — nothing at the far end can tell it from data.
     started = time.monotonic()
     counts = UsageCounts()
-    tenant_ids = await all_tenant_ids(session_factory)
+    tenant_ids = await counted_tenant_ids(session_factory, excluded)
     failed_tenants: list[str] = []
     for tenant_id in tenant_ids:
         tenant_counts = UsageCounts()
@@ -1280,12 +1310,14 @@ async def collect_period_counts(
 async def collect_each_period_counts(
     session_factory: async_sessionmaker[AsyncSession],
     spans: Sequence[tuple[datetime, datetime]],
+    *,
+    excluded: ExcludedWorkspaces | None = None,
 ) -> list[PeriodCounts | None]:
     """`collect_period_counts` for each `(start, end)` in `spans`, in order,
     reading which tenants there are once for all of them rather than once a
     period. None for a span whose counts could not be collected at all, which
     is logged; a tenant that fails is contained within its span as usual."""
-    tenant_ids = await all_tenant_ids(session_factory)
+    tenant_ids = await counted_tenant_ids(session_factory, excluded)
     counted: list[PeriodCounts | None] = []
     for start, end in spans:
         try:
@@ -1473,6 +1505,7 @@ async def newly_active_rooms(
     *,
     since: datetime,
     now: datetime | None = None,
+    excluded: ExcludedWorkspaces | None = None,
 ) -> list[NewlyActiveRoom]:
     """Rooms that became active after `since`.
 
@@ -1507,7 +1540,7 @@ async def newly_active_rooms(
     """
     moment = now or datetime.now(UTC)
     found: list[NewlyActiveRoom] = []
-    tenant_ids = await all_tenant_ids(session_factory)
+    tenant_ids = await counted_tenant_ids(session_factory, excluded)
     failed_tenants: list[str] = []
 
     for tenant_id in tenant_ids:

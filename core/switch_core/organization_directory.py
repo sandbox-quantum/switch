@@ -273,6 +273,25 @@ class OrganizationDirectory(Protocol):
         the organization there, or the person may not join it this way."""
         ...
 
+    async def other_admins(
+        self, organization: Organization, subject: str | None
+    ) -> int | None:
+        """How many `org_admin`s of `organization` the directory lists right
+        now besides the person it knows as `subject`, read from the directory
+        rather than from Switch's rows, which can lag it. None where Switch's
+        rows are the record, and the caller counts those."""
+        ...
+
+    async def leave(self, organization: Organization, subject: str | None) -> None:
+        """Take the person the directory knows as `subject` out of
+        `organization` at their own request, with the server's own
+        credentials rather than an admin's: every membership they hold there,
+        whatever its state, so a later invitation can bring them back and
+        nothing left behind brings them back unasked. Asked after every check
+        that can refuse and before Switch's rows change. Nothing where
+        Switch's rows are the record, or they have no identity there."""
+        ...
+
     async def set_role(
         self,
         organization: Organization,
@@ -396,6 +415,14 @@ class LocalDirectory:
         subject: str | None,
         maker_subject: str | None,
     ) -> None:
+        return None
+
+    async def other_admins(
+        self, organization: Organization, subject: str | None
+    ) -> int | None:
+        return None
+
+    async def leave(self, organization: Organization, subject: str | None) -> None:
         return None
 
     async def set_role(

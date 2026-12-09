@@ -167,6 +167,7 @@ def _world(
         {} if named is None else {"example": named},
         SignInFlows(session_factory, TEST_KEYRING),
         manual,
+        frozenset(),
     )
     harness.gateway_app.state.service_flows = flows
     harness.gateway_app.include_router(service_connections_router)
@@ -2187,6 +2188,7 @@ async def _grant_agent(
             tool_mode="deny",
             tools=[],
             resources={},
+            chosen_resources={},
             account_id=connection.account_id,
             created_by=owner.id,
         )
@@ -2546,6 +2548,7 @@ def _sites_world(
         {} if named is None else {"example": named},
         SignInFlows(session_factory, TEST_KEYRING),
         "auto",
+        frozenset(),
     )
     harness.gateway_app.include_router(service_connections_router)
     harness.gateway_app.include_router(service_flows_router)
@@ -2836,6 +2839,7 @@ class TestChoices:
                 tool_mode="deny",
                 tools=[],
                 resources={},
+                chosen_resources={},
                 account_id="acct-eu",
                 created_by=ada.id,
             )

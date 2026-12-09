@@ -3,6 +3,7 @@ import {
   AgentProfileHeader,
   ProfileButton,
 } from '@switch-console/chat-ui/components/agent-page';
+import type { MachineRest } from '@switch-console/chat-ui/model/cloud-machine-state';
 import { Cloud, Laptop, type LucideIcon, Plug, ServerOff, Settings } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { isCloudMachine, type ManagedAgentView } from '@shared/core/managed-agents/managed-agents';
@@ -23,10 +24,12 @@ export type AgentMachineLine = AgentLine;
 /**
  * The machine a managed agent runs on, and how the agent is doing there when
  * not running. This computer goes by that name, with its own in the hover text.
+ * `rest` is why its machine is not connected when that is no trouble.
  */
 export function managedAgentMachineLine(
   agent: ManagedAgentView,
-  thisComputer: boolean
+  thisComputer: boolean,
+  rest: MachineRest | null
 ): AgentMachineLine {
   const machine = agent.machine;
   if (!machine)
@@ -39,7 +42,7 @@ export function managedAgentMachineLine(
   const cloud = isCloudMachine(machine);
   const name = machine.name;
   const shown = thisComputer && !cloud ? 'This computer' : name;
-  const state = managedAgentState(agent);
+  const state = managedAgentState(agent, rest);
   const directory = agent.definition.directory;
   return {
     icon: cloud ? Cloud : Laptop,

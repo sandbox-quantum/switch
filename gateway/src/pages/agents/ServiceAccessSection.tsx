@@ -1,3 +1,4 @@
+import "@switch-console/chat-ui/theme.css";
 import {
   Alert,
   Autocomplete,
@@ -38,6 +39,8 @@ import {
   githubThroughApp,
 } from "../../data/api";
 import { useAuth } from "../../data/AuthContext";
+import { cardWarning, reachWarning } from "../connectors/ConnectorAgents";
+import { AccountChangedDialog, FixAccessDialog, GrantStatus, reachNames, RepositoryChips } from "../connectors/GrantReach";
 
 type Access = "read" | "write";
 
@@ -58,8 +61,18 @@ function installationOf(
   return github.installations.find((i) => i.id === resources.installation_id) ?? null;
 }
 
-/** The repositories a GitHub grant names, by full name where the person can still see them. */
+/** The names a GitHub grant kept when it was made; null for one made before
+ * Switch kept them. */
+export function storedRepositoryNames(grant: ServiceGrant): string[] | null {
+  const names = grant.resources.repository_names;
+  return Array.isArray(names) && names.every((n) => typeof n === "string") ? (names as string[]) : null;
+}
+
+/** The repositories a GitHub grant names, by full name: as kept with the
+ * grant, else where the person can still see them. */
 export function repositoryNames(github: GitHubConnection | null, grant: ServiceGrant): string[] {
+  const stored = storedRepositoryNames(grant);
+  if (stored) return stored;
   const installation = installationOf(github, grant.resources);
   return repositoryIds(grant.resources).map((id) => {
     const repository = installation?.repositories.find((r) => r.id === id);
@@ -95,6 +108,8 @@ export default function ServiceAccessSection({
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
+  const [fixing, setFixing] = useState<ServiceGrant | null>(null);
+  const [regranting, setRegranting] = useState<ServiceGrant | null>(null);
   const [busy, setBusy] = useState(false);
 
   // Whether the grants could be read: they cannot for someone else's agent,
@@ -203,7 +218,24 @@ export default function ServiceAccessSection({
           </Alert>
         )}
 
-        {grants?.grants.filter((grant) => !onOffSlugs.has(grant.service)).map((grant) => (
+        {grants?.grants.filter((grant) => !onOffSlugs.has(grant.service)).map((grant) => {
+          const service = services.find((candidate) => candidate.slug === grant.service);
+          // Until the connectors are read, or where they can't be, the grant
+          // still says what it knows of itself.
+          const warning = service
+            ? cardWarning(grant, service)
+            : grant.account_changed
+              ? { text: `No access · granted as another ${grant.name} account`, tone: "warning" as const, fixable: true }
+              : grant.reach
+                ? reachWarning(grant.reach)
+                : null;
+          // A grant made as another account is fixed by granting it again,
+          // which takes what Change does here.
+          const fixable =
+            warning?.fixable === true &&
+            (!grant.account_changed ||
+              (canGrant && (grant.service !== "github" || (githubApp && githubBlocked === null))));
+          return (
           <Paper key={grant.service} variant="outlined" sx={{ p: 1.5 }}>
             <Stack direction="row" alignItems="center" spacing={1}>
               <Typography variant="subtitle2" sx={{ flexGrow: 1 }}>
@@ -214,6 +246,16 @@ export default function ServiceAccessSection({
                 variant="outlined"
                 label={grant.access === "write" ? "Read and write" : "Read"}
               />
+              {fixable && (
+                <Button
+                  size="small"
+                  variant="outlined"
+                  disabled={busy}
+                  onClick={() => (grant.account_changed ? setRegranting(grant) : setFixing(grant))}
+                >
+                  Fix access
+                </Button>
+              )}
               {canGrant && grant.service === "github" && githubBlocked === null && (
                 <Button size="small" disabled={busy} onClick={() => setEditing(true)}>
                   Change
@@ -243,12 +285,20 @@ export default function ServiceAccessSection({
               </Alert>
             )}
             {grant.service === "github" && (
-              <Typography variant="body2" sx={{ mt: 0.5 }}>
-                {repositoryNames(github, grant).join(", ")}
-              </Typography>
+              <RepositoryChips
+                {...(grant.reach
+                  ? reachNames(grant.reach)
+                  : { names: repositoryNames(github, grant), missing: new Set<string>() })}
+              />
+            )}
+            {warning && (
+              <Box sx={{ mt: 1 }} data-testid={`grant-warning-${grant.service}`}>
+                <GrantStatus tone={warning.tone} text={warning.text} />
+              </Box>
             )}
           </Paper>
-        ))}
+          );
+        })}
 
         {servicesError && <Alert severity="error">{servicesError}</Alert>}
         {grants &&
@@ -294,6 +344,41 @@ export default function ServiceAccessSection({
 
         {githubApp && <GitHubNotes />}
       </Stack>
+      {regranting && (
+        <AccountChangedDialog
+          agentName={agent.name}
+          service={regranting.name}
+          login={services.find((service) => service.slug === regranting.service)?.external_identity ?? null}
+          busy={busy}
+          onReconnect={`/connectors/${regranting.service}`}
+          regrantLabel={regranting.service === "github" ? "Choose repositories" : "Grant again"}
+          onRegrant={() => {
+            const chosen = regranting;
+            setRegranting(null);
+            if (chosen.service === "github") setEditing(true);
+            else void act(() => setServiceGrant(agent.id, chosen.service, { access: null, resources: {} }));
+          }}
+          onRemove={() => {
+            const chosen = regranting;
+            setRegranting(null);
+            void act(async () => {
+              const { warning } = await removeServiceGrant(agent.id, chosen.service);
+              return { warning: [warning, REMOVED_NOTE].filter(Boolean).join(" ") };
+            });
+          }}
+          onClose={() => setRegranting(null)}
+        />
+      )}
+      {fixing && (
+        <FixAccessDialog
+          agentId={agent.id}
+          agentName={agent.name}
+          grant={fixing}
+          onReconnect={null}
+          onClose={() => setFixing(null)}
+          onChanged={() => void load()}
+        />
+      )}
     </>
   );
 }
@@ -523,7 +608,7 @@ export function GitHubGrantForm({
   if (github.installations.length === 0)
     return (
       <Alert severity="info">
-        Install the Switch GitHub App to pick repositories.{" "}
+        Install the GitHub App to pick repositories.{" "}
         {github.install_url && (
           <Link href={github.install_url} target="_blank" rel="noopener noreferrer">
             Install on GitHub

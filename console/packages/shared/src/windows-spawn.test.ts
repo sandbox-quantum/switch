@@ -169,25 +169,23 @@ describe('resolveWindowsCommandPath', () => {
   });
 
   it('resolves a bare command that already has an extension on PATH without searching cwd', () => {
-    const repoOnly = existsIn(['C:\\repo\\npm.cmd']);
+    const fileExists = existsIn(['C:\\repo\\npm.cmd', 'C:\\Program Files\\nodejs\\npm.cmd']);
     expect(
       resolveWindowsCommandPath({
         command: 'npm.cmd',
         cwd: 'C:\\repo',
         env: WINDOWS_ENV,
-        fileExists: repoOnly,
-      })
-    ).toBeNull();
-
-    const repoAndPath = existsIn(['C:\\repo\\npm.cmd', 'C:\\Program Files\\nodejs\\npm.cmd']);
-    expect(
-      resolveWindowsCommandPath({
-        command: 'npm.cmd',
-        cwd: 'C:\\repo',
-        env: WINDOWS_ENV,
-        fileExists: repoAndPath,
+        fileExists,
       })
     ).toBe('C:\\Program Files\\nodejs\\npm.cmd');
+    expect(
+      resolveWindowsCommandPath({
+        command: 'npm.cmd',
+        cwd: 'C:\\repo',
+        env: WINDOWS_ENV,
+        fileExists: existsIn(['C:\\repo\\npm.cmd']),
+      })
+    ).toBeNull();
   });
 });
 
@@ -226,10 +224,10 @@ describe('resolveExecFileSpawn', () => {
     expect(spawn.windowsVerbatimArguments).toBe(true);
   });
 
-  it('resolves a bare .cmd command on PATH instead of letting cmd.exe search cwd', () => {
+  it('resolves a bare .cmd command on PATH so cmd.exe cannot pick up one in cwd', () => {
     const spawn = resolveExecFileSpawn({
       command: 'npm.cmd',
-      args: ['root', '-g'],
+      args: ['--version'],
       platform: 'win32',
       cwd: 'C:\\repo',
       env: WINDOWS_ENV,
@@ -241,25 +239,41 @@ describe('resolveExecFileSpawn', () => {
       '/d',
       '/s',
       '/c',
-      '"C:\\Program^ Files\\nodejs\\npm.cmd ^^^"root^^^" ^^^"-g^^^""',
+      '"C:\\Program^ Files\\nodejs\\npm.cmd ^^^"--version^^^""',
     ]);
     expect(spawn.windowsVerbatimArguments).toBe(true);
+  });
 
-    const unresolvedRepoOnly = resolveExecFileSpawn({
+  it('does not route an unresolved bare .cmd command through cmd.exe', () => {
+    const spawn = resolveExecFileSpawn({
       command: 'npm.cmd',
-      args: ['root', '-g'],
+      args: ['--version'],
       platform: 'win32',
       cwd: 'C:\\repo',
       env: WINDOWS_ENV,
       fileExists: existsIn(['C:\\repo\\npm.cmd']),
     });
-    expect(unresolvedRepoOnly).toEqual({
+
+    expect(spawn).toEqual({
       command: 'npm.cmd',
-      args: ['root', '-g'],
+      args: ['--version'],
       windowsVerbatimArguments: false,
     });
   });
 
+  it('runs a relative .cmd path through cmd.exe when no cwd is given', () => {
+    const spawn = resolveExecFileSpawn({
+      command: 'scripts\\build.cmd',
+      args: [],
+      platform: 'win32',
+      env: WINDOWS_ENV,
+      fileExists: existsIn([]),
+    });
+
+    expect(spawn.command).toBe('C:\\Windows\\System32\\cmd.exe');
+    expect(spawn.args).toEqual(['/d', '/s', '/c', '"scripts\\build.cmd"']);
+    expect(spawn.windowsVerbatimArguments).toBe(true);
+  });
   it('spawns a resolved .exe directly', () => {
     const spawn = resolveExecFileSpawn({
       command: 'where',
@@ -307,11 +321,14 @@ describe('resolveExecFileSpawn', () => {
       ['%FOO:~0,5%'],
       ['%=C:%'],
       ['%1%'],
+      ['%=ExitCode%'],
       ['%COMSPEC', '%'],
       ['%APPDATA', '%'],
       ['%', 'PATH%'],
       ['--flag=%', 'COMSPEC%'],
       ['100%', '200%'],
+      ['%PATH:~0,1', '%'],
+      ['%COMSPEC', '~0,1%'],
     ]) {
       expect(() =>
         resolveExecFileSpawn({
@@ -336,11 +353,19 @@ describe('resolveExecFileSpawn', () => {
   });
 
   it('runs a batch file with a lone percent sign in an argument', () => {
-    for (const arg of ['50%', 'up 10%', 'https://host/pkg%20name.tgz', '--format=%s']) {
+    for (const args of [
+      ['50%', '--format=json'],
+      ['up 10%', '--other'],
+      ['--format=%s'],
+      ['install', 'https://host/pkg%20name.tgz'],
+      ['%1'],
+      ['%*'],
+      ['%~dp0'],
+    ]) {
       expect(() =>
         resolveExecFileSpawn({
           command: 'npm',
-          args: [arg, '--other'],
+          args,
           platform: 'win32',
           env: WINDOWS_ENV,
           fileExists: existsIn(['C:\\Program Files\\nodejs\\npm.cmd']),

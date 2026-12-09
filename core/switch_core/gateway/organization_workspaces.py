@@ -20,11 +20,12 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from switch_core.accounts.member_belongings import belongings_in, owns_agents_refusal
 from switch_core.archived_workspace import WORKSPACE_ARCHIVED, archived_since
 from switch_core.bridges.agent.protocol.agent_core import AgentCore
 from switch_core.bridges.agent.registration_bootstrap import (
@@ -81,6 +82,7 @@ from switch_core.gateway.invite_mail import InviteMailer
 from switch_core.gateway.organizations import (
     OrganizationAccess,
     archive_blocked_reason,
+    belongings_deletion,
     made_from,
     require_organization_admin,
 )
@@ -99,6 +101,7 @@ from switch_core.gateway.schemas import (
 from switch_core.gateway.service_connections import service_refusal
 from switch_core.gateway.tenants import (
     change_member_role,
+    check_member_removable,
     member_removal_preview,
     mint_invitation,
     remove_member_from_workspace,
@@ -473,15 +476,48 @@ async def remove_organization_workspace_member(
     protocol: Annotated[AgentCore, Depends(get_protocol)],
     config: Annotated[SwitchConfig, Depends(get_config)],
     user: Annotated[User, Depends(get_current_user)],
+    delete_owned: Annotated[bool, Query()] = False,
 ) -> dict | JSONResponse:
     """Remove someone from one of the organization's workspaces, as its own
     Users page does (`tenants.remove_member_from_workspace`): their keys and
     connections there revoked, what they own handed over, refused while they
-    own agents there or are its last admin. Recorded in the organization's
-    audit log in the removal's own transaction, so neither commits without
-    the other."""
+    are its last admin. Recorded in the organization's audit log in the
+    removal's own transaction, so neither commits without the other.
+
+    Refuses, 409 listing what they own there
+    (`member_belongings.owns_agents_refusal`), while they own agents there.
+    With `delete_owned`, the admin having seen that list, their agents,
+    devices and cloud box there are deleted first, once the removal's other
+    checks have passed (`tenants.check_member_removable`), each agent in the
+    workspace's audit log and how many of each in the organization's."""
     acting = await acting_org_admin(session, user_store, organization_store, user)
     refuse_if_linked(organization_directory, acting.organization)
+    async with in_organization_workspace(session_factory, acting, workspace_id) as (
+        bound,
+        _,
+    ):
+        await check_member_removable(bound, user_store, workspace_id, user_id)
+    owned = await belongings_in(
+        session_factory, agent_store, broker, user_id, [workspace_id]
+    )
+    if owned.agents and not delete_owned:
+        raise HTTPException(
+            status_code=409,
+            detail=owns_agents_refusal(
+                owned,
+                "Removing them would delete the agents they own in this "
+                f"workspace: {', '.join(owned.agents)}. Nothing was changed. Ask "
+                "again with delete_owned to remove them and delete everything "
+                "of theirs there.",
+            ),
+        )
+    deleted = (
+        await belongings_deletion(
+            request, session_factory, protocol, agent_store, broker
+        ).delete(user_id, [workspace_id], actor_id=user.id)
+        if delete_owned
+        else None
+    )
     revocation = AccessRevocation(
         agent_store=agent_store,
         api_key_store=api_key_store,
@@ -506,6 +542,7 @@ async def remove_organization_workspace_member(
                     "workspace": workspace_id,
                     "workspace_name": tenant.name,
                     "role": role,
+                    **({} if deleted is None else {"deleted": deleted.detail()}),
                     **acting.made_from,
                 },
             )
@@ -518,7 +555,7 @@ async def remove_organization_workspace_member(
         await rebind_if_left(
             request, response, session_factory, user_store, user, config
         )
-    return removed
+    return {**removed, "deleted": None if deleted is None else deleted.detail()}
 
 
 async def _record_workspace_role_change(

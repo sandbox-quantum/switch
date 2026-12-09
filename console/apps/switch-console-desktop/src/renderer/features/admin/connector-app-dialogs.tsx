@@ -9,7 +9,7 @@ import {
 } from '@switch-console/chat-ui/primitives/dialog';
 import { Input } from '@switch-console/chat-ui/primitives/input';
 import { Spinner } from '@switch-console/chat-ui/primitives/spinner';
-import { CircleCheck, Circle, ExternalLink, FileKey } from 'lucide-react';
+import { ExternalLink, FileKey } from 'lucide-react';
 import { useState } from 'react';
 import { failureText } from '@renderer/lib/errors/describe-failure';
 import { rpc } from '@renderer/lib/ipc';
@@ -32,6 +32,8 @@ import {
   asksForOrgAddress,
   asksWhoConnects,
   confirmBeforeCheck,
+  fitsChoice,
+  createStepTitle,
   menuLabel,
   moveChecklist,
   offersOneClick,
@@ -44,6 +46,9 @@ import {
 } from './connector-apps';
 import { useReloadConnectorApps, useRememberChecks } from './connector-apps-queries';
 import { GitHubOneClick } from './github-one-click';
+import { StageBar, StepCard, StepCards } from './step-cards';
+
+const STAGES = ['Create the app', 'Paste and check its values'];
 
 export type SetupMode = 'set_up' | 'switch' | 'enter_again';
 
@@ -246,6 +251,7 @@ export function ConnectorAppSetupDialog({
     mode === 'enter_again' ? (app.saved_client_id ?? '') : ''
   );
   const [secrets, setSecrets] = useState<Record<string, string>>({});
+  const [choices, setChoices] = useState<Record<string, string>>(app.choices);
   const [refusal, setRefusal] = useState<Refusal | null>(null);
   const [busy, setBusy] = useState(false);
   const [impact, setImpact] = useState<ConnectorAppImpact | null>(null);
@@ -258,15 +264,25 @@ export function ConnectorAppSetupDialog({
   const fields = secretFields(app);
   const id = clientId.trim();
   const confirmation = confirmBeforeCheck(app);
+  const pinned = Object.fromEntries(
+    app.choice_fields.map((field) => [field.name, (choices[field.name] ?? '').trim()])
+  );
   const complete =
     id !== '' &&
     fields.every((field) => (secrets[field.name] ?? '') !== '') &&
+    app.choice_fields.every((field) => fitsChoice(field, pinned[field.name] ?? '')) &&
     (confirmation === null || confirmed);
   const replacing = app.saved_client_id !== null && id !== app.saved_client_id;
+  // Another pinned account or server ends every connection made for the saved one.
+  const pinsChanged = app.choice_fields.some((field) => {
+    const saved = app.choices[field.name] ?? '';
+    return saved !== '' && saved !== pinned[field.name];
+  });
+  const movesPeople = mode === 'switch' || pinsChanged;
   const index = steps.indexOf(step);
   const stepName = {
     warning: 'Before you switch',
-    create: `Create the app at ${vendor}`,
+    create: createStepTitle(app),
     values: 'Paste its values',
   }[step];
 
@@ -274,17 +290,23 @@ export function ConnectorAppSetupDialog({
     setBusy(true);
     setRefusal(null);
     try {
-      if (mode === 'switch' && impact === null) {
+      if (movesPeople && impact === null) {
         setImpact(
           await rpc.switchServers.getConnectorAppImpact({
             serverId,
             service: app.slug,
             clientId: id,
+            newPins: pinsChanged,
           })
         );
         return;
       }
-      const refused = await save({ client_id: id, ...secrets, replace: mode === 'switch' });
+      const refused = await save({
+        client_id: id,
+        ...secrets,
+        replace: movesPeople,
+        ...(app.choice_fields.length > 0 ? { choices: pinned } : {}),
+      });
       if (refused) setRefusal(refused);
       else onSuccess(`${app.name} is ready.`);
     } catch (cause) {
@@ -322,6 +344,7 @@ export function ConnectorAppSetupDialog({
         <DialogTitle>{title}</DialogTitle>
       </DialogHeader>
       <DialogContentArea className="space-y-4 pt-0">
+        {step !== 'warning' && <StageBar stages={STAGES} current={step === 'create' ? 1 : 2} />}
         {steps.length > 1 && (
           <p className="text-xs font-medium tracking-wide text-foreground-muted uppercase">
             Step {index + 1} of {steps.length} · {stepName}
@@ -342,7 +365,7 @@ export function ConnectorAppSetupDialog({
           <>
             {asksWhoConnects(app) && (
               <fieldset className="space-y-2">
-                <legend className="mb-2 text-sm font-medium">Who will connect?</legend>
+                <legend className="mb-2 text-sm font-medium">Who can connect?</legend>
                 <RadioGroup
                   value={audience}
                   onValueChange={(value) => setAudience(value as Audience)}
@@ -350,7 +373,7 @@ export function ConnectorAppSetupDialog({
                 >
                   <label className="flex items-center gap-2 text-sm">
                     <RadioGroupItem value="internal" />
-                    Only people in your Google organization (recommended)
+                    Your Google organization (recommended)
                   </label>
                   <label className="flex items-center gap-2 text-sm">
                     <RadioGroupItem value="external" />
@@ -378,14 +401,22 @@ export function ConnectorAppSetupDialog({
                 </p>
               </div>
             )}
-            <ol className="list-decimal space-y-3 pl-5 text-sm">
-              {setupInstructions(app, audience, publicUrl, orgAddress).map((instruction) => (
-                <li key={instruction.text}>
-                  {instruction.text}
+            <StepCards>
+              {setupInstructions(app, audience, publicUrl, orgAddress).map((instruction, i) => (
+                <StepCard
+                  key={instruction.text}
+                  number={i + 1}
+                  title={instruction.title ?? null}
+                  state="todo"
+                  tag={null}
+                >
+                  <p className={instruction.title ? 'text-foreground-muted' : undefined}>
+                    {instruction.text}
+                  </p>
                   {instruction.link && (
                     <button
                       type="button"
-                      className="ml-1 inline-flex items-center gap-1 text-foreground underline underline-offset-2"
+                      className="flex items-center gap-1 text-foreground underline underline-offset-2"
                       onClick={() =>
                         void openExternalUrl(
                           instruction.link!.href,
@@ -398,7 +429,7 @@ export function ConnectorAppSetupDialog({
                     </button>
                   )}
                   {instruction.items.length > 0 && (
-                    <ul className="mt-1 list-disc space-y-0.5 pl-5 font-mono text-xs">
+                    <ul className="list-disc space-y-0.5 pl-5 font-mono text-xs">
                       {instruction.items.map((item) => (
                         <li key={item}>{item}</li>
                       ))}
@@ -408,14 +439,45 @@ export function ConnectorAppSetupDialog({
                     <Copyable key={value} value={value} />
                   ))}
                   {instruction.fields.length > 0 && <SetupFields fields={instruction.fields} />}
-                </li>
+                  {instruction.after && (
+                    <p className="text-xs text-foreground-muted">{instruction.after}</p>
+                  )}
+                </StepCard>
               ))}
-            </ol>
+            </StepCards>
           </>
         )}
 
         {step === 'values' && (
           <div className="space-y-3">
+            {app.choice_fields.map((field) => {
+              const value = choices[field.name] ?? '';
+              const wrong = value.trim() !== '' && !fitsChoice(field, value.trim());
+              return (
+                <div key={field.name} className="space-y-1">
+                  <FieldLabel htmlFor={`connector-app-choice-${field.name}`}>
+                    {field.label}
+                  </FieldLabel>
+                  <Input
+                    id={`connector-app-choice-${field.name}`}
+                    autoComplete="off"
+                    spellCheck={false}
+                    disabled={busy}
+                    aria-invalid={wrong || refusal?.field === 'choices' || undefined}
+                    value={value}
+                    onChange={(event) => {
+                      setChoices((current) => ({ ...current, [field.name]: event.target.value }));
+                      setRefusal(null);
+                    }}
+                  />
+                  <p
+                    className={wrong ? 'text-xs text-destructive' : 'text-xs text-foreground-muted'}
+                  >
+                    {wrong ? `${field.label} is not in the form ${app.name} uses.` : field.help}
+                  </p>
+                </div>
+              );
+            })}
             <div className="space-y-1">
               <FieldLabel htmlFor="connector-app-client_id">Client ID</FieldLabel>
               <Input
@@ -468,7 +530,14 @@ export function ConnectorAppSetupDialog({
               </p>
             )}
             {impact && (
-              <p role="status" className="text-sm text-foreground-warning">
+              <p
+                role="status"
+                className={
+                  impact.connected_members === 0
+                    ? 'text-sm text-foreground-muted'
+                    : 'text-sm text-foreground-warning'
+                }
+              >
                 {impact.connected_members === 0
                   ? 'Nobody is connected through the current app.'
                   : `${peopleIn(impact)} will need to reconnect.`}
@@ -494,16 +563,18 @@ export function ConnectorAppSetupDialog({
           </Button>
         ) : (
           <Button
-            variant={mode === 'switch' && impact ? 'destructive' : 'default'}
+            variant={movesPeople && impact ? 'destructive' : 'default'}
             disabled={!complete || busy || (mode === 'enter_again' && replacing)}
             onClick={() => void submit()}
           >
             {busy && <Spinner />}
             {busy
               ? 'Checking…'
-              : mode === 'switch'
+              : movesPeople
                 ? impact
-                  ? 'Switch app'
+                  ? mode === 'switch'
+                    ? 'Switch app'
+                    : 'Check and save'
                   : 'Check who reconnects'
                 : 'Check and save'}
           </Button>
@@ -637,6 +708,7 @@ export function ConnectorAppMoveDialog({
   useCloseGuard(busy);
   const items = moveChecklist(app);
   const copied = items[0]?.done ?? false;
+  const firstOpen = items.findIndex((item) => !item.done);
 
   const copy = async () => {
     setBusy(true);
@@ -654,38 +726,32 @@ export function ConnectorAppMoveDialog({
   return (
     <>
       <DialogHeader showCloseButton={!busy}>
-        <DialogTitle>Manage {app.name} here instead</DialogTitle>
+        <DialogTitle>Move {app.name} into Switch</DialogTitle>
       </DialogHeader>
       <DialogContentArea className="space-y-3 pt-0">
-        <ol className="space-y-3">
-          {items.map((item, index) => (
-            <li key={item.text} className="flex items-start gap-2 text-sm">
-              {item.done ? (
-                <CircleCheck
-                  aria-label="Done"
-                  className="mt-0.5 size-4 shrink-0 text-foreground-success"
-                />
-              ) : (
-                <Circle
-                  aria-label="To do"
-                  className="mt-0.5 size-4 shrink-0 text-foreground-muted"
-                />
-              )}
-              <div className="space-y-1.5">
-                <p>{item.text}</p>
-                {index === 0 && !item.done && (
-                  <Button size="sm" variant="outline" disabled={busy} onClick={() => void copy()}>
-                    {busy && <Spinner />}
-                    Copy into Switch
-                  </Button>
-                )}
-              </div>
-            </li>
-          ))}
-        </ol>
-        <p className="text-sm text-foreground-muted">
-          Nobody needs to reconnect: Switch keeps using the same app.
+        <p className="text-sm">
+          It&apos;s the same app, kept in Switch instead of the configuration, so nobody is
+          disconnected while you move it.
         </p>
+        <StepCards>
+          {items.map((item, index) => (
+            <StepCard
+              key={item.title}
+              number={index + 1}
+              title={item.title}
+              state={item.done ? 'done' : index === firstOpen ? 'current' : 'later'}
+              tag={item.onServer ? 'Outside Switch' : null}
+            >
+              <p className="text-foreground-muted">{item.text}</p>
+              {index === 0 && !item.done && (
+                <Button size="sm" disabled={busy} onClick={() => void copy()}>
+                  {busy && <Spinner />}
+                  Copy into Switch
+                </Button>
+              )}
+            </StepCard>
+          ))}
+        </StepCards>
         {error && (
           <p role="alert" className="text-sm text-destructive">
             {error}

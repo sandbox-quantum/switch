@@ -47,6 +47,7 @@ export function takeLinkStart(bridgeId: string): string | null {
         : "https://switch.local";
     const url = new URL(path, base);
     if (
+      (url.protocol !== "http:" && url.protocol !== "https:") ||
       url.origin !== new URL(base).origin ||
       !url.pathname.startsWith("/") ||
       url.pathname.startsWith("//") ||
@@ -58,4 +59,14 @@ export function takeLinkStart(bridgeId: string): string | null {
   } catch {
     return null;
   }
+}
+
+/**
+ * `path` with the link back's `linked=<bridgeId>` added to its query, so the
+ * page linking started on can pick up where it left off.
+ */
+export function withLinkedMarker(path: string, bridgeId: string): string {
+  const url = new URL(path, "http://dashboard.invalid");
+  url.searchParams.set(LINKED_PARAM, bridgeId);
+  return `${url.pathname}${url.search}${url.hash}`;
 }

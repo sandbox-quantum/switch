@@ -1,20 +1,24 @@
 import { AgentConnectionsTab } from "@switch-console/chat-ui/components/agent-connections-tab";
-import type { GrantableService, ServiceGrants } from "@switch-console/chat-ui/contracts/service-grants";
+import type { GrantableService } from "@switch-console/chat-ui/contracts/service-grants";
 import { failureText } from "@switch-console/chat-ui/model/failures";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
 import { useNavigate } from "react-router";
 import {
   ApiError,
   fetchGitHubConnection,
   fetchServiceConnections,
   fetchServiceGrants,
+  fetchToolLevels,
   OWNER_ONLY_POLICY,
   removeServiceGrant,
   type ServiceConnection,
+  type ServiceGrants,
   setServiceGrant,
   updateAgentAddressingPolicy,
 } from "../../data/api";
 import ConnectorIcon from "../connectors/ConnectorIcon";
+import { FixAccessDialog } from "../connectors/GrantReach";
 import { GitHubGrantForm } from "./ServiceAccessSection";
 
 /** A service as the shared page reads it: the dashboard calls a working connection active. */
@@ -69,8 +73,13 @@ export default function AgentConnectorsTab({
     retry: false,
   });
   const reread = () => queryClient.invalidateQueries({ queryKey: grantsKey });
+  // The grant being fixed, by its service: the dialog reads it from the
+  // grants as they stand, which it reads again as it checks.
+  const [fixing, setFixing] = useState<string | null>(null);
+  const fixingGrant = grants.data?.grants.find((grant) => grant.service === fixing) ?? null;
 
   return (
+    <>
     <AgentConnectionsTab
       agentName={agentName}
       cloud={false}
@@ -94,6 +103,7 @@ export default function AgentConnectorsTab({
         await reread();
       }}
       openConnectors={() => navigate("/connectors")}
+      readToolLevels={fetchToolLevels}
       renderGitHubForm={(form) => (
         <GitHubGrantForm
           backLabel={agentName}
@@ -103,6 +113,18 @@ export default function AgentConnectorsTab({
           {...form}
         />
       )}
+      fixAccess={(grant) => setFixing(grant.service)}
     />
+    {fixingGrant && (
+      <FixAccessDialog
+        agentId={agentId}
+        agentName={agentName}
+        grant={fixingGrant}
+        onReconnect={null}
+        onClose={() => setFixing(null)}
+        onChanged={() => void reread()}
+      />
+    )}
+    </>
   );
 }

@@ -553,6 +553,8 @@ function connectorApp(overrides: Partial<ConnectorApp>): ConnectorApp {
     client_id: 'example-client-id',
     saved_client_id: 'example-client-id',
     fields: {},
+    choice_fields: [],
+    choices: {},
     secrets: { client_secret: { set: true, last4: 'ab12' } },
     saved_ignored: false,
     unreadable: false,
@@ -842,7 +844,7 @@ it('marks the value the vendor refused, and saves once it is right', async () =>
   );
   const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
   expect(dialog.textContent).toContain('Step 1 of 2');
-  expect(dialog.textContent).toContain('Who will connect?');
+  expect(dialog.textContent).toContain('Who can connect?');
 
   await act(async () => button(/^Next$/, dialog)!.click());
   const type = async (input: HTMLInputElement, value: string) =>

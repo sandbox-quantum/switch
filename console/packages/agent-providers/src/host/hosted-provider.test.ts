@@ -151,6 +151,7 @@ it('keeps the prepared Codex home and refreshes its auth before provider startup
     sourceHome,
     config: 'model = "fixture-model"',
     defaultSandbox: null,
+    sandboxNetwork: false,
   });
   expect(keyringLogin).toBe(false);
   env.CODEX_HOME = home;

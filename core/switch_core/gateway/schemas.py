@@ -114,8 +114,8 @@ class RoomSummary(BaseModel):
     # The caller owns the room, is in it (in Switch Console or through a
     # platform account they claimed), or owns an agent in it.
     viewer_is_member: bool = False
-    # The caller is one of the room's room admins: the room's owner, or a
-    # workspace admin, made them one, and they change it as its owner does.
+    # The caller is one of the room's room admins: the room's owner made them
+    # one, and they change it as its owner does.
     viewer_is_room_admin: bool = False
     # A Switch Console chat (made through the chats API): only its members can open it.
     is_console_chat: bool = False
@@ -126,21 +126,22 @@ class RoomSummary(BaseModel):
     # What the caller may do with it, so a client offers a change only where
     # the server would allow it. Each flag is the room policy's answer
     # (`room_policy`), asked the same way its route asks it.
-    # `can_write` (owner, room admin or tenant admin) covers its settings,
-    # instructions, roles, group and linked rooms; `can_manage` (owner or
-    # tenant admin) covers its access and deleting it and taking the platform
-    # channel's name; `can_archive` (owner, room admin or tenant admin) covers
+    # The operator counts as every room's owner; administering the
+    # workspace counts for nothing here. `can_write` (owner or room admin)
+    # covers its settings, instructions, roles, group and linked rooms;
+    # `can_manage` (owner) covers its access and deleting it and taking the
+    # platform channel's name; `can_archive` (owner or room admin) covers
     # archiving it, which older clients read from `can_manage`;
-    # `can_manage_admins` (owner or tenant admin) covers choosing its room
-    # admins. `can_attach` (anyone in the room) covers attaching a reference,
-    # document or package; `can_invite_agents` and `can_add_people`
-    # (anyone in the room) cover adding agents and people, though each agent's
-    # own addressing policy can still refuse a particular one
-    # (`room_invites`); `can_remove_members` (owner, room admin or tenant
-    # admin) covers taking them out. No membership flag is ever set on a direct
-    # or group conversation, whose platform fixes who is in it. `can_unlink`
-    # (owner, room admin or tenant admin) covers unlinking any resource; a resource's own
-    # owner may also unlink theirs, which its listing reports. `can_transfer`
+    # `can_manage_admins` (owner) covers choosing its room admins.
+    # `can_attach` (anyone in the room) covers attaching a reference,
+    # document or package; `can_invite_agents` and `can_add_people` (anyone
+    # in the room) cover adding agents and people, though each agent's own
+    # addressing policy can still refuse a particular one (`room_invites`);
+    # `can_remove_members` (owner or room admin) covers taking them out. No
+    # membership flag is ever set on a direct or group conversation, whose
+    # platform fixes who is in it. `can_unlink` (owner or room admin) covers
+    # unlinking any resource; a resource's own owner may also unlink theirs,
+    # which its listing reports. `can_transfer`
     # is `can_manage` for anything but a chat, which stays with its people.
     # `can_change_members` is `can_remove_members`, for Switch Console
     # releases that read one flag for adding and removing members: they offer
@@ -630,10 +631,12 @@ class AgentCapabilities(BaseModel):
     route enforces, so no client repeats it.
     """
 
-    # Edit its icon, display name, description and who may address it, and
-    # delete it: its owner or a workspace admin. Only its owner lets more
-    # people or agents address it (`can_widen_addressing`).
+    # Edit its icon, display name, description and who may address it: its
+    # owner or the operator. Only its owner lets more people or agents
+    # address it (`can_widen_addressing`).
     can_manage: bool
+    # Delete it: its owner or a workspace admin (`authz.can_oversee`).
+    can_delete: bool
     # Edit its options: `can_manage`, for an agent Switch Console runs from a
     # spec it knows. Any other agent has no options to edit.
     can_edit_options: bool
@@ -1643,6 +1646,79 @@ class OrganizationWithoutWorkspace(BaseModel):
     name: str
 
 
+class LeavingOrganization(BaseModel):
+    """The organization a leave preview is for."""
+
+    id: str
+    name: str
+
+
+class LeavingHeir(BaseModel):
+    """Who receives what the person leaving owns in a workspace."""
+
+    id: str
+    name: str
+    email: str
+
+
+class LeavingWorkspace(BaseModel):
+    """A workspace leaving the organization takes the person out of, and who
+    receives what they own there: None when nobody does, and it stays
+    theirs."""
+
+    id: str
+    name: str
+    handed_over_to: LeavingHeir | None
+
+
+class LeavingBelongings(BaseModel):
+    """What the person owns in those workspaces (`member_belongings.Belongings`):
+    `agents` (by name), `machines` (devices) and `cloud_boxes` are deleted
+    only when they confirm it (`delete_owned`); `service_connections` go
+    with any leave; `handed_over` counts, by kind, what passes to the heirs;
+    `rooms_kept` counts the chats they started, which stay as they are, with
+    the people in them, for the organization's admins to manage."""
+
+    agents: list[str]
+    machines: int
+    cloud_boxes: int
+    service_connections: int
+    handed_over: dict[str, int]
+    rooms_kept: int
+
+
+class LeavePreviewResponse(BaseModel):
+    """What leaving an organization would do now, changing nothing.
+    `linked`: its members are kept in WorkOS, so leaving it also takes the
+    person out of the organization there, and in every product that shares
+    it (Switch Trust). `refusal`: why leaving would be refused now, as
+    `POST /organizations/{id}/leave` would say it, or None."""
+
+    organization: LeavingOrganization
+    linked: bool
+    workspaces: list[LeavingWorkspace]
+    belongings: LeavingBelongings
+    refusal: str | None
+
+
+class LeftDeleted(BaseModel):
+    """What leaving deleted at the person's confirmation (`delete_owned`)."""
+
+    agents: int
+    machines: int
+    cloud_boxes: int
+
+
+class LeaveOrganizationResponse(BaseModel):
+    """The organization was left. `warning`: what could not be finished
+    everywhere, for the person to see; `deleted`: what went at their
+    confirmation, None without one."""
+
+    ok: bool
+    warning: str | None
+    deleted: LeftDeleted | None
+
+
 class CurrentOrganizationResponse(BaseModel):
     """The bound workspace's organization, and the caller's role in it: None
     for the platform operator there on the operator flag alone.
@@ -1927,12 +2003,15 @@ class InvitationAcceptResponse(TenantMembershipResponse):
 
 class InvitationPreviewResponse(BaseModel):
     """What an invitation is to, for the person about to accept it: nothing
-    beyond these three."""
+    beyond these."""
 
     workspace_name: str
     # None only for a workspace from before organizations.
     organization_name: str | None
     role: str
+    # An organization invite link: what they join is the organization, and
+    # the workspace is only where they land in it.
+    joins_organization: bool
 
 
 class AddressedInvitation(BaseModel):
@@ -2248,6 +2327,10 @@ class ReferenceDetail(BaseModel):
     id: str
     owner_id: str
     owner_name: str | None = None
+    # Whether the owner is still in the workspace (a member, or an org_admin
+    # of its organization); false when they have left, or there is none. Only
+    # the platform operator can change what a former member still owns.
+    owner_in_workspace: bool
     read_visibility: str
     write_visibility: str
     type: str
@@ -2470,6 +2553,10 @@ class DocumentDetail(BaseModel):
     id: str
     owner_id: str | None = None
     owner_name: str | None = None
+    # Whether the owner is still in the workspace (a member, or an org_admin
+    # of its organization); false when they have left, or there is none. Only
+    # the platform operator can change what a former member still owns.
+    owner_in_workspace: bool
     read_visibility: str
     write_visibility: str
     name: str
@@ -2514,6 +2601,10 @@ class DocumentSummary(BaseModel):
     id: str
     owner_id: str | None = None
     owner_name: str | None = None
+    # Whether the owner is still in the workspace (a member, or an org_admin
+    # of its organization); false when they have left, or there is none. Only
+    # the platform operator can change what a former member still owns.
+    owner_in_workspace: bool
     read_visibility: str
     write_visibility: str
     name: str
@@ -2576,6 +2667,10 @@ class PackageDetail(BaseModel):
     id: str
     owner_id: str
     owner_name: str | None = None
+    # Whether the owner is still in the workspace (a member, or an org_admin
+    # of its organization); false when they have left, or there is none. Only
+    # the platform operator can change what a former member still owns.
+    owner_in_workspace: bool
     read_visibility: str
     write_visibility: str
     name: str
@@ -2645,6 +2740,10 @@ class TemplateSummary(BaseModel):
     # None for an official template, which comes with Switch.
     owner_id: str | None
     owner_name: str | None = None
+    # Whether the owner is still in the workspace (a member, or an org_admin
+    # of its organization); false when they have left, or there is none. Only
+    # the platform operator can change what a former member still owns.
+    owner_in_workspace: bool
     name: str
     description: str
     kind: str
@@ -3179,7 +3278,9 @@ class ErasureDetail(BaseModel):
 
 
 class RoomFreezeResult(BaseModel):
-    room: RoomDetail
+    # The room as the caller may see it; null when it is one they may not
+    # see, which administering the workspace does not change.
+    room: RoomDetail | None
     # Why the room could not be told it was frozen or unfrozen, or null when
     # it was. The change holds either way.
     notice_error: str | None

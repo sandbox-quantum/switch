@@ -145,6 +145,7 @@ async def test_people_named_with_a_room_made_elsewhere_are_not_console_adds(
         room_id,
         user_names=["bob"],
         user_ids=[],
+        announce=False,
     )
 
     assert unresolved == []
@@ -194,13 +195,13 @@ async def test_a_group_that_fails_to_commit_is_not_reported(
     helper = await chats.agent("helper", owner=chats.alice)
     other = await chats.agent("other", owner=chats.alice)
     room_id = await chats.new_chat(chats.alice, helper, "c1")
-    convert = chats.service._group_if_several_agents
+    convert = chats.service.group_if_several_agents
 
     async def convert_then_fail(session: AsyncSession, room: Room) -> None:
         await convert(session, room)
         raise RuntimeError("lost before commit")
 
-    monkeypatch.setattr(chats.service, "_group_if_several_agents", convert_then_fail)
+    monkeypatch.setattr(chats.service, "group_if_several_agents", convert_then_fail)
     with pytest.raises(RuntimeError, match="lost before commit"):
         await _add_agent(chats, room_id, other)
 

@@ -74,8 +74,8 @@ const LINE_BREAK = /[\r\n]/;
  * quotes, so caret escaping cannot suppress percent expansion — including when
  * two `%` signs span separate arguments on the assembled command line. Batch
  * parameters (`%0`–`%9`, `%*`, `%~…`) are not expanded on a `cmd /c` command
- * line, so a lone `%` (`50%`, `https://host/pkg%20name.tgz`, `--format=%s`) is
- * fine.
+ * line, so a lone `%` (`50%`, `https://host/pkg%20name.tgz`, `--format=%s`,
+ * `%1`) is fine.
  */
 const PERCENT_EXPANSION = /%[^%]*%/;
 
@@ -157,6 +157,7 @@ export function resolveWindowsCommandPath({
   }
 
   const exts = path.win32.extname(command) ? [''] : getWindowsPathExts(env, { powershell });
+
   for (const base of baseCandidates) {
     for (const ext of exts) {
       const candidate = `${base}${ext}`;
@@ -210,7 +211,15 @@ export function resolveExecFileSpawn({
     return { command, args, windowsVerbatimArguments: false };
   }
 
-  const resolved = resolveWindowsCommandPath({ command, cwd, env, fileExists }) ?? command;
+  // A bare name that isn't on PATH is left to fail in child_process rather
+  // than handed to cmd.exe, which would search the current directory first. A
+  // path the caller spelled out is theirs to run.
+  const resolved =
+    resolveWindowsCommandPath({ command, cwd, env, fileExists }) ??
+    (hasWindowsPathSeparator(command) ? command : null);
+  if (!resolved) {
+    return { command, args, windowsVerbatimArguments: false };
+  }
   const ext = path.win32.extname(resolved).toLowerCase();
 
   if ((ext !== '.cmd' && ext !== '.bat') || !hasWindowsPathSeparator(resolved)) {
@@ -218,6 +227,8 @@ export function resolveExecFileSpawn({
   }
 
   const commandLine = [escapeCmdExeCommand(resolved), ...args.map(escapeCmdExeArgument)].join(' ');
+  // cmd.exe reads one line, so a `%` in the command or one argument and a `%`
+  // in a later one still delimit a variable reference.
   if (PERCENT_EXPANSION.test(commandLine)) {
     throw new CmdExePercentExpansionError('arguments');
   }

@@ -157,12 +157,14 @@ WORKOS_IDENTITY_ISSUER = "https://api.workos.com/user_management"
 
 class HostedBoxUpdate(BaseModel):
     """The box image update now rolling out, as `HOSTED_BOX_UPDATE` (JSON):
-    the operator's target `image` (pinned by digest), how urgent it is, and
-    when it was published, which its deadline counts from
-    (`visibility/box_updates.py`). Set beside the operator's own `image`."""
+    the operator's target `image` (pinned by digest), how urgently a box
+    that never goes quiet is made to take it (`critical` at once, `high`
+    within 4 hours, `low` within 2 days), and when it was published, which
+    that counts from (`visibility/box_updates.py`). Set beside the
+    operator's own `image`; it applies to that image only."""
 
     image: str = Field(pattern=r"^[^\s@]+@sha256:[0-9a-f]{64}$")
-    severity: Literal["critical", "high", "medium", "low"]
+    urgency: Literal["critical", "high", "low"]
     published_at: AwareDatetime
 
 
@@ -513,7 +515,7 @@ class SwitchConfig(BaseSettings):
     # `hosted_launch_capacity` and `hosted_box_ceiling`, and Core refuses to
     # start if the pool would leave fewer than 2 of either for people.
     hosted_pool_size: int = Field(default=0, ge=0)
-    hosted_idle_stop_minutes: int = Field(default=30, ge=0, le=1440)
+    hosted_idle_stop_minutes: int = Field(default=120, ge=0, le=1440)
     # How long a message may wait for room on a full box before it's let go and the agent shows
     # `waiting_too_long`. Sent to each box controller in Core's answer to its status report.
     # Separate from the box's 3-minute start timeout.
@@ -528,9 +530,9 @@ class SwitchConfig(BaseSettings):
     # or a slow trickle can't fill the cluster.
     hosted_provisions_per_minute: int = Field(default=5, ge=1, le=60)
     hosted_box_ceiling: int = Field(default=50, ge=1, le=10_000)
-    # The box image update now rolling out (`HostedBoxUpdate`), or none. With
-    # one, boxes still awake on an older image past its deadline are flagged,
-    # and for a critical one stopped at the deadline, their owners told first.
+    # The box image update now rolling out (`HostedBoxUpdate`), or none: its
+    # urgency, for the operator's target image. Without one, the operator's
+    # reported target is rolled out as `low`.
     hosted_box_update: HostedBoxUpdate | None = None
     # How long a record of each service token Core issued is kept: which agent,
     # on whose connection, through which controller, with what reach.
@@ -580,6 +582,15 @@ class SwitchConfig(BaseSettings):
     # ask for some scopes, e.g. {"google-workspace": "drive-file"}. Unknown
     # services or profiles stop the server.
     service_access_profiles: dict[str, str] = Field(default_factory=dict)
+    # Catalog services whose app this server registered at the vendor is
+    # still waiting on the vendor's review, as JSON: ["<slug>", ...]. Until the
+    # vendor passes it, its consent page warns that the app is unverified, so
+    # a person about to sign in through the server's app is told what they
+    # will see and how to go on. An organization's own app is never marked.
+    # Take a service out once the vendor passes the app. A malformed name
+    # stops the server; a service that does not sign in through an app the
+    # server registers is ignored with a warning.
+    service_apps_in_review: list[str] = Field(default_factory=list)
     # Where a service's sign-ins come back, for a catalog entry that lists more
     # than one way (Atlassian's, Datadog's), as JSON:
     # {"<slug>": "loopback" | "core"}.
@@ -911,6 +922,16 @@ class SwitchConfig(BaseSettings):
     # deployment never sets it. Within a deployment, staff accounts are counted
     # separately by email domain whether or not this is set.
     telemetry_internal: bool = False
+
+    # Workspaces whose events are never sent, by name: a JSON list of
+    # shell-style patterns, matched whatever the case
+    # (`["prod-loadtest-*"]`). For a load test on a live deployment, whose
+    # thousands of agents and messages are nobody's usage and whose message
+    # events carry nothing to take them out by afterwards. The daily counts
+    # leave these workspaces out too. Anyone who can rename a workspace can
+    # name it to match, so pick a pattern customers would not
+    # (`telemetry/excluded.py`). Empty leaves nothing out.
+    telemetry_excluded_workspaces: list[str] = []
 
     # Whether agents and people may be drawn by outside avatar services. An
     # agent with no icon of its own wears a face from api.dicebear.com seeded
@@ -2196,6 +2217,15 @@ class SwitchConfig(BaseSettings):
                 raise ValueError(
                     f"SERVICE_ACCESS_PROFILES names an invalid profile for {slug}: "
                     f"{profile!r}"
+                )
+        return self
+
+    @model_validator(mode="after")
+    def _validate_service_apps_in_review(self) -> "SwitchConfig":
+        for slug in self.service_apps_in_review:
+            if not _SERVICE_SLUG_RE.fullmatch(slug):
+                raise ValueError(
+                    f"SERVICE_APPS_IN_REVIEW names an invalid service: {slug!r}"
                 )
         return self
 

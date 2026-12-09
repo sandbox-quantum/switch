@@ -47,6 +47,7 @@ from switch_core.gateway.tenants import (
 from switch_core.organization_invite_link_notices import InviteLinkJoinNotices
 from switch_core.organization_mirror import apply_from_directory
 from switch_core.workos_directory import (
+    INVITATION_PENDING,
     LINK_MAKER_GONE,
     REMOVED_FROM_ORGANIZATION,
     WorkOSDirectory,
@@ -79,9 +80,54 @@ class _WorkOS:
         self.create_fails = False
         # The query strings of the lists, as sent.
         self.listed: list[str] = []
+        # Invitations e-mailed: id -> (address, organization, state).
+        self.invitations: dict[str, tuple[str, str, str]] = {}
+        self.accepted: list[str] = []
 
     def api(self, request: httpx.Request) -> httpx.Response:
-        assert request.url.path == "/user_management/organization_memberships"
+        path = request.url.path
+        if path.startswith("/user_management/users/"):
+            subject = path.removeprefix("/user_management/users/")
+            return httpx.Response(
+                200,
+                json={
+                    "id": subject,
+                    "email": f"{subject.removeprefix('user_')}@acme.test",
+                },
+            )
+        if path == "/user_management/invitations":
+            return httpx.Response(
+                200,
+                json={
+                    "data": [
+                        {
+                            "id": invitation_id,
+                            "email": email,
+                            "organization_id": where,
+                            "state": state,
+                        }
+                        for invitation_id, (
+                            email,
+                            where,
+                            state,
+                        ) in self.invitations.items()
+                        if email == request.url.params["email"]
+                        and where == request.url.params["organization_id"]
+                    ],
+                    "list_metadata": {"after": None},
+                },
+            )
+        if path.startswith("/user_management/invitations/"):
+            assert request.method == "POST" and path.endswith("/accept")
+            invitation_id = path.split("/")[3]
+            email, where, _ = self.invitations[invitation_id]
+            self.invitations[invitation_id] = (email, where, "accepted")
+            self.accepted.append(invitation_id)
+            who = f"user_{email.split('@')[0]}"
+            _, role = self.memberships[(who, where)]
+            self.memberships[(who, where)] = ("active", role)
+            return httpx.Response(200, json={"id": invitation_id, "state": "accepted"})
+        assert path == "/user_management/organization_memberships"
         if request.method == "POST":
             if self.create_fails:
                 return httpx.Response(503, json={"message": "Unavailable."})
@@ -360,6 +406,7 @@ class TestRedeemingALink:
 
         assert preview.status_code == 200, preview.text
         assert preview.json()["role"] == "member"
+        assert preview.json()["joins_organization"] is True
         assert accepted.status_code == 200, accepted.text
         assert workos.created == [
             {
@@ -461,6 +508,62 @@ class TestRedeemingALink:
         assert refused.status_code >= 400
         assert REMOVED_FROM_ORGANIZATION in refused.text
         assert workos.created == []
+        assert await _uses_left(session_factory, tenant_id, made["id"]) == 2
+        assert await _in_organization(session_factory, organization_id, bea) is None
+
+    async def test_an_invitation_e_mailed_to_them_too_is_accepted_for_them(
+        self, session_factory
+    ) -> None:
+        """Someone invited by e-mail and handed a link as well gets in by
+        either: the link accepts the invitation their pending membership
+        belongs to, and makes no second membership."""
+        workos = _WorkOS()
+        ada, tenant_id, organization_id = await _organization(session_factory, workos)
+        app = _with(session_factory, workos, None)
+        made = await _make_link(app, ada, tenant_id, uses_remaining=2)
+        bea = await _person(session_factory)
+        workos.memberships[(f"user_{bea}", WORKOS_ORGANIZATION)] = (
+            "pending",
+            "viewer",
+        )
+        workos.invitations = {
+            "inv_spent": (f"{bea}@acme.test", WORKOS_ORGANIZATION, "expired"),
+            "inv_open": (f"{bea}@acme.test", WORKOS_ORGANIZATION, "pending"),
+        }
+
+        joined = await _accept(app, bea, made["token"])
+
+        assert joined.status_code == 200, joined.text
+        assert workos.accepted == ["inv_open"]
+        assert workos.created == []
+        assert workos.memberships[(f"user_{bea}", WORKOS_ORGANIZATION)] == (
+            "active",
+            "viewer",
+        )
+        assert await _in_organization(session_factory, organization_id, bea) == "member"
+        assert await _uses_left(session_factory, tenant_id, made["id"]) == 1
+
+    async def test_a_pending_membership_with_no_open_invitation_is_refused(
+        self, session_factory
+    ) -> None:
+        workos = _WorkOS()
+        ada, tenant_id, organization_id = await _organization(session_factory, workos)
+        app = _with(session_factory, workos, None)
+        made = await _make_link(app, ada, tenant_id, uses_remaining=2)
+        bea = await _person(session_factory)
+        workos.memberships[(f"user_{bea}", WORKOS_ORGANIZATION)] = (
+            "pending",
+            "viewer",
+        )
+        workos.invitations = {
+            "inv_spent": (f"{bea}@acme.test", WORKOS_ORGANIZATION, "expired"),
+        }
+
+        refused = await _accept(app, bea, made["token"])
+
+        assert refused.status_code >= 400
+        assert INVITATION_PENDING in refused.text
+        assert workos.accepted == [] and workos.created == []
         assert await _uses_left(session_factory, tenant_id, made["id"]) == 2
         assert await _in_organization(session_factory, organization_id, bea) is None
 

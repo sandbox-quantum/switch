@@ -363,6 +363,7 @@ async def _take_away_workspace_access(
                     actor_id=None,
                     details={"reason": reason, **details},
                     keep_agent_keys=True,
+                    organization_heir=None,
                 )
                 await session.commit()
                 warning = await revocation.finish(session, user_id, revoked)
@@ -410,6 +411,7 @@ async def _take_away_workspace_access(
                     actor_id=None,
                     details=details,
                     keep_agent_keys=True,
+                    organization_heir=None,
                 )
                 report_workspace_leave(
                     session, current_telemetry(), removed_by="directory", person=user_id

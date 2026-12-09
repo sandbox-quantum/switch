@@ -467,10 +467,11 @@ class RunService:
     # ── A person controlling a run ────────────────────────────────────────
 
     async def may_control(
-        self, session: AsyncSession, root_id: str, *, user_id: str, is_admin: bool
+        self, session: AsyncSession, root_id: str, *, user_id: str, is_operator: bool
     ) -> bool:
-        """Admins, the owner of an agent that created rooms in the run, and
-        the person who ran the template that started it."""
+        """The operator, the owner of an agent that created rooms in the run,
+        and the person who ran the template that started it. Administering
+        the workspace is not enough: a run is its people's."""
         tenant_id = require_tenant_id()
         rooms = (
             await self._room_store.run_rooms(session, root_id)
@@ -487,9 +488,10 @@ class RunService:
                 getattr(candidate, "tenant_id", None), str
             ):
                 root = candidate
+                rooms = [root, *rooms]
         if root is None or root.tenant_id != tenant_id:
             return False
-        if is_admin:
+        if is_operator:
             return True
         return any(
             room.tenant_id == tenant_id
@@ -534,6 +536,8 @@ class RunService:
             )
             await session.commit()
             rooms = await self._room_store.run_rooms(session, root_id)
+            if all(r.id != root_id for r in rooms):
+                rooms = [root, *rooms]
         if state == "stopped":
             text = (
                 f"{user_name} stopped this run. Agents can no longer create rooms "

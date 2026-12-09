@@ -24,7 +24,8 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Awaitable, Callable
+import secrets
+from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Annotated, Any, cast
@@ -36,6 +37,7 @@ from sqlalchemy import and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.connections.adapters.github import permission_name
+from switch_core.connections.adapters.github_placement import chosen_repositories
 from switch_core.connections.app_checks import (
     CheckResult,
     VendorUnreachableError,
@@ -53,6 +55,7 @@ from switch_core.connections.broker import ServiceBroker, get_service_broker
 from switch_core.connections.github_manifest import (
     CreatedApp,
     ManifestCodeRefusedError,
+    ManifestOrganization,
     convert_manifest_code,
     github_app_manifest,
     manifest_form_action,
@@ -102,6 +105,15 @@ class SaveApp(BaseModel):
     client_secret: str | None = Field(default=None, min_length=1, max_length=4096)
     private_key: str | None = Field(default=None, min_length=1, max_length=16384)
     replace: bool
+    # The choices the app pins (the account it was made in), for an entry
+    # with any; left out, the saved ones stay.
+    choices: (
+        dict[
+            Annotated[str, Field(min_length=1, max_length=64)],
+            Annotated[str, Field(max_length=255)],
+        ]
+        | None
+    ) = Field(default=None, max_length=16)
 
 
 @dataclass(frozen=True)
@@ -115,31 +127,52 @@ class Connected:
     status: str
     client_id: str | None
     grants: int
+    # For GitHub: each account whose repositories its grants chose, with
+    # those repositories' ids and how many grants chose one.
+    accounts: tuple[tuple[str, frozenset[int], int], ...]
 
 
 @dataclass(frozen=True)
 class Reach:
     """Live connections a change touches: the people they belong to (a
     person connected in two workspaces is one person), the workspaces those
-    are in, and the agents' grants that rely on them."""
+    are in, the agents' grants that rely on them, and for GitHub the
+    accounts those grants' repositories belong to, which an app taking over
+    must be installed on for them to move to it."""
 
     people: int
     workspaces: int
     agent_grants: int
+    accounts: tuple[tuple[str, int, int], ...]
 
     @classmethod
     def of(cls, connections: list[Connected]) -> Reach:
+        repositories: dict[str, set[int]] = {}
+        grants: dict[str, int] = {}
+        for connection in connections:
+            for account, ids, count in connection.accounts:
+                repositories.setdefault(account, set()).update(ids)
+                grants[account] = grants.get(account, 0) + count
         return cls(
             people=len({connection.user_id for connection in connections}),
             workspaces=len({connection.tenant_id for connection in connections}),
             agent_grants=sum(connection.grants for connection in connections),
+            accounts=tuple(
+                (account, len(repositories[account]), grants[account])
+                for account in sorted(repositories, key=str.lower)
+            ),
         )
 
-    def body(self) -> dict[str, int]:
+    def body(self) -> dict[str, Any]:
         return {
             "connected_members": self.people,
             "workspaces": self.workspaces,
             "agent_grants": self.agent_grants,
+            # Counts only: which repositories stays in each workspace.
+            "grant_accounts": [
+                {"account": account, "repositories": count, "grants": grants}
+                for account, count, grants in self.accounts
+            ],
         }
 
 
@@ -173,6 +206,10 @@ class Usage:
                 if row.status == "active" and (row.client_id or current) != proposed
             ]
         )
+
+    def live(self) -> Reach:
+        """Every live connection, whatever app it went through."""
+        return Reach.of([row for row in self.rows if row.status == "active"])
 
     def stale(self, current: str | None) -> int:
         """Connections made through an app this server no longer uses."""
@@ -249,12 +286,65 @@ async def usages_in(
                     ServiceConnection.service,
                 )
             )
+            accounts = _grant_accounts(
+                (
+                    await session.execute(
+                        select(
+                            ServiceGrant.service,
+                            ServiceGrant.owner_id,
+                            ServiceGrant.resources,
+                            ServiceGrant.chosen_resources,
+                        ).where(ServiceGrant.tenant_id == tenant_id)
+                    )
+                ).tuples()
+            )
             for service, person, status, client, grants in result:
                 if service not in own:
                     rows.setdefault(service, []).append(
-                        Connected(tenant_id, person, status, client, grants)
+                        Connected(
+                            tenant_id,
+                            person,
+                            status,
+                            client,
+                            grants,
+                            accounts.get((service, person), ()),
+                        )
                     )
     return Usages(rows, own_apps)
+
+
+def _grant_accounts(
+    grants: Iterable[tuple[str, str, dict[str, Any], dict[str, Any]]],
+) -> dict[tuple[str, str], tuple[tuple[str, frozenset[int], int], ...]]:
+    """For each (service, owner), the accounts its grants' repositories
+    belong to (the `owner` of each "owner/name"), with those repositories'
+    ids and how many grants chose one there."""
+    found: dict[tuple[str, str], dict[str, tuple[set[int], int]]] = {}
+    for service, owner, resources, chosen in grants:
+        repositories = chosen_repositories(dict(resources), dict(chosen))
+        names = resources.get("repository_names")
+        fallback = (
+            names[0].split("/", 1)[0]
+            if isinstance(names, list) and names and isinstance(names[0], str)
+            else None
+        )
+        by_account: dict[str, set[int]] = {}
+        for repo in repositories:
+            name = repo.get("name")
+            account = name.split("/", 1)[0] if isinstance(name, str) else fallback
+            if account:
+                by_account.setdefault(account, set()).add(repo["id"])
+        accounts = found.setdefault((service, owner), {})
+        for account, ids in by_account.items():
+            seen, count = accounts.get(account, (set(), 0))
+            accounts[account] = (seen | ids, count + 1)
+    return {
+        key: tuple(
+            (account, frozenset(ids), count)
+            for account, (ids, count) in sorted(accounts.items())
+        )
+        for key, accounts in found.items()
+    }
 
 
 def organization_apps_on(request: Request) -> bool:
@@ -405,6 +495,23 @@ async def saved_app(
     )
 
 
+def pinned_fields(apps: ConnectorApps, spec: AppSpec) -> list[dict[str, Any]]:
+    """The choices `spec`'s app pins, as its form asks for them."""
+    oauth = apps.definition(spec.service).auth.oauth
+    if spec.kind != "oauth_client" or oauth is None:
+        return []
+    return [
+        {
+            "name": field.name,
+            "label": field.label,
+            "help": field.help,
+            "pattern": field.pattern,
+        }
+        for field in oauth.choices
+        if field.pattern is not None
+    ]
+
+
 def entry_body(
     apps: ConnectorApps,
     spec: AppSpec,
@@ -427,7 +534,7 @@ def entry_body(
     client in use, if any; `shown` the values whose secrets are described;
     `lacks_write` the write level's permissions a GitHub App in use is short
     of."""
-    reach = usage.through(current) if current is not None else Reach(0, 0, 0)
+    reach = usage.through(current) if current is not None else Reach(0, 0, 0, ())
     settings = (
         shown.settings
         if shown is not None
@@ -448,6 +555,10 @@ def entry_body(
         ),
         "saved_client_id": None if saved is None else saved.client_id,
         "fields": {"slug": slug} if spec.kind == "github_app" else {},
+        # What the app pins, for an entry that has the account it was made
+        # in typed when it is saved: each field, and the values saved.
+        "choice_fields": pinned_fields(apps, spec),
+        "choices": dict(settings.get("choices", {})),
         "secrets": secret_views(
             spec, None if shown is None else shown.secrets, saved is not None
         ),
@@ -654,6 +765,15 @@ class CheckedSave:
         return details
 
 
+def pins_changed(stored: StoredApp | None, body: SaveApp) -> bool:
+    """Whether `body` pins other choices than the saved app does, which ends
+    every connection made for the saved ones."""
+    if stored is None or body.choices is None:
+        return False
+    saved = stored.settings.get("choices")
+    return isinstance(saved, dict) and bool(saved) and saved != body.choices
+
+
 async def checked_save(
     apps: ConnectorApps,
     spec: AppSpec,
@@ -682,6 +802,13 @@ async def checked_save(
             "This is a different app: everyone connected through the current one "
             "would have to reconnect. Use a different app to switch on purpose.",
         )
+    if pins_changed(stored, body) and not body.replace:
+        raise HTTPException(
+            409,
+            "Everyone connected through this app connected for the account and "
+            "server it pins now, and would have to reconnect. Confirm the change "
+            "to save it.",
+        )
     previous: AppValues | None = None
     if stored is not None:
         try:
@@ -706,14 +833,13 @@ async def checked_save(
     if missing:
         names = " and ".join(name.replace("_", " ") for name in sorted(missing))
         raise HTTPException(422, f"Enter the {names}.")
+    settings = {} if previous is None else dict(previous.settings)
+    if body.choices is not None:
+        settings["choices"] = body.choices
     result = await check_values(
         apps,
         spec,
-        AppValues(
-            body.client_id,
-            {} if previous is None else previous.settings,
-            candidate_secrets,
-        ),
+        AppValues(body.client_id, settings, candidate_secrets),
         redirects,
     )
     if not result.ok:
@@ -862,6 +988,11 @@ class StartManifest(BaseModel):
         default=None, min_length=1, max_length=39, pattern=r"^[A-Za-z0-9-]+$"
     )
     only_owner: bool
+    # What tells an organization App's name apart from any made before. The
+    # page picks it, so the name it shows is the one GitHub is sent; a caller
+    # that names none (Switch Console, which makes only the server's App)
+    # gets a random one.
+    name_tag: str | None = Field(default=None, pattern=r"^[0-9a-f]{6}$")
 
 
 class ConvertManifest(BaseModel):
@@ -881,7 +1012,10 @@ def github_spec(apps: ConnectorApps, service: str) -> AppSpec:
 
 
 def manifest_body(
-    apps: ConnectorApps, redirects: list[str], body: StartManifest
+    apps: ConnectorApps,
+    redirects: list[str],
+    body: StartManifest,
+    organization: ManifestOrganization | None,
 ) -> dict[str, Any]:
     """The form to post to GitHub: where, and the manifest to post."""
     if apps.public_url is None or not redirects:
@@ -899,7 +1033,12 @@ def manifest_body(
     return {
         "action": manifest_form_action(body.organization),
         "manifest": github_app_manifest(
-            apps.public_url, redirects[0], body.redirect_url, body.only_owner
+            apps.public_url,
+            redirects[0],
+            body.redirect_url,
+            body.only_owner,
+            organization,
+            body.name_tag or secrets.token_hex(3),
         ),
     }
 
@@ -969,7 +1108,7 @@ async def start_connector_app_manifest(
     refuse_while_configured(effective)
     refuse_while_blocked(spec, apps.public_url)
     refuse_replacing(await apps.store.get(session, service) is not None, False)
-    return manifest_body(apps, server_app_redirects(apps, spec, effective), body)
+    return manifest_body(apps, server_app_redirects(apps, spec, effective), body, None)
 
 
 @router.post("/{service}/manifest/conversion", response_model=None)
@@ -1153,11 +1292,15 @@ async def connector_app_impact(
     apps: Annotated[ConnectorApps, Depends(get_connector_apps)],
     organization_apps: Annotated[bool, Depends(organization_apps_on)],
     _manager: Annotated[DeploymentManager, Depends(require_deployment_manager)],
-) -> dict[str, int]:
-    """Who would have to reconnect if `client_id` replaced the app in use."""
+    new_pins: Annotated[bool, Query()] = False,
+) -> dict[str, Any]:
+    """Who would have to reconnect if `client_id` replaced the app in use,
+    or, with `new_pins`, pinned other choices (another account): everyone."""
     app_spec(apps, service)
     values = apps.effective(service).values
     usage = (await _usages(session_factory, organization_apps)).of(service)
+    if new_pins:
+        return usage.live().body()
     return usage.not_through(
         client_id, None if values is None else values.client_id
     ).body()
@@ -1173,7 +1316,7 @@ async def remove_connector_app(
     broker: Annotated[ServiceBroker, Depends(get_service_broker)],
     organization_apps: Annotated[bool, Depends(organization_apps_on)],
     manager: Annotated[DeploymentManager, Depends(require_deployment_manager)],
-) -> dict[str, int]:
+) -> dict[str, Any]:
     """Remove the saved app. The connections made through it are kept, and
     unusable until an app is set up again; they can still be disconnected."""
     spec = app_spec(apps, service)

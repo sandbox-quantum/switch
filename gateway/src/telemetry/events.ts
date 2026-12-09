@@ -121,6 +121,7 @@ export const WEB_EVENTS = {
       "already_signed_in",
       "none"
     ],
+    opened_from: ["get_started", "pending_entry"],
     failure_reason: [
       "none",
       "https_required",
@@ -168,7 +169,7 @@ export const WEB_EVENTS = {
     platform: ["slack", "teams", "discord", "telegram", "none"]
   },
   home_action: {
-    action: ["chip", "connect_ai", "message", "finish_getting_started"],
+    action: ["chip", "connect_ai", "start_buddy", "message", "finish_getting_started"],
     chip: [
       "connect_chat_app",
       "first_agent",
@@ -204,6 +205,7 @@ export type BuddyAction = WebEventProperties<"buddy_step">["action"];
 export type BuddyProvider = WebEventProperties<"buddy_step">["provider"];
 export type LoginKindReported = WebEventProperties<"buddy_step">["login_kind"];
 export type BuddyFailure = WebEventProperties<"buddy_step">["failure_reason"];
+export type BuddySource = WebEventProperties<"buddy_step">["opened_from"];
 export type SetupCardAction = WebEventProperties<"buddy_setup_card">["action"];
 export type SetupCardStep = WebEventProperties<"buddy_setup_card">["step"];
 export type SetupCardPlatform = WebEventProperties<"buddy_setup_card">["platform"];

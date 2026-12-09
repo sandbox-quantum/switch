@@ -130,6 +130,9 @@ NOT_BOX_ROUTES = {
     ("gateway", "POST", "/hosted-machines/wake"),
     ("gateway", "POST", "/service-connections/{service}/flows/paste"),
     ("gateway", "POST", "/service-connections/{service}/flows/{flow_id}/paste"),
+    ("gateway", "POST", "/agents/{agent_id}/service-grants/{service}/check"),
+    ("gateway", "POST", "/agents/{agent_id}/service-grants/{service}/drop"),
+    ("gateway", "GET", "/service-connections/{service}/tool-levels"),
 }
 
 

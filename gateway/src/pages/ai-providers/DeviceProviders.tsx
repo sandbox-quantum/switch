@@ -2,33 +2,40 @@ import "@switch-console/chat-ui/theme.css";
 import { GiveMachineLogin } from "@switch-console/chat-ui/components/give-machine-login";
 import {
   type MachineProviderRow,
+  type MachineProvidersAccess,
   type MachineProvidersHost,
   MachineProvidersTable,
 } from "@switch-console/chat-ui/components/machine-providers";
+import { providerAccess } from "@switch-console/chat-ui/model/cloud-machine-state";
 import type { BrowserSignInHost, MachineLoginInput } from "@switch-console/chat-ui/contracts/machine-logins";
 import {
   browserSignInKind,
   browserSignInOffer,
+  keptOnCloudDevice,
   providerLoginKinds,
 } from "@switch-console/chat-ui/model/provider-catalogue";
 import { failureText } from "@switch-console/chat-ui/model/failures";
+import { localSignInDetail } from "@switch-console/chat-ui/components/remove-provider-login";
 import { SHARED_UI_CLASS } from "@switch-console/chat-ui/model/scope";
 import type { ProviderLogin } from "@switch-console/chat-ui/model/seal-login";
 import type { Tone } from "@switch-console/chat-ui/primitives/tone-pill";
 import { vertexLoginCredential } from "@switch-console/chat-ui/model/vertex-login";
-import { QueryClient, useQuery } from "@tanstack/react-query";
+import { QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type Controller,
   type ProviderStatus,
   browserSignIn,
+  cloudMachineLifecycle,
   createOperation,
   fetchControllers,
+  fetchGivenLogins,
   operationOutcome,
+  removeGivenLogin,
   sendSignInCode,
   startBrowserSignIn,
 } from "../../data/management";
 import { absoluteTitle, formatRelative } from "../../theme/format";
-import { giveMachineLogin } from "../get-started/onboarding";
+import { fetchHostedMachines, giveMachineLogin } from "../get-started/onboarding";
 import { ProviderIcon } from "../get-started/ProviderIcon";
 
 /** The queries of the AI providers views; the person's own devices are under `[...PROVIDERS_KEY, "devices"]`. */
@@ -80,35 +87,53 @@ function signIn(report: ProviderStatus): { tone: Tone; label: string; detail: st
 
 /**
  * Each provider the device reported, as the table shows it. A login can be
- * given to a provider it has installed, signed in or not, so a person can
- * replace one; the device must be online and keep a key to seal it to.
+ * given to a provider it has installed that isn't signed in and holds no
+ * login from Switch: one is never replaced from here, but removed first, so
+ * a new login needs no check before it takes the old one's place. `given`
+ * lists the providers Switch holds a login for, which can be removed; a cloud
+ * device's own Cursor or Antigravity sign-in can be too, signed out there.
+ * Giving one needs the device to keep a key to seal it to. Whether the device
+ * can be reached now is the table's `access`.
  */
-export function providerRows(device: Controller, label: (provider: string) => string): MachineProviderRow[] {
-  const online = device.state === "online";
-  return (device.status?.providers ?? []).map((report) => ({
-    provider: report.provider,
-    name: label(report.provider),
-    icon: <ProviderIcon provider={report.provider} size={14} />,
-    installed: report.installed,
-    version: report.version,
-    signIn: signIn(report),
-    source:
-      report.installed && report.auth === "ok" && report.auth_source
-        ? report.auth_source === "sealed"
-          ? "Given through Switch"
-          : "On the device"
+export function providerRows(
+  device: Controller,
+  label: (provider: string) => string,
+  given: readonly string[] = [],
+): MachineProviderRow[] {
+  const cloud = device.kind === "ec2";
+  return (device.status?.providers ?? []).map((report) => {
+    // Cursor's or Antigravity's sign-in a cloud device keeps itself: removed by signing it out there.
+    const keptOnDevice = cloud && keptOnCloudDevice(report.provider) && report.auth === "ok";
+    return {
+      provider: report.provider,
+      name: label(report.provider),
+      icon: <ProviderIcon provider={report.provider} size={14} />,
+      installed: report.installed,
+      version: report.version,
+      signIn: signIn(report),
+      source:
+        report.installed && report.auth === "ok" && report.auth_source
+          ? report.auth_source === "sealed"
+            ? "Given through Switch"
+            : "On the device"
+          : null,
+      ...(report.installed && report.auth === "ok" && report.auth_source === "local" && !keptOnDevice
+        ? { sourceDetail: localSignInDetail(deviceName(device)) }
+        : {}),
+      checked: report.checked_at
+        ? { label: formatRelative(report.checked_at), title: absoluteTitle(report.checked_at) }
         : null,
-    checked: report.checked_at
-      ? { label: formatRelative(report.checked_at), title: absoluteTitle(report.checked_at) }
-      : null,
-    canGive:
-      report.installed &&
-      online &&
-      Boolean(device.public_key) &&
-      (browserSignInOffer(report.provider, device.kind === "ec2", device.browser_sign_in).kind !== null ||
-        providerLoginKinds(report.provider, false, device.kind === "ec2").length > 0),
-    canRecheck: report.installed && online,
-  }));
+      canGive:
+        report.installed &&
+        report.auth !== "ok" &&
+        !given.includes(report.provider) &&
+        Boolean(device.public_key) &&
+        (browserSignInOffer(report.provider, cloud, device.browser_sign_in).kind !== null ||
+          providerLoginKinds(report.provider, false, cloud).length > 0),
+      canRecheck: report.installed,
+      canRemove: given.includes(report.provider) || (report.installed && keptOnDevice),
+    };
+  });
 }
 
 /** Whether this page can give `provider` a login: a browser sign-in, or what can be pasted or picked here, that the device takes. */
@@ -150,6 +175,17 @@ export function browserSignInHost(device: Controller, provider: string): Browser
   };
 }
 
+/** `host`, starting its browser sign-in only once `ready` lets it. */
+function readyFirst(host: BrowserSignInHost, ready: () => Promise<void>): BrowserSignInHost {
+  return {
+    ...host,
+    start: async () => {
+      await ready();
+      return host.start();
+    },
+  };
+}
+
 /**
  * Gives the device a login for `provider`: signed in through a browser on
  * the device itself where it can be (first), or sealed in this browser for
@@ -161,11 +197,14 @@ export function DeviceLoginForm({
   provider,
   providerName,
   onClose,
+  ready,
 }: {
   device: Controller;
   provider: string;
   providerName: string;
   onClose: () => void;
+  /** Awaited before anything is sent to the device: Switch Cloud stopped is started first, after asking. */
+  ready: () => Promise<void>;
 }) {
   const { kind: browser, note: browserNote } = browserSignInOffer(
     provider,
@@ -183,10 +222,13 @@ export function DeviceLoginForm({
       providerName={providerName}
       kinds={browser ? [browser, ...pasted] : pasted}
       thisComputer={false}
-      browser={browser ? browserSignInHost(device, provider) : null}
+      browser={browser ? readyFirst(browserSignInHost(device, provider), ready) : null}
       browserNote={browserNote}
       queryKey={PROVIDERS_KEY}
-      give={(login) => giveMachineLogin(device, provider, providerLogin(login))}
+      give={async (login) => {
+        await ready();
+        return giveMachineLogin(device, provider, providerLogin(login));
+      }}
       outcome={(operationId) =>
         operationOutcome(device.id, operationId, {
           expired: `${name} did not take the login up in time. Try again.`,
@@ -203,10 +245,18 @@ export function DeviceLoginForm({
 /**
  * A device's AI providers, as Switch Console shows a machine's: whether each
  * is installed and signed in, with Sign in (sealed in this browser for the
- * device alone) and Recheck. Needs `providersQueryClient` above it.
+ * device alone), Recheck, and Remove for a login Switch gave it. Needs
+ * `providersQueryClient` above it.
  */
 export function DeviceProviders({ device, label }: { device: Controller; label: (provider: string) => string }) {
   const name = deviceName(device);
+  // Read with the devices, so a login given or removed shows here at the next read.
+  const given = useQuery({
+    queryKey: [...PROVIDERS_KEY, "given-logins", device.id],
+    queryFn: () => fetchGivenLogins(device.id),
+    refetchInterval: REFRESH_MS,
+  });
+  const access = useDeviceAccess(device);
   const host: MachineProvidersHost = {
     queryKey: PROVIDERS_KEY,
     recheck: async (provider) =>
@@ -223,15 +273,27 @@ export function DeviceProviders({ device, label }: { device: Controller; label: 
         expired: `${name} did not check the provider in time. Is it online?`,
         failed: `${name} could not check the provider.`,
       }),
-    giveLogin: (provider, onClose) => (
-      <DeviceLoginForm device={device} provider={provider} providerName={label(provider)} onClose={onClose} />
+    giveLogin: (provider, onClose, ready) => (
+      <DeviceLoginForm
+        device={device}
+        provider={provider}
+        providerName={label(provider)}
+        onClose={onClose}
+        ready={ready}
+      />
     ),
+    removeLogin: (provider) => removeGivenLogin(device.id, provider),
     failureText,
   };
   const missing = (device.status?.providers ?? []).some((report) => !report.installed);
   return (
     <div className={SHARED_UI_CLASS}>
-      <MachineProvidersTable machineName={name} rows={providerRows(device, label)} host={host} />
+      <MachineProvidersTable
+        machineName={name}
+        rows={providerRows(device, label, given.data)}
+        host={host}
+        access={access}
+      />
       {missing && (
         <p className="mt-2 text-[12px] text-[var(--fg-dim)]">
           Switch can't install a provider on {name}: install its CLI there, then recheck it here.
@@ -239,4 +301,33 @@ export function DeviceProviders({ device, label }: { device: Controller; label: 
       )}
     </div>
   );
+}
+
+/**
+ * What Sign in and Recheck take on `device` now: at once when it is online;
+ * Switch Cloud asleep wakes for them, and one its owner stopped is started
+ * first, after asking. Read again while it is not online, so the table
+ * follows it back.
+ */
+function useDeviceAccess(device: Controller): MachineProvidersAccess {
+  const queryClient = useQueryClient();
+  const online = device.state === "online";
+  const cloud = device.kind === "ec2";
+  const hosted = useQuery({
+    queryKey: [...PROVIDERS_KEY, "hosted"],
+    queryFn: fetchHostedMachines,
+    enabled: cloud,
+    refetchInterval: online ? false : REFRESH_MS,
+  });
+  const machine = cloud ? hosted.data?.machines.find((found) => found.controller_id === device.id) : undefined;
+  const access = providerAccess(online, machine, Date.now());
+  if (access.kind !== "start") return access;
+  if (machine === undefined) return { kind: "offline" };
+  return {
+    kind: "start",
+    start: async () => {
+      await cloudMachineLifecycle(machine.machine_id, "start", machine.revision);
+      await queryClient.invalidateQueries({ queryKey: PROVIDERS_KEY });
+    },
+  };
 }

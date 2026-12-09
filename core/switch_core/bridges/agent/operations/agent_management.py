@@ -172,7 +172,9 @@ def refuse_managing_self(agent_id: str) -> None:
     if agent_id == get_agent_id():
         raise PermissionError(
             "An agent can't change its own settings, permissions or services. "
-            "Your owner changes them on your page in Switch Console."
+            "Your owner changes them on your page in Switch Console. To let "
+            "more people or agents talk to you, call request_agent_rule: your "
+            "owner approves it in the room."
         )
 
 

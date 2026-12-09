@@ -104,6 +104,7 @@ function item(over: Partial<LibraryItem>): LibraryItem {
     instructions: 'Read the README',
     ownerId: 'me',
     ownerName: 'Me',
+    ownerInWorkspace: true,
     readVisibility: 'public',
     writeVisibility: 'private',
     type: 'github',

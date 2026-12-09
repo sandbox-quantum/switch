@@ -62,6 +62,7 @@ from switch_core.db.models import (
     room_agents,
 )
 from switch_core.db.session_scope import tenant_session
+from switch_core.db.stores.agent_store import AgentStore
 from switch_core.db.stores.client_store import ClientStore
 from switch_core.db.stores.room_store import RoomStore
 from switch_core.db.stores.tenant_store import TenantStore
@@ -292,6 +293,7 @@ def _service(
     svc._client_lifecycle = clients  # type: ignore[assignment]
     svc._provisioning = matrix  # type: ignore[assignment]
     svc._collab_lifecycle = None  # type: ignore[assignment]
+    svc._agent_store = AgentStore()
     return svc
 
 
@@ -1023,7 +1025,7 @@ class TestLoadRoomCrossTenantIsolation:
             lambda: svc.delete_room("room-b", retire_channel=False),
             lambda: svc.add_agents_to_room("room-b", agent_ids=["agent-1"]),
             lambda: svc.remove_agents_from_room("room-b", ["agent-1"]),
-            lambda: svc.add_users_to_room("room-b", ["alice"], via="person"),
+            lambda: svc.add_users_to_room("room-b", ["alice"]),
             lambda: svc.remove_users_from_room("room-b", ["alice"], removed_by="bob"),
             lambda: svc.remove_people_from_room("room-b", ["U1"]),
             lambda: svc.link_bridge_to_room(
@@ -1031,14 +1033,14 @@ class TestLoadRoomCrossTenantIsolation:
                 "bridge-1",
                 "channel_public",
                 acting_user_id=None,
-                acting_is_admin=True,
+                acting_is_operator=True,
             ),
             lambda: svc.unlink_bridge_from_room("room-b"),
             lambda: svc.change_bridge(
                 "room-b",
                 bridge_id="bridge-1",
                 acting_user_id=None,
-                acting_is_admin=True,
+                acting_is_operator=True,
             ),
         ]
         with tenant_scope(TENANT_ZERO_ID):

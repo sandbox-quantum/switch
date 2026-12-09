@@ -377,6 +377,7 @@ class TestPreview:
             "workspace_name": "Default",
             "organization_name": "Default",
             "role": "admin",
+            "joins_organization": False,
         }
         invitation = await _invitation(session_factory, TENANT_ZERO_ID, link_id)
         assert invitation.uses_remaining == 2

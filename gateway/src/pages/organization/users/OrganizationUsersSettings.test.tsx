@@ -323,6 +323,63 @@ describe("OrganizationUsersSettings", () => {
     expect(await screen.findByText(/Removed Bob from Core\./)).toBeTruthy();
   });
 
+  it("removes someone who owns agents in a workspace once the second confirmation lists them", async () => {
+    const calls = answerFetch({
+      "GET /organizations/current/members": [200, [ME, BOB]],
+      "GET /organizations/current/workspaces": [200, WORKSPACES],
+      "GET /organizations/current/workspaces/w1/members/bob/removal": [
+        200,
+        { handed_over_to: { user_id: "me", name: "Me", email: "me@example.com" } },
+      ],
+      "DELETE /organizations/current/workspaces/w1/members/bob": [
+        [
+          409,
+          {
+            detail: {
+              error: "owns_agents",
+              message: "Removing them would delete the agents they own in this workspace: scout.",
+              owned: { agents: ["scout"], machines: 0, cloud_boxes: 0, service_connections: 0, handed_over: {} },
+            },
+          },
+        ],
+        [
+          200,
+          {
+            ok: true,
+            warning: null,
+            handed_over_to: null,
+            handed_over: {},
+            deleted: { agents: 1, machines: 0, cloud_boxes: 0 },
+          },
+        ],
+      ],
+    });
+    renderPage();
+    await screen.findByTestId("row-bob");
+
+    fireEvent.click(within(openMenu("Bob")).getByText("Remove from a workspace"));
+    choose("Workspace", "Core");
+    expect(await screen.findByText(/Bob will lose access to Core/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+
+    const dialog = await screen.findByRole("dialog", {
+      name: "Remove Bob and delete everything of theirs here?",
+    });
+    expect(within(dialog).getByText(/Bob owns agents in Core\./)).toBeTruthy();
+    expect(within(dialog).getByText("1 agent: scout")).toBeTruthy();
+    expect(within(dialog).queryByText(/cloud box/)).toBeNull();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Delete and remove" }));
+
+    expect(await screen.findByText(/Removed Bob from Core\./)).toBeTruthy();
+    const deletes = vi
+      .mocked(fetch)
+      .mock.calls.filter(([, init]) => init?.method === "DELETE")
+      .map(([url]) => String(url));
+    expect(deletes).toHaveLength(2);
+    expect(deletes[1]).toContain("delete_owned=true");
+    expect(calls.filter((c) => c.method === "DELETE")).toHaveLength(2);
+  });
+
   it("makes someone Org admin once confirmed", async () => {
     const calls = answerFetch({
       "GET /organizations/current/members": [200, [ME, DRIFTER]],
@@ -463,8 +520,10 @@ describe("OrganizationUsersSettings", () => {
       fireEvent.click(screen.getByRole("button", { name: "Invite users" }));
       const dialog = await screen.findByRole("dialog", { name: "Invite users to Acme" });
       expect(screen.queryByRole("combobox", { name: "Workspace" })).toBeNull();
-      // A link there is the organization's own, for Members.
-      expect(within(dialog).getByRole("button", { name: "Get a shareable link" })).toBeTruthy();
+      // It opens on a link, the organization's own, for Members; an e-mail
+      // invitation is the other way.
+      expect(within(dialog).getByRole("button", { name: "Create link" })).toBeTruthy();
+      expect(within(dialog).getByRole("button", { name: "Invite by email" })).toBeTruthy();
     });
 
     it("says a removal also removes the person from Switch Trust", async () => {
@@ -499,6 +558,60 @@ describe("OrganizationUsersSettings", () => {
       await waitFor(() => expect(sent(calls, "DELETE")).toBe(1));
     });
 
+    it("opens the leave preview from your own row, leaving through the leave flow", async () => {
+      const calls = answerFetch({
+        "GET /organizations/current/members": [200, [ME, ADMIN_BOB]],
+        "GET /organizations/org-1/leave": [
+          200,
+          {
+            organization: { id: "org-1", name: "Acme" },
+            linked: true,
+            workspaces: [
+              {
+                id: "w1",
+                name: "Core",
+                handed_over_to: { id: "bob", name: "Bob", email: "bob@example.com" },
+              },
+            ],
+            belongings: { agents: [], machines: 0, cloud_boxes: 0, service_connections: 0, handed_over: {} },
+            refusal: null,
+          },
+        ],
+        "POST /organizations/org-1/leave": [200, { ok: true, warning: null, deleted: null }],
+      });
+      renderPage(TRUST);
+      await screen.findByTestId("row-me");
+
+      const leave = menuItems("Me").find((i) => i.label === "Leave organization");
+      expect(leave?.reason).toBeNull();
+      fireEvent.click(within(openMenu("Me")).getByText("Leave organization"));
+      const dialog = within(await screen.findByRole("dialog", { name: "Leave Acme?" }));
+      expect(await dialog.findByText(/what you own there passes to Bob \(bob@example\.com\)/)).toBeTruthy();
+      expect(dialog.getByText(/removed from it there as well/)).toBeTruthy();
+      fireEvent.click(dialog.getByRole("button", { name: "Leave" }));
+
+      await waitFor(() => expect(sent(calls, "POST")).toBe(1));
+      expect(sent(calls, "DELETE")).toBe(0);
+      expect(vi.mocked(useAuth).mock.results[0].value.refresh).toHaveBeenCalled();
+    });
+
+    it("keeps the plain confirmation for leaving where the members are Switch's own", async () => {
+      const calls = answerFetch({
+        "GET /organizations/current/members": [200, [{ ...ME, workspaces: [] }, ADMIN_BOB]],
+        "GET /organizations/current/workspaces": [200, WORKSPACES],
+        "DELETE /organizations/current/members/me": [200, { ok: true, warning: null }],
+      });
+      renderPage();
+      await screen.findByTestId("row-me");
+
+      fireEvent.click(within(openMenu("Me")).getByText("Leave organization"));
+      const dialog = within(await screen.findByRole("dialog", { name: "Leave Acme?" }));
+      fireEvent.click(dialog.getByRole("button", { name: "Leave" }));
+
+      await waitFor(() => expect(sent(calls, "DELETE")).toBe(1));
+      expect(calls.some((c) => c.path === "/organizations/org-1/leave")).toBe(false);
+    });
+
     it("says nothing of Switch Trust where changes stay in Switch", async () => {
       answerFetch({
         "GET /organizations/current/members": [200, [ME, DRIFTER]],
@@ -510,6 +623,78 @@ describe("OrganizationUsersSettings", () => {
       fireEvent.click(within(openMenu("Drifter")).getByText("Remove from organization"));
       const dialog = await screen.findByRole("dialog");
       expect(within(dialog).queryByText(/Switch Trust/)).toBeNull();
+    });
+
+    describe("someone who owns agents", () => {
+      const OWNS_AGENTS = {
+        detail: {
+          error: "owns_agents",
+          message: "Removing them would delete the agents they own in the organization's workspaces: scout, writer.",
+          owned: {
+            agents: ["scout", "writer"],
+            machines: 1,
+            cloud_boxes: 1,
+            service_connections: 2,
+            handed_over: { room: 3, reference: 1 },
+          },
+        },
+      };
+      const deleteUrls = () =>
+        vi
+          .mocked(fetch)
+          .mock.calls.filter(([, init]) => init?.method === "DELETE")
+          .map(([url]) => String(url));
+
+      async function refusedOnce() {
+        const calls = answerFetch({
+          "GET /organizations/current/members": [200, [ME, BOB]],
+          "GET /organizations/current/workspaces": [200, WORKSPACES],
+          "DELETE /organizations/current/members/bob": [
+            [409, OWNS_AGENTS],
+            [200, { ok: true, warning: null, deleted: { agents: 2, machines: 1, cloud_boxes: 1 } }],
+          ],
+        });
+        renderPage(TRUST);
+        await screen.findByTestId("row-bob");
+        fireEvent.click(within(openMenu("Bob")).getByText("Remove from organization"));
+        fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Remove" }));
+        return calls;
+      }
+
+      it("asks again, listing everything of theirs that goes, and removes them deleting it", async () => {
+        const calls = await refusedOnce();
+
+        const dialog = await screen.findByRole("dialog", {
+          name: "Remove Bob and delete everything of theirs here?",
+        });
+        expect(within(dialog).getByText("2 agents: scout, writer")).toBeTruthy();
+        expect(within(dialog).getByText("1 connected device, disconnected")).toBeTruthy();
+        expect(within(dialog).getByText("Their cloud box and its files")).toBeTruthy();
+        expect(within(dialog).getByText(/2 connected services, and the access their agents had/)).toBeTruthy();
+        expect(within(dialog).getByText(/3 rooms, 1 reference/)).toBeTruthy();
+        expect(within(dialog).getByText("This can't be undone.")).toBeTruthy();
+        expect(screen.queryByRole("alert")).toBeNull();
+        fireEvent.click(within(dialog).getByRole("button", { name: "Delete and remove" }));
+
+        await waitFor(() => expect(sent(calls, "DELETE")).toBe(2));
+        const [first, second] = deleteUrls();
+        expect(first).not.toContain("delete_owned");
+        expect(second).toContain("delete_owned=true");
+        await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      });
+
+      it("deletes nothing when the second confirmation is cancelled", async () => {
+        const calls = await refusedOnce();
+
+        const dialog = await screen.findByRole("dialog", {
+          name: "Remove Bob and delete everything of theirs here?",
+        });
+        fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+
+        await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+        expect(sent(calls, "DELETE")).toBe(1);
+        expect(deleteUrls().some((url) => url.includes("delete_owned"))).toBe(false);
+      });
     });
   });
 
@@ -526,7 +711,9 @@ describe("OrganizationUsersSettings", () => {
     const ACCEPTED = { ...PENDING, id: "invitation_2", email: "old@example.com", state: "accepted" };
     const recently = () => new Date(Date.now() - 3 * 86_400_000).toISOString();
 
+    // The dialog opens on the shareable link there; e-mail is one press away.
     function typeEmails(dialog: HTMLElement, text: string) {
+      fireEvent.click(within(dialog).getByRole("button", { name: "Invite by email" }));
       const box = within(dialog).getByRole("combobox", { name: "Emails" });
       fireEvent.change(box, { target: { value: text } });
       fireEvent.blur(box);
@@ -625,7 +812,6 @@ describe("OrganizationUsersSettings", () => {
 
       fireEvent.click(screen.getByRole("button", { name: "Invite users" }));
       const dialog = await screen.findByRole("dialog", { name: "Invite users to Acme" });
-      fireEvent.click(within(dialog).getByRole("button", { name: "Get a shareable link" }));
       expect(within(dialog).getByText(/joins Acme as a Member/)).toBeTruthy();
       expect(within(dialog).queryByRole("combobox", { name: "Role" })).toBeNull();
       fireEvent.mouseDown(within(dialog).getByRole("combobox", { name: "Link expires after" }));
@@ -642,7 +828,7 @@ describe("OrganizationUsersSettings", () => {
       ).toBe(true);
       fireEvent.change(within(dialog).getByLabelText("Uses"), { target: { value: "10" } });
 
-      const domains = within(dialog).getByRole("combobox", { name: "Only for emails at" });
+      const domains = within(dialog).getByRole("combobox", { name: "Limit to email domains (optional)" });
       fireEvent.change(domains, { target: { value: "not a domain" } });
       fireEvent.blur(domains);
       expect(within(dialog).getByText(/Not an email domain/)).toBeTruthy();

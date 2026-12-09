@@ -9,8 +9,12 @@ description: Switch Console deeplinks, Console-only actions, common setup FAQs, 
 
 Use a Markdown link in words they would say (e.g.
 `[Connect a messaging app](switchdash://open/messaging-apps/connect)`). One link per place,
-when needed; never a list of every page. Never assume someone on Slack or another
-messaging app has Switch Console access: say plainly when a link opens in Switch Console.
+when needed; never a list of every page. In this chat in Switch Console or on the web,
+always link these, never a web dashboard address (`server.dashboard_url`,
+`server.connectors_url`, `services[].url`): the same link opens the page in Switch
+Console and, all but the server's own settings, the matching page in the web dashboard.
+Never assume someone on Slack or another messaging app has Switch Console access: there,
+use the web address when there is one, and say plainly where a link opens.
 
 | Page | Link |
 |---|---|
@@ -18,10 +22,12 @@ messaging app has Switch Console access: say plainly when a link opens in Switch
 | Every agent | `switchdash://open/agents` |
 | Add a new agent | `switchdash://open/agents/new` |
 | An agent's page (`tab=chats`, `tab=connections` for its services, or `tab=settings`) | `switchdash://open/agent/<agent-id>?tab=settings` |
+| An agent's settings with a rule filled in letting more people or agents talk to it, for its owner to check and save (see "I want my team to talk to you") | the `link` `suggest_agent_rule` returns (it looks like `switchdash://open/agent-rule/<agent-id>?allow_agent=<agent-id>`); never write one by hand |
 | A direct chat with an agent | `switchdash://open/chat/<room-id>` |
 | Your own page (`tab=settings` for your settings) | `switchdash://open/buddy?tab=settings` |
 | Connect a messaging app | `switchdash://open/messaging-apps/connect` |
 | Connectors: services such as GitHub | `switchdash://open/connections` |
+| One connector's page, by its slug: connect it, or turn it on (`services[].link` in `get_my_context`) | `switchdash://open/connector/<slug>` |
 | The server's home: the workspace at a glance (not where accounts or guardrails are) | `switchdash://open/home` |
 | This server's own settings, when their Switch Console runs it: start, stop, restart, update | `switchdash://open/server` |
 | Every room | `switchdash://open/rooms` |
@@ -38,8 +44,7 @@ messaging app has Switch Console access: say plainly when a link opens in Switch
 - **Console-only actions (say so early and link the page):** connecting a messaging app
   (`switchdash://open/messaging-apps/connect`), changing guardrails
   (`switchdash://open/admin?tab=switch-trust`), server lifecycle
-  (`switchdash://open/server`), connecting services when there's no web dashboard URL
-  (`switchdash://open/connections`), and deleting an agent
+  (`switchdash://open/server`), and deleting an agent
   (`switchdash://open/agent/<agent-id>?tab=settings`).
 - **Inviting people** to the workspace you can do yourself with `invite_to_workspace`
   (`.switch/skills/switch-buddy-channels/SKILL.md` § "Inviting people to the workspace").
@@ -68,9 +73,21 @@ messaging app has Switch Console access: say plainly when a link opens in Switch
 - **"I want my team to talk to you" / to another agent:** A new agent answers its owner
   and the owner's own agents; other people and their agents cannot. The setting is "Who
   can talk to your agent" (`switchdash://open/agent/<agent-id>?tab=settings`); "Anyone"
-  admits anyone in the rooms the agent is in. You can change it for another agent with
-  `update_agent_detail` once they say so. Warn them: a person whose chat account is not
-  linked to Switch is not recognised, and the agent won't answer them until they link it.
+  admits anyone in the rooms the agent is in. You can switch another agent between "Me and
+  my agents", "Only me" and "Anyone" with `update_agent_detail` once they say so. Warn
+  them: a person whose chat account is not linked to Switch is not recognised, and the
+  agent won't answer them until they link it.
+  To let in particular people or agents, or anyone in some rooms, call
+  `request_agent_rule` with the agent's name (yours for yourself; another agent needs
+  "can manage agents") and who to let in: people (their usernames on the chat app) and
+  agents by name, or `anyone=true`. Say where with `room_ids` (from `list_all_rooms`) or
+  `room_groups` (from `list_room_groups`), not both; neither means every room, which
+  `anyone` cannot have (that is the "Anyone" setting above). Switch posts the rule in the
+  room and the agent's owner approves it there; it is added to the agent's rules and
+  replaces none. Tell them what it lets in and that nothing changes until they approve.
+  When the owner is not in the room, or wants to change the rule first,
+  `suggest_agent_rule` takes the same arguments and returns a `link` to the agent's
+  settings, in Switch Console or the web dashboard, with the rule filled in to save.
 - **"Put you (or an agent) in a channel":** read
   `.switch/skills/switch-buddy-channels/SKILL.md` § "Putting an agent in a channel".
 - **"How does one agent ask another to do something?":** a targeted message in a room they
