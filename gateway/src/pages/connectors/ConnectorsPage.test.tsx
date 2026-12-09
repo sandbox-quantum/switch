@@ -205,15 +205,22 @@ describe("the Connectors catalogue", () => {
     expect(calls).toContainEqual({ method: "POST", path: "/service-connections/google-workspace/flows/web" });
   });
 
-  it("opens the connector's page from the card's plus where a level is to be picked", async () => {
+  it("asks the level from the card's plus where there is one to pick, then signs in at it", async () => {
     signedIn({ googleSplit: true });
     const drive = serviceConnection({ slug: "drive", name: "Drive", web_sign_in: true, connect_levels: ["read", "write"] });
-    const calls = answer({ "GET /service-connections": { connections: [drive] } });
+    const calls = answer({
+      "GET /service-connections": { connections: [drive] },
+      "POST /service-connections/drive/flows/web": { id: "flow-1", url: "https://switch.example.test/authorize?state=flow-1" },
+    });
     renderPage();
 
     fireEvent.click(await screen.findByRole("button", { name: "Connect Drive" }));
-    expect(screen.getByTestId("where").textContent).toBe("/connectors/drive");
+    const dialog = await screen.findByRole("dialog", { name: "Connect Drive" });
     expect(calls.filter((call) => call.method === "POST")).toEqual([]);
+    fireEvent.click(within(within(dialog).getByTestId("connect-level-choice")).getByRole("button", { name: "Read" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: /^Continue to / }));
+    await waitFor(() => expect(assign).toHaveBeenCalledWith("https://switch.example.test/authorize?state=flow-1"));
+    expect(calls).toContainEqual({ method: "POST", path: "/service-connections/drive/flows/web" });
   });
 
   it("lists a replaced connector only while it is still connected", async () => {

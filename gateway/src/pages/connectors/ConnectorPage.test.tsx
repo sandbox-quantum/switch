@@ -1238,23 +1238,28 @@ describe("connecting from a connector's page", () => {
     expect(screen.queryByText("Connect from Switch Console")).toBeNull();
   });
 
-  it("asks which level to connect at, and signs in for the one picked", async () => {
+  it("asks which level to connect at once Connect is pressed, and signs in for the one picked", async () => {
     signedIn({ googleSplit: true });
     const calls = server(serviceConnection({ web_sign_in: true, connect_levels: ["read", "write"] }), [], null, {
       "POST /service-connections/example/flows/web": { id: "flow-1", url: "https://switch.example.test/authorize?state=flow-1" },
     });
     renderPage();
 
-    const choice = await screen.findByTestId("connect-level-choice");
+    await screen.findByRole("button", { name: /^Connect / });
+    expect(screen.queryByTestId("connect-level-choice")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /^Connect / }));
+    const dialog = await screen.findByRole("dialog", { name: "Connect Example" });
+    const choice = within(dialog).getByTestId("connect-level-choice");
     expect(within(choice).getByRole("button", { name: "Read and write" }).getAttribute("aria-pressed")).toBe("true");
     fireEvent.click(within(choice).getByRole("button", { name: "Read" }));
     expect(choice.textContent).toContain("every change is refused");
-    fireEvent.click(screen.getByRole("button", { name: /^Connect / }));
+    expect(calls.some((call) => call.method === "POST")).toBe(false);
+    fireEvent.click(within(dialog).getByRole("button", { name: /^Continue to / }));
     await waitFor(() => expect(assign).toHaveBeenCalledWith("https://switch.example.test/authorize?state=flow-1"));
     expect(calls.find((call) => call.method === "POST")?.body).toEqual({ choices: {}, level: "read" });
   });
 
-  it("reconnects at the level connected at before", async () => {
+  it("reconnects starting at the level connected at before", async () => {
     signedIn({ googleSplit: true });
     const calls = server(
       serviceConnection({
@@ -1269,9 +1274,11 @@ describe("connecting from a connector's page", () => {
     );
     renderPage();
 
-    const choice = await screen.findByTestId("connect-level-choice");
+    fireEvent.click(await screen.findByRole("button", { name: /^Reconnect/ }));
+    const dialog = await screen.findByRole("dialog", { name: "Connect Example" });
+    const choice = within(dialog).getByTestId("connect-level-choice");
     expect(within(choice).getByRole("button", { name: "Read" }).getAttribute("aria-pressed")).toBe("true");
-    fireEvent.click(screen.getByRole("button", { name: /^Reconnect/ }));
+    fireEvent.click(within(dialog).getByRole("button", { name: /^Continue to / }));
     await waitFor(() => expect(assign).toHaveBeenCalled());
     expect(calls.find((call) => call.method === "POST")?.body).toEqual({ choices: {}, level: "read" });
   });

@@ -11,11 +11,7 @@ import { ConnectorReach, reachSummary } from "@switch-console/chat-ui/components
 import { FIX_LABEL } from "@switch-console/chat-ui/contracts/connectors";
 import { SHARED_UI_CLASS } from "@switch-console/chat-ui/model/scope";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "@switch-console/chat-ui/primitives/alert";
-import {
-  type ConnectLevel,
-  ConnectLevelChoice,
-  initialConnectLevel,
-} from "@switch-console/chat-ui/components/connect-level-choice";
+import type { ConnectLevel } from "@switch-console/chat-ui/components/connect-level-choice";
 import { Badge } from "@switch-console/chat-ui/primitives/badge";
 import { Button, buttonVariants } from "@switch-console/chat-ui/primitives/button";
 import { Spinner } from "@switch-console/chat-ui/primitives/spinner";
@@ -50,6 +46,7 @@ import { useAuth } from "../../data/AuthContext";
 import { connectLevels } from "./levels";
 import { formatDate } from "../../theme/format";
 import { AllowListAfterFailure } from "./AllowListSteps";
+import ConnectLevelDialog from "./ConnectLevelDialog";
 import ConnectWayDialog, { pendingManualSignIn } from "./ConnectWayDialog";
 import ConnectChoices, { offersChoices } from "./ConnectChoices";
 import { useLoad } from "../workspace/useLoad";
@@ -226,6 +223,7 @@ export default function ConnectorPage() {
   const [replacements, setReplacements] = useState<{ slug: string; name: string }[]>([]);
   // The level the person picked to connect at; null until they pick one.
   const [pickedLevel, setPickedLevel] = useState<ConnectLevel | null>(null);
+  const [askingLevel, setAskingLevel] = useState(false);
   const [own, setOwn] = useState<ServiceAgent[]>([]);
   const [inWorkspace, setInWorkspace] = useState<ServiceInWorkspace | null>(null);
   // Each agent's type and picture, by id, for the agent cards and picker: the
@@ -371,29 +369,33 @@ export default function ConnectorPage() {
       });
   }, [returnedFrom, connectorId, connection, load, params, setParams, location.state, opener]);
 
+  // Where there is a level to pick, Connect asks it first.
   const connect = () => {
     setSignInError(null);
-    if (connection?.manual_sign_in || connection?.web_allow_list) {
-      setAskingWay(true);
+    if (connection !== null && connectLevels(connection, capabilities.features).length > 1) {
+      setAskingLevel(true);
       return;
     }
-    signIn();
+    connectOn(null);
   };
 
   // The level a sign-in asks for: the one picked, where the person picks
   // one, else null, for the highest the service offers.
-  const connectAt = (found: ServiceConnection | null): ConnectLevel | null => {
-    const levels = found === null ? [] : connectLevels(found, capabilities.features);
-    if (found === null || levels.length < 2) return null;
-    return pickedLevel ?? initialConnectLevel(levels, found.consent);
-  };
+  const connectAt = (found: ServiceConnection | null): ConnectLevel | null =>
+    found === null || connectLevels(found, capabilities.features).length < 2 ? null : pickedLevel;
 
-  const signIn = () => {
+  // On from the level, picked or not: the way to sign in, the sign-in's
+  // choices, then the vendor.
+  const connectOn = (level: ConnectLevel | null) => {
+    if (connection?.manual_sign_in || connection?.web_allow_list) {
+      setAskingWay(true);
+      return;
+    }
     if (connection?.sign_in_choices?.length) {
       setAskingChoices(true);
       return;
     }
-    leave(connectorId, opener, {}, connectAt(connection)).catch((err: unknown) =>
+    leave(connectorId, opener, {}, level).catch((err: unknown) =>
       setSignInError(err instanceof Error ? err.message : String(err)),
     );
   };
@@ -507,8 +509,6 @@ export default function ConnectorPage() {
   const replacedBy = connection.replaced_by ?? [];
   const superseded = replacedBy.length > 0;
   const levels = connectLevels(connection, capabilities.features);
-  const level = connectAt(connection);
-  const picksLevel = level !== null && way === "web" && (!connected || broken !== null) && !superseded;
   // Said wherever the next step is signing in through the server's app.
   const inReview =
     connection.app_in_review === true && way === "web" && (!connected || broken !== null)
@@ -611,9 +611,6 @@ export default function ConnectorPage() {
           <p className="text-sm text-foreground-muted">{state.detail}</p>
         )}
         {!connected && way === "console" && <p className="text-sm text-foreground-muted">{CONSOLE_CONNECT_NOTE}</p>}
-        {picksLevel && level !== null && (
-          <ConnectLevelChoice name={connection.name} levels={levels} value={level} onChange={setPickedLevel} />
-        )}
       </ConnectorProfileHeader>
 
       {superseded && (
@@ -811,6 +808,18 @@ export default function ConnectorPage() {
           onSaved={(warning) => {
             setKeyDialog(null);
             changed(keyDialog === "replace" ? "Keys replaced." : `Connected ${connection.name}.`, warning);
+          }}
+        />
+      )}
+      {askingLevel && (
+        <ConnectLevelDialog
+          connection={connection}
+          levels={levels}
+          onClose={() => setAskingLevel(false)}
+          onContinue={(picked) => {
+            setPickedLevel(picked);
+            setAskingLevel(false);
+            connectOn(picked);
           }}
         />
       )}
