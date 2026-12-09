@@ -22,6 +22,10 @@ protocols. These adapters are the only Console session runtime.
 
 ## Transports (decided, do not relitigate per adapter)
 
+Every provider here but `opencode`, `claude`, `codex`, `antigravity` and
+`cursor` is experimental: a server offers it only with the
+`additional_agent_providers` feature flag on.
+
 | Provider | Transport | Why |
 |---|---|---|
 | `opencode` | `opencode serve` spawned per session, driven with `@opencode-ai/sdk` over HTTP + SSE | Sessions are server-side; permissions and questions are answerable over the API. One server per session because OpenCode stores MCP registrations per directory and Switch registers an MCP server per session. |
@@ -31,8 +35,10 @@ protocols. These adapters are the only Console session runtime.
 | `cursor` | `agent acp`, ACP over stdio, on the generic ACP adapter | Native sessions, model catalogue, MCP registration and approvals, plus Cursor's question, plan, todo and task extensions. |
 | `deepseek-harness` | `dsh --profile acp`, ACP over stdio, on the generic ACP adapter | Persistent sessions resumed with `session/resume`, model routes through a `model` config option, MCP registration, cancel, and approvals through a dsh plugin Switch mounts on its `tools/pre-execute` gate. |
 | `pi` | `pi --mode rpc`, Pi's own JSONL protocol over stdio, with a Switch extension loaded by `-e` for the session alone | Pi does not speak ACP, and `pi-acp` does not pass MCP servers on to Pi, while Pi itself never asks before a tool runs. The extension registers the session's MCP servers and asks the adapter about every tool call through an extension dialog, so the runtime mode is enforced in the adapter. It asks with the call's input as Pi gives it to the first `tool_call` handler: the user's own extensions load after it and may still change that input. If nothing in Pi connects the session's MCP servers (its built-in MCP support turned off or replaced), the session does not start. Nothing is written to Pi's own configuration. |
+| `copilot` | `copilot --acp --stdio` (GitHub Copilot CLI), ACP over stdio, on the generic ACP adapter | Native sessions, resume, model selection, MCP registration (HTTP and SSE only) and approvals. Its modes (agent, plan, autopilot) are workflows, so none is set and the runtime mode decides each permission request. |
 | `kiro` | `kiro-cli acp`, ACP over stdio, on the generic ACP adapter | Native sessions and `session/load`, model selection through a `model` config option, MCP registration, approvals, and questions asked as permission requests. |
 | `mistral-vibe` | `vibe-acp`, ACP over stdio, on the generic ACP adapter | Native sessions, resume through `session/load`, model selection through a `model` config option, MCP registration, approvals, and questions as ACP form elicitations. |
+| `goose` | `goose acp`, ACP over stdio, on the generic ACP adapter | Native sessions, resume, model selection, MCP registration and approvals. Every session is given a Goose mode, since a new one otherwise starts in the machine's `GOOSE_MODE`, which approves every tool call unless set. |
 | `qwen` | `qwen --acp`, ACP over stdio, on the generic ACP adapter | Native sessions, model selection through a `model` config option, MCP registration, approvals and questions; hooks for its modes, sign-in check, tool metadata and question requests. |
 | `droid` | `droid exec --output-format acp` (Factory Droid), ACP over stdio, on the generic ACP adapter | Native sessions, resume, MCP registration, and approvals; the runtime modes map to Droid's autonomy levels. |
 | `cline` | `cline --acp`, ACP over stdio, on the generic ACP adapter | Native sessions, resume, model selection and approvals. Its ACP mode ignores the MCP servers sent in `session/new`, so they go in a per-session settings file named by `CLINE_MCP_SETTINGS_PATH` (`mcpServersAtLaunch`). |
@@ -89,11 +95,12 @@ does not filter; use `pnpm exec vitest run <file>` for one provider.
 | goose (ACP) | 1.57.0 | 9/10 (2026-11-04, Amazon Linux 2023) | `user-input` skipped: Goose uses ACP form elicitation, which the generic client does not advertise (`userInput: false`); without the skip the scenario times out at 180s waiting for `user-input.requested`. Real-CLI scenarios run one at a time with 65s spacing; full back-to-back suite can hit Gemini free-tier limits. |
 | cline (ACP) | 3.0.74 | 8/10 on Cline's free `nvidia/nemotron-3.5-lightning:free` (2026-11-06; 6/10 on the first of two runs). 4/10 on Groq's free tier (2026-11-05) | Signs in over ACP only with a Cline account, ClinePass or a ChatGPT subscription, or with `CLINE_API_KEY` (then `CLINE_PROVIDER` and `CLINE_MODEL` can pick another provider); a key saved for another provider with `cline auth` is not used. Sessions run in a hub daemon that reads `CLINE_MCP_SETTINGS_PATH` once, so each session gets a daemon of its own. No question tool over ACP, so `user-input` is skipped. Set `CLINE_TEST_MODEL` to pick the model for the suite; without it Cline uses its own default, which needs account credits. ACP model ids carry `:free` where the CLI's carry `-free`. With the free model, `file-write-full-access` and `mcp-registered` each failed once in two runs (`mcp-registered` passes alone). On Windows Cline runs commands in PowerShell 5.1, whose `>` writes UTF-16: `approval-required` fails there, because the model retries after reading the file and the suite answers only the first approval. On Groq, the `reasoning_content` Cline sends back after a tool call is refused, and the free tier's 8000 tokens a minute is about one Cline call. |
 | junie (ACP) | 26.11.3 (3959.5) | 8/10 (2026-11-07) | Run with `JUNIE_ANTHROPIC_API_KEY` and `JUNIE_LLM_PROVIDER=anthropic` (Claude Sonnet 5). `user-input` is skipped: Junie asks through ACP elicitation, which the generic adapter does not implement. `approval-declined` is skipped: told it may not be allowed to run the command, Junie in Safe mode answers "declined" without attempting it, so no approval is raised; declining is covered by the unit tests. A JetBrains account without a Junie licence (Junie's log: `NoLicense detected after login`) offers no model and refuses every prompt with `model_not_available`, and a Junie API key from such an account reports `api_key` with the full catalogue but every model call fails with `NO_LICENSE`; the sign-in check reports the former as unusable. |
+| droid (ACP) | not recorded | not recorded | No run is recorded yet. The suite skips `user-input` (over headless ACP Droid cancels its own AskUser tool), `steer-mid-turn` (a prompt sent during a running turn is refused with -32600) and `subagent` (not offered over ACP). It runs on `custom:gemini-flash-lite-latest-0` unless `DROID_MODEL` names another model, with `FACTORY_API_KEY` or a saved `droid` sign-in. The sign-in check recognises signed out by droid 1.5.0's wording. |
 | antigravity (retired `agy` adapter, kept for history) | 1.2.4 | 7/10 | Headless `agy` has no prompt channel at all: a tool that needs permission is auto-denied, so `approval-required` and `approval-declined` are skipped and the mode emits a `runtime.warning` at session start. `ask_question` is skipped by the CLI, so `user-input` is skipped. No steering — a mid-turn message queues as its own turn. No in-process cancel: an interrupt kills the process and the next turn respawns on `--conversation`. File tools run in the CLI's own scratch workspace unless `--add-dir <cwd>` is passed. Attachments are passed as file paths in the prompt text: the stream-json input accepts `text` blocks only and rejects `image`. Outside `full-access` a staged attachment is unreadable until its directory is passed as another `--add-dir`, which only takes effect at launch, so such a turn respawns first. A file the `download_attachment` Switch tool fetches lands under `~/.switch/sessions/<runtime pid>/media`, a directory named after a process the adapter never sees and created mid-turn, so outside `full-access` the session is given `~/.switch/sessions` at spawn and those downloads are readable without a respawn. |
 
 ## ACP providers
 
-Cursor, Antigravity, DeepSeek Harness, Kiro, Mistral Vibe, Qwen Code, Cline and Junie run on one adapter, `src/acp/acp-adapter.ts`, which
+Cursor, Antigravity, DeepSeek Harness, GitHub Copilot, Kiro, Mistral Vibe, Goose, Qwen Code, Factory Droid, Cline and Junie run on one adapter, `src/acp/acp-adapter.ts`, which
 covers the protocol and chooses behaviour from what the agent advertises in
 `initialize` and `session/new`:
 
@@ -108,7 +115,7 @@ covers the protocol and chooses behaviour from what the agent advertises in
 
 Everything else that differs between CLIs is in its hooks file
 (`src/cursor/cursor-adapter.ts`, `src/antigravity/antigravity-adapter.ts`,
-`src/deepseek-harness/deepseek-harness-acp.ts`, `src/kiro/kiro-acp.ts`, `src/mistral-vibe/mistral-vibe-acp.ts`, `src/qwen/qwen-acp.ts`, `src/cline/cline-adapter.ts`, `src/junie/junie-adapter.ts`):
+`src/deepseek-harness/deepseek-harness-acp.ts`, `src/copilot/copilot-acp.ts`, `src/kiro/kiro-acp.ts`, `src/mistral-vibe/mistral-vibe-acp.ts`, `src/goose/goose-adapter.ts`, `src/qwen/qwen-acp.ts`, `src/droid/droid-adapter.ts`, `src/cline/cline-adapter.ts`, `src/junie/junie-adapter.ts`):
 binary and arguments, the `authenticate` method, the mode for each runtime
 mode, how a tool call names its MCP server, sign-in checks, and vendor
 extensions.
@@ -180,6 +187,21 @@ since `initialize` offers no auth methods either way, and reports a credentials
 file dsh would refuse. Model choices are its `[provider, model]` route pairs.
 It is not offered on Windows until verified there.
 
+**GitHub Copilot** runs `copilot --acp --stdio`. Its `initialize` lists
+`copilot-login` whether or not it is signed in, so the sign-in check reads
+what Copilot would use, in Copilot's order: a model provider of one's own
+(`COPILOT_PROVIDER_BASE_URL`, which also needs `COPILOT_MODEL`), then
+`COPILOT_GITHUB_TOKEN`, then the account `copilot login` recorded in
+`config.json` under `COPILOT_HOME` or `~/.copilot`. The token itself is kept in
+the system credential store, which the check does not open. `GH_TOKEN` and
+`GITHUB_TOKEN` are not passed to sessions: they are usually a git or gh token,
+and would outrank the saved login. Its session modes are workflows, so none is
+set, and auto mode asks the way approval-required does. An MCP tool is
+announced as `<server>-<tool>` while its permission request names only
+`<tool>`, so a request is placed on a session server only when the two names
+agree exactly. The task tool, the only one whose input names an agent type, is
+shown as a subagent.
+
 **Kiro** runs `kiro-cli acp` with no flags. Kiro 3.0 picks the engine itself:
 its `acp.agentEngine` setting (V2 by default), except for a client it knows,
 and it knows Switch Console by the `clientInfo` name the adapter sends, so
@@ -237,6 +259,21 @@ saves it as Vibe's `active_model` in `$VIBE_HOME/config.toml`, which a later
 Vibe session given no model starts with. Its permission requests name only the
 tool call, which the `tool_call` announced before them describes.
 
+**Goose** runs `goose acp`. A new Goose session starts in the machine's
+`GOOSE_MODE`, `auto` unless set, which approves every tool call, so every
+session is given a mode: `approve` for approval-required and
+auto-accept-edits, `smart_approve` for auto mode and `auto` for full access.
+Goose keeps it on the session and never writes it to its config. Goose has no
+account: the sign-in check runs `goose info -v` and counts Goose ready once a
+provider and model are configured (`GOOSE_PROVIDER` and `GOOSE_MODEL`, or
+Goose's config). The provider's key is taken as given, and a bad one fails the
+first turn. A `goose` on PATH that is not the Goose agent (pressly/goose, a
+database migration tool, installs a binary of the same name) is reported as
+such. A permission request carries only a title naming the tool (`shell ·
+ls`), so the kind is read from it; `allow_always`, which Goose writes to its
+machine-wide `permission.yaml`, is never offered. A tool call from an
+extension other than Goose's bundled ones is from a session's MCP server.
+
 **Qwen Code** runs `qwen --acp`. A new session starts in Qwen's `auto` mode,
 where its own classifier approves actions without asking. That is how
 QwenLM/qwen-code#11887 saw tools run with no permission request. So every
@@ -255,6 +292,16 @@ out, so the sign-in check starts a session instead: `session/new` loads the
 configured provider's credentials, runs no model call and stores nothing
 until a prompt. It never sends `authenticate`, which in Qwen clears the
 cached credentials first.
+
+**Factory Droid** runs `droid exec --output-format acp`. The runtime modes
+map to its autonomy levels: approval-required is `normal`, auto-accept-edits
+`auto-low`, auto mode `auto-medium` and full access `auto-high`. The sign-in
+check runs `droid doctor --checks auth --json` and reads its `auth.verify`
+result; signed out is recognised by droid 1.5.0's wording, and any other
+answer is reported as unknown with what doctor said. With `FACTORY_API_KEY`
+set, a session authenticates with `factory-api-key`. An MCP tool is named
+`<server>___<tool>`, and the server is also read from `_meta.factory.server`.
+
 **Cline** reads its MCP servers from its own settings file, not from
 `session/new`, so its `launch` writes the session's servers to a private
 temporary `cline_mcp_settings.json` and points `CLINE_MCP_SETTINGS_PATH` at

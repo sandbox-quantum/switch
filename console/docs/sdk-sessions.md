@@ -1,7 +1,8 @@
 # SDK sessions
 
-Console uses a shared SDK host implementation for Claude Code, Codex, OpenCode,
-Antigravity, Cursor, DeepSeek Harness, Pi, Kiro CLI and Junie. Local sessions and sessions reached through SSH run
+Console uses a shared SDK host implementation for every provider: Claude Code, Codex,
+OpenCode, Antigravity and Cursor, and the experimental DeepSeek Harness, Pi, GitHub Copilot,
+Kiro CLI, Mistral Vibe, Goose, Qwen Code, Factory Droid, Cline and Junie. Local sessions and sessions reached through SSH run
 the same host code, but not in the same process tree: an SSH session's host is
 deployed to the remote machine and detached from Console, while a local
 session's host is supervised by Console itself. SSH, ProxyCommand and ProxyJump

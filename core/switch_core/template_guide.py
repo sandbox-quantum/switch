@@ -51,7 +51,13 @@ A condition reads one param: "{param}" (true when it has a value) or
 ## An agent (type: agent)
 
   instructions: text             # REQUIRED. The agent's brief.
-  provider: claude | codex | opencode | antigravity | cursor | deepseek-harness | pi | copilot | mistral-vibe | junie | "{param}"   # REQUIRED
+  provider: claude | codex | opencode | antigravity | cursor | "{param}"   # REQUIRED
+                                 # Also, on a server that turns on its
+                                 # experimental providers (the flag
+                                 # additional_agent_providers): deepseek-harness
+                                 # | pi | copilot | kiro | mistral-vibe | goose
+                                 # | qwen | droid | cline | junie. A server
+                                 # without the flag refuses them, naming it
   machine: machine name or id | "{param}"           # REQUIRED: where it runs
   directory: path | "{param}"                       # REQUIRED
   name: identifier               # optional; else derived from display_name.

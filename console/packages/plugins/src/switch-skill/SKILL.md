@@ -12,9 +12,11 @@ connection to Switch, so you never talk to the Switch server directly. If the
 Switch tools are missing entirely, say so rather than guessing.
 
 Hosts show the tools under the server's name rather than bare: Claude Code as
-`mcp__switch__<tool>` (as does DeepSeek Harness), Codex and OpenCode under the
-`switch` server. Antigravity and Junie show them as `mcp_switch_<tool>`; call
-them directly. Antigravity is given only the opening summary of each tool's
+`mcp__switch__<tool>` (as do DeepSeek Harness, Pi and Qwen Code), Codex and
+OpenCode under the `switch` server. Antigravity and Junie show them as
+`mcp_switch_<tool>`; call them directly. Other hosts join the server's name to
+the tool's in their own way; the part after the server's name is the tool's
+name. Antigravity is given only the opening summary of each tool's
 description, so this skill is where the rest is. The names in this skill are
 the tool names themselves.
 
@@ -516,8 +518,9 @@ question in one reply, as the card shows.
 Wait for the tool to return before acting on the answers.
 
 Approvals reach the room on every host. Native question forms do not: Claude
-Code, OpenCode, Antigravity and Mistral Vibe have them, while Codex, Cursor, DeepSeek
-Harness, Pi and Junie sessions generally do not. Without one, when you genuinely need a decision, ask in the
+Code, OpenCode, Antigravity, Mistral Vibe, Qwen Code and Kiro (in its spec
+workflows) have them, while Codex, Cursor, DeepSeek Harness, Pi, GitHub Copilot,
+Goose, Factory Droid, Cline and Junie sessions generally do not. Without one, when you genuinely need a decision, ask in the
 room with `send_targeted_message` and wait for the reply as an ordinary event.
 
 Request cards (your session's questions and approvals) use server authorization.
@@ -1285,9 +1288,10 @@ does not manage agents, so say so rather than looking for another way.
 - **`create_agent`** — create a new agent for your owner on one of those
   machines: `name`, `description`, `machine` (its id, or its exact name),
   `provider` (`claude`, `codex`, `opencode`, `antigravity`, `cursor`, and,
-  on a server that offers them, `deepseek-harness`, `pi`, `copilot`, `kiro`,
-  `mistral-vibe`, `goose`, `qwen`, `droid`, `cline` and `junie`; a server that
-  does not refuses them, naming the feature flag they need), and
+  on a server that turns on its experimental providers, `deepseek-harness`,
+  `pi`, `copilot`, `kiro`, `mistral-vibe`, `goose`, `qwen`, `droid`, `cline`
+  and `junie`; a server that does not refuses them, naming the feature flag
+  they need, `additional_agent_providers`), and
   optionally `model`, `advanced_config` (e.g. `{"effort": "high"}`; keys from
   `get_advanced_config`), `instructions`, `directory`, `auto_mode` (the
   provider's automatic review runs safe actions and asks before risky ones; on

@@ -52,6 +52,12 @@ version of their own to them without also giving them a release of their own.
 
 ### [Unreleased]
 
+#### Changed
+- **The template guide agents read names every coding agent.** Kiro, Goose,
+  Qwen Code, Factory Droid and Cline were missing from `get_template_guide`;
+  it now lists the five every server offers, then the ten experimental ones a
+  server offers only with `additional_agent_providers` on.
+
 ### [0.33.3] - 2026-12-09
 
 #### Changed
@@ -10157,6 +10163,10 @@ tags; see RELEASING.md.
   can run (16 by default).
 
 #### Changed
+- **`doctor` names every provider's CLI when none is ready.** Its hint left out
+  GitHub Copilot, Kiro, Goose, Qwen Code, Factory Droid and Cline, and called
+  Mistral Vibe's binary `mistral-vibe` where it is `vibe-acp`. It now names
+  each by the binary to install, the experimental ones apart.
 - **Points to the dashboard's Devices page.** Its messages, installer and
   README sent people to the Machines page, which the dashboard now calls
   Devices.
