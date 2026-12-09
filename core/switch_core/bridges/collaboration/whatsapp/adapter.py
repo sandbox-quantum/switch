@@ -105,8 +105,6 @@ _MEDIA_TYPES = ("image", "video", "audio", "document", "sticker")
 # Marks the message an agent is working on, as Slack and Telegram do.
 _WORKING_REACTION = "\U0001f440"
 
-_TURN_REF_PREFIX = "turn:"
-
 # A business-scoped user id: the country code, a dot, then letters or digits.
 _USER_ID = re.compile(r"[A-Z]{2}\.\w+")
 
@@ -254,10 +252,12 @@ class WhatsAppAdapter(PlatformAdapter):
 
     - No threads. A reply sent under a thread quotes the message it answers,
       and a person's quote-reply arrives with the quoted message as its root.
-    - No edits or deletes of a sent message, so a turn is not drawn as a
-      message at all: the person sees a 👀 reaction and the typing indicator
-      on their message while the agent works, then the agent's reply. A
-      request card is posted once and not redrawn when it is answered.
+    - No edits or deletes of a sent message (`edits_messages` False), so a
+      turn is not drawn as a message at all: the person sees a 👀 reaction
+      and the typing indicator on their message while the agent works, then
+      the agent's reply. Each new problem gets a message of its own, and a
+      request card, which cannot be redrawn as answered, gets one reply under
+      it saying how it was settled.
     - Free-form replies only within 24 hours of the person's last message.
       Outside it WhatsApp refuses the send, and the refusal says why.
     """
@@ -279,6 +279,10 @@ class WhatsAppAdapter(PlatformAdapter):
     renders_custom_url_schemes: ClassVar[bool] = False
 
     draws_session_activity: ClassVar[bool] = True
+
+    #: Nothing sent on WhatsApp can be edited or deleted, so the core never
+    #: asks this adapter to.
+    edits_messages: ClassVar[bool] = False
 
     #: A problem somebody has to act on gets its own message, because no
     #: message here can be edited to say so.
@@ -1143,21 +1147,19 @@ class WhatsAppAdapter(PlatformAdapter):
     async def update_message(
         self, channel_id: str, message_ref: str, new_content: str
     ) -> None:
-        """The Cloud API cannot edit a sent message, so the original stands."""
-        logger.warning(
-            "Not editing WhatsApp message %s in %s: WhatsApp cannot edit a sent "
-            "message, so the original stays as it was.",
-            message_ref,
-            channel_id,
+        """Never called: the Cloud API cannot edit a sent message, and the
+        core asks no platform that says so (`edits_messages`)."""
+        raise NotImplementedError(
+            f"WhatsApp cannot edit message {message_ref} in {channel_id}: "
+            "nothing it has sent can be edited (edits_messages is False)"
         )
 
     async def delete_message(self, channel_id: str, message_ref: str) -> None:
-        """The Cloud API cannot delete a sent message, so it stays."""
-        logger.warning(
-            "Not deleting WhatsApp message %s in %s: WhatsApp cannot delete a "
-            "sent message, so it stays in the chat.",
-            message_ref,
-            channel_id,
+        """Never called: the Cloud API cannot delete a sent message, and the
+        core asks no platform that says so (`edits_messages`)."""
+        raise NotImplementedError(
+            f"WhatsApp cannot delete message {message_ref} in {channel_id}: "
+            "nothing it has sent can be deleted (edits_messages is False)"
         )
 
     async def send_typing(
@@ -1245,17 +1247,17 @@ class WhatsAppAdapter(PlatformAdapter):
         content: RichContent,
         thread_root_id: str | None = None,
     ) -> str:
-        """Post a request card or an attention message; a turn is not posted.
+        """Post a request card or an attention message.
 
-        A turn's message would be redrawn as the turn moves, and nothing sent
-        on WhatsApp can be. Its working state is the reaction and typing
-        indicator on the asking message (`mark_activity`), and the agent's
-        reply arrives as a message of its own. The reference returned for a
-        turn names the turn, never a WhatsApp message, and nothing is quoted
-        or reacted to with it.
-        """
+        A turn's own message is never asked for: it would be redrawn as the
+        turn moves, and nothing sent on WhatsApp can be (`edits_messages`).
+        Its working state is the reaction and typing indicator on the asking
+        message (`mark_activity`)."""
         if isinstance(content, TurnActivity) and not content.status_only:
-            return f"{_TURN_REF_PREFIX}{content.turn.turn_id}"
+            raise ValueError(
+                f"WhatsApp draws no message for turn {content.turn.turn_id}: it "
+                "cannot edit one as the turn moves (edits_messages is False)"
+            )
         text = self.rich_fallback_text(content)
         agent = await self.agent_rendering(agent_name)
         try:
@@ -1288,17 +1290,12 @@ class WhatsAppAdapter(PlatformAdapter):
         content: RichContent,
         thread_root_id: str | None,
     ) -> None:
-        """Nothing is redrawn: WhatsApp cannot edit a sent message.
-
-        A request card stays as it was posted. An answer typed to it after it
-        was decided is refused with a reply saying so, which is the honest
-        signal a stale card can give. Reposting it instead would post it again
-        on every redraw, and after every restart.
-        """
-        logger.debug(
-            "Not redrawing %s in WhatsApp chat %s: WhatsApp cannot edit it",
-            message_ref,
-            channel_id,
+        """Never called: nothing sent on WhatsApp can be redrawn, and the core
+        asks no platform that says so (`edits_messages`). A settled request
+        card gets a reply under it instead (`post_request_outcome`)."""
+        raise NotImplementedError(
+            f"WhatsApp cannot redraw message {message_ref} in {channel_id}: "
+            "nothing it has sent can be edited (edits_messages is False)"
         )
 
     # ── Channels and identity ────────────────────────────────────────────────

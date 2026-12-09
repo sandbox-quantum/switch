@@ -22,6 +22,7 @@ from switch_core.bridges.collaboration.adapter import (
     ChannelNotBindable,
     MessagePartlySent,
     PrivateNoticeRefused,
+    RequestCard,
     TurnActivity,
 )
 from switch_core.bridges.collaboration.agent_marks import agent_marker
@@ -43,6 +44,7 @@ from switch_core.bridges.collaboration.models import (
     PendingFile,
 )
 from switch_core.bridges.collaboration.platforms import PLATFORMS
+from switch_core.bridges.collaboration.session.renderers import RequestReference
 from switch_core.bridges.collaboration.whatsapp.adapter import (
     MAX_VIDEO_BYTES,
     SIGNATURE_HEADER,
@@ -56,8 +58,10 @@ from switch_core.bridges.collaboration.whatsapp.client import (
     WhatsAppGraphError,
     graph_error,
 )
+from switch_core.db.models import ApprovalRequest
 from switch_core.outbound import OutboundPolicy
-from switch_core.sessions.contract import TurnUpsert
+from switch_core.session_activity.cards import approval_request
+from switch_core.sessions.contract import DecidedBy, TurnUpsert
 
 from .agent_senders import every_sender_an_agent
 
@@ -291,6 +295,13 @@ class TestTheAdapterDeclaresItself:
         assert WhatsAppAdapter.supports_directory_search is False
         assert WhatsAppAdapter.renders_custom_url_schemes is False
         assert WhatsAppAdapter.supports_private_channels is False
+
+    def test_it_is_the_one_platform_that_cannot_edit(self) -> None:
+        assert [p.key for p in PLATFORMS if not p.adapter.edits_messages] == [
+            "whatsapp"
+        ]
+        assert WhatsAppAdapter.removes_cleared_attention is False
+        assert WhatsAppAdapter.redraws_for_elapsed_time is False
 
     def test_it_keeps_quiet_since_it_opens_nothing(self) -> None:
         assert WhatsAppAdapter.keeps_quiet_unless_listening is True
@@ -1457,12 +1468,52 @@ class TestOutboundMessages:
             await adapter.send_message(PERSON, "helper", "hi")
         assert caught.value.code == 131026
 
-    async def test_edits_and_deletes_reach_nothing(
+    async def test_an_edit_or_a_delete_is_refused_loudly(
         self, adapter: WhatsAppAdapter, graph: FakeGraph
     ) -> None:
-        await adapter.update_message(PERSON, "wamid.out1", "changed")
-        await adapter.delete_message(PERSON, "wamid.out1")
+        with pytest.raises(NotImplementedError):
+            await adapter.update_message(PERSON, "wamid.out1", "changed")
+        with pytest.raises(NotImplementedError):
+            await adapter.delete_message(PERSON, "wamid.out1")
         assert graph.requests == []
+
+    async def test_a_settled_card_gets_one_reply_quoting_it(
+        self, adapter: WhatsAppAdapter, graph: FakeGraph
+    ) -> None:
+        row = ApprovalRequest(
+            agent_id="agent",
+            session_id="session",
+            request_id="req-1",
+            turn_id="turn-1",
+            kind="approval",
+            title="Write the file?",
+            detail=None,
+            options=[
+                {"id": "allow", "label": "Allow", "decision": "accept"},
+                {"id": "deny", "label": "Deny", "decision": "decline"},
+            ],
+            questions=[],
+            state="answered",
+            answer="allow",
+            answers=None,
+            expires_at=None,
+        )
+        card = RequestCard(
+            approval_request(
+                row, DecidedBy(actor_id="Ada", surface="console", command_id="c-1")
+            ),
+            RequestReference(token="tok", handle="A1"),
+        )
+
+        ref = await adapter.post_request_outcome(
+            PERSON_ID, "helper", card, "wamid.card1", None
+        )
+
+        (sent,) = graph.sends()
+        assert ref == "wamid.out1"
+        assert sent["context"] == {"message_id": "wamid.card1"}
+        assert sent["text"]["body"].startswith(f"{HELPER}: Approved by Ada")
+        assert "Allow" in sent["text"]["body"]
 
 
 class TestOutboundFiles:
@@ -1631,10 +1682,13 @@ class TestWorkingState:
         turn = TurnUpsert(
             type="turn.upsert", turn_id="t-1", status="running", command_id=None
         )
-        ref = await adapter.post_rich(PERSON, "helper", TurnActivity([], turn))
-        await adapter.update_rich(PERSON, "helper", ref, TurnActivity([], turn), None)
+        with pytest.raises(ValueError, match="draws no message"):
+            await adapter.post_rich(PERSON, "helper", TurnActivity([], turn))
+        with pytest.raises(NotImplementedError):
+            await adapter.update_rich(
+                PERSON, "helper", "wamid.out1", TurnActivity([], turn), None
+            )
 
-        assert ref == "turn:t-1"
         assert graph.requests == []
 
     async def test_a_problem_somebody_has_to_act_on_is_posted(
