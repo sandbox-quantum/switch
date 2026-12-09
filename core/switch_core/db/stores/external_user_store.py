@@ -691,6 +691,7 @@ class ExternalUserStore:
         await session.execute(
             pg_insert(ExternalUserClaim)
             .values(
+                tenant_id=request.tenant_id,
                 external_user_id=request.external_user_id,
                 user_id=request.user_id,
                 verified_at=func.now(),
