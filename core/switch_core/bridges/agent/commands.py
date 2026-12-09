@@ -22,7 +22,7 @@ from switch_core.aliases import (
     check_alias_collisions,
     validate_alias_format,
 )
-from switch_core.authz import Principal
+from switch_core.authz import Principal, can_manage, can_oversee
 from switch_core.box_cluster import on_box
 from switch_core.bridges.agent.agent_change_requests import (
     CONFIRM_COMMAND,
@@ -103,6 +103,7 @@ from switch_core.room_policy import RoomAction, RoomCaller, RoomDecision
 from switch_core.room_service import names_the_owner
 from switch_core.telemetry.attribution import Attribution, Source, chat_account_key
 from switch_core.telemetry.service import emit_safely_as
+from switch_core.tenant_context import current_tenant_id
 from switch_core.transport import RoomRef
 
 if TYPE_CHECKING:
@@ -2197,6 +2198,26 @@ async def _sender_account(
     return await host._external_user_store.get_by_client_id(session, client.id)
 
 
+async def _administers_workspace_by_role(
+    host: CommandConsumer, session: AsyncSession, user: User
+) -> bool:
+    """Whether `user` holds a workspace or organization admin role in the
+    current tenant, distinct from the global operator role."""
+    if user.role != "user":
+        return False
+    administers_by_role = getattr(host._user_store, "administers_by_role", None)
+    if administers_by_role is None:
+        return False
+    if type(host._user_store) is UserStore and not hasattr(session, "get"):
+        return False
+    tenant_id = current_tenant_id() or getattr(
+        getattr(host, "actor", None), "tenant_id", None
+    )
+    if tenant_id is None:
+        return False
+    return bool(await administers_by_role(session, tenant_id, user.id))
+
+
 async def _manage_authority(
     host: CommandConsumer,
     session: AsyncSession,
@@ -2237,7 +2258,11 @@ async def _manage_authority(
             continue
         if user.id == agent.owner_id:
             return _Authority(user.id, None)
-        if (deleting or user.role == "admin") and await administers_on_record(
+        is_operator = user.role == "admin"
+        is_workspace_admin = deleting and await _administers_workspace_by_role(
+            host, session, user
+        )
+        is_admin = (is_operator or is_workspace_admin) and await administers_on_record(
             session,
             host.session_factory,
             host._user_store,
@@ -2245,7 +2270,16 @@ async def _manage_authority(
             target_type="agent",
             target_id=agent.id,
             details={"event": "chat_command", "command": "manage_agent"},
-        ):
+        )
+        principal = Principal(
+            user.id, is_admin=is_admin, is_operator=is_operator and is_admin
+        )
+        allowed = (
+            can_oversee(principal, agent.owner_id)
+            if deleting
+            else can_manage(principal, agent.owner_id)
+        )
+        if allowed:
             return _Authority(user.id, None)
     if deleting:
         return _Authority(
