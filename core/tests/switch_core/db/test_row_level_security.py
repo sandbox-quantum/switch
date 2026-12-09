@@ -64,6 +64,7 @@ _DROPPED_BY_LATER_REVISIONS = frozenset(
         "sdk_session_events",
         "sdk_session_commands",
         "server_connectors",
+        "room_skills",
     }
 )
 

@@ -1,5 +1,5 @@
 {
-  "revision": 13,
+  "revision": 14,
   "bodies": {
     "switch_core.gateway.agent_sessions.AnswerBody": [
       "answer",
@@ -211,6 +211,20 @@
     "switch_core.gateway.service_flows.StartWebFlow": [
       "choices"
     ],
+    "switch_core.gateway.skills.SkillCreateRequest": [
+      "content",
+      "description",
+      "files",
+      "slug",
+      "title"
+    ],
+    "switch_core.gateway.skills.SkillUpdateRequest": [
+      "content",
+      "description",
+      "files",
+      "slug",
+      "title"
+    ],
     "switch_core.gateway.workspace_services.SwitchBody": [
       "enabled"
     ],
@@ -261,6 +275,7 @@
     ],
     "switch_core.management.schemas.SkillV1": [
       "content",
+      "files",
       "name"
     ],
     "switch_core.management.schemas.UpdateControllerRequest": [

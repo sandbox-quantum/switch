@@ -1541,17 +1541,26 @@ agent_skills = Table(
     ),
     Column("agent_id", Text, primary_key=True),
     Column("skill_id", Text, primary_key=True),
+    Column(
+        "attached_at",
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False,
+    ),
     ForeignKeyConstraint(
         ["tenant_id", "agent_id"],
         ["agents.tenant_id", "agents.id"],
         name="fk_agent_skills_agent",
+        ondelete="CASCADE",
     ),
     ForeignKeyConstraint(
         ["tenant_id", "skill_id"],
         ["skills.tenant_id", "skills.id"],
         name="fk_agent_skills_skill",
+        ondelete="CASCADE",
     ),
     Index("ix_agent_skills_tenant_id", "tenant_id"),
+    Index("ix_agent_skills_skill_id", "skill_id"),
 )
 
 
@@ -1560,26 +1569,33 @@ class Skill(TenantScoped, Base):
     __table_args__ = (
         Index("ix_skills_tenant_id", "tenant_id"),
         UniqueConstraint("id", "tenant_id", name="uq_skills_id_tenant"),
-        ForeignKeyConstraint(
-            ["tenant_id", "owner_agent_id"],
-            ["agents.tenant_id", "agents.id"],
-            name="fk_skills_owner_agent",
+        UniqueConstraint(
+            "tenant_id",
+            "owner_id",
+            "slug",
+            name="uq_skills_tenant_owner_slug",
         ),
     )
 
     id: Mapped[str] = mapped_column(Text, primary_key=True, default=_uuid)
-    name: Mapped[str] = mapped_column(Text, nullable=False)
-    version: Mapped[str] = mapped_column(Text, nullable=False)
-    description: Mapped[str] = mapped_column(Text, nullable=False)
-    visibility: Mapped[str] = mapped_column(Text, nullable=False)
-    owner_agent_id: Mapped[str | None] = mapped_column(Text, nullable=True)
-    created_by: Mapped[str | None] = mapped_column(
-        Text, ForeignKey("users.id"), nullable=True
+    slug: Mapped[str] = mapped_column(Text, nullable=False)
+    title: Mapped[str] = mapped_column(Text, nullable=False)
+    description: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
+    owner_id: Mapped[str] = mapped_column(Text, ForeignKey("users.id"), nullable=False)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    # Extra files in the skill folder (`{ relative_path: text_content }`),
+    # stored from day one even while the MVP UI edits SKILL.md alone.
+    files: Mapped[dict[str, str]] = mapped_column(
+        JSONB, nullable=False, server_default=text("'{}'::jsonb")
     )
-    package_uri: Mapped[str] = mapped_column(Text, nullable=False)
-    metadata_: Mapped[dict | None] = mapped_column("metadata", JSONB, nullable=True)
     created_at: Mapped[str] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[str] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False,
     )
 
 
@@ -1623,32 +1639,6 @@ room_agents = Table(
     # The primary key leads with the room; reads of an agent's rooms, and the
     # foreign key's check when an agent is deleted, go by the agent.
     Index("ix_room_agents_agent_id", "agent_id"),
-)
-
-room_skills = Table(
-    "room_skills",
-    Base.metadata,
-    Column(
-        "tenant_id",
-        Text,
-        ForeignKey("tenants.id", name="fk_room_skills_tenant"),
-        nullable=False,
-        default=require_tenant_id,
-    ),
-    Column("room_id", Text, primary_key=True),
-    Column("skill_id", Text, primary_key=True),
-    ForeignKeyConstraint(
-        ["tenant_id", "room_id"],
-        ["rooms.tenant_id", "rooms.id"],
-        name="fk_room_skills_room",
-        ondelete="CASCADE",
-    ),
-    ForeignKeyConstraint(
-        ["tenant_id", "skill_id"],
-        ["skills.tenant_id", "skills.id"],
-        name="fk_room_skills_skill",
-    ),
-    Index("ix_room_skills_tenant_id", "tenant_id"),
 )
 
 

@@ -294,12 +294,15 @@ contracts:
     # Revision 13 adds the `choices` a connector app pins (an account) to
     # saving it (`SaveApp`).
     #
+    # Revision 14 adds `files` to `SkillV1` and the Library skills create/update
+    # request bodies (`SkillCreateRequest`, `SkillUpdateRequest`).
+    #
     # A strict request body changing is the change most easily missed, so
     # core/tests/switch_core/gateway/test_gateway_api_revision.py fails until
     # it is recorded against a raised `speaks`.
     artifacts:
-      switch-core: { speaks: 13, accepts: 2 }
-      switch-console: { speaks: 13, accepts: 1 }
+      switch-core: { speaks: 14, accepts: 2 }
+      switch-console: { speaks: 14, accepts: 1 }
 
   stack-compose:
     description: >-
