@@ -234,3 +234,23 @@ async def test_the_daily_counts_ask_by_reading_the_name() -> None:
     # Kept: asking again reads nothing.
     assert await excluded.excluded(LOAD) is True
     assert names.reads == [LOAD, CUSTOMER]
+
+
+async def test_a_task_started_in_a_workspace_reports_for_it() -> None:
+    """A milestone is reported from a task of its own (`milestones.reach`).
+    The task takes the workspace bound when it was started with it, so what
+    it reports for a load test's workspace is left out too."""
+    names = Names({LOAD: "prod-loadtest-01", CUSTOMER: "Acme"})
+    service, sink = telemetry(["prod-loadtest-*"], names)
+
+    async def report() -> None:
+        service.emit("cloud_machine_woken", **WOKEN)
+
+    with tenant_scope(LOAD):
+        for_load = asyncio.get_running_loop().create_task(report())
+    with tenant_scope(CUSTOMER):
+        for_customer = asyncio.get_running_loop().create_task(report())
+    await asyncio.gather(for_load, for_customer)
+    await settled()
+
+    assert sink.events("cloud_machine_woken") == [WOKEN]
