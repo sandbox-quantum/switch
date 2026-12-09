@@ -67,6 +67,8 @@ function entry(slug: string, overrides: Partial<ConnectionCatalogEntry>): Connec
     key: null,
     external_identity: null,
     consent: null,
+    connect_levels: [],
+    replaced_by: [],
     read_only_reason: null,
     sign_in_choices: null,
     paste: [],

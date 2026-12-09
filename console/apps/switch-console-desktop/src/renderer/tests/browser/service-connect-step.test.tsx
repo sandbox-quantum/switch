@@ -66,6 +66,8 @@ const EXAMPLE: ConnectionCatalogEntry = {
   external_identity: null,
   choices: null,
   consent: null,
+  connect_levels: [],
+  replaced_by: [],
   workspace_enabled: null,
   organization_locked: false,
 };
@@ -130,6 +132,7 @@ function connectStep(
 ) {
   return (
     <ServiceConnectStep
+      levels={[]}
       calls={serverServiceCalls('server')}
       connection={connection}
       reconnecting={false}
@@ -177,12 +180,13 @@ async function signIn(callbackUrl: string | null = null): Promise<void> {
   switchServers.startServiceConnection.mockResolvedValue({ id: 'flow-1', callbackUrl });
   await vi.waitFor(() => expect(button(/^connect example/i, dialog())).toBeDefined());
   await act(async () => button(/^connect example/i, dialog())!.click());
-  expect(switchServers.startServiceConnection).toHaveBeenCalledWith('server', 'example', {});
+  expect(switchServers.startServiceConnection).toHaveBeenCalledWith('server', 'example', {}, null);
 }
 
 it('says what limits agent access before the sign-in starts', async () => {
   await render(
     <ServiceConnectStep
+      levels={[]}
       calls={serverServiceCalls('server')}
       connection={{
         ...EXAMPLE,
@@ -201,6 +205,7 @@ it('says what limits agent access before the sign-in starts', async () => {
 it('says before the sign-in that the vendor will warn of an app it is still verifying', async () => {
   await render(
     <ServiceConnectStep
+      levels={[]}
       calls={serverServiceCalls('server')}
       connection={{ ...EXAMPLE, publisher: 'Google', sign_in_app: 'server', app_in_review: true }}
       reconnecting={false}
@@ -231,6 +236,7 @@ it('says nothing more for a service without such a limit', async () => {
 it('still says what limits agent access once the service is connected', async () => {
   await render(
     <ServiceConnectStep
+      levels={[]}
       calls={serverServiceCalls('server')}
       connection={{
         ...EXAMPLE,
@@ -279,7 +285,8 @@ it('asks for the site first, and signs in at the one picked', async () => {
   expect(switchServers.startServiceConnection).toHaveBeenCalledExactlyOnceWith(
     'server',
     'datadog',
-    { site: 'datadoghq.eu' }
+    { site: 'datadoghq.eu' },
+    null
   );
   await vi.waitFor(() => expect(dialog().textContent).toMatch(/Finish signing in in your browser/));
   expect(dialog().querySelector('[aria-label="Datadog site"]')).toBeNull();
@@ -316,7 +323,8 @@ it('shows the account an app pins as fixed, and signs in there', async () => {
   expect(switchServers.startServiceConnection).toHaveBeenCalledExactlyOnceWith(
     'server',
     'example',
-    { account: 'myorg-myaccount' }
+    { account: 'myorg-myaccount' },
+    null
   );
 });
 
@@ -341,9 +349,79 @@ it('starts on the site the person connected at when they connect again', async (
     'us5.datadoghq.com'
   );
   await act(async () => button(/^connect datadog/i, dialog())!.click());
-  expect(switchServers.startServiceConnection).toHaveBeenCalledWith('server', 'datadog', {
-    site: 'us5.datadoghq.com',
+  expect(switchServers.startServiceConnection).toHaveBeenCalledWith(
+    'server',
+    'datadog',
+    { site: 'us5.datadoghq.com' },
+    null
+  );
+});
+
+it('asks which level to sign in at, and signs in at the one picked', async () => {
+  switchServers.startServiceConnection.mockResolvedValue({ id: 'flow-1', callbackUrl: null });
+  switchServers.getServiceFlow.mockResolvedValue({
+    status: 'pending',
+    account: null,
+    error: null,
+    warning: null,
   });
+  await render(
+    <ServiceConnectStep
+      levels={['read', 'write']}
+      calls={serverServiceCalls('server')}
+      connection={EXAMPLE}
+      reconnecting={false}
+      startOn={null}
+      onBack={() => {}}
+    />
+  );
+
+  const choice = dialog().querySelector<HTMLElement>('[data-testid="connect-level-choice"]')!;
+  expect(button(/^read and write$/i, choice)!.getAttribute('aria-pressed')).toBe('true');
+  await act(async () => button(/^read$/i, choice)!.click());
+  expect(choice.textContent).toContain('every change is refused');
+  await act(async () => button(/^connect example/i, dialog())!.click());
+  expect(switchServers.startServiceConnection).toHaveBeenCalledWith(
+    'server',
+    'example',
+    {},
+    'read'
+  );
+});
+
+it('signs in again at the level connected at before', async () => {
+  switchServers.startServiceConnection.mockResolvedValue({ id: 'flow-1', callbackUrl: null });
+  switchServers.getServiceFlow.mockResolvedValue({
+    status: 'pending',
+    account: null,
+    error: null,
+    warning: null,
+  });
+  await render(
+    <ServiceConnectStep
+      levels={['read', 'write']}
+      calls={serverServiceCalls('server')}
+      connection={{ ...EXAMPLE, status: 'needs_reauthorization', consent: 'read' }}
+      reconnecting={false}
+      startOn={null}
+      onBack={() => {}}
+    />
+  );
+
+  const choice = dialog().querySelector<HTMLElement>('[data-testid="connect-level-choice"]')!;
+  expect(button(/^read$/i, choice)!.getAttribute('aria-pressed')).toBe('true');
+  await act(async () => button(/^connect example/i, dialog())!.click());
+  expect(switchServers.startServiceConnection).toHaveBeenCalledWith(
+    'server',
+    'example',
+    {},
+    'read'
+  );
+});
+
+it('asks no level where there is one to sign in at', async () => {
+  await render(connectStep());
+  expect(dialog().querySelector('[data-testid="connect-level-choice"]')).toBeNull();
 });
 
 it('asks nothing first of a service whose sign-in takes no choice', async () => {
@@ -503,6 +581,7 @@ it("shows the server's reason when it refuses the account, and lets the dialog c
 it('offers a new sign-in on a connected service when it is opened to reconnect', async () => {
   await render(
     <ServiceConnectStep
+      levels={[]}
       calls={serverServiceCalls('server')}
       connection={{ ...EXAMPLE, status: 'connected' }}
       reconnecting

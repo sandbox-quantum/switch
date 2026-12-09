@@ -1,3 +1,7 @@
+import {
+  ConnectLevelChoice,
+  initialConnectLevel,
+} from '@switch-console/chat-ui/components/connect-level-choice';
 import { AppInReviewNotice } from '@switch-console/chat-ui/components/connector-profile';
 import { Button } from '@switch-console/chat-ui/primitives/button';
 import {
@@ -43,7 +47,7 @@ import type {
   PasteMethodName,
   ServiceKeyField,
 } from '@shared/core/switch-servers/connection-catalog';
-import type { ServicePaste } from '@shared/core/switch-servers/service-connection';
+import type { ConnectLevel, ServicePaste } from '@shared/core/switch-servers/service-connection';
 import type { ServiceCalls } from './service-calls';
 import { ServiceKeyFields } from './service-key-step';
 
@@ -64,6 +68,7 @@ import { ServiceKeyFields } from './service-key-step';
 export function ServiceConnectStep({
   calls,
   connection,
+  levels,
   reconnecting,
   startOn,
   onBack,
@@ -71,6 +76,8 @@ export function ServiceConnectStep({
 }: {
   calls: ServiceCalls;
   connection: ConnectionCatalogEntry;
+  /** The levels to pick between before signing in (`connectLevels`); fewer than two asks nothing. */
+  levels: ConnectLevel[];
   /** Opened to sign in again, so it offers a new sign-in even while one is connected. */
   reconnecting: boolean;
   /** The paste step to open on, to paste a new credential the way it was; null for the sign-in. */
@@ -90,6 +97,10 @@ export function ServiceConnectStep({
   const closable = canCloseConnectFlow(state);
   const allowHint = allowListHint(state, name);
   const [picked, setPicked] = useState(() => initialSignInChoices(connection));
+  const picksLevel = levels.length > 1;
+  // The level picked; until one is, the one connected at before, else the highest.
+  const [pickedLevel, setLevel] = useState<ConnectLevel | null>(null);
+  const level = pickedLevel ?? initialConnectLevel(levels, connection.consent);
   const choices = signInChoicesReady(connection.sign_in_choices, picked);
   const pasteMethod =
     pasting === null ? null : (connection.paste.find((way) => way.method === pasting) ?? null);
@@ -156,7 +167,7 @@ export function ServiceConnectStep({
   const start = async (startWith: Record<string, string>) => {
     dispatch({ type: 'act' });
     try {
-      const started = await calls.startSignIn(service, startWith);
+      const started = await calls.startSignIn(service, startWith, picksLevel ? level : null);
       dispatch({ type: 'started', flowId: started.id, callbackUrl: started.callbackUrl });
     } catch (cause) {
       dispatch({ type: 'failed', error: failureText(cause, fallback) });
@@ -296,6 +307,9 @@ export function ServiceConnectStep({
             )}
             {offersConnect && inReview && <AppInReviewNotice vendor={inReview} />}
             {offersConnect && pickers}
+            {offersConnect && picksLevel && way === 'sign_in' && level !== null && (
+              <ConnectLevelChoice name={name} levels={levels} value={level} onChange={setLevel} />
+            )}
             {offersConnect && choosing && (
               <ConnectWayList service={name} ways={ways} picked={way} busy={busy} onPick={setWay} />
             )}

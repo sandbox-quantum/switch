@@ -35,6 +35,8 @@ function entry(name: string, category: string): ConnectionCatalogEntry {
     external_identity: null,
     choices: null,
     consent: null,
+    connect_levels: [],
+    replaced_by: [],
     workspace_enabled: null,
     organization_locked: false,
   };

@@ -69,6 +69,8 @@ function listed(ports: number[] | null): ConnectionCatalogEntry[] {
       external_identity: null,
       choices: null,
       consent: null,
+      connect_levels: [],
+      replaced_by: [],
       workspace_enabled: null,
       organization_locked: false,
     },
@@ -96,7 +98,7 @@ async function start(service = 'example', choices: Record<string, string> = {}) 
     callback_url: null,
   }));
   const open = vi.fn().mockResolvedValue(undefined);
-  const { id, callbackUrl } = await startServiceBrowserFlow(server, service, choices, open);
+  const { id, callbackUrl } = await startServiceBrowserFlow(server, service, choices, null, open);
   expect(callbackUrl).toBeNull();
   flows.push([service, id]);
   const input = vi.mocked(startServiceConnection).mock.calls[0]![2];
@@ -348,6 +350,7 @@ it('hands on the server’s callback when the sign-in returns through it', async
     server,
     'example',
     {},
+    null,
     vi.fn().mockResolvedValue(undefined)
   );
   flows.push(['example', started.id]);
@@ -365,7 +368,7 @@ it('cancels the server flow if the browser cannot open', async () => {
     callback_url: null,
   }));
   await expect(
-    startServiceBrowserFlow(server, 'example', {}, async () => {
+    startServiceBrowserFlow(server, 'example', {}, null, async () => {
       throw new Error('Private shell detail');
     })
   ).rejects.toThrow('Could not open the sign-in page in your browser.');
@@ -407,7 +410,7 @@ it('says which ports to free when every one is taken, and starts nothing', async
   const busy = await occupy(43873);
   try {
     vi.mocked(getConnectionCatalog).mockResolvedValue(listed([43873]));
-    await expect(startServiceBrowserFlow(server, 'example', {}, vi.fn())).rejects.toThrow(
+    await expect(startServiceBrowserFlow(server, 'example', {}, null, vi.fn())).rejects.toThrow(
       'Example takes a sign-in back only on port 43873 of this computer, and all are in use.'
     );
     expect(startServiceConnection).not.toHaveBeenCalled();

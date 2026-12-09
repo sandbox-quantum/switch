@@ -1598,6 +1598,7 @@ describe('GitHub connection transport', () => {
       unavailable_reason: 'GitHub can be connected on this server but not granted to agents.',
       status: 'needs_reauthorization',
       consent: 'write',
+      connect_levels: ['read', 'write'],
       external_identity: 'ada-gh',
     };
     fetchMock.mockResolvedValueOnce(
@@ -1661,6 +1662,8 @@ describe('GitHub connection transport', () => {
         reconnect_reason: null,
         choices: null,
         consent: 'write',
+        connect_levels: ['read', 'write'],
+        replaced_by: [],
         // A server without the workspace switch: no workspace layer.
         workspace_enabled: null,
         organization_locked: false,
@@ -1875,6 +1878,8 @@ describe('GitHub connection transport', () => {
         reconnect_reason: null,
         choices: null,
         consent: null,
+        connect_levels: [],
+        replaced_by: [],
         workspace_enabled: null,
         organization_locked: false,
         sign_in_app: null,
@@ -2265,7 +2270,7 @@ describe('GitHub connection transport', () => {
 describe('a service sign-in', () => {
   const state = 'a'.repeat(43);
   const start = { port: 12345, state, completion_secret: 'b'.repeat(43) };
-  const input = { ...start, choices: {} };
+  const input = { ...start, choices: {}, level: null };
   const flows = 'https://switch.example.com/gateway/service-connections/example/flows';
   // An older server that still keeps its dashboard on a host of its own.
   const SPLIT = {
@@ -2313,6 +2318,7 @@ describe('a service sign-in', () => {
     await startServiceConnection(SERVER, 'example', {
       ...start,
       choices: { site: 'datadoghq.eu' },
+      level: null,
     });
     const [url, init] = fetchMock.mock.calls.at(-1) as unknown as [string, RequestInit];
     expect(url).toBe(flows);
@@ -2320,6 +2326,26 @@ describe('a service sign-in', () => {
       ...start,
       choices: { site: 'datadoghq.eu' },
     });
+  });
+
+  it('sends the level the person picked, and none where they picked none', async () => {
+    answer({
+      id: state,
+      mode: 'loopback',
+      url: vendor({ state, redirect_uri: 'http://127.0.0.1:12345/switch-services/callback' }),
+    });
+    await startServiceConnection(SERVER, 'example', { ...input, level: 'read' });
+    const [, picked] = fetchMock.mock.calls.at(-1) as unknown as [string, RequestInit];
+    expect(JSON.parse(picked.body as string)).toEqual({ ...start, level: 'read' });
+
+    answer({
+      id: state,
+      mode: 'loopback',
+      url: vendor({ state, redirect_uri: 'http://127.0.0.1:12345/switch-services/callback' }),
+    });
+    await startServiceConnection(SERVER, 'example', input);
+    const [, unpicked] = fetchMock.mock.calls.at(-1) as unknown as [string, RequestInit];
+    expect(JSON.parse(unpicked.body as string)).toEqual(start);
   });
 
   it('hands on the vendor’s refusal on the service’s own route', async () => {

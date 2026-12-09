@@ -23,9 +23,13 @@ const workspaces = vi.hoisted(() => ({
   connectServiceWithPaste: vi.fn(),
 }));
 
+const featureFlags = vi.hoisted(() => ({
+  get: vi.fn(async () => ({ success: false })),
+}));
+
 vi.mock('@renderer/lib/ipc', () => ({
   events: { on: () => () => {} },
-  rpc: { switchServers, workspaces },
+  rpc: { switchServers, workspaces, featureFlags },
 }));
 
 vi.mock('@renderer/lib/modal/modal-provider', () => ({
@@ -68,6 +72,8 @@ function entry(overrides: Partial<ConnectionCatalogEntry>): ConnectionCatalogEnt
     external_identity: null,
     choices: null,
     consent: null,
+    connect_levels: [],
+    replaced_by: [],
     workspace_enabled: true,
     organization_locked: false,
     ...overrides,
@@ -163,6 +169,28 @@ it('opens any other service on the sign-in', async () => {
   expect(button(/^connect example/i, modal)).toBeDefined();
   expect(modal.querySelector('[aria-label="Example key"]')).toBeNull();
   expect(switchServers.getGitHubConnection).not.toHaveBeenCalled();
+});
+
+it('asks which level to sign in at where the server has the Google split on', async () => {
+  featureFlags.get.mockResolvedValueOnce({
+    success: true,
+    data: {
+      serverId: 'server',
+      flags: { google_split_connectors: true },
+      fetchedAt: 1,
+      error: null,
+    },
+  } as never);
+  const modal = await render(entry({ connect_levels: ['read', 'write'] }));
+  await vi.waitFor(() =>
+    expect(modal.querySelector('[data-testid="connect-level-choice"]')).not.toBeNull()
+  );
+});
+
+it('asks no level while the server has the Google split off', async () => {
+  const modal = await render(entry({ connect_levels: ['read', 'write'] }));
+  expect(button(/^connect example/i, modal)).toBeDefined();
+  expect(modal.querySelector('[data-testid="connect-level-choice"]')).toBeNull();
 });
 
 /** Signs in through the browser; the flow then reads whatever `getServiceFlow` answers. */

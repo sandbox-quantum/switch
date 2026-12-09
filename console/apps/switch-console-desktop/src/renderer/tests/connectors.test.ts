@@ -106,6 +106,8 @@ function entry(overrides: Partial<ConnectionCatalogEntry> = {}): ConnectionCatal
     external_identity: null,
     choices: null,
     consent: null,
+    connect_levels: [],
+    replaced_by: [],
     workspace_enabled: true,
     organization_locked: false,
     ...overrides,
@@ -469,6 +471,10 @@ describe('what each person is told about a connector that cannot be used', () =>
       unavailable_reason: 'Datadog keys do not expire.',
       unavailable_code: 'key_never_expires',
     });
+    expect(profileConnectAction(entry({ replaced_by: ['docs'] }))).toBeNull();
+    expect(
+      profileConnectAction(entry({ replaced_by: ['docs'], status: 'needs_reauthorization' }))
+    ).toBeNull();
     expect(profileConnectAction(key)).toBeNull();
     expect(profileConnectAction({ ...key, status: 'connected' })).toBeNull();
   });
@@ -582,6 +588,16 @@ describe('the Yours and Discover tabs', () => {
     expect(moreOnDiscover(catalog, 'datadog')).toBe(false);
     expect(moreOnDiscover(catalog, 'zzz')).toBe(false);
     expect(moreOnDiscover([entry({ status: 'connected' })], '')).toBe(false);
+  });
+
+  it('lists a connector others replace only while the person still has it connected', () => {
+    const replaced = entry({ slug: 'suite', name: 'Suite', replaced_by: ['docs'] });
+    const docs = entry({ slug: 'docs', name: 'Docs' });
+    expect(names(connectorsInTab([replaced, docs], 'discover', ''))).toEqual(['Docs']);
+    const kept = { ...replaced, status: 'connected' as const };
+    expect(names(connectorsInTab([kept, docs], 'discover', ''))).toEqual(['Suite', 'Docs']);
+    expect(names(connectorsInTab([kept, docs], 'yours', ''))).toEqual(['Suite']);
+    expect(moreOnDiscover([replaced], '')).toBe(false);
   });
 
   it('words the way to Discover with and without a search', () => {

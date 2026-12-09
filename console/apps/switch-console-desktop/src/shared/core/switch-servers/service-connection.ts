@@ -20,6 +20,9 @@ export const serviceFlowStartSchema = z.object({
 });
 export type ServiceFlowStart = z.infer<typeof serviceFlowStartSchema>;
 
+/** The level a sign-in asks the vendor for; null asks for the highest the service offers. */
+export type ConnectLevel = 'read' | 'write';
+
 /**
  * A sign-in this Console started: its flow, and the server's callback the
  * vendor sends the browser back to where it returns through the server, which

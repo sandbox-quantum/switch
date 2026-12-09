@@ -240,6 +240,10 @@ function Connectors({
               serverId={serverId}
               workspaceId={workspaceId}
               connection={opened}
+              replacements={(entries ?? []).filter((entry) =>
+                opened.replaced_by.includes(entry.slug)
+              )}
+              onOpen={openProfile}
               viewer={viewer}
               justConnected={
                 justConnected?.slug === opened.slug ? { warning: justConnected.warning } : null

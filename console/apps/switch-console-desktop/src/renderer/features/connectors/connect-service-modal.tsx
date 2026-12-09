@@ -1,10 +1,11 @@
 import { useState } from 'react';
-import { pasteAgainMethod } from '@renderer/features/connectors/connect-flow';
+import { connectLevels, pasteAgainMethod } from '@renderer/features/connectors/connect-flow';
 import { GitHubTokenStep } from '@renderer/features/switch-servers/github-token-step';
 import { ManagedGitHubStep } from '@renderer/features/switch-servers/managed-github-step';
 import { workspaceServiceCalls } from '@renderer/features/switch-servers/service-calls';
 import { ServiceConnectStep } from '@renderer/features/switch-servers/service-connect-step';
 import { ServiceKeyStep } from '@renderer/features/switch-servers/service-key-step';
+import { useFeatureFlags } from '@renderer/lib/hooks/useFeatureFlags';
 import type { BaseModalProps } from '@renderer/lib/modal/modal-provider';
 import type { ConnectionCatalogEntry } from '@shared/core/switch-servers/connection-catalog';
 import { offersAddAgent } from './grant-agents';
@@ -40,6 +41,7 @@ export function ConnectServiceModal({
   onConnected: (warning: string | null) => void;
 } & BaseModalProps) {
   const calls = workspaceServiceCalls(workspaceId);
+  const flags = useFeatureFlags(serverId);
   const githubToken =
     connection.slug === 'github'
       ? (connection.paste.find((way) => way.method === 'token') ?? null)
@@ -102,6 +104,7 @@ export function ConnectServiceModal({
     <ServiceConnectStep
       calls={calls}
       connection={connection}
+      levels={connectLevels(connection, flags)}
       reconnecting={startAt === 'reconnect'}
       startOn={startAt === 'paste_again' ? pasteAgainMethod(connection) : null}
       onBack={onClose}

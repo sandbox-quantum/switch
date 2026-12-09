@@ -71,6 +71,8 @@ function keyed(
     external_identity: status === 'connected' ? 'Datadog key · datadoghq.eu' : null,
     choices: null,
     consent: null,
+    connect_levels: [],
+    replaced_by: [],
     workspace_enabled: null,
     organization_locked: false,
     key: {

@@ -233,6 +233,17 @@ export const connectionCatalogEntrySchema = z.object({
   /** What the person allowed when they connected; null when not connected or not said. */
   consent: z.enum(['read', 'write']).nullable(),
   /**
+   * The levels it can be connected at, lowest first; a sign-in naming none
+   * asks for the highest. Empty from an older server.
+   */
+  connect_levels: z.array(z.enum(['read', 'write'])),
+  /**
+   * The connectors that replace this one: it is no longer connected anew,
+   * and a connection made before keeps working until disconnected. Empty
+   * from an older server.
+   */
+  replaced_by: z.array(z.string()),
+  /**
    * Whether the workspace has the service switched on. Null from a server
    * with no workspace switch, which every page treats as on.
    */
@@ -289,6 +300,8 @@ export const connectionCatalogSchema = z.object({
         reconnect_reason: true,
         choices: true,
         consent: true,
+        connect_levels: true,
+        replaced_by: true,
         workspace_enabled: true,
         organization_locked: true,
       })
@@ -332,6 +345,8 @@ export const serviceConnectionsSchema = z.object({
       paste: z.array(servicePasteWireSchema).default([]),
       external_identity: z.string().nullable().default(null),
       consent: z.enum(['read', 'write']).nullable().default(null),
+      connect_levels: z.array(z.enum(['read', 'write'])).default([]),
+      replaced_by: z.array(z.string()).default([]),
       workspace_enabled: z.boolean().nullable().default(null),
       organization_locked: z.boolean().default(false),
       /**

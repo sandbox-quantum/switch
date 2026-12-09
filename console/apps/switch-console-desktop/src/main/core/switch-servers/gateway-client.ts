@@ -112,6 +112,7 @@ import type {
   SlackTokensChecked,
 } from '@shared/core/switch-servers/own-app-setup';
 import {
+  type ConnectLevel,
   SERVICE_CALLBACK_PATH,
   type ServiceFlowStart,
   type ServiceKeyConnected,
@@ -5230,6 +5231,8 @@ export async function getConnectionCatalog(
     reconnect_reason: entry.reconnect_reason,
     choices: entry.choices,
     consent: entry.consent,
+    connect_levels: entry.connect_levels,
+    replaced_by: entry.replaced_by,
     workspace_enabled: entry.workspace_enabled,
     organization_locked: entry.organization_locked,
   }));
@@ -5273,6 +5276,8 @@ async function getOlderCatalog(server: SwitchServer): Promise<ConnectionCatalogE
         reconnect_reason: null,
         choices: null,
         consent: null,
+        connect_levels: [],
+        replaced_by: [],
         workspace_enabled: null,
         organization_locked: false,
       }))
@@ -5683,7 +5688,8 @@ const serviceFlows = (service: string) =>
  *
  * `choices` are what the person picked before signing in (a vendor's site),
  * sent only where there are some: a server from before choices refuses a start
- * that names them.
+ * that names them. `level` is the level the person picked, sent only where
+ * they picked one, for the same reason; null asks for the highest.
  */
 export async function startServiceConnection(
   server: SwitchServer,
@@ -5693,17 +5699,22 @@ export async function startServiceConnection(
     state: string;
     completion_secret: string;
     choices: Record<string, string>;
+    level: ConnectLevel | null;
   }
 ): Promise<ServiceFlowStart> {
   if (!isHttpsOrLoopback(new URL(server.url)))
     throw new Error('Service connections require HTTPS, unless the server is on this computer.');
-  const { choices, ...start } = input;
+  const { choices, level, ...start } = input;
   const value = serviceFlowStartSchema.parse(
     await (
       await gatewayFetch(server, serviceFlows(service), {
         authenticated: true,
         method: 'POST',
-        body: Object.keys(choices).length > 0 ? { ...start, choices } : start,
+        body: {
+          ...start,
+          ...(Object.keys(choices).length > 0 ? { choices } : {}),
+          ...(level === null ? {} : { level }),
+        },
       })
     ).json()
   );

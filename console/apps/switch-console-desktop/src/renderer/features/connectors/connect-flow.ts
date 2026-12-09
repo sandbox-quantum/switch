@@ -1,10 +1,15 @@
+import type { FeatureFlags } from '@shared/core/feature-flags/feature-flags';
 import type {
   ConnectionCatalogEntry,
   PasteMethodName,
   ServiceKeyField,
   ServicePasteMethod,
 } from '@shared/core/switch-servers/connection-catalog';
-import type { ServiceFlow, ServicePaste } from '@shared/core/switch-servers/service-connection';
+import type {
+  ConnectLevel,
+  ServiceFlow,
+  ServicePaste,
+} from '@shared/core/switch-servers/service-connection';
 import { RpcError } from '@shared/lib/ipc/rpc-error';
 
 /**
@@ -408,4 +413,16 @@ function isGone(cause: unknown): boolean {
 export function firstWay(ways: ConnectWay[], wanted: ConnectWayName): ConnectWayName {
   const open = ways.filter((way) => way.unavailable === null);
   return (open.find((way) => way.way === wanted) ?? open[0] ?? ways[0])?.way ?? wanted;
+}
+
+/**
+ * The levels a person picks between before signing in to `entry`, lowest
+ * first: what it offers, while the server has the Google split on. Fewer
+ * than two leaves nothing to pick, and the sign-in asks for the highest.
+ */
+export function connectLevels(
+  entry: Pick<ConnectionCatalogEntry, 'connect_levels'>,
+  flags: Pick<FeatureFlags, 'google_split_connectors'>
+): ConnectLevel[] {
+  return flags.google_split_connectors ? entry.connect_levels : [];
 }

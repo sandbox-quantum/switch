@@ -19,6 +19,7 @@ export const CONSOLE_FEATURE_FLAGS = [
   'buddy_slack_handoff',
   'additional_agent_providers',
   'decision_routing',
+  'google_split_connectors',
 ] as const;
 
 export type FeatureFlagKey = (typeof CONSOLE_FEATURE_FLAGS)[number];

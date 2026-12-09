@@ -185,7 +185,7 @@ import type {
   SlackOwnAppSetup,
   SlackTokensChecked,
 } from '@shared/core/switch-servers/own-app-setup';
-import type { ServicePaste } from '@shared/core/switch-servers/service-connection';
+import type { ConnectLevel, ServicePaste } from '@shared/core/switch-servers/service-connection';
 import type { ServiceGrant, ServiceGrants } from '@shared/core/switch-servers/service-grants';
 import type {
   BridgeInstallState,
@@ -1779,9 +1779,10 @@ export const workspacesController = createRPCController({
     workspaceId: string;
     service: string;
     choices: Record<string, string>;
+    level: ConnectLevel | null;
   }) =>
     withWorkspaceSession(params.workspaceId, (server) =>
-      startServiceBrowserFlow(server, params.service, params.choices, (url) =>
+      startServiceBrowserFlow(server, params.service, params.choices, params.level, (url) =>
         appService.openExternal(url)
       )
     ),

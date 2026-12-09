@@ -8,7 +8,7 @@ import { FIX_LABEL } from '@switch-console/chat-ui/contracts/connectors';
 import { Alert, AlertDescription, AlertTitle } from '@switch-console/chat-ui/primitives/alert';
 import { Button } from '@switch-console/chat-ui/primitives/button';
 import { Spinner } from '@switch-console/chat-ui/primitives/spinner';
-import { CirclePause, ExternalLink, TriangleAlert } from 'lucide-react';
+import { CirclePause, ExternalLink, Replace, TriangleAlert } from 'lucide-react';
 import { useState } from 'react';
 import { ConnectionIcon } from '@renderer/features/switch-servers/connection-icon';
 import { failureText } from '@renderer/lib/errors/describe-failure';
@@ -58,6 +58,8 @@ export function ConnectorProfile({
   serverId,
   workspaceId,
   connection,
+  replacements,
+  onOpen,
   viewer,
   justConnected,
   onBack,
@@ -65,6 +67,10 @@ export function ConnectorProfile({
   serverId: string;
   workspaceId: string;
   connection: ConnectionCatalogEntry;
+  /** The connectors that replace this one (`replaced_by`), as the catalog lists them. */
+  replacements: Pick<ConnectionCatalogEntry, 'slug' | 'name'>[];
+  /** Opens another connector's profile. */
+  onOpen: (slug: string) => void;
   viewer: ConnectorViewer;
   /** Set when the profile opens because the service was just connected, with the warning Switch gave. */
   justConnected: { warning: string | null } | null;
@@ -191,6 +197,32 @@ export function ConnectorProfile({
           <p className="text-sm text-foreground-muted">{state.detail}</p>
         )}
       </ConnectorProfileHeader>
+
+      {connection.replaced_by.length > 0 && (
+        <Alert
+          className="border-border *:[svg]:text-foreground-muted"
+          data-testid="replaced-by-notice"
+        >
+          <Replace aria-hidden />
+          <AlertTitle>{connection.name} is now separate connectors</AlertTitle>
+          <AlertDescription>
+            <p>
+              Connect{' '}
+              {replacements.map((entry, index) => (
+                <span key={entry.slug}>
+                  {index > 0 && (index === replacements.length - 1 ? ' and ' : ', ')}
+                  <button type="button" className="underline" onClick={() => onOpen(entry.slug)}>
+                    {entry.name}
+                  </button>
+                </span>
+              ))}{' '}
+              instead, each for reading or for reading and writing.
+              {hasConnection &&
+                ` Your ${connection.name} connection keeps working until you disconnect it.`}
+            </p>
+          </AlertDescription>
+        </Alert>
+      )}
 
       {replaced && (
         <Alert

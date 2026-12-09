@@ -8,7 +8,9 @@ import {
 } from '@switch-console/chat-ui/primitives/dialog';
 import { Spinner } from '@switch-console/chat-ui/primitives/spinner';
 import { useCallback, useEffect, useState } from 'react';
+import { connectLevels } from '@renderer/features/connectors/connect-flow';
 import { failureText } from '@renderer/lib/errors/describe-failure';
+import { useFeatureFlags } from '@renderer/lib/hooks/useFeatureFlags';
 import { rpc } from '@renderer/lib/ipc';
 import { SearchInput } from '@renderer/lib/ui/search-input';
 import type { ConnectionCatalogEntry } from '@shared/core/switch-servers/connection-catalog';
@@ -162,6 +164,7 @@ export function ConnectionsStep({
   onContinue: () => void;
 }) {
   const catalog = useConnectionCatalog(serverId);
+  const flags = useFeatureFlags(serverId);
   const [query, setQuery] = useState('');
   const [open, setOpen] = useState<string | null>(null);
   const [pastingToken, setPastingToken] = useState(false);
@@ -210,6 +213,7 @@ export function ConnectionsStep({
       <ServiceConnectStep
         calls={serverServiceCalls(serverId)}
         connection={opened}
+        levels={connectLevels(opened, flags)}
         reconnecting={false}
         startOn={null}
         onBack={back}

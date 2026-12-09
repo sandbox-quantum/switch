@@ -60,6 +60,8 @@ function entry(slug: string, category: string): ConnectionCatalogEntry {
     external_identity: null,
     choices: null,
     consent: null,
+    connect_levels: [],
+    replaced_by: [],
     workspace_enabled: true,
     organization_locked: false,
   };
