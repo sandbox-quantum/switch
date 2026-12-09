@@ -312,6 +312,29 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
             ToolSpec(name="WebSearch", description="Searches the web"),
         ),
     ),
+    AgentProvider(
+        id="hermes",
+        label="Hermes Agent",
+        sign_in_command="hermes model",
+        flag=ADDITIONAL_AGENT_PROVIDERS,
+        connector_type="Hermes CLI",
+        # Hermes asks before edits and before the commands its own patterns
+        # flag; any other command runs unasked in every mode, so nothing
+        # reviews it in auto mode.
+        new_agent_auto_mode=False,
+        tools=(
+            ToolSpec(name="terminal", description="Executes shell commands"),
+            ToolSpec(name="execute_code", description="Runs code"),
+            ToolSpec(name="write_file", description="Writes files"),
+            ToolSpec(name="patch", description="Edits existing files"),
+            ToolSpec(name="read_file", description="Reads file contents"),
+            ToolSpec(name="search_files", description="Searches file contents"),
+            ToolSpec(name="web_search", description="Searches the web"),
+            ToolSpec(name="web_extract", description="Fetches web pages"),
+            ToolSpec(name="clarify", description="Asks the user a question"),
+            ToolSpec(name="delegate_task", description="Delegates to a subagent"),
+        ),
+    ),
 )
 
 

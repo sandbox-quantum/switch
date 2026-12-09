@@ -37,6 +37,7 @@ protocols. These adapters are the only Console session runtime.
 | `droid` | `droid exec --output-format acp` (Factory Droid), ACP over stdio, on the generic ACP adapter | Native sessions, resume, MCP registration, and approvals; the runtime modes map to Droid's autonomy levels. |
 | `cline` | `cline --acp`, ACP over stdio, on the generic ACP adapter | Native sessions, resume, model selection and approvals. Its ACP mode ignores the MCP servers sent in `session/new`, so they go in a per-session settings file named by `CLINE_MCP_SETTINGS_PATH` (`mcpServersAtLaunch`). |
 | `junie` | `junie --acp=true`, ACP over stdio, on the generic ACP adapter | Native sessions, resume through `session/load`, model selection through a `model` config option, MCP registration and approvals; its brave mode is set from the runtime mode. |
+| `hermes` | `hermes acp` (Nous Research's Hermes Agent), ACP over stdio, on the generic ACP adapter | Native sessions kept by Hermes' gateway daemon, resume through `session/load`, model selection through a `model` config option, MCP registration, edit approvals through its modes, and `clarify` questions as ACP form elicitations. |
 | any new ACP CLI | ACP over stdio, on the generic ACP adapter | Write hooks, not an adapter: see [Add an agent provider](../../docs/add-an-agent-provider.md). |
 
 ## Rules for an adapter
@@ -93,7 +94,7 @@ does not filter; use `pnpm exec vitest run <file>` for one provider.
 
 ## ACP providers
 
-Cursor, Antigravity, DeepSeek Harness, Kiro, Mistral Vibe, Qwen Code, Cline and Junie run on one adapter, `src/acp/acp-adapter.ts`, which
+Cursor, Antigravity, DeepSeek Harness, Kiro, Mistral Vibe, Qwen Code, Cline, Junie and Hermes run on one adapter, `src/acp/acp-adapter.ts`, which
 covers the protocol and chooses behaviour from what the agent advertises in
 `initialize` and `session/new`:
 
@@ -108,7 +109,7 @@ covers the protocol and chooses behaviour from what the agent advertises in
 
 Everything else that differs between CLIs is in its hooks file
 (`src/cursor/cursor-adapter.ts`, `src/antigravity/antigravity-adapter.ts`,
-`src/deepseek-harness/deepseek-harness-acp.ts`, `src/kiro/kiro-acp.ts`, `src/mistral-vibe/mistral-vibe-acp.ts`, `src/qwen/qwen-acp.ts`, `src/cline/cline-adapter.ts`, `src/junie/junie-adapter.ts`):
+`src/deepseek-harness/deepseek-harness-acp.ts`, `src/kiro/kiro-acp.ts`, `src/mistral-vibe/mistral-vibe-acp.ts`, `src/qwen/qwen-acp.ts`, `src/cline/cline-adapter.ts`, `src/junie/junie-adapter.ts`, `src/hermes/hermes-acp.ts`):
 binary and arguments, the `authenticate` method, the mode for each runtime
 mode, how a tool call names its MCP server, sign-in checks, and vendor
 extensions.
@@ -298,3 +299,23 @@ sessions) or chooses one of the provider's models for the agent. With only such 
 key (or `JUNIE_LITELLM_URL`), a sign-in check that finds no account reports
 Junie as signed in, naming the variable; the key itself is checked at the
 first turn.
+
+**Hermes** runs as `hermes acp`, which is a viewer of Hermes' gateway daemon
+for its `HERMES_HOME`: it starts the daemon when none is running (the daemon
+exits once idle), and the session runs in the daemon, with the MCP servers
+sent in `session/new`. A daemon already running, such as the person's own
+background service, is used as it is. `HERMES_HOME` holds the install's
+dependency environment as well as its config and credentials, so it is passed
+through only as the machine sets it. Its ACP modes are edit-approval policies:
+`default` (ask before every edit) for approval-required and auto mode,
+`accept_edits` for auto-accept-edits and `dont_ask` for full access. No mode
+changes which commands ask: Hermes asks, or has its own reviewer judge, only
+the commands its patterns flag as dangerous (its `approvals.mode`), and runs
+any other command unasked in every mode, so a new agent does not start in
+auto mode. Hermes takes HTTP and SSE MCP servers without declaring them. A
+tool call is titled with the tool's name, then `: ` and a preview of its
+arguments; an MCP tool is named `mcp__<server>__<tool>`, and `delegate_task`
+is shown as a subagent. Its `initialize` always lists the `hermes-setup`
+terminal method, and lists the configured provider beside it only when that
+provider's credentials resolve, which is what its sign-in check reads; the key
+is not tried, so a wrong one fails the first turn.

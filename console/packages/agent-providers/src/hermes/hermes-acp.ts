@@ -1,0 +1,139 @@
+import { createAcpAdapter, type AcpAdapter } from '../acp/acp-adapter';
+import { answerFormElicitations, FORM_ELICITATION_CAPABILITIES } from '../acp/elicitation';
+import type { AcpAdapterOptions, AcpProviderHooks } from '../acp/hooks';
+import type { AcpInitializeResult, AcpSessionModes, AcpToolCall } from '../acp/protocol';
+import type { RuntimeMode } from '../adapter';
+import { readiness, signInWith, type ProviderReadiness } from '../readiness';
+
+/**
+ * Hermes' provider and model picker, which signs it in to a model provider
+ * (an API key, an OAuth login such as Nous Portal, or a local endpoint).
+ * `hermes acp --setup`, the terminal auth method it advertises, runs the same
+ * picker.
+ */
+export const HERMES_LOGIN = 'hermes model';
+
+/** The auth method Hermes always advertises, whether or not a provider is set up. */
+export const HERMES_SETUP_METHOD = 'hermes-setup';
+
+/**
+ * Whether Hermes has a model provider to run on, from the auth methods its
+ * `initialize` lists. Hermes resolves its configured provider as it answers,
+ * and lists that provider's id beside `hermes-setup` only when the provider's
+ * credentials resolve (a key in the environment, `.env` or `auth.json`, or a
+ * local endpoint). It does not try the key, so a wrong one is found at the
+ * first turn.
+ */
+export function hermesReadiness(agent: AcpInitializeResult): ProviderReadiness {
+  const provider = agent.authMethods?.find((method) => method.id !== HERMES_SETUP_METHOD)?.id;
+  return provider
+    ? readiness(
+        'authenticated',
+        `Hermes runs on its configured ${provider} provider; the credentials are checked at the first turn.`
+      )
+    : readiness(
+        'unauthenticated',
+        `${signInWith(HERMES_LOGIN)} Hermes has no model provider with credentials set up.`
+      );
+}
+
+/**
+ * Hermes' ACP modes are its edit-approval policies: `default` asks before
+ * every edit, `accept_edits` allows edits in the workspace and temp dirs, and
+ * `dont_ask` allows every edit but sensitive paths. None changes which
+ * commands ask: Hermes asks only before the commands its own patterns flag
+ * (or has its reviewer judge them, as its `approvals.mode` says), and runs any
+ * other command unasked. Nothing reviews an edit, so auto mode asks before
+ * edits as approval-required does.
+ */
+const HERMES_MODES: Record<RuntimeMode, string> = {
+  'approval-required': 'default',
+  auto: 'default',
+  'auto-accept-edits': 'accept_edits',
+  'full-access': 'dont_ask',
+};
+
+export function hermesSessionMode(
+  runtimeMode: RuntimeMode,
+  modes: AcpSessionModes | undefined
+): string | undefined {
+  const mode = HERMES_MODES[runtimeMode];
+  if (modes?.availableModes.some((offered) => offered.id === mode)) return mode;
+  // Full access needs no mode: the adapter approves every request it gets.
+  if (runtimeMode === 'full-access') return undefined;
+  throw new Error(
+    `Hermes did not offer its ${mode} mode, so this session could not be made to ask before edits. It offers ${modes?.availableModes.map((offered) => offered.id).join(', ') || 'no modes'}.`
+  );
+}
+
+/** Hermes' name for a tool on MCP server `server`: `mcp__<server>__<tool>`, each part with characters outside [A-Za-z0-9_] as `_`. */
+const mcpPrefix = (server: string) => `mcp__${server.replace(/[^A-Za-z0-9_]/g, '_')}__`;
+
+/**
+ * Hermes titles a tool call with the tool's name, then `: ` and a preview of
+ * its arguments when it has one.
+ */
+const toolNameOf = (toolCall: AcpToolCall) => /^[^\s:]+/.exec(toolCall.title ?? '')?.[0];
+
+/**
+ * The registered MCP server a tool call runs on, from its tool name. Names
+ * that differ only in the characters Hermes replaces map to more than one
+ * server, so a call on one of them is not placed.
+ */
+export function hermesMcpServer(
+  toolCall: AcpToolCall,
+  mcpServerNames: ReadonlySet<string>
+): string | undefined {
+  const name = toolNameOf(toolCall);
+  if (!name?.startsWith('mcp__')) return undefined;
+  const servers = [...mcpServerNames].filter((server) => name.startsWith(mcpPrefix(server)));
+  return servers.length === 1 ? servers[0] : undefined;
+}
+
+/** Hermes' `hermes acp`, a viewer of its gateway daemon, which starts the daemon when none is running. */
+export const hermesAcp: AcpProviderHooks = {
+  provider: 'hermes',
+  label: 'Hermes Agent',
+  defaultBinary: 'hermes',
+  capabilities: {
+    modelSwitchInSession: true,
+    steering: false,
+    resume: true,
+    approvals: true,
+    userInput: true,
+  },
+  launch: ({ binaryPath, env }) => ({ command: binaryPath, args: ['acp'], env }),
+  loginCommand: HERMES_LOGIN,
+  // Its config, credentials and sessions live in HERMES_HOME (default
+  // ~/.hermes). The keys of providers outside the common set are passed too.
+  inheritEnv: [
+    'HERMES_HOME',
+    'AI_GATEWAY_API_KEY',
+    'DEEPSEEK_API_KEY',
+    'GLM_API_KEY',
+    'NVIDIA_API_KEY',
+    'OLLAMA_API_KEY',
+  ],
+  // `initialize` lists the configured provider only when its credentials
+  // resolve. `authenticate` is never sent: `hermes-setup` opens the picker in
+  // a terminal.
+  checkSignIn: async ({ handshake }) => hermesReadiness(await handshake()),
+  // Hermes 1.0 takes HTTP and SSE MCP servers in `session/new` without
+  // declaring `mcpCapabilities`.
+  mcpCapabilities: { http: true, sse: true },
+  sessionMode: hermesSessionMode,
+  mcpServerOf: hermesMcpServer,
+  itemType: (toolCall) => {
+    const name = toolNameOf(toolCall);
+    if (name === 'delegate_task') return 'subagent';
+    return name?.startsWith('mcp__') ? 'mcp_tool_call' : undefined;
+  },
+  // Hermes asks its `clarify` questions as form elicitations when the client
+  // answers them, and as a permission card otherwise.
+  clientCapabilities: FORM_ELICITATION_CAPABILITIES,
+  extensions: answerFormElicitations,
+};
+
+export function createHermesAdapter(options: AcpAdapterOptions = {}): AcpAdapter {
+  return createAcpAdapter(hermesAcp, options);
+}

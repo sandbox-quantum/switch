@@ -697,7 +697,7 @@ switchCore:
   # additional_messaging_platforms (WhatsApp, Google Chat, Zulip, Signal,
   # Matrix, Rocket.Chat, Webex), additional_agent_providers (DeepSeek
   # Harness, Pi, GitHub Copilot, Kiro, Mistral Vibe, Goose, Qwen Code, Factory
-  # Droid, Cline, Junie) and hosted_awake_budgets (hosted agents v2).
+  # Droid, Cline, Junie, Hermes Agent) and hosted_awake_budgets (hosted agents v2).
   # agent_chats, group_chats, agent_management, service_connections,
   # follow_the_conversation, decision_routing, switch_buddy,
   # buddy_slack_handoff, organization_connector_apps and gateway_chats are

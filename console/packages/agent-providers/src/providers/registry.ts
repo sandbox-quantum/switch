@@ -12,6 +12,7 @@ import { cursorAcp } from '../cursor/cursor-adapter';
 import { deepseekHarnessAcp } from '../deepseek-harness/deepseek-harness-acp';
 import { droidAcp } from '../droid/droid-adapter';
 import { gooseAcp } from '../goose/goose-adapter';
+import { hermesAcp } from '../hermes/hermes-acp';
 import { junieAcp } from '../junie/junie-adapter';
 import { kiroAcp } from '../kiro/kiro-acp';
 import { mistralVibeAcp } from '../mistral-vibe/mistral-vibe-acp';
@@ -161,6 +162,13 @@ export const PROVIDER_RUNTIMES: readonly ProviderRuntime[] = [
   acpProviderRuntime(droidAcp),
   acpProviderRuntime(clineAcp),
   acpProviderRuntime(junieAcp),
+  {
+    ...acpProviderRuntime(hermesAcp),
+    id: 'hermes',
+    // Hermes runs any command its own patterns do not flag without asking, in
+    // every mode, so nothing reviews it in auto mode.
+    newAgentAutoMode: false,
+  },
 ];
 
 const RUNTIMES = new Map(PROVIDER_RUNTIMES.map((runtime) => [runtime.id, runtime]));

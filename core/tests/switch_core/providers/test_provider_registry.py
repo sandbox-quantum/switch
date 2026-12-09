@@ -89,6 +89,7 @@ def test_the_stored_identifiers_of_existing_providers_are_unchanged() -> None:
         "droid": ("droid", "Droid CLI"),
         "cline": ("cline", "Cline CLI"),
         "junie": ("junie", "Junie CLI"),
+        "hermes": ("hermes", "Hermes CLI"),
     }
 
 
@@ -119,6 +120,7 @@ _CONSOLE_SIGN_IN = {
     "droid": ("droid/droid-adapter.ts", r"DROID_LOGIN = '([^']+)'"),
     "cline": ("cline/cline-adapter.ts", r"CLINE_LOGIN = '([^']+)'"),
     "junie": ("junie/junie-adapter.ts", r"JUNIE_LOGIN = '([^']+)'"),
+    "hermes": ("hermes/hermes-acp.ts", r"HERMES_LOGIN = '([^']+)'"),
 }
 
 
@@ -138,7 +140,8 @@ def test_an_unknown_provider_is_refused_with_the_ones_there_are() -> None:
         agent_provider("gemini")
     assert str(raised.value) == (
         "unknown provider 'gemini'; one of claude, codex, opencode, antigravity, cursor, "
-        "deepseek-harness, pi, copilot, kiro, mistral-vibe, goose, qwen, droid, cline, junie"
+        "deepseek-harness, pi, copilot, kiro, mistral-vibe, goose, qwen, droid, cline, junie, "
+        "hermes"
     )
 
 
@@ -263,6 +266,7 @@ ADDITIONAL = {
     "droid",
     "cline",
     "junie",
+    "hermes",
 }
 
 
@@ -325,7 +329,8 @@ def test_a_new_opencode_agent_is_not_in_auto_mode() -> None:
     # reviews a command before it runs.
     assert new_agent_auto_mode("opencode") is False
     assert {p.id for p in agent_providers() if not p.new_agent_auto_mode} == {
-        "opencode"
+        "opencode",
+        "hermes",
     }
     with pytest.raises(UnknownProvider):
         new_agent_auto_mode("nope")
