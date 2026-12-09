@@ -1,4 +1,4 @@
-import { providerRuntime } from '../providers/registry';
+import { providerRuntime, withSelfUpdateOff } from '../providers/registry';
 import { loginCommandOf, readiness, signInWith, type ProviderReadiness } from '../readiness';
 import { JsonRpcError } from '../transport/stdio-json-rpc';
 
@@ -20,9 +20,10 @@ export async function checkProviderReadiness(input: {
 }): Promise<ProviderReadiness> {
   const runtime = providerRuntime(input.provider);
   const loginCommand = loginCommandOf(runtime, input.binaryPath);
+  const check = { ...input, env: withSelfUpdateOff(input.provider, input.env) };
   const result = await (async () => {
     try {
-      return await runtime.checkSignIn(input);
+      return await runtime.checkSignIn(check);
     } catch (error) {
       if (
         error instanceof JsonRpcError &&
@@ -39,7 +40,7 @@ export async function checkProviderReadiness(input: {
   const tested =
     input.verify && result.status === 'authenticated' && runtime.verifySignIn
       ? await runtime
-          .verifySignIn(input)
+          .verifySignIn(check)
           .catch((error: unknown): ProviderReadiness =>
             readiness(
               'unknown',

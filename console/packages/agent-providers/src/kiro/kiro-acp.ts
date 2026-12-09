@@ -147,6 +147,10 @@ export const kiroAcp: AcpProviderHooks = {
   // session can do is read from the handshake.
   launch: ({ binaryPath, env }) => ({ command: binaryPath, args: ['acp'], env }),
   loginCommand: KIRO_LOGIN,
+  // Kiro reads this on Windows only. On macOS its background updates are
+  // turned off only by the `app.disableAutoupdates` setting, which is the
+  // person's own and not changed here.
+  selfUpdateOffEnv: { KIRO_NO_AUTO_UPDATE: '1' },
   inheritEnv: ['KIRO_API_KEY'],
   // `whoami` reads the login without touching it. A key in the environment,
   // or an answer it cannot read, is settled by the handshake, which a

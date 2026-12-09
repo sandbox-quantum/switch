@@ -111,6 +111,13 @@ export const hostDependencyDescriptorSchema = z.object({
   binaryNames: z.array(z.string()).min(1),
   /** Args passed when probing for a version string. Defaults to ['--version']. */
   versionArgs: z.array(z.string()).optional(),
+  /**
+   * Environment the version probe runs with: what stops the CLI updating
+   * itself as it starts, so the probe neither updates it nor reports a build
+   * it downloaded for itself. The same as its runtime's `selfUpdateOffEnv`.
+   * Applied on macOS and Linux.
+   */
+  versionEnv: z.record(z.string(), z.string()).optional(),
   /** Skip executing the CLI after resolving its path.
    *  Use for CLIs whose version command has project-local side effects. */
   skipVersionProbe: z.boolean().optional(),
@@ -124,7 +131,10 @@ export const hostDependencyDescriptorSchema = z.object({
 export type HostDependencyDescriptor = z.output<typeof hostDependencyDescriptorSchema>;
 
 export type IHostDependencyBehavior = {
-  /** Override the generic release-source resolution for unusual version feeds. */
+  /**
+   * Override the generic release-source resolution for unusual version feeds.
+   * Used even where `releaseSource` is `none`: the feed is the vendor's own.
+   */
   resolveLatestVersion?(): Promise<string | null>;
   /**
    * Override the static UpdateStrategy.cli args with a computed command.

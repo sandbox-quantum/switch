@@ -10,6 +10,7 @@ import { KIRO_INSTALL_WINDOWS, plugin as kiro } from './kiro';
 import {
   MISTRAL_VIBE_INSTALL_WINDOWS,
   MISTRAL_VIBE_UPDATE_WINDOWS,
+  MISTRAL_VIBE_VERSION,
   plugin as mistralVibe,
 } from './mistral-vibe';
 
@@ -23,7 +24,12 @@ describe.each([
     GOOSE_INSTALL_WINDOWS,
     'irm https://raw.githubusercontent.com/aaif-goose/goose/main/download_cli.ps1 | iex',
   ],
-  ['mistral-vibe', mistralVibe, MISTRAL_VIBE_INSTALL_WINDOWS, 'uv tool install mistral-vibe'],
+  [
+    'mistral-vibe',
+    mistralVibe,
+    MISTRAL_VIBE_INSTALL_WINDOWS,
+    `uv tool install mistral-vibe==${MISTRAL_VIBE_VERSION}`,
+  ],
 ] as const)('%s Windows install', (_id, plugin, command, vendorStep) => {
   const windows = plugin.capabilities.hostDependency.installCommands.windows ?? [];
 
@@ -67,10 +73,11 @@ describe('mistral-vibe Windows install', () => {
     );
   });
 
-  it('upgrades through uv, without `$` or `%`', () => {
+  it('updates through uv past the pinned version, without `$` or `%`', () => {
     const [option] = mistralVibe.capabilities.hostDependency.installCommands.windows ?? [];
     expect(option?.updateCommand).toBe(MISTRAL_VIBE_UPDATE_WINDOWS);
-    expect(MISTRAL_VIBE_UPDATE_WINDOWS).toContain('uv tool upgrade mistral-vibe');
+    // `uv tool upgrade` keeps a version installed with `==`.
+    expect(MISTRAL_VIBE_UPDATE_WINDOWS).toContain('uv tool install --force mistral-vibe@latest');
     expect(MISTRAL_VIBE_UPDATE_WINDOWS).not.toMatch(/[$%]/);
     expect(MISTRAL_VIBE_UPDATE_WINDOWS.split('"')).toHaveLength(3);
   });
@@ -79,17 +86,21 @@ describe('mistral-vibe Windows install', () => {
 describe('deepseek-harness install', () => {
   const { installCommands } = deepseekHarness.capabilities.hostDependency;
 
-  it.each(['macos', 'linux'] as const)(
-    'installs from npm with its install scripts allowed on %s',
-    (platform) => {
-      expect(installCommands[platform]?.[0]).toMatchObject({
-        method: 'npm',
-        command: `npm install -g ${DSH_ALLOW_SCRIPTS} @deepseek-ai/dsh@${DSH_INSTALL_VERSION}`,
-        uninstallCommand: 'npm uninstall -g @deepseek-ai/dsh',
-        recommended: true,
-      });
-    }
-  );
+  it.each([
+    ['macos', ''],
+    ['linux', '--prefix "$HOME/.local" '],
+  ] as const)('installs from npm with its install scripts allowed on %s', (platform, prefix) => {
+    expect(installCommands[platform]?.[0]).toMatchObject({
+      method: 'npm',
+      command: `npm install -g ${prefix}${DSH_ALLOW_SCRIPTS} @deepseek-ai/dsh@${DSH_INSTALL_VERSION}`,
+      uninstallCommand: `npm uninstall -g ${prefix}@deepseek-ai/dsh`,
+      recommended: true,
+    });
+  });
+
+  it('updates by installing the gate version again, not npm latest', () => {
+    expect(installCommands.linux?.[0]?.updateCommand).toBeUndefined();
+  });
 
   it('allows the scripts its spawn helper and shell need', () => {
     for (const pkg of ['@deepseek-ai/dsh-subprocess-local', 'koffi', 'node-pty'])

@@ -149,6 +149,9 @@ export const qwenAcp: AcpProviderHooks = {
   // Qwen reads its provider settings from QWEN_HOME (default ~/.qwen), and
   // its built-in providers each read their own key. The OpenAI, Anthropic,
   // Gemini, DashScope and Coding Plan keys are passed through already.
+  // Despite its name, Qwen skips its startup update check (and the update
+  // it installs) on every start while this is set.
+  selfUpdateOffEnv: { QWEN_CODE_SKIP_UPDATE_CHECK_ONCE: 'true' },
   inheritEnv: [
     'QWEN_HOME',
     'QWEN_MODEL',

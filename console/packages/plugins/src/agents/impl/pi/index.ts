@@ -2,32 +2,19 @@ import { definePlugin, registerPluginBehavior } from '@switch-console/core/agent
 import { npmDependency } from '@switch-console/core/agents/plugins/helpers';
 import { icon } from './icon';
 
-const PACKAGE = '@earendil-works/pi-coding-agent';
-
 /**
- * Pi from npm, installed into the user prefix on Linux, as OpenCode is:
- * npm's default global prefix there is a system directory, which the user a
- * headless agent controller runs as often cannot write to, and Switch Console
- * and the agent controller both look for CLIs in `$HOME/.local/bin`. macOS
- * and Windows keep the plain global install, whose prefixes are the user's.
+ * The Pi release Install puts on a device. Update moves to npm's latest. On
+ * Linux it installs into the user prefix, as OpenCode does (`linuxUserPrefix`).
  */
-const PI_HOST_DEPENDENCY = (() => {
-  const base = npmDependency({ id: 'pi', package: PACKAGE });
-  return {
-    ...base,
-    installCommands: {
-      ...base.installCommands,
-      linux: [
-        {
-          method: 'npm' as const,
-          command: `npm install -g --prefix "$HOME/.local" ${PACKAGE}`,
-          uninstallCommand: `npm uninstall -g --prefix "$HOME/.local" ${PACKAGE}`,
-          recommended: true,
-        },
-      ],
-    },
-  };
-})();
+export const PI_VERSION = '1.8.0';
+
+const PI_HOST_DEPENDENCY = npmDependency({
+  id: 'pi',
+  package: '@earendil-works/pi-coding-agent',
+  version: PI_VERSION,
+  versionEnv: { PI_SKIP_VERSION_CHECK: '1' },
+  linuxUserPrefix: true,
+});
 
 export const plugin = definePlugin(
   {

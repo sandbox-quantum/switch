@@ -34,6 +34,19 @@ export function npmDependency(opts: {
    * Not appended to update/uninstall commands or releaseSource.
    */
   versionSuffix?: string;
+  /**
+   * The version Switch has tested, which the install command pins. Update
+   * still moves to npm's latest: its command names `@latest`.
+   */
+  version?: string;
+  /**
+   * Install into the user prefix (`$HOME/.local`) on Linux. npm's default
+   * global prefix there is a system directory, which the user a headless agent
+   * controller runs as often cannot write to; Switch Console and the agent
+   * controller both look for CLIs in `$HOME/.local/bin`. macOS and Windows keep
+   * the plain global install, whose prefixes are the user's.
+   */
+  linuxUserPrefix?: boolean;
   /** Mark the npm option as the recommended install choice (default true). */
   recommended?: boolean;
   /** Optional link to documentation shown in the UI. */
@@ -42,23 +55,36 @@ export function npmDependency(opts: {
   skipVersionProbe?: boolean;
   /** Args passed when probing for a version string; defaults to ['--version']. */
   versionArgs?: string[];
+  /** Environment the version probe runs with (`HostDependencyDescriptor.versionEnv`). */
+  versionEnv?: Record<string, string>;
   /** Extra InstallOption entries appended per platform after the npm option. */
   extraOptions?: Partial<Record<Platform, InstallOption[]>>;
 }): HostDependencyDescriptor {
+  if (opts.version && opts.versionSuffix)
+    throw new Error(`${opts.id}: name a pinned version or a version suffix, not both.`);
   const recommended = opts.recommended !== false;
   const flags = opts.installFlags ? `${opts.installFlags} ` : '';
-  const installCmd = `npm install -g ${flags}${opts.package}${opts.versionSuffix ?? ''}`;
-  const uninstallCmd = `npm uninstall -g ${opts.package}`;
+  const pin = opts.version ? `@${opts.version}` : (opts.versionSuffix ?? '');
 
-  const npmOption: InstallOption = {
+  const npmOption = (prefix: string): InstallOption => ({
     method: 'npm',
-    command: installCmd,
-    uninstallCommand: uninstallCmd,
+    command: `npm install -g ${prefix}${flags}${opts.package}${pin}`,
+    ...(opts.version
+      ? { updateCommand: `npm install -g ${prefix}${flags}${opts.package}@latest` }
+      : {}),
+    uninstallCommand: `npm uninstall -g ${prefix}${opts.package}`,
     ...(recommended ? { recommended: true } : {}),
+  });
+
+  // Where npm puts the package under the user prefix, so an installation found
+  // there is known to be this option's and can be updated and uninstalled.
+  const userPrefixOption: InstallOption = {
+    ...npmOption('--prefix "$HOME/.local" '),
+    installedAt: [`.local/lib/node_modules/${opts.package}/`],
   };
 
   const perPlatform = (platform: Platform): InstallOption[] => [
-    npmOption,
+    platform === 'linux' && opts.linuxUserPrefix ? userPrefixOption : npmOption(''),
     ...(opts.extraOptions?.[platform] ?? []),
   ];
 
@@ -68,6 +94,7 @@ export function npmDependency(opts: {
     ...(opts.installDocs ? { installDocs: opts.installDocs } : {}),
     ...(opts.skipVersionProbe ? { skipVersionProbe: true } : {}),
     ...(opts.versionArgs ? { versionArgs: opts.versionArgs } : {}),
+    ...(opts.versionEnv ? { versionEnv: opts.versionEnv } : {}),
     installCommands: {
       macos: perPlatform('macos'),
       linux: perPlatform('linux'),

@@ -99,6 +99,7 @@ export const copilotAcp: AcpProviderHooks = {
   // when COPILOT_GH_HOST names none. GH_TOKEN and GITHUB_TOKEN, which Copilot
   // also reads, stay on the machine: they are usually a git or gh token, and
   // would outrank the saved login.
+  selfUpdateOffEnv: { COPILOT_AUTO_UPDATE: 'false' },
   inheritEnv: [
     'COPILOT_GITHUB_TOKEN',
     'COPILOT_GH_HOST',

@@ -4,7 +4,7 @@ import { mkdir, readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { hostBoxMode, insideBox } from '../box-mode';
 import { stopProvidersOnTermination } from '../provider-process';
-import { isProviderRuntime, providerRuntime } from '../providers/registry';
+import { isProviderRuntime, providerRuntime, withSelfUpdateOff } from '../providers/registry';
 import { loginCommandOf } from '../readiness';
 import { startFailure } from '../sign-in-guidance';
 import { loadCredentialEnvironment } from './agent-env';
@@ -85,9 +85,12 @@ async function main(): Promise<void> {
             runtimeMode: 'approval-required',
             mcpServers: {},
             connectorMcpServers: [],
-            env: Object.fromEntries(
-              Object.entries(process.env).filter(
-                (entry): entry is [string, string] => entry[1] !== undefined
+            env: withSelfUpdateOff(
+              provider,
+              Object.fromEntries(
+                Object.entries(process.env).filter(
+                  (entry): entry is [string, string] => entry[1] !== undefined
+                )
               )
             ),
           });

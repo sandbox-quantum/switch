@@ -57,6 +57,15 @@ export interface ProviderRuntime {
    * session host passes through from the machine's environment.
    */
   inheritEnv: readonly string[];
+  /**
+   * Environment that keeps the CLI at the version installed: it turns off the
+   * CLI's own update check and self-update. Set on every session the host
+   * starts, over anything inherited or configured, so a newer version comes
+   * only from the person pressing Update (`withSelfUpdateOff`). Empty for a
+   * CLI that never updates itself. The GA providers' are left as they run
+   * today; a Switch Cloud box image turns theirs off in its own environment.
+   */
+  selfUpdateOffEnv: Readonly<Record<string, string>>;
   /** The platforms the CLI cannot run on, each with the reason a person is told. */
   unsupportedPlatforms: Partial<Record<NodeJS.Platform, string>>;
   /**
@@ -89,6 +98,7 @@ export function acpProviderRuntime(hooks: AcpProviderHooks): ProviderRuntime {
     loginCommand: hooks.loginCommand,
     ...(hooks.loginCommandFor ? { loginCommandFor: hooks.loginCommandFor } : {}),
     inheritEnv: hooks.inheritEnv ?? [],
+    selfUpdateOffEnv: hooks.selfUpdateOffEnv ?? {},
     unsupportedPlatforms: hooks.unsupportedPlatforms ?? {},
     newAgentAutoMode: true,
     createAdapter: ({ binaryPath, logger }) => createAcpAdapter(hooks, { binaryPath, logger }),
@@ -107,6 +117,7 @@ export const PROVIDER_RUNTIMES: readonly ProviderRuntime[] = [
     id: 'claude',
     loginCommand: CLAUDE_LOGIN,
     inheritEnv: [],
+    selfUpdateOffEnv: {},
     unsupportedPlatforms: {},
     newAgentAutoMode: true,
     createAdapter: ({ binaryPath, logger }) =>
@@ -118,6 +129,7 @@ export const PROVIDER_RUNTIMES: readonly ProviderRuntime[] = [
     id: 'codex',
     loginCommand: CODEX_LOGIN,
     inheritEnv: [],
+    selfUpdateOffEnv: {},
     unsupportedPlatforms: {},
     newAgentAutoMode: true,
     createAdapter: ({ binaryPath, logger }) =>
@@ -128,6 +140,7 @@ export const PROVIDER_RUNTIMES: readonly ProviderRuntime[] = [
     id: 'opencode',
     loginCommand: OPENCODE_LOGIN,
     inheritEnv: [],
+    selfUpdateOffEnv: {},
     unsupportedPlatforms: {},
     // OpenCode's auto mode answers every permission ask itself, as its own
     // `--auto` does: no person and no classifier sees a command first.
@@ -150,6 +163,8 @@ export const PROVIDER_RUNTIMES: readonly ProviderRuntime[] = [
     id: 'pi',
     loginCommand: PI_LOGIN,
     inheritEnv: PI_INHERIT_ENV,
+    // Pi never updates itself; this stops its startup check for a newer release.
+    selfUpdateOffEnv: { PI_SKIP_VERSION_CHECK: '1' },
     unsupportedPlatforms: {},
     newAgentAutoMode: true,
     createAdapter: ({ binaryPath, logger }) =>
@@ -187,6 +202,17 @@ export function newAgentPermissions(providerId: string): {
   autoMode: boolean;
 } {
   return { autoApprove: false, autoMode: providerRuntime(providerId).newAgentAutoMode };
+}
+
+/**
+ * `env` with the provider's `selfUpdateOffEnv` set over it, for every process
+ * the host starts on the provider: sessions, sign-in checks and model lookups.
+ */
+export function withSelfUpdateOff(
+  providerId: string,
+  env: Record<string, string>
+): Record<string, string> {
+  return { ...env, ...providerRuntime(providerId).selfUpdateOffEnv };
 }
 
 export function providerRuntime(id: string): ProviderRuntime {

@@ -126,7 +126,9 @@ export class AgentUpdateService {
   ): Promise<void> {
     if (!descriptor.updates || descriptor.updates.kind !== 'supported') return;
     const { releaseSource } = descriptor.updates;
-    if (releaseSource.kind === 'none') return;
+    // A provider's own resolver reads a feed of the vendor's that is not an npm
+    // package or GitHub release, so it runs without a generic release source.
+    if (releaseSource.kind === 'none' && !descriptor.commandHooks?.resolveLatestVersion) return;
 
     let latestVersion: string | null;
     if (descriptor.commandHooks?.resolveLatestVersion) {
