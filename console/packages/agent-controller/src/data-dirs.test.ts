@@ -15,7 +15,7 @@ const inA: EnrolledDir = {
   workspace: { id: 'ws-a', name: 'Alpha' },
 };
 const inB: EnrolledDir = {
-  dataDir: join(base, WORKSPACE_DIRS, 'ws-b'),
+  dataDir: join(base, WORKSPACE_DIRS, 'switch.example.com', 'ws-b'),
   controllerId: 'controller-b',
   server: 'https://switch.example.com',
   workspace: { id: 'ws-b', name: 'Beta' },
@@ -24,16 +24,36 @@ const inB: EnrolledDir = {
 describe('enrollTarget', () => {
   it('gives each workspace a folder of its own, a fresh data directory too', () => {
     expect(
-      enrollTarget(base, [], { controllerId: 'c', workspace: { id: 'ws-a', name: 'Alpha' } })
-    ).toEqual({ dataDir: join(base, WORKSPACE_DIRS, 'ws-a'), replaces: null });
+      enrollTarget(base, [], {
+        server: 'https://switch.example.com',
+        controllerId: 'c',
+        workspace: { id: 'ws-a', name: 'Alpha' },
+      })
+    ).toEqual({
+      dataDir: join(base, WORKSPACE_DIRS, 'switch.example.com', 'ws-a'),
+      replaces: null,
+    });
     expect(
-      enrollTarget(base, [inA], { controllerId: 'c', workspace: { id: 'ws-b', name: 'Beta' } })
-    ).toEqual({ dataDir: join(base, WORKSPACE_DIRS, 'ws-b'), replaces: null });
+      enrollTarget(base, [inA], {
+        server: 'https://switch.example.com',
+        controllerId: 'c',
+        workspace: { id: 'ws-b', name: 'Beta' },
+      })
+    ).toEqual({
+      dataDir: join(base, WORKSPACE_DIRS, 'switch.example.com', 'ws-b'),
+      replaces: null,
+    });
   });
 
   it('names the folder after the controller when the server does not say its workspace', () => {
-    expect(enrollTarget(base, [inA], { controllerId: 'controller-c', workspace: null })).toEqual({
-      dataDir: join(base, WORKSPACE_DIRS, 'controller-c'),
+    expect(
+      enrollTarget(base, [inA], {
+        server: 'https://switch.example.com',
+        controllerId: 'controller-c',
+        workspace: null,
+      })
+    ).toEqual({
+      dataDir: join(base, WORKSPACE_DIRS, 'switch.example.com', 'controller-c'),
       replaces: null,
     });
   });
@@ -42,15 +62,30 @@ describe('enrollTarget', () => {
     const legacy = { ...inA, workspace: null };
     expect(
       enrollTarget(base, [legacy, inB], {
+        server: 'https://switch.example.com',
         controllerId: 'controller-a',
         workspace: { id: 'ws-a', name: 'Alpha' },
       })
     ).toEqual({ dataDir: base, replaces: null });
   });
 
+  it('keeps a workspace of the same id on another server apart', () => {
+    expect(
+      enrollTarget(base, [inA, inB], {
+        server: 'https://staging.example.com',
+        controllerId: 'controller-s',
+        workspace: { id: 'ws-b', name: 'Beta' },
+      })
+    ).toEqual({
+      dataDir: join(base, WORKSPACE_DIRS, 'staging.example.com', 'ws-b'),
+      replaces: null,
+    });
+  });
+
   it('replaces another controller of the same workspace, and says so', () => {
     expect(
       enrollTarget(base, [inA, inB], {
+        server: 'https://switch.example.com',
         controllerId: 'controller-b2',
         workspace: { id: 'ws-b', name: 'Beta' },
       })
@@ -101,7 +136,9 @@ describe('deviceRoot', () => {
 describe('insideDataDir', () => {
   it('counts the default folder and its other workspaces as the data directory of each', () => {
     expect(insideDataDir(inB.dataDir, base)).toBe(true);
-    expect(insideDataDir(inB.dataDir, join(base, WORKSPACE_DIRS, 'ws-c'))).toBe(true);
+    expect(
+      insideDataDir(inB.dataDir, join(base, WORKSPACE_DIRS, 'switch.example.com', 'ws-c'))
+    ).toBe(true);
     expect(insideDataDir(base, inB.dataDir)).toBe(true);
     expect(insideDataDir(inB.dataDir, join(base, 'workspaces', 'agent'))).toBe(false);
   });
@@ -131,10 +168,12 @@ describe('enrolledDataDirs', () => {
 
   it('finds the default folder first, then each workspace folder, leaving out revoked ones', async () => {
     enrollIn(dir, 'controller-a', null);
-    enrollIn(join(dir, WORKSPACE_DIRS, 'ws-c'), 'controller-c', 'ws-c');
-    enrollIn(join(dir, WORKSPACE_DIRS, 'ws-b'), 'controller-b', 'ws-b');
-    enrollIn(join(dir, WORKSPACE_DIRS, 'ws-d'), 'controller-d', 'ws-d');
-    const revoked = ControllerStore.open(dataLayout(join(dir, WORKSPACE_DIRS, 'ws-d')).database);
+    enrollIn(join(dir, WORKSPACE_DIRS, 'switch.example.com', 'ws-c'), 'controller-c', 'ws-c');
+    enrollIn(join(dir, WORKSPACE_DIRS, 'switch.example.com', 'ws-b'), 'controller-b', 'ws-b');
+    enrollIn(join(dir, WORKSPACE_DIRS, 'switch.example.com', 'ws-d'), 'controller-d', 'ws-d');
+    const revoked = ControllerStore.open(
+      dataLayout(join(dir, WORKSPACE_DIRS, 'switch.example.com', 'ws-d')).database
+    );
     revoked.markRevoked('2026-02-01T00:00:00.000Z');
     revoked.close();
 

@@ -104,7 +104,7 @@ describe('dataLayout', () => {
       join(homedir(), '.switch', 'agents', 'switch.example.com')
     );
     expect(serverWorkspacesDir('https://switch.example.com/', 'ws-1')).toBe(
-      join(homedir(), '.switch', 'agents', 'switch.example.com', 'ws-1')
+      join(homedir(), '.switch', 'workspaces', 'switch.example.com', 'ws-1')
     );
     expect(agentWorkspace('/home/me/.switch/agents/localhost-8000', 'scout')).toBe(
       join('/home/me/.switch/agents/localhost-8000', 'scout')

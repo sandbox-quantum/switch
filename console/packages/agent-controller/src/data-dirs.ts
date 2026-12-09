@@ -8,6 +8,7 @@ import {
   dataLayout,
   readLayoutVersion,
   resolveDataDir,
+  serverSegment,
   WORKSPACE_DIRS,
   workspaceDataDir,
 } from './paths';
@@ -30,19 +31,27 @@ export async function enrolledDataDirs(base: string): Promise<EnrolledDir[]> {
   const found: EnrolledDir[] = [];
   const own = enrolledIn(base);
   if (own) found.push(own);
-  let entries: string[];
+  const folders = join(base, WORKSPACE_DIRS);
+  for (const server of await safeEntries(folders))
+    for (const key of await safeEntries(join(folders, server))) {
+      const enrolled = enrolledIn(join(folders, server, key));
+      if (enrolled) found.push(enrolled);
+    }
+  return found;
+}
+
+/** The folders in `dir` a workspace folder could be, sorted; none when it is missing. */
+async function safeEntries(dir: string): Promise<string[]> {
   try {
-    entries = (await readdir(join(base, WORKSPACE_DIRS))).sort();
+    return (await readdir(dir, { withFileTypes: true }))
+      .filter((entry) => entry.isDirectory() && isSafeId(entry.name))
+      .map((entry) => entry.name)
+      .sort();
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return found;
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return [];
     throw error;
   }
-  for (const entry of entries) {
-    if (!isSafeId(entry)) continue;
-    const enrolled = enrolledIn(join(base, WORKSPACE_DIRS, entry));
-    if (enrolled) found.push(enrolled);
-  }
-  return found;
 }
 
 function enrolledIn(dataDir: string): EnrolledDir | null {
@@ -122,16 +131,19 @@ export function chooseDataDir(
 export function enrollTarget(
   base: string,
   found: EnrolledDir[],
-  enrolled: { controllerId: string; workspace: Workspace | null }
+  enrolled: { server: string; controllerId: string; workspace: Workspace | null }
 ): { dataDir: string; replaces: EnrolledDir | null } {
-  const same = found.find((dir) => dir.controllerId === enrolled.controllerId);
+  const onServer = found.filter(
+    (dir) => serverSegment(dir.server) === serverSegment(enrolled.server)
+  );
+  const same = onServer.find((dir) => dir.controllerId === enrolled.controllerId);
   if (same) return { dataDir: same.dataDir, replaces: null };
   const workspace = enrolled.workspace;
   const sameWorkspace =
-    workspace === null ? undefined : found.find((dir) => dir.workspace?.id === workspace.id);
+    workspace === null ? undefined : onServer.find((dir) => dir.workspace?.id === workspace.id);
   if (sameWorkspace) return { dataDir: sameWorkspace.dataDir, replaces: sameWorkspace };
   return {
-    dataDir: workspaceDataDir(base, workspace?.id ?? enrolled.controllerId),
+    dataDir: workspaceDataDir(base, enrolled.server, workspace?.id ?? enrolled.controllerId),
     replaces: null,
   };
 }

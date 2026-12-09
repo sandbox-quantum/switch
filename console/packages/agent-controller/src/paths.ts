@@ -146,9 +146,23 @@ export const WORKSPACE_DIRS = 'workspace-controllers';
 export const LAYOUT_FILE = 'layout.json';
 export const LAYOUT_VERSION = 2;
 
-/** The data directory under `base` for a controller of workspace (or, unnamed, controller) `key`. */
-export function workspaceDataDir(base: string, key: string): string {
-  return join(base, WORKSPACE_DIRS, safeId(key, 'workspace id'));
+/**
+ * The data directory under `base` for a controller on `server` of workspace
+ * (or, unnamed, controller) `key`. The server is part of it: a workspace's id
+ * is unique only on its server, and a server copied from another (a staging
+ * one restored from production) has the same ones.
+ */
+export function workspaceDataDir(base: string, server: string, key: string): string {
+  return join(base, WORKSPACE_DIRS, serverSegment(server), safeId(key, 'workspace id'));
+}
+
+/** A server's address as one folder name: its host and port, `localhost-8000`. */
+export function serverSegment(server: string): string {
+  const { host } = new URL(server);
+  const segment = host.replace(/[^A-Za-z0-9._-]+/g, '-');
+  if (!isSafeId(segment))
+    throw new ConfigurationError(`The server address '${server}' cannot name a folder.`);
+  return segment;
 }
 
 /**
@@ -194,8 +208,8 @@ export async function writeLayoutVersion(base: string): Promise<void> {
  * there. Switch keeps devices apart per workspace.
  */
 export function deviceRoot(dataDir: string): string {
-  const parent = dirname(dataDir);
-  return basename(parent) === WORKSPACE_DIRS ? dirname(parent) : dataDir;
+  const folders = dirname(dirname(dataDir));
+  return basename(folders) === WORKSPACE_DIRS ? dirname(folders) : dataDir;
 }
 
 export type DataLayout = {
@@ -208,21 +222,20 @@ export type DataLayout = {
 };
 
 /**
- * Where agents with no directory of their own work, for one server: a short
- * folder in the home directory named after the server's address, rather than
- * a path inside a controller's data directory, with a folder per workspace in
- * it for a controller that knows its workspace, so agents of the same name in
- * two workspaces don't share one. A controller enrolled before it knew its
- * workspace, or adopting an identity, uses the server's folder, shared by
- * every such controller on the machine that talks to it.
+ * Where agents with no directory of their own work, rather than a path inside
+ * a controller's data directory: for a controller that knows its workspace,
+ * `~/.switch/workspaces/<server>/<workspace id>`, so agents of the same name
+ * in two workspaces don't share a folder. A controller enrolled before it
+ * knew its workspace, or adopting an identity, uses
+ * `~/.switch/agents/<server>`, shared by every such controller on the machine
+ * that talks to the server. The two trees are apart, so an agent's name never
+ * meets a workspace's folder.
  */
 export function serverWorkspacesDir(server: string, workspaceId: string | null): string {
-  const { host } = new URL(server);
-  const segment = host.replace(/[^A-Za-z0-9._-]+/g, '-');
-  if (!isSafeId(segment))
-    throw new ConfigurationError(`The server address '${server}' cannot name a folder.`);
-  const folder = join(homedir(), '.switch', 'agents', segment);
-  return workspaceId === null ? folder : join(folder, safeId(workspaceId, 'workspace id'));
+  const segment = serverSegment(server);
+  return workspaceId === null
+    ? join(homedir(), '.switch', 'agents', segment)
+    : join(homedir(), '.switch', 'workspaces', segment, safeId(workspaceId, 'workspace id'));
 }
 
 /** An agent's working directory under `workspaces`, when its definition names none. */
