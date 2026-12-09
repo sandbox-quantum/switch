@@ -52,6 +52,25 @@ version of their own to them without also giving them a release of their own.
 
 ### [Unreleased]
 
+#### Added
+- **WhatsApp as a full messaging app**, still behind the additional messaging
+  platforms setting. A person who has linked their WhatsApp account writes to
+  the business number and reaches their switch-buddy; anyone else is told how
+  to link and reaches no agent. Approvals, questions, agent cards, requests to
+  change an agent and account linking get tap buttons or a pick list. People
+  are known by their WhatsApp user id, not their phone number, so a new number
+  means linking again. A reply WhatsApp refuses, at once or after accepting
+  it, is told in the room, and a throttle or outage delays a reply rather than
+  dropping it.
+
+#### Changed
+- **Commands typed in a switch-buddy chat act on the buddy's room**, on
+  Telegram and WhatsApp, and commands that would change that room are refused
+  there.
+- **The room is told when a reply only partly reaches a messaging app**, and
+  the agent that wrote it is addressed, so it doesn't carry on as if the
+  whole reply was read.
+
 ### [0.33.3] - 2026-12-09
 
 #### Changed
@@ -6800,6 +6819,12 @@ version of their own to them without also giving them a release of their own.
 ## switch-console
 
 ### [Unreleased]
+
+#### Changed
+- **A messaging app that needs a public address says so for every platform
+  that receives webhooks**, not only Microsoft Teams, naming the platform and
+  linking its setup guide. WhatsApp rooms are labelled WhatsApp in the rooms
+  list.
 
 ### [0.42.1] - 2026-12-09
 
