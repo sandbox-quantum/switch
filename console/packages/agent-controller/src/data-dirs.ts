@@ -54,19 +54,14 @@ async function safeEntries(dir: string): Promise<string[]> {
 function enrolledIn(dataDir: string): EnrolledDir | null {
   const database = dataLayout(dataDir).database;
   if (!existsSync(database)) return null;
-  const store = ControllerStore.open(database);
-  try {
-    const identity = store.identity();
-    if (!identity || store.revokedAt()) return null;
-    return {
-      dataDir,
-      controllerId: identity.controllerId,
-      server: identity.server,
-      workspace: store.workspace(),
-    };
-  } finally {
-    store.close();
-  }
+  const held = ControllerStore.peek(database);
+  if (!held || held.revoked) return null;
+  return {
+    dataDir,
+    controllerId: held.identity.controllerId,
+    server: held.identity.server,
+    workspace: held.workspace,
+  };
 }
 
 /** How one enrolled controller is named to someone choosing between several. */

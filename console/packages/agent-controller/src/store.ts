@@ -87,13 +87,39 @@ export class ControllerStore {
     const { DatabaseSync } = loadNodeSqlite();
     const db = new DatabaseSync(path);
     try {
-      db.exec('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;');
+      // The wait first: switching to WAL takes a lock another process may hold.
+      db.exec('PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL;');
       migrate(db);
     } catch (error) {
       db.close();
       throw error;
     }
     return new ControllerStore(db);
+  }
+
+  /**
+   * The identity a store at `path` holds, read without writing anything: a
+   * controller running on it, or starting beside it, is not held up. Null
+   * when it holds none, or no table to hold one in.
+   */
+  static peek(
+    path: string
+  ): { identity: Identity; revoked: boolean; workspace: Workspace | null } | null {
+    const { DatabaseSync } = loadNodeSqlite();
+    const db = new DatabaseSync(path, { readOnly: true });
+    try {
+      db.exec('PRAGMA busy_timeout = 5000;');
+      const hasMeta = db
+        .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta'")
+        .get();
+      if (!hasMeta) return null;
+      const store = new ControllerStore(db);
+      const identity = store.identity();
+      if (!identity) return null;
+      return { identity, revoked: store.revokedAt() !== null, workspace: store.workspace() };
+    } finally {
+      db.close();
+    }
   }
 
   close(): void {
