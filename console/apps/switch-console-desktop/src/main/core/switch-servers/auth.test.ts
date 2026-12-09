@@ -616,9 +616,15 @@ describe('callbackHostHop', () => {
     ['a return address that does not parse', idp('not a url')],
     // A proxy with a sign-in of its own in front of the dashboard.
     ['a callback that is not Switch’s', idp('https://auth.example.com/oauth2/callback')],
-    ['a callback with an arbitrary path prefix', idp('https://switch-gateway.example.com/sub/auth/oidc/callback')],
+    [
+      'a callback with an arbitrary path prefix',
+      idp('https://switch-gateway.example.com/sub/auth/oidc/callback'),
+    ],
     ['a foreign domain', idp('https://attacker.com/gateway/auth/oidc/callback')],
-    ['a foreign domain with a prefixed callback path', idp('https://attacker.com/sub/auth/oidc/callback')],
+    [
+      'a foreign domain with a prefixed callback path',
+      idp('https://attacker.com/sub/auth/oidc/callback'),
+    ],
   ])('leaves a sign-in alone that returns to %s', (_case, redirect) => {
     expect(callbackHostHop(start, redirect)).toBeNull();
   });

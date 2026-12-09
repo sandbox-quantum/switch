@@ -99,10 +99,7 @@ export function callbackHostHop(startUrl: string, redirectUrl: string): string |
     return null;
   }
   if (callback.protocol !== 'https:' && callback.protocol !== 'http:') return null;
-  if (
-    callback.pathname !== GATEWAY_OIDC_CALLBACK_PATH &&
-    callback.pathname !== OIDC_CALLBACK_PATH
-  )
+  if (callback.pathname !== GATEWAY_OIDC_CALLBACK_PATH && callback.pathname !== OIDC_CALLBACK_PATH)
     return null;
   if (callback.hostname === start.hostname || !onTheSameDomain(start.origin, callback.origin))
     return null;

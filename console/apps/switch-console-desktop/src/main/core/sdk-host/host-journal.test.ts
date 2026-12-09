@@ -155,7 +155,11 @@ it('refuses path traversal and flag-like session ids without reading outside the
   const journal = new HostJournals(async () => new LocalExecutionContext(), base);
   journals.push(journal);
 
-  for (const malicious of ['../../../../tmp/malicious_session', outside, '--eval=process.exit(1)']) {
+  for (const malicious of [
+    '../../../../tmp/malicious_session',
+    outside,
+    '--eval=process.exit(1)',
+  ]) {
     await expect(journal.tail('agent', malicious)).rejects.toThrow(JournalUnavailableError);
     const { stdout } = await promisify(execFile)(
       process.execPath,
