@@ -46,12 +46,7 @@ import {
   nodeWebSocket,
 } from './api';
 import { type ControllerExit, DEFAULT_TIMING, runController } from './controller';
-import {
-  enrolledDataDirs,
-  enrollTarget,
-  locateDataDir,
-  namesDataDir,
-} from './data-dirs';
+import { enrolledDataDirs, enrollTarget, locateDataDir, namesDataDir } from './data-dirs';
 import { DetachedRuntime } from './detached-runtime';
 import { readDeviceId, SYSTEM_SOURCES } from './device-id';
 import { type DefinitionContext, DevicePolicySource, shellQuoted } from './device-policy';
@@ -85,6 +80,7 @@ import {
   deviceRoot,
   ensureDataDir,
   expandHome,
+  writeLayoutVersion,
   resolveDataDir,
   serverWorkspacesDir,
 } from './paths';
@@ -277,9 +273,9 @@ by default elsewhere. secret-service (the desktop keyring) needs an unlocked
 keyring whenever the controller starts.
 
 The data directory defaults to SWITCH_CONTROLLER_DATA_DIR, then the OS default.
-A machine enrolled in several workspaces keeps each further one's controller
-in workspace-controllers/<workspace id> under the default; with more than one,
-pick it with --workspace <id or name>.
+Each workspace's controller has a folder of its own in it,
+workspace-controllers/<workspace id>; with more than one, commands take
+--workspace <id or name>.
 The shared host bundle defaults to SWITCH_CONTROLLER_SHARED_HOST_BUNDLE, then
 the one built in the workspace.
 Log level: SWITCH_CONTROLLER_LOG_LEVEL (debug, info, warn, error; default info).
@@ -372,15 +368,13 @@ async function enrollCommand(args: string[], box: boolean): Promise<number> {
   const description = values.description?.trim() || undefined;
   if (description !== undefined && description.length > MAX_DESCRIPTION)
     throw new UsageError(`--description must be at most ${MAX_DESCRIPTION} characters.`);
-  // A named data directory (or a box's) holds one controller, as it always
-  // did. Otherwise each workspace's controller gets a directory of its own
-  // under the default one, known once Switch says which workspace the code
-  // was for (`enrollTarget`).
-  const named = box || namesDataDir(values['data-dir']);
+  // Each workspace's controller gets a folder of its own in the data
+  // directory, known once Switch says which workspace the code was for
+  // (`enrollTarget`). A box's data directory holds its one controller.
   const base = resolveDataDir(values['data-dir']);
   await ensureDataDir(base);
-  const found = named ? null : await enrolledDataDirs(base);
-  if (named) {
+  const found = box ? null : await enrolledDataDirs(base);
+  if (box) {
     const { store } = await openState(base);
     try {
       const existing = store.identity();
@@ -419,6 +413,7 @@ async function enrollCommand(args: string[], box: boolean): Promise<number> {
           controllerId: enrolled.controller_id,
           workspace,
         });
+  if (target.dataDir !== base) await writeLayoutVersion(base);
   const { dataDir, layout, store } = await openState(target.dataDir);
   const secrets = secretStoreFor(secretStore, { dir: layout.secrets, dataDir }, runSecretCommand);
   try {
@@ -432,7 +427,10 @@ async function enrollCommand(args: string[], box: boolean): Promise<number> {
       enrolledAt: new Date().toISOString(),
     });
     store.saveWorkspace(workspace);
-    const dataDirFlag = named || dataDir !== base ? ` --data-dir ${shellQuoted(dataDir)}` : '';
+    // The command names the folder unless it is the only one there is.
+    const alone =
+      dataDir === base && !namesDataDir(values['data-dir']) && (found ?? []).length <= 1;
+    const dataDirFlag = alone ? '' : ` --data-dir ${shellQuoted(dataDir)}`;
     const lines = [
       enrolled.adopted
         ? `Enrolled as controller ${enrolled.controller_id} on ${server}, which this machine was before; its agents stay on it.`
@@ -985,7 +983,8 @@ async function runCommand(args: string[], box = false): Promise<number> {
         // no directory works in a folder of its own there.
         workspacesFor: separateUsers
           ? () => unitAgentRoot(separateUsers)
-          : (boxParts?.workspacesFor ?? serverWorkspacesDir),
+          : (boxParts?.workspacesFor ??
+            ((server) => serverWorkspacesDir(server, store.workspace()?.id ?? null))),
         devicePolicy,
         tellConsentNeeds: process.send
           ? (needs) => {
@@ -1139,7 +1138,7 @@ async function statusCommand(args: string[], box: boolean): Promise<number> {
       dataDir,
       workspaces: separateUsers
         ? unitAgentRoot(separateUsers)
-        : serverWorkspacesDir(identity.server),
+        : serverWorkspacesDir(identity.server, store.workspace()?.id ?? null),
       policy: separateUsers || box ? null : await readDevicePolicy(dataDir),
     };
     for (const entry of cached.assignment.agents) {

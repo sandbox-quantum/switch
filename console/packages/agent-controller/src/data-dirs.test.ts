@@ -1,10 +1,10 @@
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { chooseDataDir, type EnrolledDir, enrolledDataDirs, enrollTarget } from './data-dirs';
 import { UsageError } from './errors';
-import { dataLayout, deviceRoot, insideDataDir, WORKSPACE_DIRS } from './paths';
+import { dataLayout, deviceRoot, insideDataDir, LAYOUT_FILE, WORKSPACE_DIRS } from './paths';
 import { ControllerStore } from './store';
 
 const base = '/state/agent-controller';
@@ -22,17 +22,10 @@ const inB: EnrolledDir = {
 };
 
 describe('enrollTarget', () => {
-  it('uses the default folder while it holds no controller', () => {
+  it('gives each workspace a folder of its own, a fresh data directory too', () => {
     expect(
       enrollTarget(base, [], { controllerId: 'c', workspace: { id: 'ws-a', name: 'Alpha' } })
-    ).toEqual({ dataDir: base, replaces: null });
-    expect(enrollTarget(base, [inB], { controllerId: 'c', workspace: null })).toEqual({
-      dataDir: base,
-      replaces: null,
-    });
-  });
-
-  it('puts another workspace beside the controller already there', () => {
+    ).toEqual({ dataDir: join(base, WORKSPACE_DIRS, 'ws-a'), replaces: null });
     expect(
       enrollTarget(base, [inA], { controllerId: 'c', workspace: { id: 'ws-b', name: 'Beta' } })
     ).toEqual({ dataDir: join(base, WORKSPACE_DIRS, 'ws-b'), replaces: null });
@@ -45,7 +38,7 @@ describe('enrollTarget', () => {
     });
   });
 
-  it('keeps a controller Switch took over in its own folder, workspace recorded or not', () => {
+  it('keeps a controller Switch took over where it is, the data directory itself included', () => {
     const legacy = { ...inA, workspace: null };
     expect(
       enrollTarget(base, [legacy, inB], {
@@ -66,22 +59,33 @@ describe('enrollTarget', () => {
 });
 
 describe('chooseDataDir', () => {
-  it('uses the only controller, or the default folder with none', () => {
-    expect(chooseDataDir(base, [], undefined)).toBe(base);
-    expect(chooseDataDir(base, [inB], undefined)).toBe(inB.dataDir);
+  const unnamed = { workspace: undefined, named: false };
+
+  it('uses the only controller, or the data directory with none', () => {
+    expect(chooseDataDir(base, [], unnamed)).toBe(base);
+    expect(chooseDataDir(base, [inB], unnamed)).toBe(inB.dataDir);
   });
 
   it('asks which workspace when there are several, listing them', () => {
-    expect(() => chooseDataDir(base, [inA, inB], undefined)).toThrow(UsageError);
-    expect(() => chooseDataDir(base, [inA, inB], undefined)).toThrow(/Alpha \(ws-a\)[\s\S]*Beta/);
+    expect(() => chooseDataDir(base, [inA, inB], unnamed)).toThrow(UsageError);
+    expect(() => chooseDataDir(base, [inA, inB], unnamed)).toThrow(/Alpha \(ws-a\)[\s\S]*Beta/);
+  });
+
+  it('takes a named folder holding a controller as that controller, as a service names it', () => {
+    expect(chooseDataDir(base, [inA, inB], { workspace: undefined, named: true })).toBe(base);
   });
 
   it('picks a workspace by id or name, ignoring case', () => {
-    expect(chooseDataDir(base, [inA, inB], 'ws-b')).toBe(inB.dataDir);
-    expect(chooseDataDir(base, [inA, inB], 'alpha')).toBe(base);
-    expect(() => chooseDataDir(base, [inA, inB], 'Gamma')).toThrow(/is in the workspace 'Gamma'/);
+    expect(chooseDataDir(base, [inA, inB], { workspace: 'ws-b', named: false })).toBe(inB.dataDir);
+    expect(chooseDataDir(base, [inA, inB], { workspace: 'alpha', named: true })).toBe(base);
+    expect(() => chooseDataDir(base, [inA, inB], { workspace: 'Gamma', named: false })).toThrow(
+      /is in the workspace 'Gamma'/
+    );
     expect(() =>
-      chooseDataDir(base, [inA, { ...inB, workspace: { id: 'ws-c', name: 'Alpha' } }], 'Alpha')
+      chooseDataDir(base, [inA, { ...inB, workspace: { id: 'ws-c', name: 'Alpha' } }], {
+        workspace: 'Alpha',
+        named: false,
+      })
     ).toThrow(/Name it by its id/);
   });
 });
@@ -142,6 +146,13 @@ describe('enrolledDataDirs', () => {
     ]);
     expect(found[0]!.workspace).toBeNull();
     expect(found[1]!.workspace).toEqual({ id: 'ws-b', name: 'ws-b' });
+  });
+
+  it('refuses a data directory a newer controller laid out', async () => {
+    writeFileSync(join(dir, LAYOUT_FILE), JSON.stringify({ version: 3 }));
+    await expect(enrolledDataDirs(dir)).rejects.toThrow(/newer controller/);
+    writeFileSync(join(dir, LAYOUT_FILE), JSON.stringify({ version: 2 }));
+    expect(await enrolledDataDirs(dir)).toEqual([]);
   });
 
   it('finds nothing in a folder never enrolled', async () => {

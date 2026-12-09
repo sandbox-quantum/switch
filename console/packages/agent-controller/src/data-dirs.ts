@@ -6,6 +6,7 @@ import { UsageError } from './errors';
 import {
   DATA_DIR_ENV,
   dataLayout,
+  readLayoutVersion,
   resolveDataDir,
   WORKSPACE_DIRS,
   workspaceDataDir,
@@ -19,8 +20,13 @@ export type EnrolledDir = {
   workspace: Workspace | null;
 };
 
-/** The controllers enrolled under the default directory `base`, its own first. Revoked ones are left out. */
+/**
+ * The controllers enrolled in the data directory `base`: the one it holds
+ * itself, laid out before workspace folders, then one per workspace folder.
+ * Revoked ones are left out.
+ */
 export async function enrolledDataDirs(base: string): Promise<EnrolledDir[]> {
+  await readLayoutVersion(base);
   const found: EnrolledDir[] = [];
   const own = enrolledIn(base);
   if (own) found.push(own);
@@ -66,16 +72,18 @@ export function describeEnrolled(enrolled: EnrolledDir): string {
 }
 
 /**
- * The data directory a command acts on when none is named: the one asked for
- * with `--workspace` (its id or name), else the only controller enrolled,
- * else the default directory. With several and no `--workspace`, a usage
- * error listing them.
+ * The data directory a command acts on, among the controllers `found` in
+ * `base`: the one asked for with `--workspace` (its id or name); else, when
+ * `base` was named and holds a controller itself, that one, which is how a
+ * service runs it; else the only controller; else `base`. With several and
+ * no `--workspace`, a usage error listing them.
  */
 export function chooseDataDir(
   base: string,
   found: EnrolledDir[],
-  workspace: string | undefined
+  choice: { workspace: string | undefined; named: boolean }
 ): string {
+  const workspace = choice.workspace;
   if (workspace !== undefined) {
     const wanted = workspace.trim().toLowerCase();
     const matches = found.filter(
@@ -91,24 +99,25 @@ export function chooseDataDir(
       );
     throw new UsageError(
       found.length === 0
-        ? `No controller is enrolled on this machine, in '${workspace}' or any other workspace.`
+        ? `No controller is enrolled in ${base}, in '${workspace}' or any other workspace.`
         : `No controller here is in the workspace '${workspace}'. Enrolled here:\n${list(found)}`
     );
   }
+  if (choice.named && found.some((enrolled) => enrolled.dataDir === base)) return base;
   if (found.length === 0) return base;
   if (found.length === 1) return found[0]!.dataDir;
   throw new UsageError(
-    `This machine is enrolled in more than one workspace. Pick one with --workspace <id or name>, or --data-dir <dir>:\n${list(found)}`
+    `This machine is enrolled in more than one workspace. Pick one with --workspace <id or name>:\n${list(found)}`
   );
 }
 
 /**
- * Where `enroll`, given no data directory, keeps the controller it was just
- * given: the folder already holding that controller (Switch took over the
- * device it was), else the folder of a controller of the same workspace,
- * which the new one replaces, else the default directory while it holds no
- * controller, else a folder of the workspace's own (of the controller's, with
- * a server that does not say its workspace).
+ * Where `enroll` keeps the controller it was just given, in the data
+ * directory `base`: the folder already holding that controller (Switch took
+ * over the device it was), else the folder of a controller of the same
+ * workspace, which the new one replaces, else a folder of the workspace's own
+ * (of the controller's, with a server that does not say its workspace). A
+ * controller `base` holds itself, from before workspace folders, stays there.
  */
 export function enrollTarget(
   base: string,
@@ -121,7 +130,6 @@ export function enrollTarget(
   const sameWorkspace =
     workspace === null ? undefined : found.find((dir) => dir.workspace?.id === workspace.id);
   if (sameWorkspace) return { dataDir: sameWorkspace.dataDir, replaces: sameWorkspace };
-  if (!found.some((dir) => dir.dataDir === base)) return { dataDir: base, replaces: null };
   return {
     dataDir: workspaceDataDir(base, workspace?.id ?? enrolled.controllerId),
     replaces: null,
@@ -133,23 +141,19 @@ function list(found: EnrolledDir[]): string {
 }
 
 /**
- * The data directory a command other than `enroll` acts on: the one named by
- * `--data-dir` or `SWITCH_CONTROLLER_DATA_DIR`, else one chosen among the
- * controllers in the default directory (`chooseDataDir`).
+ * The data directory a command other than `enroll` acts on: one chosen
+ * (`chooseDataDir`) among the controllers in the one named by `--data-dir` or
+ * `SWITCH_CONTROLLER_DATA_DIR`, or the OS default.
  */
 export async function locateDataDir(flags: {
   dataDir: string | undefined;
   workspace: string | undefined;
 }): Promise<string> {
-  if (namesDataDir(flags.dataDir)) {
-    if (flags.workspace !== undefined)
-      throw new UsageError(
-        `--workspace picks among the controllers in the default data directory; it cannot be used with --data-dir or ${DATA_DIR_ENV}.`
-      );
-    return resolveDataDir(flags.dataDir);
-  }
-  const base = resolveDataDir(undefined);
-  return chooseDataDir(base, await enrolledDataDirs(base), flags.workspace);
+  const base = resolveDataDir(flags.dataDir);
+  return chooseDataDir(base, await enrolledDataDirs(base), {
+    workspace: flags.workspace,
+    named: namesDataDir(flags.dataDir),
+  });
 }
 
 /** Whether a data directory is named, by `--data-dir` or `SWITCH_CONTROLLER_DATA_DIR`. */

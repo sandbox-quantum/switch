@@ -97,11 +97,14 @@ describe('dataLayout', () => {
       join('/data', 'agents', 'agent-1', 'credentials.json')
     );
     expect(layout.watcherRoot('agent-1')).toBe(join('/data', 'watchers', 'agent-1'));
-    expect(serverWorkspacesDir('http://localhost:8000')).toBe(
+    expect(serverWorkspacesDir('http://localhost:8000', null)).toBe(
       join(homedir(), '.switch', 'agents', 'localhost-8000')
     );
-    expect(serverWorkspacesDir('https://switch.example.com/')).toBe(
+    expect(serverWorkspacesDir('https://switch.example.com/', null)).toBe(
       join(homedir(), '.switch', 'agents', 'switch.example.com')
+    );
+    expect(serverWorkspacesDir('https://switch.example.com/', 'ws-1')).toBe(
+      join(homedir(), '.switch', 'agents', 'switch.example.com', 'ws-1')
     );
     expect(agentWorkspace('/home/me/.switch/agents/localhost-8000', 'scout')).toBe(
       join('/home/me/.switch/agents/localhost-8000', 'scout')

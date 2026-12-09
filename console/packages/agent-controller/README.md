@@ -111,7 +111,7 @@ switch-agent-controller update [--check]
   renamed in the gateway instead. It can run while `run` does.
 - `status` reads only local state. It makes no network call.
 - One machine can be enrolled in several workspaces: run `enroll` again with a
-  code from the other workspace, and no `--data-dir`. See
+  code from the other workspace. See
   [Several workspaces on one machine](#several-workspaces-on-one-machine).
 - Logging goes to stderr. Set the level with `SWITCH_CONTROLLER_LOG_LEVEL`
   (`debug`, `info`, `warn`, `error`; the default is `info`).
@@ -850,7 +850,8 @@ It holds:
 | `releases/` | With `install-service`: the releases the controller installed for itself, each an npm prefix, and `current`, the link the service runs through. |
 
 An agent whose definition names no directory works in
-`~/.switch/agents/<server>/<name>/`, where `<server>` is the server's address
+`~/.switch/agents/<server>/<name>/` (a folder per workspace in it for a
+controller that knows its workspace: see below), where `<server>` is the server's address
 (`localhost-8000`, `switch.example.com`). The server fills this path in once the
 controller reports `machine.workspaces_dir`. A missing directory under that folder
 is made; any other must already exist. A directory in the data directory is
@@ -870,24 +871,33 @@ names the folder outright.
 
 ### Several workspaces on one machine
 
-Each workspace's controller has a data directory of its own. `enroll`
-without `--data-dir` keeps the first in the default directory and each
-further one in `workspace-controllers/<workspace id>/` under it, from the
-workspace Switch says the code belonged to. Enrolling a workspace this machine
-already runs a controller for keeps it in its folder, as Switch takes over the
-device it was there. A server too old to say the workspace gets a folder named
-after the controller instead. Each controller is a device of its own in its
-workspace, with its own service, keychain entries and relay.
+Each workspace's controller has a folder of its own in the data directory,
+`workspace-controllers/<workspace id>/`, from the workspace Switch says the
+code belonged to; `--data-dir` and `SWITCH_CONTROLLER_DATA_DIR` name that data
+directory, as the OS default does. `enroll` marks a data directory laid out
+this way with `layout.json` (`{"version": 2}`); a controller refuses one a
+newer controller laid out. Each controller is a device of its own in its
+workspace, with its own service, keychain entries and relay; the machine is
+the same device in every workspace, so enrolling one again takes over the
+controller it ran there, in its folder.
 
-The other commands, without `--data-dir`, act on the only controller enrolled
-here. With more than one, they list them and ask for `--workspace <id or name>`;
-the command `enroll` prints for a further workspace names its folder with
-`--data-dir`, which works as well. `install.sh` follows the folder `enroll`
-chose. A data directory named with `--data-dir` or `SWITCH_CONTROLLER_DATA_DIR`
-holds one controller, as before, and `enroll` refuses one already enrolled.
+A data directory from before holds its controller itself. It stays there, and
+any further workspace's controller goes in a folder beside it. A server too
+old to say the workspace gets a folder named after the controller instead.
 
-An agent's working directory may not be in the default directory or any of
-these folders, whichever controller runs it.
+The other commands act on the only controller in the data directory. With more
+than one, they list them and ask for `--workspace <id or name>`. A
+`--data-dir` naming a folder that holds a controller itself means that
+controller, which is how each service names the one it runs. The commands
+`enroll` prints name the folder with `--data-dir`. `install.sh` and Switch
+Console's SSH hosts follow the folder `enroll` chose.
+
+An agent's working directory may not be in the data directory or any of its
+folders, whichever controller runs it. An agent with no directory of its own
+works in `~/.switch/agents/<server>/<workspace id>/<name>/` when its controller
+knows its workspace, so agents of the same name in two workspaces don't share
+one. A controller enrolled before it knew its workspace keeps
+`~/.switch/agents/<server>/<name>/`, and its agents keep their folders.
 
 ## The file secret store
 

@@ -18,7 +18,6 @@ import {
   embeddedControllerService,
 } from '@main/core/embedded-controller/embedded-controllers';
 import { featureFlagsService } from '@main/core/feature-flags/feature-flags';
-import { hostControllerDataDir } from '@main/core/host-controllers/host-controller-service';
 import { hostControllerService } from '@main/core/host-controllers/host-controllers';
 import { locationManager } from '@main/core/locations/location-manager';
 import { resolveSessionEnv } from '@main/core/locations/location-runtime-factory';
@@ -267,7 +266,7 @@ async function resolveSshHost(
     return refuse(`Switch could not be asked about ${sshHost}’s controller: ${remote.message}`);
   if (remote?.kind === 'ok' && remote.controller?.state !== 'online')
     return refuse(`${sshHost}’s controller has not reached Switch yet.`);
-  const dataDir = hostControllerDataDir(serverId);
+  const dataDir = overview.enrollment.dataDir;
   return {
     display,
     target: {

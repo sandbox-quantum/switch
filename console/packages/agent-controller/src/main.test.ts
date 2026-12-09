@@ -1,4 +1,12 @@
-import { mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import {
@@ -261,12 +269,21 @@ describe('main', () => {
   });
 
   it.skipIf(process.platform === 'win32')(
-    'enrolls a machine in a second workspace beside the first, and asks which one after',
+    'keeps a controller from before in the data directory, and each further workspace beside it',
     async () => {
       vi.stubEnv('HOME', dir);
       vi.stubEnv('XDG_STATE_HOME', join(dir, 'state'));
       vi.stubEnv('SWITCH_CONTROLLER_DATA_DIR', '');
       const base = defaultDataDir({ platform: process.platform, env: process.env, home: dir });
+      mkdirSync(base, { recursive: true });
+      const before = ControllerStore.open(dataLayout(base).database);
+      before.saveIdentity({
+        controllerId: 'controller-a',
+        server: 'https://switch.example.com',
+        name: 'box',
+        enrolledAt: '2026-01-01T00:00:00.000Z',
+      });
+      before.close();
       const written: string[] = [];
       vi.mocked(process.stdout.write).mockImplementation((chunk) => {
         written.push(String(chunk));
@@ -274,7 +291,6 @@ describe('main', () => {
       });
       const deviceIds: unknown[] = [];
       const answers = [
-        { controller_id: 'controller-a', workspace: { id: 'ws-a', name: 'Alpha' } },
         { controller_id: 'controller-b', workspace: { id: 'ws-b', name: 'Beta' } },
         { controller_id: 'controller-a', workspace: { id: 'ws-a', name: 'Alpha' }, adopted: true },
       ];
@@ -301,15 +317,11 @@ describe('main', () => {
       const dataLine = () => /^Data: (.*)$/m.exec(written.join(''))?.[1];
 
       expect(await enroll()).toBe(EXIT_OK);
-      expect(dataLine()).toBe(base);
-      expect(written.join('')).toContain('Workspace: Alpha');
-      expect(written.join('')).toContain('install-service\n');
-
-      written.length = 0;
-      expect(await enroll()).toBe(EXIT_OK);
       const second = join(base, 'workspace-controllers', 'ws-b');
       expect(dataLine()).toBe(second);
+      expect(written.join('')).toContain('Workspace: Beta');
       expect(written.join('')).toContain(`install-service --data-dir '${second}'`);
+      expect(JSON.parse(readFileSync(join(base, 'layout.json'), 'utf8'))).toEqual({ version: 2 });
 
       // Enrolled again in the first workspace, Switch takes over the device it was there.
       written.length = 0;
@@ -321,12 +333,50 @@ describe('main', () => {
       expect(await main(['sealing-key'])).toBe(EXIT_CONFIGURATION);
       expect(stderr.join('')).toMatch(/more than one workspace[\s\S]*Alpha \(ws-a\)[\s\S]*Beta/);
       expect(await main(['sealing-key', '--workspace', 'beta'])).toBe(EXIT_OK);
-      expect(await main(['sealing-key', '--workspace', 'beta', '--data-dir', base])).toBe(
-        EXIT_CONFIGURATION
-      );
-      vi.unstubAllEnvs();
+      // The service of the controller from before names its folder, and finds it.
+      expect(await main(['sealing-key', '--data-dir', base])).toBe(EXIT_OK);
     }
   );
+
+  it('enrolls a fresh data directory in a folder per workspace', async () => {
+    const written: string[] = [];
+    vi.mocked(process.stdout.write).mockImplementation((chunk) => {
+      written.push(String(chunk));
+      return true;
+    });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        async () =>
+          new Response(
+            JSON.stringify({
+              controller_id: 'controller-1',
+              credential: 'swcc_test',
+              workspace: { id: 'ws-1', name: 'One' },
+            }),
+            { status: 201, headers: { 'Content-Type': 'application/json' } }
+          )
+      )
+    );
+    expect(
+      await main([
+        'enroll',
+        '--server',
+        'https://switch.example.com',
+        '--code',
+        'swce_test',
+        '--data-dir',
+        dir,
+        '--secret-store',
+        'file',
+      ])
+    ).toBe(EXIT_OK);
+    vi.unstubAllGlobals();
+    expect(/^Data: (.*)$/m.exec(written.join(''))?.[1]).toBe(
+      join(resolve(dir), 'workspace-controllers', 'ws-1')
+    );
+    expect(await main(['sealing-key', '--data-dir', dir])).toBe(EXIT_OK);
+  });
 
   it('says which controller it is when it took over the one this machine was', async () => {
     const written: string[] = [];

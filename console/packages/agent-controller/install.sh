@@ -195,13 +195,13 @@ set -- enroll --server "$SERVER" --code "$CODE"
 if [ -n "$NAME" ]; then set -- "$@" --name "$NAME"; fi
 if [ -n "$DESCRIPTION" ]; then set -- "$@" --description "$DESCRIPTION"; fi
 if [ -n "$DATA_DIR" ]; then set -- "$@" --data-dir "$DATA_DIR"; fi
-# Without --data-dir, enroll picks the folder: a machine enrolled in another
-# workspace keeps that controller where it is and this one beside it. Its
-# "Data:" line says which, and the service and doctor follow it.
+# enroll puts each workspace's controller in a folder of its own in the data
+# directory. Its "Data:" line says which, and the service and doctor follow it.
 ENROLLED="$(mktemp)"
 if ! "$BIN" "$@" >"$ENROLLED"; then cat "$ENROLLED"; rm -f "$ENROLLED"; exit 1; fi
 cat "$ENROLLED"
-if [ -z "$DATA_DIR" ]; then DATA_DIR="$(sed -n 's/^Data: //p' "$ENROLLED" | tail -n 1)"; fi
+PLACED="$(sed -n 's/^Data: //p' "$ENROLLED" | tail -n 1)"
+if [ -n "$PLACED" ]; then DATA_DIR="$PLACED"; fi
 rm -f "$ENROLLED"
 if [ "$SERVICE" = 1 ]; then
   if [ -n "$DATA_DIR" ]; then "$BIN" install-service --data-dir "$DATA_DIR"; else "$BIN" install-service; fi

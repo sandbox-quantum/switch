@@ -115,8 +115,11 @@ export class ControllerStore {
     };
   }
 
+  /** Records the identity, forgetting the workspace of another one before it. */
   saveIdentity(identity: Identity): void {
     this.transaction(() => {
+      if (this.meta('controller_id') !== identity.controllerId)
+        this.db.prepare("DELETE FROM meta WHERE key IN ('workspace_id', 'workspace_name')").run();
       this.setMeta('controller_id', identity.controllerId);
       this.setMeta('server', identity.server);
       this.setMeta('name', identity.name);

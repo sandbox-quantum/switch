@@ -572,5 +572,6 @@ function enrollmentOf(record: HostControllerRecord): HostControllerEnrollment {
     workspaceId: record.workspaceId,
     supervision: record.supervision,
     enrolledAt: record.enrolledAt,
+    dataDir: record.dataDir,
   };
 }

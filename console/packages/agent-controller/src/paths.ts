@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { chmod, mkdir, stat } from 'node:fs/promises';
+import { chmod, mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
@@ -133,11 +133,18 @@ async function restrictToCurrentUser(dir: string): Promise<void> {
 }
 
 /**
- * The folder in the default data directory holding a data directory for each
- * further workspace this machine is enrolled in. The first controller keeps
- * the default directory itself, as it always did.
+ * The folder in a data directory holding one controller's data directory per
+ * workspace (`workspaceDataDir`).
  */
 export const WORKSPACE_DIRS = 'workspace-controllers';
+
+/**
+ * The file marking a data directory laid out per workspace, and its version.
+ * A directory without one is laid out as before: it may hold one controller
+ * itself, which stays there.
+ */
+export const LAYOUT_FILE = 'layout.json';
+export const LAYOUT_VERSION = 2;
 
 /** The data directory under `base` for a controller of workspace (or, unnamed, controller) `key`. */
 export function workspaceDataDir(base: string, key: string): string {
@@ -145,8 +152,44 @@ export function workspaceDataDir(base: string, key: string): string {
 }
 
 /**
- * The data folder the device id names: the default directory for a
- * controller in one of its workspace folders, so a machine is the same device
+ * The layout version of the data directory `base`: 1 for one with no layout
+ * file. Refuses one a newer controller wrote.
+ */
+export async function readLayoutVersion(base: string): Promise<number> {
+  let text: string;
+  try {
+    text = await readFile(join(base, LAYOUT_FILE), 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 1;
+    throw error;
+  }
+  let version: unknown;
+  try {
+    version = (JSON.parse(text) as { version?: unknown }).version;
+  } catch {
+    version = undefined;
+  }
+  if (typeof version !== 'number' || !Number.isInteger(version) || version < 1)
+    throw new ConfigurationError(
+      `${join(base, LAYOUT_FILE)} is not a layout file this controller can read.`
+    );
+  if (version > LAYOUT_VERSION)
+    throw new ConfigurationError(
+      `${base} is laid out by a newer controller (layout ${version}). Update switch-agent-controller.`
+    );
+  return version;
+}
+
+/** Marks `base` as laid out per workspace. */
+export async function writeLayoutVersion(base: string): Promise<void> {
+  await writeFile(join(base, LAYOUT_FILE), `${JSON.stringify({ version: LAYOUT_VERSION })}\n`, {
+    mode: 0o600,
+  });
+}
+
+/**
+ * The data folder the device id names: the directory holding the workspace
+ * folders, for a controller in one of them, so a machine is the same device
  * in each workspace and enrolling one again takes over the device it was
  * there. Switch keeps devices apart per workspace.
  */
@@ -166,16 +209,20 @@ export type DataLayout = {
 
 /**
  * Where agents with no directory of their own work, for one server: a short
- * folder in the home directory named after the server's address, shared by
- * every controller on the machine that talks to it, rather than a path inside
- * a controller's data directory.
+ * folder in the home directory named after the server's address, rather than
+ * a path inside a controller's data directory, with a folder per workspace in
+ * it for a controller that knows its workspace, so agents of the same name in
+ * two workspaces don't share one. A controller enrolled before it knew its
+ * workspace, or adopting an identity, uses the server's folder, shared by
+ * every such controller on the machine that talks to it.
  */
-export function serverWorkspacesDir(server: string): string {
+export function serverWorkspacesDir(server: string, workspaceId: string | null): string {
   const { host } = new URL(server);
   const segment = host.replace(/[^A-Za-z0-9._-]+/g, '-');
   if (!isSafeId(segment))
     throw new ConfigurationError(`The server address '${server}' cannot name a folder.`);
-  return join(homedir(), '.switch', 'agents', segment);
+  const folder = join(homedir(), '.switch', 'agents', segment);
+  return workspaceId === null ? folder : join(folder, safeId(workspaceId, 'workspace id'));
 }
 
 /** An agent's working directory under `workspaces`, when its definition names none. */
