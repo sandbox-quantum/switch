@@ -283,6 +283,29 @@ async function session(runtimeMode: RuntimeMode = 'approval-required') {
   return { adapter, events, server, announce, ask, answer };
 }
 
+it("ends a turn Copilot refuses for an organization's policy saying whom to ask", async () => {
+  const { events, server } = await session();
+  await flush();
+  const prompt = server.received.find((message) => message.method === 'session/prompt');
+  if (prompt?.id === undefined) throw new Error('No prompt');
+  server.send({
+    id: prompt.id,
+    error: {
+      code: -32603,
+      message:
+        "Execution failed: Third-party MCP servers are disabled by your organization's Copilot policy. Only built-in servers are available.",
+    },
+  });
+  await flush();
+  const done = events.find((event) => event.type === 'turn.completed');
+  if (done?.type !== 'turn.completed') throw new Error('The turn did not end');
+  expect(done.outcome).toBe('error');
+  expect(done.message).toContain('disabled by your organization');
+  expect(done.message).toMatch(
+    /\nYour organization's Copilot policy turns off MCP servers.*Ask your organization's Copilot admin/
+  );
+});
+
 it('lets Switch tools run in approval-required and asks for connectors, by the announced server', async () => {
   const { events, server, announce, ask, answer } = await session();
   announce('call_1', 'switch-post_message', 'other', { text: 'hello' });

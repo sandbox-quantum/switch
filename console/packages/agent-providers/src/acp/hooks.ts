@@ -284,6 +284,13 @@ export interface AcpProviderHooks {
    */
   conversationMissing?(error: JsonRpcError): boolean;
   /**
+   * What a person can do about a failure the agent reported, where its own
+   * words name a cause Switch knows (an organization's policy, say): added
+   * on a line of its own to the message a failed turn or session start ends
+   * with, which the room shows. Undefined leaves the message as it is.
+   */
+  explainFailure?(message: string): string | undefined;
+  /**
    * How long stopping a session waits, after cancelling its running turn, for
    * the turn to end before the process is stopped. For an agent whose turns
    * run in a daemon that outlives the process (Hermes' gateway), where the
