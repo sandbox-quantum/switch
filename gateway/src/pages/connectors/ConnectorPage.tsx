@@ -49,6 +49,8 @@ import ConnectChoices, { offersChoices } from "./ConnectChoices";
 import { useLoad } from "../workspace/useLoad";
 import ConnectorAgents, { type AgentLook } from "./ConnectorAgents";
 import ConnectorIcon from "./ConnectorIcon";
+import CustomConnectorPage from "./CustomConnectorPage";
+import { isCustomSlug } from "./customConnectors";
 import GitHubSetupSteps, { setupUnfinished } from "./GitHubSetupSteps";
 import {
   CONSOLE_CONNECT_NOTE,
@@ -206,6 +208,11 @@ function ConnectedPeople({
  * that can't finish.
  */
 export default function ConnectorPage() {
+  const { connectorId = "" } = useParams();
+  return isCustomSlug(connectorId) ? <CustomConnectorPage slug={connectorId} /> : <CatalogueConnectorPage />;
+}
+
+function CatalogueConnectorPage() {
   const { connectorId = "" } = useParams();
   const location = useLocation();
   const navigate = useNavigate();

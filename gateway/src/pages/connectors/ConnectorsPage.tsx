@@ -3,13 +3,17 @@ import { ConnectorsCatalog } from "@switch-console/chat-ui/components/connectors
 import { LIST_PAGE_WIDTH } from "@switch-console/chat-ui/components/list-toolbar";
 import { ServerPage } from "@switch-console/chat-ui/components/server-page";
 import { AppInReviewNotice } from "@switch-console/chat-ui/components/connector-profile";
-import { type ConnectorsHost, type ConnectorsTab } from "@switch-console/chat-ui/contracts/connectors";
+import {
+  type ConnectorCardView,
+  type ConnectorsHost,
+  type ConnectorsTab,
+} from "@switch-console/chat-ui/contracts/connectors";
 import { failureText } from "@switch-console/chat-ui/model/failures";
 import { SHARED_UI_CLASS } from "@switch-console/chat-ui/model/scope";
 import { Alert, AlertAction, AlertDescription } from "@switch-console/chat-ui/primitives/alert";
 import { Button } from "@switch-console/chat-ui/primitives/button";
 import { SearchInput } from "@switch-console/chat-ui/primitives/search-input";
-import { ArrowRight } from "lucide-react";
+import { ArrowRight, Plus } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router";
 import { matchesQuery } from "../../components/connectors/CatalogueGrid";
@@ -27,6 +31,8 @@ import { cardViewer, catalogueMeta, connectWay, connectorCardView, isConnected, 
 import KeyDialog from "./KeyDialog";
 import PasteDialog from "./PasteDialog";
 import ConnectWayDialog from "./ConnectWayDialog";
+import CustomConnectorDialog from "./CustomConnectorDialog";
+import { type CustomConnector, listCustomConnectors } from "./customConnectors";
 import SignInChoicesDialog from "./SignInChoicesDialog";
 import { useLeaveToSignIn } from "./signIn";
 
@@ -40,6 +46,22 @@ function inTab(connections: ServiceConnection[], tab: ConnectorsTab, query: stri
   return connections
     .filter((connection) => (tab === "discover" || isConnected(connection)) && matchesQuery(connection, query))
     .sort((a, b) => Number(b.enabled) - Number(a.enabled));
+}
+
+/** A custom connector's card: always connected, since adding it tested it. */
+function customCard(connector: CustomConnector): ConnectorCardView {
+  return {
+    slug: connector.slug,
+    name: connector.name,
+    description: connector.description || connector.url,
+    meta: `MCP server · ${connector.tools.length} tools`,
+    comingSoon: false,
+    blocked: false,
+    badge: { label: "Custom", tone: "muted" },
+    detail: null,
+    quick: "connected",
+    busy: false,
+  };
 }
 
 function errorText(err: unknown): string {
@@ -86,6 +108,8 @@ export default function ConnectorsPage() {
   const { leaving, leave } = useLeaveToSignIn();
   const [toast, setToast] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [custom, setCustom] = useState(listCustomConnectors);
+  const [addingCustom, setAddingCustom] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -177,15 +201,21 @@ export default function ConnectorsPage() {
     requestConnector: () => window.open(CONNECTOR_REQUEST_URL, "_blank", "noopener,noreferrer"),
   };
 
+  const needle = query.trim().toLocaleLowerCase();
   const cards = connections
-    ? inTab(connections, tab, query).map((connection) =>
-        connectorCardView(
-          connection,
-          viewer,
-          catalogueMeta(connection, admin && connection.enabled && people ? (people.get(connection.slug) ?? 0) : null),
-          leaving === connection.slug || turningOn.has(connection.slug),
+    ? [
+        ...custom
+          .filter((c) => `${c.name} ${c.description} ${c.url}`.toLocaleLowerCase().includes(needle))
+          .map(customCard),
+        ...inTab(connections, tab, query).map((connection) =>
+          connectorCardView(
+            connection,
+            viewer,
+            catalogueMeta(connection, admin && connection.enabled && people ? (people.get(connection.slug) ?? 0) : null),
+            leaving === connection.slug || turningOn.has(connection.slug),
+          ),
         ),
-      )
+      ]
     : undefined;
   // From Yours, whether Discover lists anything for the search that Yours
   // does not.
@@ -211,14 +241,20 @@ export default function ConnectorsPage() {
         term="connector"
         description={`The services your agents can reach in ${workspaceName}. Connect your own account, then choose which of your agents may use it.`}
         action={
-          // Turning a service on or off for everyone is in Settings; only the
-          // way there is here, for whoever may.
-          admin && (
-            <Button variant="ghost" size="sm" onClick={() => navigate("/settings/connectors")}>
-              Manage in Settings
-              <ArrowRight className="size-3.5" />
+          <>
+            {/* Turning a service on or off for everyone is in Settings; only
+                the way there is here, for whoever may. */}
+            {admin && (
+              <Button variant="ghost" size="sm" onClick={() => navigate("/settings/connectors")}>
+                Manage in Settings
+                <ArrowRight className="size-3.5" />
+              </Button>
+            )}
+            <Button size="sm" onClick={() => setAddingCustom(true)}>
+              <Plus className="size-3.5" />
+              Add custom connector
             </Button>
-          )
+          </>
         }
       >
         <ConnectorsCatalog
@@ -331,6 +367,18 @@ export default function ConnectorsPage() {
             setNotice(warning);
             setPasteFor(null);
             void load();
+          }}
+        />
+      )}
+      {addingCustom && (
+        <CustomConnectorDialog
+          admin={admin}
+          workspaceName={workspaceName}
+          onClose={() => setAddingCustom(false)}
+          onAdded={(connector) => {
+            setAddingCustom(false);
+            setCustom(listCustomConnectors());
+            setToast(`Added ${connector.name}.`);
           }}
         />
       )}
