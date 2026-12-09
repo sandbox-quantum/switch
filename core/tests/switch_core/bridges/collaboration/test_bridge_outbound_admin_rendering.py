@@ -54,6 +54,7 @@ class _RecordingAdapter:
         self.card_calls: list[tuple[str, UISpec]] = []
         self.settled: list[tuple[str, str]] = []
         self.draws_cards = False
+        self.edits_messages = True
 
     def translate_outbound(self, content: str) -> str:
         escaped = (
@@ -384,19 +385,31 @@ async def test_an_answer_settles_nothing_but_its_own_notice(
 
 
 @pytest.mark.parametrize(
-    ("draws_cards", "posted"),
+    ("draws_cards", "edits", "posted"),
     [
         # Where the notice draws its buttons: no command to type.
-        (True, "⌛ Expired. Nothing changed."),
+        (True, True, "⌛ Expired. Nothing changed."),
         # Where it is text, the message says what to type.
-        (False, "⌛ Expired. Ada can reopen it with `!agent-change builder again`."),
+        (
+            False,
+            True,
+            "⌛ Expired. Ada can reopen it with `!agent-change builder again`.",
+        ),
+        # Where its buttons can't be redrawn (WhatsApp), so the expired notice
+        # never gains Ask again, the message says what to type.
+        (
+            True,
+            False,
+            "⌛ Expired. Ada can reopen it with `!agent-change builder again`.",
+        ),
     ],
 )
 async def test_an_answer_names_no_command_where_the_notice_draws_buttons(
-    draws_cards: bool, posted: str
+    draws_cards: bool, edits: bool, posted: str
 ) -> None:
     adapter = _RecordingAdapter()
     adapter.draws_cards = draws_cards
+    adapter.edits_messages = edits
     notice = SimpleNamespace(
         room_id="room-uuid", body=NOTICE_BODY, content=_notice_content()
     )
@@ -411,3 +424,5 @@ async def test_an_answer_names_no_command_where_the_notice_draws_buttons(
     await core.handle_outbound_message(RoomRef("!r:switch.local"), answer)
 
     assert adapter.admin_calls == [posted]
+    # A notice that can't be redrawn is left as it was posted.
+    assert len(adapter.settled) == (1 if edits else 0)

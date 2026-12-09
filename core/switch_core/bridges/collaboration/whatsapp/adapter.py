@@ -5,10 +5,13 @@ import hashlib
 import hmac
 import json
 import logging
+import math
 import mimetypes
 import re
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Mapping
+from contextvars import ContextVar
+from datetime import UTC, datetime
 from typing import Any, ClassVar, NamedTuple, TypeVar
 from urllib.parse import urlsplit
 
@@ -19,11 +22,13 @@ from switch_core.bridges.collaboration.adapter import (
     ActivityMark,
     ActivityMarkRefused,
     AgentIdentity,
+    CardRejectedError,
     ChannelNotBindable,
     MessagePartlySent,
     PlatformAdapter,
     PrivateNoticeRefused,
     RefusalKind,
+    RequestCard,
     RichContent,
     RichContentFailed,
     RichContentThrottled,
@@ -47,18 +52,33 @@ from switch_core.bridges.collaboration.models import (
     ChannelCreationUnsupported,
     ChannelType,
     CreatedChannel,
+    DirectMessageUnavailable,
+    DirectPrompt,
     FailureReason,
     InboundAgentJoin,
     InboundAppJoin,
     InboundCommand,
+    InboundInteraction,
     InboundMessage,
     InboundUserJoin,
     KnownUserLabel,
     PendingFile,
     PrivateNoticeDelivery,
 )
-from switch_core.bridges.collaboration.session.renderers import Markup
-from switch_core.bridges.collaboration.session.renderers.neutral import turn_status
+from switch_core.bridges.collaboration.session.renderers import (
+    Control,
+    Drawn,
+    Markup,
+    numbered_label,
+    offered_controls,
+    option_press_id,
+    parse_option_press_id,
+    position_action,
+)
+from switch_core.bridges.collaboration.session.renderers.neutral import (
+    render_request,
+    turn_status,
+)
 from switch_core.bridges.collaboration.whatsapp.chunking import (
     MAX_CAPTION,
     MAX_MESSAGE,
@@ -81,10 +101,28 @@ from switch_core.bridges.collaboration.whatsapp.formatting import (
     to_markdown,
     to_whatsapp,
 )
+from switch_core.bridges.collaboration.whatsapp.interactive import (
+    MAX_BODY,
+    MAX_ROWS,
+    Choice,
+    choices_message,
+    link_message,
+    tapped,
+    title_limit,
+)
 from switch_core.outbound import OutboundPolicy
 from switch_core.room_wide_mention import (
     CODE_AND_URLS,
     defuse_mass_mention_words_in_prose,
+)
+from switch_core.ui_spec import (
+    UI_POSITION_PREFIX,
+    UISpec,
+    button_press_id,
+    card_buttons,
+    card_link_buttons,
+    parse_button_press_id,
+    to_text,
 )
 
 logger = logging.getLogger(__name__)
@@ -117,6 +155,19 @@ _NEVER_SENT = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
 #: remembered (`_remember_unrelayed`). Bounded, since a ref nobody asks about
 #: is never taken.
 _REFS_KEPT = 256
+
+# The tap being handled, while it is: a link prompt is answered with a reply
+# in the chat it was tapped in, and `settle_direct_prompt` is given only the
+# prompt's id.
+_PRESS: ContextVar[InboundInteraction | None] = ContextVar(
+    "switch_whatsapp_press", default=None
+)
+# What the button that opens a list says, on a request card and a link prompt.
+_CARD_OPENER = "Choose an answer"
+_PROMPT_OPENER = "Choose your number"
+# Said when WhatsApp Web delivers a tap on one of Switch's buttons with
+# nothing in it, which it is known to do, ahead of what to type instead.
+_EMPTY_TAP = "WhatsApp didn't pass on what you tapped."
 
 # The Cloud API's media limits, by the message type a file is sent as. A type
 # WhatsApp does not play inline is sent as a document, which carries any file.
@@ -350,6 +401,9 @@ class WhatsAppAdapter(PlatformAdapter):
         # notice, the note that a message was cut short), so a late failure
         # of one is logged rather than looked for in a room.
         self._unrelayed_refs: OrderedDict[str, None] = OrderedDict()
+        # What to type or do instead of tapping, by the id of each message
+        # this bridge drew buttons on, for a tap WhatsApp delivers empty.
+        self._tap_hints: OrderedDict[str, str] = OrderedDict()
 
     # ── Declarations ─────────────────────────────────────────────────────────
 
@@ -778,6 +832,12 @@ class WhatsAppAdapter(PlatformAdapter):
         if kind == "request_welcome":
             await self._welcome(sender, sender_name, profile_name)
             return
+        if kind == "interactive" and await self._dispatch_tap(
+            message, sender, sender_name, profile_name
+        ):
+            return
+        if kind == "unsupported" and await self._answer_empty_tap(message, sender):
+            return
         context = message.get("context") or {}
         root_id = context.get("id")
         text = self._text_of(message, kind)
@@ -825,6 +885,85 @@ class WhatsAppAdapter(PlatformAdapter):
                 and _digits(str(context.get("from", ""))) == business_number,
             )
         )
+
+    async def _dispatch_tap(
+        self,
+        message: dict[str, Any],
+        sender: str,
+        sender_name: str,
+        profile_name: str | None,
+    ) -> bool:
+        """Hand a tap on one of this bridge's buttons to the bridge core as a
+        press, as a Telegram button press is handed on, and True; False for a
+        tap on anything else, which is relayed as what it says.
+
+        Who tapped is who WhatsApp says sent the message; the button says only
+        which card and which option, which the core checks against its record.
+        The press names the message the button was on, the one the tap quotes.
+        """
+        choice = tapped(message)
+        action = _press_action(choice.reply_id) if choice is not None else None
+        if action is None:
+            return False
+        wamid = str(message["id"])
+        card_ref = (message.get("context") or {}).get("id")
+        if not isinstance(card_ref, str):
+            logger.warning(
+                "WhatsApp tap %s names no message it was on, so it can't be "
+                "matched to a card",
+                wamid,
+            )
+            await self._reply_quietly(
+                sender,
+                "WhatsApp didn't say which message you tapped, so your answer "
+                "wasn't taken. Please type it instead.",
+                None,
+            )
+            return True
+        if self._on_interaction is None:
+            logger.error(
+                "WhatsApp tap %s arrived before the bridge started; it is not "
+                "answered.",
+                wamid,
+            )
+            return True
+        action_id, value = action
+        interaction = InboundInteraction(
+            channel_id=sender,
+            sender_id=sender,
+            sender_name=sender_name,
+            sender_display_name=profile_name or sender_name,
+            action_id=action_id,
+            value=value,
+            message_ref=card_ref,
+            thread_ref=card_ref,
+            interaction_id=wamid,
+        )
+        held = _PRESS.set(interaction)
+        try:
+            await self._on_interaction(interaction)
+        finally:
+            _PRESS.reset(held)
+        await self._mark_read(wamid, typing=False)
+        return True
+
+    async def _answer_empty_tap(self, message: dict[str, Any], sender: str) -> bool:
+        """WhatsApp Web can deliver a tap on a button as an unsupported
+        message with nothing in it. When it quotes a message this bridge drew
+        buttons on, tell the person what to do instead, and True; otherwise
+        False, and it is relayed as any unsupported message is."""
+        card_ref = (message.get("context") or {}).get("id")
+        hint = self._tap_hints.get(card_ref) if isinstance(card_ref, str) else None
+        if hint is None:
+            return False
+        logger.warning(
+            "WhatsApp delivered tap %s on %s with nothing in it; telling the "
+            "person what to type instead",
+            message.get("id"),
+            card_ref,
+        )
+        await self._reply_quietly(sender, f"{_EMPTY_TAP} {hint}", card_ref)
+        return True
 
     async def _welcome(
         self, sender: str, sender_name: str, profile_name: str | None
@@ -1109,6 +1248,33 @@ class WhatsAppAdapter(PlatformAdapter):
         self._unrelayed_refs.move_to_end(message_ref)
         while len(self._unrelayed_refs) > _REFS_KEPT:
             self._unrelayed_refs.popitem(last=False)
+
+    def _remember_hint(self, message_ref: str, hint: str) -> None:
+        self._tap_hints[message_ref] = hint
+        self._tap_hints.move_to_end(message_ref)
+        while len(self._tap_hints) > _REFS_KEPT:
+            self._tap_hints.popitem(last=False)
+
+    async def _reply_quietly(
+        self, channel_id: str, text: str, quoting: str | None
+    ) -> None:
+        """Send `text`, already in WhatsApp's markup, as Switch, quoting
+        `quoting`. A failure is logged, not raised: this answers something
+        the person did, which has been dealt with either way."""
+        try:
+            await self._send_text(channel_id, text, quoting, relayed=False)
+        except (
+            WhatsAppRefused,
+            WhatsAppStillBusy,
+            MessagePartlySent,
+            httpx.HTTPError,
+        ) as exc:
+            logger.warning(
+                "Could not reply in WhatsApp chat %s: %s. The reply was: %s",
+                channel_id,
+                exc,
+                text,
+            )
 
     async def _send(
         self,
@@ -1470,48 +1636,438 @@ class WhatsAppAdapter(PlatformAdapter):
     ) -> str:
         """Post a request card or an attention message.
 
+        A card that can be answered with one tap gets a button for each
+        option (`_post_card`); any other goes as text, answered by typing.
         A refusal is `RichContentFailed`, a throttle or outage outlasting
         `_SEND_WAIT` is `RichContentThrottled`, and a request whose answer
         never came is raised as itself, so the card is never posted twice.
         A turn's own message is never asked for: it would be redrawn as the
         turn moves, and nothing sent on WhatsApp can be (`edits_messages`).
         Its working state is the reaction and typing indicator on the asking
-        message (`mark_activity`)."""
+        message (`mark_activity`).
+
+        No room message stands for a card, so a later failure of one is
+        logged rather than looked for in a room."""
         if isinstance(content, TurnActivity) and not content.status_only:
             raise ValueError(
                 f"WhatsApp draws no message for turn {content.turn.turn_id}: it "
                 "cannot edit one as the turn moves (edits_messages is False)"
             )
-        text = self.rich_fallback_text(content)
         agent = await self.agent_rendering(agent_name)
+        if isinstance(content, RequestCard) and self._on_interaction is not None:
+            controls = offered_controls(content.request)
+            if 0 < len(controls) <= MAX_ROWS:
+                posted = await self._post_card(
+                    channel_id,
+                    agent_name,
+                    agent.body_label,
+                    content,
+                    controls,
+                    thread_root_id,
+                )
+                if posted is not None:
+                    return posted
+        text = self.rich_fallback_text(content)
+        return await self._post_rich_text(
+            channel_id,
+            _attribute(agent_name, agent.body_label, text),
+            thread_root_id,
+            fallback=text,
+        )
+
+    async def _post_rich_text(
+        self,
+        channel_id: str,
+        body: str,
+        thread_root_id: str | None,
+        *,
+        fallback: str,
+    ) -> str:
+        """Send a publication's text, failing as `post_rich` says; `fallback`
+        is the text a failure carries."""
         try:
             return await self._send_text(
-                channel_id,
-                _attribute(agent_name, agent.body_label, text),
-                thread_root_id,
-                relayed=True,
+                channel_id, body, thread_root_id, relayed=False
             )
         except MessagePartlySent as partial:
             # Settled, not failed: a failure is posted again, and the parts
             # already in the chat would show twice.
             logger.error(
-                "Card for %s in WhatsApp chat %s sent in part: %s",
-                agent_name,
-                channel_id,
-                partial,
+                "A card in WhatsApp chat %s was sent in part: %s", channel_id, partial
             )
             return partial.first_ref
         except WhatsAppRefused as refused:
             raise RichContentFailed(
                 f"WhatsApp refused the message in chat {channel_id}: {refused}",
-                text=text,
+                text=fallback,
             ) from refused
         except WhatsAppStillBusy as busy:
             # A lost answer (a transport error) is left to raise as itself:
             # the card may be in the chat, and failing it would post it again.
             raise RichContentThrottled(
-                retry_after=busy.retry_after, text=text
+                retry_after=busy.retry_after, text=fallback
             ) from busy
+
+    async def _post_card(
+        self,
+        channel_id: str,
+        agent_name: str,
+        label: str,
+        card: RequestCard,
+        controls: list[Control],
+        thread_root_id: str | None,
+    ) -> str | None:
+        """Post a request card with a button for each of its options: reply
+        buttons for up to three, a list for up to ten, each numbered as the
+        body numbers them, so typing the number still answers it. None where
+        it is to go as text instead: a drawing that can't be answered where
+        it shows, or buttons WhatsApp refused before anything was sent.
+
+        A tap names the message its button was on, and the core matches that
+        against the card's post, so the message with the buttons is the one
+        returned. WhatsApp takes at most `MAX_BODY` characters above buttons:
+        a longer card goes out as text first, every option numbered in it,
+        and the buttons follow under a line naming the card. Should they then
+        fail, the text is the card, answered by typing."""
+        limit = title_limit(len(controls)) - len(f"{len(controls)}. ")
+        token, handle = card.reference.token, card.reference.handle
+        choices = [
+            Choice(option_press_id(token, c.position), numbered_label(c, limit))
+            for c in controls
+        ]
+        markup = self.rich_markup()
+        hint = (
+            f"Type {markup.code(handle)} and the option's number instead, e.g. "
+            f"{markup.code(f'{handle} 1')}."
+        )
+        drawn = self._draw_card(card, agent_name, label, label_limit=limit)
+        if not drawn.answerable:
+            return None
+        if len(drawn.text) <= MAX_BODY:
+            try:
+                return await self._send_choices(
+                    channel_id,
+                    drawn.text,
+                    choices,
+                    thread_root_id,
+                    opener=_CARD_OPENER,
+                    hint=hint,
+                )
+            except WhatsAppRefused as refused:
+                if not refused.channel_reachable:
+                    raise RichContentFailed(
+                        f"WhatsApp refused card {handle} in chat {channel_id}: "
+                        f"{refused}",
+                        text=self.rich_fallback_text(card),
+                    ) from refused
+                logger.warning(
+                    "WhatsApp refused the buttons on card %s in chat %s, so it "
+                    "goes as text: %s",
+                    handle,
+                    channel_id,
+                    refused,
+                )
+                return None
+            except WhatsAppStillBusy as busy:
+                raise RichContentThrottled(
+                    retry_after=busy.retry_after, text=self.rich_fallback_text(card)
+                ) from busy
+        whole = self._draw_card(card, agent_name, label, label_limit=None)
+        if not whole.answerable:
+            return None
+        first = await self._post_rich_text(
+            channel_id,
+            whole.text,
+            thread_root_id,
+            fallback=self.rich_fallback_text(card),
+        )
+        try:
+            return await self._send_choices(
+                channel_id,
+                f"Answer {markup.code(handle)}:",
+                choices,
+                None,
+                opener=_CARD_OPENER,
+                hint=hint,
+            )
+        except (WhatsAppRefused, WhatsAppStillBusy, httpx.TransportError) as exc:
+            logger.error(
+                "The buttons for card %s didn't reach WhatsApp chat %s, so it is "
+                "answered by typing: %s",
+                handle,
+                channel_id,
+                exc,
+            )
+            return first
+
+    def _draw_card(
+        self,
+        card: RequestCard,
+        agent_name: str,
+        label: str,
+        *,
+        label_limit: int | None,
+    ) -> Drawn:
+        """The card under its agent's name, in one message's worth. An option
+        a button shows whole (its label within `label_limit`) is left to the
+        button; None draws every option in the text."""
+        name = _attribute(agent_name, label, "")
+        drawn = render_request(
+            card.request,
+            card.reference,
+            escape=self._rich_escape,
+            limit=max(1, MAX_MESSAGE - len(name) - 2),
+            markup=self.rich_markup(),
+            responder=None,
+            unavailable_reason=card.unavailable_reason,
+            control_label_limit=label_limit,
+            tick_menu=False,
+        )
+        return Drawn(
+            text=_attribute(agent_name, label, drawn.text),
+            answerable=drawn.answerable,
+        )
+
+    async def _send_choices(
+        self,
+        channel_id: str,
+        body: str,
+        choices: list[Choice],
+        thread_root_id: str | None,
+        *,
+        opener: str,
+        hint: str,
+    ) -> str:
+        """Send `body` with `choices` to tap (`choices_message`), and keep
+        `hint`, what to do instead, for a tap on them that arrives empty."""
+        ref = await self._send(
+            channel_id,
+            choices_message(body, choices, opener=opener),
+            thread_root_id,
+        )
+        self._remember_unrelayed(ref)
+        self._remember_hint(ref, hint)
+        return ref
+
+    async def send_ui_message(
+        self,
+        channel_id: str,
+        sender_name: str,
+        spec: UISpec,
+        fallback_text: str,
+        thread_root_id: str | None,
+        *,
+        room_wide_mention: bool,
+    ) -> str | None:
+        """The card as text with its controls under it: a reply button for
+        each of up to three buttons, a list for up to ten, or a link button
+        where its one control is a link. Any other links are written into the
+        text. A tap names its button by position on the card
+        (`card_buttons`), as on Telegram, and the core reads the button off
+        the card.
+
+        WhatsApp takes at most `MAX_BODY` characters above controls. A longer
+        card goes as text, and its controls follow in a message of their own,
+        which is the card's post, since a tap names the message it was on;
+        the text is kept as its further parts. If they then fail, the text is
+        what reached WhatsApp (`MessagePartlySent`). More than ten buttons,
+        or a card WhatsApp refuses before anything is sent, is
+        `CardRejectedError`, so the core sends `fallback_text`."""
+        buttons = card_buttons(spec)
+        links = card_link_buttons(spec)
+        if len(buttons) > MAX_ROWS:
+            raise CardRejectedError(
+                f"The card has {len(buttons)} buttons, and WhatsApp draws at most "
+                f"{MAX_ROWS} on a message"
+            )
+        link = links[0] if not buttons and len(links) == 1 else None
+        written = [f"[{b.label}]({b.url})" for b in links if b is not link]
+        agent = await self.agent_rendering(sender_name)
+        card = "\n".join([to_text(spec, with_buttons=False), *written])
+        text = _attribute(
+            sender_name,
+            agent.body_label,
+            self.defuse_mass_mentions(self.translate_outbound(card)),
+        )
+        if not buttons and link is None:
+            return await self._send_text(channel_id, text, thread_root_id, relayed=True)
+
+        def controls(body: str) -> dict[str, Any]:
+            if link is not None:
+                return link_message(body, link.label, link.url)
+            return choices_message(
+                body,
+                [
+                    Choice(f"{UI_POSITION_PREFIX}{position}", button.label)
+                    for position, button in enumerate(buttons, start=1)
+                ],
+                opener="Choose an option",
+            )
+
+        if len(text) <= MAX_BODY:
+            try:
+                ref = await self._send(channel_id, controls(text), thread_root_id)
+            except (WhatsAppRefused, ValueError) as refused:
+                raise CardRejectedError(str(refused)) from refused
+        else:
+            first = await self._send_text(
+                channel_id, text, thread_root_id, relayed=True
+            )
+            try:
+                ref = await self._send(channel_id, controls("Choose an option:"), None)
+            except (WhatsAppRefused, WhatsAppStillBusy, httpx.TransportError) as exc:
+                sent = 1 + len(self._further_refs.get(first, []))
+                logger.error(
+                    "The buttons of a card didn't reach WhatsApp chat %s after "
+                    "its text: %s",
+                    channel_id,
+                    exc,
+                )
+                await self._note_truncation(channel_id, sent, sent + 1)
+                raise MessagePartlySent(
+                    platform="WhatsApp",
+                    first_ref=first,
+                    delivered=sent,
+                    total=sent + 1,
+                ) from exc
+            self._keep_further_refs(ref, [first, *self._further_refs.pop(first, [])])
+        if buttons:
+            self._remember_hint(
+                ref, "Reply to the card with what you'd have tapped instead."
+            )
+        return ref
+
+    async def settle_card_press(
+        self,
+        interaction: InboundInteraction,
+        label: str,
+        *,
+        author: str,
+        spec: UISpec,
+        body: str,
+    ) -> None:
+        """Reply to the card with what was chosen. WhatsApp can't take its
+        buttons off, so the reply is what says the card was answered."""
+        bold = self.rich_markup().bold(self._rich_escape(label))
+        await self._reply_quietly(
+            interaction.channel_id, f"✅ You chose {bold}", interaction.message_ref
+        )
+
+    def draws_admin_cards(self) -> bool:
+        return True
+
+    async def admin_card(
+        self,
+        channel_id: str,
+        content: str,
+        spec: UISpec,
+        thread_root_id: str | None,
+        *,
+        fallback: str,
+        expires_at: datetime | None,
+    ) -> str | None:
+        """The notice with its buttons (Approve and Drop) under it. Each
+        carries its whole action and value, which is how the core matches a
+        press on a notice. WhatsApp can't take them off or count down to the
+        expiry, so the notice says how long they last from now, and the
+        message the core posts once it is answered says what happened.
+        Where they don't fit, or WhatsApp refuses them, it is `fallback`,
+        which says what to type."""
+        body = self.translate_outbound(content) + _expiry(expires_at)
+        choices = [Choice(button_press_id(b), b.label) for b in card_buttons(spec)]
+        try:
+            payload = choices_message(body, choices, opener="Choose an answer")
+        except ValueError as unfit:
+            logger.warning(
+                "The buttons on a notice in WhatsApp chat %s don't fit a "
+                "message (%s); sending what to type instead",
+                channel_id,
+                unfit,
+            )
+            return await self.admin_message(channel_id, fallback, thread_root_id)
+        try:
+            ref = await self._send(channel_id, payload, thread_root_id)
+        except WhatsAppRefused as refused:
+            if not refused.channel_reachable:
+                raise
+            logger.warning(
+                "WhatsApp refused the buttons on a notice in chat %s (%s); "
+                "sending what to type instead",
+                channel_id,
+                refused,
+            )
+            return await self.admin_message(channel_id, fallback, thread_root_id)
+        self._remember_hint(ref, self.translate_outbound(fallback))
+        return ref
+
+    def direct_prompt_unavailable(self) -> str | None:
+        return None
+
+    async def send_direct_prompt(
+        self, external_user_id: str, prompt: DirectPrompt
+    ) -> str:
+        """A list in the person's chat with the business number: the numbers
+        to tap, then the one that declines. A list because a prompt offers
+        four choices and WhatsApp draws at most three buttons.
+
+        WhatsApp lets the number write to someone only within 24 hours of
+        their last message to it; its refusal, and any other, is
+        `DirectMessageUnavailable`, so the person is shown the code."""
+        choices = [
+            Choice(option_press_id(prompt.token, position), label)
+            for position, label in enumerate(prompt.labels, start=1)
+        ]
+        try:
+            return await self._send_choices(
+                external_user_id,
+                self.translate_outbound(prompt.text),
+                choices,
+                None,
+                opener=_PROMPT_OPENER,
+                hint="Send the code Switch showed you instead.",
+            )
+        except WhatsAppRefused as refused:
+            raise DirectMessageUnavailable(
+                f"Switch couldn't message that WhatsApp account: {refused.reason} "
+                "Use the code instead."
+            ) from refused
+
+    def direct_prompt_link(self, message_ref: str) -> str | None:
+        """The chat with the business number, once a webhook has named it.
+        WhatsApp has no link to one message."""
+        if self._business_number is None:
+            return None
+        return f"https://wa.me/{self._business_number}"
+
+    async def settle_direct_prompt(self, message_ref: str, text: str) -> None:
+        """Reply to the prompt with what became of it, since WhatsApp can't
+        take its list away. Asked only while the tap on it is handled, which
+        says the chat to reply in."""
+        press = _PRESS.get()
+        if press is None or press.message_ref != message_ref:
+            logger.warning(
+                "Cannot reply to WhatsApp prompt %s: it was not answered by a "
+                "tap here. It was answered: %s",
+                message_ref,
+                text,
+            )
+            return
+        await self._reply_quietly(
+            press.channel_id, self.translate_outbound(text), message_ref
+        )
+
+    async def tell_actor(
+        self,
+        channel_id: str,
+        actor_ref: str,
+        actor_name: str,
+        thread_ref: str | None,
+        text: str,
+    ) -> None:
+        """Reply in the person's chat, quoting the card they answered. Every
+        chat here is one person and the business number, so the notice is
+        theirs alone already and needs no name on it."""
+        await self._reply_quietly(channel_id, self._rich_escape(text), thread_ref)
 
     async def update_rich(
         self,
@@ -1651,6 +2207,32 @@ def _attribute(sender_name: str, label: str, content: str) -> str:
     if not content:
         return name
     return f"{name}\n{content}" if "\n" in content else f"{name}: {content}"
+
+
+def _press_action(reply_id: str) -> tuple[str, str] | None:
+    """The Switch action a tap carries and what it names, or None if the
+    button was not one of this bridge's: an agent card's button by its
+    position on the card, a notice's button by its action and value, or a
+    request card's option or a link prompt's number by its token and
+    position, which the core tells apart by the token."""
+    if reply_id.startswith(UI_POSITION_PREFIX):
+        return reply_id, ""
+    button = parse_button_press_id(reply_id)
+    if button is not None:
+        return button
+    option = parse_option_press_id(reply_id)
+    if option is None:
+        return None
+    token, position = option
+    return position_action(position), token
+
+
+def _expiry(expires_at: datetime | None) -> str:
+    """How long a notice's buttons last, counted from now, as it is sent."""
+    if expires_at is None:
+        return ""
+    minutes = max(1, math.ceil((expires_at - datetime.now(UTC)).total_seconds() / 60))
+    return f" · expires in {minutes} minute{'' if minutes == 1 else 's'}"
 
 
 def _text(body: str) -> dict[str, Any]:

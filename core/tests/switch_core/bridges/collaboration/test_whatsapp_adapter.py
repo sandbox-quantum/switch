@@ -162,8 +162,8 @@ class FakeGraph:
         ]
 
 
-@pytest.fixture
-def graph(monkeypatch: pytest.MonkeyPatch) -> FakeGraph:
+def mock_graph(monkeypatch: pytest.MonkeyPatch) -> FakeGraph:
+    """A `FakeGraph` every HTTP client made from now on talks to."""
     fake = FakeGraph()
     real_client = httpx.AsyncClient
 
@@ -175,11 +175,21 @@ def graph(monkeypatch: pytest.MonkeyPatch) -> FakeGraph:
     return fake
 
 
-@pytest.fixture
-async def adapter(graph: FakeGraph) -> Any:
+def new_adapter() -> WhatsAppAdapter:
     adapter = WhatsAppAdapter(config=WhatsAppConnectionConfig.model_validate(CONFIG))
     every_sender_an_agent(adapter)
     adapter.set_webhook_url("https://switch.example/messaging/bridges/b-1/events")
+    return adapter
+
+
+@pytest.fixture
+def graph(monkeypatch: pytest.MonkeyPatch) -> FakeGraph:
+    return mock_graph(monkeypatch)
+
+
+@pytest.fixture
+async def adapter(graph: FakeGraph) -> Any:
+    adapter = new_adapter()
     yield adapter
     await adapter.stop()
 
@@ -196,8 +206,8 @@ class Heard:
         self.commands.append(command)
 
 
-@pytest.fixture
-async def heard(adapter: WhatsAppAdapter) -> Heard:
+async def listening(adapter: WhatsAppAdapter) -> Heard:
+    """Start `adapter`, hearing its messages and commands."""
     heard = Heard()
 
     async def ignore(_: Any) -> None:
@@ -205,6 +215,11 @@ async def heard(adapter: WhatsAppAdapter) -> Heard:
 
     await adapter.start(heard.message, heard.command, ignore, ignore, ignore)
     return heard
+
+
+@pytest.fixture
+async def heard(adapter: WhatsAppAdapter) -> Heard:
+    return await listening(adapter)
 
 
 def envelope(value: dict[str, Any]) -> dict[str, Any]:

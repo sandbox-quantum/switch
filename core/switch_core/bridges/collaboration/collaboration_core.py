@@ -5836,7 +5836,11 @@ class CollaborationCore:
                 cut_short=cut_short,
             )
         settled = event_content.get(AGENT_CHANGE_SETTLED_KEY)
-        if admin_marker is not None and isinstance(settled, dict):
+        if (
+            admin_marker is not None
+            and isinstance(settled, dict)
+            and self._adapter.edits_messages
+        ):
             await self._settle_agent_change_notice(channel_id, settled)
 
     async def _settle_agent_change_notice(
@@ -5953,6 +5957,7 @@ class CollaborationCore:
                 and isinstance(settled, dict)
                 and isinstance(settled.get("brief"), str)
                 and self._adapter.draws_admin_cards()
+                and self._adapter.edits_messages
             ):
                 # shortcut: a notice that fell back to text here (too long, or
                 # its buttons refused) also gets the brief, which names no

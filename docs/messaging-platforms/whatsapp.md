@@ -133,9 +133,15 @@ switch-buddy, and the room appears in Switch.
   picks it up, so a stranger's message never is.
 - **Approvals and questions get buttons.** An approval or a question is posted
   with tap buttons for up to three answers, or a pick list for up to ten.
-  Typing the card's handle and the answer (`A1 approve`) works too. An agent's
-  card shows up to three buttons as tap buttons, more as a pick list of up to
-  ten, a single link as a link button, and the rest of the card as text.
+  Typing the card's handle and the option's number (`A1 1`) works too, and is
+  the only way for a question that takes several answers or has more than ten.
+  WhatsApp shows at most 1,024 characters above buttons, so a longer card is
+  posted as text and its buttons follow in a short message of their own. An
+  agent's card shows up to three buttons as tap buttons, more as a pick list
+  of up to ten, a single link as a link button, and the rest of the card as
+  text; a tap on one gets a reply saying what was chosen. A request to change
+  an agent gets **Approve** and **Drop** buttons. WhatsApp Web sometimes
+  delivers a tap with nothing in it; Switch then replies with what to type.
 - **Outcomes are new messages.** WhatsApp can't update a sent card, so when a
   card's state changes Switch posts a short message instead, such as
   "Approved by Ada · Allow · request A1". An answer that comes in after the
