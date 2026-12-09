@@ -6,7 +6,14 @@ import type { AcpAdapterOptions, AcpLaunch, AcpLaunchInput, AcpProviderHooks } f
 import type { AcpToolCall } from '../acp/protocol';
 import type { McpServerSpec } from '../adapter';
 import { execProvider } from '../provider-process';
-import { readiness, signInWith, type ProviderReadiness } from '../readiness';
+import {
+  commandOutputs,
+  lastLine,
+  readiness,
+  signInWith,
+  type ProviderReadiness,
+  type SignInCheckInput,
+} from '../readiness';
 
 const CLINE_LOGIN = 'cline auth';
 
@@ -38,29 +45,150 @@ interface SavedSettings {
 
 const present = (value: unknown) => typeof value === 'string' && value.trim() !== '';
 
+/**
+ * The provider of the sign-in Cline's ACP mode restores from `providers.json`
+ * (`text`), or null when it holds none. Throws when the file is not JSON.
+ */
+export function clineAcpSignIn(text: string): (typeof ACP_SIGN_INS)[number] | null {
+  const providers =
+    (JSON.parse(text) as { providers?: Record<string, { settings?: SavedSettings } | undefined> })
+      .providers ?? {};
+  return (
+    ACP_SIGN_INS.find(([id]) => {
+      const settings = providers[id]?.settings;
+      return (
+        settings !== undefined &&
+        (present(settings.auth?.accessToken) ||
+          present(settings.apiKey) ||
+          present(settings.auth?.apiKey))
+      );
+    }) ?? null
+  );
+}
+
 /** The sign-in Cline's `providers.json` holds; `text` is undefined when there is no such file. */
 export function parseClineSignIn(text: string | undefined, path: string): ProviderReadiness {
   if (text === undefined) return readiness('unauthenticated', signInWith(CLINE_LOGIN));
-  let providers: Record<string, { settings?: SavedSettings } | undefined>;
+  let signIn: (typeof ACP_SIGN_INS)[number] | null;
   try {
-    providers = (JSON.parse(text) as { providers?: typeof providers }).providers ?? {};
+    signIn = clineAcpSignIn(text);
   } catch (error) {
     return readiness(
       'unknown',
       `Could not read Cline's saved sign-in at ${path}: ${String(error)}`
     );
   }
-  for (const [id, name] of ACP_SIGN_INS) {
-    const settings = providers[id]?.settings;
-    if (
-      settings &&
-      (present(settings.auth?.accessToken) ||
-        present(settings.apiKey) ||
-        present(settings.auth?.apiKey))
-    )
-      return readiness('authenticated', `Signed in to Cline with ${name}.`);
+  return signIn
+    ? readiness('authenticated', `Signed in to Cline with ${signIn[1]}.`)
+    : readiness('unauthenticated', signInWith(CLINE_LOGIN));
+}
+
+/**
+ * The provider Cline's ACP mode runs on with `CLINE_API_KEY` set: the one
+ * `CLINE_PROVIDER` names (Bedrock, say, signing in with the AWS credentials
+ * it is passed, the key then only a placeholder), else Cline's own.
+ */
+export function clineEnvProvider(env: Record<string, string>): string {
+  return env.CLINE_PROVIDER?.trim() || 'cline';
+}
+
+const CLINE_TEST_PROMPT = 'Reply with the word OK and nothing else.';
+const CLINE_TEST_PROMPT_TIMEOUT_S = 40;
+
+/**
+ * Reads what `cline --json <prompt>` printed: one JSON event per line, ending
+ * in a `run_result`. A refusal of the sign-in is an `error` event of class
+ * `auth`; any other failure is not taken for a sign-out.
+ */
+export function parseClineTestReply(stdout: string, stderr: string): ProviderReadiness {
+  const events = stdout.split('\n').flatMap((line): Record<string, unknown>[] => {
+    if (!line.trim().startsWith('{')) return [];
+    try {
+      return [JSON.parse(line) as Record<string, unknown>];
+    } catch {
+      return [];
+    }
+  });
+  const refused = events
+    .map((event) => event.event as { type?: unknown; errorClass?: unknown; error?: unknown })
+    .find((event) => event?.type === 'error' && event.errorClass === 'auth');
+  if (refused) {
+    const said = String((refused.error as { message?: unknown } | undefined)?.message ?? '');
+    return readiness(
+      'unauthenticated',
+      `Cline could not answer a test prompt: ${said.replace(/\s*\(Request ID: [^)]*\)/, '').slice(0, 300)}`
+    );
   }
-  return readiness('unauthenticated', signInWith(CLINE_LOGIN));
+  const result = events.find((event) => event.type === 'run_result');
+  if (result?.finishReason === 'completed')
+    return readiness('authenticated', 'Signed in, and answered a test prompt.');
+  const said = typeof result?.text === 'string' ? result.text : lastLine(stderr);
+  if (!result)
+    return readiness(
+      'unknown',
+      `Cline did not answer the test prompt as this check expects${said ? ` ("${said.slice(0, 200)}")` : ''}. It may be a version this check does not know.`
+    );
+  return readiness(
+    'unknown',
+    `Cline could not answer a test prompt${said ? ` ("${said.slice(0, 200)}")` : ''}.`
+  );
+}
+
+/**
+ * Sends Cline one short prompt with the sign-in its ACP mode would use, in
+ * act mode with nothing approved by itself, and reads whether it answered.
+ * It runs in this process rather than through Cline's background hub, which
+ * would outlive it, and with no update. It costs a request, so it is for a
+ * login given or rechecked, never a periodic check.
+ */
+export async function verifyClineSignIn(
+  input: SignInCheckInput
+): Promise<ProviderReadiness | null> {
+  let provider: string | null = input.env.CLINE_API_KEY?.trim()
+    ? clineEnvProvider(input.env)
+    : null;
+  if (!provider) {
+    const text = await readFile(clineProviderSettingsPath(input.env), 'utf8').catch(() => null);
+    provider = text === null ? null : (clineAcpSignIn(text)?.[0] ?? null);
+  }
+  // Nothing ACP would sign in with: the check already said so.
+  if (!provider) return null;
+  const dir = await mkdtemp(join(tmpdir(), 'cline-test-prompt-'));
+  try {
+    let stdout: string;
+    let stderr: string;
+    try {
+      ({ stdout, stderr } = await execProvider(
+        input.binaryPath,
+        [
+          '--json',
+          '--auto-approve',
+          'false',
+          '--timeout',
+          String(CLINE_TEST_PROMPT_TIMEOUT_S),
+          '--provider',
+          provider,
+          ...(input.env.CLINE_API_KEY?.trim() && input.env.CLINE_MODEL?.trim()
+            ? ['--model', input.env.CLINE_MODEL.trim()]
+            : []),
+          '--cwd',
+          dir,
+          CLINE_TEST_PROMPT,
+        ],
+        {
+          cwd: dir,
+          env: { ...input.env, CLINE_SESSION_BACKEND_MODE: 'local', CLINE_NO_AUTO_UPDATE: '1' },
+          timeout: (CLINE_TEST_PROMPT_TIMEOUT_S + 5) * 1000,
+          maxBuffer: 4 * 1024 * 1024,
+        }
+      ));
+    } catch (error) {
+      ({ stdout, stderr } = commandOutputs(error));
+    }
+    return parseClineTestReply(stdout, stderr);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 }
 
 /**
@@ -179,6 +307,7 @@ export const clineAcp: AcpProviderHooks = {
   launch: clineLaunch,
   mcpServersAtLaunch: true,
   loginCommand: CLINE_LOGIN,
+  terminalLogin: true,
   selfUpdateOffEnv: { CLINE_NO_AUTO_UPDATE: '1' },
   // With `CLINE_API_KEY` set, `CLINE_PROVIDER` and `CLINE_MODEL` pick the
   // provider and default model Cline's ACP mode uses (Bedrock, say, which
@@ -196,7 +325,12 @@ export const clineAcp: AcpProviderHooks = {
   // `authenticate` would start a browser sign-in when none is saved.
   checkSignIn: async ({ env }) => {
     if (env.CLINE_API_KEY?.trim())
-      return readiness('authenticated', 'Signs in with the Cline API key it was given.');
+      return readiness(
+        'authenticated',
+        clineEnvProvider(env) === 'cline'
+          ? 'Signs in with the Cline API key it was given.'
+          : `Runs on ${clineEnvProvider(env)} (CLINE_PROVIDER), with that provider's own key or credentials; Recheck tries them with one request.`
+      );
     const path = clineProviderSettingsPath(env);
     let text: string | undefined;
     try {
@@ -206,6 +340,9 @@ export const clineAcp: AcpProviderHooks = {
     }
     return parseClineSignIn(text, path);
   },
+  // A key or saved sign-in is taken as given: a login given or rechecked is
+  // tried with a prompt.
+  verifySignIn: verifyClineSignIn,
   // No `authMethodId`: a saved sign-in is restored by Cline itself when a
   // session starts, and without one `authenticate` would open a browser that
   // a host cannot finish. A signed-out Cline fails the session start instead.

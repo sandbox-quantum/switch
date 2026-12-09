@@ -467,12 +467,18 @@ Together they select the session's runtime mode (`runtimeModeFor` in
 `@switch-console/agent-providers`): `full-access` with bypass on, `auto` with
 only auto mode on, `approval-required` with both off. New agents start with auto
 mode on and bypass off, on this computer, on SSH hosts and as managed agents,
-except OpenCode agents, which start with both off (`newAgentAutoMode` on the
-provider's runtime in `@switch-console/agent-providers`, read through
-`newAgentPermissions`). OpenCode has no automatic review: in auto mode the
-adapter answers every permission ask itself, as OpenCode's own `--auto` does,
-so no one sees a command before it runs. Its owner can still turn auto mode
-on, and the switch says what that means.
+except OpenCode, Factory Droid and GitHub Copilot agents, which start with
+both off (`newAgentAutoMode` on the provider's runtime in
+`@switch-console/agent-providers`, read through `newAgentPermissions`). In
+auto mode the OpenCode adapter answers every permission ask itself, as
+OpenCode's own `--auto` does, and Droid runs edits, installs, builds and git
+pushes at its medium autonomy level, so no one sees those commands before they
+run; Copilot runs on its Assisted review, which weighs what the prompt asked
+and can let a risky command through. Their owners can still turn auto mode on,
+and the switch says what that means. Pi, Kiro, Cline, DeepSeek Harness and
+Hermes have no review for auto mode to turn on (`supportsAutoMode` false), so auto mode is
+not offered and their agents start with both off; Cursor, which has no auto
+mode either, starts with bypass on (`newAgentAutoApprove`).
 Agents that existed before auto mode keep the behaviour they had: auto mode
 reads as off for them until someone turns it on.
 

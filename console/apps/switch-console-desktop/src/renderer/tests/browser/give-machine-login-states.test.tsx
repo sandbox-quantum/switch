@@ -53,6 +53,7 @@ async function render(props: Partial<React.ComponentProps<typeof GiveMachineLogi
           providerName="OpenCode"
           account="ChatGPT"
           kinds={[{ value: 'api-key', label: 'OpenCode Go API key' }]}
+          modelKey={null}
           thisComputer={false}
           browser={null}
           browserNote={null}

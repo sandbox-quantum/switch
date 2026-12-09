@@ -12,7 +12,8 @@ connection to Switch, so you never talk to the Switch server directly. If the
 Switch tools are missing entirely, say so rather than guessing.
 
 Hosts show the tools under the server's name rather than bare: Claude Code as
-`mcp__switch__<tool>` (as do DeepSeek Harness, Pi and Qwen Code), Codex and
+`mcp__switch__<tool>` (as do DeepSeek Harness, Pi and Qwen Code; Hermes as
+`mcp__editor_switch_<tag>__<tool>`), Codex and
 OpenCode under the `switch` server. Antigravity and Junie show them as
 `mcp_switch_<tool>`; call them directly. Other hosts join the server's name to
 the tool's in their own way; the part after the server's name is the tool's
@@ -1289,16 +1290,17 @@ does not manage agents, so say so rather than looking for another way.
   machines: `name`, `description`, `machine` (its id, or its exact name),
   `provider` (`claude`, `codex`, `opencode`, `antigravity`, `cursor`, and,
   on a server that turns on its experimental providers, `deepseek-harness`,
-  `pi`, `copilot`, `kiro`, `mistral-vibe`, `goose`, `qwen`, `droid`, `cline`
-  and `junie`; a server that does not refuses them, naming the feature flag
+  `pi`, `copilot`, `kiro`, `mistral-vibe`, `goose`, `qwen`, `droid`, `cline`,
+  `junie` and `hermes`; a server that does not refuses them, naming the feature flag
   they need, `additional_agent_providers`), and
   optionally `model`, `advanced_config` (e.g. `{"effort": "high"}`; keys from
   `get_advanced_config`), `instructions`, `directory`, `auto_mode` (the
   provider's automatic review runs safe actions and asks before risky ones; on
-  by default where the provider supports automatic review, except for
-  `opencode`, whose auto mode has no review and runs every command without
-  asking, so it defaults off and the agent asks before each action; turn it on
-  for OpenCode only when the person asks for that), `auto_approve` (bypass:
+  by default where the provider has such a review, except for `opencode`,
+  `droid` and `copilot`, whose auto modes can run risky commands without
+  asking, so they default off and the agent asks before each action; turn it
+  on for them only when the person asks for that; `pi`, `kiro`, `cline`,
+  `deepseek-harness` and `hermes` have no auto mode and default off), `auto_approve` (bypass:
   skips every permission check and overrides `auto_mode`). New Cursor agents
   default to bypass on and auto mode off because Cursor's ACP interface has no
   automatic review; disclose that in the proposal. Respect an explicit request

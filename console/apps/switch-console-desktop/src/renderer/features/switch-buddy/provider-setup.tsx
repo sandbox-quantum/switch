@@ -4,6 +4,9 @@ import { Spinner } from '@switch-console/chat-ui/primitives/spinner';
 import { TermInfo } from '@switch-console/chat-ui/primitives/term-info';
 import { CircleAlert } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
+import { offersKeyForm } from '@renderer/features/machines/this-computer-key-form';
+import { requireProvider } from '@shared/core/providers/agent-provider-registry';
+import { BuddyKeyForm } from './buddy-key-form';
 import { ComputerNote, ProviderCard, SelectedPanel } from './provider-cards';
 import { type SetupBusy, useProviderSetup } from './use-provider-setup';
 import type { ThisComputerFollowed } from './use-this-computer';
@@ -90,6 +93,20 @@ export const ProviderSetup = observer(function ProviderSetup({
             onInstall={() => void setup.install(selected)}
             installFailed={setup.installFailed === selected.id}
             onCheckAgain={() => void setup.checkAgain()}
+            keyForm={
+              offersKeyForm(selected.id) ? (
+                <BuddyKeyForm
+                  key={selected.id}
+                  serverId={serverId}
+                  provider={selected.id}
+                  providerName={selected.name}
+                  computer={computer}
+                  turnOn={thisComputer.turnOn}
+                  open={!requireProvider(selected.id).consoleSignIn}
+                  onSignedIn={() => void setup.checkAgain()}
+                />
+              ) : null
+            }
           />
           {setup.error && <SetupError message={setup.error} />}
         </ProviderActionPanel>

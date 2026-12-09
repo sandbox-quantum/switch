@@ -78,6 +78,7 @@ export { kiroAcp, createKiroAdapter } from './kiro/kiro-acp';
 export { qwenAcp, createQwenAdapter } from './qwen/qwen-acp';
 export { clineAcp, createClineAdapter } from './cline/cline-adapter';
 export { createJunieAdapter, junieAcp } from './junie/junie-adapter';
+export { createHermesAdapter, hermesAcp } from './hermes/hermes-acp';
 export { ChatProjector } from './session-v1/chat-projector';
 export { EventOutbox } from './session-v1/event-outbox';
 export { HostConnection } from './host/client';
@@ -219,6 +220,16 @@ export {
   vertexLoginCredential,
   vertexLoginSchema,
 } from './vertex-login';
+export {
+  MODEL_PROVIDERS,
+  type ModelKeyLogin,
+  modelKeyLoginCredential,
+  modelKeyRefusal,
+  type ModelKeySupport,
+  type ModelProvider,
+  modelProviderLabel,
+  parseModelKeyLogin,
+} from './model-key-login';
 export { cliToolsBase, readCliToolStatuses } from './host/cli-binaries';
 export {
   SessionHostFailedError,
@@ -238,7 +249,12 @@ export { codexSourceHome, prepareCodexSessionHome } from './codex/home';
 export { readSharedCredentials, sharedConfigSchema } from './host/shared-config';
 export type { SharedHostConfig } from './host/shared-config';
 
-export { loginCommandOf, providerReadinessSchema } from './readiness';
+export {
+  consoleLoginCommandOf,
+  loginCommandOf,
+  providerReadinessSchema,
+  worthTrying,
+} from './readiness';
 export { isSafeId, safeId } from './safe-id';
 export {
   cliConversationListSchema,
@@ -270,6 +286,7 @@ export {
   providerRuntime,
   providerRuntimeIds,
   providerUnsupportedReason,
+  withSelfUpdateOff,
 } from './providers/registry';
 export type { ProviderRuntime, ProviderRuntimeOptions } from './providers/registry';
 export {
@@ -277,6 +294,7 @@ export {
   loginVariables,
   supportWire,
   GIVEN_LOGIN_KINDS,
+  GIVEN_LOGIN_VARIABLES,
   type GivenLoginKind,
   type ProviderBox,
   type ProviderSupport,

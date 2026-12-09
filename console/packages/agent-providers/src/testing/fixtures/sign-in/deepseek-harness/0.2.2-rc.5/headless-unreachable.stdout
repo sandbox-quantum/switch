@@ -1,0 +1,6 @@
+{"type":"session","sessionId":"session-f4c7cf86-7a1f-4f14-ae4b-0d15ef20edfc","cwd":"/work"}
+{"type":"status","phase":"turn_start","turn":1}
+{"type":"status","phase":"step_start","turn":1,"step":1}
+{"type":"status","phase":"step_end","turn":1,"step":1}
+{"type":"status","phase":"turn_end","turn":1,"reason":{"kind":"error","error":{"message":"DeepSeek Messages transport failed","code":"TRANSPORT"}}}
+{"type":"final","sessionId":"session-f4c7cf86-7a1f-4f14-ae4b-0d15ef20edfc","reason":{"kind":"error","error":{"message":"DeepSeek Messages transport failed","code":"TRANSPORT"}},"text":""}

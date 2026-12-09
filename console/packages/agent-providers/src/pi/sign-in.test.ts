@@ -1,4 +1,5 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { readFileSync } from 'node:fs';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -59,34 +60,94 @@ describe('checking the sign-in', () => {
     await rm(dir, { recursive: true, force: true });
   });
 
-  async function pi(models: string): Promise<string> {
+  const FIXTURES = join(import.meta.dirname, '../testing/fixtures/sign-in/pi/1.8.0');
+  const captured = (name: string) => readFileSync(join(FIXTURES, name), 'utf8');
+
+  /**
+   * A `pi` that answers `--list-models` offline with `models`, and
+   * `auth check` with `checks[provider]` and the exit code Pi gives it, and
+   * records every run.
+   */
+  async function pi(models: string, checks: Record<string, string> = {}): Promise<string> {
     return await writeNodeCli(
       dir,
       'pi',
-      `const args = process.argv.slice(2).join(' ');
-if (args !== '--list-models' || process.env.PI_OFFLINE !== '1') {
-  console.error('unexpected: ' + args);
-  process.exit(2);
+      `const fs = require('node:fs');
+const args = process.argv.slice(2);
+fs.appendFileSync(${JSON.stringify(join(dir, 'runs'))}, args.join(' ') + '\\n');
+if (process.env.PI_OFFLINE !== '1') process.exit(3);
+if (args.join(' ') === '--list-models') {
+  process.stdout.write(${JSON.stringify(models)});
+  process.exit(0);
 }
-process.stdout.write(${JSON.stringify(models)});`
+const checks = ${JSON.stringify(checks)};
+if (args[0] === 'auth' && args[1] === 'check' && args.includes('--no-refresh') && args.includes('--json')) {
+  const answer = checks[args[args.indexOf('--provider') + 1]] ?? '{"status":"not_ready","provider":"x","reason":"provider_not_found"}';
+  process.stdout.write(answer);
+  const status = JSON.parse(answer).status;
+  process.exit(status === 'ready' ? 0 : status === 'invalid' ? 2 : 1);
+}
+console.error('unexpected: ' + args.join(' '));
+process.exit(2);`
     );
   }
 
-  it('lists the models offline, starting no login', async () => {
-    const binaryPath = await pi(TABLE);
+  const runs = async () => (await readFile(join(dir, 'runs'), 'utf8')).trim().split('\n');
+
+  it('asks pi auth check about each provider it lists models for, offline, starting no login', async () => {
+    const binaryPath = await pi(TABLE, {
+      mistral: '{"status":"ready","provider":"mistral","authType":"api_key"}',
+    });
+    expect(
+      await checkPiSignIn({ binaryPath, cwd: dir, env: { PATH: process.env.PATH ?? '' } })
+    ).toEqual({
+      status: 'authenticated',
+      message: 'Signed in to mistral with an API key.',
+      models: [],
+    });
+    expect(await runs()).toEqual([
+      '--list-models',
+      'auth check --provider mistral --json --no-refresh',
+    ]);
+  });
+
+  it('reads what Pi 1.8.0 answered for a provider with a key', async () => {
+    const binaryPath = await pi(captured('list-models-anthropic.stdout'), {
+      anthropic: captured('auth-check-ready-api-key.stdout'),
+    });
     expect(
       await checkPiSignIn({ binaryPath, cwd: dir, env: { PATH: process.env.PATH ?? '' } })
     ).toMatchObject({
       status: 'authenticated',
+      message: 'Signed in to anthropic with an API key.',
     });
   });
 
   it('reads a signed-out Pi', async () => {
-    const binaryPath = await pi(NO_MODELS);
+    const binaryPath = await pi(NO_MODELS, { anthropic: captured('auth-check-not-ready.stdout') });
     expect(
       await checkPiSignIn({ binaryPath, cwd: dir, env: { PATH: process.env.PATH ?? '' } })
     ).toMatchObject({
       status: 'unauthenticated',
+      message: PI_SIGN_IN_REQUIRED,
     });
+  });
+
+  it('says so when its credentials file can’t be read, which lists no models either', async () => {
+    const binaryPath = await pi(NO_MODELS, { anthropic: captured('auth-check-invalid.stdout') });
+    const result = await checkPiSignIn({
+      binaryPath,
+      cwd: dir,
+      env: { PATH: process.env.PATH ?? '' },
+    });
+    expect(result.status).toBe('unauthenticated');
+    expect(result.message).toContain('invalid_state');
+  });
+
+  it('does not take an auth check it cannot read for signed in', async () => {
+    const binaryPath = await pi(TABLE, { mistral: 'Usage: pi [options]' });
+    expect(
+      await checkPiSignIn({ binaryPath, cwd: dir, env: { PATH: process.env.PATH ?? '' } })
+    ).toMatchObject({ status: 'unknown' });
   });
 });

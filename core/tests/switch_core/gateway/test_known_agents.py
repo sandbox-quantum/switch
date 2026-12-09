@@ -412,6 +412,22 @@ _SESSION_DEPENDENT = CommandCapabilities(
             ],
             [],
         ),
+        (
+            "hermes",
+            "Hermes CLI",
+            [
+                "terminal",
+                "execute_code",
+                "write_file",
+                "patch",
+                "read_file",
+                "search_files",
+                "web_search",
+                "web_extract",
+                "delegate_task",
+            ],
+            [],
+        ),
     ],
 )
 def test_every_stored_known_agent_type_resolves_as_before(

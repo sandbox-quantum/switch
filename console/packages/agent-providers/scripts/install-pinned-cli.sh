@@ -58,6 +58,12 @@ case "$provider" in
     npm install -g \
       --allow-scripts=@deepseek-ai/dsh-subprocess-local,koffi,node-pty,@google/genai,protobufjs \
       "@deepseek-ai/dsh@$version" ;;
+  hermes)
+    # Nous Research's installer pins a commit, not a tag: v1.0.0's, as the
+    # plugin installs it (HERMES_COMMIT). It puts `hermes` in ~/.local/bin.
+    binary=hermes version=1.0.0
+    curl -fsSL https://hermesagent.com/install.sh \
+      | bash -s -- --non-interactive --no-gateway-service --commit 2e0157dd930767521e3f9ed1a7f61a7b59a0576d ;;
   *)
     echo "No pinned install for provider '$provider'." >&2
     exit 2 ;;

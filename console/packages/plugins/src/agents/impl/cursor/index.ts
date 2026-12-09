@@ -22,7 +22,6 @@ export const plugin = definePlugin(
       "Cursor's agent CLI; provides editor-style, location-aware assistance from the shell.",
     websiteUrl: 'https://cursor.com/docs/cli/overview',
     cliLabel: 'Cursor CLI',
-    supportsAutoMode: false,
   },
   {
     autoApprove: {

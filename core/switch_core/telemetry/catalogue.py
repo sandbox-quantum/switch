@@ -196,6 +196,7 @@ KNOWN_RUNTIMES = (
     "droid",
     "cline",
     "junie",
+    "hermes",
 )
 
 # The runtime behind an agent, from `known_agent_type` in its metadata.
@@ -339,6 +340,7 @@ PROVIDER = one_of(
     "droid",
     "cline",
     "junie",
+    "hermes",
     "other",
 )
 
@@ -1110,7 +1112,7 @@ CATALOGUE: Mapping[str, Mapping[str, PropertyType]] = {
     # failure a person has to fix.
     "provider_login_changed": {
         "provider": PROVIDER,
-        "auth": one_of("ok", "missing", "expired", "unknown"),
+        "auth": one_of("ok", "missing", "expired", "unconfirmed", "unknown"),
         "placement": PLACEMENT,
     },
     # A reaction added to or taken off a message on a messaging app. The

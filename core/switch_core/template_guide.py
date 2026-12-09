@@ -56,7 +56,8 @@ A condition reads one param: "{param}" (true when it has a value) or
                                  # experimental providers (the flag
                                  # additional_agent_providers): deepseek-harness
                                  # | pi | copilot | kiro | mistral-vibe | goose
-                                 # | qwen | droid | cline | junie. A server
+                                 # | qwen | droid | cline | junie | hermes.
+                                 # A server
                                  # without the flag refuses them, naming it
   machine: machine name or id | "{param}"           # REQUIRED: where it runs
   directory: path | "{param}"                       # REQUIRED
@@ -69,9 +70,12 @@ A condition reads one param: "{param}" (true when it has a value) or
   advanced_config: {key: value}  # optional; see get_advanced_config(provider)
   isolation: shared | isolated   # optional; default shared
   auto_mode: true | false        # optional; default true (false for opencode,
-                                 # whose auto mode has no review, and for
-                                 # cursor, which has none). The provider's
-                                 # own review: safe actions run, risky ones ask
+                                 # droid and copilot, whose auto modes can run
+                                 # risky commands unasked, and for cursor, pi,
+                                 # kiro, cline, deepseek-harness and hermes,
+                                 # which have none). The
+                                 # provider's own review: safe actions run,
+                                 # risky ones ask
   auto_approve: true | false     # optional; default false (true for cursor). Bypass: no
                                  # permission checks at all; overrides auto_mode
   can_manage_agents: true | false  # optional; default false. It may create

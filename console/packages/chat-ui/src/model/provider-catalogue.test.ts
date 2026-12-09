@@ -23,8 +23,10 @@ describe('providerLoginKinds', () => {
     expect(browser('cursor')).toEqual(['api-key']);
     expect(browser('opencode')).toEqual(['api-key', 'auth-json']);
     expect(browser('antigravity')).toEqual(['auth-json', 'vertex']);
-    expect(browser('pi')).toEqual([]);
-    for (const provider of ['copilot', 'droid', 'cline', 'junie'])
+    expect(browser('pi')).toEqual(['model-key']);
+    expect(browser('droid')).toEqual(['api-key']);
+    expect(browser('kiro')).toEqual([]);
+    for (const provider of ['copilot', 'cline'])
       expect(browser(provider), provider).toEqual(['api-key']);
   });
 
@@ -45,6 +47,7 @@ describe('a provider whose support is its own', () => {
     id: 'newcli',
     loginKinds: ['api-key', 'auth-json'],
     localSignIn: false,
+    modelKey: null,
     browserSignIn: { account: 'New' },
     cloud: { login: 'kept', browserSignIn: false, loginKinds: [] },
   } as const;
@@ -68,6 +71,7 @@ describe('a provider whose support is its own', () => {
         id: 'newcli',
         login_kinds: ['api-key', 'auth-json'],
         local_sign_in: false,
+        model_key: null,
         browser_sign_in: { account: 'New' },
         cloud: { login: 'kept', browser_sign_in: false, login_kinds: [] },
       })
@@ -79,6 +83,7 @@ describe('a provider whose support is its own', () => {
       id: 'other',
       loginKinds: [],
       localSignIn: false,
+      modelKey: null,
       browserSignIn: null,
       cloud: null,
     });
@@ -108,7 +113,7 @@ describe('providerLoginKinds on a Switch Cloud box', () => {
   });
 
   it("leaves every other provider's logins as they are", () => {
-    for (const provider of ['claude', 'pi'])
+    for (const provider of ['claude', 'kiro'])
       for (const thisComputer of [true, false])
         expect(providerLoginKinds(s(provider), thisComputer, true)).toEqual(
           providerLoginKinds(s(provider), thisComputer)
@@ -123,8 +128,12 @@ describe('a flagged provider given only its own API key', () => {
         { value: 'api-key', label: 'GitHub token' },
       ]);
       expect(providerLoginKinds(s('droid'), false, cloud)).toEqual([
-        { value: 'api-key', label: 'API key' },
+        { value: 'api-key', label: 'Factory API key' },
       ]);
+      // Junie's own model provider key is for a device: a box takes only its Junie API key.
+      expect(providerLoginKinds(s('junie'), false, cloud).map((kind) => kind.value)).toEqual(
+        cloud ? ['api-key'] : ['api-key', 'model-key']
+      );
       for (const provider of ['copilot', 'droid', 'cline', 'junie'])
         expect(browserSignInKind(s(provider), cloud), provider).toBeNull();
     }

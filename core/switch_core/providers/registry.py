@@ -43,10 +43,35 @@ class UnknownProvider(ValueError):
     pass
 
 
-LoginKind = Literal["setup-token", "api-key", "auth-json", "vertex"]
+LoginKind = Literal["setup-token", "api-key", "auth-json", "vertex", "model-key"]
 """A kind of login Switch can give a machine for a provider, sealed to that
 machine (`management/sealed_logins.py`): a Claude setup token, an API key, the
-CLI's own sign-in file, or a Google Vertex AI login."""
+CLI's own sign-in file, a Google Vertex AI login, or a model provider's key
+(`model-key`, see `ModelKeySupport`)."""
+
+ModelProvider = Literal["anthropic", "openai", "google", "openrouter", "amazon-bedrock"]
+"""A model provider a `model-key` login can be for. Switch Console's
+`MODEL_PROVIDERS` (`agent-providers/src/model-key-login.ts`) is the same."""
+
+
+@dataclass(frozen=True)
+class ModelKeySupport:
+    """How a provider's CLI takes a `model-key` login: a model provider's own
+    key, and maybe the model, rather than an account of the CLI's own. The
+    login is sealed like any other, as JSON (`{"v": 1, "provider", "key",
+    "model"?, "baseUrl"?, "region"?}`); Switch Console's `modelKey` on the
+    provider's runtime is the same, which a test holds this to."""
+
+    providers: tuple[ModelProvider, ...]
+    """The model providers it can use with a key, in the order offered."""
+
+    model: Literal["required", "optional", "none"]
+    """Whether the login names a model: `required` where the CLI will not
+    start without one, `none` where the agent's own model setting chooses."""
+
+    base_url: bool
+    """Whether it can be pointed at another endpoint that speaks Anthropic's
+    or OpenAI's API (a gateway, a proxy, an OpenAI-compatible server)."""
 
 
 @dataclass(frozen=True)
@@ -112,7 +137,14 @@ class AgentProvider:
     it, but an agent already defined on it keeps running."""
 
     supports_auto_mode: bool = True
-    """Whether the session interface exposes automatic permission review."""
+    """Whether it has an automatic review of its own that auto mode turns on:
+    one that lets safe actions run and asks before risky ones. False where
+    nothing of the provider's reviews an action (Pi, Kiro, Cline, DeepSeek
+    Harness), no session mode turns its review on (Hermes), or its interface
+    has no such mode (Cursor over ACP): clients do
+    not offer auto mode for it, and a new agent on it starts as
+    `new_agent_auto_approve` says. Switch Console's `supportsAutoMode` on the
+    provider's runtime is the same, which a test holds this to."""
 
     known_agent_type: str = ""
     """The known-agent spec its agents register through, stored on each agent
@@ -142,6 +174,10 @@ class AgentProvider:
     """How it runs on a Switch Cloud box, or None where a box neither installs
     nor runs it."""
 
+    model_key: ModelKeySupport | None = None
+    """How it takes a model provider's key (`model-key` in `login_kinds`),
+    or None where it takes none."""
+
     local_sign_in: bool = False
     """Whether Switch Console can send another machine this computer's own
     sign-in for it (the CLI's sign-in file, given as `auth-json`). Switch
@@ -150,14 +186,28 @@ class AgentProvider:
 
     new_agent_auto_mode: bool = True
     """Whether a new agent on it starts in auto mode when whoever creates it
-    does not say. False where nothing reviews an action before it runs in
-    auto mode: room text reaches an agent as a prompt, so anyone who can post
-    in its rooms could have commands run on its owner's machine. Such an agent
+    does not say. False where auto mode can run a risky command unasked,
+    because nothing reviews it (OpenCode, Droid) or the review lets one
+    through (Copilot): room text reaches an agent as a prompt, so anyone who
+    can post in its rooms could have commands run on its owner's machine. Such an agent
     starts asking its owner instead, who can still turn auto mode on. Switch
     Console's `newAgentAutoMode` on the provider's runtime is the same, which
     a test holds this to."""
 
+    new_agent_auto_approve: bool = False
+    """Whether a new agent on it starts with bypass permissions on when whoever
+    creates it does not say. Only for a provider with no auto mode
+    (`supports_auto_mode` False) whose agents would otherwise ask before every
+    action (Cursor); one with no review of its own starts asking instead.
+    Switch Console's `newAgentAutoApprove` on the provider's runtime is the
+    same, which a test holds this to."""
+
     def __post_init__(self) -> None:
+        if self.new_agent_auto_approve and self.supports_auto_mode:
+            raise ValueError(
+                f"{self.id}: only a provider with no auto mode starts new agents "
+                "with bypass on"
+            )
         if not self.known_agent_type:
             object.__setattr__(self, "known_agent_type", self.id)
         if not self.connector_type:
@@ -298,6 +348,7 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
     AgentProvider(
         id="cursor",
         supports_auto_mode=False,
+        new_agent_auto_approve=True,
         label="Cursor CLI",
         sign_in_command="agent login",
         flag=None,
@@ -332,6 +383,9 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
         label="DeepSeek Harness",
         sign_in_command="dsh web",
         flag=ADDITIONAL_AGENT_PROVIDERS,
+        # Its `auto` permission preset is reserved, not built: Switch's own
+        # gate asks before every tool that does more than read.
+        supports_auto_mode=False,
         tools=(
             ToolSpec(name="bash", description="Executes shell commands"),
             ToolSpec(name="pwsh", description="Executes PowerShell commands"),
@@ -351,6 +405,15 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
         label="Pi",
         sign_in_command="pi",
         flag=ADDITIONAL_AGENT_PROVIDERS,
+        # Pi never asks before a tool runs; only Switch's own gate does.
+        supports_auto_mode=False,
+        # A model provider's key only: never a Claude Free, Pro or Max login.
+        login_kinds=("model-key",),
+        model_key=ModelKeySupport(
+            providers=("anthropic", "openai", "google", "openrouter", "amazon-bedrock"),
+            model="optional",
+            base_url=False,
+        ),
         tools=(
             ToolSpec(name="read", description="Reads file contents"),
             ToolSpec(name="bash", description="Executes shell commands"),
@@ -363,6 +426,11 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
         label="GitHub Copilot",
         sign_in_command="copilot login",
         flag=ADDITIONAL_AGENT_PROVIDERS,
+        # Auto mode is its Assisted permissions: an LLM review approves what
+        # it judges safe and asks about the rest. It weighs what the prompt
+        # asked, and let an explicitly asked `rm -rf` of a folder through in
+        # two of three runs, so a new agent starts asking.
+        new_agent_auto_mode=False,
         connector_type="GitHub Copilot CLI",
         # A fine-grained token with the Copilot Requests permission
         # (`COPILOT_GITHUB_TOKEN`), the CLI's documented headless sign-in.
@@ -398,18 +466,27 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
         label="Kiro CLI",
         sign_in_command="kiro-cli login",
         flag=ADDITIONAL_AGENT_PROVIDERS,
+        # Kiro trusts tools by list or not at all; nothing reviews a call.
+        supports_auto_mode=False,
     ),
     AgentProvider(
         id="mistral-vibe",
         label="Mistral Vibe",
         sign_in_command="vibe-acp --setup",
         flag=ADDITIONAL_AGENT_PROVIDERS,
+        login_kinds=("api-key",),
     ),
     AgentProvider(
         id="goose",
         label="Goose",
         sign_in_command="goose configure",
         flag=ADDITIONAL_AGENT_PROVIDERS,
+        login_kinds=("model-key",),
+        model_key=ModelKeySupport(
+            providers=("anthropic", "openai", "google", "openrouter", "amazon-bedrock"),
+            model="required",
+            base_url=True,
+        ),
         connector_type="Goose CLI",
         tools=(
             ToolSpec(name="shell", description="Executes shell commands"),
@@ -423,6 +500,10 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
         label="Qwen Code",
         sign_in_command="qwen",
         flag=ADDITIONAL_AGENT_PROVIDERS,
+        login_kinds=("model-key",),
+        model_key=ModelKeySupport(
+            providers=("openai", "anthropic"), model="optional", base_url=True
+        ),
         tools=(
             ToolSpec(name="run_shell_command", description="Executes shell commands"),
             ToolSpec(name="write_file", description="Writes files"),
@@ -439,9 +520,10 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
         label="Factory Droid",
         sign_in_command="droid",
         flag=ADDITIONAL_AGENT_PROVIDERS,
-        connector_type="Droid CLI",
-        # A Factory API key (`FACTORY_API_KEY`).
         login_kinds=("api-key",),
+        connector_type="Droid CLI",
+        # On a box, its Factory API key (`FACTORY_API_KEY`), kept in its
+        # agents' environment.
         cloud=CloudSupport(
             login="kept",
             browser_sign_in=False,
@@ -455,6 +537,10 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
                 "api.eu.factory.ai",
             ),
         ),
+        # Auto mode is Droid's medium autonomy level: edits, installs, builds,
+        # tests and git pushes run without asking, by the risk Droid gives each
+        # command rather than a review of it.
+        new_agent_auto_mode=False,
     ),
     AgentProvider(
         id="cline",
@@ -471,6 +557,8 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
             # Cline's API and app, as cline 3.0.76 names them.
             egress_hosts=("api.cline.bot", "app.cline.bot"),
         ),
+        # Its CLI approves every tool or none; nothing reviews a call.
+        supports_auto_mode=False,
         tools=(
             ToolSpec(name="run_commands", description="Executes shell commands"),
             ToolSpec(name="read_files", description="Reads file contents"),
@@ -486,9 +574,16 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
         label="Junie",
         sign_in_command="junie",
         flag=ADDITIONAL_AGENT_PROVIDERS,
+        login_kinds=("api-key", "model-key"),
+        model_key=ModelKeySupport(
+            providers=("anthropic", "openai", "google", "openrouter"),
+            model="optional",
+            base_url=False,
+        ),
         connector_type="Junie CLI",
-        # A Junie API key (`JUNIE_API_KEY`), made at junie.jetbrains.com/cli.
-        login_kinds=("api-key",),
+        # On a box, only its Junie API key (`JUNIE_API_KEY`), kept in its
+        # agents' environment: a model provider's key would need hosts only
+        # the box's gateway may reach.
         cloud=CloudSupport(
             login="kept",
             browser_sign_in=False,
@@ -514,6 +609,29 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
             ToolSpec(name="Grep", description="Searches file contents"),
             ToolSpec(name="Glob", description="Finds files by pattern"),
             ToolSpec(name="WebSearch", description="Searches the web"),
+        ),
+    ),
+    AgentProvider(
+        id="hermes",
+        label="Hermes Agent",
+        sign_in_command="hermes model",
+        flag=ADDITIONAL_AGENT_PROVIDERS,
+        connector_type="Hermes CLI",
+        # Hermes asks before edits and before the commands its own patterns
+        # flag (its `approvals.mode` may have a reviewer judge those), and runs
+        # any other command unasked in every mode. No ACP mode changes that,
+        # so auto mode has no review to turn on.
+        supports_auto_mode=False,
+        tools=(
+            ToolSpec(name="terminal", description="Executes shell commands"),
+            ToolSpec(name="execute_code", description="Runs code"),
+            ToolSpec(name="write_file", description="Writes files"),
+            ToolSpec(name="patch", description="Edits existing files"),
+            ToolSpec(name="read_file", description="Reads file contents"),
+            ToolSpec(name="search_files", description="Searches file contents"),
+            ToolSpec(name="web_search", description="Searches the web"),
+            ToolSpec(name="web_extract", description="Fetches web pages"),
+            ToolSpec(name="delegate_task", description="Delegates to a subagent"),
         ),
     ),
 )
@@ -576,6 +694,13 @@ def new_agent_auto_mode(provider_id: str) -> bool:
     does not run."""
     provider = agent_provider(provider_id)
     return provider.supports_auto_mode and provider.new_agent_auto_mode
+
+
+def new_agent_auto_approve(provider_id: str) -> bool:
+    """Whether a new agent on `provider_id` starts with bypass permissions on
+    when its creator does not say (`AgentProvider.new_agent_auto_approve`).
+    Raises UnknownProvider for a provider Switch does not run."""
+    return agent_provider(provider_id).new_agent_auto_approve
 
 
 def browser_sign_in_offered(provider_id: str, cloud: bool) -> bool:

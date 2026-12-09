@@ -9,7 +9,14 @@ import type { AcpAdapterOptions, AcpLaunch, AcpLaunchInput, AcpProviderHooks } f
 import type { AcpToolCall } from '../acp/protocol';
 import type { ItemType } from '../events';
 import { execProvider } from '../provider-process';
-import { readiness, signInWith, type ProviderReadiness } from '../readiness';
+import {
+  commandOutputs,
+  lastLine,
+  readiness,
+  signInWith,
+  type ProviderReadiness,
+  type SignInCheckInput,
+} from '../readiness';
 
 export const DSH_LOGIN = 'dsh web';
 const KEY = 'DEEPSEEK_API_KEY';
@@ -75,11 +82,43 @@ export function dotenvHasKey(text: string): boolean {
   });
 }
 
+/** The routes DeepSeek Harness signs in to DeepSeek itself with: an API key, or a DeepSeek account. */
+const DEEPSEEK_ROUTES = new Set(['deepseek-official', 'deepseek-account']);
+
+/**
+ * The provider route the user's own layer of the `acp` profile
+ * (`$DSH_HOME/profiles/acp/cordis.patch.yml`) gives the ACP server, and its
+ * model, or null when that layer names none and the shipped `deepseek-official`
+ * route stands. A file the harness would refuse to load is left to the harness,
+ * which then does not start.
+ */
+export async function dshAcpRoute(
+  home: string
+): Promise<{ provider: string; model: string | null } | null> {
+  const text = await optionalFile(join(home, 'profiles', 'acp', 'cordis.patch.yml'));
+  if (text === null) return null;
+  const document = parseDocument(text);
+  if (document.errors.length) return null;
+  const entries: unknown = document.toJS();
+  if (!Array.isArray(entries)) return null;
+  let route: { provider: string; model: string | null } | null = null;
+  for (const entry of entries) {
+    if (!isMapping(entry) || entry.id !== 'acp' || !isMapping(entry.config)) continue;
+    const { provider, model } = entry.config;
+    if (typeof provider === 'string' && provider.trim())
+      route = { provider: provider.trim(), model: typeof model === 'string' ? model : null };
+  }
+  return route;
+}
+
 /**
  * Looks where the harness looks for the key its ACP profile's default route
  * (`deepseek-official`) signs in with, in its own order: the saved
  * credentials, the environment, the project's `.env`, then the harness home's
- * `.env`. The key itself is never read out, and is checked by the first turn.
+ * `.env`. The key itself is never read out here; a login given or rechecked is
+ * tried with one request (`verifyDshSignIn`). A profile routed to another
+ * provider (Amazon Bedrock, Anthropic, a gateway) signs in with that
+ * provider's own credentials, which this cannot see.
  */
 export async function checkDshSignIn(input: {
   cwd: string;
@@ -100,6 +139,12 @@ export async function checkDshSignIn(input: {
       'unknown',
       `DeepSeek Harness will not load its saved credentials (${file}) while others can read it. Run chmod 600 on it.`
     );
+  const route = await dshAcpRoute(home);
+  if (route && !DEEPSEEK_ROUTES.has(route.provider))
+    return readiness(
+      'unknown',
+      `DeepSeek Harness's ACP profile routes to ${route.provider}${route.model ? ` (${route.model})` : ''}, which signs in with its own credentials; Switch cannot check them, so the first turn will.`
+    );
   const found = credentials?.apiKey
     ? 'its saved credentials'
     : input.env[KEY]?.trim()
@@ -112,7 +157,7 @@ export async function checkDshSignIn(input: {
   if (found)
     return readiness(
       'authenticated',
-      `Signs in with the DeepSeek API key in ${found}; the first turn checks it.`
+      `Signs in with the DeepSeek API key in ${found}; Recheck tries it with one request.`
     );
   if (credentials?.account)
     return readiness(
@@ -120,6 +165,80 @@ export async function checkDshSignIn(input: {
       `Signed in to a DeepSeek account, but there is no DeepSeek API key, which the ACP profile's default model needs. Choose one of the account's models, or: ${SIGN_IN}`
     );
   return readiness('unauthenticated', `DeepSeek Harness has no DeepSeek API key. ${SIGN_IN}`);
+}
+
+const DSH_TEST_PROMPT = 'Reply with the word OK and nothing else.';
+const DSH_TEST_PROMPT_TIMEOUT_MS = 45_000;
+
+/**
+ * Reads what `dsh --profile headless --json` printed: run events, one JSON
+ * object per line, ending in `final`. Since 0.2.2 `final` says how the turn
+ * ended (`reason`, with an error `code` such as `AUTH`); 0.2.1 says only the
+ * text, and names a refusal on stderr (`dsh: AUTH: …`). Anything else is not
+ * taken for a sign-out.
+ */
+export function parseDshTestReply(stdout: string, stderr: string): ProviderReadiness {
+  let final:
+    | { text?: unknown; reason?: { kind?: unknown; error?: { code?: unknown; message?: unknown } } }
+    | undefined;
+  for (const line of stdout.split('\n')) {
+    if (!line.trim().startsWith('{')) continue;
+    try {
+      const event = JSON.parse(line) as { type?: unknown };
+      if (event.type === 'final') final = event as typeof final;
+    } catch {
+      // Not an event.
+    }
+  }
+  const refusal = /^dsh: AUTH: (.*)$/m.exec(stderr)?.[1]?.trim();
+  const error = final?.reason?.error;
+  if (error?.code === 'AUTH' || refusal !== undefined)
+    return readiness(
+      'unauthenticated',
+      `DeepSeek Harness could not answer a test prompt: ${String(error?.message ?? refusal ?? '').slice(0, 200)}. ${SIGN_IN}`
+    );
+  if (
+    final?.reason?.kind === 'completed' ||
+    (final && !final.reason && !lastLine(stderr) && final.text)
+  )
+    return readiness('authenticated', 'Signed in, and answered a test prompt.');
+  const said = String(error?.message ?? '') || lastLine(stderr);
+  if (!final)
+    return readiness(
+      'unknown',
+      `DeepSeek Harness did not answer the test prompt as this check expects${said ? ` ("${said.slice(0, 200)}")` : ''}. It may be a version this check does not know.`
+    );
+  return readiness(
+    'unknown',
+    `DeepSeek Harness could not answer a test prompt${said ? ` ("${said.slice(0, 200)}")` : ''}.`
+  );
+}
+
+/**
+ * Sends DeepSeek Harness one short task through its headless profile, with
+ * the key it would find for the ACP profile, and reads whether it answered:
+ * its ACP `authenticate` succeeds with no key at all, so only a request can
+ * tell. It costs a request, so it is for a login given or rechecked, never a
+ * periodic check.
+ */
+export async function verifyDshSignIn(input: SignInCheckInput): Promise<ProviderReadiness> {
+  let stdout: string;
+  let stderr: string;
+  try {
+    ({ stdout, stderr } = await execProvider(
+      input.binaryPath,
+      ['--profile', 'headless', '--json', DSH_TEST_PROMPT],
+      {
+        cwd: input.cwd,
+        env: input.env,
+        timeout: DSH_TEST_PROMPT_TIMEOUT_MS,
+        maxBuffer: 4 * 1024 * 1024,
+      }
+    ));
+  } catch (error) {
+    ({ stdout, stderr } = commandOutputs(error));
+  }
+  return parseDshTestReply(stdout, stderr);
 }
 
 /**
@@ -347,6 +466,7 @@ export const deepseekHarnessAcp: AcpProviderHooks = {
   // `initialize` advertises no auth methods whether or not a key is set, so
   // the check reads where the key comes from instead of starting the agent.
   checkSignIn: async ({ cwd, env }) => checkDshSignIn({ cwd, env }),
+  verifySignIn: verifyDshSignIn,
   mcpServerOf: (toolCall) => MCP_TOOL.exec(toolCall.title ?? '')?.[1],
   itemType: (toolCall): ItemType | undefined => {
     const name = toolCall.title ?? '';

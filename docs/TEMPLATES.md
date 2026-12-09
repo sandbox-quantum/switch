@@ -148,7 +148,7 @@ is the name; keep it a plain identifier.
 | `bridge` | The display name of a messaging app set up on the server, or `Switch Console`. | The server checks it exists. |
 | `room` | The name of a room on the server. | The server checks it exists. |
 | `user` | A username on the room's messaging app. | The server looks it up on the app. |
-| `provider` | A coding agent id: `claude`, `codex`, `opencode`, `antigravity` or `cursor`. On a server that turns on its experimental providers (the `additional_agent_providers` flag), also `deepseek-harness`, `pi`, `copilot`, `kiro`, `mistral-vibe`, `goose`, `qwen`, `droid`, `cline` or `junie`; a server without the flag refuses them, naming it. | Read when the agents are created; never in the room document. |
+| `provider` | A coding agent id: `claude`, `codex`, `opencode`, `antigravity` or `cursor`. On a server that turns on its experimental providers (the `additional_agent_providers` flag), also `deepseek-harness`, `pi`, `copilot`, `kiro`, `mistral-vibe`, `goose`, `qwen`, `droid`, `cline`, `junie` or `hermes`; a server without the flag refuses them, naming it. | Read when the agents are created; never in the room document. |
 | `location` | Where an agent runs: `local`, or an SSH host name the Console knows. | Switch Console; never in the room document. |
 | `machine` | One of the deployer's machines on the server, by name or id. | Read when the agents are created; never in the room document. |
 | `directory` | An agent's working directory, on the machine it runs on. | Read when the agents are created; never in the room document. |
@@ -277,7 +277,7 @@ agent:
   instructions:   text
   provider:       claude | codex | opencode | antigravity | cursor | "{param}"
                   # with additional_agent_providers on, also: deepseek-harness | pi | copilot
-                  # | kiro | mistral-vibe | goose | qwen | droid | cline | junie
+                  # | kiro | mistral-vibe | goose | qwen | droid | cline | junie | hermes
   machine:        machine name or id | "{param}"
   location:       local | ssh host | "{param}"
   directory:      path | "{param}"
@@ -386,13 +386,16 @@ controller; `isolated` runs it as a process of its own.
 
 **`auto_mode`**. Auto mode: the provider's own automatic review decides
 which actions need approval, so safe ones run without asking and risky ones
-still ask a person. Default `true`, except for `opencode`: OpenCode's auto
-mode has no review and runs every command without asking, so an OpenCode
-agent defaults to `false` and asks before each action. Set `true` for one only
-when that is what its owner wants.
+still ask a person. Default `true`, except for `opencode`, `droid` and
+`copilot`, whose auto modes can run risky commands without asking, so an agent
+on any of them defaults to `false` and asks before each action; set `true` for
+one only when that is what its owner wants. `cursor`, `pi`, `kiro`, `cline`,
+`deepseek-harness` and `hermes` have no auto mode, so it defaults to `false`
+for them.
 
 **`auto_approve`**. Bypass: the agent runs every tool without any permission
-check. It overrides `auto_mode`, and is unsafe. Default `false`.
+check. It overrides `auto_mode`, and is unsafe. Default `false`, except
+`true` for `cursor`, which has no auto mode.
 
 **`icon_url`**. The agent's picture: an absolute `https://` URL, checked as
 an icon set on the agent's page is. Without one it gets the picture drawn

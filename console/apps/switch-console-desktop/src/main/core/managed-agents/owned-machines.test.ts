@@ -71,6 +71,24 @@ describe('machineProvider', () => {
     });
   });
 
+  it('says a login the machine could not confirm is not confirmed, not ready, with its reason', () => {
+    expect(
+      machineProvider({
+        provider: 'copilot',
+        installed: true,
+        auth: 'unconfirmed',
+        problem: 'Its token is in the system keychain, which this check can’t read.',
+        loginHelps: true,
+      })
+    ).toEqual({
+      provider: 'copilot',
+      ready: false,
+      problem: 'login not confirmed',
+      detail: 'Its token is in the system keychain, which this check can’t read.',
+      loginHelps: true,
+    });
+  });
+
   it('stops waiting on a login the machine could not check, and says why', () => {
     expect(
       machineProvider({
@@ -173,12 +191,17 @@ describe('ownedMachines', () => {
     ]);
   });
 
-  it('offers no login to this computer, whatever key Switch reports for it', () => {
+  it('offers this computer a login once its controller registered the key Console keeps for it', () => {
     const [laptop] = ownedMachines(
       [controller({ id: 'laptop', kind: 'console', sealingKey: { key: 'a2V5', keyId: 'id' } })],
       { thisComputer: 'laptop', sshHosts: [] }
     );
-    expect(laptop?.acceptsLogins).toBe(false);
+    expect(laptop?.acceptsLogins).toBe(true);
+    const [fresh] = ownedMachines([controller({ id: 'laptop', kind: 'console' })], {
+      thisComputer: 'laptop',
+      sshHosts: [],
+    });
+    expect(fresh?.acceptsLogins).toBe(false);
   });
 
   it('marks the owner’s Switch Cloud machine', () => {

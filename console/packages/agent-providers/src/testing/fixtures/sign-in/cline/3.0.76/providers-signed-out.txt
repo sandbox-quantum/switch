@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "lastUsedProvider": "cline",
+  "modes": {},
+  "providers": {
+    "cline": {
+      "settings": {
+        "provider": "cline",
+        "model": "cline-free/nemotron-3.5-super-vl"
+      },
+      "updatedAt": "2026-12-09T17:59:42.644Z",
+      "tokenSource": "manual"
+    }
+  }
+}

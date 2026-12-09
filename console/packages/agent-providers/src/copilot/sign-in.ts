@@ -1,0 +1,216 @@
+import { rm } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { parse, type ParseError } from 'jsonc-parser/lib/esm/main.js';
+import { optionalText } from '../host/provider-home';
+import { execProvider } from '../provider-process';
+import {
+  commandOutputs,
+  lastLine,
+  loginWontHelp,
+  readiness,
+  signInWith,
+  type ProviderReadiness,
+  type SignInCheckInput,
+} from '../readiness';
+
+export const COPILOT_LOGIN = 'copilot login';
+
+const SIGN_IN_ELSEWHERE = `${signInWith(COPILOT_LOGIN)} Or give it a token in COPILOT_GITHUB_TOKEN, or a model provider of your own in COPILOT_PROVIDER_BASE_URL and COPILOT_MODEL.`;
+
+interface CopilotAccount {
+  host?: unknown;
+  login?: unknown;
+}
+
+/** Copilot CLI's configuration directory: `COPILOT_HOME`, else `~/.copilot`. */
+function copilotHome(env: Record<string, string>): string {
+  return env.COPILOT_HOME || join(env.HOME || homedir(), '.copilot');
+}
+
+/**
+ * Reads the login `copilot login` recorded in Copilot CLI's `config.json`:
+ * the last account signed in, while it is still among the accounts signed
+ * in. The file starts with `//` comments, and Copilot reads its keys in
+ * either case (`lastLoggedInUser` or `last_logged_in_user`). The token is
+ * kept in the system credential store (service `copilot-cli`, account
+ * `<host>:<login>`), or in this file's `copilotTokens` under the same name
+ * where there is no credential store or `storeTokenPlaintext` is set. A token
+ * in the credential store cannot be read here, so that login is unconfirmed:
+ * likely there, but only a request with it can tell.
+ */
+export function parseCopilotConfig(text: string | null, path: string): ProviderReadiness {
+  if (text === null) return readiness('unauthenticated', SIGN_IN_ELSEWHERE);
+  const errors: ParseError[] = [];
+  const config: unknown = parse(text, errors, { allowTrailingComma: true });
+  if (errors.length || !config || typeof config !== 'object' || Array.isArray(config))
+    return readiness('unknown', `Could not read the Copilot CLI sign-in: ${path} is not JSON.`);
+  const field = (camel: string, snake: string): unknown =>
+    (config as Record<string, unknown>)[camel] ?? (config as Record<string, unknown>)[snake];
+  const last = field('lastLoggedInUser', 'last_logged_in_user') as CopilotAccount | undefined;
+  const signedIn = field('loggedInUsers', 'logged_in_users');
+  if (
+    typeof last?.host !== 'string' ||
+    typeof last.login !== 'string' ||
+    !last.login ||
+    !Array.isArray(signedIn) ||
+    !signedIn.some(
+      (user: CopilotAccount | null) => user?.host === last.host && user?.login === last.login
+    )
+  )
+    return readiness('unauthenticated', SIGN_IN_ELSEWHERE);
+  const tokens = field('copilotTokens', 'copilot_tokens');
+  const token =
+    tokens && typeof tokens === 'object'
+      ? (tokens as Record<string, unknown>)[`${last.host}:${last.login}`]
+      : undefined;
+  if (typeof token === 'string' && token.trim())
+    return readiness('authenticated', `Signed in to ${last.host} as ${last.login}.`);
+  return readiness(
+    'unconfirmed',
+    `Copilot CLI is signed in to ${last.host} as ${last.login}, with its token in the system keychain, which this check can't read. Recheck tries it with one request. If its sessions fail, run ${COPILOT_LOGIN} on this device.`
+  );
+}
+
+/**
+ * Whether Copilot CLI can make model calls with what a session is given, in
+ * the order it decides: a custom model provider, then COPILOT_GITHUB_TOKEN,
+ * then the saved login. Copilot also takes GH_TOKEN and GITHUB_TOKEN, but a
+ * session is not given them (see `inheritEnv`), so they count for nothing
+ * here. Nothing is started, so nothing signs in and no session is added to
+ * Copilot's own list.
+ */
+export async function checkCopilotSignIn({ env }: SignInCheckInput): Promise<ProviderReadiness> {
+  if (env.COPILOT_PROVIDER_BASE_URL?.trim())
+    // Without a model Copilot exits as it starts: "BYOK providers require an explicit model."
+    return env.COPILOT_MODEL?.trim() || env.COPILOT_PROVIDER_MODEL_ID?.trim()
+      ? readiness(
+          'authenticated',
+          'Runs on the custom model provider in COPILOT_PROVIDER_BASE_URL, with no GitHub sign-in.'
+        )
+      : loginWontHelp(
+          readiness(
+            'unconfigured',
+            'COPILOT_PROVIDER_BASE_URL names a custom model provider, which also needs a model: set COPILOT_MODEL.'
+          )
+        );
+  if (env.COPILOT_GITHUB_TOKEN?.trim())
+    return readiness('authenticated', 'Signs in with the COPILOT_GITHUB_TOKEN it was given.');
+  const path = join(copilotHome(env), 'config.json');
+  return parseCopilotConfig(await optionalText(path), path);
+}
+
+/** What the test prompt asks for: one word, so it costs as little as a request can. */
+export const COPILOT_TEST_PROMPT = 'Reply with the word OK and nothing else.';
+const COPILOT_TEST_PROMPT_TIMEOUT_MS = 45_000;
+const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/** The session Copilot's `--output-format json` says the prompt ran in, from its `result` line. */
+function resultLine(stdout: string): { sessionId?: unknown; exitCode?: unknown } | undefined {
+  for (const line of stdout.split('\n').reverse()) {
+    if (!line.trim().startsWith('{')) continue;
+    try {
+      const parsed = JSON.parse(line) as { type?: unknown };
+      if (parsed.type === 'result') return parsed as { sessionId?: unknown; exitCode?: unknown };
+    } catch {
+      // A line that is not JSON is not the result.
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Reads what `copilot -p … --output-format json` printed: JSON lines on
+ * stdout ending in a `result` with the exit code, and on stderr why it could
+ * not run. A provider's refusal comes as a `session.error` of type
+ * `authentication`; GitHub's comes on stderr ("No authentication
+ * information found", or a 401 "Bad credentials" for a token it rejects).
+ * Anything else is not taken for a sign-out: the login may well work.
+ */
+export function parseCopilotTestReply(stdout: string, stderr: string): ProviderReadiness {
+  const result = resultLine(stdout);
+  if (result?.exitCode === 0)
+    return readiness('authenticated', 'Signed in, and answered a test prompt.');
+  for (const line of stdout.split('\n')) {
+    if (!line.includes('"session.error"')) continue;
+    try {
+      const { data } = JSON.parse(line) as { data?: { errorType?: unknown; message?: unknown } };
+      if (data?.errorType === 'authentication')
+        return readiness(
+          'unauthenticated',
+          `Copilot CLI could not answer a test prompt: ${String(data.message ?? 'its model provider refused the key').split('\n')[0]}`
+        );
+    } catch {
+      // Read as text below.
+    }
+  }
+  const said = stderr
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const reason = said.find((line) => /^Error:/.test(line))?.replace(/^Error:\s*/, '') ?? '';
+  const detail = said.find((line) => /\b401\b|Bad credentials/i.test(line)) ?? '';
+  if (/No authentication information found/i.test(reason))
+    return readiness('unauthenticated', SIGN_IN_ELSEWHERE);
+  if (detail)
+    return readiness(
+      'unauthenticated',
+      `GitHub rejected Copilot CLI's token (${detail.slice(0, 200)}). ${SIGN_IN_ELSEWHERE}`
+    );
+  if (result === undefined && !reason)
+    return readiness(
+      'unknown',
+      `Copilot CLI did not answer the test prompt as this check expects${lastLine(stderr) ? ` ("${lastLine(stderr).slice(0, 200)}")` : ''}. It may be a version this check does not know.`
+    );
+  return readiness(
+    'unknown',
+    `Copilot CLI could not answer a test prompt${reason ? ` ("${reason.slice(0, 200)}")` : ''}.`
+  );
+}
+
+/**
+ * Sends Copilot CLI one short prompt, as an agent session would, with no
+ * tools, no custom instructions, no built-in MCP servers and no update, and
+ * reads whether it answered. It may cost a request (a premium request on a
+ * Copilot plan), so it is for a login given or rechecked, never a periodic
+ * check. Copilot keeps every prompt as a session; this one's is removed.
+ */
+export async function verifyCopilotSignIn(input: SignInCheckInput): Promise<ProviderReadiness> {
+  let stdout: string;
+  let stderr: string;
+  try {
+    ({ stdout, stderr } = await execProvider(
+      input.binaryPath,
+      [
+        '-p',
+        COPILOT_TEST_PROMPT,
+        '--output-format',
+        'json',
+        '--available-tools',
+        '--no-custom-instructions',
+        '--disable-builtin-mcps',
+        '--no-auto-update',
+        '--no-ask-user',
+        '--log-level',
+        'none',
+      ],
+      {
+        cwd: input.cwd,
+        env: { ...input.env, COPILOT_AUTO_UPDATE: 'false' },
+        timeout: COPILOT_TEST_PROMPT_TIMEOUT_MS,
+        maxBuffer: 4 * 1024 * 1024,
+      }
+    ));
+  } catch (error) {
+    ({ stdout, stderr } = commandOutputs(error));
+  }
+  const sessionId = resultLine(stdout)?.sessionId;
+  if (typeof sessionId === 'string' && SESSION_ID.test(sessionId))
+    await rm(join(copilotHome(input.env), 'session-state', sessionId), {
+      recursive: true,
+      force: true,
+    }).catch(() => {
+      // Only tidying: the prompt's answer stands, and a leftover session is harmless.
+    });
+  return parseCopilotTestReply(stdout, stderr);
+}

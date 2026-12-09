@@ -5,8 +5,8 @@ import type { AgentProviderDefinition } from '@shared/core/providers/agent-provi
 
 /**
  * The provider catalogue: one entry per provider, in plugin registration order,
- * made from its plugin metadata and its runtime's login command, new-agent
- * auto mode and support.
+ * made from its plugin metadata and its runtime's login command, auto mode
+ * and support.
  *
  * A provider registers in two places — a plugin in `packages/plugins` and a
  * runtime in `packages/agent-providers`. One with only one half is a build that
@@ -18,8 +18,13 @@ export function buildAgentProviderCatalogue(
     ProviderRuntime,
     | 'id'
     | 'loginCommand'
+    | 'terminalLogin'
+    | 'deviceLoginCommand'
     | 'newAgentAutoMode'
+    | 'supportsAutoMode'
+    | 'newAgentAutoApprove'
     | 'loginKinds'
+    | 'modelKey'
     | 'localSignIn'
     | 'browserSignIn'
     | 'box'
@@ -47,23 +52,41 @@ export function buildAgentProviderCatalogue(
     cliLabel: metadata.cliLabel ?? metadata.name,
     shortName: metadata.shortName ?? metadata.name,
     loginCommand: runtimeById.get(metadata.id)!.loginCommand,
+    consoleSignIn: consoleSignsIn(runtimeById.get(metadata.id)!),
     knownAgentType: metadata.knownAgentType ?? metadata.id,
-    supportsAutoMode: metadata.supportsAutoMode !== false,
+    supportsAutoMode: runtimeById.get(metadata.id)!.supportsAutoMode,
     newAgentAutoMode: runtimeById.get(metadata.id)!.newAgentAutoMode,
+    newAgentAutoApprove: runtimeById.get(metadata.id)!.newAgentAutoApprove,
     support: providerSupportOf(metadata.id, runtimeById.get(metadata.id)!),
   }));
+}
+
+/**
+ * Whether Console can run the provider's sign-in with no terminal: its
+ * sign-in command, unless that is a terminal app with no device flow.
+ */
+function consoleSignsIn(runtime: Pick<ProviderRuntime, 'terminalLogin' | 'deviceLoginCommand'>) {
+  return !runtime.terminalLogin || runtime.deviceLoginCommand !== undefined;
 }
 
 /** What the interface reads of a runtime's support: plain data, as it crosses to the renderer. */
 function providerSupportOf(
   id: string,
-  runtime: Pick<ProviderRuntime, 'loginKinds' | 'localSignIn' | 'browserSignIn' | 'box'>
+  runtime: Pick<
+    ProviderRuntime,
+    'loginKinds' | 'modelKey' | 'localSignIn' | 'browserSignIn' | 'box'
+  >
 ): ProviderSupport {
-  const { box } = runtime;
+  const { box, modelKey } = runtime;
   return {
     id,
     loginKinds: [...runtime.loginKinds],
     localSignIn: runtime.localSignIn,
+    modelKey: modelKey && {
+      providers: [...modelKey.providers],
+      model: modelKey.model,
+      baseUrl: modelKey.baseUrl,
+    },
     browserSignIn: runtime.browserSignIn && { account: runtime.browserSignIn.account },
     cloud: box && {
       login: box.login,

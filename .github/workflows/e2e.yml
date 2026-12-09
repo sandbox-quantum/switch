@@ -78,6 +78,7 @@ on:
           - mistral-vibe
           - kiro
           - deepseek-harness
+          - hermes
         default: claude-code
 
 permissions:
@@ -112,6 +113,7 @@ jobs:
               inputs.agent_type == 'mistral-vibe' && secrets.PROVIDER_ENV_MISTRAL_VIBE ||
               inputs.agent_type == 'kiro' && secrets.PROVIDER_ENV_KIRO ||
               inputs.agent_type == 'deepseek-harness' && secrets.PROVIDER_ENV_DEEPSEEK_HARNESS ||
+              inputs.agent_type == 'hermes' && secrets.PROVIDER_ENV_HERMES ||
               ''
             }}
         run: |
@@ -220,6 +222,7 @@ jobs:
               inputs.agent_type == 'mistral-vibe' && secrets.PROVIDER_ENV_MISTRAL_VIBE ||
               inputs.agent_type == 'kiro' && secrets.PROVIDER_ENV_KIRO ||
               inputs.agent_type == 'deepseek-harness' && secrets.PROVIDER_ENV_DEEPSEEK_HARNESS ||
+              inputs.agent_type == 'hermes' && secrets.PROVIDER_ENV_HERMES ||
               ''
             }}
         run: |

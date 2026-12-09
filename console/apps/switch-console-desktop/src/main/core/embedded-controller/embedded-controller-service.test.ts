@@ -26,6 +26,7 @@ import {
   changeControllerPolicy,
   controllerDataDir,
   credentialSecretKey,
+  sealingKeySecretKey,
   DeviceConsentDenialFile,
   EnrollmentFile,
   turnOffWatchers,
@@ -199,7 +200,7 @@ describe('EmbeddedControllerService', () => {
   });
 
   it('enrolls, keeps the credential in the secrets store only, and hands it to the child on stdin', async () => {
-    await enabled();
+    const service = await enabled();
     expect(management.enroll).toHaveBeenCalledWith(WORKSPACE, {
       name: 'build-box',
       platform: { os: 'linux', arch: 'x64', os_version: '6.1.0' },
@@ -222,6 +223,7 @@ describe('EmbeddedControllerService', () => {
       '--name',
       'build-box',
       '--credential-stdin',
+      '--sealing-key-stdin',
       '--shared-host-bundle',
       '/app/dist-sidecar/shared-host.mjs',
       '--device-root',
@@ -234,7 +236,14 @@ describe('EmbeddedControllerService', () => {
       SWITCH_CONTROLLER_LOG_LEVEL: 'info',
     });
     await waitFor(() => call.child.stdin.writableEnded, 'stdin closed');
-    expect(call.child.received).toBe(CREDENTIAL);
+    // With the keypair logins given to this computer are sealed to, kept beside the credential.
+    const handed = JSON.parse(call.child.received) as {
+      credential: string;
+      sealingKey: { publicKey: string; privateKey: string };
+    };
+    expect(handed.credential).toBe(CREDENTIAL);
+    expect(JSON.parse(secrets.get(sealingKeySecretKey(SERVER))!)).toEqual(handed.sealingKey);
+    expect(await service.sealingPublicKey(SERVER)).toBe(handed.sealingKey.publicKey);
 
     for (const file of filesUnder(base))
       expect(readFileSync(file, 'utf8').includes(CREDENTIAL), file).toBe(false);
@@ -344,7 +353,7 @@ describe('EmbeddedControllerService', () => {
       lastExit: 'signal SIGSEGV',
     });
     await waitFor(() => calls.length === 3, 'the second restart');
-    await waitFor(() => calls[2]!.child.received === CREDENTIAL, 'the credential again');
+    await waitFor(() => calls[2]!.child.received.includes(CREDENTIAL), 'the credential again');
   });
 
   it('forgets the credential and the identity when Switch removes this computer (exit 3)', async () => {
@@ -531,7 +540,10 @@ describe('EmbeddedControllerService', () => {
     const relaunched = service();
     await relaunched.initialize();
     await waitFor(() => calls.length === 1, 'the controller started at launch');
-    await waitFor(() => calls[0]!.child.received === CREDENTIAL, 'the credential handed over');
+    await waitFor(
+      () => calls[0]!.child.received.includes(CREDENTIAL),
+      'the credential handed over'
+    );
 
     secrets.clear();
     const without = service();
@@ -655,7 +667,7 @@ describe('EmbeddedControllerService', () => {
     expect(calls[0]!.child.signals).toEqual([STOP_REQUEST]);
     await waitFor(() => calls.length === 2, 'the restart at the new URL');
     expect(serverArg(calls[1]!)).toBe('https://moved.example.com');
-    await waitFor(() => calls[1]!.child.received === CREDENTIAL, 'the credential again');
+    await waitFor(() => calls[1]!.child.received.includes(CREDENTIAL), 'the credential again');
     expect(storedRecord()).toMatchObject({
       kind: 'enrolled',
       controllerId: 'controller-1',

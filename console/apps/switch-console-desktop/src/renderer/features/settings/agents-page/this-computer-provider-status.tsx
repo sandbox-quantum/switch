@@ -1,9 +1,16 @@
 import { Button } from '@switch-console/chat-ui/primitives/button';
-import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { CheckCircle2, CircleAlert, Loader2, RefreshCw } from 'lucide-react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { CheckCircle2, CircleAlert, KeyRound, Loader2, RefreshCw } from 'lucide-react';
+import { useState } from 'react';
+import {
+  offersKeyForm,
+  ThisComputerKeyForm,
+} from '@renderer/features/machines/this-computer-key-form';
+import { MANAGED_AGENTS_KEY } from '@renderer/features/managed-agents/use-managed-agents';
 import { ProviderConnectionStatus } from '@renderer/lib/components/provider-connection-status';
 import { ReportedProviderLine } from '@renderer/lib/components/provider-status-row';
 import { reportedHeadline } from '@renderer/lib/components/reported-provider';
+import { rpc } from '@renderer/lib/ipc';
 import { reprobeThisComputer } from '@renderer/lib/stores/use-agent-installation-statuses';
 import {
   recheckThisComputer,
@@ -80,11 +87,77 @@ export function ThisComputerProviderStatus({
         reported.loginHelps &&
         provider &&
         reported.problem !== 'not installed' && (
-          <p className="mt-2 text-foreground-muted">
-            Run <code className="text-xs select-all">{provider.loginCommand}</code> in a terminal on
-            this computer, then Recheck.
-          </p>
+          <>
+            {offersKeyForm(providerId) && report.data && (
+              <KeySignIn
+                serverId={report.data.serverId}
+                providerId={providerId}
+                onDone={() => recheck.mutate()}
+              />
+            )}
+            <p className="mt-2 text-foreground-muted">
+              {offersKeyForm(providerId) ? 'Or run ' : 'Run '}
+              <code className="text-xs select-all">{provider.loginCommand}</code> in a terminal on
+              this computer, then Recheck.
+            </p>
+          </>
         )}
+    </div>
+  );
+}
+
+/**
+ * Signing a provider in on this computer with a key given to its agent
+ * controller (`ThisComputerKeyForm`), behind a button: there is a controller
+ * to give it to, as this computer reported the provider.
+ */
+function KeySignIn({
+  serverId,
+  providerId,
+  onDone,
+}: {
+  serverId: string;
+  providerId: AgentProviderId;
+  onDone: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const machines = useQuery({
+    queryKey: [MANAGED_AGENTS_KEY, serverId, 'machines', 'key-sign-in'],
+    queryFn: () => rpc.managedAgents.machines(serverId),
+    enabled: open,
+  });
+  const machine = machines.data?.find((each) => each.local?.kind === 'this-computer') ?? null;
+  if (!open)
+    return (
+      <Button className="mt-2" variant="outline" size="sm" onClick={() => setOpen(true)}>
+        <KeyRound className="size-3.5" />
+        Sign in with an API key
+      </Button>
+    );
+  if (!machine)
+    return (
+      <p className="mt-2 flex items-center gap-2 text-xs text-foreground-muted" role="status">
+        {machines.isPending ? (
+          <>
+            <Loader2 className="size-3.5 animate-spin" />
+            Looking up this computer…
+          </>
+        ) : (
+          'This computer does not run agents for the workspace yet, so it cannot be given a key.'
+        )}
+      </p>
+    );
+  return (
+    <div className="mt-2">
+      <ThisComputerKeyForm
+        serverId={serverId}
+        machine={machine}
+        provider={providerId}
+        onClose={() => {
+          setOpen(false);
+          onDone();
+        }}
+      />
     </div>
   );
 }

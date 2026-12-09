@@ -1,3 +1,6 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { createAcpAdapter, type AcpAdapter } from '../acp/acp-adapter';
 import type { AcpAdapterOptions, AcpConnection, AcpProviderHooks } from '../acp/hooks';
 import {
@@ -8,7 +11,15 @@ import {
   type AcpToolCall,
 } from '../acp/protocol';
 import type { RuntimeMode } from '../adapter';
-import { loginWontHelp, readiness, type ProviderReadiness } from '../readiness';
+import { execProvider } from '../provider-process';
+import {
+  commandOutputs,
+  lastLine,
+  loginWontHelp,
+  readiness,
+  type ProviderReadiness,
+  type SignInCheckInput,
+} from '../readiness';
 import { JsonRpcError } from '../transport/stdio-json-rpc';
 
 /**
@@ -191,6 +202,95 @@ export async function junieSessionReport(
   return { status, modelsOffered: own.models };
 }
 
+const JUNIE_TEST_PROMPT = 'Reply with the word OK and nothing else.';
+const JUNIE_TEST_PROMPT_TIMEOUT_MS = 60_000;
+/** What Junie says when it refuses a key or has no sign-in it can use. */
+const REFUSED =
+  /Cannot find authorization|failed to parse token|NO_?LICENSE|\b401\b|Unauthori[sz]ed|invalid (api )?(key|token)/i;
+
+/**
+ * Reads what `junie --output-format json --task …` printed: one JSON object,
+ * naming the session it ran in, with `errors` when the task could not run
+ * (Junie exits 0 even then). A refused key or missing sign-in is a sign-out;
+ * any other error is not.
+ */
+export function parseJunieTaskReply(stdout: string, stderr: string): ProviderReadiness {
+  const start = stdout.search(/^\{/m);
+  let result: { sessionId?: unknown; errors?: unknown };
+  try {
+    result = JSON.parse(start < 0 ? '' : stdout.slice(start)) as typeof result;
+  } catch {
+    const said = lastLine(stderr) || lastLine(stdout);
+    return readiness(
+      'unknown',
+      `Junie did not answer the test prompt as this check expects${said ? ` ("${said.slice(0, 200)}")` : ''}. It may be a version this check does not know.`
+    );
+  }
+  const errors = Array.isArray(result.errors) ? result.errors.map(String) : [];
+  if (errors.length === 0 && typeof result.sessionId === 'string')
+    return readiness('authenticated', 'Signed in, and answered a test prompt.');
+  const refused = errors.find((error) => REFUSED.test(error));
+  if (refused)
+    return readiness(
+      'unauthenticated',
+      `Junie could not answer a test prompt (${refused.slice(0, 200)}). ${JUNIE_SIGN_IN}`
+    );
+  if (errors.length === 0)
+    return readiness(
+      'unknown',
+      'Junie did not answer the test prompt as this check expects. It may be a version this check does not know.'
+    );
+  return readiness(
+    'unknown',
+    `Junie could not answer a test prompt ("${errors.join('; ').slice(0, 200)}").`
+  );
+}
+
+/**
+ * Sends Junie one short task with the key in the environment (JUNIE_API_KEY,
+ * or a model provider's own), in an empty folder of its own, and reads
+ * whether it answered: Junie takes a key as given until a model call, and
+ * `list-models` lists the same catalogue for any key. A JetBrains account
+ * needs no prompt: its check already asks Junie which account it runs under
+ * and whether it offers a model. It costs a request, so it is for a login
+ * given or rechecked, never a periodic check.
+ */
+export async function verifyJunieSignIn(
+  input: SignInCheckInput
+): Promise<ProviderReadiness | null> {
+  if (!input.env.JUNIE_API_KEY?.trim() && !junieOwnProvider(input.env)) return null;
+  const dir = await mkdtemp(join(tmpdir(), 'junie-test-prompt-'));
+  try {
+    let stdout: string;
+    let stderr: string;
+    try {
+      ({ stdout, stderr } = await execProvider(
+        input.binaryPath,
+        [
+          '--skip-update-check',
+          '--output-format',
+          'json',
+          '--project',
+          dir,
+          '--task',
+          JUNIE_TEST_PROMPT,
+        ],
+        {
+          cwd: dir,
+          env: { ...input.env, JUNIE_SKIP_UPDATE_CHECK: '1' },
+          timeout: JUNIE_TEST_PROMPT_TIMEOUT_MS,
+          maxBuffer: 4 * 1024 * 1024,
+        }
+      ));
+    } catch (error) {
+      ({ stdout, stderr } = commandOutputs(error));
+    }
+    return parseJunieTaskReply(stdout, stderr);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
 /**
  * Junie marks an MCP tool call with `_meta.is_mcp_tool_call` and titles it,
  * and the permission request for it, `<server>/<tool>` (`echo/switch_echo`);
@@ -273,6 +373,7 @@ export const junieAcp: AcpProviderHooks = {
     env,
   }),
   loginCommand: JUNIE_LOGIN,
+  terminalLogin: true,
   // The same as `--skip-update-check`: Junie otherwise downloads a newer build
   // and starts it next time.
   selfUpdateOffEnv: { JUNIE_SKIP_UPDATE_CHECK: '1' },
@@ -283,6 +384,8 @@ export const junieAcp: AcpProviderHooks = {
     ...OWN_PROVIDER_ENV,
     'JUNIE_LITELLM_API_KEY',
   ],
+  // A key is taken as given here and tried when a login is given or rechecked.
+  verifySignIn: verifyJunieSignIn,
   checkSignIn: async ({ env, cwd, handshake, connection }) => {
     // Junie reads the key itself; a bad one fails the first turn.
     if (env.JUNIE_API_KEY?.trim())
@@ -302,7 +405,7 @@ export const junieAcp: AcpProviderHooks = {
       if (ownProvider && (!report.status || report.status.kind === 'none'))
         return readiness(
           'authenticated',
-          `Junie runs on its own model provider from ${ownProvider}; the key is checked at the first turn.`
+          `Junie runs on its own model provider from ${ownProvider}; Recheck tries the key with one request.`
         );
       return junieReadiness(report);
     } catch (error) {

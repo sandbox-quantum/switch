@@ -1,4 +1,11 @@
 import { join } from 'node:path';
+import {
+  type ModelKeyLogin,
+  type ModelKeySupport,
+  type ModelProvider,
+  parseModelKeyLogin,
+} from '../model-key-login';
+import { PI_LOGIN_MODEL } from '../pi/sign-in';
 import { parseVertexLogin, VERTEX_CREDENTIALS_FILE, vertexEnvironment } from '../vertex-login';
 
 /**
@@ -14,11 +21,19 @@ import { parseVertexLogin, VERTEX_CREDENTIALS_FILE, vertexEnvironment } from '..
  * switch-core's `providers/registry.py` holds the same fields for each
  * provider (`login_kinds`, `browser_sign_in`, `cloud`, `local_sign_in`) and
  * serves them to the web; `support.json` beside this file is both
- * registries' values, which a test on each side holds its own to.
+ * registries' values, with each provider's auto mode (`supportsAutoMode`,
+ * `newAgentAutoMode` and `newAgentAutoApprove` on its runtime), which a test
+ * on each side holds its own to.
  */
 
 /** A kind of login Switch can give a machine, sealed to it: switch-core's `LoginKind`. */
-export const GIVEN_LOGIN_KINDS = ['api-key', 'setup-token', 'auth-json', 'vertex'] as const;
+export const GIVEN_LOGIN_KINDS = [
+  'api-key',
+  'setup-token',
+  'auth-json',
+  'vertex',
+  'model-key',
+] as const;
 export type GivenLoginKind = (typeof GIVEN_LOGIN_KINDS)[number];
 
 /** A login given to a machine, as a provider's `loginEnvironment` reads it. */
@@ -59,29 +74,16 @@ export function keepsSignInFiles(box: ProviderBox | null): boolean {
 }
 
 /**
- * Support for a provider whose given login is an API key in one variable its
- * CLI reads (`variable`), and which a box runs with that key kept in its
- * agents' environment (`kept`): the gateway does not speak its API. On a box,
- * only that key is offered: never a subscription or a shared login.
+ * How a box runs a provider whose own API key its agents hold (`kept`): the
+ * gateway does not speak its API, so the key goes in their environment. Only
+ * that key is offered on a box: never a subscription or a shared login.
  */
-function keyedSupport(variable: string): ProviderSupport {
-  return {
-    loginKinds: ['api-key'],
-    loginEnvironment: (_root, login) => ({ [variable]: login.credential }),
-    localSignIn: false,
-    browserSignIn: null,
-    box: { login: 'kept', browserSignIn: false, loginKinds: ['api-key'], signInProxyHost: null },
-  };
-}
-
-/** GitHub Copilot: a fine-grained token with the Copilot Requests permission, its documented headless sign-in. */
-export const COPILOT_SUPPORT = keyedSupport('COPILOT_GITHUB_TOKEN');
-/** Factory Droid: a Factory API key (`fk-…`). */
-export const DROID_SUPPORT = keyedSupport('FACTORY_API_KEY');
-/** Cline: a Cline account's API key. Cline's own account sign-in has no headless flow, so it is not offered. */
-export const CLINE_SUPPORT = keyedSupport('CLINE_API_KEY');
-/** Junie: a Junie API key, made at junie.jetbrains.com/cli. */
-export const JUNIE_SUPPORT = keyedSupport('JUNIE_API_KEY');
+const KEPT_KEY_BOX: ProviderBox = {
+  login: 'kept',
+  browserSignIn: false,
+  loginKinds: ['api-key'],
+  signInProxyHost: null,
+};
 
 /**
  * The variables `support`'s given logins put the login itself in: those a
@@ -119,6 +121,12 @@ export interface ProviderSupport {
    * `providerLoginEnvironment`.
    */
   loginEnvironment: ((root: string, login: GivenLoginCredential) => Record<string, string>) | null;
+  /**
+   * How it takes a `model-key` login (a model provider's key, and maybe the
+   * model), or null where it takes none. Set exactly when `loginKinds` has
+   * `model-key`.
+   */
+  modelKey: ModelKeySupport | null;
   /** Whether Console can send another machine this computer's own sign-in for it, as `auth-json`. */
   localSignIn: boolean;
   /**
@@ -137,6 +145,7 @@ export interface ProviderSupport {
 export const NO_SUPPORT: ProviderSupport = {
   loginKinds: [],
   loginEnvironment: null,
+  modelKey: null,
   localSignIn: false,
   browserSignIn: null,
   box: null,
@@ -165,6 +174,7 @@ export const CLAUDE_SUPPORT: ProviderSupport = {
         : { CLAUDE_CODE_OAUTH_TOKEN: login.credential }),
     };
   },
+  modelKey: null,
   localSignIn: false,
   browserSignIn: { account: 'Claude' },
   box: {
@@ -178,6 +188,7 @@ export const CLAUDE_SUPPORT: ProviderSupport = {
 export const CODEX_SUPPORT: ProviderSupport = {
   loginKinds: ['api-key', 'auth-json'],
   loginEnvironment: (root) => ({ CODEX_HOME: join(root, 'provider-home') }),
+  modelKey: null,
   localSignIn: true,
   browserSignIn: { account: 'ChatGPT' },
   // A ChatGPT sign-in is given on a box through the browser alone.
@@ -192,6 +203,7 @@ export const CODEX_SUPPORT: ProviderSupport = {
 export const OPENCODE_SUPPORT: ProviderSupport = {
   loginKinds: ['api-key', 'auth-json'],
   loginEnvironment: (root) => ({ XDG_DATA_HOME: join(root, 'provider-data') }),
+  modelKey: null,
   localSignIn: true,
   browserSignIn: { account: 'ChatGPT' },
   // On a box it signs in with an OpenCode Go API key only.
@@ -217,6 +229,7 @@ export const ANTIGRAVITY_SUPPORT: ProviderSupport = {
           ),
         }
       : { GEMINI_HOME: join(root, 'provider-home') },
+  modelKey: null,
   localSignIn: true,
   browserSignIn: { account: 'Google' },
   box: {
@@ -230,6 +243,7 @@ export const ANTIGRAVITY_SUPPORT: ProviderSupport = {
 export const CURSOR_SUPPORT: ProviderSupport = {
   loginKinds: ['api-key'],
   loginEnvironment: (_root, login) => ({ CURSOR_API_KEY: login.credential }),
+  modelKey: null,
   localSignIn: false,
   browserSignIn: { account: 'Cursor' },
   box: {
@@ -239,6 +253,269 @@ export const CURSOR_SUPPORT: ProviderSupport = {
     signInProxyHost: 'api2.cursor.sh',
   },
 };
+
+/** The model-key login a login of kind `model-key` holds; throws for any other kind. */
+function modelKeyOf(login: GivenLoginCredential): ModelKeyLogin {
+  if (login.kind !== 'model-key')
+    throw new Error(`A ${login.kind} login is not a model provider key.`);
+  return parseModelKeyLogin(login.credential);
+}
+
+/**
+ * `chosen`, with every other variable of `keys` blank: a key the sessions
+ * inherit from the machine for another model provider is not used instead.
+ */
+function only(
+  keys: Readonly<Record<string, string>>,
+  chosen: Record<string, string>
+): Record<string, string> {
+  return {
+    ...Object.fromEntries(Object.values(keys).map((name) => [name, ''])),
+    ...chosen,
+  };
+}
+
+/** The Amazon Bedrock API key and its region, as the AWS SDKs read them. */
+function bedrock(login: ModelKeyLogin): Record<string, string> {
+  return { AWS_BEARER_TOKEN_BEDROCK: login.key, AWS_REGION: login.region ?? '' };
+}
+
+const PI_KEYS: Readonly<Record<ModelProvider, string>> = {
+  anthropic: 'ANTHROPIC_API_KEY',
+  openai: 'OPENAI_API_KEY',
+  google: 'GEMINI_API_KEY',
+  openrouter: 'OPENROUTER_API_KEY',
+  'amazon-bedrock': 'AWS_BEARER_TOKEN_BEDROCK',
+};
+
+/**
+ * Pi signs in to a model provider with that provider's own key, never with a
+ * Claude subscription. Its model provider ids are Switch's.
+ */
+export const PI_SUPPORT: ProviderSupport = {
+  ...NO_SUPPORT,
+  loginKinds: ['model-key'],
+  modelKey: {
+    providers: ['anthropic', 'openai', 'google', 'openrouter', 'amazon-bedrock'],
+    model: 'optional',
+    baseUrl: false,
+  },
+  loginEnvironment: (_root, given) => {
+    const login = modelKeyOf(given);
+    return only(PI_KEYS, {
+      ...(login.provider === 'amazon-bedrock'
+        ? bedrock(login)
+        : { [PI_KEYS[login.provider]]: login.key }),
+      [PI_LOGIN_MODEL]: login.model ? `${login.provider}/${login.model}` : '',
+    });
+  },
+};
+
+const GOOSE_KEYS: Readonly<Record<Exclude<ModelProvider, 'amazon-bedrock'>, string>> = {
+  anthropic: 'ANTHROPIC_API_KEY',
+  openai: 'OPENAI_API_KEY',
+  google: 'GOOGLE_API_KEY',
+  openrouter: 'OPENROUTER_API_KEY',
+};
+
+const GOOSE_PROVIDERS: Readonly<Record<ModelProvider, string>> = {
+  anthropic: 'anthropic',
+  openai: 'openai',
+  google: 'gemini',
+  openrouter: 'openrouter',
+  'amazon-bedrock': 'aws_bedrock',
+};
+
+/**
+ * Goose has no account: it is the provider (`GOOSE_PROVIDER`), the model
+ * (`GOOSE_MODEL`, which it will not start without) and that provider's key.
+ * An endpoint for OpenAI is its host and the path of its chat completions.
+ * The key is read from the environment only, never the keyring a headless
+ * machine has none of.
+ */
+export const GOOSE_SUPPORT: ProviderSupport = {
+  ...NO_SUPPORT,
+  loginKinds: ['model-key'],
+  modelKey: {
+    providers: ['anthropic', 'openai', 'google', 'openrouter', 'amazon-bedrock'],
+    model: 'required',
+    baseUrl: true,
+  },
+  loginEnvironment: (_root, given) => {
+    const login = modelKeyOf(given);
+    const endpoint: Record<string, string> = {};
+    if (login.baseUrl && login.provider === 'anthropic') endpoint.ANTHROPIC_HOST = login.baseUrl;
+    if (login.baseUrl && login.provider === 'openai') {
+      const url = new URL(login.baseUrl);
+      const path = url.pathname.replace(/^\/+|\/+$/g, '');
+      endpoint.OPENAI_HOST = url.origin;
+      endpoint.OPENAI_BASE_PATH = path ? `${path}/chat/completions` : 'chat/completions';
+    }
+    const key =
+      login.provider === 'amazon-bedrock'
+        ? bedrock(login)
+        : { [GOOSE_KEYS[login.provider]]: login.key };
+    return {
+      GOOSE_PROVIDER: GOOSE_PROVIDERS[login.provider],
+      GOOSE_MODEL: login.model ?? '',
+      GOOSE_DISABLE_KEYRING: '1',
+      ...key,
+      ...endpoint,
+    };
+  },
+};
+
+const QWEN_KEYS = {
+  anthropic: { key: 'ANTHROPIC_API_KEY', url: 'ANTHROPIC_BASE_URL', model: 'ANTHROPIC_MODEL' },
+  openai: { key: 'OPENAI_API_KEY', url: 'OPENAI_BASE_URL', model: 'OPENAI_MODEL' },
+} as const;
+
+/**
+ * Qwen Code picks its provider from the key it finds when its settings name
+ * none: Anthropic's or OpenAI's, each with its own endpoint and model
+ * variables (checked with Qwen Code 0.29.7 without `~/.qwen/settings.json`).
+ * An OpenAI-compatible service is OpenAI with its endpoint.
+ */
+export const QWEN_SUPPORT: ProviderSupport = {
+  ...NO_SUPPORT,
+  loginKinds: ['model-key'],
+  modelKey: { providers: ['openai', 'anthropic'], model: 'optional', baseUrl: true },
+  loginEnvironment: (_root, given) => {
+    const login = modelKeyOf(given);
+    if (login.provider !== 'anthropic' && login.provider !== 'openai')
+      throw new Error(`Qwen Code takes no ${login.provider} key.`);
+    const names = QWEN_KEYS[login.provider];
+    const other = QWEN_KEYS[login.provider === 'anthropic' ? 'openai' : 'anthropic'];
+    return {
+      [other.key]: '',
+      [names.key]: login.key,
+      ...(login.baseUrl ? { [names.url]: login.baseUrl } : {}),
+      ...(login.model ? { [names.model]: login.model } : {}),
+    };
+  },
+};
+
+const JUNIE_KEYS: Readonly<Partial<Record<ModelProvider, { key: string; provider: string }>>> = {
+  anthropic: { key: 'JUNIE_ANTHROPIC_API_KEY', provider: 'anthropic' },
+  openai: { key: 'JUNIE_OPENAI_API_KEY', provider: 'openai' },
+  google: { key: 'JUNIE_GOOGLE_API_KEY', provider: 'google' },
+  openrouter: { key: 'JUNIE_OPENROUTER_API_KEY', provider: 'openrouter' },
+};
+
+/**
+ * Junie signs in with a Junie API key, or runs on a model provider's key of
+ * one's own (`JUNIE_<PROVIDER>_API_KEY`), named with `JUNIE_LLM_PROVIDER` so
+ * it does not prefer its own. Always in the environment, never `--auth`,
+ * which older builds wrote to their logs.
+ */
+export const JUNIE_SUPPORT: ProviderSupport = {
+  ...NO_SUPPORT,
+  loginKinds: ['api-key', 'model-key'],
+  modelKey: {
+    providers: ['anthropic', 'openai', 'google', 'openrouter'],
+    model: 'optional',
+    baseUrl: false,
+  },
+  // On a box, only a Junie API key, kept in its agents' environment: a model
+  // provider's key would need hosts only the box's gateway may reach.
+  box: KEPT_KEY_BOX,
+  loginEnvironment: (_root, given) => {
+    if (given.kind === 'api-key') return { JUNIE_API_KEY: given.credential };
+    const login = modelKeyOf(given);
+    const names = JUNIE_KEYS[login.provider];
+    if (!names) throw new Error(`Junie takes no ${login.provider} key.`);
+    return {
+      JUNIE_API_KEY: '',
+      [names.key]: login.key,
+      JUNIE_LLM_PROVIDER: names.provider,
+      ...(login.model ? { JUNIE_MODEL: login.model } : {}),
+    };
+  },
+};
+
+/**
+ * Factory Droid signs in with a Factory API key; its ACP mode needs one even
+ * with a key of one's own. On a box, the key is kept in its agents'
+ * environment.
+ */
+export const DROID_SUPPORT: ProviderSupport = {
+  ...NO_SUPPORT,
+  loginKinds: ['api-key'],
+  loginEnvironment: (_root, login) => ({ FACTORY_API_KEY: login.credential }),
+  box: KEPT_KEY_BOX,
+};
+
+/**
+ * GitHub Copilot signs in with a fine-grained GitHub token with the Copilot
+ * Requests permission (`COPILOT_GITHUB_TOKEN`), its documented headless
+ * sign-in. On a box, the token is kept in its agents' environment.
+ */
+export const COPILOT_SUPPORT: ProviderSupport = {
+  ...NO_SUPPORT,
+  loginKinds: ['api-key'],
+  loginEnvironment: (_root, login) => ({ COPILOT_GITHUB_TOKEN: login.credential }),
+  box: KEPT_KEY_BOX,
+};
+
+/**
+ * Cline signs in with a Cline API key (`CLINE_API_KEY`). Its account sign-in
+ * has no headless flow, and its terms limit automation, so it is not offered.
+ * On a box, the key is kept in its agents' environment.
+ */
+export const CLINE_SUPPORT: ProviderSupport = {
+  ...NO_SUPPORT,
+  loginKinds: ['api-key'],
+  loginEnvironment: (_root, login) => ({ CLINE_API_KEY: login.credential }),
+  box: KEPT_KEY_BOX,
+};
+
+/** Mistral Vibe signs in with a Mistral API key. */
+export const MISTRAL_VIBE_SUPPORT: ProviderSupport = {
+  ...NO_SUPPORT,
+  loginKinds: ['api-key'],
+  loginEnvironment: (_root, login) => ({ MISTRAL_API_KEY: login.credential }),
+};
+
+/**
+ * Every variable a `loginEnvironment` hands a login's key or settings in,
+ * rather than the path of a file it wrote: removed from an agent's saved
+ * configuration when the login is withdrawn (the agent controller's
+ * `configWithoutLoginToken`). `support.test.ts` holds each provider's to it.
+ */
+export const GIVEN_LOGIN_VARIABLES: readonly string[] = [
+  'ANTHROPIC_API_KEY',
+  'CLAUDE_CODE_OAUTH_TOKEN',
+  'CLAUDE_CODE_USE_VERTEX',
+  'CURSOR_API_KEY',
+  'CLINE_API_KEY',
+  'COPILOT_GITHUB_TOKEN',
+  'ANTHROPIC_BASE_URL',
+  'ANTHROPIC_HOST',
+  'ANTHROPIC_MODEL',
+  'AWS_BEARER_TOKEN_BEDROCK',
+  'AWS_REGION',
+  'FACTORY_API_KEY',
+  'GEMINI_API_KEY',
+  'GOOGLE_API_KEY',
+  'GOOSE_DISABLE_KEYRING',
+  'GOOSE_MODEL',
+  'GOOSE_PROVIDER',
+  'JUNIE_ANTHROPIC_API_KEY',
+  'JUNIE_API_KEY',
+  'JUNIE_GOOGLE_API_KEY',
+  'JUNIE_LLM_PROVIDER',
+  'JUNIE_MODEL',
+  'JUNIE_OPENAI_API_KEY',
+  'JUNIE_OPENROUTER_API_KEY',
+  'MISTRAL_API_KEY',
+  'OPENAI_API_KEY',
+  'OPENAI_BASE_PATH',
+  'OPENAI_BASE_URL',
+  'OPENAI_HOST',
+  'OPENAI_MODEL',
+  'OPENROUTER_API_KEY',
+  PI_LOGIN_MODEL,
+];
 
 /**
  * A provider's capabilities as switch-core serves them
@@ -257,5 +534,10 @@ export function supportWire(capabilities: ProviderSupport) {
       sign_in_proxy_host: box.signInProxyHost,
     },
     local_sign_in: capabilities.localSignIn,
+    model_key: capabilities.modelKey && {
+      providers: [...capabilities.modelKey.providers],
+      model: capabilities.modelKey.model,
+      base_url: capabilities.modelKey.baseUrl,
+    },
   };
 }

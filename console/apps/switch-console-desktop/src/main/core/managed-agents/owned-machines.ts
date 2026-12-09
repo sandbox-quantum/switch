@@ -5,6 +5,7 @@ import {
   type MachineDetail,
   type MachineLocal,
   type MachineProvider,
+  LOGIN_NOT_CONFIRMED,
   type OwnedMachine,
   PROVIDER_NOT_INSTALLED,
   type ThisComputerReport,
@@ -26,9 +27,11 @@ export function machineProvider(report: ControllerProviderReport): MachineProvid
         ? 'not logged in'
         : report.auth === 'expired'
           ? 'login expired'
-          : report.problem
-            ? 'login could not be checked'
-            : 'login not checked yet';
+          : report.auth === 'unconfirmed'
+            ? LOGIN_NOT_CONFIRMED
+            : report.problem
+              ? 'login could not be checked'
+              : 'login not checked yet';
   return {
     provider: report.provider,
     ready: problem === null,
@@ -57,9 +60,9 @@ function ownedMachine(controller: ManagementController, local: LocalControllers)
     kind: controller.kind,
     state: controller.state,
     providers: controller.providers.map(machineProvider),
-    // This computer's controller runs on a credential Console hands it and
-    // keeps no key across starts, so a key Switch reports for it is not its own.
-    acceptsLogins: controller.sealingKey !== null && where?.kind !== 'this-computer',
+    // This computer's controller holds the key Console keeps and hands it
+    // (`resolveSealingKey` holds Switch's report to that one).
+    acceptsLogins: controller.sealingKey !== null,
     browserSignIn: controller.browserSignIn,
     cloud,
     workspacesDir: controller.workspacesDir,

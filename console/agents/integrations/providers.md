@@ -1,10 +1,10 @@
 # Providers
 
 The supported provider IDs are `claude`, `codex`, `opencode`, `antigravity` and
-`cursor`. Ten more are experimental, offered only by a server that turns on
+`cursor`. Eleven more are experimental, offered only by a server that turns on
 the `additional_agent_providers` feature flag: `deepseek-harness`, `pi`,
-`copilot`, `kiro`, `mistral-vibe`, `goose`, `qwen`, `droid`, `cline` and
-`junie`. Their flag is listed in `PROVIDER_FLAGS`
+`copilot`, `kiro`, `mistral-vibe`, `goose`, `qwen`, `droid`, `cline`, `junie`
+and `hermes`. Their flag is listed in `PROVIDER_FLAGS`
 (`src/shared/core/providers/agent-provider-registry.ts`) and in switch-core's
 `providers/registry.py`. Every session runs through its adapter in
 `packages/agent-providers`.
@@ -30,7 +30,7 @@ Local and SSH locations use the same persistent SDK host.
 
 Claude uses the Claude Agent SDK; Codex uses app-server JSON-RPC; OpenCode uses
 its HTTP/SSE SDK; Antigravity, Cursor, DeepSeek Harness, GitHub Copilot, Kiro,
-Mistral Vibe, Goose, Qwen Code, Factory Droid, Cline and Junie use ACP; Pi uses
+Mistral Vibe, Goose, Qwen Code, Factory Droid, Cline, Junie and Hermes use ACP; Pi uses
 its own RPC mode, with a Switch extension for MCP servers and approvals. The
 transport table in `packages/agent-providers/README.md` gives each one's
 command.

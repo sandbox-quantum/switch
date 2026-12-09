@@ -1,3 +1,5 @@
+import type { ModelKeySupport, ModelProvider } from './model-key-login';
+
 /**
  * The AI providers an app offers, as one list both apps draw from: which
  * providers there are (the server's list on the web, the provider registry in
@@ -12,11 +14,12 @@ export type LoginKind =
   | 'api-key'
   | 'auth-json'
   | 'this-computer'
-  | 'vertex';
+  | 'vertex'
+  | 'model-key';
 export type LoginKindOption = { value: LoginKind; label: string };
 
 /** A kind of login Switch can give a machine, sealed to it: switch-core's `LoginKind`. */
-export type GivenLoginKind = 'setup-token' | 'api-key' | 'auth-json' | 'vertex';
+export type GivenLoginKind = 'setup-token' | 'api-key' | 'auth-json' | 'vertex' | 'model-key';
 
 /**
  * What Switch can do for a provider beyond running it, as both apps read it:
@@ -34,6 +37,8 @@ export type ProviderSupport = {
   loginKinds: readonly GivenLoginKind[];
   /** Whether Console can send a machine this computer's own sign-in for it (`auth-json`). */
   localSignIn: boolean;
+  /** How it takes a model provider's key (`model-key` in `loginKinds`); null where it takes none. */
+  modelKey: ModelKeySupport | null;
   /** Its browser sign-in on a machine, with whose account it is; null where it has none. */
   browserSignIn: { account: string } | null;
   /**
@@ -55,6 +60,11 @@ export type ServedProviderSupport = {
   id: string;
   login_kinds: readonly GivenLoginKind[];
   local_sign_in: boolean;
+  model_key: {
+    providers: readonly ModelProvider[];
+    model: 'required' | 'optional' | 'none';
+    base_url: boolean;
+  } | null;
   browser_sign_in: { account: string } | null;
   cloud: {
     login: 'gateway' | 'kept';
@@ -68,6 +78,11 @@ export function providerSupportFromServer(served: ServedProviderSupport): Provid
     id: served.id,
     loginKinds: served.login_kinds,
     localSignIn: served.local_sign_in,
+    modelKey: served.model_key && {
+      providers: served.model_key.providers,
+      model: served.model_key.model,
+      baseUrl: served.model_key.base_url,
+    },
     browserSignIn: served.browser_sign_in,
     cloud: served.cloud && {
       login: served.cloud.login,
@@ -79,31 +94,20 @@ export function providerSupportFromServer(served: ServedProviderSupport): Provid
 
 /** A provider Switch only runs, or one an app's list does not name: no login to give, no browser sign-in, not on Switch Cloud. */
 export function noProviderSupport(id: string): ProviderSupport {
-  return { id, loginKinds: [], localSignIn: false, browserSignIn: null, cloud: null };
+  return {
+    id,
+    loginKinds: [],
+    localSignIn: false,
+    modelKey: null,
+    browserSignIn: null,
+    cloud: null,
+  };
 }
 
 /** The support `list` names for `id`, or none where it doesn't name it. */
 export function supportOf(list: readonly ProviderSupport[], id: string): ProviderSupport {
   return list.find((each) => each.id === id) ?? noProviderSupport(id);
 }
-
-/** What a provider's API key is called where "API key" would not say. */
-const KEY_LABELS: Record<string, string> = {
-  opencode: 'OpenCode Go API key',
-  copilot: 'GitHub token',
-};
-
-/** Where each provider's API key comes from, where a person wouldn't guess. */
-const KEY_HINTS: Record<string, string> = {
-  codex: 'Paste an OpenAI API key.',
-  opencode:
-    'Paste an OpenCode Go API key, made in your OpenCode account at opencode.ai. OpenCode then uses your OpenCode Go subscription.',
-  copilot:
-    'Paste a fine-grained GitHub personal access token with the Copilot Requests permission, made at github.com/settings/personal-access-tokens. Copilot then uses your own Copilot plan.',
-  droid: 'Paste a Factory API key (it starts `fk-`), made at app.factory.ai/settings/api-keys.',
-  cline: 'Paste a Cline API key, made in your Cline account at app.cline.bot.',
-  junie: 'Paste a Junie API key, made at junie.jetbrains.com/cli.',
-};
 
 /** How to get each provider's sign-in file, for a browser that picks it. */
 const SIGN_IN_FILES: Record<string, string> = {
@@ -113,6 +117,34 @@ const SIGN_IN_FILES: Record<string, string> = {
     'Pick the sign-in file OpenCode writes when you sign in (`opencode auth login`): `~/.local/share/opencode/auth.json`.',
   antigravity:
     'Pick the sign-in file Antigravity writes when Switch Console signs it in: `~/.local/state/switch/antigravity-acp/antigravity-acp/acp_token.json`.',
+};
+
+/** What a provider's own API key is called, where "API key" alone would not say whose. */
+const API_KEY_LABELS: Record<string, string> = {
+  opencode: 'OpenCode Go API key',
+  droid: 'Factory API key',
+  'mistral-vibe': 'Mistral API key',
+  junie: 'Junie API key',
+  copilot: 'GitHub token',
+  cline: 'Cline API key',
+};
+
+/** Where a provider's own API key comes from, where a person would not guess. */
+const API_KEY_HINTS: Record<string, string> = {
+  codex: 'Paste an OpenAI API key.',
+  droid:
+    'Paste a Factory API key (fk-…), made in your Factory account under Settings → API keys. Droid needs one even to use a model key of your own.',
+  'mistral-vibe': 'Paste a Mistral API key, made in Mistral’s console under API keys.',
+  junie: 'Paste a Junie API key, made at junie.jetbrains.com/cli. Its use is billed to that key.',
+  copilot:
+    'Paste a fine-grained GitHub personal access token with the Copilot Requests permission, made at github.com/settings/personal-access-tokens. Copilot then uses your own Copilot plan.',
+  cline: 'Paste a Cline API key, made in your Cline account at app.cline.bot.',
+};
+
+/** What a provider's model provider key form says above its fields, where it needs saying. */
+const MODEL_KEY_HINTS: Record<string, string> = {
+  pi: 'Pi signs in to the model provider you pick with that provider’s own API key, billed by them. Claude Free, Pro and Max subscriptions cannot be used.',
+  goose: 'Goose runs on the model provider and model you pick, with that provider’s own API key.',
 };
 
 /**
@@ -131,7 +163,8 @@ export function providerLoginKinds(
   return kinds.flatMap((kind): LoginKindOption[] => {
     if (kind === 'setup-token') return [{ value: 'setup-token', label: 'Setup token' }];
     if (kind === 'api-key')
-      return [{ value: 'api-key', label: KEY_LABELS[provider.id] ?? 'API key' }];
+      return [{ value: 'api-key', label: API_KEY_LABELS[provider.id] ?? 'API key' }];
+    if (kind === 'model-key') return [{ value: 'model-key', label: 'Model provider key' }];
     if (kind === 'vertex') return [{ value: 'vertex', label: 'Vertex AI' }];
     if (!thisComputer) return [{ value: 'auth-json', label: 'Sign-in file' }];
     return provider.localSignIn
@@ -251,7 +284,15 @@ export function loginHint(
     return SIGN_IN_FILES[provider] ?? `Pick the sign-in file ${name} writes when you sign in.`;
   if (kind === 'this-computer')
     return `The ${name} sign-in on this computer is sent, sealed for the machine.`;
-  return KEY_HINTS[provider] ?? `Paste a ${name} API key.`;
+  if (kind === 'model-key')
+    return (
+      MODEL_KEY_HINTS[provider] ??
+      `${name} runs on the model provider you pick, with that provider’s own API key.`
+    );
+  if (API_KEY_HINTS[provider]) return API_KEY_HINTS[provider];
+  if (provider === 'opencode')
+    return 'Paste an OpenCode Go API key, made in your OpenCode account at opencode.ai. OpenCode then uses your OpenCode Go subscription.';
+  return `Paste a ${name} API key.`;
 }
 
 /** A provider a machine may run an agent with, as it last reported it. */

@@ -385,6 +385,18 @@ it('checks the sign-in from the saved file or an API key, without starting Cline
   ).resolves.toMatchObject({
     status: 'authenticated',
   });
+  // On another provider the key is a placeholder: that provider's own credentials sign in.
+  await expect(
+    check({
+      CLINE_API_KEY: 'placeholder',
+      CLINE_PROVIDER: 'bedrock',
+      CLINE_PROVIDER_SETTINGS_PATH: '/none',
+    })
+  ).resolves.toMatchObject({
+    status: 'authenticated',
+    message:
+      "Runs on bedrock (CLINE_PROVIDER), with that provider's own key or credentials; Recheck tries them with one request.",
+  });
   expect(handshake).not.toHaveBeenCalled();
   expect(spawned).toHaveLength(0);
 });

@@ -297,3 +297,46 @@ resources:
     )
     (agent,) = plan.new_agents
     assert (agent.auto_mode, agent.auto_approve) == expected
+
+
+@pytest.mark.parametrize(
+    ("provider", "expected"),
+    [
+        # No review of its own to turn on: it asks, rather than bypassing.
+        ("pi", (False, False)),
+        ("cline", (False, False)),
+        # Auto mode that runs commands unreviewed starts off.
+        ("droid", (False, False)),
+        # Auto mode is its own review.
+        ("goose", (True, False)),
+    ],
+)
+def test_an_agent_without_a_mode_starts_as_its_providers_auto_mode_review_says(
+    provider, expected
+):
+    template = f"""version: 2
+resources:
+  helper:
+    type: agent
+    name: helper
+    instructions: Help.
+    provider: {provider}
+    machine: laptop
+    directory: /srv/helper
+"""
+    machines = [
+        {
+            **MACHINES[0],
+            "providers": [{"provider": provider, "installed": True, "auth": "ok"}],
+        }
+    ]
+    plan = plan_template(
+        template,
+        {},
+        {},
+        builtins={},
+        machines=machines,
+        providers=frozenset(provider_ids()),
+    )
+    (agent,) = plan.new_agents
+    assert (agent.auto_mode, agent.auto_approve) == expected

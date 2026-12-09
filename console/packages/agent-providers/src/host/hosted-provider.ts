@@ -57,6 +57,14 @@ export function applyHostedProvider(
     return;
   }
   if (credential.kind === 'auth-json') return;
+  // A model provider's key, and maybe its model and endpoint: the variables
+  // the provider's CLI reads them from (its runtime's `loginEnvironment`).
+  if (credential.kind === 'model-key') {
+    const environment = providerRuntime(credential.provider).loginEnvironment;
+    if (!environment) throw new Error(`Switch gives ${credential.provider} no model provider key.`);
+    Object.assign(env, environment(root, credential));
+    return;
+  }
   if (!/^[\x21-\x7e]+$/.test(credential.credential))
     throw new Error('Provider credential format is invalid.');
   // An OpenCode Go key goes in OpenCode's own login file (`materializeHostedProvider`).
@@ -75,10 +83,11 @@ export function applyHostedProvider(
     env[variable] = credential.credential;
     return;
   }
-  // Any other provider's key goes where its runtime says (`loginEnvironment`).
-  const own = providerRuntime(credential.provider).loginEnvironment;
-  if (!own) throw new Error('This provider requires its native authentication file.');
-  Object.assign(env, own(root, credential));
+  // Any other provider's key goes where its runtime's `loginEnvironment` says.
+  const environment = providerRuntime(credential.provider).loginEnvironment;
+  if (!environment || credential.kind !== 'api-key')
+    throw new Error('This provider requires its native authentication file.');
+  Object.assign(env, environment(root, credential));
 }
 
 async function writeAuthentication(root: string, relative: string, content: string): Promise<void> {

@@ -76,6 +76,7 @@ const {
   checkDshSignIn,
   createDeepseekHarnessAdapter,
   deepseekHarnessAcp,
+  dshAcpRoute,
   dshHome,
   DSH_ASK_GATE,
   DSH_SETTINGS_PATCH,
@@ -337,7 +338,7 @@ it('is signed in with a key from each place the harness reads one, never reading
     const result = await checkDshSignIn({ cwd, env });
     expect(result).toMatchObject({
       status: 'authenticated',
-      message: `Signs in with the DeepSeek API key in ${where}; the first turn checks it.`,
+      message: `Signs in with the DeepSeek API key in ${where}; Recheck tries it with one request.`,
     });
     expect(result.message).not.toContain(KEY);
   }
@@ -392,6 +393,58 @@ it('cannot vouch for a DeepSeek account sign-in alone, which the default route d
   });
   expect(await checkDshSignIn({ cwd: await dir(), env: homed(home) })).toMatchObject({
     status: 'unknown',
+  });
+});
+
+it('cannot vouch for a profile routed to another provider, which signs in with its own credentials', async () => {
+  const bedrock = await dir({
+    '.dsh/profiles/acp/cordis.patch.yml':
+      '# routed to Bedrock\n- id: llm-pi-ai\n  config:\n    providers:\n      amazon-bedrock: {}\n- id: acp\n  config:\n    provider: amazon-bedrock\n    model: eu.anthropic.claude-sonnet-5\n',
+  });
+  const result = await checkDshSignIn({ cwd: await dir(), env: homed(bedrock) });
+  expect(result).toEqual({
+    status: 'unknown',
+    message:
+      "DeepSeek Harness's ACP profile routes to amazon-bedrock (eu.anthropic.claude-sonnet-5), which signs in with its own credentials; Switch cannot check them, so the first turn will.",
+    models: [],
+  });
+  // A DEEPSEEK_API_KEY does not sign in a route that does not use it.
+  expect(
+    await checkDshSignIn({ cwd: await dir(), env: { ...homed(bedrock), DEEPSEEK_API_KEY: KEY } })
+  ).toMatchObject({ status: 'unknown' });
+  // A credentials file the harness would refuse is still reported first.
+  const refused = await dir({
+    '.dsh/profiles/acp/cordis.patch.yml': '- id: acp\n  config:\n    provider: anthropic\n',
+    '.dsh/.credentials.yaml': 'refs: [unclosed\n',
+  });
+  expect((await checkDshSignIn({ cwd: await dir(), env: homed(refused) })).message).toContain(
+    'it is not valid YAML'
+  );
+});
+
+it('reads the ACP route from the profile layer, and stays on the DeepSeek checks without one', async () => {
+  const at = async (text: string) =>
+    dshAcpRoute(join(await dir({ '.dsh/profiles/acp/cordis.patch.yml': text }), '.dsh'));
+  expect(await dshAcpRoute(join(await dir(), '.dsh'))).toBeNull();
+  expect(await at('[]\n')).toBeNull();
+  expect(await at('- id: acp\n  disabled: false\n')).toBeNull();
+  expect(await at('- id: acp\n  config:\n    provider: "  "\n')).toBeNull();
+  expect(await at('- [unclosed\n')).toBeNull();
+  expect(await at('- id: acp\n  config:\n    provider: anthropic\n')).toEqual({
+    provider: 'anthropic',
+    model: null,
+  });
+  expect(
+    await at(
+      '- id: acp\n  config:\n    provider: anthropic\n- id: acp\n  config:\n    provider: deepseek-official\n    model: deepseek-v4-pro\n'
+    )
+  ).toEqual({ provider: 'deepseek-official', model: 'deepseek-v4-pro' });
+  const official = await dir({
+    '.dsh/profiles/acp/cordis.patch.yml':
+      '- id: acp\n  config:\n    provider: deepseek-official\n    model: deepseek-v4-pro\n',
+  });
+  expect(await checkDshSignIn({ cwd: await dir(), env: homed(official) })).toMatchObject({
+    status: 'unauthenticated',
   });
 });
 

@@ -54,6 +54,17 @@ it('does not suggest signing in when the check could not run', () => {
   expect(html).not.toContain('claude auth login');
 });
 
+it('says a login the check could not read is not confirmed, and not signed in', () => {
+  const keychain = 'Its token is in the system keychain, which this check can’t read.';
+  query.data = { installed: true, status: 'unconfirmed', message: keychain, models: [] };
+
+  const html = render(false);
+
+  expect(html).toContain('Sign-in not confirmed');
+  expect(html).not.toContain('Signed in');
+  expect(html).toContain(keychain);
+});
+
 it('suggests signing in when the CLI says it is signed out', () => {
   query.data = { installed: true, status: 'unauthenticated', message: 'Signed out', models: [] };
 

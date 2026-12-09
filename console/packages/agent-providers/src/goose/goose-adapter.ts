@@ -3,10 +3,7 @@ import type { AcpAdapterOptions, AcpProviderHooks } from '../acp/hooks';
 import type { AcpPermissionRequest, AcpToolCall } from '../acp/protocol';
 import type { RuntimeMode } from '../adapter';
 import type { ItemType } from '../events';
-import { execProvider } from '../provider-process';
-import { commandOutput, readiness, signInWith, type ProviderReadiness } from '../readiness';
-
-const GOOSE_LOGIN = 'goose configure';
+import { checkGooseSignIn, GOOSE_LOGIN, verifyGooseSignIn } from './sign-in';
 
 // Goose's bundled extensions, as `goose info -v` lists them. A tool call from
 // any other extension is from an MCP server the session registered.
@@ -51,22 +48,6 @@ function gooseTool(toolCall: AcpToolCall): { extension: string; tool: string } |
     : undefined;
 }
 
-/** Reads the provider and model `goose info -v` resolves, from the environment or Goose's config. */
-export function parseGooseInfo(output: string): ProviderReadiness {
-  // pressly/goose, a database migration tool, installs a binary of the same name.
-  if (!/^goose Version:/m.test(output))
-    return readiness(
-      'unknown',
-      'The `goose` on PATH is not the Goose agent CLI. Install Goose from https://goose-docs.ai.'
-    );
-  const setting = (key: string) =>
-    output.match(new RegExp(`^[ \\t]+${key}:[ \\t]*(\\S.*)$`, 'm'))?.[1]?.trim();
-  const provider = setting('GOOSE_PROVIDER');
-  const model = setting('GOOSE_MODEL');
-  if (!provider || !model) return readiness('unauthenticated', signInWith(GOOSE_LOGIN));
-  return readiness('authenticated', `Uses ${provider} (${model}).`);
-}
-
 /**
  * Goose's permission request carries no `_meta` and always the kind `other`,
  * only a title naming the tool (`shell · ls`, `write · notes.txt`), so the
@@ -105,28 +86,12 @@ export const gooseAcp: AcpProviderHooks = {
   },
   launch: ({ binaryPath, env }) => ({ command: binaryPath, args: ['acp'], env }),
   loginCommand: GOOSE_LOGIN,
+  terminalLogin: true,
   inheritEnv: ['GOOSE_PROVIDER', 'GOOSE_MODEL', 'GOOSE_DISABLE_KEYRING'],
-  // Goose has no account: it is ready once a provider and model are
-  // configured. `initialize` offers the same `goose-provider` method either
-  // way, so the handshake cannot tell. `goose info -v` resolves both without a
-  // model call; the provider's key is taken as given, and a bad one fails the
-  // first turn.
-  checkSignIn: async ({ binaryPath, cwd, env }) => {
-    let output: string;
-    try {
-      output = (
-        await execProvider(binaryPath, ['info', '-v'], {
-          cwd,
-          env,
-          timeout: 15000,
-          maxBuffer: 1024 * 1024,
-        })
-      ).stdout;
-    } catch (error) {
-      output = commandOutput(error);
-    }
-    return parseGooseInfo(output);
-  },
+  // `goose info -v` and the provider's key, where this check can read it
+  // (`checkGooseSignIn`); a key is tried when a login is given or rechecked.
+  checkSignIn: checkGooseSignIn,
+  verifySignIn: verifyGooseSignIn,
   sessionMode: (mode) => GOOSE_MODES[mode],
   mcpServerOf: (toolCall) => {
     const extension = gooseTool(toolCall)?.extension;

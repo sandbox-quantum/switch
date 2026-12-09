@@ -107,7 +107,7 @@ describe('configuration', () => {
     for (const type of ['claude-code', 'codex', 'opencode', 'cursor', 'qwen', 'mistral-vibe']) {
       expect(mode(type)).toBe('numbered');
     }
-    for (const type of ['copilot', 'pi', 'droid', 'cline', 'goose', 'junie', 'kiro']) {
+    for (const type of ['copilot', 'pi', 'droid', 'cline', 'goose', 'junie', 'kiro', 'hermes']) {
       expect(mode(type)).toBe('prose');
     }
     expect(mode('kiro', 'numbered')).toBe('numbered');

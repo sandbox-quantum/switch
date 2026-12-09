@@ -78,6 +78,7 @@ export const ROLE_BY_AGENT_TYPE: Record<HarnessAgentType, string> = {
   junie: 'junie',
   'mistral-vibe': 'vibe',
   kiro: 'kiro',
+  hermes: 'hermes',
 };
 
 // "Do exactly what you are asked" is load-bearing, and so is the second
@@ -110,6 +111,7 @@ export const PROVIDER_BY_AGENT_TYPE: Record<HarnessAgentType, string> = {
   junie: 'junie',
   'mistral-vibe': 'mistral-vibe',
   kiro: 'kiro',
+  hermes: 'hermes',
 };
 
 /** How long to keep asking a controller to take the agent while it comes up. */

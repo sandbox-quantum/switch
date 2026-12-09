@@ -293,6 +293,22 @@ describe('providerStatusFrom', () => {
     });
     expect(
       providerStatusFrom(
+        'copilot',
+        located,
+        { status: 'unconfirmed', message: 'Its token is in the keychain.', models: [] },
+        at
+      )
+    ).toEqual({
+      provider: 'copilot',
+      installed: true,
+      version: '2.0.0',
+      auth: 'unconfirmed',
+      auth_source: null,
+      auth_problem: 'Its token is in the keychain.',
+      checked_at: at,
+    });
+    expect(
+      providerStatusFrom(
         'claude',
         located,
         { status: 'unknown', message: 'Claude Code may be too old.', models: [] },
@@ -403,9 +419,10 @@ describe('ProviderStatuses', () => {
 });
 
 describe('ProviderStatuses trying a login with a test prompt', () => {
-  function build(answer: () => ProviderReadiness) {
+  function build(answer: () => ProviderReadiness | null, provider = 'claude') {
     const runtime = new FakeRuntime();
     const tried: string[] = [];
+    let clock = 0;
     const providers = new ProviderStatuses({
       providers: REGISTERED_PROVIDERS,
       box: false,
@@ -413,16 +430,16 @@ describe('ProviderStatuses trying a login with a test prompt', () => {
       runtime,
       sealed: null,
       probeCwd: '/tmp',
-      verify: (provider) => {
-        if (provider !== 'claude') return null;
-        tried.push(provider);
+      verify: (name) => {
+        if (name !== provider) return null;
+        tried.push(name);
         return Promise.resolve(answer());
       },
-      now: () => 0,
+      now: () => clock,
       log: silentLogger,
       onChange: () => {},
     });
-    return { providers, tried, runtime };
+    return { providers, tried, runtime, later: (ms: number) => (clock += ms) };
   }
   const works: ProviderReadiness = { status: 'authenticated', message: 'OK', models: [] };
   const fails: ProviderReadiness = {
@@ -433,17 +450,20 @@ describe('ProviderStatuses trying a login with a test prompt', () => {
 
   it('reports a login that is there but cannot answer as missing, saying why', async () => {
     const { providers } = build(() => fails);
-    expect(await providers.check('claude')).toMatchObject({
+    expect(await providers.check('claude', { verify: true })).toMatchObject({
       auth: 'missing',
       reason: 'provider_login_missing',
       auth_problem: fails.message,
     });
   });
 
-  it('tries a login once it works, then again only when asked', async () => {
-    const { providers, tried } = build(() => works);
+  it('never tries one on a periodic check, and once each time a login is given or rechecked', async () => {
+    const { providers, tried, later } = build(() => works);
     expect((await providers.check('claude')).auth).toBe('ok');
-    await providers.check('claude');
+    later(PROVIDER_TTL_MS);
+    await providers.refreshStale();
+    expect(tried).toHaveLength(0);
+    await providers.check('claude', { verify: true });
     expect(tried).toHaveLength(1);
     await providers.check('claude', { verify: true });
     expect(tried).toHaveLength(2);
@@ -471,13 +491,85 @@ describe('ProviderStatuses trying a login with a test prompt', () => {
     expect((await providers.check('claude', { verify: true })).auth).toBe('missing');
   });
 
-  it('keeps trying a login that has not worked yet', async () => {
+  it('keeps a refused login refused on periodic checks, without trying it again, until a recheck', async () => {
     let answer = fails;
-    const { providers, tried } = build(() => answer);
-    await providers.check('claude');
+    const { providers, tried, later } = build(() => answer);
+    expect((await providers.check('claude', { verify: true })).auth).toBe('missing');
+    later(PROVIDER_TTL_MS);
+    await providers.refreshStale();
+    expect(providers.snapshot().find((s) => s.provider === 'claude')).toMatchObject({
+      auth: 'missing',
+      auth_problem: fails.message,
+    });
+    expect(tried).toHaveLength(1);
     answer = works;
-    expect((await providers.check('claude')).auth).toBe('ok');
+    expect((await providers.check('claude', { verify: true })).auth).toBe('ok');
     expect(tried).toHaveLength(2);
+  });
+
+  it('drops the verdict once the CLI’s own check says something else', async () => {
+    const { providers, runtime } = build(() => fails);
+    await providers.check('claude', { verify: true });
+    runtime.readiness = {
+      status: 'authenticated',
+      message: 'Signed in with another login.',
+      models: [],
+    };
+    expect((await providers.check('claude')).auth).toBe('ok');
+  });
+
+  it('shows a test that could not tell once, without keeping it', async () => {
+    const { providers } = build(() => ({ status: 'unknown', message: 'Timed out.', models: [] }));
+    expect(await providers.check('claude', { verify: true })).toMatchObject({
+      auth: 'unknown',
+      auth_problem: 'Timed out.',
+    });
+    expect((await providers.check('claude')).auth).toBe('ok');
+  });
+
+  it('keeps what the CLI’s check said when the provider has nothing to try', async () => {
+    const { providers, tried } = build(() => null);
+    expect((await providers.check('claude', { verify: true })).auth).toBe('ok');
+    expect(tried).toHaveLength(1);
+  });
+
+  describe('a login the CLI’s check cannot read (an OS keychain)', () => {
+    const keychain: ProviderReadiness = {
+      status: 'unconfirmed',
+      message: 'Signed in, with its token in the system keychain.',
+      models: [],
+    };
+
+    it('is reported as unconfirmed, never signed in, until a recheck tries it', async () => {
+      const { providers, runtime, tried } = build(() => works, 'copilot');
+      runtime.readiness = keychain;
+      expect(await providers.check('copilot')).toMatchObject({
+        auth: 'unconfirmed',
+        auth_source: null,
+        auth_problem: keychain.message,
+      });
+      expect(tried).toHaveLength(0);
+      expect(await providers.check('copilot', { verify: true })).toMatchObject({
+        auth: 'ok',
+        auth_source: 'local',
+      });
+      expect(tried).toHaveLength(1);
+    });
+
+    it('stays confirmed on periodic checks once a recheck found it works', async () => {
+      const { providers, runtime, later } = build(() => works, 'copilot');
+      runtime.readiness = keychain;
+      await providers.check('copilot', { verify: true });
+      later(PROVIDER_TTL_MS);
+      await providers.refreshStale();
+      expect(providers.snapshot().find((s) => s.provider === 'copilot')?.auth).toBe('ok');
+    });
+
+    it('is reported as not working when the recheck is refused', async () => {
+      const { providers, runtime } = build(() => fails, 'copilot');
+      runtime.readiness = keychain;
+      expect((await providers.check('copilot', { verify: true })).auth).toBe('missing');
+    });
   });
 });
 
@@ -679,6 +771,33 @@ describe('ProviderStatuses with logins given to the machine', () => {
       await statuses.check('claude', { verify: true });
       await statuses.check('claude');
       expect(runtime.loginProbeVerifies).toEqual([true, false]);
+    });
+
+    it('keeps a given login its test refused as not working on periodic checks, until a new one is given', async () => {
+      const runtime = new FakeRuntime();
+      runtime.readiness = { status: 'unauthenticated', message: 'Not signed in.', models: [] };
+      runtime.loginReadiness = {
+        status: 'unauthenticated',
+        message: 'Claude Code could not answer a test prompt ("Invalid API key").',
+        models: [],
+      };
+      answer = sealedAnswer('sk-ant-bad', 1, 'api-key', 'claude');
+      const statuses = build(runtime);
+      expect(await statuses.check('claude', { verify: true })).toMatchObject({
+        auth: 'expired',
+        auth_source: 'sealed',
+      });
+      // The CLI's own check takes the key as given.
+      runtime.loginReadiness = { status: 'authenticated', message: 'Signed in.', models: [] };
+      expect(await statuses.check('claude')).toMatchObject({
+        auth: 'expired',
+        auth_problem:
+          'The claude login given to this machine does not sign in: Claude Code could not answer a test prompt ("Invalid API key").',
+      });
+      expect(await statuses.givenLogin('claude')).toBeNull();
+      answer = sealedAnswer('sk-ant-good', 2, 'api-key', 'claude');
+      expect(await statuses.check('claude')).toMatchObject({ auth: 'ok', auth_source: 'sealed' });
+      expect(runtime.loginProbeVerifies).toEqual([true, false, false]);
     });
 
     it('checks a login again for real when an agent’s turn is refused, once per refusal and not too often', async () => {

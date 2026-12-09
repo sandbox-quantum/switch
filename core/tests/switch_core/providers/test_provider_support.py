@@ -6,18 +6,22 @@ from __future__ import annotations
 import ast
 import json
 from pathlib import Path
-from typing import Any
+from typing import Any, get_args
 
 import pytest
 
-from switch_core.providers.registry import agent_providers, provider_ids
-from switch_core.providers.schema import capabilities_wire
+from switch_core.providers.registry import (
+    ModelProvider,
+    agent_providers,
+    provider_ids,
+)
+from switch_core.providers.schema import auto_mode_wire, capabilities_wire
 
 _REPO = Path(__file__).resolve().parents[4]
 
-# Both registries' values, in the shape core serves them, with the box's
-# sign-in proxy host. Switch Console's `support.test.ts` holds its runtime
-# registry to the same file.
+# Both registries' values, in the shape core serves them (capabilities and
+# auto mode), with the box's sign-in proxy host. Switch Console's
+# `support.test.ts` holds its runtime registry to the same file.
 _SUPPORT = _REPO / "console/packages/agent-providers/src/providers/support.json"
 
 _EGRESS_LISTS = (
@@ -61,7 +65,7 @@ def test_each_providers_support_is_switch_consoles(provider: Any) -> None:
     proxy_host = None
     if console["cloud"] is not None:
         proxy_host = console["cloud"].pop("sign_in_proxy_host")
-    assert capabilities_wire(provider) == console
+    assert {**capabilities_wire(provider), **auto_mode_wire(provider)} == console
     if provider.cloud is not None and proxy_host is not None:
         # The box asks its proxy for this host before a browser sign-in.
         assert proxy_host in provider.cloud.egress_hosts
@@ -103,3 +107,19 @@ def test_hosted_metrics_count_every_cloud_provider_by_name() -> None:
     from switch_core.observability.hosted import PROVIDERS
 
     assert set(PROVIDERS) == {p.id for p in agent_providers() if p.cloud is not None}
+
+
+_MODEL_KEY_LOGIN = _REPO / "console/packages/agent-providers/src/model-key-login.ts"
+
+
+def test_a_model_key_login_names_the_model_providers_switch_console_does() -> None:
+    text = _MODEL_KEY_LOGIN.read_text()
+    listed = text[text.index("export const MODEL_PROVIDERS = [") :]
+    listed = listed[: listed.index("]")]
+    console = [part.strip().strip("'") for part in listed.split("[", 1)[1].split(",")]
+    assert [name for name in console if name] == list(get_args(ModelProvider))
+
+
+@pytest.mark.parametrize("provider", agent_providers(), ids=lambda p: p.id)
+def test_a_provider_takes_a_model_key_exactly_where_it_says_how(provider: Any) -> None:
+    assert ("model-key" in provider.login_kinds) == (provider.model_key is not None)

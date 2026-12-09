@@ -1,0 +1,7 @@
+{"type":"session","sessionId":"session-10c095eb-a62d-4d0b-be81-8e6cc94d2a55","cwd":"/work"}
+{"type":"status","phase":"turn_start","turn":1}
+{"type":"status","phase":"step_start","turn":1,"step":1}
+{"type":"text","text":"OK"}
+{"type":"status","phase":"step_end","turn":1,"step":1,"usage":{"inputTokens":5,"outputTokens":1,"totalTokens":6}}
+{"type":"status","phase":"turn_end","turn":1,"reason":{"kind":"completed"}}
+{"type":"final","sessionId":"session-10c095eb-a62d-4d0b-be81-8e6cc94d2a55","reason":{"kind":"completed"},"text":"OK"}

@@ -1,0 +1,278 @@
+import { describe, expect, it } from 'vitest';
+import { applyHostedProvider } from './host/hosted-provider';
+import { hostedCredentialSchema, providerLoginEnvironment } from './host/provider-login';
+import {
+  MODEL_PROVIDERS,
+  modelKeyLoginCredential,
+  modelKeyRefusal,
+  parseModelKeyLogin,
+} from './model-key-login';
+import { PI_LOGIN_MODEL } from './pi/sign-in';
+import { providerRuntime } from './providers/registry';
+import { providerLoginSchema } from './sealed-login';
+
+/** A placeholder key: no real one is ever in a fixture. */
+const KEY = 'test-model-key-placeholder';
+
+function given(provider: string, login: Parameters<typeof modelKeyLoginCredential>[0]) {
+  return {
+    status: 'connected' as const,
+    revision: '1',
+    provider,
+    kind: 'model-key' as const,
+    credential: modelKeyLoginCredential(login),
+  };
+}
+
+describe('a model provider key (`model-key`)', () => {
+  it('is the provider, the key and what else was filled in, blank fields left out', () => {
+    const credential = modelKeyLoginCredential({
+      provider: 'anthropic',
+      key: `  ${KEY} `,
+      model: ' claude-sonnet-5 ',
+      baseUrl: '',
+      region: '  ',
+    });
+    expect(JSON.parse(credential)).toEqual({
+      v: 1,
+      provider: 'anthropic',
+      key: KEY,
+      model: 'claude-sonnet-5',
+    });
+    expect(parseModelKeyLogin(credential)).toEqual(JSON.parse(credential));
+  });
+
+  it('refuses what no CLI could use, saying why', () => {
+    expect(() => modelKeyLoginCredential({ provider: 'anthropic', key: ' ' })).toThrow(
+      'Enter the API key.'
+    );
+    expect(() => modelKeyLoginCredential({ provider: 'claude-max', key: KEY })).toThrow();
+    expect(() => modelKeyLoginCredential({ provider: 'openai', key: 'two words' })).toThrow(
+      /one line of printable characters/
+    );
+    expect(() =>
+      modelKeyLoginCredential({ provider: 'openrouter', key: KEY, baseUrl: 'https://x.test' })
+    ).toThrow('Only an Anthropic or OpenAI key takes an endpoint.');
+    expect(() => modelKeyLoginCredential({ provider: 'amazon-bedrock', key: KEY })).toThrow(
+      'An Amazon Bedrock key needs the AWS region it was made in.'
+    );
+    expect(() =>
+      modelKeyLoginCredential({ provider: 'openai', key: KEY, region: 'eu-central-1' })
+    ).toThrow('Only an Amazon Bedrock key takes a region.');
+    expect(() =>
+      modelKeyLoginCredential({ provider: 'openai', key: KEY, baseUrl: 'ftp://x.test' })
+    ).toThrow();
+  });
+
+  it('never repeats the key when the login cannot be read', () => {
+    const bad = JSON.stringify({ v: 1, provider: 'nobody', key: KEY });
+    expect(() => parseModelKeyLogin(bad)).toThrow(/invalid/);
+    try {
+      parseModelKeyLogin(bad);
+    } catch (error) {
+      expect(String(error)).not.toContain(KEY);
+    }
+    expect(() => parseModelKeyLogin('not json')).toThrow('The model provider login is not JSON.');
+  });
+
+  it('is sealed and opened like any other login, and refused when it is not one', () => {
+    const credential = modelKeyLoginCredential({ provider: 'openai', key: KEY });
+    expect(providerLoginSchema.safeParse({ kind: 'model-key', credential }).success).toBe(true);
+    expect(providerLoginSchema.safeParse({ kind: 'model-key', credential: KEY }).success).toBe(
+      false
+    );
+  });
+
+  it('reaches an agent host only for a provider that can use it', () => {
+    const accepted = (provider: string, login: Parameters<typeof modelKeyLoginCredential>[0]) =>
+      hostedCredentialSchema.safeParse(given(provider, login)).success;
+    expect(accepted('goose', { provider: 'anthropic', key: KEY, model: 'claude-sonnet-5' })).toBe(
+      true
+    );
+    // Goose will not start without a model.
+    expect(accepted('goose', { provider: 'anthropic', key: KEY })).toBe(false);
+    expect(accepted('qwen', { provider: 'openrouter', key: KEY })).toBe(false);
+    expect(accepted('pi', { provider: 'openai', key: KEY, baseUrl: 'https://x.test/v1' })).toBe(
+      false
+    );
+    // A provider with no model-key support at all.
+    expect(accepted('droid', { provider: 'openai', key: KEY })).toBe(false);
+    expect(accepted('claude', { provider: 'anthropic', key: KEY })).toBe(false);
+  });
+
+  it('says why a CLI cannot take a login', () => {
+    const login = parseModelKeyLogin(modelKeyLoginCredential({ provider: 'google', key: KEY }));
+    expect(modelKeyRefusal('Qwen Code', providerRuntime('qwen').modelKey, login)).toBe(
+      'Qwen Code cannot use a Google Gemini key.'
+    );
+    expect(modelKeyRefusal('Factory Droid', null, login)).toBe(
+      'Factory Droid takes no model provider key.'
+    );
+    expect(modelKeyRefusal('Pi', providerRuntime('pi').modelKey, login)).toBeNull();
+  });
+
+  it('names only model providers Switch knows', () => {
+    expect([...MODEL_PROVIDERS]).toEqual([
+      'anthropic',
+      'openai',
+      'google',
+      'openrouter',
+      'amazon-bedrock',
+    ]);
+  });
+});
+
+describe("each CLI's variables for a model provider key", () => {
+  it('Pi: that provider’s key, the others blank, and the model as Pi names it', () => {
+    expect(
+      providerLoginEnvironment(
+        '/root',
+        given('pi', { provider: 'openai', key: KEY, model: 'gpt-5.6' })
+      )
+    ).toEqual({
+      ANTHROPIC_API_KEY: '',
+      OPENAI_API_KEY: KEY,
+      GEMINI_API_KEY: '',
+      OPENROUTER_API_KEY: '',
+      AWS_BEARER_TOKEN_BEDROCK: '',
+      [PI_LOGIN_MODEL]: 'openai/gpt-5.6',
+    });
+    expect(
+      providerLoginEnvironment(
+        '/root',
+        given('pi', { provider: 'amazon-bedrock', key: KEY, region: 'eu-central-1' })
+      )
+    ).toMatchObject({
+      AWS_BEARER_TOKEN_BEDROCK: KEY,
+      AWS_REGION: 'eu-central-1',
+      ANTHROPIC_API_KEY: '',
+      [PI_LOGIN_MODEL]: '',
+    });
+  });
+
+  it('Goose: its provider, the model, the key, an endpoint, and no keyring', () => {
+    expect(
+      providerLoginEnvironment(
+        '/root',
+        given('goose', {
+          provider: 'openai',
+          key: KEY,
+          model: 'qwen.qwen3-coder-next',
+          baseUrl: 'https://llm.example.test/v1/',
+        })
+      )
+    ).toEqual({
+      GOOSE_PROVIDER: 'openai',
+      GOOSE_MODEL: 'qwen.qwen3-coder-next',
+      GOOSE_DISABLE_KEYRING: '1',
+      OPENAI_API_KEY: KEY,
+      OPENAI_HOST: 'https://llm.example.test',
+      OPENAI_BASE_PATH: 'v1/chat/completions',
+    });
+    expect(
+      providerLoginEnvironment(
+        '/root',
+        given('goose', {
+          provider: 'amazon-bedrock',
+          key: KEY,
+          model: 'eu.anthropic.claude-sonnet-5',
+          region: 'eu-central-1',
+        })
+      )
+    ).toEqual({
+      GOOSE_PROVIDER: 'aws_bedrock',
+      GOOSE_MODEL: 'eu.anthropic.claude-sonnet-5',
+      GOOSE_DISABLE_KEYRING: '1',
+      AWS_BEARER_TOKEN_BEDROCK: KEY,
+      AWS_REGION: 'eu-central-1',
+    });
+    expect(
+      providerLoginEnvironment(
+        '/root',
+        given('goose', { provider: 'google', key: KEY, model: 'gemini-3-pro' })
+      )
+    ).toMatchObject({ GOOSE_PROVIDER: 'gemini', GOOGLE_API_KEY: KEY });
+  });
+
+  it('Qwen Code: the chosen API’s key, endpoint and model, the other’s key blank', () => {
+    expect(
+      providerLoginEnvironment(
+        '/root',
+        given('qwen', {
+          provider: 'openai',
+          key: KEY,
+          model: 'qwen.qwen3-coder-next',
+          baseUrl: 'https://llm.example.test/v1',
+        })
+      )
+    ).toEqual({
+      ANTHROPIC_API_KEY: '',
+      OPENAI_API_KEY: KEY,
+      OPENAI_BASE_URL: 'https://llm.example.test/v1',
+      OPENAI_MODEL: 'qwen.qwen3-coder-next',
+    });
+    expect(
+      providerLoginEnvironment('/root', given('qwen', { provider: 'anthropic', key: KEY }))
+    ).toEqual({ OPENAI_API_KEY: '', ANTHROPIC_API_KEY: KEY });
+  });
+
+  it('Junie: its own key, or a provider’s key named as its provider', () => {
+    expect(
+      providerLoginEnvironment(
+        '/root',
+        given('junie', { provider: 'anthropic', key: KEY, model: 'claude-sonnet-5' })
+      )
+    ).toEqual({
+      JUNIE_API_KEY: '',
+      JUNIE_ANTHROPIC_API_KEY: KEY,
+      JUNIE_LLM_PROVIDER: 'anthropic',
+      JUNIE_MODEL: 'claude-sonnet-5',
+    });
+    expect(
+      providerLoginEnvironment('/root', {
+        status: 'connected',
+        revision: '1',
+        provider: 'junie',
+        kind: 'api-key',
+        credential: KEY,
+      })
+    ).toEqual({ JUNIE_API_KEY: KEY });
+  });
+
+  it('Factory Droid and Mistral Vibe: their API key', () => {
+    const key = (provider: string) =>
+      providerLoginEnvironment('/root', {
+        status: 'connected',
+        revision: '1',
+        provider,
+        kind: 'api-key',
+        credential: KEY,
+      });
+    expect(key('droid')).toEqual({ FACTORY_API_KEY: KEY });
+    expect(key('mistral-vibe')).toEqual({ MISTRAL_API_KEY: KEY });
+  });
+
+  it('lands in the environment an agent host checks the sign-in with', () => {
+    const env: Record<string, string> = {};
+    applyHostedProvider(
+      env,
+      given('goose', { provider: 'anthropic', key: KEY, model: 'claude-sonnet-5' }),
+      '/root'
+    );
+    expect(env).toMatchObject({ GOOSE_PROVIDER: 'anthropic', ANTHROPIC_API_KEY: KEY });
+    const keyed: Record<string, string> = {};
+    applyHostedProvider(
+      keyed,
+      { status: 'connected', revision: '1', provider: 'droid', kind: 'api-key', credential: KEY },
+      '/root'
+    );
+    expect(keyed).toEqual({ FACTORY_API_KEY: KEY });
+    expect(() =>
+      applyHostedProvider(
+        {},
+        { status: 'connected', revision: '1', provider: 'kiro', kind: 'api-key', credential: KEY },
+        '/root'
+      )
+    ).toThrow('This provider requires its native authentication file.');
+  });
+});

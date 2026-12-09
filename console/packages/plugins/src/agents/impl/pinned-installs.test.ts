@@ -5,6 +5,7 @@ import { COPILOT_VERSION } from './copilot';
 import { DSH_INSTALL_VERSION } from './deepseek-harness';
 import { DROID_VERSION } from './droid';
 import { GOOSE_VERSION } from './goose';
+import { HERMES_COMMIT } from './hermes';
 import { JUNIE_BUILD, junieLatestVersion } from './junie';
 import { KIRO_VERSION, kiroManifestVersion } from './kiro';
 import { MISTRAL_VIBE_VERSION } from './mistral-vibe';
@@ -40,6 +41,7 @@ const PINS: Record<string, { pin: string; platforms: readonly ('macos' | 'linux'
       pin: `@deepseek-ai/dsh@${DSH_INSTALL_VERSION}`,
       platforms: ['macos', 'linux'],
     },
+    hermes: { pin: HERMES_COMMIT, platforms: ['macos', 'linux', 'windows'] },
   };
 
 function hostDependency(id: string) {

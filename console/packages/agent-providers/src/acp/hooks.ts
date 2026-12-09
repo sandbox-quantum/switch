@@ -160,6 +160,23 @@ export interface AcpProviderHooks {
    */
   loginCommandFor?(binaryPath: string): string;
   /**
+   * A sign-in that works with no terminal: it prints a page and a one-time
+   * code to type there, waits, and exits once the person signed in (a device
+   * flow). Console runs it in place of `loginCommand`, whose terminal app
+   * cannot run without one, and shows the page and the code
+   * (`provider-login.ts`). Omit it where `loginCommand` already does that.
+   */
+  deviceLoginCommand?: string;
+  /** `deviceLoginCommand` for the executable at `binaryPath`, where it depends on which one it is. */
+  deviceLoginCommandFor?(binaryPath: string): string | undefined;
+  /**
+   * `loginCommand` is a terminal app (a wizard, an account screen) that
+   * cannot run without a terminal, so Console does not run it: it offers
+   * the provider's device flow, or a key it gives this computer, and says
+   * to run the command in a terminal.
+   */
+  terminalLogin?: boolean;
+  /**
    * Environment variables the CLI reads (an API key, an endpoint) that a
    * session host should pass through from the machine's environment. The
    * common vendor keys are already passed through for every provider.
@@ -181,6 +198,12 @@ export interface AcpProviderHooks {
    * process something more after the handshake.
    */
   checkSignIn?(input: AcpSignInInput): Promise<ProviderReadiness>;
+  /**
+   * One small real request with the login `checkSignIn` found, for a CLI
+   * whose check cannot tell whether it works (`ProviderRuntime.verifySignIn`).
+   * Run only when a login is given or rechecked.
+   */
+  verifySignIn?(input: SignInCheckInput): Promise<ProviderReadiness | null>;
   /**
    * `authenticate` method sent after `initialize` when a session starts with
    * this environment, which may open a browser; undefined sends none (the
@@ -260,6 +283,13 @@ export interface AcpProviderHooks {
    * conversation, so a fresh one can be offered instead of failing the start.
    */
   conversationMissing?(error: JsonRpcError): boolean;
+  /**
+   * How long stopping a session waits, after cancelling its running turn, for
+   * the turn to end before the process is stopped. For an agent whose turns
+   * run in a daemon that outlives the process (Hermes' gateway), where the
+   * cancel is lost, and the turn runs on, if the process stops first.
+   */
+  stopWaitsForCancelMs?: number;
   /**
    * The MCP server a tool call belongs to, when the agent says so. `servers`
    * names the session's registered servers. A permission request is asked

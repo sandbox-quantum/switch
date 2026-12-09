@@ -16,9 +16,10 @@ from switch_core.providers.registry import (
 
 def capabilities_wire(provider: AgentProvider) -> dict[str, Any]:
     """What Switch can do for `provider` beyond running it, as clients read
-    it: the logins it can be given, its browser sign-in, Switch Cloud (without
-    its egress hosts, which only the deployment needs) and sending this
-    computer's sign-in."""
+    it: the logins it can be given (with the model providers a `model-key`
+    one can be for), its browser sign-in, Switch Cloud (without its egress
+    hosts, which only the deployment needs) and sending this computer's
+    sign-in."""
     cloud = provider.cloud
     return {
         "login_kinds": list(provider.login_kinds),
@@ -37,6 +38,26 @@ def capabilities_wire(provider: AgentProvider) -> dict[str, Any]:
             }
         ),
         "local_sign_in": provider.local_sign_in,
+        "model_key": (
+            None
+            if provider.model_key is None
+            else {
+                "providers": list(provider.model_key.providers),
+                "model": provider.model_key.model,
+                "base_url": provider.model_key.base_url,
+            }
+        ),
+    }
+
+
+def auto_mode_wire(provider: AgentProvider) -> dict[str, bool]:
+    """How auto mode stands for `provider`, as clients read it: whether it has
+    an auto mode to offer, and the permissions a new agent on it starts with
+    when its creator does not say."""
+    return {
+        "supports_auto_mode": provider.supports_auto_mode,
+        "new_agent_auto_mode": provider.new_agent_auto_mode,
+        "new_agent_auto_approve": provider.new_agent_auto_approve,
     }
 
 
@@ -62,8 +83,7 @@ def providers_schema(flags: Mapping[str, bool]) -> dict[str, Any]:
                 "id": provider.id,
                 "label": provider.label,
                 "advanced_fields": [field.wire() for field in provider.advanced_fields],
-                "supports_auto_mode": provider.supports_auto_mode,
-                "new_agent_auto_mode": provider.new_agent_auto_mode,
+                **auto_mode_wire(provider),
                 **capabilities_wire(provider),
             }
             for provider in offered_providers(flags)

@@ -57,7 +57,7 @@ beforeAll(() => {
 });
 
 describe('a provider added as a plugin and a runtime', () => {
-  it('is in the catalogue, with its runtime login command and defaults from its plugin', () => {
+  it('is in the catalogue, with its runtime login command and auto mode, and defaults from its plugin', () => {
     expect(agentProviderIds().at(-1)).toBe('dummy');
     expect(isValidProviderId('dummy')).toBe(true);
     expect(requireProvider('dummy')).toEqual({
@@ -68,15 +68,19 @@ describe('a provider added as a plugin and a runtime', () => {
       cliLabel: 'Dummy CLI',
       shortName: 'Dummy',
       loginCommand: 'dummy-agent login',
+      // Its sign-in prints a page and exits, as Console runs it.
+      consoleSignIn: true,
       knownAgentType: 'dummy',
-      // Its plugin does not say it lacks the CLI's own auto mode.
+      // An ACP runtime's auto mode is the CLI's own review until it says not.
       supportsAutoMode: true,
       newAgentAutoMode: true,
+      newAgentAutoApprove: false,
       // It opts into none of the logins, sign-ins or Switch Cloud until it says so.
       support: {
         id: 'dummy',
         loginKinds: [],
         localSignIn: false,
+        modelKey: null,
         browserSignIn: null,
         cloud: null,
       },

@@ -1,7 +1,12 @@
 import { z } from 'zod';
 
 export const providerReadinessSchema = z.object({
-  status: z.enum(['authenticated', 'unauthenticated', 'unconfigured', 'unknown']),
+  /**
+   * `unconfirmed`: the CLI keeps a login where its check cannot read it (the
+   * OS keychain), so it may well be signed in. Neither signed in nor out:
+   * trying it with one real request (`verifySignIn`) is what can tell.
+   */
+  status: z.enum(['authenticated', 'unauthenticated', 'unconfigured', 'unconfirmed', 'unknown']),
   message: z.string(),
   models: z.array(z.object({ id: z.string(), name: z.string() })),
   /**
@@ -50,8 +55,45 @@ export function loginCommandOf(
   return provider.loginCommandFor?.(binaryPath) ?? provider.loginCommand;
 }
 
+/**
+ * The sign-in command Console runs for the executable at `binaryPath`, with
+ * no terminal: the provider's device flow where it has one, else its
+ * sign-in command (`loginCommandOf`).
+ */
+export function consoleLoginCommandOf(
+  provider: {
+    loginCommand: string;
+    loginCommandFor?(binaryPath: string): string;
+    deviceLoginCommand?: string;
+    deviceLoginCommandFor?(binaryPath: string): string | undefined;
+  },
+  binaryPath: string
+): string {
+  return (
+    provider.deviceLoginCommandFor?.(binaryPath) ??
+    provider.deviceLoginCommand ??
+    loginCommandOf(provider, binaryPath)
+  );
+}
+
 export function signInWith(loginCommand: string): string {
   return `Run ${loginCommand} on this device to sign in.`;
+}
+
+/** Whether one real request (`verifySignIn`) could tell more than `status` does. */
+export function worthTrying(status: ProviderReadiness['status']): boolean {
+  return status === 'authenticated' || status === 'unconfirmed';
+}
+
+/** The last non-empty line of `text`, trimmed, or '' when it has none. */
+export function lastLine(text: string): string {
+  return (
+    text
+      .split('\n')
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .at(-1) ?? ''
+  );
 }
 
 /**
@@ -62,4 +104,10 @@ export function commandOutput(error: unknown): string {
   return typeof (error as { stdout?: unknown }).stdout === 'string'
     ? (error as { stdout: string }).stdout
     : '';
+}
+
+/** What a command that exited nonzero printed on stdout and stderr, each '' when nothing. */
+export function commandOutputs(error: unknown): { stdout: string; stderr: string } {
+  const stderr = (error as { stderr?: unknown }).stderr;
+  return { stdout: commandOutput(error), stderr: typeof stderr === 'string' ? stderr : '' };
 }

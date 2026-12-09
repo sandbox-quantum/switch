@@ -132,6 +132,27 @@ describe("AIProvidersPage", () => {
     expect(screen.getByText(/Switch can't install a provider on laptop/)).toBeTruthy();
   });
 
+  it("says a sign-in it could not confirm is not confirmed, with the device's reason, never signed in", async () => {
+    const reason =
+      "Copilot CLI is signed in to https://github.com as octocat, with its token in the system keychain, which this check can't read. Recheck tries it with one request.";
+    answer({
+      "GET /management/controllers": [
+        200,
+        [device("laptop", [report("copilot", { auth: "unconfirmed", auth_source: null, auth_problem: reason })])],
+      ],
+      "GET /management/providers": [200, PROVIDERS],
+      "GET /hosted-machines": [200, { available: false, machines: [] }],
+    });
+    renderPage();
+
+    await waitFor(() => expect(providerRow("copilot").textContent).toContain("Sign-in not confirmed"));
+    expect(providerRow("copilot").textContent).not.toContain("Signed in");
+    expect(providerRow("copilot").textContent).not.toContain("On the device");
+    // The device's reason, on the sign-in cell.
+    expect(within(providerRow("copilot")).getByTitle(reason)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Recheck copilot on laptop" })).toBeTruthy();
+  });
+
   it("rechecks a provider and shows when the device last checked it", async () => {
     const calls = answer({
       "GET /management/controllers": [
