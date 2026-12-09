@@ -796,6 +796,38 @@ async def test_a_steered_message_is_marked_working_until_its_turn_ends(
     assert [(mark.message_id, mark.marked) for mark in marks] == [(STEERED, False)]
 
 
+async def test_a_steered_message_refused_its_mark_is_asked_once(
+    service, publisher, platform, bridged, session_factory
+):
+    await _turn(service, bridged.room_id, "running", 1)
+    await platform.wait_until(lambda: platform.marks == [(ASKED_POST, "working", True)])
+    asked: list[str] = []
+    real = platform.mark_activity
+
+    async def refused(channel_id, message_ref, **kwargs):
+        if message_ref == STEERED_POST:
+            asked.append(message_ref)
+            raise ActivityMarkRefused("Not a message that takes reactions.")
+        await real(channel_id, message_ref, **kwargs)
+
+    platform.mark_activity = refused  # type: ignore[method-assign]
+    await _steer(service, session_factory, bridged)
+    await platform.wait_until(lambda: asked == [STEERED_POST])
+    drawn = len(_turns(platform))
+    await _step(
+        service,
+        bridged.room_id,
+        item_id="tool-1",
+        kind="tool-activity",
+        status="in-progress",
+        revision=1,
+        title="Ran `pytest`",
+    )
+    await platform.wait_until(lambda: len(_turns(platform)) > drawn)
+
+    assert asked == [STEERED_POST]
+
+
 async def test_a_steered_message_not_yet_on_the_platform_is_marked_once_it_is(
     service, publisher, platform, bridged, session_factory
 ):
@@ -1399,6 +1431,37 @@ async def test_the_asking_message_is_marked_once_on_a_turns_first_draw(
     platform.mark_activity = refused  # type: ignore[method-assign]
     await _turn(service, bridged.room_id, "running", 1)
     await platform.wait_until(lambda: len(_turns(platform)) == 1)
+
+    assert asked == 1
+
+
+async def test_a_refused_mark_is_not_asked_again_as_the_turn_goes_on(
+    service, publisher, platform, bridged
+):
+    """A refusal holds for the life of the turn, so each change to the turn
+    would otherwise ask again and log the same warning again."""
+    asked = 0
+    refuse = platform.mark_activity
+
+    async def refused(*args, **kwargs):
+        nonlocal asked
+        asked += 1
+        await refuse(*args, **kwargs)
+        raise ActivityMarkRefused("No permission to react here.")
+
+    platform.mark_activity = refused  # type: ignore[method-assign]
+    await _turn(service, bridged.room_id, "running", 1)
+    await platform.wait_until(lambda: len(_turns(platform)) == 1)
+    await _step(
+        service,
+        bridged.room_id,
+        item_id="tool-1",
+        kind="tool-activity",
+        status="in-progress",
+        revision=1,
+        title="Ran `pytest`",
+    )
+    await platform.wait_until(lambda: len(_turns(platform)) == 2)
 
     assert asked == 1
 

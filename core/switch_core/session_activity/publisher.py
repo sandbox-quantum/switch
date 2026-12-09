@@ -294,6 +294,11 @@ class AgentSessionActivityPublisher:
         self._open_cards: dict[_Key, str] = {}
         self._online_seen: dict[str, bool] = {}
         self._unsure_marks: set[_Key] = set()
+        # Marks the platform refused, a turn's or a steered message's, which
+        # stay refused for the life of the turn (`ActivityMarkRefused`), so
+        # each is asked once. Only in memory: a restart asks once more.
+        self._refused_marks: set[_Key] = set()
+        self._refused_steered: set[tuple[_Key, str]] = set()
         self._card_edit_failures: dict[str, tuple[str, str | None]] = {}
         self._noted_unconfirmed: set[str] = set()
         self._tasks: list[asyncio.Task[None]] = []
@@ -1425,7 +1430,14 @@ class AgentSessionActivityPublisher:
     def _forget_turn(self, key: _Key) -> None:
         """Stop watching a turn that is gone, or no longer published here."""
         self._live_turns.pop(key, None)
+        self._forget_refused_marks(key)
         self._drop_unposted(key)
+
+    def _forget_refused_marks(self, key: _Key) -> None:
+        self._refused_marks.discard(key)
+        self._refused_steered = {
+            refused for refused in self._refused_steered if refused[0] != key
+        }
 
     def _drop_unposted(self, key: _Key) -> None:
         """Forget a turn's unposted row, saying so if it leaves a marker behind.
@@ -1725,6 +1737,9 @@ class AgentSessionActivityPublisher:
                 self._retry_later(key)
                 return
             await self._mark_how_it_ended(key, post, view, target)
+            self._forget_refused_marks(key)
+            return
+        if key in self._refused_marks:
             return
         # A turn is reported queued for a moment before it starts even when
         # nothing is ahead of it; the queued mark is only worth showing when
@@ -1753,6 +1768,7 @@ class AgentSessionActivityPublisher:
             )
         except ActivityMarkRefused as refusal:
             logger.warning("%s The turn goes on without the mark.", refusal)
+            self._refused_marks.add(key)
             self._unsure_marks.discard(key)
             await self._record_mark(post, None)
         except Exception:
@@ -1894,11 +1910,16 @@ class AgentSessionActivityPublisher:
                     mark, target.agent_name
                 ):
                     self._retry_later(key)
+            self._forget_refused_marks(key)
             return
         for message_id, ref in refs.items():
             existing = held.get(message_id)
             # Not on the platform yet: the next change to the turn tries again.
-            if ref is None or (existing is not None and existing.marked):
+            if (
+                ref is None
+                or (existing is not None and existing.marked)
+                or (key, message_id) in self._refused_steered
+            ):
                 continue
             mark = SteeredMessageMark(
                 tenant_id=self._tenant_id,
@@ -1923,6 +1944,7 @@ class AgentSessionActivityPublisher:
                 )
             except ActivityMarkRefused as refusal:
                 logger.warning("%s The steered message goes without the mark.", refusal)
+                self._refused_steered.add((key, message_id))
                 mark.marked = False
                 await self._record_steered_mark(mark)
             except Exception:
