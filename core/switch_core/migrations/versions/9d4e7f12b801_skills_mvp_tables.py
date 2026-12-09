@@ -171,3 +171,11 @@ def downgrade() -> None:
         ),
     )
     op.create_index("ix_room_skills_tenant_id", "room_skills", ["tenant_id"])
+
+    for table in ("skills", "agent_skills", "room_skills"):
+        op.execute(f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY")
+        op.execute(
+            f"CREATE POLICY tenant_isolation ON {table} FOR ALL "
+            "USING (tenant_id = (SELECT require_tenant_id())) "
+            "WITH CHECK (tenant_id = (SELECT require_tenant_id()))"
+        )

@@ -14,7 +14,6 @@ same files.
 
 from __future__ import annotations
 
-import posixpath
 import re
 from datetime import UTC, datetime
 from typing import Any, Literal, Self
@@ -43,6 +42,22 @@ from switch_core.management.device_identity import DEVICE_ID_PATTERN
 from switch_core.management.sealed_logins import PublicKey, key_id
 from switch_core.process_lease import ProcessLeases
 from switch_core.providers.registry import AgentProviderId, with_new_agent_auto_mode
+from switch_core.skill_validation import (
+    MAX_SKILL_BYTES as MAX_SKILL_BYTES,
+)
+from switch_core.skill_validation import (
+    MAX_SKILL_EXTRA_FILES as MAX_SKILL_EXTRA_FILES,
+)
+from switch_core.skill_validation import (
+    MAX_SKILL_TOTAL_BYTES as MAX_SKILL_TOTAL_BYTES,
+)
+from switch_core.skill_validation import (
+    MAX_SKILLS,
+    validate_skill_content,
+    validate_skill_files,
+    validate_skill_name,
+    validate_skill_total_bytes,
+)
 from switch_core.text_limits import bytes_refusal, json_bytes, length_refusal
 from switch_core.working_directory import check_directory
 
@@ -134,13 +149,6 @@ class Platform(_StatusBody):
     os_version: str
 
 
-_SKILL_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
-_RESERVED_SKILL_NAMES = frozenset({"switch"})
-MAX_SKILLS = 16
-MAX_SKILL_BYTES = 64 * 1024
-MAX_SKILL_EXTRA_FILES = 20
-MAX_SKILL_TOTAL_BYTES = 256 * 1024
-
 
 class SkillV1(_GatewayBody):
     """A Switch-managed skill (system or attached Library skill) installed as
@@ -154,63 +162,21 @@ class SkillV1(_GatewayBody):
     @field_validator("name")
     @classmethod
     def _name_is_safe(cls, value: str) -> str:
-        if not _SKILL_NAME_RE.match(value):
-            raise ValueError(
-                "skill name must start with a lowercase letter or digit and "
-                "contain only lowercase letters, digits, '-' or '_' (max 64 chars)"
-            )
-        if value in _RESERVED_SKILL_NAMES:
-            raise ValueError(f"skill name {value!r} is reserved")
-        return value
+        return validate_skill_name(value)
 
     @field_validator("content")
     @classmethod
     def _content_fits(cls, value: str) -> str:
-        if len(value.encode()) > MAX_SKILL_BYTES:
-            raise ValueError(f"skill content must be at most {MAX_SKILL_BYTES} bytes")
-        return value
+        return validate_skill_content(value)
 
     @field_validator("files")
     @classmethod
     def _files_are_safe(cls, value: dict[str, str] | None) -> dict[str, str] | None:
-        if value is None:
-            return None
-        if len(value) > MAX_SKILL_EXTRA_FILES:
-            raise ValueError(
-                f"skill files must contain at most {MAX_SKILL_EXTRA_FILES} extra files"
-            )
-        normalized_files: dict[str, str] = {}
-        for rel_path, file_content in value.items():
-            if (
-                not rel_path
-                or rel_path.startswith("/")
-                or "\\" in rel_path
-                or "\x00" in rel_path
-            ):
-                raise ValueError(f"invalid skill file path: {rel_path!r}")
-            normalized = posixpath.normpath(rel_path)
-            if (
-                not normalized
-                or normalized in {".", ".."}
-                or normalized.startswith("../")
-                or normalized.startswith("/")
-                or normalized.lower() == "skill.md"
-            ):
-                raise ValueError(f"invalid skill file path: {rel_path!r}")
-            if normalized in normalized_files:
-                raise ValueError(f"duplicate skill file path: {normalized!r}")
-            normalized_files[normalized] = file_content
-        return normalized_files
+        return validate_skill_files(value)
 
     @model_validator(mode="after")
     def _total_size_fits(self) -> SkillV1:
-        total = len(self.content.encode())
-        if self.files:
-            total += sum(len(v.encode()) for v in self.files.values())
-        if total > MAX_SKILL_TOTAL_BYTES:
-            raise ValueError(
-                f"skill total size must be at most {MAX_SKILL_TOTAL_BYTES} bytes"
-            )
+        validate_skill_total_bytes(self.content, self.files)
         return self
 
 

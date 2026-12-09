@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import posixpath
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Response
@@ -20,13 +19,13 @@ from switch_core.gateway.dependencies import (
     get_session,
     get_user_store,
 )
-from switch_core.management.schemas import (
-    _RESERVED_SKILL_NAMES,
-    _SKILL_NAME_RE,
-    MAX_SKILL_BYTES,
-    MAX_SKILL_EXTRA_FILES,
-    MAX_SKILL_TOTAL_BYTES,
+from switch_core.skill_validation import (
     MAX_SKILLS,
+    extract_frontmatter_description,
+    validate_skill_content,
+    validate_skill_files,
+    validate_skill_name,
+    validate_skill_total_bytes,
 )
 
 router = APIRouter()
@@ -35,63 +34,6 @@ _skill_store = SkillStore()
 
 def get_skill_store() -> SkillStore:
     return _skill_store
-
-
-def _validate_slug(value: str) -> str:
-    slug = value.strip()
-    if not _SKILL_NAME_RE.match(slug):
-        raise ValueError(
-            "skill short name must start with a lowercase letter or digit and "
-            "contain only lowercase letters, digits, '-' or '_' (max 64 chars)"
-        )
-    if slug in _RESERVED_SKILL_NAMES:
-        raise ValueError(f"skill short name {slug!r} is reserved")
-    return slug
-
-
-def _validate_content(value: str) -> str:
-    if len(value.encode()) > MAX_SKILL_BYTES:
-        raise ValueError(f"SKILL.md must be at most {MAX_SKILL_BYTES} bytes")
-    return value
-
-
-def _validate_files(value: dict[str, str] | None) -> dict[str, str] | None:
-    if value is None:
-        return None
-    if len(value) > MAX_SKILL_EXTRA_FILES:
-        raise ValueError(
-            f"a skill may have at most {MAX_SKILL_EXTRA_FILES} extra files"
-        )
-    normalized_files: dict[str, str] = {}
-    for rel_path, file_content in value.items():
-        if (
-            not rel_path
-            or rel_path.startswith("/")
-            or "\\" in rel_path
-            or "\x00" in rel_path
-        ):
-            raise ValueError(f"invalid skill file path: {rel_path!r}")
-        normalized = posixpath.normpath(rel_path)
-        if (
-            not normalized
-            or normalized in {".", ".."}
-            or normalized.startswith("../")
-            or normalized.startswith("/")
-            or normalized.lower() == "skill.md"
-        ):
-            raise ValueError(f"invalid skill file path: {rel_path!r}")
-        if normalized in normalized_files:
-            raise ValueError(f"duplicate skill file path: {normalized!r}")
-        normalized_files[normalized] = file_content
-    return normalized_files
-
-
-def _check_total_bytes(content: str, files: dict[str, str]) -> None:
-    total = len(content.encode()) + sum(len(v.encode()) for v in files.values())
-    if total > MAX_SKILL_TOTAL_BYTES:
-        raise ValueError(
-            f"skill total size must be at most {MAX_SKILL_TOTAL_BYTES} bytes"
-        )
 
 
 class SkillAttachedAgent(BaseModel):
@@ -131,21 +73,21 @@ class SkillCreateRequest(BaseModel):
     @field_validator("slug")
     @classmethod
     def _slug_ok(cls, v: str) -> str:
-        return _validate_slug(v)
+        return validate_skill_name(v)
 
     @field_validator("content")
     @classmethod
     def _content_ok(cls, v: str) -> str:
-        return _validate_content(v)
+        return validate_skill_content(v)
 
     @field_validator("files")
     @classmethod
     def _files_ok(cls, v: dict[str, str]) -> dict[str, str]:
-        return _validate_files(v) or {}
+        return validate_skill_files(v) or {}
 
     @model_validator(mode="after")
     def _total_ok(self) -> SkillCreateRequest:
-        _check_total_bytes(self.content, self.files)
+        validate_skill_total_bytes(self.content, self.files)
         return self
 
 
@@ -161,17 +103,17 @@ class SkillUpdateRequest(BaseModel):
     @field_validator("slug")
     @classmethod
     def _slug_ok(cls, v: str | None) -> str | None:
-        return None if v is None else _validate_slug(v)
+        return None if v is None else validate_skill_name(v)
 
     @field_validator("content")
     @classmethod
     def _content_ok(cls, v: str | None) -> str | None:
-        return None if v is None else _validate_content(v)
+        return None if v is None else validate_skill_content(v)
 
     @field_validator("files")
     @classmethod
     def _files_ok(cls, v: dict[str, str] | None) -> dict[str, str] | None:
-        return _validate_files(v)
+        return validate_skill_files(v)
 
 
 def _to_summary(
@@ -280,11 +222,14 @@ async def create_skill(
             status_code=409,
             detail=f"You already have a skill named '{body.slug}'",
         )
+    description = body.description.strip() or extract_frontmatter_description(
+        body.content
+    )
     skill = Skill(
         tenant_id=require_tenant_id(),
         slug=body.slug,
         title=(body.title or "").strip() or body.slug,
-        description=body.description.strip(),
+        description=description,
         owner_id=user.id,
         content=body.content,
         files=dict(body.files),
@@ -336,7 +281,7 @@ async def update_skill(
         else (dict(skill.files) if isinstance(skill.files, dict) else {})
     )
     try:
-        _check_total_bytes(next_content, next_files)
+        validate_skill_total_bytes(next_content, next_files)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 

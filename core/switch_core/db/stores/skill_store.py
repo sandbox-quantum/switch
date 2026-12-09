@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
+
 from sqlalchemy import CursorResult, delete, func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -66,6 +68,7 @@ class SkillStore:
             skill.content = content
         if files is not None:
             skill.files = dict(files)
+        skill.updated_at = datetime.now(UTC)
         await session.flush()
         await session.refresh(skill)
         return skill
