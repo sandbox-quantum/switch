@@ -61,6 +61,7 @@ from switch_core.connections.github_manifest import (
     manifest_form_action,
     redirect_allowed,
 )
+from switch_core.connections.loader import CATALOG, app_owner
 from switch_core.connections.oauth_clients import redirect_uris
 from switch_core.connections.registry import every_scope
 from switch_core.db.audit import ServerAuditAction, record_server_audit_event
@@ -239,10 +240,12 @@ async def usages_in(
     *,
     leave_out_organization_apps: bool,
 ) -> Usages:
-    """Every service's connections in `tenant_ids`, read one workspace at a
-    time, each bound before it is touched. With `leave_out_organization_apps`,
-    a workspace's connections to a service its organization saved its own app
-    for are left out: they never went through the server's."""
+    """Every app's connections in `tenant_ids`, by the entry that owns the
+    app, so those of the entries that share it count too: read one workspace
+    at a time, each bound before it is touched. With
+    `leave_out_organization_apps`, a workspace's connections through an app
+    its organization saved its own of are left out: they never went through
+    the server's."""
     rows: dict[str, list[Connected]] = {}
     own_apps: dict[str, set[str]] = {}
     for tenant_id in tenant_ids:
@@ -299,8 +302,9 @@ async def usages_in(
                 ).tuples()
             )
             for service, person, status, client, grants in result:
-                if service not in own:
-                    rows.setdefault(service, []).append(
+                app = _app_of(service)
+                if app not in own:
+                    rows.setdefault(app, []).append(
                         Connected(
                             tenant_id,
                             person,
@@ -311,6 +315,13 @@ async def usages_in(
                         )
                     )
     return Usages(rows, own_apps)
+
+
+def _app_of(service: str) -> str:
+    """The entry whose app `service`'s connections were made through, as
+    the shipped catalog says, whether or not the server offers it now."""
+    entry = CATALOG.get(service)
+    return service if entry is None else app_owner(entry.definition)
 
 
 def _grant_accounts(
@@ -431,10 +442,26 @@ def needs_public_url(apps: ConnectorApps, spec: AppSpec) -> bool:
 
 
 def app_scopes(apps: ConnectorApps, spec: AppSpec) -> list[str]:
-    """What a sign-in asks for, for a vendor whose app lists its scopes."""
+    """What a sign-in through the app asks for, for a vendor whose app lists
+    its scopes: those of every entry that signs in through it."""
     if spec.kind == "github_app":
         return []
-    return every_scope(apps.definition(spec.service))
+    return list(
+        dict.fromkeys(
+            scope
+            for service in apps.users(spec.service)
+            for scope in every_scope(apps.definition(service))
+        )
+    )
+
+
+def app_serves(apps: ConnectorApps, spec: AppSpec) -> list[str]:
+    """The other connectors, by name, that sign in through the app."""
+    return [
+        apps.definition(service).name
+        for service in apps.users(spec.service)
+        if service != spec.service
+    ]
 
 
 def secret_views(
@@ -570,6 +597,7 @@ def entry_body(
         "redirect_uris": redirects,
         "needs_public_url": needs_public_url(apps, spec),
         "scopes": app_scopes(apps, spec),
+        "serves": app_serves(apps, spec),
         "setup_blocked": setup_blocked(spec, apps.public_url),
         # A GitHub App short of the write level's permissions: agents can
         # read only through it, and a write grant is refused.

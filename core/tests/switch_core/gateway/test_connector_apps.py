@@ -32,7 +32,7 @@ from switch_core.connections.app_credentials import (
 )
 from switch_core.connections.broker import ServiceBroker
 from switch_core.connections.flows import ServiceFlows
-from switch_core.connections.loader import Connection
+from switch_core.connections.loader import CATALOG, Connection, offered_catalog
 from switch_core.connections.oauth_clients import loopback_redirect
 from switch_core.connections.registry import ClientRegistration, build_adapters
 from switch_core.connections.sign_in_flows import SignInFlows
@@ -52,6 +52,7 @@ from switch_core.db.stores.service_app_credential_store import (
 )
 from switch_core.db.stores.service_connection_store import ServiceConnectionStore
 from switch_core.db.stores.workspace_service_store import WorkspaceServiceStore
+from switch_core.feature_flags import GOOGLE_SPLIT_CONNECTORS, KNOWN_FEATURE_FLAGS
 from switch_core.gateway.connector_apps import router as connector_apps_router
 from switch_core.gateway.service_connections import (
     router as service_connections_router,
@@ -1602,6 +1603,70 @@ class TestCheckAndImpact:
         ) == (3, 2, 2)
         assert google["created_at"] is not None
         assert google["stale_connections"] == 0
+
+
+class TestTheSharedGoogleApp:
+    async def test_it_lists_counts_and_asks_for_every_product_on_it(
+        self, world: World, operator, session_factory
+    ) -> None:
+        """With Google's products split out, they sign in through Google
+        Workspace's app: its card names them, lists every scope they ask
+        for, and counts their connections as its own."""
+        world.catalog = offered_catalog(
+            CATALOG,
+            {
+                **dict.fromkeys(KNOWN_FEATURE_FLAGS, False),
+                GOOGLE_SPLIT_CONNECTORS: True,
+            },
+        )
+        await world.install()
+        store = ServiceConnectionStore()
+        ada = await _user(session_factory, "ada")
+        async with session_factory() as session:
+            tenant_id = await _tenant_id(session, "default")
+        async with tenant_session(session_factory, tenant_id) as session:
+            for service in ("google-docs", "google-calendar"):
+                await store.save_connection(
+                    session,
+                    user_id=ada.id,
+                    service=service,
+                    consent="read",
+                    granted_scopes=[],
+                    account_id="account-ada",
+                    external_identity="ada@example.invalid",
+                    encrypted_secret=TEST_KEYRING.encrypt("{}"),
+                    oauth_client_id=STATIC_CLIENT_ID,
+                    method="oauth",
+                    choices={},
+                )
+            await session.commit()
+        async with world.harness.client() as client:
+            cookies = cookies_for(operator)
+            await client.put(f"{APPS}/{GOOGLE}", json=_google_body(), cookies=cookies)
+            listed = await client.get(APPS, cookies=cookies)
+            impact = await client.get(
+                f"{APPS}/{GOOGLE}/impact",
+                params={"client_id": "another-client-id"},
+                cookies=cookies,
+            )
+        apps = {entry["slug"]: entry for entry in listed.json()["apps"]}
+        assert not {"google-docs", "google-calendar"} & set(apps)
+        google = apps[GOOGLE]
+        assert google["serves"] == [
+            "Google Calendar",
+            "Google Docs",
+            "Google Drive",
+            "Google Sheets",
+            "Google Slides",
+        ]
+        assert (
+            "https://www.googleapis.com/auth/calendar.events.readonly"
+            in (google["scopes"])
+        )
+        assert len(google["scopes"]) == len(set(google["scopes"]))
+        assert google["connected_members"] == 1
+        assert impact.json()["connected_members"] == 1
+        assert apps["gitlab"]["serves"] == []
 
 
 class TestNoSecretLeaves:

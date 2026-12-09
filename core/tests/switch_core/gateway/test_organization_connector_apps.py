@@ -14,7 +14,11 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.connections.adapters import ConnectionSecret
 from switch_core.connections.broker import ServiceBroker
-from switch_core.connections.loader import CATALOG, with_access_profiles
+from switch_core.connections.loader import (
+    CATALOG,
+    offered_catalog,
+    with_access_profiles,
+)
 from switch_core.connections.organization_apps import OrganizationApps
 from switch_core.db.audit import OrganizationAuditAction
 from switch_core.db.models import (
@@ -31,6 +35,7 @@ from switch_core.db.stores.organization_app_credential_store import (
 )
 from switch_core.db.stores.organization_store import OrganizationStore
 from switch_core.db.stores.service_connection_store import ServiceConnectionStore
+from switch_core.feature_flags import GOOGLE_SPLIT_CONNECTORS, KNOWN_FEATURE_FLAGS
 from switch_core.gateway import dependencies as gw_deps
 from switch_core.gateway.organization_connector_apps import (
     router as organization_connector_apps_router,
@@ -190,10 +195,21 @@ class TestOnlyOrgAdmins:
         assert google["source"] == "none"
         assert google["server_app"] is True
 
+    @pytest.mark.parametrize("split", [False, True])
     async def test_the_scopes_listed_are_the_ones_the_server_chose(
-        self, world: World, session_factory
+        self, world: World, session_factory, split: bool
     ) -> None:
-        world.catalog = with_access_profiles(CATALOG, {GOOGLE: "drive-file"})
+        """With Google's products split out, Google Drive's profile is
+        chosen too, and the app lists the scopes of every product on it."""
+        world.catalog = offered_catalog(
+            with_access_profiles(
+                CATALOG, {GOOGLE: "drive-file", "google-drive": "drive-file"}
+            ),
+            {
+                **dict.fromkeys(KNOWN_FEATURE_FLAGS, False),
+                GOOGLE_SPLIT_CONNECTORS: split,
+            },
+        )
         await _install(world)
         admin = await _org_admin(session_factory, "org-admin")
         async with world.harness.client() as client:
