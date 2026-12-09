@@ -6,11 +6,15 @@ every one of them as it was."""
 
 from __future__ import annotations
 
-from switch_core.management import service
+from switch_core.providers.registry import (
+    browser_sign_in_offered,
+    kept_on_box,
+    provider_ids,
+)
 
 
 def test_the_providers_a_machine_signs_in_through_a_browser() -> None:
-    assert service.BROWSER_SIGN_IN == {
+    assert {p for p in provider_ids() if browser_sign_in_offered(p, cloud=False)} == {
         "claude",
         "codex",
         "cursor",
@@ -20,8 +24,13 @@ def test_the_providers_a_machine_signs_in_through_a_browser() -> None:
 
 
 def test_the_providers_a_cloud_device_signs_in_through_a_browser() -> None:
-    assert service.CLOUD_BROWSER_SIGN_IN == {"claude", "codex", "cursor", "antigravity"}
+    assert {p for p in provider_ids() if browser_sign_in_offered(p, cloud=True)} == {
+        "claude",
+        "codex",
+        "cursor",
+        "antigravity",
+    }
 
 
 def test_the_providers_whose_login_a_box_keeps_itself() -> None:
-    assert service.KEPT_ON_BOX == {"cursor", "antigravity"}
+    assert {p for p in provider_ids() if kept_on_box(p)} == {"cursor", "antigravity"}

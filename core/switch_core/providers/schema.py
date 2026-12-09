@@ -7,7 +7,37 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from switch_core.providers.registry import agent_providers, offered_providers
+from switch_core.providers.registry import (
+    AgentProvider,
+    agent_providers,
+    offered_providers,
+)
+
+
+def capabilities_wire(provider: AgentProvider) -> dict[str, Any]:
+    """What Switch can do for `provider` beyond running it, as clients read
+    it: the logins it can be given, its browser sign-in, Switch Cloud (without
+    its egress hosts, which only the deployment needs) and sending this
+    computer's sign-in."""
+    cloud = provider.cloud
+    return {
+        "login_kinds": list(provider.login_kinds),
+        "browser_sign_in": (
+            None
+            if provider.browser_sign_in is None
+            else {"account": provider.browser_sign_in.account}
+        ),
+        "cloud": (
+            None
+            if cloud is None
+            else {
+                "login": cloud.login,
+                "browser_sign_in": cloud.browser_sign_in,
+                "login_kinds": list(cloud.login_kinds),
+            }
+        ),
+        "local_sign_in": provider.local_sign_in,
+    }
 
 
 def advanced_config_schema() -> dict[str, Any]:
@@ -33,6 +63,8 @@ def providers_schema(flags: Mapping[str, bool]) -> dict[str, Any]:
                 "label": provider.label,
                 "advanced_fields": [field.wire() for field in provider.advanced_fields],
                 "supports_auto_mode": provider.supports_auto_mode,
+                "new_agent_auto_mode": provider.new_agent_auto_mode,
+                **capabilities_wire(provider),
             }
             for provider in offered_providers(flags)
         ]
