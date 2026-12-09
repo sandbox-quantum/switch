@@ -19,7 +19,9 @@ from pydantic import ValidationError
 
 from switch_core.bridges.collaboration.adapter import (
     ActivityMarkRefused,
+    ChannelNotBindable,
     MessagePartlySent,
+    PrivateNoticeRefused,
     TurnActivity,
 )
 from switch_core.bridges.collaboration.install import (
@@ -281,7 +283,13 @@ class TestTheAdapterDeclaresItself:
         assert WhatsAppAdapter.supports_channel_creation is False
         assert WhatsAppAdapter.supports_directory_search is False
         assert WhatsAppAdapter.renders_custom_url_schemes is False
-        assert WhatsAppAdapter.keeps_quiet_unless_listening is False
+        assert WhatsAppAdapter.supports_private_channels is False
+
+    def test_it_keeps_quiet_since_it_opens_nothing(self) -> None:
+        assert WhatsAppAdapter.keeps_quiet_unless_listening is True
+
+    def test_a_notice_for_one_person_goes_to_their_own_chat(self) -> None:
+        assert WhatsAppAdapter.private_notice_delivery == "direct_message"
 
     def test_one_meta_app_is_claimed_once_whatever_its_number(self) -> None:
         assert WhatsAppAdapter.claimed_workspace(dict(CONFIG)) == (
@@ -754,7 +762,7 @@ class TestInboundMessages:
 
         (message,) = heard.messages
         assert message.channel_id == PERSON_ID
-        assert message.channel_type == "direct"
+        assert message.channel_type == "lobby"
         assert message.sender_id == PERSON_ID
         assert message.sender_name == f"AdaLovelace_{PERSON_ID}"
         assert message.channel_name == "Ada Lovelace"
@@ -764,13 +772,9 @@ class TestInboundMessages:
         )
         assert message.message_ref == "wamid.in1"
         assert message.root_id is None
-        assert graph.receipts() == [
-            {
-                "messaging_product": "whatsapp",
-                "status": "read",
-                "message_id": "wamid.in1",
-            }
-        ]
+        # Read only once an agent picks it up (`mark_activity`): a stranger,
+        # whose message reaches no agent, never sees blue ticks.
+        assert graph.receipts() == []
 
     async def test_a_quote_reply_carries_the_quoted_message_as_its_root(
         self, adapter: WhatsAppAdapter, heard: Heard
@@ -935,7 +939,7 @@ class TestInboundMessages:
         assert "does not deliver to businesses" in heard.messages[0].content
 
     async def test_a_bang_command_is_a_command(
-        self, adapter: WhatsAppAdapter, heard: Heard
+        self, adapter: WhatsAppAdapter, heard: Heard, graph: FakeGraph
     ) -> None:
         await deliver(adapter, text("wamid.in8", "!invite-agent reviewer"))
 
@@ -943,7 +947,29 @@ class TestInboundMessages:
         (command,) = heard.commands
         assert (command.command, command.args) == ("invite-agent", "reviewer")
         assert command.channel_id == PERSON_ID
+        assert command.channel_type == "lobby"
         assert command.message_ref == "wamid.in8"
+        assert graph.receipts() == []
+
+    async def test_opening_the_chat_is_answered_as_start(
+        self, adapter: WhatsAppAdapter, heard: Heard, graph: FakeGraph
+    ) -> None:
+        await deliver(
+            adapter,
+            inbound({"id": "wamid.welcome", "type": "request_welcome"}),
+        )
+
+        assert heard.messages == []
+        (command,) = heard.commands
+        assert (command.command, command.args) == ("start", "")
+        assert command.channel_id == PERSON_ID
+        assert command.channel_type == "lobby"
+        assert command.sender_id == PERSON_ID
+        assert command.sender_name == f"AdaLovelace_{PERSON_ID}"
+        # Not a message the person sees, so the hello quotes nothing.
+        assert command.message_ref is None
+        assert command.root_id is None
+        assert graph.receipts() == []
 
     async def test_a_person_with_a_username_is_addressed_by_their_scoped_id(
         self, adapter: WhatsAppAdapter, heard: Heard, graph: FakeGraph
@@ -1469,8 +1495,8 @@ class TestChannels:
     async def test_whatsapp_chats_are_one_to_one_and_cannot_be_created(
         self, adapter: WhatsAppAdapter
     ) -> None:
-        assert await adapter.get_channel_type(PERSON) == "direct"
-        assert await adapter.get_channel_agent_names(PERSON) == []
+        assert await adapter.get_channel_type(PERSON_ID) == "lobby"
+        assert await adapter.get_channel_agent_names(PERSON_ID) == []
         with pytest.raises(ChannelCreationUnsupported):
             await adapter.create_channel("room", "topic")
 
@@ -1478,3 +1504,125 @@ class TestChannels:
         self, adapter: WhatsAppAdapter
     ) -> None:
         assert await adapter.add_users_to_channel(PERSON, ["bob"], ["u-2"]) == ["u-2"]
+
+
+# ── The lobby ─────────────────────────────────────────────────────────────────
+
+
+class TestEveryChatIsTheLobby:
+    def test_the_hello_says_the_buddy_answers_here_and_how_to_link(
+        self, adapter: WhatsAppAdapter
+    ) -> None:
+        adapter.set_gateway_public_url("https://switch.example/")
+
+        hello = adapter.lobby_notice("start")
+
+        assert "switch-buddy answers" in hello
+        assert "(https://switch.example/settings/messaging-apps)" in hello
+        assert "group" not in hello
+        assert adapter.lobby_notice("reset") == hello
+
+    def test_without_a_dashboard_address_the_hello_names_the_setting(
+        self, adapter: WhatsAppAdapter
+    ) -> None:
+        assert "Settings → Messaging apps" in adapter.lobby_notice("start")
+
+    def test_a_link_code_is_sent_to_the_business_number(self) -> None:
+        told = WhatsAppAdapter.link_code_instructions("ABC123", dict(CONFIG))
+        assert "`!link-account ABC123`" in told
+        assert "WhatsApp Business number" in told
+        assert "`!unlink-account ada`" in (
+            WhatsAppAdapter.unlink_account_instructions("ada", dict(CONFIG))
+        )
+
+    async def test_a_private_notice_quotes_the_message_in_the_persons_chat(
+        self, adapter: WhatsAppAdapter, graph: FakeGraph
+    ) -> None:
+        await adapter.notify_privately(
+            channel_id=PERSON_ID,
+            channel_name="Ada Lovelace",
+            user_id=PERSON_ID,
+            content="Your message was **blocked**.",
+            thread_root_id="wamid.in1",
+        )
+
+        (sent,) = graph.sends()
+        assert sent["recipient"] == PERSON_ID
+        assert sent["context"] == {"message_id": "wamid.in1"}
+        assert sent["text"]["body"].startswith("*Switch")
+        assert sent["text"]["body"].endswith(": Your message was *blocked*.")
+
+    async def test_a_private_notice_outside_the_window_is_refused(
+        self, adapter: WhatsAppAdapter, graph: FakeGraph
+    ) -> None:
+        graph.on(
+            "POST",
+            f"{API}/{PHONE_NUMBER_ID}/messages",
+            lambda r: graph_refusal(400, 131047, "(#131047) Re-engagement message"),
+        )
+        with pytest.raises(PrivateNoticeRefused, match="24 hours"):
+            await adapter.notify_privately(
+                channel_id=PERSON_ID,
+                channel_name=None,
+                user_id=PERSON_ID,
+                content="notice",
+                thread_root_id=None,
+            )
+
+    async def test_a_throttled_private_notice_is_not_called_refused(
+        self, adapter: WhatsAppAdapter, graph: FakeGraph
+    ) -> None:
+        graph.on(
+            "POST",
+            f"{API}/{PHONE_NUMBER_ID}/messages",
+            lambda r: graph_refusal(429, 130429, "Rate limit hit"),
+        )
+        with pytest.raises(WhatsAppGraphError):
+            await adapter.notify_privately(
+                channel_id=PERSON_ID,
+                channel_name=None,
+                user_id=PERSON_ID,
+                content="notice",
+                thread_root_id=None,
+            )
+
+    async def test_the_home_link_opens_a_chat_with_the_number_a_webhook_named(
+        self, adapter: WhatsAppAdapter, heard: Heard, graph: FakeGraph
+    ) -> None:
+        await deliver(adapter, text("wamid.in1", "hi"))
+        graph.requests.clear()
+
+        assert await adapter.home_deeplink() == f"https://wa.me/{BUSINESS_NUMBER}"
+        assert graph.requests == []
+
+    async def test_before_any_webhook_the_home_link_asks_graph_once(
+        self, adapter: WhatsAppAdapter, graph: FakeGraph
+    ) -> None:
+        graph.on("GET", f"{API}/{PHONE_NUMBER_ID}", phone_number_read)
+
+        assert await adapter.home_deeplink() == "https://wa.me/15550783881"
+        assert await adapter.home_deeplink() == "https://wa.me/15550783881"
+        assert len(graph.requests) == 1
+
+    async def test_no_home_link_when_graph_cannot_say_the_number(
+        self,
+        adapter: WhatsAppAdapter,
+        graph: FakeGraph,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        graph.on(
+            "GET",
+            f"{API}/{PHONE_NUMBER_ID}",
+            lambda r: graph_refusal(400, 100, "Unsupported get request"),
+        )
+        with caplog.at_level(logging.WARNING):
+            assert await adapter.home_deeplink() is None
+        assert "No wa.me link" in caplog.text
+
+    async def test_no_chat_can_be_bound_to_a_room_by_hand(
+        self, adapter: WhatsAppAdapter
+    ) -> None:
+        refusal = adapter.channel_ids_refused()
+        assert refusal is not None and "switch-buddy" in refusal
+        with pytest.raises(ChannelNotBindable, match="cannot be linked"):
+            await adapter.require_bindable_channel(PERSON_ID)

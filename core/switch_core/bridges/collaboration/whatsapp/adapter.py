@@ -6,7 +6,7 @@ import json
 import logging
 import mimetypes
 import re
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from typing import Any, ClassVar, NamedTuple
 
 import httpx
@@ -16,8 +16,10 @@ from switch_core.bridges.collaboration.adapter import (
     ActivityMark,
     ActivityMarkRefused,
     AgentIdentity,
+    ChannelNotBindable,
     MessagePartlySent,
     PlatformAdapter,
+    PrivateNoticeRefused,
     RichContent,
     RichContentFailed,
     TurnActivity,
@@ -44,6 +46,7 @@ from switch_core.bridges.collaboration.models import (
     InboundMessage,
     InboundUserJoin,
     KnownUserLabel,
+    PrivateNoticeDelivery,
 )
 from switch_core.bridges.collaboration.session.renderers import Markup
 from switch_core.bridges.collaboration.session.renderers.neutral import turn_status
@@ -215,9 +218,11 @@ class WhatsAppAdapter(PlatformAdapter):
     """WhatsApp collaboration bridge adapter, on the WhatsApp Business Cloud API.
 
     One business phone number, on the operator's own Meta app. Every chat is
-    one person writing to that number: WhatsApp gives a business no way to
-    start a chat or create a group from the API, so a chat's room is made when
-    the person first writes. Group messages are not bridged.
+    one person writing to that number, and WhatsApp gives a business no way to
+    start a chat, so every chat is the lobby, as a direct chat with the bot is
+    on Telegram: a person whose WhatsApp account is linked to Switch gets a
+    room with their switch-buddy on their first message, and anyone else is
+    told how to link and gets no room. Group messages are not bridged.
 
     Single identity: every agent posts as the business number, which WhatsApp
     shows under the business profile's name, so the agent's name is written at
@@ -244,6 +249,12 @@ class WhatsAppAdapter(PlatformAdapter):
     receives_webhooks: ClassVar[bool] = True
     # The person starts the chat; a business cannot.
     supports_channel_creation: ClassVar[bool] = False
+    supports_private_channels: ClassVar[bool] = False
+    # Opens nothing: every event arrives by webhook, at whichever process
+    # Meta reaches.
+    keeps_quiet_unless_listening: ClassVar[bool] = True
+    #: Every chat is the person's own with the business number.
+    private_notice_delivery: ClassVar[PrivateNoticeDelivery] = "direct_message"
     # The business only knows the people who have written to it.
     supports_directory_search: ClassVar[bool] = False
     # WhatsApp links only a bare http(s) URL.
@@ -274,6 +285,9 @@ class WhatsAppAdapter(PlatformAdapter):
             app_secret=config.app_secret,
             phone_number_id=config.phone_number_id,
         )
+        # The business number's digits, for its `wa.me` link: from the
+        # webhook's metadata, or asked of Graph the first time it is needed.
+        self._business_number: str | None = None
 
     # ── Declarations ─────────────────────────────────────────────────────────
 
@@ -379,6 +393,42 @@ class WhatsAppAdapter(PlatformAdapter):
                 display_name="WhatsApp user (no profile name)", has_handle=False
             )
         return KnownUserLabel(display_name=external_username, has_handle=True)
+
+    @classmethod
+    def link_code_instructions(
+        cls, code: str, connection_config: Mapping[str, object]
+    ) -> str:
+        command = cls.typed_command("link-account", code, connection_config)
+        return (
+            f"Send `{command}` from that WhatsApp account to this connection's "
+            "WhatsApp Business number, in your chat with it."
+        )
+
+    @classmethod
+    def unlink_account_instructions(
+        cls, name: str, connection_config: Mapping[str, object]
+    ) -> str:
+        command = cls.typed_command("unlink-account", name, connection_config)
+        return f"send `{command}` from this account in your WhatsApp chat with Switch"
+
+    def lobby_notice(self, command: str) -> str:
+        """What a command that runs in no room is answered with, the hello
+        for a person opening the chat (`start`) included.
+
+        The chat is where the person's switch-buddy answers, so the hello
+        says so rather than pointing at a group. It cannot tell a linked
+        person from a stranger, so it covers both."""
+        settings = (
+            f"[link it in Switch]({self.gateway_public_url.rstrip('/')}"
+            "/settings/messaging-apps)"
+            if self.gateway_public_url
+            else "link it in Switch, under Settings → Messaging apps"
+        )
+        return (
+            "👋 Hi, I'm Switch. Write here and your switch-buddy answers. If "
+            f"this WhatsApp account isn't linked to your Switch account yet, "
+            f"{settings} first."
+        )
 
     # ── Lifecycle ────────────────────────────────────────────────────────────
 
@@ -505,6 +555,8 @@ class WhatsAppAdapter(PlatformAdapter):
             for status in value.get("statuses") or []:
                 self._log_status(status)
             business_number = _digits(str(metadata.get("display_phone_number", "")))
+            if business_number:
+                self._business_number = business_number
             contacts = value.get("contacts") or []
             # The body is taken once, as a whole: a message that fails is not
             # delivered again, so it must not take the rest of the batch with it.
@@ -582,13 +634,16 @@ class WhatsAppAdapter(PlatformAdapter):
             )
             return
         sender = str(sender_id)
-        if kind in ("reaction", "request_welcome"):
-            logger.debug("Not relaying WhatsApp %s message %s", kind, wamid)
+        if kind == "reaction":
+            logger.debug("Not relaying WhatsApp reaction %s", wamid)
             return
 
         profile = _profile(contacts, sender)
         profile_name = profile.name or profile.username
         sender_name = _handle(profile, sender)
+        if kind == "request_welcome":
+            await self._welcome(sender, sender_name, profile_name)
+            return
         root_id = (message.get("context") or {}).get("id")
         text = self._text_of(message, kind)
 
@@ -599,7 +654,7 @@ class WhatsAppAdapter(PlatformAdapter):
                 await self._on_command(
                     InboundCommand(
                         channel_id=sender,
-                        channel_type="direct",
+                        channel_type="lobby",
                         sender_id=sender,
                         sender_name=sender_name,
                         command=name,
@@ -609,7 +664,6 @@ class WhatsAppAdapter(PlatformAdapter):
                         channel_name=profile_name,
                     )
                 )
-                await self._mark_read(str(wamid), typing=False)
                 return
 
         if self._on_message is None:
@@ -623,7 +677,7 @@ class WhatsAppAdapter(PlatformAdapter):
         await self._on_message(
             InboundMessage(
                 channel_id=sender,
-                channel_type="direct",
+                channel_type="lobby",
                 sender_id=sender,
                 sender_name=sender_name,
                 content=text,
@@ -634,7 +688,32 @@ class WhatsAppAdapter(PlatformAdapter):
                 attachment_failures=failures,
             )
         )
-        await self._mark_read(str(wamid), typing=False)
+
+    async def _welcome(
+        self, sender: str, sender_name: str, profile_name: str | None
+    ) -> None:
+        """Answer a person opening the chat for the first time, as Telegram's
+        Start is answered: the bridge core says hello and comes to know them.
+        The event is no message the person sees, so the hello quotes nothing."""
+        if self._on_command is None:
+            logger.error(
+                "A WhatsApp chat was opened before the bridge started; it is "
+                "not answered."
+            )
+            return
+        await self._on_command(
+            InboundCommand(
+                channel_id=sender,
+                channel_type="lobby",
+                sender_id=sender,
+                sender_name=sender_name,
+                command="start",
+                args="",
+                message_ref=None,
+                root_id=None,
+                channel_name=profile_name,
+            )
+        )
 
     def _text_of(self, message: dict[str, Any], kind: str) -> str:
         """What a message says, in WhatsApp's markup as the person wrote it;
@@ -943,6 +1022,28 @@ class WhatsAppAdapter(PlatformAdapter):
             channel_id, sender_name, self.translate_outbound(body), thread_root_id
         )
 
+    async def notify_privately(
+        self,
+        *,
+        channel_id: str,
+        channel_name: str | None,
+        user_id: str,
+        content: str,
+        thread_root_id: str | None,
+    ) -> None:
+        """A message in the person's chat with the business number, quoting
+        theirs. Every chat here is that private chat, so it needs no word of
+        where the message was. WhatsApp's refusal to reach them, such as the
+        24-hour window having closed, is raised as `PrivateNoticeRefused`."""
+        try:
+            await self.admin_message(user_id, content, thread_root_id)
+        except BridgeOperationError as refused:
+            raise PrivateNoticeRefused(str(refused)) from refused
+        except WhatsAppGraphError as refused:
+            if refused.transient:
+                raise
+            raise PrivateNoticeRefused(str(refused)) from refused
+
     async def update_message(
         self, channel_id: str, message_ref: str, new_content: str
     ) -> None:
@@ -1119,7 +1220,51 @@ class WhatsAppAdapter(PlatformAdapter):
         )
 
     async def get_channel_type(self, channel_id: str) -> ChannelType:
-        return "direct"
+        return "lobby"
+
+    async def home_deeplink(self) -> str | None:
+        """`https://wa.me/<number>`, which opens a chat with the business
+        number: the way to a person's switch-buddy here. The number is the
+        one the last webhook named, or read from Graph when none has arrived
+        yet; None, with a warning, when Graph cannot say."""
+        if self._business_number is None:
+            try:
+                info = await self._client.phone_number()
+            except (WhatsAppGraphError, httpx.HTTPError) as exc:
+                logger.warning(
+                    "No wa.me link for WhatsApp phone number %s: Graph would "
+                    "not give its display number (%s)",
+                    self._config.phone_number_id,
+                    exc,
+                )
+                return None
+            number = _digits(str(info.get("display_phone_number", "")))
+            if not number:
+                logger.warning(
+                    "No wa.me link for WhatsApp phone number %s: Graph gave no "
+                    "display number for it",
+                    self._config.phone_number_id,
+                )
+                return None
+            self._business_number = number
+        return f"https://wa.me/{self._business_number}"
+
+    def channel_ids_refused(self) -> str | None:
+        """Every id: a WhatsApp chat reaches Switch only by a person writing
+        to the business number, and its room is theirs with their
+        switch-buddy. Bound to some other room by hand, a stranger would be
+        handed that room's agents."""
+        return (
+            "A WhatsApp chat gets its room when the person writes to the "
+            "business number: a room with their switch-buddy, once their "
+            "WhatsApp account is linked to Switch. A chat cannot be linked to "
+            "a room by its id."
+        )
+
+    async def require_bindable_channel(self, channel_id: str) -> None:
+        refusal = self.channel_ids_refused()
+        if refusal is not None:
+            raise ChannelNotBindable(refusal)
 
     async def add_agents_to_channel(
         self, channel_id: str, agent_names: list[str]
