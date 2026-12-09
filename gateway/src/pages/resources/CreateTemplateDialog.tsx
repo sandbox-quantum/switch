@@ -179,7 +179,9 @@ export default function CreateTemplateDialog({
             disabled={submitting}
             helpers={TEMPLATE_ACCESS_HELPERS}
           />
-          <Stack direction="row" spacing={1} alignItems="center">
+          <Stack direction="row" spacing={1} sx={{
+            alignItems: "center"
+          }}>
             <Button
               startIcon={<FileUp size="1em" />}
               onClick={() => fileInput.current?.click()}

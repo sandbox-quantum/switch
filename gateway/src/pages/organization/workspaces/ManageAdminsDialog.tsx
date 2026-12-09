@@ -122,7 +122,12 @@ export default function ManageAdminsDialog({ workspace, onSave, onClose }: Props
         <X size={18} />
       </IconButton>
       <DialogContent sx={{ pb: 3 }}>
-        <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
+        <Typography
+          variant="body2"
+          sx={{
+            color: "text.secondary",
+            mb: 2
+          }}>
           Who administers {workspace.name}. Org admins aren't listed — they administer every
           workspace already.
         </Typography>
@@ -131,7 +136,9 @@ export default function ManageAdminsDialog({ workspace, onSave, onClose }: Props
         ) : error !== null ? (
           <Alert severity="error">{error}</Alert>
         ) : candidates.length === 0 ? (
-          <Typography variant="body2" color="text.secondary">
+          <Typography variant="body2" sx={{
+            color: "text.secondary"
+          }}>
             {nobodyToPick(members ?? [], workspace)}
           </Typography>
         ) : (
@@ -153,7 +160,9 @@ export default function ManageAdminsDialog({ workspace, onSave, onClose }: Props
                     <Typography variant="body2" sx={{ fontWeight: 500 }}>
                       {candidate.name}
                     </Typography>
-                    <Typography variant="caption" color="text.secondary">
+                    <Typography variant="caption" sx={{
+                      color: "text.secondary"
+                    }}>
                       {candidate.email}
                     </Typography>
                   </Stack>

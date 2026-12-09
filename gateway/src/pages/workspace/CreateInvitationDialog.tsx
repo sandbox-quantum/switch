@@ -432,7 +432,9 @@ export default function CreateInvitationDialog({
             {throughDirectory ? (
               // Always a Member: an Org Admin is invited by email, one person
               // at a time.
-              <Typography variant="body2" color="text.secondary">
+              <Typography variant="body2" sx={{
+                color: "text.secondary"
+              }}>
                 Anyone who opens this link joins {workspaceName} as a Member. To make someone
                 an Admin, invite them by email.
               </Typography>
@@ -519,7 +521,10 @@ export default function CreateInvitationDialog({
                         ? `Not an email domain: ${invalidDomains.join(", ")}`
                         : "Leave empty and anyone with the link can join. Add company.com to let in only people signed in with an address there."
                     }
-                    slotProps={{ inputLabel: { shrink: true } }}
+                    slotProps={{
+                      ...params.slotProps,
+                      inputLabel: { shrink: true }
+                    }}
                   />
                 )}
               />
@@ -530,7 +535,9 @@ export default function CreateInvitationDialog({
         {view.kind === "linkDone" && (
           <Stack spacing={1.5} sx={{ pt: 1 }}>
             <CopyableLink label="Invite link" link={view.link} copyIcon={false} />
-            <Typography variant="body2" color="text.secondary">
+            <Typography variant="body2" sx={{
+              color: "text.secondary"
+            }}>
               {view.summary}
             </Typography>
             <ShownOnceNote />
@@ -617,7 +624,9 @@ export function linkSummary(invitation: Invitation, several = false): string {
 /** The server keeps only a hash of a link, so it can't be shown again. */
 export function ShownOnceNote({ several = false }: { several?: boolean }) {
   return (
-    <Typography variant="body2" color="text.secondary">
+    <Typography variant="body2" sx={{
+      color: "text.secondary"
+    }}>
       {several
         ? "Shown once. Copy them before you close this."
         : "Shown once. Copy it before you close this."}
@@ -752,7 +761,9 @@ function EmailOutcomes({ outcomes }: { outcomes: EmailOutcome[] }) {
           {alsoShare.map((o) => (
             <CopyableLink key={o.email} label={o.email} link={o.link} />
           ))}
-          <Typography variant="body2" color="text.secondary">
+          <Typography variant="body2" sx={{
+            color: "text.secondary"
+          }}>
             {alsoShare.length > 1
               ? "Emails can land in spam. You can also send each person their link yourself."
               : "Emails can land in spam. You can also send them this link yourself."}
@@ -765,7 +776,9 @@ function EmailOutcomes({ outcomes }: { outcomes: EmailOutcome[] }) {
             <CopyableLink key={o.email} label={o.email} link={o.link} />
           ))}
           {/* Made together, so they share their role and expiry. */}
-          <Typography variant="body2" color="text.secondary">
+          <Typography variant="body2" sx={{
+            color: "text.secondary"
+          }}>
             {linkSummary(passOn[0].created, passOn.length > 1)}
           </Typography>
           <Typography variant="body2" color={failedToSend ? "error" : "text.secondary"}>

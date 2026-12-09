@@ -159,7 +159,9 @@ export default function UsersTable({
                   <Chip label="Service account" size="small" variant="outlined" />
                 )}
               </Stack>
-              <Typography variant="caption" color="text.secondary" noWrap>
+              <Typography variant="caption" noWrap sx={{
+                color: "text.secondary"
+              }}>
                 {row.email}
               </Typography>
             </Stack>
@@ -189,7 +191,9 @@ export default function UsersTable({
                     via organization
                   </Link>
                 ) : (
-                  <Typography variant="caption" color="text.secondary">
+                  <Typography variant="caption" sx={{
+                    color: "text.secondary"
+                  }}>
                     via organization
                   </Typography>
                 ))}

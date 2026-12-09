@@ -39,7 +39,9 @@ export function AllowListSteps({
           {name}'s instructions
         </Link>
       </DialogContentText>
-      <Stack direction="row" spacing={1} alignItems="center">
+      <Stack direction="row" spacing={1} sx={{
+        alignItems: "center"
+      }}>
         <TextField
           size="small"
           fullWidth

@@ -28,7 +28,14 @@ export default function PageHeader({
   sx?: SxProps<Theme>;
 }) {
   return (
-    <Stack direction="row" flexWrap="wrap" sx={{ gap: 2, alignItems: "flex-start", ...sx }}>
+    <Stack
+      direction="row"
+      sx={{
+        flexWrap: "wrap",
+        gap: 2,
+        alignItems: "flex-start",
+        ...sx
+      }}>
       <Box sx={{ flex: "1 1 320px", minWidth: 0 }}>
         {title}
         {description}
@@ -36,14 +43,13 @@ export default function PageHeader({
       {actions && (
         <Stack
           direction="row"
-          flexWrap="wrap"
           sx={{
+            flexWrap: "wrap",
             gap: 1,
             flexShrink: 0,
             maxWidth: "100%",
-            "& > *": { whiteSpace: "nowrap" },
-          }}
-        >
+            "& > *": { whiteSpace: "nowrap" }
+          }}>
           {actions}
         </Stack>
       )}

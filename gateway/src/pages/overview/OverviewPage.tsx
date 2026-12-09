@@ -46,7 +46,12 @@ function CountCard({
   return (
     <Card sx={{ flex: "1 1 200px", minWidth: 200 }}>
       <CardActionArea component={RouterLink} to={to} sx={{ height: "100%", p: 2 }}>
-        <Stack direction="row" alignItems="center" justifyContent="space-between">
+        <Stack
+          direction="row"
+          sx={{
+            alignItems: "center",
+            justifyContent: "space-between"
+          }}>
           <Typography component="span" variant="subtitle1" sx={{ fontWeight: 600 }}>
             {label}
           </Typography>
@@ -122,7 +127,12 @@ function Counts({
           <Typography variant="subtitle1" component="h2" sx={{ fontWeight: 600 }}>
             Finish getting started
           </Typography>
-          <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>
+          <Typography
+            variant="body2"
+            sx={{
+              color: "text.secondary",
+              mb: 1.5
+            }}>
             Meet switch-buddy, your first agent, and connect the AI provider it runs on.
           </Typography>
           <Button

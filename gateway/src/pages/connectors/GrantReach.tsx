@@ -132,7 +132,9 @@ export function RepositoryChips({ names, missing }: { names: string[]; missing: 
                 <Typography key={name} variant="body2" sx={{ wordBreak: "break-word" }}>
                   {name}
                   {missing.has(name) && (
-                    <Typography component="span" variant="body2" color="text.secondary">
+                    <Typography component="span" variant="body2" sx={{
+                      color: "text.secondary"
+                    }}>
                       {" "}
                       (not reached now)
                     </Typography>
@@ -178,7 +180,9 @@ function AccountChoice({
         <Typography variant="body2" sx={{ fontWeight: 500 }}>
           {title}
         </Typography>
-        <Typography variant="caption" color="text.secondary" component="p">
+        <Typography variant="caption" component="p" sx={{
+          color: "text.secondary"
+        }}>
           {detail}
         </Typography>
       </Box>
@@ -224,7 +228,9 @@ export function AccountChangedDialog({
       </DialogTitle>
       <DialogContent>
         <Stack spacing={2}>
-          <Typography variant="body2" color="text.secondary" data-testid="account-changed-intro">
+          <Typography variant="body2" data-testid="account-changed-intro" sx={{
+            color: "text.secondary"
+          }}>
             {accountChangedIntro(agentName, service, login)}
           </Typography>
           <Box sx={{ border: "1px solid var(--sw-border)", borderRadius: "10px" }}>
@@ -382,7 +388,9 @@ export function FixAccessDialog({
           {missing.length === 0 ? (
             <Alert severity="success">{agentName} reaches every repository it was granted.</Alert>
           ) : (
-            <Typography variant="body2" color="text.secondary">
+            <Typography variant="body2" sx={{
+              color: "text.secondary"
+            }}>
               {agentName} reaches {total - missing.length} of its {total} repositories. Fix the rest on GitHub,
               or drop them from the grant. Switch checks again when you come back.
             </Typography>
@@ -405,7 +413,9 @@ export function FixAccessDialog({
                       <Typography variant="body2" sx={{ fontWeight: 500 }} noWrap title={repositoryLabel(repository)}>
                         {repositoryLabel(repository)}
                       </Typography>
-                      <Typography variant="caption" color="text.secondary" component="p">
+                      <Typography variant="caption" component="p" sx={{
+                        color: "text.secondary"
+                      }}>
                         {confirming
                           ? dropNote(agentName, "it")
                           : missingReasonLine(repository.reason, ownerOf(repository))}
@@ -491,7 +501,9 @@ export function GrantStatus({ tone, text }: { tone: GrantTone; text: string }) {
       >
         <Icon size={14} />
       </Box>
-      <Typography variant="body2" color="text.secondary" noWrap title={text}>
+      <Typography variant="body2" noWrap title={text} sx={{
+        color: "text.secondary"
+      }}>
         {text}
       </Typography>
     </Stack>

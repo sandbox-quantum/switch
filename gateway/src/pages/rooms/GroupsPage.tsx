@@ -132,7 +132,9 @@ function GroupFormDialog({
       <DialogContent>
         <Stack spacing={2} sx={{ mt: 1 }}>
           {error && <Alert severity="error">{error}</Alert>}
-          <Stack direction="row" spacing={1} alignItems="flex-end">
+          <Stack direction="row" spacing={1} sx={{
+            alignItems: "flex-end"
+          }}>
             <TextField
               label="Name"
               size="small"
@@ -210,10 +212,10 @@ function GroupTree({
           <Stack
             key={group.id}
             direction="row"
-            alignItems="center"
             spacing={1}
             onClick={() => onSelect(group.id)}
             sx={{
+              alignItems: "center",
               pl: depth * 2 + 1,
               pr: 0.5,
               py: 0.75,
@@ -221,14 +223,15 @@ function GroupTree({
               cursor: "pointer",
               bgcolor: selected ? "action.selected" : "transparent",
               "&:hover": { bgcolor: selected ? "action.selected" : "action.hover" },
-              "&:hover .group-actions": { opacity: 1 },
-            }}
-          >
+              "&:hover .group-actions": { opacity: 1 }
+            }}>
             <ColorDot color={effectiveColor(group.id, byId)} />
             <Typography variant="body2" sx={{ flexGrow: 1, fontWeight: selected ? 600 : 400 }} noWrap>
               {group.name}
             </Typography>
-            <Typography variant="caption" color="text.secondary">
+            <Typography variant="caption" sx={{
+              color: "text.secondary"
+            }}>
               {roomCounts.get(group.id) ?? 0}
             </Typography>
             {canManage && (
@@ -265,10 +268,10 @@ function GroupTree({
 
       <Stack
         direction="row"
-        alignItems="center"
         spacing={1}
         onClick={() => onSelect(STANDALONE)}
         sx={{
+          alignItems: "center",
           pl: 1,
           py: 0.75,
           mt: 1,
@@ -277,11 +280,11 @@ function GroupTree({
           borderTop: 1,
           borderColor: "divider",
           bgcolor: selectedId === STANDALONE ? "action.selected" : "transparent",
+
           "&:hover": {
             bgcolor: selectedId === STANDALONE ? "action.selected" : "action.hover",
-          },
-        }}
-      >
+          }
+        }}>
         <ColorDot color="#5A5F66" />
         <Typography
           variant="body2"
@@ -289,7 +292,9 @@ function GroupTree({
         >
           Standalone
         </Typography>
-        <Typography variant="caption" color="text.secondary">
+        <Typography variant="caption" sx={{
+          color: "text.secondary"
+        }}>
           {standaloneCount}
         </Typography>
       </Stack>
@@ -376,8 +381,16 @@ function MembershipPanel({
 
   if (!selectedId) {
     return (
-      <Stack alignItems="center" justifyContent="center" sx={{ height: "100%", py: 8 }}>
-        <Typography variant="body2" color="text.secondary">
+      <Stack
+        sx={{
+          alignItems: "center",
+          justifyContent: "center",
+          height: "100%",
+          py: 8
+        }}>
+        <Typography variant="body2" sx={{
+          color: "text.secondary"
+        }}>
           Select a group to manage its rooms.
         </Typography>
       </Stack>
@@ -392,7 +405,9 @@ function MembershipPanel({
 
   return (
     <Stack spacing={2} sx={{ height: "100%" }}>
-      <Stack direction="row" alignItems="center" spacing={1.5}>
+      <Stack direction="row" spacing={1.5} sx={{
+        alignItems: "center"
+      }}>
         {!isStandalone && group && <ColorDot color={effectiveColor(group.id, byId)} />}
         <Typography variant="h6" sx={{ flexGrow: 1 }} noWrap>
           {title}
@@ -412,7 +427,9 @@ function MembershipPanel({
       {error && <Alert severity="error">{error}</Alert>}
 
       {isStandalone && (
-        <Typography variant="body2" color="text.secondary">
+        <Typography variant="body2" sx={{
+          color: "text.secondary"
+        }}>
           {canAddRooms
             ? "These rooms aren't in any group. Select a group and use “Add rooms” to organize them."
             : "These rooms aren't in any group. A workspace admin can file them into one."}
@@ -420,7 +437,9 @@ function MembershipPanel({
       )}
 
       {memberRooms.length === 0 ? (
-        <Typography variant="body2" color="text.secondary">
+        <Typography variant="body2" sx={{
+          color: "text.secondary"
+        }}>
           No rooms here yet.
         </Typography>
       ) : (
@@ -429,10 +448,15 @@ function MembershipPanel({
             <Stack
               key={room.id}
               direction="row"
-              alignItems="center"
               spacing={1}
-              sx={{ px: 1.5, py: 0.75, borderRadius: 1, border: 1, borderColor: "divider" }}
-            >
+              sx={{
+                alignItems: "center",
+                px: 1.5,
+                py: 0.75,
+                borderRadius: 1,
+                border: 1,
+                borderColor: "divider"
+              }}>
               <Typography variant="body2" sx={{ flexGrow: 1 }} noWrap>
                 {room.name}
               </Typography>
@@ -516,7 +540,13 @@ export default function GroupsPage() {
 
   return (
     <Box>
-      <Stack direction="row" alignItems="center" spacing={1} mb={2}>
+      <Stack
+        direction="row"
+        spacing={1}
+        sx={{
+          alignItems: "center",
+          mb: 2
+        }}>
         <Typography variant="h5" sx={{ flexGrow: 1 }}>
           Room groups
         </Typography>
@@ -556,7 +586,12 @@ export default function GroupsPage() {
         <Stack direction="row" spacing={2} sx={{ alignItems: "stretch" }}>
           <Paper variant="outlined" sx={{ borderRadius: 2, p: 1.5, width: 320, flexShrink: 0 }}>
             {groupList.length === 0 ? (
-              <Typography variant="body2" color="text.secondary" sx={{ p: 1 }}>
+              <Typography
+                variant="body2"
+                sx={{
+                  color: "text.secondary",
+                  p: 1
+                }}>
                 {canManageGroups
                   ? "No groups yet. Create one to start organizing rooms."
                   : "No groups yet. A workspace admin can create them."}

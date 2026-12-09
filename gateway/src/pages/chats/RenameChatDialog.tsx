@@ -29,12 +29,14 @@ export function RenameChatDialog({
       onClose={onCancel}
       maxWidth="xs"
       fullWidth
-      PaperProps={{
-        component: "form",
-        onSubmit: (e: React.FormEvent) => {
-          e.preventDefault();
-          if (valid) onConfirm(trimmed);
-        },
+      slotProps={{
+        paper: {
+          component: "form",
+          onSubmit: (e: React.FormEvent) => {
+            e.preventDefault();
+            if (valid) onConfirm(trimmed);
+          },
+        }
       }}
     >
       <DialogTitle>Rename chat</DialogTitle>

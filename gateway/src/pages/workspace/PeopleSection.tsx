@@ -130,7 +130,9 @@ export default function PeopleSection({ tenantId }: { tenantId: string }) {
       {people.error && <Alert severity="error">{people.error}</Alert>}
       {erasures.error && <Alert severity="error">{erasures.error}</Alert>}
       {(erasures.data ?? []).slice(0, 5).map((erasure) => (
-        <Stack key={erasure.id} direction="row" spacing={1} alignItems="center">
+        <Stack key={erasure.id} direction="row" spacing={1} sx={{
+          alignItems: "center"
+        }}>
           <Chip
             size="small"
             label={sentenceCase(erasure.state)}

@@ -52,7 +52,9 @@ export default function DeviceDetailsDialog({
         <DialogContent>
           <Stack spacing={2.5}>
             {device.description && (
-              <Typography variant="body2" color="text.secondary">
+              <Typography variant="body2" sx={{
+                color: "text.secondary"
+              }}>
                 {device.description}
               </Typography>
             )}
@@ -66,13 +68,17 @@ export default function DeviceDetailsDialog({
                   <Chip size="small" variant="outlined" color={controller.problem.color} label={controller.problem.label} />
                 )}
               </Stack>
-              <Typography variant="body2" color="text.secondary">
+              <Typography variant="body2" sx={{
+                color: "text.secondary"
+              }}>
                 {controller.detail}
               </Typography>
             </Section>
             <Section title="Agent providers">
               {device.provider_reports.length === 0 ? (
-                <Typography variant="body2" color="text.secondary">
+                <Typography variant="body2" sx={{
+                  color: "text.secondary"
+                }}>
                   Not reported yet.
                 </Typography>
               ) : (

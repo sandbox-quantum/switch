@@ -79,11 +79,21 @@ export function PendingBuddyPane({ name }: { name: string }) {
       <PendingBuddyAvatar name={name} size={64} />
       <Typography variant="h6">{name}</Typography>
       <Typography sx={{ fontWeight: 600 }}>Not set up yet</Typography>
-      <Typography color="text.secondary" sx={{ maxWidth: 440, textAlign: "center" }}>
+      <Typography
+        sx={{
+          color: "text.secondary",
+          maxWidth: 440,
+          textAlign: "center"
+        }}>
         switch-buddy is your assistant for everything in Switch: it sets up rooms and agents with you, and
         answers your questions about how Switch works.
       </Typography>
-      <Typography color="text.secondary" sx={{ maxWidth: 440, textAlign: "center" }}>
+      <Typography
+        sx={{
+          color: "text.secondary",
+          maxWidth: 440,
+          textAlign: "center"
+        }}>
         {ready.state === "ready" && ready.provider !== null
           ? `${ready.provider.label} is already signed in on your Switch Cloud device, so it can start right away.`
           : "Pick the AI provider it runs on, and Switch sets it up for you."}

@@ -243,7 +243,9 @@ export default function PrivateChannelRoomsPage() {
       <Button startIcon={<ArrowLeft size="1em" />} onClick={() => navigate("/settings/general")} sx={{ mb: 1 }}>
         General
       </Button>
-      <Typography variant="h5" mb={1}>
+      <Typography variant="h5" sx={{
+        mb: 1
+      }}>
         Public rooms on private channels
       </Typography>
       <Typography variant="body2" sx={{ color: "text.secondary", mb: 3, maxWidth: 820 }}>
@@ -286,7 +288,14 @@ export default function PrivateChannelRoomsPage() {
                 the answers are saved.
               </Alert>
             )}
-            <Stack direction="row" spacing={2} alignItems="center" flexWrap="wrap" useFlexGap>
+            <Stack
+              direction="row"
+              spacing={2}
+              useFlexGap
+              sx={{
+                alignItems: "center",
+                flexWrap: "wrap"
+              }}>
               <TextField
                 size="small"
                 label="Search rooms"

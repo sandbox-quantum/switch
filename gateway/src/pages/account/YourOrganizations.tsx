@@ -64,7 +64,9 @@ export default function YourOrganizations() {
       <Typography variant="body2" sx={{ fontWeight: 500 }}>
         Your organizations
       </Typography>
-      <Typography variant="body2" color="text.secondary">
+      <Typography variant="body2" sx={{
+        color: "text.secondary"
+      }}>
         Leaving one takes you out of its workspaces too. Its admins can invite you back.
       </Typography>
       <Stack spacing={1} sx={{ mt: 1.5 }}>
@@ -80,7 +82,9 @@ export default function YourOrganizations() {
         ) : organizations === null ? (
           <CircularProgress size={20} />
         ) : organizations.length === 0 ? (
-          <Typography variant="body2" color="text.secondary">
+          <Typography variant="body2" sx={{
+            color: "text.secondary"
+          }}>
             You're not in any organization.
           </Typography>
         ) : (
@@ -104,7 +108,9 @@ export default function YourOrganizations() {
                     {organization.name}
                   </Typography>
                   {organization.withoutWorkspace && (
-                    <Typography variant="caption" color="text.secondary">
+                    <Typography variant="caption" sx={{
+                      color: "text.secondary"
+                    }}>
                       You're in none of its workspaces.
                     </Typography>
                   )}

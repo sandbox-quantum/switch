@@ -233,7 +233,9 @@ export default function LeaveOrganizationDialog({ organization, onLeft, onClose 
             sx={{ display: "flex", alignItems: "center", gap: 1.5, py: 1 }}
           >
             <CircularProgress size={18} />
-            <Typography variant="body2" color="text.secondary">
+            <Typography variant="body2" sx={{
+              color: "text.secondary"
+            }}>
               Checking what leaving would do…
             </Typography>
           </Box>
@@ -301,7 +303,13 @@ export default function LeaveOrganizationDialog({ organization, onLeft, onClose 
                     </Typography>
                   }
                 />
-                <Typography variant="body2" color="text.secondary" sx={{ mt: 0.75, pl: 3.5 }}>
+                <Typography
+                  variant="body2"
+                  sx={{
+                    color: "text.secondary",
+                    mt: 0.75,
+                    pl: 3.5
+                  }}>
                   {toDelete.length === 1
                     ? "It can't stay once you've left, so leaving deletes it. This can't be undone."
                     : "They can't stay once you've left, so leaving deletes them. This can't be undone."}

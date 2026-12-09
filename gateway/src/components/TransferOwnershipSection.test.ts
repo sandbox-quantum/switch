@@ -3,7 +3,10 @@ import type { Member } from "../data/api";
 import { transferCandidates } from "./TransferOwnershipSection";
 
 const member = (user_id: string, can_receive_transfer = true): Member =>
-  ({ user_id, can_receive_transfer }) as Member;
+  (({
+    user_id,
+    can_receive_transfer
+  }) as Member);
 
 describe("transferCandidates", () => {
   it("offers whoever the server says may receive it, but its owner", () => {

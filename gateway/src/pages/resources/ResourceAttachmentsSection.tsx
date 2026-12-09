@@ -107,7 +107,9 @@ export default function ResourceAttachmentsSection({
       ) : attached === null ? (
         <Alert severity="error">Couldn't load the rooms it is in: {error}</Alert>
       ) : attached.length === 0 && hiddenRoomsCount === 0 ? (
-        <Typography variant="body2" color="text.secondary">
+        <Typography variant="body2" sx={{
+          color: "text.secondary"
+        }}>
           Not attached to any rooms yet.
         </Typography>
       ) : (
@@ -117,15 +119,14 @@ export default function ResourceAttachmentsSection({
             <Stack
               key={r.room_id}
               direction="row"
-              alignItems="center"
               spacing={1}
               sx={{
+                alignItems: "center",
                 px: 1,
                 py: 0.5,
                 borderRadius: 1,
-                "&:hover": { backgroundColor: "action.hover" },
-              }}
-            >
+                "&:hover": { backgroundColor: "action.hover" }
+              }}>
               <Typography variant="body2" sx={{ flexGrow: 1 }}>
                 {r.room_name}
               </Typography>
@@ -141,7 +142,13 @@ export default function ResourceAttachmentsSection({
             </Stack>
           ))}
           {hiddenRoomsCount > 0 && (
-            <Typography variant="body2" color="text.secondary" sx={{ px: 1, py: 0.5 }}>
+            <Typography
+              variant="body2"
+              sx={{
+                color: "text.secondary",
+                px: 1,
+                py: 0.5
+              }}>
               {attached.length > 0 ? "Also in" : "In"}{" "}
               {privateRoomsLabel(hiddenRoomsCount)}.
             </Typography>

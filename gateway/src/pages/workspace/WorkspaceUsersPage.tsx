@@ -34,7 +34,12 @@ export default function WorkspaceUsersPage() {
         sx={{ mb: 3 }}
         title={<Typography variant="h5">Users</Typography>}
         description={
-          <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
+          <Typography
+            variant="body2"
+            sx={{
+              color: "text.secondary",
+              mt: 0.5
+            }}>
             Everyone in {tenant.name}.
           </Typography>
         }

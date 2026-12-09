@@ -77,7 +77,12 @@ function AIProviders() {
             <Typography variant="subtitle1" sx={{ fontWeight: 600 }}>
               You have no devices yet
             </Typography>
-            <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>
+            <Typography
+              variant="body2"
+              sx={{
+                color: "text.secondary",
+                mb: 1.5
+              }}>
               Add a computer that runs your agents, then connect its AI providers here.
             </Typography>
             <Button variant="outlined" component={RouterLink} to="/settings/devices">
@@ -98,8 +103,10 @@ function AIProviders() {
                 </Typography>
                 <Typography
                   variant="body2"
-                  color="text.secondary"
                   title={rest ? MACHINE_REST_BADGE[rest].title : undefined}
+                  sx={{
+                    color: "text.secondary"
+                  }}
                 >
                   {shown}
                 </Typography>
@@ -113,7 +120,12 @@ function AIProviders() {
             <Typography variant="subtitle1" component="h2" sx={{ fontWeight: 600 }}>
               Switch Cloud
             </Typography>
-            <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>
+            <Typography
+              variant="body2"
+              sx={{
+                color: "text.secondary",
+                mb: 1.5
+              }}>
               Your Switch Cloud device isn't set up yet. Set it up, then connect an AI provider to it here.
             </Typography>
             <Button variant="outlined" component={RouterLink} to={GET_STARTED}>
@@ -130,7 +142,12 @@ function AIProviders() {
         sx={{ mb: 3 }}
         title={<Typography variant="h5">AI providers</Typography>}
         description={
-          <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
+          <Typography
+            variant="body2"
+            sx={{
+              color: "text.secondary",
+              mt: 1
+            }}>
             Connect your AI provider accounts to your devices, so the agents there can use them. A login you give is
             sealed in this browser for that one device: Switch only passes it on.
           </Typography>

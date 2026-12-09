@@ -59,7 +59,13 @@ export default function PackageDetailPage() {
   return (
     <Box>
       {refreshNotice}
-      <Stack direction="row" alignItems="center" spacing={1} mb={2}>
+      <Stack
+        direction="row"
+        spacing={1}
+        sx={{
+          alignItems: "center",
+          mb: 2
+        }}>
         <IconButton
           onClick={() => navigate(LIST_PATH)}
           size="small"

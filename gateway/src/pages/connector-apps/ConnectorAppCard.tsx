@@ -67,7 +67,13 @@ function errorText(err: unknown): string {
 function Row({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <Stack direction="row" spacing={2}>
-      <Typography variant="body2" color="text.secondary" sx={{ width: 90, flexShrink: 0 }}>
+      <Typography
+        variant="body2"
+        sx={{
+          color: "text.secondary",
+          width: 90,
+          flexShrink: 0
+        }}>
         {label}
       </Typography>
       <Typography variant="body2" sx={{ wordBreak: "break-all" }}>
@@ -129,7 +135,9 @@ function ManageHereDialog({
                   state={item.done ? "done" : index === firstOpen ? "current" : "later"}
                   tag={item.onServer ? "Outside Switch" : null}
                 >
-                  <Typography variant="body2" color="text.secondary">
+                  <Typography variant="body2" sx={{
+                    color: "text.secondary"
+                  }}>
                     {item.text}
                   </Typography>
                   {index === 0 && !item.done && (
@@ -243,7 +251,9 @@ export default function ConnectorAppCard({
   return (
     <Paper variant="outlined" sx={{ p: 2 }} data-testid={`connector-app-${app.slug}`}>
       <Stack spacing={1.25}>
-        <Stack direction="row" alignItems="center" spacing={1}>
+        <Stack direction="row" spacing={1} sx={{
+          alignItems: "center"
+        }}>
           <Typography variant="subtitle1" sx={{ flexGrow: 1, fontWeight: 600 }}>
             {app.name}
           </Typography>
@@ -259,12 +269,16 @@ export default function ConnectorAppCard({
         </Stack>
 
         {state === "not_set_up" && (
-          <Typography variant="body2" color="text.secondary">
+          <Typography variant="body2" sx={{
+            color: "text.secondary"
+          }}>
             {notSetUpSentence(app)}
           </Typography>
         )}
         {app.source === "configuration" && (
-          <Typography variant="body2" color="text.secondary">
+          <Typography variant="body2" sx={{
+            color: "text.secondary"
+          }}>
             {configuredSentence(app)}
             {app.setup_blocked ? ` ${app.setup_blocked}` : ""}
           </Typography>
@@ -279,28 +293,38 @@ export default function ConnectorAppCard({
         {app.fields.slug && <Row label="App">{app.fields.slug}</Row>}
         {summary && <Row label="Secret">{summary}</Row>}
         {setUp && (
-          <Typography variant="body2" color="text.secondary">
+          <Typography variant="body2" sx={{
+            color: "text.secondary"
+          }}>
             {setUp}
           </Typography>
         )}
         {app.source !== "none" && (
-          <Typography variant="body2" color="text.secondary">
+          <Typography variant="body2" sx={{
+            color: "text.secondary"
+          }}>
             {usedBy(app)}
           </Typography>
         )}
         {app.kind === "github_app" && grantCoverage(app) && (
-          <Typography variant="body2" color="text.secondary" data-testid="github-grant-coverage">
+          <Typography variant="body2" data-testid="github-grant-coverage" sx={{
+            color: "text.secondary"
+          }}>
             Agents&apos; grants name repositories on {grantCoverage(app)}. Wherever this App is
             installed with them, they work.
           </Typography>
         )}
         {ownAppsSentence(app) && (
-          <Typography variant="body2" color="text.secondary">
+          <Typography variant="body2" sx={{
+            color: "text.secondary"
+          }}>
             {ownAppsSentence(app)}
           </Typography>
         )}
         {app.install_url && state !== "not_set_up" && (
-          <Typography variant="body2" color="text.secondary">
+          <Typography variant="body2" sx={{
+            color: "text.secondary"
+          }}>
             People install the App at {app.install_url}
           </Typography>
         )}
@@ -321,7 +345,9 @@ export default function ConnectorAppCard({
         )}
         {error && <Alert severity="error">{error}</Alert>}
 
-        <Stack direction="row" justifyContent="flex-end" spacing={1}>
+        <Stack direction="row" spacing={1} sx={{
+          justifyContent: "flex-end"
+        }}>
           {primary && (
             <Button
               variant={primary === "check" ? "outlined" : "contained"}

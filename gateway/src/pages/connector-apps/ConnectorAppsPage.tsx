@@ -20,9 +20,13 @@ import SetupDialog from "./SetupDialog";
 
 function Heading({ publicUrl }: { publicUrl: string | null }) {
   return (
-    <Box mb={2}>
+    <Box sx={{
+      mb: 2
+    }}>
       <Typography variant="h5">Connector apps</Typography>
-      <Typography variant="body2" color="text.secondary">
+      <Typography variant="body2" sx={{
+        color: "text.secondary"
+      }}>
         The apps Switch signs in through at each vendor, for every organization in Switch.
         Organizations can add their own under Connectors › Apps &amp; accounts.
         {publicUrl !== null && ` ${sentBackTo(publicUrl)}`}

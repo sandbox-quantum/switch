@@ -49,13 +49,25 @@ export default function ConnectorCard({
           make the grid ragged, and the full text is on the profile. */}
       <Typography
         variant="body2"
-        color="text.secondary"
-        sx={{ mt: 0.5, display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", overflow: "hidden" }}
-      >
+        sx={{
+          color: "text.secondary",
+          mt: 0.5,
+          display: "-webkit-box",
+          WebkitLineClamp: 2,
+          WebkitBoxOrient: "vertical",
+          overflow: "hidden"
+        }}>
         {connector.description}
       </Typography>
       {meta && (
-        <Typography variant="caption" color="text.secondary" component="p" noWrap sx={{ mt: 1 }}>
+        <Typography
+          variant="caption"
+          component="p"
+          noWrap
+          sx={{
+            color: "text.secondary",
+            mt: 1
+          }}>
           {meta}
         </Typography>
       )}

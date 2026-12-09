@@ -98,7 +98,12 @@ export default function WorkspaceRoleDialog({ mode, member, workspaces, onDone, 
         <X size={18} />
       </IconButton>
       <DialogContent sx={{ pb: 3 }}>
-        <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
+        <Typography
+          variant="body2"
+          sx={{
+            color: "text.secondary",
+            mb: 2
+          }}>
           {member.name}
         </Typography>
         {workspaces.length === 0 ? (
@@ -151,7 +156,9 @@ export default function WorkspaceRoleDialog({ mode, member, workspaces, onDone, 
                         <Typography variant="body2" sx={{ fontWeight: 500 }}>
                           {option.label}
                         </Typography>
-                        <Typography variant="caption" color="text.secondary">
+                        <Typography variant="caption" sx={{
+                          color: "text.secondary"
+                        }}>
                           {option.description}
                         </Typography>
                       </Box>

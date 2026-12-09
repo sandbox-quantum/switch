@@ -62,7 +62,9 @@ export default function RoomLinkedRoomsSection({ roomId, canWrite }: Props) {
       {loading ? (
         <CircularProgress size={20} />
       ) : loadError ? null : (linked ?? []).length === 0 ? (
-        <Typography variant="body2" color="text.secondary">
+        <Typography variant="body2" sx={{
+          color: "text.secondary"
+        }}>
           No linked rooms.
         </Typography>
       ) : (
@@ -71,24 +73,25 @@ export default function RoomLinkedRoomsSection({ roomId, canWrite }: Props) {
             <Stack
               key={link.target_room_id}
               direction="row"
-              alignItems="center"
               spacing={1}
+              onClick={() => navigate(`/rooms/${link.target_room_id}`)}
               sx={{
+                alignItems: "center",
                 px: 1,
                 py: 0.5,
                 borderRadius: 1,
                 cursor: "pointer",
-                "&:hover": { backgroundColor: "action.hover" },
-              }}
-              onClick={() => navigate(`/rooms/${link.target_room_id}`)}
-            >
+                "&:hover": { backgroundColor: "action.hover" }
+              }}>
               <Chip label={link.label} size="small" />
               <Stack sx={{ flexGrow: 1, minWidth: 0 }}>
                 <Typography variant="body2" noWrap>
                   {link.target_room_name}
                 </Typography>
                 {link.target_room_description && (
-                  <Typography variant="caption" color="text.secondary" noWrap>
+                  <Typography variant="caption" noWrap sx={{
+                    color: "text.secondary"
+                  }}>
                     {link.target_room_description}
                   </Typography>
                 )}
@@ -207,7 +210,12 @@ function AddLinkedRoomDialog({
                 Couldn't load the rooms: {roomsError}
               </Alert>
             ) : options.length === 0 ? (
-              <Typography variant="body2" color="text.secondary" sx={{ p: 2 }}>
+              <Typography
+                variant="body2"
+                sx={{
+                  color: "text.secondary",
+                  p: 2
+                }}>
                 No matching rooms.
               </Typography>
             ) : (
@@ -221,9 +229,10 @@ function AddLinkedRoomDialog({
                     <ListItemText
                       primary={r.name}
                       secondary={r.description}
-                      primaryTypographyProps={{ noWrap: true }}
-                      secondaryTypographyProps={{ noWrap: true }}
-                    />
+                      slotProps={{
+                        primary: { noWrap: true },
+                        secondary: { noWrap: true }
+                      }} />
                   </ListItemButton>
                 ))}
               </List>

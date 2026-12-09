@@ -137,7 +137,13 @@ export default function RoomDetailPage() {
 
   return (
     <Box>
-      <Stack direction="row" alignItems="center" spacing={1} mb={2}>
+      <Stack
+        direction="row"
+        spacing={1}
+        sx={{
+          alignItems: "center",
+          mb: 2
+        }}>
         <IconButton onClick={() => navigate(ROOMS_LIST_PATH)} size="small" aria-label="Back to rooms">
           <ArrowLeft size="1em" />
         </IconButton>
@@ -305,7 +311,13 @@ function RoomInfoSection({ room, viewer }: { room: RoomDetail; viewer: RoomViewe
       <Typography variant="overline" sx={{ color: "text.secondary", display: "block" }}>
         Room info
       </Typography>
-      <Stack direction="row" spacing={2} flexWrap="wrap" alignItems="center">
+      <Stack
+        direction="row"
+        spacing={2}
+        sx={{
+          flexWrap: "wrap",
+          alignItems: "center"
+        }}>
         <RoomAccessChip room={room} />
         <InfoChip
           label="Owner"
@@ -328,7 +340,9 @@ function RoomInfoSection({ room, viewer }: { room: RoomDetail; viewer: RoomViewe
           />
         )}
       </Stack>
-      <Typography variant="body2" color="text.secondary">
+      <Typography variant="body2" sx={{
+        color: "text.secondary"
+      }}>
         <strong>Your access:</strong> {ROOM_STANDING_LABELS[standing]}.{" "}
         {roomStandingText(room, standing)}
       </Typography>
@@ -352,7 +366,9 @@ function InfoChip({
   mono?: boolean;
 }) {
   return (
-    <Typography variant="body2" color="text.secondary">
+    <Typography variant="body2" sx={{
+      color: "text.secondary"
+    }}>
       <strong>{label}:</strong>{" "}
       {value ? (
         <Box component="span" sx={mono ? MONO_SX : undefined}>
@@ -405,13 +421,17 @@ function RolesSection({
       <Typography variant="overline" sx={{ color: "text.secondary", display: "block" }}>
         Roles
       </Typography>
-      <Typography variant="caption" color="text.secondary">
+      <Typography variant="caption" sx={{
+        color: "text.secondary"
+      }}>
         Assumable instruction bundles agents pick up in this room. Exclusive
         roles allow at most one live holder at a time.
       </Typography>
       {error && <Alert severity="error">{error}</Alert>}
       {roles.length === 0 ? (
-        <Typography variant="body2" color="text.secondary">
+        <Typography variant="body2" sx={{
+          color: "text.secondary"
+        }}>
           No roles defined.
         </Typography>
       ) : (
@@ -584,7 +604,13 @@ function RoleRow({
   return (
     <Box sx={{ border: 1, borderColor: "divider", borderRadius: 1, p: 1.5 }}>
       <Stack spacing={1}>
-        <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap">
+        <Stack
+          direction="row"
+          spacing={1}
+          sx={{
+            alignItems: "center",
+            flexWrap: "wrap"
+          }}>
           <Typography variant="body2" sx={{ fontWeight: 500 }}>
             {role.name}
           </Typography>
@@ -631,9 +657,11 @@ function RoleRow({
           >
             <Typography
               variant="body2"
-              color="text.secondary"
-              sx={{ whiteSpace: "pre-wrap", wordBreak: "break-word" }}
-            >
+              sx={{
+                color: "text.secondary",
+                whiteSpace: "pre-wrap",
+                wordBreak: "break-word"
+              }}>
               {role.instructions}
             </Typography>
           </Box>
@@ -773,7 +801,9 @@ function EditableFieldsSection({
         sx={{ maxWidth: 360 }}
       />
       {canWrite && !canManage && (
-        <Typography variant="caption" color="text.secondary">
+        <Typography variant="caption" sx={{
+          color: "text.secondary"
+        }}>
           Only the room's owner can change who can see it.
         </Typography>
       )}
@@ -979,7 +1009,9 @@ function ParticipantsSection({
             />
           ))}
           {room.agent_ids.length === 0 && (
-            <Typography variant="body2" color="text.secondary">
+            <Typography variant="body2" sx={{
+              color: "text.secondary"
+            }}>
               No agents.
             </Typography>
           )}
@@ -1011,7 +1043,9 @@ function ParticipantsSection({
           </>
         )}
         {platformMembership && (
-          <Typography variant="caption" color="text.secondary">
+          <Typography variant="caption" sx={{
+            color: "text.secondary"
+          }}>
             Membership for {channelTypeLabel(room.channel_type)} rooms is managed from the messaging platform.
           </Typography>
         )}
@@ -1022,7 +1056,13 @@ function ParticipantsSection({
           <Typography variant="body2" gutterBottom>
             People ({room.connected_user_names.length})
           </Typography>
-          <Stack direction="row" spacing={1} flexWrap="wrap" sx={{ mb: 1 }}>
+          <Stack
+            direction="row"
+            spacing={1}
+            sx={{
+              flexWrap: "wrap",
+              mb: 1
+            }}>
             {/* Two people may share a name, so a name alone does not key a chip. */}
             {room.connected_user_names.map((name, index) => (
               <Chip
@@ -1032,7 +1072,9 @@ function ParticipantsSection({
               />
             ))}
           </Stack>
-          <Typography variant="caption" color="text.secondary">
+          <Typography variant="caption" sx={{
+            color: "text.secondary"
+          }}>
             Members of a Switch Console chat are added and removed in Switch Console.
           </Typography>
         </Box>
@@ -1043,12 +1085,20 @@ function ParticipantsSection({
           <Typography variant="body2" gutterBottom>
             Connected users ({room.connected_user_names.length})
           </Typography>
-          <Stack direction="row" spacing={1} flexWrap="wrap" sx={{ mb: 1 }}>
+          <Stack
+            direction="row"
+            spacing={1}
+            sx={{
+              flexWrap: "wrap",
+              mb: 1
+            }}>
             {room.connected_user_names.map((name) => (
               <Chip key={name} label={personLabel(name, adminNames)} size="small" />
             ))}
             {room.connected_user_names.length === 0 && (
-              <Typography variant="body2" color="text.secondary">
+              <Typography variant="body2" sx={{
+                color: "text.secondary"
+              }}>
                 No connected users.
               </Typography>
             )}
@@ -1174,19 +1224,18 @@ function AgentRow({
   return (
     <Stack
       direction="row"
-      alignItems="center"
       spacing={1.5}
       onClick={() => navigate(agentPath(agentId))}
       sx={{
+        alignItems: "center",
         px: 1.5,
         py: 0.75,
         borderRadius: 1,
         border: 1,
         borderColor: "divider",
         cursor: "pointer",
-        "&:hover": { bgcolor: "action.hover" },
-      }}
-    >
+        "&:hover": { bgcolor: "action.hover" }
+      }}>
       <Box
         title={meta.description}
         sx={{
@@ -1200,7 +1249,9 @@ function AgentRow({
       <Typography variant="body2" sx={{ flexGrow: 1 }}>
         {name}
       </Typography>
-      <Typography variant="caption" color="text.secondary">
+      <Typography variant="caption" sx={{
+        color: "text.secondary"
+      }}>
         {meta.label}
       </Typography>
       <Tooltip title="When on, this agent is notified when someone joins or leaves the room (room_join and room_leave events) — useful for a welcome/onboarding or moderator agent. Does not affect the agent's presence or status.">
@@ -1218,9 +1269,13 @@ function AgentRow({
             />
           }
           label={
-            <Stack direction="row" spacing={0.5} alignItems="center">
+            <Stack direction="row" spacing={0.5} sx={{
+              alignItems: "center"
+            }}>
               <BellRing size={15} style={{ color: "var(--mui-palette-text-secondary)" }} />
-              <Typography variant="caption" color="text.secondary">
+              <Typography variant="caption" sx={{
+                color: "text.secondary"
+              }}>
                 Notify on join &amp; leave
               </Typography>
             </Stack>
@@ -1251,7 +1306,9 @@ function BridgeSection({ room }: { room: RoomDetail }) {
       <Typography variant="overline" sx={{ color: "text.secondary", display: "block" }}>
         Bridge
       </Typography>
-      <Stack direction="row" spacing={2} flexWrap="wrap">
+      <Stack direction="row" spacing={2} sx={{
+        flexWrap: "wrap"
+      }}>
         {room.bridge_display_name ? (
           <InfoChip label="Bridge" value={room.bridge_display_name} />
         ) : (
@@ -1265,7 +1322,9 @@ function BridgeSection({ room }: { room: RoomDetail }) {
           />
         )}
       </Stack>
-      <Typography variant="caption" color="text.secondary">
+      <Typography variant="caption" sx={{
+        color: "text.secondary"
+      }}>
         Bridge and channel type are immutable after creation. To change them,
         delete the room and create a new one.
       </Typography>
@@ -1306,7 +1365,9 @@ function ArchiveSection({
         Archive
       </Typography>
       {error && <Alert severity="error">{error}</Alert>}
-      <Typography variant="body2" color="text.secondary">
+      <Typography variant="body2" sx={{
+        color: "text.secondary"
+      }}>
         {room.archived
           ? "This room is archived: hidden from the active room list but fully intact and retrievable. Unarchive it to restore it to the active list."
           : "Archiving hides this room from the active room list while keeping it fully intact — its messages, who is in it and any linked channel are untouched. It's reversible at any time."}
@@ -1373,7 +1434,9 @@ function DangerSection({
       <Typography variant="overline" sx={{ color: "text.secondary", display: "block" }}>
         Danger zone
       </Typography>
-      <Typography variant="body2" color="text.secondary">
+      <Typography variant="body2" sx={{
+        color: "text.secondary"
+      }}>
         Deleting the room takes everyone out of it and cannot be undone.
       </Typography>
       <Box>

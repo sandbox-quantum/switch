@@ -304,7 +304,9 @@ export default function DeleteAccountDialog({ open, email, mode, onClose }: Prop
             sx={{ display: "flex", alignItems: "flex-start", gap: 1.5, py: 1 }}
           >
             <CircularProgress size={18} sx={{ flexShrink: 0, mt: 0.25 }} />
-            <Typography variant="body2" color="text.secondary">
+            <Typography variant="body2" sx={{
+              color: "text.secondary"
+            }}>
               {run.slow
                 ? `Still removing your ${yourMachine}. This can take a few minutes. Nothing else is deleted until ${several ? "they're" : "it's"} gone.`
                 : `Removing your ${yourMachine} and files first. This usually takes about a minute. You can keep this window open.`}
@@ -321,7 +323,9 @@ export default function DeleteAccountDialog({ open, email, mode, onClose }: Prop
             sx={{ display: "flex", alignItems: "center", gap: 1.5, py: 1 }}
           >
             <CircularProgress size={18} />
-            <Typography variant="body2" color="text.secondary">
+            <Typography variant="body2" sx={{
+              color: "text.secondary"
+            }}>
               Checking whether your account can be deleted…
             </Typography>
           </Box>
@@ -506,7 +510,13 @@ function OrganizationChoice({
           </Typography>
         }
       />
-      <Typography variant="body2" color="text.secondary" sx={{ mt: 0.75, pl: 3.5 }}>
+      <Typography
+        variant="body2"
+        sx={{
+          color: "text.secondary",
+          mt: 0.75,
+          pl: 3.5
+        }}>
         {checked
           ? `You're the only member of ${one ? "this organization" : "these organizations"}. ${
               workspaces.length > 0

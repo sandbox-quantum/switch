@@ -50,7 +50,13 @@ export default function RemoveDialog({
       <DialogTitle>Remove the {app.name} app?</DialogTitle>
       <DialogContent>
         <DialogContentText>{impact.lead}</DialogContentText>
-        <Typography variant="overline" component="p" color="text.secondary" sx={{ mt: 2 }}>
+        <Typography
+          variant="overline"
+          component="p"
+          sx={{
+            color: "text.secondary",
+            mt: 2
+          }}>
           What this affects
         </Typography>
         <Box component="ul" sx={{ m: 0, pl: 2.5 }}>

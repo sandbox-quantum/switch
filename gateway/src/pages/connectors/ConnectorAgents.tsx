@@ -239,7 +239,9 @@ function AgentCard({
         >
           {entry.name}
         </Typography>
-        <Typography variant="body2" color="text.secondary" noWrap title={entry.grant.summary}>
+        <Typography variant="body2" noWrap title={entry.grant.summary} sx={{
+          color: "text.secondary"
+        }}>
           {detail.join(" · ")}
         </Typography>
         {repositories && repositories.names.length > 0 && (
@@ -256,7 +258,9 @@ function AgentCard({
           </Box>
         )}
         {entry.addressingOpen && (
-          <Typography variant="caption" color="text.secondary" component="p">
+          <Typography variant="caption" component="p" sx={{
+            color: "text.secondary"
+          }}>
             {openAgentNote(entry.ownerName)}
           </Typography>
         )}
@@ -422,7 +426,12 @@ export default function ConnectorAgents({
     <Stack spacing={1.5} component="section" aria-label="Agents">
       <Stack direction="row" spacing={1} sx={{ alignItems: "baseline" }}>
         <Typography variant="h6">Agents</Typography>
-        <Typography variant="body2" color="text.secondary" sx={{ flex: 1 }}>
+        <Typography
+          variant="body2"
+          sx={{
+            color: "text.secondary",
+            flex: 1
+          }}>
           {entries.length === 1 ? "1 agent" : `${entries.length} agents`}
         </Typography>
         {usable && addable.length > 0 && (
@@ -446,7 +455,9 @@ export default function ConnectorAgents({
         </Alert>
       )}
       {entries.length === 0 ? (
-        <Typography variant="body2" color="text.secondary">
+        <Typography variant="body2" sx={{
+          color: "text.secondary"
+        }}>
           {workspace !== null
             ? `No agent in ${workspaceName} uses ${connection.name} yet.`
             : `None of your agents uses ${connection.name} yet.`}
@@ -501,17 +512,21 @@ export default function ConnectorAgents({
                   {...params}
                   label="Your agent"
                   slotProps={{
+                    ...params.slotProps,
+
                     input: {
-                      ...params.InputProps,
+                      ...params.slotProps.input,
                       startAdornment: chosen ? <Box sx={{ ml: 0.5, display: "inline-flex" }}>{picture(chosen, 24)}</Box> : undefined,
-                    },
+                    }
                   }}
                 />
               )}
             />
             {chosen?.addressing_open && <Alert severity="warning">{openAgentNote(null)}</Alert>}
             {!isGitHub && (
-              <Typography variant="body2" color="text.secondary">
+              <Typography variant="body2" sx={{
+                color: "text.secondary"
+              }}>
                 {sharesIntegrationIdentity(connection)
                   ? integrationIdentityNote(connection.name)
                   : `It acts as you at ${connection.name}, with what you allowed when you connected it.`}

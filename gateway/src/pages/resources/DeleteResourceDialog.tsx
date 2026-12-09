@@ -81,7 +81,13 @@ export default function DeleteResourceDialog({
             roomCount > 0 && (
               <Alert severity="warning">
                 This will detach it from {roomCount} room{roomCount === 1 ? "" : "s"}:
-                <Stack direction="row" flexWrap="wrap" gap={0.5} sx={{ mt: 1 }}>
+                <Stack
+                  direction="row"
+                  sx={{
+                    flexWrap: "wrap",
+                    gap: 0.5,
+                    mt: 1
+                  }}>
                   {rooms.map((r) => (
                     <Chip key={r.room_id} size="small" label={r.room_name} />
                   ))}

@@ -48,7 +48,12 @@ export default function AccountPage() {
       <Typography variant="h5" sx={{ mb: 1 }}>
         Your account
       </Typography>
-      <Typography variant="body2" color="text.secondary" sx={{ mb: 3 }}>
+      <Typography
+        variant="body2"
+        sx={{
+          color: "text.secondary",
+          mb: 3
+        }}>
         About you, not this workspace — the same in every workspace you're in.
       </Typography>
       {loadError ? (
@@ -235,15 +240,21 @@ function AccountCard({
         <Typography variant="body2" sx={{ fontWeight: 500 }}>
           {title}
         </Typography>
-        <Typography variant="body2" color="text.secondary">
+        <Typography variant="body2" sx={{
+          color: "text.secondary"
+        }}>
           {description}
         </Typography>
       </Box>
       <Stack
         direction="row"
-        flexWrap="wrap"
-        sx={{ gap: 1, flexShrink: 0, maxWidth: "100%", "& > *": { whiteSpace: "nowrap" } }}
-      >
+        sx={{
+          flexWrap: "wrap",
+          gap: 1,
+          flexShrink: 0,
+          maxWidth: "100%",
+          "& > *": { whiteSpace: "nowrap" }
+        }}>
         {children}
       </Stack>
       {error && (

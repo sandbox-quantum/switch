@@ -64,7 +64,13 @@ export default function GuardrailPolicyCard({
                   </IconButton>
                 </Tooltip>
               </Stack>
-              <Typography variant="caption" color="text.secondary" role="status" sx={{ display: "block" }}>
+              <Typography
+                variant="caption"
+                role="status"
+                sx={{
+                  color: "text.secondary",
+                  display: "block"
+                }}>
                 {copied === "refused" ? "Your browser blocked the clipboard. Select the ID and copy it." : ""}
               </Typography>
             </>
@@ -72,11 +78,21 @@ export default function GuardrailPolicyCard({
           actions={actions}
         />
         {policyUrl && (
-          <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
+          <Typography
+            variant="body2"
+            sx={{
+              color: "text.secondary",
+              mt: 1
+            }}>
             Its detectors for user and assistant messages are listed on Switch Trust.
           </Typography>
         )}
-        <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
+        <Typography
+          variant="body2"
+          sx={{
+            color: "text.secondary",
+            mt: 1
+          }}>
           {TRUST_COVERAGE}
         </Typography>
       </CardContent>

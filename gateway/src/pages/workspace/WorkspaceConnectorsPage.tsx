@@ -195,7 +195,9 @@ export default function WorkspaceConnectorsPage() {
         Connectors
       </Typography>
       <Stack direction="row" spacing={0.5} useFlexGap sx={{ mb: 3, alignItems: "center", flexWrap: "wrap" }}>
-        <Typography variant="body2" color="text.secondary">
+        <Typography variant="body2" sx={{
+          color: "text.secondary"
+        }}>
           {administers
             ? `Choose which connectors ${workspace} can use.`
             : `Which connectors ${workspace} can use. Only its admins can change this.`}

@@ -186,7 +186,9 @@ function MemberList<T extends Member>({
           Couldn't load the package's {title.toLowerCase()}: {error}
         </Alert>
       ) : data.length === 0 ? (
-        <Typography variant="body2" color="text.secondary">
+        <Typography variant="body2" sx={{
+          color: "text.secondary"
+        }}>
           No {title.toLowerCase()} in this package.
         </Typography>
       ) : (
@@ -200,22 +202,22 @@ function MemberList<T extends Member>({
             <Stack
               key={member.id}
               direction="row"
-              alignItems="center"
               spacing={1}
-              sx={{
-                px: 1,
-                py: 0.5,
-                borderRadius: 1,
-                ...(member.can_read && {
-                  cursor: "pointer",
-                  "&:hover": { backgroundColor: "action.hover" },
-                }),
-              }}
               // A private item is listed to whoever may read the package,
               // but its own page would refuse them: no link.
               onClick={member.can_read ? () => navigate(`/resources/${kind}s/${member.id}`) : undefined}
               data-testid={`package-${kind}-${member.id}`}
-            >
+              sx={{
+                alignItems: "center",
+                px: 1,
+                py: 0.5,
+                borderRadius: 1,
+
+                ...(member.can_read && {
+                  cursor: "pointer",
+                  "&:hover": { backgroundColor: "action.hover" },
+                })
+              }}>
               {leading?.(member)}
               <Typography variant="body2" color={member.can_read ? undefined : "text.secondary"}>
                 {member.name || "(unnamed)"}

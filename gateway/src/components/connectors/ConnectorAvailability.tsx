@@ -30,7 +30,9 @@ export default function ConnectorAvailability({
 }) {
   if (blocked !== null) {
     return (
-      <Typography variant="body2" color="text.secondary">
+      <Typography variant="body2" sx={{
+        color: "text.secondary"
+      }}>
         {blocked}
       </Typography>
     );

@@ -86,7 +86,9 @@ function AdminsCell({ admins }: { admins: readonly string[] }) {
   if (admins.length === 0) {
     return (
       <Tooltip title={NO_ADMINS_REASON}>
-        <Typography variant="body2" color="text.secondary" aria-label={NO_ADMINS_REASON}>
+        <Typography variant="body2" aria-label={NO_ADMINS_REASON} sx={{
+          color: "text.secondary"
+        }}>
           {EM_DASH}
         </Typography>
       </Tooltip>
@@ -102,7 +104,9 @@ function AdminsCell({ admins }: { admins: readonly string[] }) {
     <Stack direction="row" spacing={0.5} sx={{ alignItems: "center" }}>
       <Typography variant="body2">{shown}</Typography>
       <Tooltip title={all}>
-        <Typography variant="body2" color="text.secondary" aria-label={all}>
+        <Typography variant="body2" aria-label={all} sx={{
+          color: "text.secondary"
+        }}>
           +{rest}
         </Typography>
       </Tooltip>

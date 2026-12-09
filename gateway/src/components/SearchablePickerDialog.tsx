@@ -146,7 +146,9 @@ export default function SearchablePickerDialog({
       <DialogTitle>
         {title}
         {subtitle && (
-          <Typography variant="body2" color="text.secondary">
+          <Typography variant="body2" sx={{
+            color: "text.secondary"
+          }}>
             {subtitle}
           </Typography>
         )}
@@ -171,13 +173,22 @@ export default function SearchablePickerDialog({
             }}
           />
           {loading ? (
-            <Stack alignItems="center" sx={{ py: 4 }}>
+            <Stack
+              sx={{
+                alignItems: "center",
+                py: 4
+              }}>
               <CircularProgress />
             </Stack>
           ) : loadError ? (
             <Alert severity="error">Couldn't load what to choose from: {loadError}</Alert>
           ) : filtered.length === 0 ? (
-            <Typography variant="body2" color="text.secondary" sx={{ py: 2 }}>
+            <Typography
+              variant="body2"
+              sx={{
+                color: "text.secondary",
+                py: 2
+              }}>
               {options.length === 0 ? "Nothing to choose from." : "No matches."}
             </Typography>
           ) : (

@@ -62,7 +62,9 @@ export default function MidTurnDeliverySection({
           }
           label="Steer into the running turn"
         />
-        <Typography variant="body2" color="text.secondary">
+        <Typography variant="body2" sx={{
+          color: "text.secondary"
+        }}>
           A message sent while the agent is working reaches the running
           turn instead of waiting for it to end, whoever sent it and from
           wherever. The agent reads it at its next step: Claude Code after the

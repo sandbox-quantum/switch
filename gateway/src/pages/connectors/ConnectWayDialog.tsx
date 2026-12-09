@@ -186,16 +186,19 @@ export default function ConnectWayDialog({
       direction="row"
       spacing={1.25}
       useFlexGap
-      flexWrap="wrap"
-      alignItems="center"
       component="nav"
       aria-label="Other ways to connect"
-      sx={{ fontSize: 14 }}
-    >
+      sx={{
+        flexWrap: "wrap",
+        alignItems: "center",
+        fontSize: 14
+      }}>
       {ways.map((way, index) => (
         <Fragment key={index}>
           {index > 0 && (
-            <Typography component="span" color="text.secondary" aria-hidden="true">
+            <Typography component="span" aria-hidden="true" sx={{
+              color: "text.secondary"
+            }}>
               ·
             </Typography>
           )}
@@ -242,7 +245,6 @@ export default function ConnectWayDialog({
             <StepItem number={3} title="Paste the address">
               <Stack spacing={1}>
                 <TextField
-                  inputProps={{ "aria-label": "Paste the address" }}
                   placeholder="http://127.0.0.1:…"
                   value={address}
                   onChange={(event) => setAddress(event.target.value)}
@@ -252,10 +254,17 @@ export default function ConnectWayDialog({
                   size="small"
                   fullWidth
                   autoFocus
+                  slotProps={{
+                    htmlInput: { "aria-label": "Paste the address" }
+                  }}
                 />
-                <Stack direction="row" spacing={0.75} alignItems="flex-start">
+                <Stack direction="row" spacing={0.75} sx={{
+                  alignItems: "flex-start"
+                }}>
                   <ShieldCheck size={16} aria-hidden="true" style={{ flex: "none", marginTop: 2 }} />
-                  <Typography variant="body2" color="text.secondary">
+                  <Typography variant="body2" sx={{
+                    color: "text.secondary"
+                  }}>
                     Only paste an address from a sign-in you started here. Never send it to anyone, including other
                     Switch users. Valid for one use within 10 minutes.
                   </Typography>
@@ -288,7 +297,14 @@ export default function ConnectWayDialog({
         {consoleLink && (
           <>
             <Divider />
-            <Typography variant="body2" color="text.secondary" sx={{ textAlign: "center", py: 1.5, px: 3 }}>
+            <Typography
+              variant="body2"
+              sx={{
+                color: "text.secondary",
+                textAlign: "center",
+                py: 1.5,
+                px: 3
+              }}>
               Admin approval required?{" "}
               <Link href={consoleLink}>
                 Connect in Switch Console instead
@@ -340,8 +356,12 @@ export default function ConnectWayDialog({
                   control={<Radio sx={radioInBox} />}
                   label={
                     <Stack spacing={0.5}>
-                      <Typography fontWeight={600}>Sign in with a manual step</Typography>
-                      <Typography variant="body2" color="text.secondary">
+                      <Typography sx={{
+                        fontWeight: 600
+                      }}>Sign in with a manual step</Typography>
+                      <Typography variant="body2" sx={{
+                        color: "text.secondary"
+                      }}>
                         No admin approval needed. Sign in, then copy one address back into Switch.
                       </Typography>
                     </Stack>
@@ -355,8 +375,12 @@ export default function ConnectWayDialog({
                 control={<Radio sx={radioInBox} />}
                 label={
                   <Stack spacing={0.5}>
-                    <Typography fontWeight={600}>Sign in directly</Typography>
-                    <Typography variant="body2" color="text.secondary">
+                    <Typography sx={{
+                      fontWeight: 600
+                    }}>Sign in directly</Typography>
+                    <Typography variant="body2" sx={{
+                      color: "text.secondary"
+                    }}>
                       {connection.web_sign_in
                         ? `Comes straight back here once your ${vendor} admin has approved Switch.`
                         : "Not available here."}
@@ -369,14 +393,20 @@ export default function ConnectWayDialog({
           {otherWays}
           {showAdmin && connection.web_allow_list && (
             <Box sx={{ border: 1, borderColor: "divider", borderRadius: 1.25, p: 2 }}>
-              <Typography fontWeight={600} sx={{ mb: 1.5 }}>
+              <Typography
+                sx={{
+                  fontWeight: 600,
+                  mb: 1.5
+                }}>
                 Send this to your {vendor} admin
               </Typography>
               <AllowListSteps name={name} allowList={connection.web_allow_list} workspaceId={null} />
             </Box>
           )}
           {consoleLink && (
-            <Typography variant="body2" color="text.secondary">
+            <Typography variant="body2" sx={{
+              color: "text.secondary"
+            }}>
               Don't have Switch Console?{" "}
               <Link href={GET_SWITCH_CONSOLE_URL} target="_blank" rel="noreferrer">
                 Get Switch Console
@@ -450,9 +480,13 @@ function StepItem({
       </Box>
       <Stack spacing={1} sx={{ flex: 1, minWidth: 0 }}>
         <Box>
-          <Typography fontWeight={600}>{title}</Typography>
+          <Typography sx={{
+            fontWeight: 600
+          }}>{title}</Typography>
           {hint && (
-            <Typography variant="body2" color="text.secondary">
+            <Typography variant="body2" sx={{
+              color: "text.secondary"
+            }}>
               {hint}
             </Typography>
           )}
@@ -468,7 +502,15 @@ function StepItem({
 function BrowserExample() {
   return (
     <Box aria-hidden="true" sx={{ border: 1, borderColor: "divider", borderRadius: 1.5, overflow: "hidden" }}>
-      <Stack direction="row" spacing={1} alignItems="center" sx={{ px: 1.25, py: 0.75, bgcolor: "action.hover" }}>
+      <Stack
+        direction="row"
+        spacing={1}
+        sx={{
+          alignItems: "center",
+          px: 1.25,
+          py: 0.75,
+          bgcolor: "action.hover"
+        }}>
         <ArrowLeft size={14} />
         <RotateCw size={13} />
         <Box
@@ -488,9 +530,17 @@ function BrowserExample() {
         </Box>
         <Copy size={14} />
       </Stack>
-      <Stack alignItems="center" spacing={0.5} sx={{ py: 1.5, color: "text.secondary" }}>
+      <Stack
+        spacing={0.5}
+        sx={{
+          alignItems: "center",
+          py: 1.5,
+          color: "text.secondary"
+        }}>
         <FileX size={20} />
-        <Typography variant="body2" color="text.secondary">
+        <Typography variant="body2" sx={{
+          color: "text.secondary"
+        }}>
           This site can't be reached
         </Typography>
       </Stack>

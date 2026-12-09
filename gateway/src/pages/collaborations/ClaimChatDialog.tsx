@@ -54,7 +54,9 @@ export default function ClaimChatDialog({ platform, claim, onClose }: Props) {
       <DialogTitle>Add to {name}</DialogTitle>
       <DialogContent>
         <Stack spacing={2.5} sx={{ mt: 0.5 }}>
-          <Stack spacing={1} alignItems="flex-start">
+          <Stack spacing={1} sx={{
+            alignItems: "flex-start"
+          }}>
             <Button
               variant="contained"
               startIcon={<ExternalLink size="1em" />}
@@ -64,7 +66,9 @@ export default function ClaimChatDialog({ platform, claim, onClose }: Props) {
             >
               Add to a {name} group
             </Button>
-            <Typography variant="body2" color="text.secondary">
+            <Typography variant="body2" sx={{
+              color: "text.secondary"
+            }}>
               Pick a group and confirm. The bot joins and asks which Switch
               organisation the group is for; when a group admin chooses
               Connect, Switch creates the group&apos;s room.
@@ -92,7 +96,9 @@ export default function ClaimChatDialog({ platform, claim, onClose }: Props) {
               copied={copied}
               onCopy={copy}
             />
-            <Typography variant="body2" color="text.secondary">
+            <Typography variant="body2" sx={{
+              color: "text.secondary"
+            }}>
               Agents can always post to the channel. For posts in the channel to
               reach agents, turn on Sign Messages and Show Authors&apos;
               Profiles in its settings, and post as yourself rather than as the
@@ -126,7 +132,9 @@ function Copyable({
   onCopy: (text: string) => void;
 }) {
   return (
-    <Stack direction="row" alignItems="center" spacing={1}>
+    <Stack direction="row" spacing={1} sx={{
+      alignItems: "center"
+    }}>
       <Box
         component="code"
         sx={{
