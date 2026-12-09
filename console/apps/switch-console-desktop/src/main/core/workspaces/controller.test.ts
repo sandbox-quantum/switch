@@ -206,10 +206,11 @@ describe('disconnecting a bridge', () => {
     await workspacesController.deleteBridge({ workspaceId: 'ws', bridgeId: 'b1' });
 
     await vi.waitFor(() =>
-      expect(trackEvent).toHaveBeenCalledWith('bridge_disconnected', {
-        bridge_platform: 'slack',
-        outcome: 'success',
-      })
+      expect(trackEvent).toHaveBeenCalledWith(
+        'bridge_disconnected',
+        { bridge_platform: 'slack', outcome: 'success', server_kind: 'remote_managed' },
+        { serverId: 'srv' }
+      )
     );
   });
 
@@ -221,10 +222,11 @@ describe('disconnecting a bridge', () => {
     await workspacesController.deleteBridge({ workspaceId: 'ws', bridgeId: 'b1' });
 
     await vi.waitFor(() =>
-      expect(trackEvent).toHaveBeenCalledWith('bridge_disconnected', {
-        bridge_platform: 'slack',
-        outcome: 'failure',
-      })
+      expect(trackEvent).toHaveBeenCalledWith(
+        'bridge_disconnected',
+        { bridge_platform: 'slack', outcome: 'failure', server_kind: 'remote_managed' },
+        { serverId: 'srv' }
+      )
     );
   });
 });
@@ -252,12 +254,17 @@ describe('connecting a messaging app', () => {
 
     await workspacesController.createBridge(createParams as never);
 
-    expect(trackEvent).toHaveBeenCalledWith('bridge_connected', {
-      bridge_platform: 'slack',
-      method: 'credentials',
-      outcome: 'success',
-      failure_reason: 'none',
-    });
+    expect(trackEvent).toHaveBeenCalledWith(
+      'bridge_connected',
+      {
+        bridge_platform: 'slack',
+        method: 'credentials',
+        outcome: 'success',
+        failure_reason: 'none',
+        server_kind: 'remote_managed',
+      },
+      { serverId: 'srv' }
+    );
   });
 
   it('reports a connect its host was known to be down for', async () => {
@@ -275,12 +282,17 @@ describe('connecting a messaging app', () => {
 
     expect(createBridgeOnServer).not.toHaveBeenCalled();
     expect(trackEvent).toHaveBeenCalledTimes(1);
-    expect(trackEvent).toHaveBeenCalledWith('bridge_connected', {
-      bridge_platform: 'slack',
-      method: 'credentials',
-      outcome: 'failure',
-      failure_reason: 'unreachable',
-    });
+    expect(trackEvent).toHaveBeenCalledWith(
+      'bridge_connected',
+      {
+        bridge_platform: 'slack',
+        method: 'credentials',
+        outcome: 'failure',
+        failure_reason: 'unreachable',
+        server_kind: 'remote_managed',
+      },
+      { serverId: 'srv' }
+    );
   });
 
   it('reports a connect the server failed once, not twice', async () => {
@@ -291,7 +303,8 @@ describe('connecting a messaging app', () => {
     expect(trackEvent).toHaveBeenCalledTimes(1);
     expect(trackEvent).toHaveBeenCalledWith(
       'bridge_connected',
-      expect.objectContaining({ outcome: 'failure', failure_reason: 'error' })
+      expect.objectContaining({ outcome: 'failure', failure_reason: 'error' }),
+      { serverId: 'srv' }
     );
   });
 
@@ -302,12 +315,17 @@ describe('connecting a messaging app', () => {
       workspacesController.beginMessagingAppInstall({ workspaceId: 'ws', platform: 'slack' })
     ).rejects.toThrow('refused');
 
-    expect(trackEvent).toHaveBeenCalledWith('bridge_connected', {
-      bridge_platform: 'slack',
-      method: 'app_install',
-      outcome: 'failure',
-      failure_reason: 'error',
-    });
+    expect(trackEvent).toHaveBeenCalledWith(
+      'bridge_connected',
+      {
+        bridge_platform: 'slack',
+        method: 'app_install',
+        outcome: 'failure',
+        failure_reason: 'error',
+        server_kind: 'remote_managed',
+      },
+      { serverId: 'srv' }
+    );
   });
 
   it('reports nothing for an install that has only started', async () => {
@@ -323,12 +341,17 @@ describe('connecting a messaging app', () => {
     await workspacesController.messagingAppInstalled({ workspaceId: 'ws', bridgeId: 'b-new' });
 
     expect(trackEvent).toHaveBeenCalledTimes(1);
-    expect(trackEvent).toHaveBeenCalledWith('bridge_connected', {
-      bridge_platform: 'slack',
-      method: 'app_install',
-      outcome: 'success',
-      failure_reason: 'none',
-    });
+    expect(trackEvent).toHaveBeenCalledWith(
+      'bridge_connected',
+      {
+        bridge_platform: 'slack',
+        method: 'app_install',
+        outcome: 'success',
+        failure_reason: 'none',
+        server_kind: 'remote_managed',
+      },
+      { serverId: 'srv' }
+    );
   });
 
   it('reports an install once when two calls for it overlap', async () => {
@@ -382,10 +405,11 @@ describe('linking a messaging account', () => {
     await workspacesController.claimBridgeIdentity(PARAMS);
 
     await vi.waitFor(() =>
-      expect(trackEvent).toHaveBeenCalledWith('bridge_identity_claimed', {
-        bridge_platform: 'slack',
-        outcome: 'pending',
-      })
+      expect(trackEvent).toHaveBeenCalledWith(
+        'bridge_identity_claimed',
+        { bridge_platform: 'slack', outcome: 'pending', server_kind: 'remote_managed' },
+        { serverId: 'srv' }
+      )
     );
   });
 
@@ -395,10 +419,11 @@ describe('linking a messaging account', () => {
     await workspacesController.claimBridgeIdentity(PARAMS);
 
     await vi.waitFor(() =>
-      expect(trackEvent).toHaveBeenCalledWith('bridge_identity_claimed', {
-        bridge_platform: 'slack',
-        outcome: 'success',
-      })
+      expect(trackEvent).toHaveBeenCalledWith(
+        'bridge_identity_claimed',
+        { bridge_platform: 'slack', outcome: 'success', server_kind: 'remote_managed' },
+        { serverId: 'srv' }
+      )
     );
   });
 
@@ -408,10 +433,11 @@ describe('linking a messaging account', () => {
     await expect(workspacesController.claimBridgeIdentity(PARAMS)).rejects.toThrow('403');
 
     await vi.waitFor(() =>
-      expect(trackEvent).toHaveBeenCalledWith('bridge_identity_claimed', {
-        bridge_platform: 'slack',
-        outcome: 'failure',
-      })
+      expect(trackEvent).toHaveBeenCalledWith(
+        'bridge_identity_claimed',
+        { bridge_platform: 'slack', outcome: 'failure', server_kind: 'remote_managed' },
+        { serverId: 'srv' }
+      )
     );
   });
 
@@ -440,10 +466,11 @@ describe('linking a messaging account', () => {
 
       await workspacesController.reportIdentityConfirmed(REPORT);
 
-      expect(trackEvent).toHaveBeenCalledWith('bridge_identity_confirmed', {
-        bridge_platform: 'slack',
-        link_kind: 'new',
-      });
+      expect(trackEvent).toHaveBeenCalledWith(
+        'bridge_identity_confirmed',
+        { bridge_platform: 'slack', link_kind: 'new', server_kind: 'remote_managed' },
+        { serverId: 'srv' }
+      );
     });
 
     it('names a link made before confirming as existing', async () => {
@@ -451,10 +478,11 @@ describe('linking a messaging account', () => {
 
       await workspacesController.reportIdentityConfirmed({ ...REPORT, kind: 'unverified' });
 
-      expect(trackEvent).toHaveBeenCalledWith('bridge_identity_confirmed', {
-        bridge_platform: 'slack',
-        link_kind: 'existing',
-      });
+      expect(trackEvent).toHaveBeenCalledWith(
+        'bridge_identity_confirmed',
+        { bridge_platform: 'slack', link_kind: 'existing', server_kind: 'remote_managed' },
+        { serverId: 'srv' }
+      );
     });
 
     it('reports a kind it does not recognise as unknown rather than passing it on', async () => {
@@ -462,10 +490,11 @@ describe('linking a messaging account', () => {
 
       await workspacesController.reportIdentityConfirmed({ ...REPORT, kind: 'whatever' });
 
-      expect(trackEvent).toHaveBeenCalledWith('bridge_identity_confirmed', {
-        bridge_platform: 'slack',
-        link_kind: 'unknown',
-      });
+      expect(trackEvent).toHaveBeenCalledWith(
+        'bridge_identity_confirmed',
+        { bridge_platform: 'slack', link_kind: 'unknown', server_kind: 'remote_managed' },
+        { serverId: 'srv' }
+      );
     });
 
     it('is not reported when the server does not list the link as confirmed', async () => {
@@ -526,10 +555,11 @@ describe('linking a messaging account', () => {
     await workspacesController.claimBridgeIdentity(PARAMS);
 
     await vi.waitFor(() =>
-      expect(trackEvent).toHaveBeenCalledWith('bridge_identity_claimed', {
-        bridge_platform: 'slack',
-        outcome: 'failure',
-      })
+      expect(trackEvent).toHaveBeenCalledWith(
+        'bridge_identity_claimed',
+        { bridge_platform: 'slack', outcome: 'failure', server_kind: 'remote_managed' },
+        { serverId: 'srv' }
+      )
     );
   });
 });
@@ -997,12 +1027,17 @@ describe('adding agents to a room', () => {
 
     await workspacesController.addRoomAgents(params);
 
-    expect(trackEvent).toHaveBeenCalledExactlyOnceWith('room_agents_added', {
-      agent_count: 2,
-      direction: 'agents_to_room',
-      outcome: 'success',
-      failure_reason: 'none',
-    });
+    expect(trackEvent).toHaveBeenCalledExactlyOnceWith(
+      'room_agents_added',
+      {
+        agent_count: 2,
+        direction: 'agents_to_room',
+        outcome: 'success',
+        failure_reason: 'none',
+        server_kind: 'remote_managed',
+      },
+      { serverId: 'srv' }
+    );
   });
 
   it.each([
@@ -1017,12 +1052,17 @@ describe('adding agents to a room', () => {
 
     await expect(workspacesController.addRoomAgents(params)).rejects.toBe(refusal);
 
-    expect(trackEvent).toHaveBeenCalledExactlyOnceWith('room_agents_added', {
-      agent_count: 2,
-      direction: 'agents_to_room',
-      outcome: 'failure',
-      failure_reason: reason,
-    });
+    expect(trackEvent).toHaveBeenCalledExactlyOnceWith(
+      'room_agents_added',
+      {
+        agent_count: 2,
+        direction: 'agents_to_room',
+        outcome: 'failure',
+        failure_reason: reason,
+        server_kind: 'remote_managed',
+      },
+      { serverId: 'srv' }
+    );
   });
 
   it('reports a host known to be down without asking it', async () => {
@@ -1041,7 +1081,12 @@ describe('adding agents to a room', () => {
     expect(addRoomAgents).not.toHaveBeenCalled();
     expect(trackEvent).toHaveBeenCalledWith(
       'room_agents_added',
-      expect.objectContaining({ outcome: 'failure', failure_reason: 'unreachable' })
+      expect.objectContaining({
+        outcome: 'failure',
+        failure_reason: 'unreachable',
+        server_kind: 'remote_managed',
+      }),
+      { serverId: 'srv' }
     );
   });
 });

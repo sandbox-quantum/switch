@@ -898,10 +898,11 @@ class SwitchConfig(BaseSettings):
     # already this late is not worth finishing.
     telemetry_timeout_seconds: float = 10.0
 
-    # How often the daily usage snapshot is collected and sent. Hours rather
-    # than a fixed clock time so a deployment does not have to care which
-    # timezone it is in; the schedule is anchored to what was last sent, not
-    # to how long this process has been up.
+    # How often the daily telemetry pass runs (the rooms that became active,
+    # `telemetry/reporter.py`). Hours rather than a fixed clock time so a
+    # deployment does not have to care which timezone it is in; the schedule
+    # is anchored to the last pass, not to how long this process has been up.
+    # The name is kept from when the pass sent a usage snapshot.
     telemetry_snapshot_interval_hours: float = 24.0
 
     # Which Amplitude project this deployment's usage lands in, sent as

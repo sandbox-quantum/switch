@@ -453,6 +453,7 @@ describe('the payload', () => {
       agent_type: 'codex',
       location: 'remote',
       outcome: 'normal',
+      server_kind: 'unknown',
     });
 
     expect(Object.keys(sentResource()).sort()).toEqual([
@@ -472,6 +473,7 @@ describe('the payload', () => {
       'flint.session_id',
       'location',
       'outcome',
+      'server_kind',
     ]);
   });
 });
@@ -534,6 +536,7 @@ describe('the session an event is in', () => {
       agent_type: 'claude',
       location: 'local',
       outcome: 'normal',
+      server_kind: 'unknown',
     } as const;
 
     await telemetryService.trackAt('view_opened', VIEW, start, false);

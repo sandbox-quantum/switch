@@ -19,8 +19,10 @@ and this is authoritative on why.
 
 Two questions, and they want different shapes of data.
 
-**How much is Switch used, and is it growing?** Counts of users, rooms, agents,
-sessions and connectors, over time. These are reported as a daily snapshot.
+**How much is Switch used, and is it growing?** Counts of people, rooms,
+agents, sessions and connectors, over time. Amplitude counts these from the
+events themselves, by the person and the keyed ids each carries, for whatever
+date range a chart picks.
 
 **How quickly does a new deployment reach value, and where does it get stuck?**
 How long from install to a working connector, from install to a room that is
@@ -119,11 +121,9 @@ by default.
 - An event is left out when the server is working in such a workspace as it
   reports it: what its people and agents do there, its messages, and what is
   reported once a change there commits.
-- The daily snapshot, the period counts and `room_became_active` leave those
-  workspaces out of their sums.
-- An event that belongs to no workspace is always sent: the snapshot itself,
-  a deployment's milestones, and what Switch Console and the dashboard report
-  for themselves.
+- `room_became_active` leaves those workspaces' rooms out.
+- An event that belongs to no workspace is always sent: a deployment's
+  milestones, and what Switch Console and the dashboard report for themselves.
 - A workspace's name is read on its first event and again every five minutes,
   so one renamed to or from a pattern is taken up within that long.
 
@@ -142,10 +142,6 @@ signals tell it apart, none of them an identifier:
   `sandboxaq.com` or `sandboxquantum.com`, `"false"` when only other accounts
   are, and `"unknown"` when none is; only that answer leaves the machine. A
   server Console runs for the user is given Console's answer.
-- **`user_internal_count`** in the daily snapshot: accounts on those domains,
-  so a deployment that serves both staff and customers can be split.
-  `user_internal_active_1d` / `_7d` do the same for the active counts, so
-  customer activity is `user_active_*` minus them.
 - Each deployment's `switch_trust.client_id`, for the company's own deployments by
   name.
 
@@ -170,13 +166,35 @@ What that leaves to Switch is not sending anything the relay would drop: the
 event name in both places, finite numbers, the attribute and size margins, and a
 valid client id.
 
-## The rule: abstracted counts, never specifics
+## The rule: events Amplitude counts, never specifics
 
-**No identifier for anything inside a deployment is ever sent.** Not a room,
-tenant, agent, message or channel — not the name, not the id, and not a hash
-of either.
+**No name, content or raw id of anything inside a deployment is ever sent.**
+Not a room, tenant, agent, message or channel name, and not their ids as
+Switch holds them.
 
-**The one exception is a person, and only as a pseudonym** (see
+**Amplitude does the counting.** Until December 2026 the server counted rooms,
+people and agents itself and sent the totals once a day (`usage_snapshot`) and
+once per finished day, week and month (`usage_*_counted`). Those totals were
+only right for the one date range they were computed over, so a chart that
+picked any other range showed something false. They are gone. Each event now
+says which person, room, agent, workspace and deployment it concerns, as ids
+that mean nothing outside the deployment, and Amplitude counts distinct ones
+for whatever range a chart picks:
+
+| Property | What it names |
+|---|---|
+| `room_ref`, `agent_ref` | a room or an agent, on the events about one: 32 hex characters, an HMAC of its id with the deployment's own key (`Pseudonyms.ref`). The caller passes the id; the service sends only the keyed id (`TelemetryService._hash_refs`) |
+| `workspace_ref` | the workspace an event happened in, the same way, on every event emitted inside one (whichever workspace is bound) |
+| `deployment_ref` | the deployment, on every event: its random id, which its own events already carry as their device id, so an event reported as a person's (whose device id is theirs) can still be broken down by server |
+
+Like the person ids below, a keyed id is the same for its room, agent or
+workspace on every event this deployment sends, cannot be turned back into the
+id without the deployment's key and database, and is unrelated on any other
+deployment. Count active rooms as distinct `room_ref` (`PROPCOUNT` in
+Amplitude), active agents as distinct `agent_ref`, workspaces as distinct
+`workspace_ref`, deployments as distinct `deployment_ref`.
+
+**People are pseudonyms too** (see
 [People](#people)). An event a signed-in person caused carries an id derived
 from their account with a key only their deployment holds. It cannot be turned
 back into the account, it means nothing on any other deployment, and the
@@ -187,17 +205,10 @@ one "user". In December 2026 it was extended to the chat account a person uses
 on a messaging app, the same way, because most people who use agents there
 never make a Switch account and were otherwise counted as the deployment.
 
-This is the same rule the Console holds itself to (`console/AGENTS.md`), and
-the Console enforces it with a test that tries to smuggle a room name into
-every event and asserts it never reaches the wire. The server needs the
-equivalent.
+The Console enforces the same rule with a test that tries to smuggle a room
+name into every event and asserts it never reaches the wire.
 
-It costs less than it sounds, because every metric asked for is a count or a
-duration. The server counts locally, where it legitimately knows the ids, and
-reports only the total. What is given up is per-room and per-tenant breakdowns:
-we can say a deployment had 40 active rooms this week, never which.
-
-Specifically never sent, in addition to any identifier:
+Specifically never sent, in addition to any raw id:
 
 - message bodies, prompts, code, or any room content
 - room, agent, group, reference or document **names**
@@ -283,11 +294,28 @@ merged into.
   `session_started`), their cloud machine (`cloud_machine_*`), the messaging
   app they connected (`connector_added`, `bridge_connected`), a workspace an
   admin added them to, and their switch-buddy. Nothing else: an agent's own
-  actions, the snapshot, the period counts and an app's posts are the
-  deployment's. So "active people" means people whose own `source` is
-  `console`, `web` or `messaging_app`, account holders and chat-only people
+  actions and an app's posts are the deployment's.
+- **`on_behalf`.** An event credited to a person who did not do it just now
+  carries `on_behalf` = true: their agent connecting or taking a turn
+  (`agent_connected`, `agent_disconnected`, `turn_ended`), a request their
+  agent made (`approval_requested`), an approval nobody answered, a session
+  someone or something else started for their agent (`session_started`), their
+  cloud machine (`cloud_machine_*`), a device's provider login
+  (`provider_login_changed`), a messaging app reconnecting
+  (`bridge_connected`), their switch-buddy speaking or making something
+  (`buddy_replied`, a room or agent it made), an admin or their organization's
+  directory adding or removing them, and every `person_milestone`. It is left
+  out of everything a person did themselves. So **active people are the people
+  on events without `on_behalf`**, account holders and chat-only people
   together (chat-only people are the ones with no `user_id`); an agent working
   for someone makes them a person with active agents, not an active person.
+- **A dashboard visitor's browser.** The web dashboard keeps a random id in
+  the browser for 30 days and sends it with its events (`browser_id`); the
+  server sends on only a keyed hash of it, as the event's
+  `switch_trust.client_id`. A visitor who has not signed in is one anonymous
+  person by it, so the sign-up funnel counts visitors rather than one "user"
+  per server. Once they sign in, their web events carry their `user_id` beside
+  it, and Amplitude joins what the browser did before into their account.
 - **What it is, honestly.** Pseudonymous, not anonymous. Amplitude alone cannot
   say who anyone is, and the same person on two deployments is two unrelated
   ids. Whoever holds a deployment's key and its database can work out which
@@ -338,9 +366,6 @@ on it would read as confident when it is not. A deployment that cannot answer
 time-to-value figures describe only installations actually watched from their
 first boot.
 
-The counts in the daily snapshot are unaffected — every deployment reports
-those, old or new.
-
 ## Resource attributes
 
 On every event:
@@ -353,13 +378,16 @@ On every event:
 | `switch_trust.env` | `prod` \| `staging` \| `dev` \| `local`, from `TELEMETRY_ENVIRONMENT`; unset, `dev` for a `.dev` version and `prod` for a release |
 | `switch_trust.internal` | `true` \| `false`, from `TELEMETRY_INTERNAL` |
 
-And two event properties on every event, added by the service rather than
-declared by any event (no event may declare either):
+And these event properties on every event, added by the service rather than
+declared by any event (no event may declare one; `SERVICE_PROPERTIES`):
 
 | Property | Value |
 |---|---|
 | `deployment_kind` | `switch_cloud` when the `switch_cloud` feature flag is on; else `managed_by_console` when Switch Console runs the server (`MANAGED_BY_CONSOLE`); else `self_hosted`. The same answer `get_my_context` gives an agent, and `GET /gateway/auth/config` gives Switch Console |
 | `source` | where the work that caused it came from: `console` / `web` / `agent` / `messaging_app` / `api` / `system` (see [Where an event came from](#where-an-event-came-from)) |
+| `deployment_ref` | the deployment (see [The rule](#the-rule-events-amplitude-counts-never-specifics)) |
+| `workspace_ref` | the workspace it happened in, when it happened in one |
+| `on_behalf` | `true` when it is credited to a person who did not do it (see [People](#people)); left out otherwise |
 
 An event a signed-in person caused also carries their pseudonym, as the
 record attributes `user_id` and `switch_trust.client_id`, and one a person
@@ -380,14 +408,6 @@ the relay receives for it.
 
 ## Kinds of event
 
-**A daily snapshot**, one per deployment, carrying the counts that describe the
-installation. This answers "how much".
-
-**Period counts**, one per deployment per finished day, week and month
-(`usage_day_counted`, `usage_week_counted`, `usage_month_counted`), each
-counting distinct rooms, people and agents over exactly that period. This
-answers "how many this week" in a way that adds up across deployments.
-
 **Milestone events**, emitted at most once per deployment, each carrying the
 seconds elapsed since install. This answers "how fast to value".
 
@@ -399,10 +419,9 @@ connector fails repeatedly before it works.
 much is said and between whom — people to agents, agents back, people among
 themselves — and the size of the room it was said in.
 
-The snapshot exists because of the identifier rule. Without room ids,
-per-occurrence events can tell you *how much* happened but never *across how
-many rooms* — counting distinct anything in Amplitude requires an identifier for
-the thing being counted. Counting locally and reporting the total sidesteps it.
+There are no counts sent once a day: how many people, rooms, agents or
+workspaces were active in any range is Amplitude counting distinct ids on these
+events (see [The rule](#the-rule-events-amplitude-counts-never-specifics)).
 
 ### Message events, and what they cannot tell you
 
@@ -419,26 +438,20 @@ reasons. Each is now answered rather than ignored:
    rather than once per message — and emits. That queue is bounded too, and drops with
    a warning when it falls behind.
 3. **Content risk.** The events carry the same kind of property as every
-   other: closed sets, booleans and counts. There is no property a message body,
-   a name or an id could reach, and the catalogue test enforces it.
+   other: closed sets, booleans, counts and keyed ids. There is no property a
+   message body, a name or a raw id could reach, and the catalogue test
+   enforces it.
 
 **They count messages, and the people who send them.** A message carries its
 sender's pseudonym when a signed-in person said it through Switch Console or
 the dashboard, or said it from a chat account exactly one person has linked to
 their Switch account, and a person's message from any other chat account
 carries that chat account's id (see [People](#people)); an app's post belongs
-to the deployment. So Amplitude's "active users" on these events counts
-Console, web and chat people, linked or not, plus deployments for apps and
-agents. How many *people* are active across
-every platform comes from the counts the server makes locally and reports as
-totals: the
-period events' `person_identity_active` (people who said something in a room
-with an agent, on a platform or in Switch Console, per day, week and month),
-and the snapshot's `chat_identity_in_room_count` (seen in a room at all),
-`chat_identity_posted_*` (said anything) and `chat_identity_active_*` (said
-something in a room with an agent), with `user_active_*` counting the same
-last tier as Switch accounts. The message events say how much those people
-said, and to whom.
+to the deployment. So Amplitude's unique users on `message_sent` with
+`sender_kind` `user` or `member` is the people who said something, on any
+platform, linked or not; distinct `room_ref` on it is the rooms they said it
+in, and `previous_sender_kind` says whether a message answered a person or an
+agent (a turn).
 
 ## Definitions
 
@@ -451,20 +464,18 @@ in it, or an agent replied to one. A post the platform marked as an
 integration's (an alerting or CI app, another Switch server's agent) is not a
 human's. This is the unit "active" is built on
 throughout: mere membership is not activity, and two agents talking to each
-other is not a human using the product. Who counts as a human differs in one
-place: the snapshot's figures count people on messaging platforms only, as they
-always have, while the period counts, `room_became_active`, `first_room_active`
-and `was_ever_active` count a person in Switch Console chat too.
+other is not a human using the product. A person in Switch Console chat counts
+as a human, as one on a messaging platform does.
 
-**Active user** — a human user with at least one interaction in the window.
-Counted distinctly per window, so one person in six rooms is one active user.
+**Active person** — someone with at least one interaction in the range:
+unique users on `message_sent` with `sender_kind` `user` or `member`, leaving
+out events with `on_behalf`. Counted distinctly by Amplitude, so one person in
+six rooms is one active person, over whatever range a chart picks.
 
-**Active room** — a room with at least one interaction in the window. Reported
-over both one day and seven, because a weekly figure flatters a product used
-intensely on Mondays and a daily one punishes it. Counted over rooms of every
-origin, unlike the headline `room_count` — a bridge-adopted channel people
-actually use is real usage even though it is not a room anybody created in
-Switch.
+**Active room** — a room with at least one interaction in the range: distinct
+`room_ref` on those events. Counted over rooms of every origin — a
+bridge-adopted channel people actually use is real usage even though it is not
+a room anybody created in Switch.
 
 **Room created by a user** — a room a human made, through the gateway or the
 Console. This is the headline "Rooms" figure. Rooms an agent provisioned for
@@ -477,8 +488,8 @@ be doing that week.
 Code, Codex, OpenCode) doing work, started by Switch Console, its sidecar or
 an agent controller and reported once, when it is new, by the host that runs
 it (`session_started`). Not a connection: an agent coming online and going
-offline is `agent_connected` and `agent_disconnected`, several sessions share
-one connection, and the snapshot's `session_live_count` counts connections.
+offline is `agent_connected` and `agent_disconnected`, and several sessions
+share one connection.
 
 **Connector** — a collaboration platform bridge (Slack, Mattermost, Discord,
 Teams, Telegram). A connector is *added* when a bridge for that platform first
@@ -486,9 +497,9 @@ reaches a connected state; configuring one that never connects is not an add,
 which is deliberate — the metric is about reaching value, not about saving a
 form.
 
-Agent runtimes (Claude Code, Codex, OpenCode) are counted too, under
-`agent_*_count`, but they are not what "connector" means in the time-to-value
-metrics below.
+Agent runtimes (Claude Code, Codex, OpenCode) are a property of agent events
+(`known_agent_type`), but they are not what "connector" means in the
+time-to-value metrics below.
 
 **Room created by the system** — a channel Switch adopted because it was invited
 to it on a platform, rather than one anybody asked for. Counted separately from
@@ -508,218 +519,13 @@ are left off the event (see the end of [Closed value sets](#closed-value-sets)).
 Every event that can fail carries `outcome`, so that the failure population is
 never invisible.
 
-### `usage_snapshot` — once a day per deployment
+### The daily pass
 
-| Property | Type | Notes |
-|---|---|---|
-| `tenant_count` | number | tenants this pass actually counted — see `tenant_failed_count` |
-| `tenant_failed_count` | number | tenants whose queries raised and were stepped over. One tenant's failure no longer takes the whole pass down, so the pair is what makes a partial pass self-describing: without it, every count dropping at once is indistinguishable from a deployment losing its users |
-| `duration_ms` | number | wall time to collect the pass, on a monotonic clock. Roughly twenty queries per tenant against the database that is also serving rooms, and a background task is invisible to `switch.http.request.duration` — so this is the only place "what does the snapshot cost at scale" can be answered from |
-| `user_count` | number | user accounts that exist |
-| `user_internal_count` | number | of those, accounts on the company's own email domains — see "Internal usage" |
-| `user_active_1d` | number | distinct Switch **accounts** that used a room with an agent in 24h: an account counts when a chat account it has claimed spoke. One person on two platforms is one account. The period events' `account_active` counts the same per period, plus accounts that used Switch Console chat |
-| `user_active_7d` | number | same over 7 days |
-| `user_internal_active_1d` | number | of `user_active_1d`, accounts on the company's own email domains |
-| `user_internal_active_7d` | number | same over 7 days |
-| `chat_identity_count` | number | chat identities — Slack, Mattermost and other platform accounts — that exist, claimed by an account or not |
-| `chat_identity_active_1d` | number | distinct chat identities that used a room with an agent in 24h. Most belong to no Switch account and one person may have several, which is why this runs above `user_active_1d`. Servers released before 0.30 reported this figure as `user_active_1d`. Counts integrations as well as people; the period events split the two (see "People, bots and accounts") |
-| `chat_identity_active_7d` | number | same over 7 days |
-| `chat_identity_posted_1d` | number | distinct chat identities that said anything in any room in 24h, agent or no agent |
-| `chat_identity_posted_7d` | number | same over 7 days |
-| `chat_identity_in_room_count` | number | distinct chat identities Switch has seen in a room: a member of at least one unarchived room of any origin, or anyone who said anything in the last 7 days. Not a channel's whole audience — see "Tiers of activity" |
-| `room_count` | number | **the headline figure** — unarchived rooms a *person* created |
-| `room_agent_created_count` | number | unarchived rooms an agent created for itself |
-| `room_system_created_count` | number | unarchived channels Switch adopted after being invited to them on a platform |
-| `room_active_1d` | number | rooms of any origin with an interaction in 24h. A post the bridge marked as an integration's is not one |
-| `room_active_7d` | number | same over 7 days |
-| `room_archived_count` | number | archived rooms, both kinds |
-| `room_internal_only_count` | number | rooms with no external channel |
-| `room_console_chat_direct_count` | number | unarchived Switch Console chats with one person in them (`direct`), of any origin. Already counted in `room_count` and its siblings |
-| `room_console_chat_group_count` | number | unarchived Switch Console chats that are groups: a direct chat becomes one when a second person joins it |
-| `room_console_chat_active_7d` | number | of those Console chats, the ones a person (on a platform or in Console) used with an agent in 7 days, so never more than direct plus group |
-| `room_membership_total` | number | user–room memberships summed over rooms |
-| `room_users_mean` | number | mean human members per room |
-| `room_users_max` | number | largest human membership of any one room |
-| `agent_count` | number | registered agents |
-| `agent_active_7d` | number | agents that interacted in 7 days |
-| `agent_claude_code_count` | number | agents by runtime |
-| `agent_codex_count` | number | |
-| `agent_opencode_count` | number | |
-| `agent_other_count` | number | every other runtime, `known_agent_type` `other` and `none` included: the snapshot keeps the three runtimes it has counted since it began, and `agent_registered` breaks the rest down |
-| `session_live_count` | number | connections open at snapshot time |
-| `connector_<platform>_count` | number | **configured** bridges by platform: one property per platform this build registers (`connector_slack_count`, `connector_teams_count`, …), so a new platform adds its own |
-| `connector_configured_count` | number | configured, whether or not connected |
-| `message_count_1d` | number | messages in 24h |
-| `message_from_human_1d` | number | of those, sent by humans |
-| `message_from_agent_1d` | number | of those, sent by agents |
-| `turn_human_to_agent_1d` | number | agent messages answering a person |
-| `turn_agent_to_human_1d` | number | person messages answering an agent |
-| `turn_agent_to_agent_1d` | number | agent messages answering another agent |
-| `attachment_count_1d` | number | attachments in 24h |
-| `reference_count` | number | references the tenant owns |
-| `reference_attached_count` | number | of those, attached to at least one room |
-| `document_count` | number | documents |
-| `document_attached_count` | number | of those, attached to at least one room |
-| `package_count` | number | packages |
-| `room_group_count` | number | room groups |
-| `api_key_count` | number | API keys |
-
-Per-platform counts are separate properties rather than one map because the
-platform set is closed and small, and because Amplitude charts a property far
-more easily than it charts a nested object. They count **configured** bridges,
-whether or not each is currently connected — which is up is process state, and
-`bridge_connected` / `bridge_disconnected` are how that is reported.
-
-**People, bots and accounts.** A messaging platform relays posts from more
-than people: an alerting or CI integration, a workflow, and another Switch
-server's agents sharing the channel all post there. Switch relays them into
-the room like any post, through the same kind of chat identity a person gets,
-so `chat_identity_active_*` counts them as people. Where the platform says a
-post came from an app (a Slack app, a Discord bot or a webhook that is not
-Switch's own, a Mattermost bot account or incoming webhook), the bridge marks
-it. On the period events that identity counts in `bot_identity_active` rather
-than `person_identity_active` for the whole period, and in every count a
-marked post does not make a room active: `room_active_*`, `room_active`,
-`room_became_active`, `first_room_active` and `was_ever_active` leave it out.
-Telegram never delivers another bot's posts and Teams does not mark them, so
-nothing there is counted as a bot. A post relayed before its bridge marked app
-posts carries no mark, so for the first week after upgrading, an integration
-that has not posted since can still count as a person. `user_active_*` is the
-floor: integrations never link a Switch account, and most people on a platform
-never link one either. `account_active` adds the accounts that used Switch
-Console chat, where a person speaks as their account and has nothing to link.
-
-**What counts as a message.** Every durable event is a row in the message log:
-arrivals, tool- and LLM-call reports and task transitions sit beside the
-conversation. The message counts, the turn counts and every "interacted" figure
-above (`user_active_*`, `room_active_*`, `agent_active_7d`) read only what a
-participant *said*: chat messages, and commands a person typed on a platform.
-What Switch writes itself is excluded, whoever it is posted as:
-
-- under an agent's name: the automatic notice when it cannot take a request,
-  its join greeting (a Switch Console chat's opening line included), notices
-  of something done on its behalf (a role taken, a room document changed),
-  and its answer to a room command. The agent did not say any of them, so an
-  agent added to a room and never run is not active, and its greeting is no
-  turn;
-- Switch's admin notices, and the platform's own messages: a template's
-  kickoff, a scheduled message, a run notice.
-
-`message_sent` counts none of these either, so `message_count` stays the check
-on it.
-
-**Tiers of activity.** `chat_identity_in_room_count`,
-`chat_identity_posted_7d` and `chat_identity_active_7d` nest: everyone Switch
-has seen in a room, those who said anything, and those who said something in a
-room with an agent. The nesting holds by construction — anyone who posted in
-the last 7 days counts as seen, even if they have since left the room or it
-was archived. `chat_identity_posted_7d - chat_identity_active_7d` is people
-talking only to each other. All three count chat identities, so someone on both
-Slack and Teams counts twice; only the top tier is also counted as accounts
-(`user_active_*`). "In a room with an agent" stands in for "talked to an
-agent": whether a message addressed one is decided per agent as it is
-delivered, and is not stored where a count can read it.
-`agent_message_received` is the per-message measure of that.
-
-**What "seen in a room" cannot see.** Switch records a person in a room only
-when they post, are added by name, or join the channel after Switch adopted
-it. Nothing lists the members a channel already had, so someone who has only
-ever read an adopted channel is in no count here, and
-`chat_identity_in_room_count - chat_identity_posted_7d` is **not** the passive
-audience: it is the people Switch happens to know about who stayed quiet,
-usually a small fraction of the real one. Counting readers would take a
-member sync on each platform, which no bridge does today.
-
-**Turns rather than senders.** A turn is one message classified by who sent the
-message *before* it in the same room. That is the only way to tell an agent
-answering a person from two agents talking among themselves: a sender-only count
-reports both as "from an agent" and hides the difference that matters. The
-pairing reads off `seq`, which is a total order within a room with no ties;
-human-to-human is not counted, and neither is a turn whose predecessor was a
-bridge relay or the admin client.
-
-**No count of sessions started.** Nothing durable records a session opening, so
-the snapshot could only report an in-process tally that a restart silently
-resets — a number that looks like a count and is not one.
-`session_started` is emitted per occurrence instead.
-
-The three `message_*_1d` figures come from the message table, which is
-deliberately a *parallel* record of the bus rather than the authoritative one: a
-write that fails after a successful send leaves a gap, so that a database
-problem can never make messaging less reliable. These counts are therefore
-near-complete, not exact. That is fine for "how much, and is it growing", and it
-should be said plainly wherever the number is presented rather than discovered
-later.
-
-### `usage_day_counted`, `usage_week_counted`, `usage_month_counted` — once per finished period
-
-The snapshot's `*_7d` counts are a trailing week, sent every day. A chart that
-adds them up at a weekly interval counts a room once for every day it was in
-the window, up to seven times. A daily interval avoids that, but a server that
-is off on a given day, as laptops often are, sends nothing for it. These three
-are counted over a fixed calendar period instead, and sent once per period, so
-at the matching interval the sum across deployments is the real figure:
-`usage_day_counted` for a UTC day, `usage_week_counted` for an ISO week
-(Monday to Monday, UTC), `usage_month_counted` for a calendar month. Three
-events rather than one with a property naming the period, because no chart can
-add two kinds of period together correctly. All three carry the same
-properties.
-
-| Property | Type | Meaning |
-|---|---|---|
-| `room_active` | number | distinct rooms a person used with an agent in the period: `room_active_*`'s definition, with a person in Switch Console counted too |
-| `person_identity_active` | number | distinct people who did, integrations excluded: a chat identity that never posted as an app in the period, or a person in Switch Console. One person on two platforms, or on a platform and in Console, is two. See "People, bots and accounts" |
-| `bot_identity_active` | number | distinct chat identities that posted as an app in a room with an agent in the period: an integration such as an alerting or CI app, or another Switch server's agent |
-| `account_active` | number | distinct Switch accounts that used a room with an agent: one whose claimed chat identity did (`user_active_*`'s definition), or one that did in Switch Console chat, where the person is their account. An account that did both, or did so in two tenants, counts once |
-| `agent_active` | number | distinct agents that said something in the period: `agent_active_7d`'s definition |
-| `message_count` | number | messages participants said in the period, read from the message table: `message_count_1d`'s definition. The check on the message events: set it against `message_sent` received for the same period to see how many were lost on the way |
-| `turn_human_to_agent` | number | agent messages answering a person, as `turn_human_to_agent_1d`, with a person in Switch Console counted as a person |
-| `turn_agent_to_human` | number | person messages answering an agent, likewise |
-| `turn_agent_to_agent` | number | agent messages answering another agent |
-| `console_account_active` | number | of `account_active`, accounts that used Switch Console chat, whether or not they also used a platform |
-| `console_only_account_active` | number | of `console_account_active`, accounts no claimed platform identity of theirs used a room for in the period, in any tenant: people Switch reached only through Console. `account_active - console_account_active` is those it reached only through a platform; the rest used both |
-| `unlinked_person_active` | number | of `person_identity_active`, the people on a messaging platform whose chat account no Switch account has claimed: people using an agent without a Switch account. A person in Switch Console speaks as their account, so is never one. Set against `chat_account_linked` and its `hours_since_first_seen` to see how many link one, and how soon |
-| `is_partial` | boolean | the period began before the deployment was installed or before telemetry was last switched on. Its counts still cover the whole period, read from the database; it is the deployment's first period of that length, dated no earlier than that moment |
-| `tenant_failed_count` | number | tenants whose counts could not be read, left out of every count above, as on the snapshot |
-
-**Chart each at its own interval.** Set the interval to match the event and
-sum each property: weekly active rooms is the sum of `room_active` over
-`usage_week_counted`, at a weekly interval. At any other interval the sum is
-wrong again — weeks summed into a month count a room once per week — so each
-interval has its own chart. Across deployments the sum counts a person who uses
-two servers twice, as every per-deployment figure does. Don't segment these by
-user properties: an event dated in the past takes the user's properties as
-they are when it arrives.
-
-**Dated to the middle of the period**, not to when it was sent: noon for a day,
-Thursday noon for a week, the middle of the month. A server that was off sends
-what it missed when it next runs, and an event dated "now" would land in a later
-bucket than the period it describes. The middle is inside the same day, week and
-month whichever day a chart starts its weeks on and in any timezone it is drawn
-in. Datadog's log intake refuses records dated more than 18 hours back, so its
-copy of the relay's events has few of these; Amplitude takes them.
-
-**Never dated before the install or the moment telemetry was switched on.**
-Amplitude counts a deployment as new from its earliest event, so a period dated
-before either would make it new before it existed or agreed to report. The
-moment telemetry was switched on is recorded at the first boot with it on and
-forgotten at a boot with it off, so it is always the start of the current run
-of reporting. An upgraded server starts from the best evidence its database
-holds of when it began reporting: when it claimed `deployment_installed`, which
-it did at its first boot with telemetry on; else, if it has sent a snapshot,
-its install, or failing that its last snapshot. A period that
-began before that moment carries `is_partial = true` and, when its middle is
-earlier still, is dated at that moment instead, which is inside the period, so
-it stays in its bucket at UTC (a chart drawn in a timezone east of UTC can
-place a late one in the next day). A period that ended before it is not sent
-at all.
-
-**Sent with the snapshot**, for every period that ended since the previous
-snapshot, so each is sent once. Not on a deployment's first pass, which has no
-previous snapshot to measure from. A server back after a long time off sends
-only the periods that ended in the last 35 days, which still covers the month
-before for a laptop that was off for most of the month after. A recent week or
-month is therefore not final until 35 days on.
+Once a day (`TELEMETRY_SNAPSHOT_INTERVAL_HOURS`, a name kept from when it sent a
+snapshot), one process per deployment reports the rooms that became active since
+the last pass (`room_became_active`, dated when each went active) and, the first
+time, `first_room_active`. It sends no counts. The first pass reports no rooms:
+with nothing to start from, every room ever used would arrive at once.
 
 ### Accounts, workspaces and cloud machines
 
@@ -769,7 +575,7 @@ deployments installed after this ships — see
 | `deployment_installed` | the deployment id is generated on an empty database; sent at the first boot with telemetry on, dated to the install itself, with `seconds_since_install` saying how long after the install it was sent | — |
 | `first_connector_added` | the first bridge a **person** added reaches connected | `bridge_platform` |
 | `first_room_created` | the first **user-created** room is created | `channel_type`, `bridge_platform` |
-| `first_room_active` | that room sees its first interaction; dated to the interaction, not to the snapshot pass that noticed it | `bridge_platform`, `seconds_since_room_created` |
+| `first_room_active` | that room sees its first interaction; dated to the interaction, not to the daily pass that noticed it | `bridge_platform`, `seconds_since_room_created` |
 | `first_agent_registered` | the first agent registers | `known_agent_type` |
 | `first_agent_connected` | the first agent comes online | `known_agent_type` |
 | `first_agent_session` | a host reports the first coding-agent session (`session_started`): an agent doing work | `known_agent_type`, `start_source` |
@@ -806,7 +612,7 @@ install. What a deployment did before markers were taken while off is claimed,
 without reporting, from what the database shows: once, at the first boot of a
 version that does this, and again at every boot that switches telemetry on,
 because a room first used while telemetry was off is noticed only by the
-snapshot pass, which does not run then. The evidence is a room a person made
+daily pass, which does not run then. The evidence is a room a person made
 (`first_room_created`), one a person used with an agent in it
 (`first_room_active`, and `first_agent_session` as above), an agent
 (`first_agent_registered`), an agent having said something
@@ -864,6 +670,7 @@ when Switch is first told about the bridge.
 
 | Property | Type |
 |---|---|
+| `room_ref` | keyed id of the room (see [The rule](#the-rule-events-amplitude-counts-never-specifics)) |
 | `channel_type` | `channel_public` \| `channel_private` \| `direct` \| `none` |
 | `bridge_platform` | platform, or `none` for internal-only, or `unknown` for a bridge whose platform is not registered in this build |
 | `agent_count` | number |
@@ -876,14 +683,13 @@ when Switch is first told about the bridge.
 | `created_by_buddy` | boolean — a switch-buddy made it (`created_by_kind` is then `agent`) |
 
 **`room_became_active`** — the first interaction in a room, once per room,
-dated to that interaction rather than to the snapshot pass that noticed it. A
+dated to that interaction rather than to the daily pass that noticed it. A
 room that went live while telemetry was off is not reported. A person in
-Switch Console counts, so a room used only from Console chat becomes active;
-the snapshot's `room_active_*` leave such a room out (see
-[Definitions](#definitions)).
+Switch Console counts, so a room used only from Console chat becomes active.
 
 | Property | Type |
 |---|---|
+| `room_ref` | keyed id of the room |
 | `seconds_since_room_created` | number |
 | `bridge_platform` | platform |
 | `channel_type` | channel type |
@@ -900,7 +706,7 @@ distribution is the interesting part: if rooms created in week one go active in
 minutes and rooms created in week six never do, that is a different problem from
 a slow average.
 
-**`room_archived`** — `bridge_platform`, `age_days` (number), `was_ever_active`
+**`room_archived`** — `room_ref`, `bridge_platform`, `age_days` (number), `was_ever_active`
 (tri-state: `true` | `false` | `unknown` — whether a person, on a messaging
 platform or in Switch Console, ever used it with an agent in it; `unknown` when
 the activity count itself could not be run, which is not evidence the room was
@@ -915,23 +721,22 @@ above). Not sent when none was in it.
 
 ### Removals
 
-Every count in the snapshot can fall, and on its own a falling line says
-nothing about why. A drop in `room_count` is a customer tidying up, a bridge
-being disconnected, or a deployment being abandoned — three opposite readings,
-and the difference is only recoverable if the removal was reported when it
-happened.
+A count of things can fall, and on its own a falling line says nothing about
+why. Fewer rooms is a customer tidying up, a bridge being disconnected, or a
+deployment being abandoned — three opposite readings, and the difference is
+only recoverable if the removal was reported when it happened.
 
 Each carries the lifespan of the thing removed, because "deleted after an hour"
 and "deleted after a year" are opposite signals: the first is a mistake or an
 experiment, the second a deliberate clean-up.
 
-**`room_deleted`** — `bridge_platform`, `channel_type`, `created_by_kind`,
+**`room_deleted`** — `room_ref`, `bridge_platform`, `channel_type`, `created_by_kind`,
 `age_days`, `was_ever_active` (tri-state, see `room_archived` above),
 `agent_count`, `console_chat` (boolean). The activity flag is read before the delete, because the
 cascade takes the room's messages with it and afterwards every room looks like
 it was never used.
 
-**`agent_deleted`** — `known_agent_type`, `age_days`, `room_count`,
+**`agent_deleted`** — `agent_ref`, `known_agent_type`, `age_days`, `room_count`,
 `had_parent`.
 
 **`connector_removed`** — `bridge_platform`, `age_days`, `was_ever_connected`
@@ -946,6 +751,7 @@ that as `false` would misfile a lookup failure as a failed setup.
 
 | Property | Type |
 |---|---|
+| `agent_ref` | keyed id of the agent (see [The rule](#the-rule-events-amplitude-counts-never-specifics)) |
 | `agent_type` | `always_on` \| `session_addressable` \| `session_passive` \| `auto_session` |
 | `known_agent_type` | the runtime Switch offers it as: `claude-code` \| `codex` \| `opencode` \| `antigravity` \| `cursor` \| `deepseek-harness` \| `pi` \| `copilot` \| `kiro` \| `mistral-vibe` \| `goose` \| `qwen` \| `droid` \| `cline` \| `junie`; `other` for a runtime Switch does not offer, `none` when it declared none. The same values wherever `known_agent_type` appears |
 | `registration_path` | `bootstrap` \| `personal_key` \| `gateway` \| `managed` (made by agent management to run on one of its owner's devices) \| `other` |
@@ -998,7 +804,7 @@ that takes the same value on every emission cannot segment anything. Released
 servers sent it as `agent_session_started`. An agent run by an agent
 controller, which holds no connection of its own, does not send it.
 
-**`session_started`** — `start_source` (`user` \| `room` \| `automation` \|
+**`session_started`** — `agent_ref`, `start_source` (`user` \| `room` \| `automation` \|
 `unknown`), `known_agent_type`, `agent_origin` (see
 [Closed value sets](#closed-value-sets)), `placement`. Reported as the agent's
 owner's: a session is their agent doing work for them. A coding-agent session starting, reported once
@@ -1014,7 +820,7 @@ Guarded against a caller inventing sessions: the id must be a UUID (every
 launcher mints one), and an agent reporting more than 120 starts in an hour is
 not counted until the rate drops, with a warning logged. The claim that makes a
 retried report count once is a row in `telemetry_milestones`, pruned after 7
-days by the daily snapshot pass; a report retried later than that, whose first
+days by the daily pass; a report retried later than that, whose first
 attempt did arrive, counts twice.
 
 **`agent_disconnected`** — `duration_seconds` (number), `reason` (`normal` \|
@@ -1061,14 +867,14 @@ was taken, following the convention below.
 (`shutdown` \| `restart` \| `auth_failed` \| `network` \| `platform_error` \|
 `config_invalid` \| `unknown`).
 
-Bridge drops are worth having as events rather than only as a snapshot count:
-the snapshot says two bridges are down right now, the events say one platform
-has flapped forty times today. That is the difference between noticing and
-diagnosing.
+Bridge drops are worth having as events rather than as a count: a count says
+two bridges are down right now, the events say one platform has flapped forty
+times today. That is the difference between noticing and diagnosing.
 
-**`deployment_started`** — `tenant_count`. The version is already a resource
-attribute, so this gives an upgrade curve across installations: which versions
-are actually running. Deliberately no "did this boot apply migrations" flag:
+**`deployment_started`** — no properties of its own. Sent once per process
+start, so once per replica: count deployments as distinct `deployment_ref`.
+The version is already a resource attribute, so this gives an upgrade curve
+across installations: which versions are actually running. Deliberately no "did this boot apply migrations" flag:
 migrations run in a different event loop from the server, so the answer would
 have to be carried across on a module global, and it is operational trivia
 rather than something the product wants to know.
@@ -1092,13 +898,15 @@ for, reported after the write commits, by the transport or, for a Switch
 Console chat, by the chat service. What Switch posts on a participant's behalf
 — greetings, command replies, offline and refusal notices, a template's
 kickoff — is not in it. Neither is a command a person types (`!reset`, a slash
-command): commands are not metered, although the snapshot's activity counts
-treat one as something the person said. Released servers sent this as
+command): commands are not metered. Released servers sent this as
 `room_message_sent`, beside an `agent_message_sent` for every agent's message
 carrying its runtime, and did not count Switch Console chat at all.
 
 | Property | Type |
 |---|---|
+| `room_ref` | keyed id of the room it was said in: distinct ones over any range are the active rooms (`PROPCOUNT`) |
+| `agent_ref` | keyed id of the agent that said it; only on an agent's message, left out otherwise and when the agent could not be looked up |
+| `previous_sender_kind` | who spoke last in the room before it, as this process saw it in the last day: a `sender_kind` value, or `none`. An agent's message after a `user` or `member` one is a turn from a person to an agent, and so on |
 | `sender_kind` | `user` \| `member` \| `bot` \| `agent` — only participants are metered, so `platform` does not occur here. `member` is a person in Switch Console; `bot` is an integration's post on a platform (see "People, bots and accounts") |
 | `known_agent_type` | the sending agent's runtime, or `unknown` if the agent could not be looked up; only on an agent's message, left out otherwise |
 | `agent_origin` | where the sending agent came from (see [Closed value sets](#closed-value-sets)); only on an agent's message, left out otherwise |
@@ -1126,10 +934,7 @@ The average of `room_user_count` over these events is the room size a typical
 message is said to — weighted by messages, not by rooms. A room that could not
 be read leaves both sizes out, so an average skips it. On an agent's message,
 `room_user_count` separates an agent answering people from agents talking
-among themselves. The snapshot's `room_users_mean` is the per-room figure, and
-each period event's `message_count` is the same messages counted in the
-database, so the two set side by side show how many events were lost on the
-way.
+among themselves.
 
 **`agent_message_received`** — a message an agent was asked to act on:
 addressed to it (by name, alias, role, or a direct room) *and* let through its
@@ -1154,6 +959,7 @@ the requests an agent could act on as they arrived.
 | `console_chat` | tri-state, as for `message_sent` |
 | `has_attachment` | boolean |
 | `agent_live` | boolean — the agent had a live session for the room when the message arrived. False when it was offline, still starting, or its cloud worker refused the message (stopped, broken, or a full mailbox); always false for a `session_passive` agent, which reads its messages later rather than live |
+| `room_ref`, `agent_ref` | keyed ids of the room and the agent asked: distinct `agent_ref` is the active agents. `agent_ref` is left out when the agent could not be looked up |
 | `from_owner` | tri-state — the person asking owns the agent: someone using their own agent, rather than a colleague's or a shared one. `false` for an agent, an integration or Switch asking, and for a chat account no Switch account has claimed, or that more than one has; `unknown` when either could not be looked up |
 
 Reported as the person who asked when Switch can name them: a person in Switch
@@ -1236,8 +1042,9 @@ out when that could not be read. Claimed in the deployment's own milestone
 table under the person's pseudonym, so it is sent once whatever restarts or
 replicas there are, and the table holds nothing that names anyone. Only a
 person with a Switch account can reach one: someone on a messaging platform
-whose chat account is not linked is counted by `unlinked_person_active`
-instead. A milestone reached before this shipped, or while telemetry was off, is
+whose chat account is not linked is counted by that chat account instead (see
+[People](#people)). Every milestone is `on_behalf`: a fact about the person,
+often reached by someone else's doing, never them being active. A milestone reached before this shipped, or while telemetry was off, is
 reported the next time it happens, as if it were the first.
 
 | `milestone` | Reached when | `route` |
@@ -1270,7 +1077,7 @@ How an agent's work goes once it is asked, reported as the agent's owner's
 
 | Event | Properties | Sent when |
 |---|---|---|
-| `turn_ended` | `known_agent_type` · `agent_origin` · `placement` · `model_family`: the family of model the turn ran (see [Closed value sets](#closed-value-sets)) · `outcome`: `replied` (it posted in the room) / `no_reply` (it ended without posting, and Switch posted "I finished without replying" for it) / `interrupted` (someone stopped it) / `error` · `error_kind`: `none` / `rate_limited` / `auth` (the provider refused its login) / `overloaded` / `too_large` (the request was over the model's limit) / `network` / `other`, from the provider's error class, never its message · `seconds_since_asked` (number): from the message that started the turn to its end, left out when the host did not say · `steered_count` (number): messages delivered into the turn while it ran · `queued_count` (number): 1 when the message that started the turn waited for an earlier turn to end, 0 otherwise, so its sum is the messages that waited | a session host reported a turn finished, once per turn. A turn Switch ends itself, for a session that went away or a cloud machine that restarted, is not reported |
+| `turn_ended` | `agent_ref` · `known_agent_type` · `agent_origin` · `placement` · `model_family`: the family of model the turn ran (see [Closed value sets](#closed-value-sets)) · `outcome`: `replied` (it posted in the room) / `no_reply` (it ended without posting, and Switch posted "I finished without replying" for it) / `interrupted` (someone stopped it) / `error` · `error_kind`: `none` / `rate_limited` / `auth` (the provider refused its login) / `overloaded` / `too_large` (the request was over the model's limit) / `network` / `other`, from the provider's error class, never its message · `seconds_since_asked` (number): from the message that started the turn to its end, left out when the host did not say · `steered_count` (number): messages delivered into the turn while it ran · `queued_count` (number): 1 when the message that started the turn waited for an earlier turn to end, 0 otherwise, so its sum is the messages that waited | a session host reported a turn finished, once per turn. A turn Switch ends itself, for a session that went away or a cloud machine that restarted, is not reported |
 | `session_control` | `action`: `reset` / `compact` / `interrupt` / `retry` · `via`: `room` (a command typed in a room) / `console_chat` (Switch Console's controls) · `all_agents` (boolean): the every-agent form, such as `!reset-all-agents` | a person reset, compacted, interrupted or retried an agent's session. Reported as the person who asked, and from a messaging app also by the chat account that asked |
 | `approval_requested` | `kind`: `approval` (a permission request) / `questions` (a question form) · `known_agent_type` · `agent_origin` · `model_family` · `in_room` (boolean): it was shown in a room, not only in Switch Console | an agent's session asked a person for a decision |
 | `approval_answered` | `kind` · `decision`: `accept` / `accept_for_session` / `decline` / `cancel` (an approval) / `answered` (a question form) / `expired` (nobody answered in time) / `closed` (the session took it back) · `answered_via`: `room` / `console_chat` / `web` / `console_session` (Switch Console's session view) / `none` · `known_agent_type` · `model_family` · `seconds_to_answer` (number, left out when unknown) | the request was settled, by a person or not. An answer from a room's card is the chat account's that answered, and its linked person's when one is |
@@ -1573,8 +1380,8 @@ activation funnel. Milestones are claimed while telemetry is off and never
 reported retroactively, so such a deployment sends `deployment_installed`,
 dated to its install, and nothing else of the funnel it already passed — which
 is correct, and better than a backfilled figure that would read as an instant
-activation. Nothing about the time it was off is reported: the period counts
-and room activations start from the moment telemetry was switched on.
+activation. Nothing about the time it was off is reported: room activations
+start from the moment telemetry was switched on.
 
 This is a setting an operator controls, and it must be documented where they
 will see it before they deploy — not only in this note. What is sent, where it
@@ -1629,15 +1436,13 @@ how many events that was.
 
 The same sink serves the operational export, so one process shows both streams. Every event is printed as it arrives, decoded, with all of its
 properties. Create a room, register an
-agent, connect a bridge, send a message, and watch. The first snapshot lands
-about a minute after boot, so the whole catalogue is exercisable in a few
-minutes without anything leaving the machine.
+agent, connect a bridge, send a message, and watch. The whole catalogue is
+exercisable in a few minutes without anything leaving the machine.
 
-**That the numbers are right.** Each snapshot pass logs a one-line summary at
-`INFO` before sending — rooms, active rooms, users, agents, messages. Compare
-it against the same counts taken straight from the database. If they disagree,
-the snapshot's query is wrong and the relay would have accepted the wrong
-answer without complaint.
+**That the numbers are right.** Amplitude does the counting, so check that the
+events carry what it counts by: a person's events their `user_id` or device id,
+message events their `room_ref`, agent events their `agent_ref`, and work done
+for someone `on_behalf`.
 
 **That the relay accepts it.** This is the layer that fails silently, and the
 only one that cannot be checked locally. A 200 does not mean a record was
@@ -1665,9 +1470,9 @@ Two things to set up first, or a third of the list cannot fire at all:
   that already has content `installed_at` is null and the six `first_*` events
   are suppressed for good — correctly, but it means an upgraded dev box can
   never be used to test them.
-- **Shorten the snapshot interval.** `TELEMETRY_SNAPSHOT_INTERVAL_HOURS=0.02`.
+- **Shorten the daily pass.** `TELEMETRY_SNAPSHOT_INTERVAL_HOURS=0.02`.
   The first pass is 60s after boot and it polls every 5 minutes, so with the
-  default of 24h you would see one snapshot and nothing else.
+  default of 24h you would never see a room become active.
 
 **At boot, with no action at all**
 
@@ -1675,11 +1480,6 @@ Two things to set up first, or a third of the list cannot fire at all:
   dated to the install. `main.py`, after the migration. Absent on an upgraded
   database, by design.
 - `deployment_started` — every boot. Same place.
-- `usage_snapshot` — 60s after boot, then each interval.
-  `telemetry/reporter.py` → `run_once`.
-- `usage_day_counted`, `usage_week_counted`, `usage_month_counted` — with the
-  snapshot, from its second pass, for each day, week and month that ended
-  since the pass before.
 
 **Accounts, workspaces and cloud machines** — `gateway/auth_routes.py`,
 `gateway/oidc_routes.py` and `gateway/workspace_creation.py`; the machines in
@@ -1729,7 +1529,7 @@ none of them.
 - `room_deleted` — `DELETE /gateway/rooms/{id}`. Check `was_ever_active` is
   true when someone had spoken in it: it is read before the delete, because the
   cascade takes the messages.
-- `room_became_active` — **needs two snapshot passes.** Create a room with an
+- `room_became_active` — **needs two daily passes.** Create a room with an
   agent in it, have a human post, then wait for the pass *after* the one that
   first saw it. Derived from the message table rather than emitted at send
   time.
@@ -1869,9 +1669,7 @@ gateway routes under `/gateway`
 
 **Creating is intent; attaching is use.** Both are reported, and the distance
 between them is the signal: a library of references nobody ever attached says
-something quite different from one attached constantly. The snapshot carries
-`reference_count` and `reference_attached_count` side by side for the same
-reason.
+something quite different from one attached constantly.
 
 **Everything else with a lifecycle**
 
@@ -1913,15 +1711,6 @@ one event watched arriving downstream, which no local check can substitute for.
 
 ## Open questions
 
-- **Query cost at scale.** The snapshot is roughly twenty queries per tenant,
-  including two seven-day `DISTINCT` scans over `messages` and a window function
-  over the message table. Nobody has run it against a production-sized dataset.
-  That is the open question most worth answering before this is switched on for
-  a large deployment.
-- **Cost of the snapshot.** Several of its counts are distinct-count queries
-  over the message table across a seven-day window. On a large deployment that
-  is not free, and it should be measured before it runs daily on a live
-  instance.
 - **Self-hosted versus hosted.** The consent default is right for both, but a
   customer-operated deployment may warrant saying more in the docs than a
   pilot instance does.

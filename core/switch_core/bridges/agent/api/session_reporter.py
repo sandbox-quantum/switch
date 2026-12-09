@@ -121,11 +121,12 @@ class SessionReporter:
             return
 
         runtime = normalise_known_agent_type(agent.metadata_)
-        # The agent's owner's: their agent coming online is them using Switch
-        # through it, whoever started it.
+        # The agent's owner's, on their behalf: their agent coming online,
+        # whoever started it, is not them doing something.
         attribution = Attribution(
             source=current_attribution().source,
             person=getattr(agent, "owner_id", None),
+            on_behalf=True,
         )
         self._sessions[conn.agent_id] = _Session(time.monotonic(), runtime, attribution)
         placement = (
@@ -194,7 +195,11 @@ class SessionReporter:
         session = self._sessions.pop(agent_id, None)
         if session is None:
             return
-        with attributed(session.attribution.source, person=session.attribution.person):
+        with attributed(
+            session.attribution.source,
+            person=session.attribution.person,
+            on_behalf=session.attribution.on_behalf,
+        ):
             emit_safely_at(
                 self._telemetry,
                 "agent_disconnected",

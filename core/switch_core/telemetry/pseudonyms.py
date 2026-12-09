@@ -77,13 +77,28 @@ class Pseudonyms:
             uuid.UUID(bytes=self._digest("chat-device", chat_account)[:16], version=4)
         )
 
+    def browser_device_id(self, browser: str) -> str:
+        """The device id a dashboard visitor's browser is counted under: the
+        random id the dashboard keeps, hashed so it never leaves as sent."""
+        return str(
+            uuid.UUID(bytes=self._digest("browser-device", browser)[:16], version=4)
+        )
+
+    def ref(self, kind: str, thing_id: str) -> str:
+        """A room's, agent's or workspace's id as telemetry carries it
+        (`room_ref`, `agent_ref`, `workspace_ref`): the same for it on every
+        event this deployment sends, so Amplitude can count distinct ones, and
+        meaningless anywhere else."""
+        return self._digest(f"{kind}-ref", thing_id)[:16].hex()
+
     def attributes(
-        self, person: str | None, chat_account: str | None
+        self, person: str | None, chat_account: str | None, browser: str | None
     ) -> dict[str, str]:
         """The record attributes that report an event as a person's: their
-        account's ids, the chat account's device id when they acted from one
-        (so Amplitude ties the two together), or that device id alone for a
-        chat account no Switch account is linked to. None for neither."""
+        account's ids, with the device they acted from when Switch knows it (a
+        chat account, or a dashboard visitor's browser), so Amplitude ties the
+        two together; or that device id alone for someone with no account
+        Switch can name. None for neither."""
         attributes: dict[str, str] = {}
         if person is not None:
             ids = self.of(person)
@@ -91,4 +106,6 @@ class Pseudonyms:
             attributes[DEVICE_ID_ATTRIBUTE] = ids.device_id
         if chat_account is not None:
             attributes[DEVICE_ID_ATTRIBUTE] = self.chat_device_id(chat_account)
+        elif browser is not None:
+            attributes[DEVICE_ID_ATTRIBUTE] = self.browser_device_id(browser)
         return attributes

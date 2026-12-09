@@ -2185,7 +2185,7 @@ class CollaborationCore:
             return author.name
         return agents[0].name if len(agents) == 1 else None
 
-    async def _attribute_sender(self, msg: InboundMessage) -> None:
+    async def _attribute_sender(self, sender_id: str, *, from_app: bool) -> None:
         """Report what this message causes as its sender's, for telemetry: as
         the Switch account their chat account is linked to, when one is, and
         by the chat account either way, so someone with no Switch account is
@@ -2196,14 +2196,14 @@ class CollaborationCore:
             return
         chat_account = (
             None
-            if msg.sender_is_app
-            else CollaborationCore._counted_chat_account(self, msg.sender_id)
+            if from_app
+            else CollaborationCore._counted_chat_account(self, sender_id)
         )
         if chat_account is None:
             bind_sender(None, None)
             return
         bind_sender(
-            await CollaborationCore._linked_person(self, msg.sender_id), chat_account
+            await CollaborationCore._linked_person(self, sender_id), chat_account
         )
 
     def _counted_chat_account(self, external_user_id: str) -> str | None:
@@ -2512,6 +2512,12 @@ class CollaborationCore:
                 "[BRIDGE-IN] dropping echo from Switch agent %s", msg.sender_name
             )
             return None
+        # Before anything the message causes, a room made for its channel
+        # included, so all of it is reported as its sender's.
+        # Called on the class, as a test's stand-in bridge has no such method.
+        await CollaborationCore._attribute_sender(
+            self, msg.sender_id, from_app=msg.sender_is_app
+        )
         if msg.channel_type == "lobby":
             # The app's direct messages ("lobby"): a room with the sender's
             # switch-buddy once they have one.
@@ -2579,8 +2585,6 @@ class CollaborationCore:
         except BridgeLimitReached as reached:
             await self._tell_limit_reached(msg, reached)
             return None
-        # Called on the class, as a test's stand-in bridge has no such method.
-        await CollaborationCore._attribute_sender(self, msg)
         if human_actor is None:
             logger.warning(
                 "[BRIDGE-IN] hand-in dropped: platform=%s channel=%s post=%s "
@@ -3345,6 +3349,8 @@ class CollaborationCore:
         )
 
     async def _handle_inbound_command(self, cmd: InboundCommand) -> None:
+        # Reported as its sender's, a room made for its channel included.
+        await CollaborationCore._attribute_sender(self, cmd.sender_id, from_app=False)
         if cmd.channel_type == "lobby":
             reached = await self._remember_lobby_sender(cmd.sender_id, cmd.sender_name)
             if reached is not None:

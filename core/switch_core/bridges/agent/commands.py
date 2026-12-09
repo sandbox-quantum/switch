@@ -848,7 +848,7 @@ async def _report_session_control(
                     chat_account = chat_account_key(
                         account.bridge_id, account.external_user_id
                     )
-                    claimants = await client._external_user_store.claimant_ids(
+                    claimants = await client._external_user_store.verified_claimant_ids(
                         session, account.id
                     )
                     person = claimants[0] if len(claimants) == 1 else None

@@ -25,6 +25,7 @@ from switch_core.db.models import Agent, Client, Room
 from switch_core.delivery import recipient as recipient_module
 from switch_core.observability.metrics import MetricsRegistry, install, uninstall
 from switch_core.observability.throttle import WarningThrottle
+from switch_core.telemetry.attribution import SYSTEM
 from tests.routing import (
     Process,
     add_member,
@@ -97,6 +98,7 @@ async def test_an_addressed_message_is_reported_once(scene: _Scene) -> None:
             "agent_metadata": None,
             "agent_live": True,
             "has_attachment": False,
+            "attribution": SYSTEM,
         }
     ]
 

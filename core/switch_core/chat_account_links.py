@@ -204,6 +204,7 @@ async def record_confirmed_link(
     # it was linked into the person's account.
     with as_person(
         user_id,
+        on_behalf=False,
         chat_account=chat_account_key(account.bridge_id, account.external_user_id),
     ):
         emit_after_commit(

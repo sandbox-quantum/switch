@@ -23,13 +23,18 @@ from sqlalchemy.orm import Session, SessionTransaction
 
 from switch_core.config import DeploymentKind
 from switch_core.telemetry.attribution import (
+    ON_BEHALF_PROPERTY,
     SOURCE_PROPERTY,
     Attribution,
     current_attribution,
 )
 from switch_core.telemetry.catalogue import (
     DEPLOYMENT_KIND_PROPERTY,
+    DEPLOYMENT_REF_PROPERTY,
+    WORKSPACE_REF_PROPERTY,
     EmittedValue,
+    event_spec,
+    ref_kind,
     validate,
     wire_name,
 )
@@ -51,6 +56,18 @@ from switch_core.tenant_context import current_tenant_id, tenant_scope
 logger = logging.getLogger(__name__)
 
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+
+# What the service adds to every event, whichever it is, and so what no event
+# may declare as its own.
+SERVICE_PROPERTIES = frozenset(
+    {
+        DEPLOYMENT_KIND_PROPERTY,
+        SOURCE_PROPERTY,
+        DEPLOYMENT_REF_PROPERTY,
+        WORKSPACE_REF_PROPERTY,
+        ON_BEHALF_PROPERTY,
+    }
+)
 
 
 class TelemetryService:
@@ -83,6 +100,11 @@ class TelemetryService:
         self._enabled = enabled
         self._deployment_kind = deployment_kind
         self._pseudonyms = pseudonyms
+        # On every event, so an event reported as a person's (whose device id
+        # is theirs, not the deployment's) still says which deployment sent
+        # it: the deployment's own random id, which its own events already
+        # carry as their device id, so it adds nothing a chart could not see.
+        self._deployment_ref = client_id
         # Only the milestone path and the reporter need these. Optional so the
         # ordinary `emit` is usable from a test that has no database at all.
         self._session_factory = session_factory
@@ -199,8 +221,26 @@ class TelemetryService:
         # until the day a deployment switches telemetry on.
         validate(event, properties)
         self._dispatch_validated(
-            wire_name(event), timestamp_ns, properties, attribution
+            wire_name(event),
+            timestamp_ns,
+            self._hash_refs(event, properties),
+            attribution,
         )
+
+    def _hash_refs(
+        self, event: str, properties: Mapping[str, EmittedValue]
+    ) -> dict[str, EmittedValue]:
+        """`properties` with every room or agent id (`catalogue._Ref`)
+        replaced by the keyed id telemetry sends in its place."""
+        spec = event_spec(event) or {}
+        return {
+            name: (
+                self._pseudonyms.ref(kind, value)
+                if (kind := ref_kind(spec[name])) is not None and isinstance(value, str)
+                else value
+            )
+            for name, value in properties.items()
+        }
 
     def _dispatch_validated(
         self,
@@ -211,6 +251,21 @@ class TelemetryService:
     ) -> None:
         if not self._enabled:
             return
+        # The workspace this task is working in, if it is in one: what decides
+        # whether the event is left out (`telemetry/excluded.py`), and what
+        # `workspace_ref` names. A deployment's own events have none.
+        workspace = current_tenant_id()
+        context: dict[str, str | int | float] = {
+            DEPLOYMENT_KIND_PROPERTY: self._deployment_kind,
+            SOURCE_PROPERTY: attribution.source,
+            DEPLOYMENT_REF_PROPERTY: self._deployment_ref,
+        }
+        if workspace is not None:
+            context[WORKSPACE_REF_PROPERTY] = self._pseudonyms.ref(
+                "workspace", workspace
+            )
+        if attribution.on_behalf and attribution.person is not None:
+            context[ON_BEHALF_PROPERTY] = True
         record = TelemetryRecord(
             name=wire,
             properties={
@@ -219,11 +274,10 @@ class TelemetryService:
                     for name, value in properties.items()
                     if value is not None
                 },
-                DEPLOYMENT_KIND_PROPERTY: self._deployment_kind,
-                SOURCE_PROPERTY: attribution.source,
+                **context,
             },
             identity=self._pseudonyms.attributes(
-                attribution.person, attribution.chat_account
+                attribution.person, attribution.chat_account, attribution.browser
             ),
             resource=dict(self._resource),
             timestamp_ns=timestamp_ns,
@@ -231,11 +285,7 @@ class TelemetryService:
         if self._excluded is None:
             self._dispatch(record)
             return
-        # The workspace this task is working in. An event of no workspace
-        # (the daily snapshot, a deployment's milestones) is always sent.
-        self._excluded.send_unless_excluded(
-            current_tenant_id(), lambda: self._dispatch(record)
-        )
+        self._excluded.send_unless_excluded(workspace, lambda: self._dispatch(record))
 
     async def settle_superseded_milestones(self) -> None:
         """Claim without reporting the milestones this deployment passed

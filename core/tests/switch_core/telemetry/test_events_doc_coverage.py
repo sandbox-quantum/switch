@@ -27,6 +27,7 @@ from switch_core.telemetry.catalogue import (
     _Number,
     _OneOf,
     _Optional,
+    _Ref,
     _Registered,
     _RegisteredPlatform,
 )
@@ -42,7 +43,7 @@ def _closed_values(spec: PropertyType) -> frozenset[str]:
         return spec.values
     if isinstance(spec, _RegisteredPlatform | _Registered):
         return spec.extra
-    if isinstance(spec, _Number | _Boolean):
+    if isinstance(spec, _Number | _Boolean | _Ref):
         return frozenset()
     raise AssertionError(
         f"Unknown property kind {type(spec).__name__}: teach this test which of "

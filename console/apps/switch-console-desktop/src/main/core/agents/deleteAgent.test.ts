@@ -37,6 +37,9 @@ const h = vi.hoisted(() => {
     removeSwitchCredentials: vi.fn(async () => {}),
     sessionHookEmit: vi.fn(),
     trackEvent: vi.fn(),
+    serverKindById: vi.fn(async (serverId: string | null) =>
+      serverId === null ? 'unknown' : 'external'
+    ),
     discardControllerState: vi.fn(async () => {}),
     deleteRow: vi.fn(async () => {}),
     stopRemoteWatcher: vi.fn(async () => {}),
@@ -125,6 +128,7 @@ vi.mock('@main/core/sessions/session-hooks', () => ({
   sessionHooks: { _emit: h.sessionHookEmit },
 }));
 vi.mock('@main/core/telemetry/telemetry-service', () => ({ trackEvent: h.trackEvent }));
+vi.mock('@main/core/switch-servers/server-kind', () => ({ serverKindById: h.serverKindById }));
 
 const { deleteAgent, pruneAgent } = await import('./deleteAgent');
 const { getAgentLocation } = await import('./agent-location');
@@ -176,7 +180,8 @@ describe('deleteAgent', () => {
 
     expect(h.trackEvent).toHaveBeenCalledWith(
       'agent_removed',
-      expect.objectContaining({ outcome: 'success' })
+      expect.objectContaining({ outcome: 'success' }),
+      { serverId: null }
     );
   });
 
@@ -369,7 +374,8 @@ describe('deleteAgent', () => {
     expect(h.deleteRow).not.toHaveBeenCalled();
     expect(h.trackEvent).toHaveBeenCalledWith(
       'agent_removed',
-      expect.objectContaining({ outcome: 'failure' })
+      expect.objectContaining({ outcome: 'failure' }),
+      { serverId: null }
     );
   });
 
@@ -431,14 +437,41 @@ describe('deleteAgent', () => {
         trigger: 'user',
       });
 
-      expect(h.trackEvent).toHaveBeenCalledWith('agent_removed', {
-        agent_type: 'claude',
-        location: 'local',
-        delete_in_switch: false,
+      expect(h.trackEvent).toHaveBeenCalledWith(
+        'agent_removed',
+        {
+          agent_type: 'claude',
+          location: 'local',
+          delete_in_switch: false,
+          trigger: 'user',
+          outcome: 'success',
+          failure_reason: 'none',
+          server_kind: 'unknown',
+        },
+        { serverId: null }
+      );
+    });
+
+    it('says which kind of server the agent was on, and sends it under that server’s person', async () => {
+      h.state.agent = {
+        id: 'agent-1',
+        name: 'cc-agent',
+        providerId: 'claude',
+        locationId: 'loc',
+        serverId: 'srv-1',
+      };
+
+      await deleteAgent('agent-1', {
+        deleteInSwitch: false,
+        removeProvisionedFiles: false,
         trigger: 'user',
-        outcome: 'success',
-        failure_reason: 'none',
       });
+
+      expect(h.trackEvent).toHaveBeenCalledWith(
+        'agent_removed',
+        expect.objectContaining({ server_kind: 'external' }),
+        { serverId: 'srv-1' }
+      );
     });
 
     it('separates a server teardown from a person removing an agent', async () => {
@@ -452,7 +485,8 @@ describe('deleteAgent', () => {
 
       expect(h.trackEvent).toHaveBeenCalledWith(
         'agent_removed',
-        expect.objectContaining({ trigger: 'server_teardown' })
+        expect.objectContaining({ trigger: 'server_teardown' }),
+        { serverId: null }
       );
     });
 
@@ -537,7 +571,8 @@ describe('deleteAgent', () => {
 
       expect(h.trackEvent).toHaveBeenCalledWith(
         'agent_removed',
-        expect.objectContaining({ outcome: 'failure', failure_reason: 'error' })
+        expect.objectContaining({ outcome: 'failure', failure_reason: 'error' }),
+        { serverId: 'srv-1' }
       );
     });
 
@@ -562,7 +597,8 @@ describe('deleteAgent', () => {
 
       expect(h.trackEvent).toHaveBeenCalledWith(
         'agent_removed',
-        expect.objectContaining({ failure_reason: 'not_linked_to_switch' })
+        expect.objectContaining({ failure_reason: 'not_linked_to_switch' }),
+        { serverId: null }
       );
     });
   });

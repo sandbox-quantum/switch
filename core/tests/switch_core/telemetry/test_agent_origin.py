@@ -38,6 +38,7 @@ from switch_core.room_schedules import (
     report_schedule_created,
     report_schedule_removed,
 )
+from switch_core.telemetry.attribution import current_attribution
 from switch_core.telemetry.catalogue import validate
 from switch_core.telemetry.messages import MessageTelemetry
 from switch_core.telemetry.origins import (
@@ -227,6 +228,7 @@ class TestMessagesCarryTheOrigin:
             agent_live=True,
             has_attachment=False,
             agent_client_id=buddy.client_id,
+            attribution=current_attribution(),
         )
         async with asyncio.timeout(10):
             await messages._queue.join()
@@ -439,6 +441,7 @@ class TestDeclared:
         validate(
             "agent_registered",
             {
+                "agent_ref": "3f2a9c41-8d7e-4b16-9a55-c0e1d2f47b83",
                 "agent_type": "auto_session",
                 "known_agent_type": "claude-code",
                 "registration_path": "gateway",
@@ -451,6 +454,7 @@ class TestDeclared:
         validate(
             "session_started",
             {
+                "agent_ref": "3f2a9c41-8d7e-4b16-9a55-c0e1d2f47b83",
                 "start_source": "room",
                 "known_agent_type": "claude-code",
                 "agent_origin": "buddy",

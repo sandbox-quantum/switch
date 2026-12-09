@@ -1316,8 +1316,14 @@ export const switchServersController = createRPCController({
     // caught, because nobody should be unable to sign out because of it.
     const server = await getServer(serverId).catch(() => null);
     if (server) await signOutOnServer(server);
+    // Reported before the session is forgotten: forgetting it deletes the id
+    // this server reported the signed-in person under
+    // (`servers-store.ts`'s `deleteSessionCookie`), and a report made after
+    // that can no longer be sent under their person.
+    if (server) {
+      trackEvent('server_sign_out', { server_kind: serverKindOf(server) }, { serverId: server.id });
+    }
     await forgetSession(serverId);
-    if (server) trackEvent('server_sign_out', { server_kind: serverKindOf(server) });
   },
 
   /** Change the signed-in person's display name, answering with the updated user. The caller re-reads the signed-in status (`refreshStatus`) so the new name shows everywhere. */

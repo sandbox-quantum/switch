@@ -136,7 +136,7 @@ describe('the record that gets built', () => {
   it('carries the catalogued properties, plus which build sent it', () => {
     const payload = buildOtlpPayload(
       'session_ended',
-      { agent_type: 'codex', location: 'remote', outcome: 'normal' },
+      { agent_type: 'codex', location: 'remote', outcome: 'normal', server_kind: 'external' },
       CONTEXT
     );
 
@@ -145,6 +145,7 @@ describe('the record that gets built', () => {
       agent_type: 'codex',
       location: 'remote',
       outcome: 'normal',
+      server_kind: 'external',
       build: 'stable',
       'flint.insert_id': expect.stringMatching(UUID),
     });
@@ -153,7 +154,7 @@ describe('the record that gets built', () => {
   it('carries the session as a number, for the relay to hand Amplitude as one', () => {
     const payload = buildOtlpPayload(
       'session_ended',
-      { agent_type: 'codex', location: 'remote', outcome: 'normal' },
+      { agent_type: 'codex', location: 'remote', outcome: 'normal', server_kind: 'external' },
       CONTEXT
     );
     const background = buildOtlpPayload(
@@ -176,7 +177,7 @@ describe('the record that gets built', () => {
       logAttributes(
         buildOtlpPayload(
           'session_ended',
-          { agent_type: 'codex', location: 'remote', outcome: 'normal' },
+          { agent_type: 'codex', location: 'remote', outcome: 'normal', server_kind: 'external' },
           CONTEXT
         )
       )['flint.insert_id'];
@@ -197,6 +198,7 @@ describe('the record that gets built', () => {
       agent_type: 'codex',
       location: 'remote',
       outcome: 'normal',
+      server_kind: 'external',
       working_dir: '/Users/someone/secret-project',
     } as never;
 

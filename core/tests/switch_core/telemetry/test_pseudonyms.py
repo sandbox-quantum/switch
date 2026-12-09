@@ -54,7 +54,7 @@ def test_the_ids_are_what_the_relay_accepts() -> None:
 def test_the_attributes_name_both() -> None:
     ids = Pseudonyms(_KEY).of("user-1")
 
-    assert Pseudonyms(_KEY).attributes("user-1", None) == {
+    assert Pseudonyms(_KEY).attributes("user-1", None, None) == {
         USER_ID_ATTRIBUTE: ids.user_id,
         DEVICE_ID_ATTRIBUTE: ids.device_id,
     }
@@ -82,7 +82,7 @@ def test_a_chat_account_with_no_switch_account_has_only_its_device() -> None:
     """An anonymous person to Amplitude: no user id."""
     chat = chat_account_key("bridge-1", "U024BE7LH")
 
-    assert Pseudonyms(_KEY).attributes(None, chat) == {
+    assert Pseudonyms(_KEY).attributes(None, chat, None) == {
         DEVICE_ID_ATTRIBUTE: Pseudonyms(_KEY).chat_device_id(chat)
     }
 
@@ -93,14 +93,36 @@ def test_a_linked_chat_account_carries_the_account_and_its_device() -> None:
     chat = chat_account_key("bridge-1", "U024BE7LH")
     pseudonyms = Pseudonyms(_KEY)
 
-    assert pseudonyms.attributes("user-1", chat) == {
+    assert pseudonyms.attributes("user-1", chat, None) == {
         USER_ID_ATTRIBUTE: pseudonyms.of("user-1").user_id,
         DEVICE_ID_ATTRIBUTE: pseudonyms.chat_device_id(chat),
     }
 
 
+def test_a_browser_with_no_chat_account_is_its_own_device() -> None:
+    """A dashboard visitor with neither an account nor a chat account: still
+    one person across the visit, by the browser's id alone."""
+    pseudonyms = Pseudonyms(_KEY)
+
+    assert pseudonyms.attributes(None, None, "browser-1") == {
+        DEVICE_ID_ATTRIBUTE: pseudonyms.browser_device_id("browser-1")
+    }
+
+
+def test_a_chat_account_wins_over_a_browser() -> None:
+    """Both are only ever known apart: a messaging-app sender is never also a
+    dashboard visitor in the same event, but if both were passed, the chat
+    account is the device that matters."""
+    pseudonyms = Pseudonyms(_KEY)
+    chat = chat_account_key("bridge-1", "U024BE7LH")
+
+    assert pseudonyms.attributes(None, chat, "browser-1") == {
+        DEVICE_ID_ATTRIBUTE: pseudonyms.chat_device_id(chat)
+    }
+
+
 def test_neither_is_no_one() -> None:
-    assert Pseudonyms(_KEY).attributes(None, None) == {}
+    assert Pseudonyms(_KEY).attributes(None, None, None) == {}
 
 
 def test_a_short_key_is_refused() -> None:

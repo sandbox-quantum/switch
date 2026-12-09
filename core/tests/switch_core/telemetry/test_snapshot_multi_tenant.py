@@ -37,7 +37,7 @@ from switch_core.db.models import (
 )
 from switch_core.db.session_scope import tenant_session
 from switch_core.telemetry import snapshot as snapshot_module
-from switch_core.telemetry.snapshot import collect_usage, newly_active_rooms
+from switch_core.telemetry.snapshot import newly_active_rooms
 
 NOW = datetime(2026, 9, 16, 12, 0, tzinfo=UTC)
 OTHER_TENANT = "11111111-1111-1111-1111-111111111111"
@@ -127,47 +127,6 @@ async def _room_with_a_conversation(
         await session.commit()
 
 
-class TestCountsDoNotMultiplyByTenant:
-    async def test_two_tenants_with_one_room_each_report_two_rooms(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        await _make_tenant(session_factory)
-        await _room_with_a_conversation(
-            session_factory, TENANT_ZERO_ID, first_at=NOW - timedelta(hours=1)
-        )
-        await _room_with_a_conversation(
-            session_factory, OTHER_TENANT, first_at=NOW - timedelta(hours=1)
-        )
-
-        counts = await collect_usage(session_factory, now=NOW)
-
-        assert counts.tenant_count == 2
-        # Two, not four. Without the tenant predicate each pass saw both rooms.
-        assert counts.room_count == 2
-        assert counts.room_active_1d == 2
-        assert counts.chat_identity_active_1d == 2
-        assert counts.message_count_1d == 2
-        assert counts.room_membership_total == 2
-
-    async def test_one_tenants_room_is_not_counted_by_the_other(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        """The sharper version: the second tenant owns nothing at all, so every
-        count must be exactly what the first tenant has."""
-        await _make_tenant(session_factory)
-        await _room_with_a_conversation(
-            session_factory, TENANT_ZERO_ID, first_at=NOW - timedelta(hours=1)
-        )
-
-        counts = await collect_usage(session_factory, now=NOW)
-
-        assert counts.tenant_count == 2
-        assert counts.room_count == 1
-        assert counts.room_active_7d == 1
-        assert counts.chat_identity_active_7d == 1
-        assert counts.message_count_1d == 1
-
-
 class TestRoomActivationIsNotReportedPerTenant:
     async def test_a_room_is_reported_once_not_once_per_tenant(
         self, session_factory: async_sessionmaker[AsyncSession]
@@ -193,92 +152,6 @@ class TestOneTenantsFailureIsContained:
     deterministically-failing tenant meant the watermark never advanced and no
     snapshot was ever sent again; see `TestTheSnapshotSchedule` in
     `test_deployment_and_reporter.py` for that half."""
-
-    async def test_the_other_tenants_counts_still_arrive(
-        self,
-        session_factory: async_sessionmaker[AsyncSession],
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        await _make_tenant(session_factory)
-        await _room_with_a_conversation(
-            session_factory, TENANT_ZERO_ID, first_at=NOW - timedelta(hours=1)
-        )
-        await _room_with_a_conversation(
-            session_factory, OTHER_TENANT, first_at=NOW - timedelta(hours=1)
-        )
-        monkeypatch.setattr(
-            snapshot_module,
-            "tenant_session",
-            _tenant_session_that_fails_for(OTHER_TENANT),
-        )
-
-        counts = await collect_usage(session_factory, now=NOW)
-
-        # The healthy tenant's room and message are still in the total.
-        assert counts.room_count == 1
-        assert counts.room_active_1d == 1
-        assert counts.message_count_1d == 1
-
-    async def test_a_partial_pass_is_disclosed_not_folded_into_the_full_count(
-        self,
-        session_factory: async_sessionmaker[AsyncSession],
-        monkeypatch: pytest.MonkeyPatch,
-        caplog: pytest.LogCaptureFixture,
-    ) -> None:
-        """Before this fix, `tenant_count` was set to the deployment's real
-        tenant count up front — so a partial pass reported the full tenant
-        count sitting on top of an undercounted everything else, with nothing
-        on the wire to tell the two apart. It must now report only what was
-        actually counted, and the failure must also reach the operator's log."""
-        await _make_tenant(session_factory)
-        await _room_with_a_conversation(
-            session_factory, TENANT_ZERO_ID, first_at=NOW - timedelta(hours=1)
-        )
-        monkeypatch.setattr(
-            snapshot_module,
-            "tenant_session",
-            _tenant_session_that_fails_for(OTHER_TENANT),
-        )
-
-        with caplog.at_level(logging.ERROR, logger="switch_core.telemetry.snapshot"):
-            counts = await collect_usage(session_factory, now=NOW)
-
-        assert counts.tenant_count == 1
-        # And the pass says how many it lost, rather than leaving a reader to
-        # work it out from a tenant count the event does not otherwise carry.
-        assert counts.tenant_failed_count == 1
-        assert any(OTHER_TENANT in record.message for record in caplog.records)
-
-    async def test_a_complete_pass_reports_nothing_failed(
-        self,
-        session_factory: async_sessionmaker[AsyncSession],
-    ) -> None:
-        """Zero rather than an absent property: every `usage_snapshot` carries
-        the same keys, so a gap in the data is a send that went wrong rather
-        than a pass nobody thought about."""
-        await _make_tenant(session_factory)
-
-        counts = await collect_usage(session_factory, now=NOW)
-
-        assert counts.tenant_failed_count == 0
-
-    async def test_the_pass_reports_how_long_it_took(
-        self,
-        session_factory: async_sessionmaker[AsyncSession],
-    ) -> None:
-        """Roughly fifteen queries per tenant against the database that is also
-        serving rooms. What that costs at scale is an open question in
-        `docs/old/telemetry-events.md`, and a background task is invisible to
-        the HTTP histogram that times everything else."""
-        await _make_tenant(session_factory)
-
-        counts = await collect_usage(session_factory, now=NOW)
-
-        # A whole, non-negative number of milliseconds — the contract, not a
-        # value a test can pin. Zero is legitimate for an empty deployment.
-        assert isinstance(counts.duration_ms, int)
-        assert counts.duration_ms >= 0
-        assert "duration_ms" in counts.as_event_properties(session_live_count=0)
 
     async def test_newly_active_rooms_is_contained_the_same_way(
         self,

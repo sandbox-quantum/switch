@@ -37,7 +37,7 @@ from switch_core.db.stores.messaging_event_store import MessagingEventReceiptSto
 from switch_core.gateway.collaborations import list_bridge_types
 from switch_core.sessions.contract import DecidedBy
 from switch_core.telemetry.catalogue import validate
-from switch_core.telemetry.snapshot import UsageCounts, normalise_platform
+from switch_core.telemetry.snapshot import normalise_platform
 from switch_core.tenant_context import tenant_scope
 
 from .dummy_platform.adapter import (
@@ -94,17 +94,6 @@ class TestEverythingLearnsThePlatformFromItsAdapter:
                 "duration_ms": 12,
             },
         )
-
-    async def test_the_daily_snapshot_counts_its_connections(
-        self, lifecycle: CollaborationBridgeLifecycleService
-    ) -> None:
-        counts = UsageCounts()
-        counts.connector_counts["dummychat"] += 2
-        properties = counts.as_event_properties(session_live_count=0)
-
-        assert properties["connector_dummychat_count"] == 2
-        assert properties["connector_slack_count"] == 0
-        validate("usage_snapshot", properties)
 
     async def test_a_platform_nobody_registered_is_unknown_not_no_bridge(self) -> None:
         assert normalise_platform("neverregistered") == "unknown"

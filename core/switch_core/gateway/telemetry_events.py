@@ -7,7 +7,11 @@ property or value that is not, is refused with a 400: a dashboard sending
 one is a bug to see, not something to pass along.
 
 Open to anyone, since the sign-in page reports too. A signed-in caller's
-events are reported as that person's; anyone else's carry no person. Each
+events are reported as that person's. Each browser also sends a random id it
+keeps for 30 days (`browser_id`), sent on only as a keyed hash: a signed-out
+visitor is one anonymous person by it, and once they sign in their events
+carry it beside their account, so what they did before signing in joins
+their account. Each
 address may post a bounded number of events a minute, so the endpoint cannot
 be used to fill analytics with noise. The address is the client's own, as
 the sign-in limits read it (`login_limits.counted_address`); every client a
@@ -20,6 +24,7 @@ from __future__ import annotations
 
 import logging
 import time
+import uuid
 from collections import OrderedDict
 from typing import Annotated
 
@@ -72,6 +77,10 @@ class WebEvents(BaseModel):
     # When the tab's visit began, in epoch milliseconds; left out by a page
     # loaded before it was sent.
     session_id: int | None = Field(default=None, ge=0, le=_LATEST_SESSION_ID)
+    # The random id this browser keeps for 30 days; left out by a page loaded
+    # before it was sent, or a browser that would not store it. A UUID and
+    # nothing else, so nothing a person typed can ride in it.
+    browser_id: uuid.UUID | None = None
 
 
 class _Allowance:
@@ -132,7 +141,11 @@ async def report_web_events(
 
     user = await signed_in_user(request, session, user_store, config)
     await session.commit()
-    attribution = Attribution(source="web", person=None if user is None else user.id)
+    attribution = Attribution(
+        source="web",
+        person=None if user is None else user.id,
+        browser=None if body.browser_id is None else str(body.browser_id),
+    )
     for event in body.events:
         telemetry.emit_web(event.name, attribution, body.session_id, **event.properties)
     return Response(status_code=204)

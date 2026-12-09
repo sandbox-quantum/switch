@@ -30,15 +30,21 @@ JoinedVia = Literal[
 
 
 def as_person(
-    person: str | None, *, chat_account: str | None = None
+    person: str | None, *, on_behalf: bool, chat_account: str | None = None
 ) -> AbstractContextManager[None]:
     """Report what is emitted inside the block as `person`'s, through
-    whatever this task came through: for an event about someone that their
-    own request did not cause (their cloud machine waking, an admin adding
-    them). With the chat account it concerns, when it is about one
+    whatever this task came through: for an event about someone the task is
+    not bound to. `on_behalf` when they did not do it themselves just now
+    (their cloud machine waking, an admin adding them), so it never counts
+    them as active; not when the request is theirs but arrived without them
+    signed in (a sign-in coming back from a provider, a link they confirmed
+    from a chat app). With the chat account it concerns, when it is about one
     (`attribution.chat_account_key`)."""
     return attributed(
-        current_attribution().source, person=person, chat_account=chat_account
+        current_attribution().source,
+        person=person,
+        chat_account=chat_account,
+        on_behalf=on_behalf,
     )
 
 
@@ -59,8 +65,9 @@ def report_workspace_leave(
     person: str,
 ) -> None:
     """`workspace_member_removed` once `session` commits, as the person who
-    left, whoever's request or which directory change took them out."""
-    with as_person(person):
+    left, whoever's request or which directory change took them out: on
+    their behalf unless they left themselves."""
+    with as_person(person, on_behalf=removed_by != "self"):
         emit_after_commit(
             session,
             telemetry,
@@ -84,8 +91,9 @@ def report_workspace_join(
     person: str,
 ) -> None:
     """`workspace_member_joined` once `session` commits, as the person who
-    joined, whoever's request made the join (an admin adding them, say)."""
-    with as_person(person):
+    joined, whoever's request made the join: on their behalf when an admin
+    or their organization's directory put them there."""
+    with as_person(person, on_behalf=via in ("admin_added", "organization")):
         emit_after_commit(
             session,
             telemetry,

@@ -759,7 +759,7 @@ async def _connect(
     except ServiceError as error:
         await flows.failed(exchange.flow, error.message)
         return service_refusal(error)
-    with as_person(user_id):
+    with as_person(user_id, on_behalf=False):
         report_service_connected(current_telemetry(), service, "oauth")
     await flows.connected(exchange, warning)
     logger.info(

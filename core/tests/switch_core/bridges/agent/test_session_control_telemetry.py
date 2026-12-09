@@ -9,6 +9,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from sqlalchemy import func
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 import switch_core.bridges.agent.commands as commands
@@ -68,10 +69,15 @@ async def _member(session_factory: async_sessionmaker[AsyncSession]) -> tuple[st
 
 
 async def _platform_person(
-    session_factory: async_sessionmaker[AsyncSession], *, linked: bool
+    session_factory: async_sessionmaker[AsyncSession],
+    *,
+    linked: bool,
+    verified: bool = True,
 ) -> tuple[str, str | None, str]:
     """A person on a messaging app: (their mxid, the account that claimed
-    them, if one did, their chat account's telemetry key)."""
+    them, if one did, their chat account's telemetry key). A claim made but
+    never confirmed (`verified=False`) is not the identity Switch reports
+    their actions under."""
     suffix = uuid.uuid4().hex[:8]
     async with session_factory() as db, db.begin():
         bridge_client = Client(
@@ -103,7 +109,13 @@ async def _platform_person(
         user_id = None
         if linked:
             user_id = await _user(db)
-            db.add(ExternalUserClaim(external_user_id=account.id, user_id=user_id))
+            db.add(
+                ExternalUserClaim(
+                    external_user_id=account.id,
+                    user_id=user_id,
+                    verified_at=func.now() if verified else None,
+                )
+            )
             db.add(
                 Room(
                     id="room-1",
@@ -241,6 +253,27 @@ async def test_a_room_control_is_the_linked_persons_and_says_it_was_for_everyone
     assert record.identity == {
         "user_id": pseudonyms.of(user_id).user_id,
         "switch_trust.client_id": pseudonyms.chat_device_id(chat),
+    }
+
+
+async def test_an_unverified_claim_is_not_the_persons_control(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """A claim nobody has confirmed is not trusted to name who acted: counted
+    by their chat account alone, the same as no claim at all."""
+    mxid, user_id, chat = await _platform_person(
+        session_factory, linked=True, verified=False
+    )
+    assert user_id is not None
+
+    sink = await _run(session_factory, "reset-all-agents", mxid)
+
+    assert sink.events("session_control") == [
+        {"action": "reset", "via": "room", "all_agents": True}
+    ]
+    (record,) = [r for r in sink.sent if r.name == "switch_core.session_control"]
+    assert record.identity == {
+        "switch_trust.client_id": Pseudonyms(bytes(32)).chat_device_id(chat)
     }
 
 

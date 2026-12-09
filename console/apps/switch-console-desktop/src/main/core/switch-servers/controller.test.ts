@@ -1567,6 +1567,24 @@ describe('signing out', () => {
     expect(fetchMock).not.toHaveBeenCalled();
     expect(deleteSessionCookie).toHaveBeenCalledWith('srv');
   });
+
+  it('reports the sign-out under the server while its person is still known, before forgetting it', async () => {
+    // `deleteSessionCookie` is what forgets the id this server reported the
+    // signed-in person under: a report made after it has run can never carry
+    // that person again.
+    fetchMock.mockResolvedValue(new Response('{"ok":true}', { status: 200 }));
+
+    await switchServersController.logout('srv');
+
+    expect(trackEvent).toHaveBeenCalledWith(
+      'server_sign_out',
+      { server_kind: 'remote_managed' },
+      { serverId: 'srv' }
+    );
+    expect(trackEvent.mock.invocationCallOrder[0]).toBeLessThan(
+      deleteSessionCookie.mock.invocationCallOrder[0]!
+    );
+  });
 });
 
 describe('resetTestAccount', () => {

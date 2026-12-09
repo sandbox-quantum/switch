@@ -285,7 +285,7 @@ from switch_core.session_activity.outcomes import ApprovalOutcomes
 from switch_core.session_activity.service import AgentSessionActivityService
 from switch_core.signals import SignalBus
 from switch_core.telemetry.messages import MessageTelemetry
-from switch_core.telemetry.reporter import SnapshotReporter
+from switch_core.telemetry.reporter import DailyReporter
 from switch_core.telemetry.service import TelemetryService
 from switch_core.telemetry.setup import build_telemetry
 from switch_core.tenant_context import no_tenant
@@ -748,10 +748,10 @@ async def _stop_tasks(*tasks: asyncio.Task[None]) -> None:
             )
 
 
-async def _snapshot_loop(reporter: SnapshotReporter) -> None:
-    # `no_tenant` for the reason every other long-lived task does it: the
-    # snapshot binds each tenant in turn as it counts, and must not inherit
-    # whichever one happened to be bound when the task was created.
+async def _daily_telemetry_loop(reporter: DailyReporter) -> None:
+    # `no_tenant` for the reason every other long-lived task does it: the pass
+    # binds each tenant in turn as it reads, and must not inherit whichever
+    # one happened to be bound when the task was created.
     with no_tenant():
         await reporter.run_forever()
 
@@ -1787,12 +1787,11 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
         )
         own_workos_mirror(ownership, workos_mirror)
 
-    snapshot_reporter = SnapshotReporter(
+    daily_reporter = DailyReporter(
         telemetry=telemetry,
         session_factory=session_factory,
         interval_hours=config.telemetry_snapshot_interval_hours,
         installed_at=installed_at,
-        live_session_count=connections.live_connection_count,
     )
 
     @asynccontextmanager
@@ -1947,7 +1946,7 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
             # Only when telemetry is on: the chart tells a customer that off
             # means nothing is collected, and the fan-out is not free.
             snapshot_task = (
-                asyncio.create_task(_snapshot_loop(snapshot_reporter))
+                asyncio.create_task(_daily_telemetry_loop(daily_reporter))
                 if telemetry.enabled
                 else None
             )
@@ -2106,7 +2105,7 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
     # Before the server takes a connection or a session report, either of
     # which can report a milestone this settles.
     await telemetry.settle_superseded_milestones()
-    telemetry.emit("deployment_started", tenant_count=len(tenant_ids))
+    telemetry.emit("deployment_started")
     # The funnel's first step, dated to the install, and only for a
     # deployment with an install date.
     await telemetry.report_installed()

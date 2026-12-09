@@ -1845,7 +1845,11 @@ class CollaborationBridgeLifecycleService:
         emit_safely_as(
             self._telemetry,
             "bridge_connected",
-            Attribution(source=current_attribution().source, person=person),
+            # Whoever connected it, but every reconnect as well: not them doing
+            # something now.
+            Attribution(
+                source=current_attribution().source, person=person, on_behalf=True
+            ),
             {
                 "bridge": "collaboration",
                 "bridge_platform": normalise_platform(platform),

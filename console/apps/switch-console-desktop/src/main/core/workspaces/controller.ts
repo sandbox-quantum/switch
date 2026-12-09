@@ -360,6 +360,24 @@ function bridgePlatformOf(
     .catch((): TelemetryBridgePlatform => 'unknown');
 }
 
+/**
+ * The server a workspace-scoped report concerns: the id to look its person up
+ * by, and the kind (`serverKindOf`, the same helper every server-scoped event
+ * in this file uses). Read-only like {@link bridgePlatformOf}, and `unknown`
+ * with no id when the workspace or its server cannot be read, rather than
+ * failing the report.
+ */
+async function telemetryServerOf(
+  workspaceId: string
+): Promise<{ serverId: string | null; server_kind: TelemetryServerKind }> {
+  try {
+    const known = await workspaceServer(workspaceId);
+    return { serverId: known.id, server_kind: serverKindOf(known) };
+  } catch {
+    return { serverId: null, server_kind: 'unknown' };
+  }
+}
+
 /** {@link bridgePlatformOf} against a server already leased by the caller. */
 function bridgePlatformOnServer(
   server: SwitchServer,
@@ -646,12 +664,18 @@ export const workspacesController = createRPCController({
         beginMessagingAppInstall(server, params.platform)
       );
     } catch (error) {
-      trackEvent('bridge_connected', {
-        bridge_platform: bridgePlatformOfType(params.platform),
-        method: 'app_install',
-        outcome: 'failure',
-        failure_reason: bridgeErrorReason(error),
-      });
+      const { serverId, server_kind } = await telemetryServerOf(params.workspaceId);
+      trackEvent(
+        'bridge_connected',
+        {
+          bridge_platform: bridgePlatformOfType(params.platform),
+          method: 'app_install',
+          outcome: 'failure',
+          failure_reason: bridgeErrorReason(error),
+          server_kind,
+        },
+        { serverId }
+      );
       throw error;
     }
   },
@@ -678,12 +702,17 @@ export const workspacesController = createRPCController({
         reportedInstalls.delete(key);
         return;
       }
-      trackEvent('bridge_connected', {
-        bridge_platform: bridgePlatformOfType(bridge.type),
-        method: 'app_install',
-        outcome: 'success',
-        failure_reason: 'none',
-      });
+      trackEvent(
+        'bridge_connected',
+        {
+          bridge_platform: bridgePlatformOfType(bridge.type),
+          method: 'app_install',
+          outcome: 'success',
+          failure_reason: 'none',
+          server_kind: serverKindOf(server),
+        },
+        { serverId: server.id }
+      );
     }),
 
   /** A one-time link and code that connect a chat; the chat itself is where it lands. */
@@ -716,6 +745,9 @@ export const workspacesController = createRPCController({
    */
   createBridge: async (params: CreateBridgeParams): Promise<CreateBridgeResult> => {
     const platform = bridgePlatformOfType(params.bridgeType);
+    // Read up front, so a report made on a host known to be down can still say
+    // which server that was.
+    const { serverId, server_kind } = await telemetryServerOf(params.workspaceId);
     let result: CreateBridgeResult;
     try {
       // An unreachable host throws before the session's work starts, and is a
@@ -730,20 +762,30 @@ export const workspacesController = createRPCController({
         })
       );
     } catch (error) {
-      trackEvent('bridge_connected', {
-        bridge_platform: platform,
-        method: 'credentials',
-        outcome: 'failure',
-        failure_reason: bridgeErrorReason(error),
-      });
+      trackEvent(
+        'bridge_connected',
+        {
+          bridge_platform: platform,
+          method: 'credentials',
+          outcome: 'failure',
+          failure_reason: bridgeErrorReason(error),
+          server_kind,
+        },
+        { serverId }
+      );
       throw error;
     }
-    trackEvent('bridge_connected', {
-      bridge_platform: platform,
-      method: 'credentials',
-      outcome: result.kind === 'created' ? 'success' : 'failure',
-      failure_reason: bridgeFailureReason(result.kind),
-    });
+    trackEvent(
+      'bridge_connected',
+      {
+        bridge_platform: platform,
+        method: 'credentials',
+        outcome: result.kind === 'created' ? 'success' : 'failure',
+        failure_reason: bridgeFailureReason(result.kind),
+        server_kind,
+      },
+      { serverId }
+    );
     return result;
   },
 
@@ -801,10 +843,15 @@ export const workspacesController = createRPCController({
       // path, so it can afford the round trip.
       const platform = await bridgePlatformOnServer(server, params.bridgeId);
       const result = await disconnectBridgeOnServer(server, params.bridgeId);
-      trackEvent('bridge_disconnected', {
-        bridge_platform: platform,
-        outcome: result.kind === 'deleted' ? 'success' : 'failure',
-      });
+      trackEvent(
+        'bridge_disconnected',
+        {
+          bridge_platform: platform,
+          outcome: result.kind === 'deleted' ? 'success' : 'failure',
+          server_kind: serverKindOf(server),
+        },
+        { serverId: server.id }
+      );
       return result;
     }),
 
@@ -1513,13 +1560,19 @@ export const workspacesController = createRPCController({
      */
     direction: TelemetryRoomAgentsDirection;
   }): Promise<void> => {
+    const { serverId, server_kind } = await telemetryServerOf(params.workspaceId);
     const report = (failure_reason: TelemetryRoomAgentsAddFailure) =>
-      trackEvent('room_agents_added', {
-        agent_count: params.agentIds.length,
-        direction: roomAgentsDirectionOf(params.direction),
-        outcome: failure_reason === 'none' ? 'success' : 'failure',
-        failure_reason,
-      });
+      trackEvent(
+        'room_agents_added',
+        {
+          agent_count: params.agentIds.length,
+          direction: roomAgentsDirectionOf(params.direction),
+          outcome: failure_reason === 'none' ? 'success' : 'failure',
+          failure_reason,
+          server_kind,
+        },
+        { serverId }
+      );
     try {
       await withReachableWorkspaceSession(params.workspaceId, (server) =>
         addRoomAgents(server, params.roomId, params.agentIds)
@@ -1605,12 +1658,19 @@ export const workspacesController = createRPCController({
   claimBridgeIdentity: async (params: ClaimIdentityParams): Promise<ClaimIdentityResult> => {
     // Reported after the lease, not inside it: the platform lookup takes a lease
     // of its own, and the bridge is still there to read afterwards.
-    const report = (outcome: TelemetryIdentityClaimOutcome) =>
-      reportWithBridge(
+    const report = (outcome: TelemetryIdentityClaimOutcome) => {
+      const at = Date.now();
+      void Promise.all([
         bridgePlatformOf(params.workspaceId, params.bridgeId),
-        (bridge_platform, at) =>
-          trackEventAt('bridge_identity_claimed', { bridge_platform, outcome }, at)
-      );
+        telemetryServerOf(params.workspaceId),
+      ])
+        .then(([bridge_platform, { serverId, server_kind }]) =>
+          trackEventAt('bridge_identity_claimed', { bridge_platform, outcome, server_kind }, at, {
+            serverId,
+          })
+        )
+        .catch(() => {});
+    };
     let result: ClaimIdentityResult;
     try {
       result = await withReachableWorkspaceSession(params.workspaceId, (server) =>
@@ -1666,13 +1726,16 @@ export const workspacesController = createRPCController({
         (i) => i.id === params.identityId && i.bridgeId === params.bridgeId && i.verified
       );
       if (confirmed === undefined) return;
+      const { serverId, server_kind } = await telemetryServerOf(params.workspaceId);
       trackEventAt(
         'bridge_identity_confirmed',
         {
           bridge_platform: bridgePlatformOfType(confirmed.bridgeType),
           link_kind: identityLinkKindOf(params.kind),
+          server_kind,
         },
-        at
+        at,
+        { serverId }
       );
     } catch (error) {
       log.warn('A confirmed link could not be checked to report it', {

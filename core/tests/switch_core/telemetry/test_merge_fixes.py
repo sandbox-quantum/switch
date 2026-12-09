@@ -266,6 +266,9 @@ class TestASessionIsTheAgentNotTheConnection:
 
         owner = Pseudonyms(bytes(32)).of("owner-1").user_id
         assert [r.identity.get("user_id") for r in sink.sent] == [owner, owner]
+        # The agent coming and going is never counted as the owner being
+        # active: both halves of the session are reported on their behalf.
+        assert [r.properties["on_behalf"] for r in sink.sent] == [True, True]
 
     async def test_the_duration_spans_the_whole_session(
         self, monkeypatch: pytest.MonkeyPatch
@@ -446,7 +449,7 @@ class TestTelemetryNeverPreventsBoot:
             "1.0.0",
             keeps_deployment_state=True,
         )
-        service.emit("deployment_started", tenant_count=1)
+        service.emit("deployment_started")
         await service.aclose()
 
 

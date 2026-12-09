@@ -112,6 +112,7 @@ from switch_core.gateway.known_agents import known_agent_for
 from switch_core.observability.catalogue import OBSERVER_FAILURES
 from switch_core.observability.metrics import metrics
 from switch_core.observability.throttle import WarningThrottle
+from switch_core.telemetry.attribution import Attribution, current_attribution
 from switch_core.transport import (
     InboundCustomEvent,
     InboundEvent,
@@ -771,6 +772,10 @@ class AgentRecipient:
         the message stays the room's conversation.
         """
         meta = self._meta
+        # Who wrote it, read while the writer's work is still this task's:
+        # what the message is reported as, once it has committed and the
+        # writer's context is gone.
+        asked = current_attribution()
         thread_id = event.thread_root_id
         if platform_replies_in_channel(event.content):
             # A threaded kickoff that wants its work in the channel: the agent
@@ -817,6 +822,7 @@ class AgentRecipient:
                 refusal=refusal,
                 thread_id=thread_id,
                 reply_thread_root=reply_thread_root,
+                asked=asked,
             )
 
         return Delivery(
@@ -845,12 +851,13 @@ class AgentRecipient:
         can be followed in the server's log.
         """
         meta = self._meta
+        asked = current_attribution()
         if not await self._follows(session, event, decision):
             return NOTHING
 
         async def after(row: InboundEvent) -> None:
             assert isinstance(row, InboundMessage)
-            await self._after_follow_up(row, has_attachment=False)
+            await self._after_follow_up(row, has_attachment=False, asked=asked)
 
         sender_role = await self._sender_role(session, event.sender, event.content)
         notice = await self._switch_notice(session)
@@ -929,6 +936,9 @@ class AgentRecipient:
         with no session gets no "unavailable" notice.
         """
         meta = self._meta
+        # Decided after the message committed, away from its writer: a routed
+        # message is reported with no source of its own (`system`).
+        asked = current_attribution()
         agent = await self._fresh_agent(session)
         gate = await self._gate_addressed(session, agent, event, meta)
         if not gate.addressed:
@@ -946,7 +956,7 @@ class AgentRecipient:
 
         async def after(row: InboundEvent) -> None:
             assert isinstance(row, InboundMessage)
-            await self._after_follow_up(row, has_attachment=False)
+            await self._after_follow_up(row, has_attachment=False, asked=asked)
 
         sender_role = await self._sender_role(session, event.sender, event.content)
         notice = await self._switch_notice(session)
@@ -966,7 +976,7 @@ class AgentRecipient:
         )
 
     async def _after_follow_up(
-        self, event: InboundMessage, *, has_attachment: bool
+        self, event: InboundMessage, *, has_attachment: bool, asked: Attribution
     ) -> None:
         """What a follow-up leaves to do once it has committed: wake the
         agent's cloud machine if it is asleep, so a session can start, and
@@ -978,7 +988,11 @@ class AgentRecipient:
         if not agent_live:
             await self._wake_for_follow_up()
         self._report_addressed(
-            meta, event, agent_live=agent_live, has_attachment=has_attachment
+            meta,
+            event,
+            agent_live=agent_live,
+            has_attachment=has_attachment,
+            asked=asked,
         )
 
     async def _wake_for_follow_up(self) -> None:
@@ -1002,6 +1016,7 @@ class AgentRecipient:
         refusal: str | None,
         thread_id: str | None,
         reply_thread_root: str | None,
+        asked: Attribution,
     ) -> None:
         """What a message leaves the agent to say once it has committed.
 
@@ -1045,7 +1060,7 @@ class AgentRecipient:
 
         if addressed:
             self._report_addressed(
-                meta, event, agent_live=agent_live, has_attachment=False
+                meta, event, agent_live=agent_live, has_attachment=False, asked=asked
             )
 
         if refusal is None and unavailable is None:
@@ -1129,6 +1144,7 @@ class AgentRecipient:
         body how many files arrived.
         """
         meta = self._meta
+        asked = current_attribution()
         anchor = post_anchor(files, lead)
         gate = _GateOutcome(addressed=False, refusal=None)
         followed = False
@@ -1224,9 +1240,11 @@ class AgentRecipient:
                 p for p in parts if p.event_id == lead.event_id
             )
             if followed:
-                await self._after_follow_up(anchored, has_attachment=True)
+                await self._after_follow_up(anchored, has_attachment=True, asked=asked)
             else:
-                await self._after_post(anchored, gate=gate, thread_id=thread_id)
+                await self._after_post(
+                    anchored, gate=gate, thread_id=thread_id, asked=asked
+                )
 
         return Delivery(
             own_event=own_event if delivered else None,
@@ -1235,7 +1253,12 @@ class AgentRecipient:
         )
 
     async def _after_post(
-        self, anchor: InboundMedia, *, gate: _GateOutcome, thread_id: str | None
+        self,
+        anchor: InboundMedia,
+        *,
+        gate: _GateOutcome,
+        thread_id: str | None,
+        asked: Attribution,
     ) -> None:
         """What a post leaves the agent to say once it has committed: a
         refusal, and the report that it was asked something."""
@@ -1258,7 +1281,7 @@ class AgentRecipient:
             )
         if gate.addressed:
             self._report_addressed(
-                meta, anchor, agent_live=agent_live, has_attachment=True
+                meta, anchor, agent_live=agent_live, has_attachment=True, asked=asked
             )
 
     # ── Arrivals ──────────────────────────────────────────────────────────────
@@ -2179,8 +2202,10 @@ class AgentRecipient:
         *,
         agent_live: bool,
         has_attachment: bool,
+        asked: Attribution,
     ) -> None:
-        """Count a message this agent was asked to act on.
+        """Count a message this agent was asked to act on, as whoever's work
+        wrote it (`asked`, read while it was being written).
 
         Every message let through the addressing policy and budget, whether or
         not the agent could take it, so an offline or stopped agent is still
@@ -2212,6 +2237,7 @@ class AgentRecipient:
                 agent_metadata=self.agent.metadata_,
                 agent_live=agent_live,
                 has_attachment=has_attachment,
+                attribution=asked,
             )
         except Exception:
             metrics().increment(OBSERVER_FAILURES, {"actor": "agent"})
