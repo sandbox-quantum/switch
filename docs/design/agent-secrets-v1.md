@@ -282,7 +282,7 @@ Sources: [user guide](https://github.com/pingdotgg/t3code/blob/c3c0c17bf48d49037
 
 - A general broker for scripts and HTTP (allowed hosts and operations,
   redirects), and opaque handles an agent passes to tools.
-- Secrets shared across a workspace.
+- Secrets shared across a workspace (agreed; see decisions).
 - Rotation reminders.
 
 ## Tests the implementation needs
@@ -296,13 +296,25 @@ Sources: [user guide](https://github.com/pingdotgg/t3code/blob/c3c0c17bf48d49037
 - File cleanup: visible files are gone after session end, after revoke, and
   after a host restart.
 
+## Decisions so far
+
+From the first review. Still open for discussion.
+
+- **Visible mode is in v1.** The owner picks it per grant, and Console says
+  the model can read the value.
+- **Lifetime.** A delivered secret lasts for the session, at most 24 hours
+  unless the owner sets another limit. A stored secret lasts until the owner
+  deletes it, or until an expiry the owner sets. Phase 2 handles follow the
+  same rule.
+- **Workspace-shared secrets are wanted.** They stay in phase 2.
+- **Cloud machines are accepted.** Whoever runs a cloud machine can read its
+  secrets. Console says so when the owner grants a secret to an agent there.
+- **Keys that never expire get a warning, not a refusal.**
+
 ## Open questions
 
-1. **Workspace-shared secrets.** Should an admin be able to share a secret
-   with a team's agents? Who confirms, and whose machine key seals it?
-2. **Visible mode in v1.** Do we offer it at all, given that the model reads
-   it?
-3. **Cloud machines.** Who holds the key, and what can the operator read?
-4. **Phase 2 handles.** One use or the whole session, and bound to what?
-5. **Keys that never expire.** Do we warn, or refuse unless a setting like
-   `ALLOW_NON_EXPIRING_KEYS` allows them?
+1. **Shared secrets.** Who confirms a shared grant, and how is the value
+   sealed for each machine that needs it (one sealed copy per machine)?
+2. **Cloud machines.** Who holds each cloud machine's key, and how does the
+   owner check its fingerprint?
+3. **Phase 2 handles.** What is a handle bound to, beyond the session?
