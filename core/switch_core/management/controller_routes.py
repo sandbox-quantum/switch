@@ -61,7 +61,7 @@ from switch_core.bridges.agent.protocol.controller_stream import (
 )
 from switch_core.connections.broker import ServiceBroker, get_service_broker
 from switch_core.db.audit import AuditAction, record_audit_event
-from switch_core.db.models import AuditEvent, ServiceTokenIssuance
+from switch_core.db.models import AuditEvent, ServiceTokenIssuance, Tenant
 from switch_core.db.session_scope import tenant_session
 from switch_core.delivery.rest_notice import (
     MAX_REST_KEY_LENGTH,
@@ -239,10 +239,12 @@ async def enroll_controller(
     ],
     broker: Annotated[ServiceBroker, Depends(get_service_broker)],
     protocol: Annotated[AgentCore, Depends(get_protocol)],
-) -> dict[str, str | bool]:
+) -> dict[str, object]:
     """Spend an enrollment code. `adopted`: the controller took over its
     owner's device on the same machine, account and data folder, which keeps its id and
-    agents, rather than adding another (`Management.enroll`)."""
+    agents, rather than adding another (`Management.enroll`). `workspace` names
+    the workspace the code belonged to, so a machine enrolled in several keeps
+    each controller's data apart."""
     tenant_id = await authenticator.tenant_of_secret(body.proof.code)
     if tenant_id is None:
         raise ManagementError(
@@ -257,6 +259,9 @@ async def enroll_controller(
             code=body.proof.code,
             description=body.controller,
             public_key=body.public_key,
+        )
+        workspace_name = await session.scalar(
+            select(Tenant.name).where(Tenant.id == tenant_id)
         )
         if enrolled.adopted:
             await revoke_controller_tokens(
@@ -277,6 +282,7 @@ async def enroll_controller(
         "controller_id": enrolled.controller.id,
         "credential": enrolled.credential,
         "adopted": enrolled.adopted,
+        "workspace": {"id": tenant_id, "name": workspace_name},
     }
 
 
