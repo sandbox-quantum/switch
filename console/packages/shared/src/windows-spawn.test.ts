@@ -82,6 +82,9 @@ describe('escapeCmdExeArgument', () => {
       '%=C:%\\..\\..\\windows\\system32\\calc.exe',
       '%=ExitCode%',
       '%1%',
+      '%0%',
+      '%20%',
+      '%-VAR%',
       '% up 10%',
       'https://host/a%20b%20c',
     ])
