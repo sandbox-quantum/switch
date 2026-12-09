@@ -285,6 +285,17 @@ Sources: [user guide](https://github.com/pingdotgg/t3code/blob/c3c0c17bf48d49037
 - Secrets shared across a workspace.
 - Rotation reminders.
 
+## Tests the implementation needs
+
+- Scope tampering: Core changes the origin, header, agent or machine, and the
+  host refuses.
+- Cross-agent use: another agent, or the same agent on another machine,
+  cannot use a grant.
+- Offline expiry: a host that cannot reach Core stops serving a hidden
+  secret after the bounded time, and starts no session with one.
+- File cleanup: visible files are gone after session end, after revoke, and
+  after a host restart.
+
 ## Open questions
 
 1. **Workspace-shared secrets.** Should an admin be able to share a secret
