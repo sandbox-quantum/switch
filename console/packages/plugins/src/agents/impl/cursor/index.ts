@@ -6,19 +6,26 @@ import {
 import { icon } from './icon';
 
 /**
- * Grok Build's documented install (https://github.com/xai-org/grok-build): its
- * own installer puts `grok` (and `agent`, the name Cursor's CLI had) in
- * `~/.grok/bin` and adds that folder to the shell's PATH. Cursor became Grok
- * Build on 2026-11-30; the provider keeps the id `cursor`.
+ * The Grok Build release Switch was tested with. Its installers take a version
+ * (the vendor publishes no checksum), so a new install gets this one, and
+ * Update (`grok update`) moves past it. The provider turns the CLI's own
+ * background self-update off (`GROK_DISABLE_AUTOUPDATER`) for every process.
  */
-const GROK_BUILD_INSTALL_UNIX = 'curl -fsSL https://x.ai/cli/install.sh | bash';
+export const GROK_BUILD_VERSION = '1.0.106';
+/**
+ * Grok Build's documented install (https://github.com/xai-org/grok-build),
+ * pinned: its own installer puts `grok` (and `agent`, the name Cursor's CLI
+ * had) in `~/.grok/bin` and adds that folder to the shell's PATH. Cursor became
+ * Grok Build on 2026-11-30; the provider keeps the id `cursor`.
+ */
+export const GROK_BUILD_INSTALL_UNIX = `curl -fsSL https://x.ai/cli/install.sh | bash -s ${GROK_BUILD_VERSION}`;
 /**
  * Its Windows install, `irm https://x.ai/cli/install.ps1 | iex`, run through
- * `powershell -c` so it works from cmd.exe as well as PowerShell. Written
- * without `$` or `%` for the same reason.
+ * `powershell -c` so it works from cmd.exe as well as PowerShell, pinned with
+ * the `GROK_VERSION` the installer reads. Written without `$` or `%` for the
+ * same reason.
  */
-export const GROK_BUILD_INSTALL_WINDOWS =
-  'powershell -ExecutionPolicy ByPass -c "irm https://x.ai/cli/install.ps1 | iex"';
+export const GROK_BUILD_INSTALL_WINDOWS = `powershell -ExecutionPolicy ByPass -c "[Environment]::SetEnvironmentVariable('GROK_VERSION', '${GROK_BUILD_VERSION}', 'Process'); irm https://x.ai/cli/install.ps1 | iex"`;
 
 export const plugin = definePlugin(
   {
@@ -65,8 +72,11 @@ export const plugin = definePlugin(
         releaseSource: {
           kind: 'none',
         },
+        // Both CLIs update themselves on request: `grok update`, and
+        // Cursor's `agent update`. Re-running the install would reinstall the pin.
         update: {
-          kind: 'package-manager',
+          kind: 'cli',
+          args: ['update'],
         },
       },
     },

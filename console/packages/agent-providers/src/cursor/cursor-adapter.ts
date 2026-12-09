@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs';
 import { win32 } from 'node:path';
 import { createAcpAdapter, type AcpAdapter } from '../acp/acp-adapter';
 import type { AcpAdapterOptions, AcpProviderHooks, AcpSessionContext } from '../acp/hooks';
+import type { AcpToolCall } from '../acp/protocol';
 import type { ItemType } from '../events';
 import { execProvider } from '../provider-process';
 import {
@@ -39,6 +40,18 @@ export function withoutBlankXaiKey(env: Record<string, string>): Record<string, 
   if (env.XAI_API_KEY === undefined || env.XAI_API_KEY.trim()) return env;
   const { XAI_API_KEY: _blank, ...rest } = env;
   return rest;
+}
+
+/**
+ * Turns Grok Build's self-update off: run from `~/.grok/bin`, its stdio agent
+ * otherwise replaces itself with the newest release in the background, moving
+ * an agent off the version Switch installed and tested. Cursor's CLI ignores it.
+ */
+export const GROK_BUILD_SELF_UPDATE_OFF = { GROK_DISABLE_AUTOUPDATER: '1' } as const;
+
+/** The environment either CLI runs with: no blank xAI key, and Grok Build's self-update off. */
+export function cursorProviderEnv(env: Record<string, string>): Record<string, string> {
+  return { ...withoutBlankXaiKey(env), ...GROK_BUILD_SELF_UPDATE_OFF };
 }
 
 /** The sign-in command for the CLI at `binaryPath`: what it is called, signing in. */
@@ -97,7 +110,7 @@ async function checkGrokBuildSignIn({
   try {
     const { stdout } = await execProvider(binaryPath, ['models'], {
       cwd,
-      env: withoutBlankXaiKey(env),
+      env: cursorProviderEnv(env),
       timeout: ABOUT_TIMEOUT_MS,
       maxBuffer: 1024 * 1024,
     });
@@ -255,6 +268,41 @@ function extensionItem(
   });
 }
 
+/** What Grok Build says of one of its tools, in a tool call's `_meta`. */
+function grokBuildTool(toolCall: AcpToolCall): { name?: unknown; kind?: unknown } | undefined {
+  const tool = toolCall._meta?.['x.ai/tool'];
+  return tool && typeof tool === 'object'
+    ? (tool as { name?: unknown; kind?: unknown })
+    : undefined;
+}
+
+/**
+ * The session MCP server a tool call is on. Cursor's CLI names it in
+ * `rawInput.providerIdentifier`, but 2026.12 asks permission before it says so,
+ * titling the request `<server>-<tool>: <tool>` (`switch-post_message:
+ * post_message`). Grok Build calls every MCP tool through its `use_tool`, whose
+ * `tool_name` is `<server>__<tool>`. The last two are taken only for a server
+ * the session registered.
+ */
+export function cursorMcpServerOf(
+  toolCall: AcpToolCall,
+  servers: ReadonlySet<string>
+): string | undefined {
+  const input = toolCall.rawInput;
+  const named = input?.providerIdentifier;
+  if (typeof named === 'string' && named) return named;
+  if (grokBuildTool(toolCall)?.name === 'use_tool' || input?.variant === 'UseTool') {
+    const tool = input?.tool_name;
+    return typeof tool === 'string'
+      ? [...servers].find((name) => tool.startsWith(`${name}__`))
+      : undefined;
+  }
+  if (toolCall.kind !== undefined && toolCall.kind !== 'other') return undefined;
+  const [qualified, tool, ...rest] = (toolCall.title ?? '').split(': ');
+  if (!qualified || !tool || rest.length > 0) return undefined;
+  return [...servers].find((name) => qualified === `${name}-${tool}`);
+}
+
 /**
  * Grok Build's `grok agent stdio`, or Cursor's `agent acp` (which Grok Build
  * answers too), with Cursor's questions, plans, todos and subagent tasks.
@@ -275,7 +323,7 @@ export const cursorAcp: AcpProviderHooks = {
   launch: ({ binaryPath, env }) => ({
     command: binaryPath,
     args: isGrokBuildBinary(binaryPath) ? ['agent', 'stdio'] : ['acp'],
-    env: withoutBlankXaiKey(env),
+    env: cursorProviderEnv(env),
   }),
   loginCommand: GROK_BUILD_LOGIN,
   loginCommandFor: grokBuildLoginCommand,
@@ -292,7 +340,7 @@ export const cursorAcp: AcpProviderHooks = {
       output = (
         await execProvider(binaryPath, ['about'], {
           cwd,
-          env,
+          env: cursorProviderEnv(env),
           timeout: ABOUT_TIMEOUT_MS,
           maxBuffer: 1024 * 1024,
         })
@@ -337,12 +385,12 @@ export const cursorAcp: AcpProviderHooks = {
     !modes.availableModes.some((mode) => mode.id === 'agent')
       ? 'default'
       : 'agent',
-  mcpServerOf: (toolCall) => {
-    const server = toolCall.rawInput?.providerIdentifier;
-    return typeof server === 'string' && server ? server : undefined;
-  },
+  mcpServerOf: cursorMcpServerOf,
+  // Cursor's `task` tool, and Grok Build's `spawn_subagent` (its kind `task`).
   itemType: (toolCall) =>
-    toolCall.rawInput?._toolName === 'task' || toolCall.title?.startsWith('Task:')
+    toolCall.rawInput?._toolName === 'task' ||
+    toolCall.title?.startsWith('Task:') ||
+    grokBuildTool(toolCall)?.kind === 'task'
       ? 'subagent'
       : undefined,
   extensions: (context, on) => {

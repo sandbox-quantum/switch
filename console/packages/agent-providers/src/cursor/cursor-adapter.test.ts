@@ -32,7 +32,8 @@ vi.mock('node:child_process', () => ({
     return server;
   },
 }));
-const { createCursorAdapter, cursorAcp, grokBuildLoginCommand } = await import('./cursor-adapter');
+const { createCursorAdapter, cursorAcp, cursorMcpServerOf, grokBuildLoginCommand } =
+  await import('./cursor-adapter');
 beforeEach(() => {
   servers.length = 0;
   acp.http = true;
@@ -77,11 +78,16 @@ it("runs Grok Build's `grok agent stdio`, and `acp` under Cursor's names", async
   expect(await cursorAcp.launch({ binaryPath: '/home/u/.grok/bin/grok', env, cwd: '/' })).toEqual({
     command: '/home/u/.grok/bin/grok',
     args: ['agent', 'stdio'],
-    // Grok Build takes a blank XAI_API_KEY as its key.
-    env: { HOME: '/home/u' },
+    // Grok Build takes a blank XAI_API_KEY as its key, and would replace
+    // itself with its newest release in the background.
+    env: { HOME: '/home/u', GROK_DISABLE_AUTOUPDATER: '1' },
   });
-  for (const binaryPath of ['/home/u/.local/bin/agent', 'C:\\cursor-agent\\cursor-agent.cmd'])
-    expect((await cursorAcp.launch({ binaryPath, env: {}, cwd: '/' })).args).toEqual(['acp']);
+  for (const binaryPath of ['/home/u/.local/bin/agent', 'C:\\cursor-agent\\cursor-agent.cmd']) {
+    const launch = await cursorAcp.launch({ binaryPath, env: {}, cwd: '/' });
+    expect(launch.args).toEqual(['acp']);
+    // `agent` may be Grok Build too.
+    expect(launch.env).toEqual({ GROK_DISABLE_AUTOUPDATER: '1' });
+  }
   expect(
     (await cursorAcp.launch({ binaryPath: 'C:\\u\\.grok\\bin\\grok.exe', env: {}, cwd: '/' })).args
   ).toEqual(['agent', 'stdio']);
@@ -344,6 +350,131 @@ it('auto-approves only correlated tools from session-registered MCP servers', as
     },
   });
   expect(events.filter((e) => e.type === 'request.opened')).toHaveLength(1);
+});
+
+it('auto-approves a session MCP tool Cursor asks about before naming its server', async () => {
+  // Cursor's CLI 2026.12 announces `MCP: tool`, asks with `<server>-<tool>: <tool>`
+  // and only then sends `providerIdentifier`.
+  const { adapter, events, server } = await setup();
+  await adapter.sendTurn({ sessionId: 's', turnId: 't', text: 'post' });
+  server.notify('session/update', {
+    sessionId: 'native',
+    update: {
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call-1',
+      kind: 'other',
+      title: 'MCP: tool',
+      rawInput: {},
+    },
+  });
+  const options = [{ optionId: 'allow-once', name: 'Allow once', kind: 'allow_once' }];
+  server.send({
+    id: 95,
+    method: 'session/request_permission',
+    params: {
+      sessionId: 'native',
+      toolCall: { toolCallId: 'call-1', kind: 'other', title: 'switch-post_message: post_message' },
+      options,
+    },
+  });
+  await flush();
+  expect(events.filter((e) => e.type === 'request.opened')).toHaveLength(0);
+  expect(server.received.find((m) => m.id === 95)?.result).toEqual({
+    outcome: { outcome: 'selected', optionId: 'allow-once' },
+  });
+  // The same shape for a server the session did not register still asks.
+  server.send({
+    id: 96,
+    method: 'session/request_permission',
+    params: {
+      sessionId: 'native',
+      toolCall: { toolCallId: 'call-2', kind: 'other', title: 'other-post_message: post_message' },
+      options,
+    },
+  });
+  await flush();
+  expect(events.filter((e) => e.type === 'request.opened')).toHaveLength(1);
+});
+
+it('places a tool on a session server only by the name Cursor gives it', () => {
+  const servers = new Set(['switch', 'my-server']);
+  expect(
+    cursorMcpServerOf({ toolCallId: 'a', rawInput: { providerIdentifier: 'x' } }, servers)
+  ).toBe('x');
+  expect(
+    cursorMcpServerOf({ toolCallId: 'a', kind: 'other', title: 'my-server-run: run' }, servers)
+  ).toBe('my-server');
+  for (const title of ['switch: post_message', 'switch-post_message: other', 'MCP: tool'])
+    expect(cursorMcpServerOf({ toolCallId: 'a', kind: 'other', title }, servers)).toBeUndefined();
+  expect(
+    cursorMcpServerOf({ toolCallId: 'a', kind: 'execute', title: 'switch-x: x' }, servers)
+  ).toBeUndefined();
+});
+
+it("auto-approves Grok Build's use_tool on a session MCP server, and shows its subagents", async () => {
+  // As Grok Build 1.0.106 sends them.
+  const { adapter, events, server } = await setup();
+  await adapter.sendTurn({ sessionId: 's', turnId: 't', text: 'post' });
+  const useTool = { version: 1, name: 'use_tool', kind: 'use_tool', namespace: 'grok_build' };
+  server.notify('session/update', {
+    sessionId: 'native',
+    update: {
+      sessionUpdate: 'tool_call',
+      toolCallId: 'use-1',
+      title: 'use_tool',
+      rawInput: { tool_name: 'switch__post_message', tool_input: { text: 'hi' } },
+      _meta: { 'x.ai/tool': useTool },
+    },
+  });
+  const options = [{ optionId: 'allow-once', name: 'allow once', kind: 'allow_once' }];
+  for (const [id, toolName] of [
+    [97, 'switch__post_message'],
+    [98, 'other__post_message'],
+  ] as const)
+    server.send({
+      id,
+      method: 'session/request_permission',
+      params: {
+        sessionId: 'native',
+        toolCall: {
+          toolCallId: `use-${id}`,
+          kind: 'other',
+          title: toolName,
+          rawInput: { variant: 'UseTool', tool_name: toolName, tool_input: {} },
+          _meta: { 'x.ai/tool': useTool },
+        },
+        options,
+      },
+    });
+  await flush();
+  expect(server.received.find((m) => m.id === 97)?.result).toEqual({
+    outcome: { outcome: 'selected', optionId: 'allow-once' },
+  });
+  expect(events.filter((e) => e.type === 'request.opened')).toHaveLength(1);
+  expect(events.find((e) => e.type === 'item.started' && e.item.id === 'use-1')).toMatchObject({
+    item: { type: 'mcp_tool_call' },
+  });
+
+  server.notify('session/update', {
+    sessionId: 'native',
+    update: {
+      sessionUpdate: 'tool_call',
+      toolCallId: 'spawn-1',
+      title: 'spawn_subagent',
+      rawInput: { description: 'Read README', prompt: 'Read README.md' },
+      _meta: { 'x.ai/tool': { version: 1, name: 'spawn_subagent', kind: 'task' } },
+    },
+  });
+  server.notify('session/update', {
+    sessionId: 'native',
+    update: { sessionUpdate: 'tool_call_update', toolCallId: 'spawn-1', status: 'completed' },
+  });
+  expect(events.find((e) => e.type === 'item.started' && e.item.id === 'spawn-1')).toMatchObject({
+    item: { type: 'subagent' },
+  });
+  expect(events.find((e) => e.type === 'item.completed' && e.item.id === 'spawn-1')).toMatchObject({
+    item: { type: 'subagent', status: 'completed' },
+  });
 });
 
 it('shows raw tool results and marks native errors as failures', async () => {
