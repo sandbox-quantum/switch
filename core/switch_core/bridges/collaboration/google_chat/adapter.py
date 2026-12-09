@@ -83,6 +83,9 @@ logger = logging.getLogger(__name__)
 # The opening of a Google Chat mention, `<users/ID>` for one person and
 # `<users/all>` for everyone in the space, which Google Chat resolves from the
 # text alone. Switch writes neither, so one in a body came from somewhere else.
+# Markdown that is a block rather than running text: a heading, a list item,
+# a table row, a quote, a code fence.
+_STARTS_WITH_BLOCK = re.compile(r"\s*(#{1,6}\s|[-*+]\s|\d+[.)]\s|\||>|```|~~~)")
 _RAW_MENTION = re.compile(r"<(?=users/)", re.IGNORECASE)
 # A person's Chat resource name, `users/123`, which is an id and not a name.
 _USER_RESOURCE_NAME = re.compile(r"^users/[^/\s]+$")
@@ -454,7 +457,10 @@ class GoogleChatAdapter(PlatformAdapter):
         body_text = content
         if sender_name:
             label = (await self.agent_rendering(sender_name)).body_label
-            body_text = f"**{label}**: {content}"
+            # A heading, list, table, quote or code block only reads as one
+            # at the start of a line, so the name gets a line to itself.
+            gap = "\n\n" if _STARTS_WITH_BLOCK.match(content) else " "
+            body_text = f"**{label}**:{gap}{content}"
 
         chunks = split_message_chunks(_defuse_raw_mentions(body_text))
         first_ref: str | None = None

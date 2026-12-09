@@ -1635,6 +1635,35 @@ class TestGoogleChatFormattingAndThreading:
         )
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "content",
+        [
+            "# Plan",
+            "- one\n- two",
+            "| a | b |\n|---|---|\n| 1 | 2 |",
+            "```\nx\n```",
+            "> quoted",
+            "1. first",
+        ],
+    )
+    async def test_a_message_that_opens_with_a_block_keeps_it_on_its_own_line(
+        self, content: str
+    ) -> None:
+        """Behind the agent's name on one line, a heading shows its hashes and
+        a table its pipes."""
+        adapter = GoogleChatAdapter(_make_config())
+        every_sender_an_agent(adapter)
+        adapter.client.create_message = AsyncMock(
+            return_value={"name": "spaces/S1/messages/T.T"}
+        )
+
+        await adapter.send_message("spaces/S1", "Scout", content)
+
+        assert adapter.client.create_message.call_args.kwargs["text"] == (
+            f"**Scout (AI agent)**:\n\n{content}"
+        )
+
+    @pytest.mark.asyncio
     async def test_channel_creation_unsupported(self) -> None:
         adapter = GoogleChatAdapter(_make_config())
         with pytest.raises(ChannelCreationUnsupported):
