@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { chmod, mkdir, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
 import { isSafeId, safeId } from '@switch-console/agent-providers';
 import { ConfigurationError } from './errors';
@@ -132,6 +132,29 @@ async function restrictToCurrentUser(dir: string): Promise<void> {
   }
 }
 
+/**
+ * The folder in the default data directory holding a data directory for each
+ * further workspace this machine is enrolled in. The first controller keeps
+ * the default directory itself, as it always did.
+ */
+export const WORKSPACE_DIRS = 'workspace-controllers';
+
+/** The data directory under `base` for a controller of workspace (or, unnamed, controller) `key`. */
+export function workspaceDataDir(base: string, key: string): string {
+  return join(base, WORKSPACE_DIRS, safeId(key, 'workspace id'));
+}
+
+/**
+ * The data folder the device id names: the default directory for a
+ * controller in one of its workspace folders, so a machine is the same device
+ * in each workspace and enrolling one again takes over the device it was
+ * there. Switch keeps devices apart per workspace.
+ */
+export function deviceRoot(dataDir: string): string {
+  const parent = dirname(dataDir);
+  return basename(parent) === WORKSPACE_DIRS ? dirname(parent) : dataDir;
+}
+
 export type DataLayout = {
   root: string;
   database: string;
@@ -172,13 +195,16 @@ export function expandHome(directory: string): string {
 /**
  * Whether an agent working in `path` would be working in the controller's
  * data directory `root`, which holds its credential, its sealing key, every
- * agent's relay token and every agent host's state. Its `workspaces` folder
+ * agent's relay token and every agent host's state, or in the default one a
+ * controller of another workspace lives in. Its `workspaces` folder
  * is not: agents defined before their default folder moved to the home
  * directory were given directories there by the server, and it holds nothing
  * of the controller's. Both paths are compared as given; the caller resolves
  * links. Case is ignored on macOS and Windows, whose file systems ignore it.
  */
-export function insideDataDir(root: string, path: string): boolean {
+export function insideDataDir(dataDir: string, path: string): boolean {
+  // The controllers of the machine's other workspaces keep theirs beside it.
+  const root = deviceRoot(dataDir);
   const fold = (value: string) =>
     process.platform === 'darwin' || process.platform === 'win32' ? value.toLowerCase() : value;
   const target = fold(resolve(path));

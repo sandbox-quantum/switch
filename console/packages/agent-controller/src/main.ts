@@ -46,9 +46,15 @@ import {
   nodeWebSocket,
 } from './api';
 import { type ControllerExit, DEFAULT_TIMING, runController } from './controller';
+import {
+  enrolledDataDirs,
+  enrollTarget,
+  locateDataDir,
+  namesDataDir,
+} from './data-dirs';
 import { DetachedRuntime } from './detached-runtime';
 import { readDeviceId, SYSTEM_SOURCES } from './device-id';
-import { type DefinitionContext, DevicePolicySource } from './device-policy';
+import { type DefinitionContext, DevicePolicySource, shellQuoted } from './device-policy';
 import { formatChecks, runDoctor } from './doctor';
 import { readEnvFile } from './env-file';
 import { ConfigurationError, UsageError } from './errors';
@@ -76,6 +82,7 @@ import {
   controllerSessionsDir,
   DATA_DIR_ENV,
   dataLayout,
+  deviceRoot,
   ensureDataDir,
   expandHome,
   resolveDataDir,
@@ -292,8 +299,15 @@ function bundlePath(flag: string | undefined): string {
   return resolveSharedHostBundle(flag, process.env, defaultSharedHostBundle);
 }
 
-async function openState(dataDirFlag: string | undefined) {
-  const dataDir = resolveDataDir(dataDirFlag);
+/** The data directory a command acts on (`locateDataDir`). */
+function dataDirOf(values: { 'data-dir'?: string; workspace?: string }): Promise<string> {
+  return locateDataDir({
+    dataDir: values['data-dir'],
+    workspace: values.workspace,
+  });
+}
+
+async function openState(dataDir: string) {
   await ensureDataDir(dataDir);
   const layout = dataLayout(dataDir);
   const store = ControllerStore.open(layout.database);
@@ -355,33 +369,56 @@ async function enrollCommand(args: string[], box: boolean): Promise<number> {
   const description = values.description?.trim() || undefined;
   if (description !== undefined && description.length > MAX_DESCRIPTION)
     throw new UsageError(`--description must be at most ${MAX_DESCRIPTION} characters.`);
-  const { dataDir, layout, store } = await openState(values['data-dir']);
+  // A named data directory (or a box's) holds one controller, as it always
+  // did. Otherwise each workspace's controller gets a directory of its own
+  // under the default one, known once Switch says which workspace the code
+  // was for (`enrollTarget`).
+  const named = box || namesDataDir(values['data-dir']);
+  const base = resolveDataDir(values['data-dir']);
+  await ensureDataDir(base);
+  const found = named ? null : await enrolledDataDirs(base);
+  if (named) {
+    const { store } = await openState(base);
+    try {
+      const existing = store.identity();
+      if (existing && !store.revokedAt())
+        throw new ConfigurationError(
+          `${base} already belongs to controller ${existing.controllerId} on ${existing.server}. Use another --data-dir, or remove that directory to enroll this machine afresh.`
+        );
+    } finally {
+      store.close();
+    }
+  }
+  // Provider logins given to this machine are sealed to this key; only the
+  // machine holds the private half.
+  const keys = generateSealingKeyPair();
+  // A box never sends a device id: see `runController`'s `deviceId` below.
+  const deviceId = box ? null : await readDeviceId(SYSTEM_SOURCES, deviceRoot(base));
+  const enrolled = await enroll(fetch, server, {
+    proof: { kind: 'enrollment_code', code: values.code },
+    public_key: { alg: 'X25519', key: keys.publicKey },
+    controller: {
+      kind: 'daemon',
+      name,
+      ...(description !== undefined ? { description } : {}),
+      platform: contractPlatform(),
+      version: VERSION,
+      ...(deviceId === null ? {} : { device_id: deviceId }),
+    },
+  }).catch((error: unknown) => {
+    throw refusedEnrollment(error);
+  });
+  const workspace = enrolled.workspace ?? null;
+  const target =
+    found === null
+      ? { dataDir: base, replaces: null }
+      : enrollTarget(base, found, {
+          controllerId: enrolled.controller_id,
+          workspace,
+        });
+  const { dataDir, layout, store } = await openState(target.dataDir);
   const secrets = secretStoreFor(secretStore, { dir: layout.secrets, dataDir }, runSecretCommand);
   try {
-    const existing = store.identity();
-    if (existing && !store.revokedAt())
-      throw new ConfigurationError(
-        `${dataDir} already belongs to controller ${existing.controllerId} on ${existing.server}. Use another --data-dir, or remove that directory to enroll this machine afresh.`
-      );
-    // Provider logins given to this machine are sealed to this key; only the
-    // machine holds the private half.
-    const keys = generateSealingKeyPair();
-    // A box never sends a device id: see `runController`'s `deviceId` below.
-    const deviceId = box ? null : await readDeviceId(SYSTEM_SOURCES, dataDir);
-    const enrolled = await enroll(fetch, server, {
-      proof: { kind: 'enrollment_code', code: values.code },
-      public_key: { alg: 'X25519', key: keys.publicKey },
-      controller: {
-        kind: 'daemon',
-        name,
-        ...(description !== undefined ? { description } : {}),
-        platform: contractPlatform(),
-        version: VERSION,
-        ...(deviceId === null ? {} : { device_id: deviceId }),
-      },
-    }).catch((error: unknown) => {
-      throw refusedEnrollment(error);
-    });
     await secrets.set(CONTROLLER_CREDENTIAL, enrolled.credential);
     await secrets.set(SEALING_KEY, JSON.stringify(keys));
     store.saveSecretStoreKind(secretStore);
@@ -391,9 +428,24 @@ async function enrollCommand(args: string[], box: boolean): Promise<number> {
       name,
       enrolledAt: new Date().toISOString(),
     });
-    process.stdout.write(
-      `${enrolled.adopted ? `Enrolled as controller ${enrolled.controller_id} on ${server}, which this machine was before; its agents stay on it.` : `Enrolled as controller ${enrolled.controller_id} ("${name}") on ${server}.`}\nLogin key: ${sealingKeyFingerprint(keys.publicKey)}\nData: ${dataDir}\nRun it as a service: switch-agent-controller install-service${values['data-dir'] ? ` --data-dir ${dataDir}` : ''}\nor in this terminal: switch-agent-controller run${values['data-dir'] ? ` --data-dir ${dataDir}` : ''}\n`
-    );
+    store.saveWorkspace(workspace);
+    const dataDirFlag = named || dataDir !== base ? ` --data-dir ${shellQuoted(dataDir)}` : '';
+    const lines = [
+      enrolled.adopted
+        ? `Enrolled as controller ${enrolled.controller_id} on ${server}, which this machine was before; its agents stay on it.`
+        : `Enrolled as controller ${enrolled.controller_id} ("${name}") on ${server}.`,
+      ...(workspace ? [`Workspace: ${workspace.name}`] : []),
+      `Login key: ${sealingKeyFingerprint(keys.publicKey)}`,
+      `Data: ${dataDir}`,
+      `Run it as a service: switch-agent-controller install-service${dataDirFlag}`,
+      `or in this terminal: switch-agent-controller run${dataDirFlag}`,
+      '',
+    ];
+    process.stdout.write(lines.join('\n'));
+    if (target.replaces)
+      process.stderr.write(
+        `Warning: this replaces controller ${target.replaces.controllerId}, which this machine ran for the same workspace. Remove it in the Devices page in Switch, and restart this controller's service if one runs.\n`
+      );
     const warning = secrets.startupWarning();
     if (warning) process.stderr.write(`Warning: ${warning}\n`);
     return EXIT_OK;
@@ -436,6 +488,7 @@ async function devicePolicyCommand(change: 'allow' | 'disallow', args: string[])
       directory: { type: 'string' },
       'every-agent': { type: 'boolean' },
       'data-dir': { type: 'string' },
+      workspace: { type: 'string' },
     },
     allowPositionals: true,
     strict: true,
@@ -449,7 +502,7 @@ async function devicePolicyCommand(change: 'allow' | 'disallow', args: string[])
   const bypass = values.bypass === true;
   if (change === 'allow' && !bypass && directory === null)
     throw new UsageError('allow needs --bypass, --directory <dir>, or both.');
-  const dataDir = resolveDataDir(values['data-dir']);
+  const dataDir = await dataDirOf(values);
   await ensureDataDir(dataDir);
   const after = await changeDevicePolicy(dataDir, (before) =>
     change === 'allow'
@@ -482,12 +535,10 @@ function describeDevicePolicy(policy: DevicePolicy): string {
 async function showDevicePolicyCommand(args: string[]): Promise<number> {
   const { values } = parseArgs({
     args,
-    options: { 'data-dir': { type: 'string' } },
+    options: { 'data-dir': { type: 'string' }, workspace: { type: 'string' } },
     strict: true,
   });
-  process.stdout.write(
-    describeDevicePolicy(await readDevicePolicy(resolveDataDir(values['data-dir'])))
-  );
+  process.stdout.write(describeDevicePolicy(await readDevicePolicy(await dataDirOf(values))));
   return EXIT_OK;
 }
 
@@ -498,11 +549,12 @@ async function setInfoCommand(args: string[]): Promise<number> {
       name: { type: 'string' },
       description: { type: 'string' },
       'data-dir': { type: 'string' },
+      workspace: { type: 'string' },
     },
     strict: true,
   });
   const change = infoChange(values);
-  const { dataDir, store, secrets } = await openState(values['data-dir']);
+  const { dataDir, store, secrets } = await openState(await dataDirOf(values));
   try {
     const identity = store.identity();
     if (!identity)
@@ -655,6 +707,7 @@ async function runCommand(args: string[], box = false): Promise<number> {
     options: {
       ...boxRun?.BOX_RUN_OPTIONS,
       'data-dir': { type: 'string' },
+      workspace: { type: 'string' },
       'shared-host-bundle': { type: 'string' },
       'controller-id': { type: 'string' },
       server: { type: 'string' },
@@ -712,7 +765,7 @@ async function runCommand(args: string[], box = false): Promise<number> {
     ? await readCredential(process.stdin, CREDENTIAL_STDIN_TIMEOUT_MS)
     : null;
   const sharedHostBundle = bundlePath(values['shared-host-bundle']);
-  const { dataDir, layout, store, secrets: fileSecrets } = await openState(values['data-dir']);
+  const { dataDir, layout, store, secrets: fileSecrets } = await openState(await dataDirOf(values));
   let separateUsers: SeparateUsersConfig | null = null;
   if (agentRuntime === 'separate-user') {
     try {
@@ -787,7 +840,10 @@ async function runCommand(args: string[], box = false): Promise<number> {
     if (!process.env[SDK_SESSIONS_DIR_ENV]) {
       const sessionsDir = await controllerSessionsDir({
         dataDir,
-        named: values['data-dir'] !== undefined || Boolean(process.env[DATA_DIR_ENV]),
+        named:
+          values['data-dir'] !== undefined ||
+          Boolean(process.env[DATA_DIR_ENV]) ||
+          deviceRoot(dataDir) !== dataDir,
         runByConsole: updatedBy === 'console',
       });
       if (sessionsDir !== null) {
@@ -843,7 +899,10 @@ async function runCommand(args: string[], box = false): Promise<number> {
         dataDir
       );
       if (adopted === 'adopted')
-        log.info('Adopted an identity enrolled elsewhere', { controllerId, dataDir });
+        log.info('Adopted an identity enrolled elsewhere', {
+          controllerId,
+          dataDir,
+        });
       if (adopted === 'server_changed')
         log.warn('The server URL changed; this controller now talks to the new one', {
           controllerId,
@@ -940,7 +999,9 @@ async function runCommand(args: string[], box = false): Promise<number> {
         // box stays one device through the credential on its volume, and
         // adopting an earlier device could give back a paused or deleted
         // machine's agents past hosted agents v2's own re-enrolment.
-        deviceId: box ? null : await readDeviceId(SYSTEM_SOURCES, values['device-root'] ?? dataDir),
+        deviceId: box
+          ? null
+          : await readDeviceId(SYSTEM_SOURCES, values['device-root'] ?? deviceRoot(dataDir)),
         updatedBy,
         selfUpdate,
         supervised,
@@ -975,10 +1036,10 @@ async function loginKeyLine(secrets: SecretStore): Promise<string> {
 async function sealingKeyCommand(args: string[]): Promise<number> {
   const { values } = parseArgs({
     args,
-    options: { 'data-dir': { type: 'string' } },
+    options: { 'data-dir': { type: 'string' }, workspace: { type: 'string' } },
     strict: true,
   });
-  const { store, secrets } = await openState(values['data-dir']);
+  const { store, secrets } = await openState(await dataDirOf(values));
   try {
     const publicKey = await savedSealingPublicKey(secrets);
     process.stdout.write(
@@ -1000,6 +1061,7 @@ async function statusCommand(args: string[], box: boolean): Promise<number> {
     args,
     options: {
       'data-dir': { type: 'string' },
+      workspace: { type: 'string' },
       'shared-host-bundle': { type: 'string' },
       ...boxRun?.BOX_STATUS_OPTIONS,
     },
@@ -1011,7 +1073,7 @@ async function statusCommand(args: string[], box: boolean): Promise<number> {
     if (flags['live-dir'] || flags.since)
       throw new ConfigurationError('--live-dir and --since go with --live or --json.');
   }
-  const { dataDir, layout, store, secrets } = await openState(values['data-dir']);
+  const { dataDir, layout, store, secrets } = await openState(await dataDirOf(values));
   try {
     const separateUsers = await separateUsersConfigHere(dataDir);
     const separateRuntime = separateUsers
@@ -1020,7 +1082,10 @@ async function statusCommand(args: string[], box: boolean): Promise<number> {
           store,
           systemctl,
           env: process.env,
-          log: createLogger({ level: 'error', write: (line) => process.stderr.write(line) }),
+          log: createLogger({
+            level: 'error',
+            write: (line) => process.stderr.write(line),
+          }),
           now: Date.now,
           codexTemplate: await codexTemplateInstalled(separateUsers.uid),
         })
@@ -1124,7 +1189,9 @@ async function announceUpdate(log: ReturnType<typeof createLogger>): Promise<voi
         `switch-agent-controller ${latest.version} is available (this is ${VERSION}). Install it with: switch-agent-controller update`
       );
   } catch (error) {
-    log.debug('Could not check for a newer release', { error: errorMessage(error) });
+    log.debug('Could not check for a newer release', {
+      error: errorMessage(error),
+    });
   }
 }
 
@@ -1169,7 +1236,10 @@ export async function installerFor(
     );
   if (separateUsers)
     return separateUsers.releasesDir
-      ? new ReleasesDirInstaller({ npm, releasesDir: separateUsers.releasesDir })
+      ? new ReleasesDirInstaller({
+          npm,
+          releasesDir: separateUsers.releasesDir,
+        })
       : unavailableInstaller(
           'The setup for agents as users of their own predates releases directories; run sudo switch-agent-controller install-service --separate-users again so this controller can update itself.'
         );
@@ -1206,6 +1276,7 @@ async function installServiceCommand(args: string[]): Promise<number> {
     args,
     options: {
       'data-dir': { type: 'string' },
+      workspace: { type: 'string' },
       'env-file': { type: 'string' },
       'shared-host-bundle': { type: 'string' },
       'separate-users': { type: 'boolean' },
@@ -1227,7 +1298,7 @@ async function installServiceCommand(args: string[]): Promise<number> {
   const sharedHostBundle = values['shared-host-bundle']
     ? bundlePath(values['shared-host-bundle'])
     : null;
-  const { dataDir, store } = await openState(values['data-dir']);
+  const { dataDir, store } = await openState(await dataDirOf(values));
   try {
     if (!store.identity())
       throw new ConfigurationError(
@@ -1337,6 +1408,7 @@ async function uninstallServiceCommand(args: string[]): Promise<number> {
     args,
     options: {
       'data-dir': { type: 'string' },
+      workspace: { type: 'string' },
       'separate-users': { type: 'boolean' },
       user: { type: 'string' },
     },
@@ -1356,7 +1428,7 @@ async function uninstallServiceCommand(args: string[]): Promise<number> {
   }
   if (values.user !== undefined)
     throw new UsageError('--user is for uninstall-service --separate-users.');
-  const dataDir = resolveDataDir(values['data-dir']);
+  const dataDir = await dataDirOf(values);
   const removed = await uninstallService(dataDir, runSecretCommand);
   const releasesDir = serviceReleasesDir(dataDir);
   const current = await readCurrent(releasesDir);
@@ -1378,6 +1450,7 @@ async function doctorCommand(args: string[]): Promise<number> {
     args,
     options: {
       'data-dir': { type: 'string' },
+      workspace: { type: 'string' },
       'shared-host-bundle': { type: 'string' },
       'env-file': { type: 'string' },
     },
@@ -1387,7 +1460,7 @@ async function doctorCommand(args: string[]): Promise<number> {
   // key or token there reads as signed in here too.
   if (values['env-file'])
     Object.assign(process.env, await readEnvFile(resolve(values['env-file'])));
-  const { dataDir, store, secrets } = await openState(values['data-dir']);
+  const { dataDir, store, secrets } = await openState(await dataDirOf(values));
   const locator = new PathProviderLocator(() => process.env.PATH, join(dataDir, 'version-probe'));
   try {
     const separateUsers = await separateUsersConfigHere(dataDir);
@@ -1397,7 +1470,10 @@ async function doctorCommand(args: string[]): Promise<number> {
           store,
           systemctl,
           env: process.env,
-          log: createLogger({ level: 'error', write: (line) => process.stderr.write(line) }),
+          log: createLogger({
+            level: 'error',
+            write: (line) => process.stderr.write(line),
+          }),
           now: Date.now,
           codexTemplate: await codexTemplateInstalled(separateUsers.uid),
         })
@@ -1439,7 +1515,11 @@ async function doctorCommand(args: string[]): Promise<number> {
 async function updateCommand(args: string[]): Promise<number> {
   const { values } = parseArgs({
     args,
-    options: { check: { type: 'boolean' }, 'data-dir': { type: 'string' } },
+    options: {
+      check: { type: 'boolean' },
+      'data-dir': { type: 'string' },
+      workspace: { type: 'string' },
+    },
     strict: true,
   });
   const latest = await latestRelease(fetch, releasesRepository(process.env));
@@ -1463,7 +1543,7 @@ async function updateCommand(args: string[]): Promise<number> {
       `This controller runs from ${prefix}, a releases directory install-service set up: it installs the release Switch names itself, once no session is mid-turn. To install another by hand, install it with npm and run install-service again.`
     );
   assertTrustedKeys(TRUSTED_RELEASE_KEYS);
-  const dataDir = resolveDataDir(values['data-dir']);
+  const dataDir = await dataDirOf(values);
   process.stdout.write(`Installing ${latest.version} from ${latest.packageUrl}\n`);
   const { file, sha256 } = await downloadPackage({
     fetch,
@@ -1514,7 +1594,10 @@ export function boxModeFrom(
 ): { box: boolean; rest: string[] } {
   const rest = args.filter((arg) => arg !== '--box');
   try {
-    return { box: resolveControllerBoxMode(rest.length !== args.length, inBox), rest };
+    return {
+      box: resolveControllerBoxMode(rest.length !== args.length, inBox),
+      rest,
+    };
   } catch (error) {
     if (error instanceof BoxModeMismatch) throw new UsageError(error.message);
     throw error;

@@ -20,6 +20,9 @@ export type Identity = {
   enrolledAt: string;
 };
 
+/** The workspace a controller enrolled in, as the server named it then. */
+export type Workspace = { id: string; name: string };
+
 export type CachedAssignment =
   | { kind: 'none' }
   | { kind: 'saved'; assignment: Assignment; etag: string | null }
@@ -119,6 +122,28 @@ export class ControllerStore {
       this.setMeta('name', identity.name);
       this.setMeta('enrolled_at', identity.enrolledAt);
       this.db.prepare("DELETE FROM meta WHERE key = 'revoked_at'").run();
+    });
+  }
+
+  /**
+   * The workspace the identity belongs to. Null for one enrolled before the
+   * server said, or with a server that does not.
+   */
+  workspace(): Workspace | null {
+    const id = this.meta('workspace_id');
+    if (!id) return null;
+    return { id, name: this.meta('workspace_name') ?? id };
+  }
+
+  /** Records the identity's workspace, or forgets an earlier identity's when null. */
+  saveWorkspace(workspace: Workspace | null): void {
+    this.transaction(() => {
+      if (workspace === null) {
+        this.db.prepare("DELETE FROM meta WHERE key IN ('workspace_id', 'workspace_name')").run();
+        return;
+      }
+      this.setMeta('workspace_id', workspace.id);
+      this.setMeta('workspace_name', workspace.name);
     });
   }
 
