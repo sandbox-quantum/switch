@@ -123,5 +123,11 @@
     "browser_sign_in": null,
     "cloud": null,
     "local_sign_in": false
+  },
+  "hermes": {
+    "login_kinds": [],
+    "browser_sign_in": null,
+    "cloud": null,
+    "local_sign_in": false
   }
 }

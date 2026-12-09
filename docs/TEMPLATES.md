@@ -148,7 +148,7 @@ is the name; keep it a plain identifier.
 | `bridge` | The display name of a messaging app set up on the server, or `Switch Console`. | The server checks it exists. |
 | `room` | The name of a room on the server. | The server checks it exists. |
 | `user` | A username on the room's messaging app. | The server looks it up on the app. |
-| `provider` | A coding agent id: `claude`, `codex`, `opencode`, `antigravity` or `cursor`. On a server that turns on its experimental providers (the `additional_agent_providers` flag), also `deepseek-harness`, `pi`, `copilot`, `kiro`, `mistral-vibe`, `goose`, `qwen`, `droid`, `cline` or `junie`; a server without the flag refuses them, naming it. | Read when the agents are created; never in the room document. |
+| `provider` | A coding agent id: `claude`, `codex`, `opencode`, `antigravity` or `cursor`. On a server that turns on its experimental providers (the `additional_agent_providers` flag), also `deepseek-harness`, `pi`, `copilot`, `kiro`, `mistral-vibe`, `goose`, `qwen`, `droid`, `cline`, `junie` or `hermes`; a server without the flag refuses them, naming it. | Read when the agents are created; never in the room document. |
 | `location` | Where an agent runs: `local`, or an SSH host name the Console knows. | Switch Console; never in the room document. |
 | `machine` | One of the deployer's machines on the server, by name or id. | Read when the agents are created; never in the room document. |
 | `directory` | An agent's working directory, on the machine it runs on. | Read when the agents are created; never in the room document. |
@@ -277,7 +277,7 @@ agent:
   instructions:   text
   provider:       claude | codex | opencode | antigravity | cursor | "{param}"
                   # with additional_agent_providers on, also: deepseek-harness | pi | copilot
-                  # | kiro | mistral-vibe | goose | qwen | droid | cline | junie
+                  # | kiro | mistral-vibe | goose | qwen | droid | cline | junie | hermes
   machine:        machine name or id | "{param}"
   location:       local | ssh host | "{param}"
   directory:      path | "{param}"
