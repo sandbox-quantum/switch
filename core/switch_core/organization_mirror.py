@@ -42,7 +42,7 @@ from sqlalchemy import delete, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from switch_core.accounts.service_account import admin_refusal
+from switch_core.accounts.service_account import admin_refusal, removal_refusal
 from switch_core.authz import ORGANIZATION_ADMIN_ROLE
 from switch_core.db.audit import (
     AuditAction,
@@ -265,6 +265,19 @@ async def apply_from_directory(
         return
     assert current is not None
     details = {"source": source}
+    if wanted is None and await _stays(session_factory, organization_id, user_id):
+        # Never removed from where it stays, whatever the directory says
+        # (`service_account.removal_refusal`): the refusal is recorded for an
+        # admin to see, and nothing changes.
+        async with organization_session(session_factory, organization_id) as session:
+            await _conflict(
+                session,
+                organization_id,
+                user_id,
+                {**details, "kind": "service_account_stays"},
+            )
+            await session.commit()
+        return
     warnings: list[str] = []
     if wanted is not None:
         warnings = await _take_away_workspace_access(
@@ -421,6 +434,25 @@ async def _take_away_workspace_access(
             if warning:
                 warnings.append(f"{tenant.name}: {warning}")
     return warnings
+
+
+async def _stays(
+    session_factory: async_sessionmaker[AsyncSession],
+    organization_id: str,
+    user_id: str,
+) -> bool:
+    """Whether `user_id` can't be removed from one of the organization's
+    workspaces they are in (`service_account.removal_refusal`)."""
+    async with session_factory() as session:
+        user = await session.get(User, user_id)
+    if user is None:
+        raise RuntimeError(f"Directory member {user_id} has no user")
+    return any(
+        removal_refusal(user, tenant.id) is not None
+        for tenant in await workspaces_in_organization(
+            session_factory, user_id, organization_id
+        )
+    )
 
 
 def _grants(current: str | None, wanted: str | None) -> bool:

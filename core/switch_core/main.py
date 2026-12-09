@@ -2291,20 +2291,16 @@ async def _seed_agent_registration_bootstrap_key(
 
     Unlike a personal registration key (minted by, and owned by, a single
     gateway user), this key is handed out to bring up the first agents
-    against a fresh deployment before anyone has logged in. Agents it
-    registers are attributed to a dedicated, non-admin account (see
-    ``registration_bootstrap.py``), not to the admin user this key's ApiKey
-    row is filed under — the row lives on the admin so it is listed and
-    revocable from the admin's own API Keys page, but holding the token
-    itself confers no admin authority.
+    against a fresh deployment before anyone has logged in. Its ApiKey row
+    belongs to a dedicated, non-admin account (see
+    ``registration_bootstrap.py``), which the agents it registers belong to
+    too, so holding the token confers no admin authority, and no person's
+    removal or deletion takes the key with it.
 
     Existence and rotation are resolved by the key's own hash and type
-    globally, never by which user the configured admin email currently
-    resolves to: an admin row is looked up here only to own a freshly
-    created key, and can be swapped out (``GATEWAY_ADMIN_EMAIL`` changed to a
-    different account) without this re-inserting a duplicate of a key that
-    already exists under the old one, which would collide on the unique
-    ``key_hash`` and fail the whole boot.
+    globally, never by which user holds the row: a key held by anyone else is
+    moved to that account, rather than this re-inserting a duplicate that
+    would collide on the unique ``key_hash`` and fail the whole boot.
     """
     # This was one unscoped session, and it is the one place in the tree where
     # "unscoped session" and "scoped write" met — the design doc named it as
@@ -2523,8 +2519,8 @@ async def _seed_agent_registration_bootstrap_key(
                 "Agent-registration bootstrap key was revoked; not "
                 "reseeding it from AGENT_REGISTRATION_TOKEN. Set a new, "
                 "never-used value to re-enable deployment-wide bootstrap "
-                "registration, or mint per-user registration keys from the "
-                "gateway's API Keys page instead."
+                "registration, or make per-user registration keys on Switch "
+                "Console's API keys page instead."
             )
         else:
             # No explicit `tenant_id`: the session is bound to the tenant this

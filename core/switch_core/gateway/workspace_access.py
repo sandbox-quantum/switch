@@ -53,7 +53,8 @@ async def revoke_workspace_access(
     removed_services = await broker.remove_connections(session, user_id)
     # The shared registration token's key outlives whoever holds it: deleting
     # it here would revoke the token for good at the next start. It is
-    # revoked by deleting it, on purpose, from the API Keys page.
+    # replaced by changing AGENT_REGISTRATION_TOKEN, or revoked by a
+    # workspace admin deleting it on purpose (`ADMIN_REMOVABLE_KEY_TYPES`).
     keys = [
         key
         for key in await api_key_store.get_by_user(session, user_id)

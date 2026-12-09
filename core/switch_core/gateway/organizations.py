@@ -2405,7 +2405,9 @@ async def _remove_linked_member(
     leaving (`leave_organization`), once the route's own checks have passed.
     The route commits.
 
-    Refuses, 409 said by `owns_agents`, while they own agents in `tenant_ids`,
+    Refuses, 409, a member who stays in one of the organization's workspaces
+    (`_removal_refusal`), before anything is changed. Refuses, 409 said by
+    `owns_agents`, while they own agents in `tenant_ids`,
     unless `delete_owned`. Then `directory_step` says what the directory is
     to do, and may refuse; what they own is deleted at the request; the
     organization's admins (refusing the last, `last_admin`) and their own
@@ -2426,6 +2428,20 @@ async def _remove_linked_member(
     `details`."""
     user_id = member.user_id
     organization_id = organization.id
+    person = await user_store.get(session, user_id)
+    if person is None:
+        raise RuntimeError(f"Organization member {user_id} has no user")
+    refusal = _removal_refusal(
+        person,
+        [
+            tenant.id
+            for tenant in await workspaces_in_organization(
+                session_factory, user_id, organization_id
+            )
+        ],
+    )
+    if refusal is not None:
+        raise HTTPException(status_code=409, detail=refusal)
     await _owned_in_organization(
         session_factory,
         agent_store,
@@ -2461,12 +2477,6 @@ async def _remove_linked_member(
     )
     took_any = deleted is not None and any(deleted.detail().values())
     outcome = _DELETED_STAYS_DELETED if took_any else NOTHING_CHANGED
-    person = await user_store.get(session, user_id)
-    if person is None:
-        raise RuntimeError(f"Organization member {user_id} has no user")
-    refusal = _removal_refusal(person, [tenant.id for tenant in workspaces])
-    if refusal is not None:
-        raise HTTPException(status_code=409, detail=f"{refusal} {outcome}")
     try:
         await step(organization)
     except DirectorySignInRequired as error:

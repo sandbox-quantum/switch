@@ -76,8 +76,9 @@ version of their own to them without also giving them a release of their own.
   administrator.** Removing or deleting the administrator deleted it as a
   side effect, and a key gone since the last start is revoked for good, so
   shared-token registration stopped for good too; suspending them stopped it
-  until they were reinstated. Startup moves an existing key over. A workspace
-  admin can still revoke it from the workspace's API Keys page.
+  until they were reinstated. Startup moves an existing key over, so it no
+  longer shows on the administrator's own API keys page in Switch Console. To
+  revoke it, change `AGENT_REGISTRATION_TOKEN` and restart.
 
 ### [0.33.3] - 2026-12-09
 
