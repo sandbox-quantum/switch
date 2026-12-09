@@ -75,11 +75,42 @@ export function dotenvHasKey(text: string): boolean {
   });
 }
 
+/** The routes DeepSeek Harness signs in to DeepSeek itself with: an API key, or a DeepSeek account. */
+const DEEPSEEK_ROUTES = new Set(['deepseek-official', 'deepseek-account']);
+
+/**
+ * The provider route the user's own layer of the `acp` profile
+ * (`$DSH_HOME/profiles/acp/cordis.patch.yml`) gives the ACP server, and its
+ * model, or null when that layer names none and the shipped `deepseek-official`
+ * route stands. A file the harness would refuse to load is left to the harness,
+ * which then does not start.
+ */
+export async function dshAcpRoute(
+  home: string
+): Promise<{ provider: string; model: string | null } | null> {
+  const text = await optionalFile(join(home, 'profiles', 'acp', 'cordis.patch.yml'));
+  if (text === null) return null;
+  const document = parseDocument(text);
+  if (document.errors.length) return null;
+  const entries: unknown = document.toJS();
+  if (!Array.isArray(entries)) return null;
+  let route: { provider: string; model: string | null } | null = null;
+  for (const entry of entries) {
+    if (!isMapping(entry) || entry.id !== 'acp' || !isMapping(entry.config)) continue;
+    const { provider, model } = entry.config;
+    if (typeof provider === 'string' && provider.trim())
+      route = { provider: provider.trim(), model: typeof model === 'string' ? model : null };
+  }
+  return route;
+}
+
 /**
  * Looks where the harness looks for the key its ACP profile's default route
  * (`deepseek-official`) signs in with, in its own order: the saved
  * credentials, the environment, the project's `.env`, then the harness home's
  * `.env`. The key itself is never read out, and is checked by the first turn.
+ * A profile routed to another provider (Amazon Bedrock, Anthropic, a gateway)
+ * signs in with that provider's own credentials, which this cannot see.
  */
 export async function checkDshSignIn(input: {
   cwd: string;
@@ -99,6 +130,12 @@ export async function checkDshSignIn(input: {
     return readiness(
       'unknown',
       `DeepSeek Harness will not load its saved credentials (${file}) while others can read it. Run chmod 600 on it.`
+    );
+  const route = await dshAcpRoute(home);
+  if (route && !DEEPSEEK_ROUTES.has(route.provider))
+    return readiness(
+      'unknown',
+      `DeepSeek Harness's ACP profile routes to ${route.provider}${route.model ? ` (${route.model})` : ''}, which signs in with its own credentials; Switch cannot check them, so the first turn will.`
     );
   const found = credentials?.apiKey
     ? 'its saved credentials'

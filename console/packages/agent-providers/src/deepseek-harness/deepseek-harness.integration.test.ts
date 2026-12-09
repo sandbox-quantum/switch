@@ -11,19 +11,24 @@ import { afterAll, describe, expect, it } from 'vitest';
 import { acpInitialize } from '../acp/acp-adapter';
 import type { AcpLaunch } from '../acp/hooks';
 import type { ProviderAdapter, ProviderSessionStartInput } from '../adapter';
+import { PROVIDER_ENV_VARS } from '../host/agent-env';
 import { describeConformance, echoMcpServerSpec, EventRecorder } from '../testing/index';
 import { noopLogger, StdioJsonRpcClient } from '../transport/stdio-json-rpc';
 import {
   checkDshSignIn,
   createDeepseekHarnessAdapter,
   deepseekHarnessAcp,
+  dshAcpRoute,
+  dshHome,
   dshLaunch,
 } from './deepseek-harness-acp';
 
-// The harness gets a minimal environment, so the key (and an endpoint or
-// harness home, when the shell names one) is passed through by name.
+// The harness gets a minimal environment, so the provider variables a session
+// host passes on (the DeepSeek key, an endpoint, the harness home, and the
+// credentials of a profile routed elsewhere, such as AWS for Bedrock) are
+// passed through by name.
 const env = Object.fromEntries(
-  ['DEEPSEEK_API_KEY', 'DEEPSEEK_BASE_URL', 'DSH_HOME'].flatMap((name) => {
+  PROVIDER_ENV_VARS.flatMap((name) => {
     const value = process.env[name];
     return value ? [[name, value]] : [];
   })
@@ -37,7 +42,10 @@ async function unavailableReason(): Promise<string | null> {
     cwd: process.cwd(),
     env: { ...env, HOME: process.env.HOME ?? '' },
   });
-  return signIn.status === 'authenticated' ? null : signIn.message;
+  // A profile routed to another provider is `unknown` to the check: its first turn decides.
+  return signIn.status === 'unauthenticated' || signIn.status === 'unconfigured'
+    ? signIn.message
+    : null;
 }
 
 describeConformance('deepseek-harness', {
@@ -258,6 +266,13 @@ describe('deepseek-harness real CLI', () => {
     async (ctx) => {
       const reason = await unavailableReason();
       if (reason) return ctx.skip(reason);
+      const route = await dshAcpRoute(
+        dshHome({ ...env, HOME: process.env.HOME ?? '' }, process.cwd())
+      );
+      if (route && route.provider !== 'deepseek-official')
+        return ctx.skip(
+          `the ACP profile routes to ${route.provider}, whose requests do not pass the DEEPSEEK_BASE_URL proxy this test reads`
+        );
       // A pass-through in front of the harness's endpoint, noting each request's
       // model. The official route reads DEEPSEEK_BASE_URL; so may a custom one.
       const upstream = (env.DEEPSEEK_BASE_URL ?? 'https://api.deepseek.com/anthropic').replace(
