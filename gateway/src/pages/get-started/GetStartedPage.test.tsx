@@ -891,6 +891,33 @@ describe("GetStartedPage", () => {
     );
   });
 
+  it("gives Goose on Switch Cloud an Anthropic or OpenAI key with its model, for the box's gateway", async () => {
+    management.fetchProviders.mockResolvedValue([...SERVER_PROVIDERS, servedProvider("goose", "Goose")]);
+    onboarding.giveMachineLogin.mockResolvedValue("op1");
+    onboarding.loginOutcome.mockResolvedValue({ state: "pending" });
+    device.snapshot = snapshot({ controller: reporting(["goose"]) });
+    renderPage();
+    await screen.findByText(PROVIDER_ASK);
+    fireEvent.click(await screen.findByRole("button", { name: /Goose/, pressed: false }));
+    expect(screen.getByRole("combobox", { name: "Model provider" }).textContent).toContain("Anthropic");
+    expect(screen.queryByLabelText("Endpoint")).toBeNull();
+    fireEvent.change(screen.getByLabelText("API key"), { target: { value: " sk-ant-placeholder " } });
+    const start = screen.getByRole("button", { name: "Start with Goose" });
+    expect((start as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText("Model"), { target: { value: "claude-sonnet-5" } });
+    fireEvent.click(start);
+    await waitFor(() =>
+      expect(onboarding.giveMachineLogin).toHaveBeenCalledWith(
+        expect.objectContaining({ id: "c1" }),
+        "goose",
+        {
+          kind: "model-key",
+          credential: JSON.stringify({ v: 1, provider: "anthropic", key: "sk-ant-placeholder", model: "claude-sonnet-5" }),
+        },
+      ),
+    );
+  });
+
   it("skips to AI providers, from meeting switch-buddy and from picking a provider", async () => {
     // Meet switch-buddy, where it runs on a device of the person's own.
     device.snapshot = snapshot({ available: false, machine: null, controller: null });
