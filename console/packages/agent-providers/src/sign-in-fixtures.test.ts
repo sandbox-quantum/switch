@@ -40,7 +40,7 @@ import { junieReadiness, junieSessionReport, parseJunieTaskReply } from './junie
 import { kiroKeyTestReadiness, parseKiroWhoami } from './kiro/kiro-acp';
 import { parseVibeAuthStatus } from './mistral-vibe/mistral-vibe-acp';
 import { parsePiAuthCheck, parsePiModelList, piAuthReadiness } from './pi/sign-in';
-import { parseQwenSessionNew } from './qwen/qwen-acp';
+import { parseQwenSessionNew, QWEN_OAUTH_ENDED, QWEN_SIGN_IN } from './qwen/qwen-acp';
 import type { ProviderReadiness } from './readiness';
 import { JsonRpcError } from './transport/stdio-json-rpc';
 
@@ -245,10 +245,16 @@ describe('Goose 1.62.0', () => {
 });
 
 describe('Qwen Code 0.29.7', () => {
-  it('reads an empty session refused for want of a sign-in, and one made with a key', () => {
+  it('reads an empty session refused for want of a sign-in or with Qwen OAuth, and one made with a key', () => {
     const refused = message('qwen/0.29.7/session-new-signed-out.jsonl', 2).error!;
     expect(parseQwenSessionNew(new JsonRpcError(refused.code, refused.message))).toMatchObject({
       status: 'unauthenticated',
+      message: QWEN_SIGN_IN,
+    });
+    const oauth = message('qwen/0.29.7/session-new-qwen-oauth.jsonl', 2).error!;
+    expect(parseQwenSessionNew(new JsonRpcError(oauth.code, oauth.message))).toMatchObject({
+      status: 'unauthenticated',
+      message: QWEN_OAUTH_ENDED,
     });
     expect(
       parseQwenSessionNew(message('qwen/0.29.7/session-new-openai-key.jsonl', 2).result as never)

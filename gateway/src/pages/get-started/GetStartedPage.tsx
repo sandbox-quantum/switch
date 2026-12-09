@@ -1459,7 +1459,7 @@ function LoginForm({
                 ? `Sign in with your ${account} account`
                 : vertex
                 ? `${name} signs in to Google Vertex AI. Pick the JSON key of a service account that can use only Vertex AI (roles/aiplatform.user), or the sign-in \`gcloud auth application-default login\` writes.`
-                : loginHint(provider, name, shown.value, "key")
+                : loginHint(provider, name, shown.value, "key", modelKey?.baseUrl === true)
             }
           />
         </p>

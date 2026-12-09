@@ -264,7 +264,7 @@ export function GiveMachineLogin({
             <OpenCodeKeySteps />
           ) : (
             <p className="text-xs text-foreground-muted">
-              {loginHint(provider, name, kind, vertexSource)}
+              {loginHint(provider, name, kind, vertexSource, modelKey?.baseUrl === true)}
             </p>
           )}
           {kind === 'model-key' && modelKey && modelLogin && (

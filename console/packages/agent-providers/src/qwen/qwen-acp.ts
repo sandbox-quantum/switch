@@ -2,13 +2,22 @@ import { acpInitialize, createAcpAdapter, type AcpAdapter } from '../acp/acp-ada
 import type { AcpAdapterOptions, AcpProviderHooks, AcpSessionContext } from '../acp/hooks';
 import type { AcpPermissionRequest, AcpSessionResult, AcpToolCall } from '../acp/protocol';
 import type { UserInputQuestion } from '../events';
-import { readiness, signInWith, type ProviderReadiness, type SignInCheckInput } from '../readiness';
+import { readiness, type ProviderReadiness, type SignInCheckInput } from '../readiness';
 import { JsonRpcError, noopLogger, StdioJsonRpcClient } from '../transport/stdio-json-rpc';
 
 // Running `qwen` in a terminal opens its "Connect a Provider" dialog when no
 // provider is set up; `/auth` inside it changes one that is. Qwen Code 0.26
 // has no sign-in subcommand (`qwen auth` was removed).
 const QWEN_LOGIN = 'qwen';
+/**
+ * What to do about a Qwen Code with no provider it can use: a model provider
+ * key of one's own. Never Qwen OAuth, whose free tier ended on 2026-04-15.
+ */
+export const QWEN_SIGN_IN =
+  'Give Qwen Code a model provider key (OpenAI-compatible or Anthropic), or run qwen on this device and connect a provider with an API key.';
+/** Said in place of Qwen's own advice when it is set up for Qwen OAuth, which says to sign in again there. */
+export const QWEN_OAUTH_ENDED = `Qwen Code is set up for Qwen OAuth, whose free tier ended on 2026-04-15. ${QWEN_SIGN_IN}`;
+const QWEN_OAUTH = /qwen[- ]?oauth/i;
 const UNVERIFIED = 'Could not verify authentication. Check provider setup and try again.';
 /** Qwen's answer to `session/new` when no provider is set up or its credentials fail. */
 const AUTH_REQUIRED = /^Authentication required\b/i;
@@ -25,9 +34,10 @@ export function parseQwenSessionNew(answer: AcpSessionResult | Error): ProviderR
     if (!(answer instanceof JsonRpcError) || !AUTH_REQUIRED.test(answer.message))
       return readiness('unknown', UNVERIFIED);
     const reason = answer.message.match(/Authentication failed: (.+)$/i)?.[1]?.trim();
+    if (reason && QWEN_OAUTH.test(reason)) return readiness('unauthenticated', QWEN_OAUTH_ENDED);
     return readiness(
       'unauthenticated',
-      reason ? `${signInWith(QWEN_LOGIN)} Qwen Code said: ${reason}` : signInWith(QWEN_LOGIN)
+      reason ? `${QWEN_SIGN_IN} Qwen Code said: ${reason}` : QWEN_SIGN_IN
     );
   }
   if (typeof answer?.sessionId !== 'string' || !answer.sessionId)

@@ -212,6 +212,19 @@ describe('loginHint', () => {
     );
     expect(loginHint('antigravity', 'Antigravity', 'auth-json', 'key')).toContain('acp_token.json');
   });
+
+  it("tells Qwen Code's key form Qwen OAuth has ended, and where Qwen models are when it takes an endpoint", () => {
+    const onBox = loginHint('qwen', 'Qwen Code', 'model-key', 'key', false);
+    expect(onBox).toContain('Qwen OAuth cannot be used: its free tier has ended.');
+    expect(onBox).not.toContain('dashscope');
+    const withEndpoint = loginHint('qwen', 'Qwen Code', 'model-key', 'key', true);
+    expect(withEndpoint).toContain('Alibaba Cloud Model Studio or QwenCloud');
+    expect(withEndpoint).toContain('https://dashscope-intl.aliyuncs.com/compatible-mode/v1');
+    // Only Qwen names services of its own.
+    expect(loginHint('goose', 'Goose', 'model-key', 'key', true)).toBe(
+      loginHint('goose', 'Goose', 'model-key', 'key', false)
+    );
+  });
 });
 
 describe('offCloudTag', () => {

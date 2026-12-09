@@ -166,6 +166,16 @@ const API_KEY_HINTS: Record<string, string> = {
 const MODEL_KEY_HINTS: Record<string, string> = {
   pi: 'Pi signs in to the model provider you pick with that provider’s own API key, billed by them. Claude Free, Pro and Max subscriptions cannot be used.',
   goose: 'Goose runs on the model provider and model you pick, with that provider’s own API key.',
+  qwen: 'Qwen Code runs on the model provider you pick, with that provider’s own API key. Qwen OAuth cannot be used: its free tier has ended.',
+};
+
+/**
+ * Said after a provider's model provider key hint where the form takes an
+ * endpoint (`ModelKeySupport.baseUrl`), for the services its own models are
+ * on. Qwen's are on OpenAI-compatible endpoints (Qwen Code's own list).
+ */
+const MODEL_KEY_ENDPOINT_HINTS: Record<string, string> = {
+  qwen: 'For Qwen models, pick OpenAI and give an Alibaba Cloud Model Studio or QwenCloud key with that service’s endpoint, such as https://dashscope-intl.aliyuncs.com/compatible-mode/v1 or https://maas.qwencloudapi.com/compatible-mode/v1.',
 };
 
 /**
@@ -300,12 +310,17 @@ export function browserSignInOffer(
   return machineCan ? { kind, note: null } : { kind: null, note: BROWSER_SIGN_IN_UPDATE_NOTE };
 }
 
-/** What to give for a login of `kind`, for the provider called `name`. */
+/**
+ * What to give for a login of `kind`, for the provider called `name`. A model
+ * provider key says where the provider's own models are when the form takes
+ * an endpoint for it (`endpoint`, `ModelKeySupport.baseUrl`).
+ */
 export function loginHint(
   provider: string,
   name: string,
   kind: LoginKind,
-  vertexFrom: 'key' | 'this-computer'
+  vertexFrom: 'key' | 'this-computer',
+  endpoint = false
 ): string {
   if (kind === 'vertex')
     return vertexFrom === 'key'
@@ -322,11 +337,13 @@ export function loginHint(
     return SIGN_IN_FILES[provider] ?? `Pick the sign-in file ${name} writes when you sign in.`;
   if (kind === 'this-computer')
     return `The ${name} sign-in on this computer is sent, sealed for the machine.`;
-  if (kind === 'model-key')
-    return (
+  if (kind === 'model-key') {
+    const hint =
       MODEL_KEY_HINTS[provider] ??
-      `${name} runs on the model provider you pick, with that provider’s own API key.`
-    );
+      `${name} runs on the model provider you pick, with that provider’s own API key.`;
+    const where = endpoint ? MODEL_KEY_ENDPOINT_HINTS[provider] : undefined;
+    return where ? `${hint} ${where}` : hint;
+  }
   if (API_KEY_HINTS[provider]) return API_KEY_HINTS[provider];
   if (provider === 'opencode')
     return 'Paste an OpenCode Go API key, made in your OpenCode account at opencode.ai. OpenCode then uses your OpenCode Go subscription.';

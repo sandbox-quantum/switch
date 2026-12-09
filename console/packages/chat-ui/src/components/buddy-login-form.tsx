@@ -231,7 +231,9 @@ export function BuddyLoginForm({
           {browser ? (
             `Sign in with your ${account} account`
           ) : (
-            <WithCode text={loginHint(provider, name, value, vertexSource)} />
+            <WithCode
+              text={loginHint(provider, name, value, vertexSource, modelKey?.baseUrl === true)}
+            />
           )}
         </p>
       )}
