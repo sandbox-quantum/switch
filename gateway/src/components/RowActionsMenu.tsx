@@ -119,7 +119,7 @@ export default function RowActionsMenu({
                 sx={{ my: 0 }}
                 slotProps={{
                   primary: { variant: "body2" },
-                  secondary: { variant: "caption", color: "text.secondary", sx: { display: "block", mt: 0.25 } },
+                  secondary: { variant: "caption", sx: { display: "block", mt: 0.25 } },
                 }}
               />
             </MenuItem>

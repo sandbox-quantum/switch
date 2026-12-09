@@ -549,10 +549,7 @@ function RoomPackages({
                 }),
               }}
             >
-              <Typography
-                variant="body2"
-                color={p.can_read ? undefined : "text.secondary"}
-              >
+              <Typography variant="body2" sx={{ color: p.can_read ? undefined : "text.secondary" }}>
                 {p.name || p.description}
               </Typography>
               {!p.can_read && <LockedMark />}

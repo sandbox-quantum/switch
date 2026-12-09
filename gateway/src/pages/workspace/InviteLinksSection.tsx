@@ -340,7 +340,7 @@ function ResentDialog({ created, onClose }: { created: CreatedInvitation; onClos
               </Typography>
               <Typography
                 variant="body2"
-                color={created.email_delivery === "failed" ? "error" : "text.secondary"}
+                sx={{ color: created.email_delivery === "failed" ? "error.main" : "text.secondary" }}
               >
                 {created.email_delivery === "failed"
                   ? "The email couldn't be sent. Send them their link yourself; it's only shown here once."

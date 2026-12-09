@@ -218,7 +218,7 @@ function MemberList<T extends Member>({
               }}
             >
               {leading?.(member)}
-              <Typography variant="body2" color={member.can_read ? undefined : "text.secondary"}>
+              <Typography variant="body2" sx={{ color: member.can_read ? undefined : "text.secondary" }}>
                 {member.name || "(unnamed)"}
               </Typography>
               {!member.can_read && <LockedMark />}

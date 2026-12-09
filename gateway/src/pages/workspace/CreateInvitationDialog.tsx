@@ -769,7 +769,7 @@ function EmailOutcomes({ outcomes }: { outcomes: EmailOutcome[] }) {
           <Typography variant="body2" sx={{ color: "text.secondary" }}>
             {linkSummary(passOn[0].created, passOn.length > 1)}
           </Typography>
-          <Typography variant="body2" color={failedToSend ? "error" : "text.secondary"}>
+          <Typography variant="body2" sx={{ color: failedToSend ? "error.main" : "text.secondary" }}>
             {failedToSend
               ? passOn.length > 1
                 ? "Some emails couldn't be sent. Send each person their link yourself; they're only shown here once."

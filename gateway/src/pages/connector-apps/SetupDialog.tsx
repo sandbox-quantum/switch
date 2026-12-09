@@ -404,10 +404,7 @@ export default function SetupDialog({
                     state="todo"
                     tag={null}
                   >
-                    <Typography
-                      variant="body2"
-                      color={instruction.title ? "text.secondary" : "text.primary"}
-                    >
+                    <Typography variant="body2" sx={{ color: instruction.title ? "text.secondary" : "text.primary" }}>
                       {instruction.text}
                     </Typography>
                     {instruction.link && (
