@@ -24,6 +24,8 @@ from switch_core.bridges.collaboration.adapter import (
     PrivateNoticeRefused,
     TurnActivity,
 )
+from switch_core.bridges.collaboration.agent_marks import agent_marker
+from switch_core.bridges.collaboration.inbound_files import FileTooLarge
 from switch_core.bridges.collaboration.install import (
     WebhookAuthenticityError,
     WebhookPayloadError,
@@ -35,6 +37,10 @@ from switch_core.bridges.collaboration.models import (
     ChannelCreationUnsupported,
     InboundCommand,
     InboundMessage,
+    InboundMessageDeleted,
+    InboundMessageEdited,
+    InboundReaction,
+    PendingFile,
 )
 from switch_core.bridges.collaboration.platforms import PLATFORMS
 from switch_core.bridges.collaboration.whatsapp.adapter import (
@@ -71,6 +77,7 @@ PROOF = hmac.new(
     CONFIG["app_secret"].encode(), CONFIG["access_token"].encode(), hashlib.sha256
 ).hexdigest()
 API = f"/{GRAPH_API_VERSION}"
+HELPER = f"{agent_marker('helper')} *helper (AI agent)*"
 
 Handler = Callable[[httpx.Request], httpx.Response]
 
@@ -789,28 +796,9 @@ class TestInboundMessages:
         )
         assert heard.messages[0].root_id == "wamid.out7"
 
-    async def test_a_photo_is_downloaded_in_two_steps(
+    async def test_a_photo_is_handed_over_to_download_once_admitted(
         self, adapter: WhatsAppAdapter, heard: Heard, graph: FakeGraph
     ) -> None:
-        graph.on(
-            "GET",
-            f"{API}/media-1",
-            lambda r: httpx.Response(
-                200,
-                json={
-                    "url": "https://lookaside.fbsbx.com/whatsapp_business/attachments/?mid=1",
-                    "mime_type": "image/jpeg",
-                    "file_size": 4,
-                    "id": "media-1",
-                },
-            ),
-        )
-        graph.on(
-            "GET",
-            "/whatsapp_business/attachments/",
-            lambda r: httpx.Response(200, content=b"\xff\xd8\xff\xe0"),
-        )
-
         await deliver(
             adapter,
             inbound(
@@ -829,10 +817,49 @@ class TestInboundMessages:
 
         (message,) = heard.messages
         assert message.content == "the *receipt*"
-        (attachment,) = message.attachments
+        assert message.attachments == []
+        (pending,) = message.pending_files
+        assert pending.source == "media-1"
+        assert pending.mimetype == "image/jpeg"
+        assert pending.size is None
+        assert pending.filename.startswith("image_media-1")
+        # Nothing is fetched until the bridge admits the message.
+        assert graph.requests == []
+
+    async def test_a_file_is_downloaded_in_two_steps_with_the_token_kept_to_meta(
+        self, adapter: WhatsAppAdapter, graph: FakeGraph
+    ) -> None:
+        graph.on(
+            "GET",
+            f"{API}/media-1",
+            lambda r: httpx.Response(
+                200,
+                json={
+                    "url": "https://lookaside.fbsbx.com/whatsapp_business/attachments/?mid=1",
+                    "mime_type": "image/jpeg",
+                    "file_size": "4",
+                    "id": "media-1",
+                },
+            ),
+        )
+        graph.on(
+            "GET",
+            "/whatsapp_business/attachments/",
+            lambda r: httpx.Response(200, content=b"\xff\xd8\xff\xe0"),
+        )
+
+        attachment = await adapter.download_inbound_file(
+            PendingFile(
+                filename="image_media-1.jpg",
+                mimetype="image/jpeg",
+                size=None,
+                source="media-1",
+            )
+        )
+
         assert attachment.data == b"\xff\xd8\xff\xe0"
         assert attachment.mimetype == "image/jpeg"
-        assert attachment.filename.startswith("image_media-1")
+        assert attachment.filename == "image_media-1.jpg"
         download = next(
             r for r in graph.requests if r.url.host == "lookaside.fbsbx.com"
         )
@@ -842,8 +869,8 @@ class TestInboundMessages:
         assert graph_calls
         assert all(r.url.params["appsecret_proof"] == PROOF for r in graph_calls)
 
-    async def test_an_oversized_file_is_disclosed_and_not_downloaded(
-        self, adapter: WhatsAppAdapter, heard: Heard, graph: FakeGraph
+    async def test_a_file_graph_says_is_oversized_is_not_downloaded(
+        self, adapter: WhatsAppAdapter, graph: FakeGraph
     ) -> None:
         adapter.set_max_attachment_bytes(1000)
         graph.on(
@@ -855,32 +882,61 @@ class TestInboundMessages:
             ),
         )
 
-        await deliver(
-            adapter,
-            inbound(
-                {
-                    "id": "wamid.in4",
-                    "type": "document",
-                    "document": {
-                        "filename": "report.pdf",
-                        "mime_type": "application/pdf",
-                        "id": "media-2",
-                    },
-                }
+        with pytest.raises(FileTooLarge):
+            await adapter.download_inbound_file(
+                PendingFile(
+                    filename="report.pdf",
+                    mimetype="application/pdf",
+                    size=None,
+                    source="media-2",
+                )
+            )
+        assert all(r.url.host != "lookaside.fbsbx.com" for r in graph.requests)
+
+    async def test_a_download_that_runs_past_the_limit_is_stopped(
+        self, adapter: WhatsAppAdapter, graph: FakeGraph
+    ) -> None:
+        adapter.set_max_attachment_bytes(3)
+        graph.on(
+            "GET",
+            f"{API}/media-4",
+            lambda r: httpx.Response(
+                200, json={"url": "https://lookaside.fbsbx.com/y"}
+            ),
+        )
+        graph.on("GET", "/y", lambda r: httpx.Response(200, content=b"12345"))
+
+        with pytest.raises(FileTooLarge):
+            await adapter.download_inbound_file(
+                PendingFile(
+                    filename="f.bin",
+                    mimetype="application/octet-stream",
+                    size=None,
+                    source="media-4",
+                )
+            )
+
+    async def test_the_token_is_never_sent_to_a_host_that_is_not_metas(
+        self, adapter: WhatsAppAdapter, graph: FakeGraph
+    ) -> None:
+        graph.on(
+            "GET",
+            f"{API}/media-5",
+            lambda r: httpx.Response(
+                200, json={"url": "https://media.example.com/file.jpg"}
             ),
         )
 
-        (message,) = heard.messages
-        assert message.attachments == []
-        (failure,) = message.attachment_failures
-        assert failure.filename == "report.pdf"
-        assert (
-            failure.reason == "it is larger than 1000 bytes, the size limit for files"
-        )
-        assert all(r.url.host != "lookaside.fbsbx.com" for r in graph.requests)
+        with pytest.raises(ValueError, match="not Meta's media host"):
+            await adapter.download_inbound_file(
+                PendingFile(
+                    filename="f.jpg", mimetype="image/jpeg", size=None, source="media-5"
+                )
+            )
+        assert all(r.url.host != "media.example.com" for r in graph.requests)
 
-    async def test_a_file_that_cannot_be_downloaded_is_disclosed(
-        self, adapter: WhatsAppAdapter, heard: Heard, graph: FakeGraph
+    async def test_a_file_whatsapp_will_not_describe_fails_the_download(
+        self, adapter: WhatsAppAdapter, graph: FakeGraph
     ) -> None:
         graph.on(
             "GET",
@@ -888,19 +944,34 @@ class TestInboundMessages:
             lambda r: graph_refusal(400, 131052, "Media download error"),
         )
 
+        with pytest.raises(WhatsAppGraphError):
+            await adapter.download_inbound_file(
+                PendingFile(
+                    filename="audio_media-3.ogg",
+                    mimetype="audio/ogg",
+                    size=None,
+                    source="media-3",
+                )
+            )
+
+    async def test_a_file_with_no_media_id_is_disclosed(
+        self, adapter: WhatsAppAdapter, heard: Heard
+    ) -> None:
         await deliver(
             adapter,
             inbound(
                 {
                     "id": "wamid.in5",
-                    "type": "audio",
-                    "audio": {"mime_type": "audio/ogg", "id": "media-3", "voice": True},
+                    "type": "document",
+                    "document": {"filename": "notes.txt", "mime_type": "text/plain"},
                 }
             ),
         )
 
-        (failure,) = heard.messages[0].attachment_failures
-        assert failure.reason == "Switch couldn't download it from WhatsApp"
+        (message,) = heard.messages
+        assert message.pending_files == []
+        (failure,) = message.attachment_failures
+        assert failure.filename == "notes.txt"
 
     async def test_a_location_is_described_rather_than_dropped(
         self, adapter: WhatsAppAdapter, heard: Heard
@@ -1144,9 +1215,15 @@ class TestInboundMessages:
         )
         assert heard.messages == []
 
-    async def test_a_reaction_is_not_relayed_as_a_message(
+    async def test_a_reaction_is_counted_not_relayed_as_a_message(
         self, adapter: WhatsAppAdapter, heard: Heard
     ) -> None:
+        reactions: list[InboundReaction] = []
+
+        async def count(reaction: InboundReaction) -> None:
+            reactions.append(reaction)
+
+        adapter.set_reaction_handler(count)
         await deliver(
             adapter,
             inbound(
@@ -1157,7 +1234,114 @@ class TestInboundMessages:
                 }
             ),
         )
+        # Taken off: WhatsApp does not say which reaction it was.
+        await deliver(
+            adapter,
+            inbound(
+                {
+                    "id": "wamid.r2",
+                    "type": "reaction",
+                    "reaction": {"message_id": "wamid.out1", "emoji": ""},
+                }
+            ),
+        )
+
         assert heard.messages == []
+        assert reactions == [
+            InboundReaction(
+                channel_id=PERSON_ID,
+                message_ref="wamid.out1",
+                sender_id=PERSON_ID,
+                reaction="👍",
+                custom=False,
+                added=True,
+            )
+        ]
+
+    async def test_an_edit_and_a_deletion_follow_into_the_room(
+        self, adapter: WhatsAppAdapter, heard: Heard
+    ) -> None:
+        edited: list[InboundMessageEdited] = []
+        deleted: list[InboundMessageDeleted] = []
+
+        async def on_edited(event: InboundMessageEdited) -> None:
+            edited.append(event)
+
+        async def on_deleted(event: InboundMessageDeleted) -> None:
+            deleted.append(event)
+
+        async def ignore(_: Any) -> None:
+            return None
+
+        adapter.set_takeback_handlers(
+            on_message_deleted=on_deleted,
+            on_message_edited=on_edited,
+            on_channel_removed=ignore,
+        )
+        await deliver(
+            adapter,
+            inbound(
+                {
+                    "id": "wamid.e1",
+                    "type": "edit",
+                    "edit": {
+                        "original_message_id": "wamid.in1",
+                        "message": {"type": "text", "text": {"body": "*fixed* typo"}},
+                    },
+                }
+            ),
+        )
+        await deliver(
+            adapter,
+            inbound(
+                {
+                    "id": "wamid.d1",
+                    "type": "revoke",
+                    "revoke": {"original_message_id": "wamid.in2"},
+                }
+            ),
+        )
+
+        assert heard.messages == []
+        assert edited == [
+            InboundMessageEdited(
+                channel_id=PERSON_ID, message_ref="wamid.in1", content="*fixed* typo"
+            )
+        ]
+        assert deleted == [
+            InboundMessageDeleted(channel_id=PERSON_ID, message_ref="wamid.in2")
+        ]
+
+    async def test_a_quote_of_the_business_numbers_message_is_a_reply_to_the_app(
+        self, adapter: WhatsAppAdapter, heard: Heard
+    ) -> None:
+        await deliver(
+            adapter,
+            text(
+                "wamid.in11",
+                "and the other one?",
+                context={"from": BUSINESS_NUMBER, "id": "wamid.out3"},
+            ),
+        )
+        await deliver(
+            adapter,
+            text(
+                "wamid.in12",
+                "this, again",
+                context={"from": PERSON, "id": "wamid.in11"},
+            ),
+        )
+
+        assert [m.replies_to_app for m in heard.messages] == [True, False]
+
+    @pytest.mark.parametrize("body", ["!!! urgent", "! look at this", "!1st"])
+    async def test_a_bang_that_starts_no_command_name_is_a_message(
+        self, adapter: WhatsAppAdapter, heard: Heard, body: str
+    ) -> None:
+        await deliver(adapter, text("wamid.in13", body))
+
+        assert heard.commands == []
+        assert [m.content for m in heard.messages] == [body]
 
     async def test_another_numbers_event_is_ignored(
         self, adapter: WhatsAppAdapter, heard: Heard
@@ -1191,7 +1375,7 @@ class TestOutboundMessages:
             "to": PERSON,
             "type": "text",
             "text": {
-                "body": "*helper (AI agent)*: Done: *3* files",
+                "body": f"{HELPER}: Done: *3* files",
                 "preview_url": False,
             },
         }
@@ -1307,7 +1491,7 @@ class TestOutboundFiles:
         assert b"\x89PNG" in upload.content
         assert json.loads(send.content)["image"] == {
             "id": "uploaded-1",
-            "caption": "*helper (AI agent)*: the *chart*",
+            "caption": f"{HELPER}: the *chart*",
         }
         assert ref == "wamid.out1"
 
@@ -1320,7 +1504,7 @@ class TestOutboundFiles:
         )
         assert graph.sends()[0]["document"] == {
             "id": "uploaded-1",
-            "caption": "*helper (AI agent)*",
+            "caption": HELPER,
             "filename": "notes.txt",
         }
 
@@ -1332,7 +1516,7 @@ class TestOutboundFiles:
             PERSON, "helper", "memo.mp3", "audio/mpeg", b"ID3", "listen"
         )
         caption, audio = graph.sends()
-        assert caption["text"]["body"] == "*helper (AI agent)*: listen"
+        assert caption["text"]["body"] == f"{HELPER}: listen"
         assert audio["audio"] == {"id": "uploaded-1"}
         assert ref == "wamid.out1"
 
@@ -1435,9 +1619,10 @@ class TestWorkingState:
     async def test_a_turn_reference_is_never_reacted_to(
         self, adapter: WhatsAppAdapter, graph: FakeGraph
     ) -> None:
-        await adapter.mark_activity(
-            PERSON, "turn:t-1", agent_name="helper", mark="working", on=True
-        )
+        with pytest.raises(ActivityMarkRefused):
+            await adapter.mark_activity(
+                PERSON, "turn:t-1", agent_name="helper", mark="working", on=True
+            )
         assert graph.requests == []
 
     async def test_a_turn_is_not_posted_as_a_message(
@@ -1467,7 +1652,7 @@ class TestWorkingState:
         )
         assert ref == "wamid.out1"
         body = graph.sends()[0]["text"]["body"]
-        assert body.startswith("*helper (AI agent)*")
+        assert body.startswith(HELPER)
         assert "Agent went offline" in body
 
     async def test_an_offline_host_is_not_announced_as_working(
@@ -1549,8 +1734,7 @@ class TestEveryChatIsTheLobby:
         (sent,) = graph.sends()
         assert sent["recipient"] == PERSON_ID
         assert sent["context"] == {"message_id": "wamid.in1"}
-        assert sent["text"]["body"].startswith("*Switch")
-        assert sent["text"]["body"].endswith(": Your message was *blocked*.")
+        assert sent["text"]["body"] == "Your message was *blocked*."
 
     async def test_a_private_notice_outside_the_window_is_refused(
         self, adapter: WhatsAppAdapter, graph: FakeGraph
@@ -1626,3 +1810,36 @@ class TestEveryChatIsTheLobby:
         assert refusal is not None and "switch-buddy" in refusal
         with pytest.raises(ChannelNotBindable, match="cannot be linked"):
             await adapter.require_bindable_channel(PERSON_ID)
+
+
+class TestAgentsAreToldApart:
+    async def test_every_agent_has_a_mark_its_display_name_cannot_choose(
+        self, adapter: WhatsAppAdapter, graph: FakeGraph
+    ) -> None:
+        await adapter.send_message(PERSON_ID, "helper", "one")
+        await adapter.send_message(PERSON_ID, "reviewer", "two")
+
+        first, second = (b["text"]["body"] for b in graph.sends())
+        assert first.startswith(agent_marker("helper") + " *")
+        assert second.startswith(agent_marker("reviewer") + " *")
+
+    async def test_a_star_in_a_name_cannot_end_its_bold(
+        self, adapter: WhatsAppAdapter, graph: FakeGraph
+    ) -> None:
+        await adapter.send_message(PERSON_ID, "*boss*", "hi")
+
+        (sent,) = graph.sends()
+        body = sent["text"]["body"]
+        label = body.removeprefix(agent_marker("*boss*") + " ").split(": ", 1)[0]
+        assert label.startswith("*") and label.endswith("*")
+        assert "*" not in label[1:-1]
+
+    def test_a_room_wide_word_is_defused_in_prose_but_not_in_code_or_links(
+        self, adapter: WhatsAppAdapter
+    ) -> None:
+        defused = adapter.defuse_mass_mentions(
+            "hey @here, run `notify @here` and see https://x.example/@here/sdk"
+        )
+        assert "hey @here" not in defused
+        assert "`notify @here`" in defused
+        assert "https://x.example/@here/sdk" in defused

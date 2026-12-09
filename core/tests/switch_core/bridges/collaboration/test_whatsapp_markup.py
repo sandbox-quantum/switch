@@ -144,6 +144,13 @@ class TestChunking:
         assert all(len(c) <= MAX_MESSAGE for c in chunks)
         assert "".join(chunks) == run
 
+    def test_a_hard_cut_never_splits_a_fence(self) -> None:
+        body = "y" * (MAX_MESSAGE - 6) + "```" + "z" * 50 + "```"
+        chunks = chunk_message(body)
+        assert all(len(c) <= MAX_MESSAGE for c in chunks)
+        assert not chunks[0].endswith("`") or chunks[0].endswith("```")
+        assert all(c.count("`") % 3 == 0 for c in chunks)
+
     def test_a_code_block_cut_in_two_is_closed_and_reopened(self) -> None:
         code = "\n".join(f"    line {i}" for i in range(600))
         chunks = chunk_message(f"```{code}```")

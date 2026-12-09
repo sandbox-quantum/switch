@@ -8,6 +8,7 @@ import mimetypes
 import re
 from collections.abc import Awaitable, Callable, Mapping
 from typing import Any, ClassVar, NamedTuple
+from urllib.parse import urlsplit
 
 import httpx
 from pydantic import Field, ValidationInfo, field_validator
@@ -24,6 +25,8 @@ from switch_core.bridges.collaboration.adapter import (
     RichContentFailed,
     TurnActivity,
 )
+from switch_core.bridges.collaboration.agent_marks import agent_marker
+from switch_core.bridges.collaboration.inbound_files import too_large
 from switch_core.bridges.collaboration.install import (
     InboundWebhook,
     WebhookAuthenticityError,
@@ -46,6 +49,7 @@ from switch_core.bridges.collaboration.models import (
     InboundMessage,
     InboundUserJoin,
     KnownUserLabel,
+    PendingFile,
     PrivateNoticeDelivery,
 )
 from switch_core.bridges.collaboration.session.renderers import Markup
@@ -58,7 +62,6 @@ from switch_core.bridges.collaboration.whatsapp.chunking import (
 from switch_core.bridges.collaboration.whatsapp.client import (
     REENGAGEMENT_REQUIRED,
     TOKEN_INVALID,
-    MediaTooLarge,
     WhatsAppGraphClient,
     WhatsAppGraphError,
 )
@@ -67,6 +70,10 @@ from switch_core.bridges.collaboration.whatsapp.formatting import (
     to_whatsapp,
 )
 from switch_core.outbound import OutboundPolicy
+from switch_core.room_wide_mention import (
+    CODE_AND_URLS,
+    defuse_mass_mention_words_in_prose,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -102,6 +109,17 @@ _TURN_REF_PREFIX = "turn:"
 
 # A business-scoped user id: the country code, a dot, then letters or digits.
 _USER_ID = re.compile(r"[A-Z]{2}\.\w+")
+
+# A command: `!`, a name starting with a letter, and its arguments. Anything
+# else that starts with `!` (`!!!`, `! look`) is an ordinary message.
+_COMMAND = re.compile(r"^!([A-Za-z][\w-]*)(?:\s+(.*))?$", re.DOTALL)
+
+# Stands in for a star in an agent's name, which would end its bold early.
+_ASTERISK_OPERATOR = "\u2217"
+
+# Where Graph's media URLs point. The access token goes with a download, so it
+# is sent nowhere else.
+_MEDIA_HOST_DOMAIN = "fbsbx.com"
 
 
 def _media_kind(mimetype: str) -> tuple[str, int]:
@@ -635,7 +653,13 @@ class WhatsAppAdapter(PlatformAdapter):
             return
         sender = str(sender_id)
         if kind == "reaction":
-            logger.debug("Not relaying WhatsApp reaction %s", wamid)
+            await self._report_reaction(sender, message)
+            return
+        if kind == "edit":
+            await self._report_edit(sender, message)
+            return
+        if kind == "revoke":
+            await self._report_revoke(sender, message)
             return
 
         profile = _profile(contacts, sender)
@@ -644,10 +668,11 @@ class WhatsAppAdapter(PlatformAdapter):
         if kind == "request_welcome":
             await self._welcome(sender, sender_name, profile_name)
             return
-        root_id = (message.get("context") or {}).get("id")
+        context = message.get("context") or {}
+        root_id = context.get("id")
         text = self._text_of(message, kind)
 
-        if kind == "text" and text.strip().startswith("!"):
+        if kind == "text":
             parsed = _parse_command(text.strip())
             if parsed is not None and self._on_command is not None:
                 name, args = parsed
@@ -673,7 +698,7 @@ class WhatsAppAdapter(PlatformAdapter):
                 wamid,
             )
             return
-        attachments, failures = await self._fetch_attachments(message, kind)
+        pending, failures = _pending_files(message, kind)
         await self._on_message(
             InboundMessage(
                 channel_id=sender,
@@ -684,8 +709,10 @@ class WhatsAppAdapter(PlatformAdapter):
                 message_ref=str(wamid),
                 root_id=str(root_id) if root_id else None,
                 channel_name=profile_name,
-                attachments=attachments,
+                pending_files=pending,
                 attachment_failures=failures,
+                replies_to_app=bool(business_number)
+                and _digits(str(context.get("from", ""))) == business_number,
             )
         )
 
@@ -770,46 +797,81 @@ class WhatsAppAdapter(PlatformAdapter):
         )
         return f"_sent a WhatsApp {kind or 'unknown'} message that Switch cannot show_"
 
-    async def _fetch_attachments(
-        self, message: dict[str, Any], kind: str
-    ) -> tuple[list[Attachment], list[AttachmentFailure]]:
-        """Download a message's file, or say why it could not be relayed.
+    async def download_inbound_file(self, file: PendingFile) -> Attachment:
+        """Fetch a received file in the Cloud API's two steps.
 
-        Two steps, as the Cloud API has it: the media id gives a short-lived
-        URL, and the URL gives the bytes, both with the access token."""
-        if kind not in _MEDIA_TYPES:
-            return [], []
-        media = message.get(kind) or {}
-        media_id = media.get("id")
-        mimetype = str(media.get("mime_type") or "application/octet-stream")
-        filename = str(
-            media.get("filename")
-            or f"{kind}_{media_id}{mimetypes.guess_extension(mimetype.split(';')[0]) or ''}"
-        )
-        if not media_id:
-            return [], [
-                AttachmentFailure(filename=filename, reason="WhatsApp sent no media id")
-            ]
+        The media id gives a URL that expires after about five minutes, so it
+        is asked for now, once the message is admitted, rather than when it
+        arrived; the URL gives the bytes, read no further than the size
+        limit. The URL is read out of Graph's answer, so it is checked to be
+        Meta's media host before the access token is sent with it."""
+        info = await self._client.media_info(file.source)
         cap = self._max_attachment_bytes
-        try:
-            info = await self._client.media_info(str(media_id))
-            size = info.get("file_size")
-            if isinstance(size, int) and size > cap:
-                logger.warning(
-                    "WhatsApp attachment %s is %d bytes, over the %d cap",
-                    filename,
-                    size,
-                    cap,
-                )
-                return [], [AttachmentFailure.too_large(filename, cap)]
-            data = await self._client.download(str(info["url"]), max_bytes=cap)
-        except MediaTooLarge as exc:
-            logger.warning("WhatsApp attachment %s: %s", filename, exc)
-            return [], [AttachmentFailure.too_large(filename, exc.limit)]
-        except (WhatsAppGraphError, httpx.HTTPError, KeyError):
-            logger.exception("Failed to download WhatsApp attachment %s", filename)
-            return [], [AttachmentFailure.not_downloaded(filename, "WhatsApp")]
-        return [Attachment(filename=filename, mimetype=mimetype, data=data)], []
+        size = _int_or_none(info.get("file_size"))
+        if size is not None and size > cap:
+            raise too_large(size, cap)
+        url = str(info.get("url") or "")
+        parts = urlsplit(url)
+        host = (parts.hostname or "").lower()
+        if parts.scheme != "https" or not (
+            host == _MEDIA_HOST_DOMAIN or host.endswith(f".{_MEDIA_HOST_DOMAIN}")
+        ):
+            raise ValueError(
+                f"Graph gave {url!r} for WhatsApp media {file.source}, which is "
+                "not Meta's media host, so the access token is not sent to it"
+            )
+        data = await self._client.download(url, max_bytes=cap)
+        return Attachment(filename=file.filename, mimetype=file.mimetype, data=data)
+
+    async def _report_reaction(self, sender: str, message: dict[str, Any]) -> None:
+        """Report a reaction for usage telemetry. WhatsApp names the emoji
+        put on, but a reaction taken off arrives with none, so a removal is
+        not reported: there is nothing to say which reaction it was."""
+        reaction = message.get("reaction") or {}
+        target = reaction.get("message_id")
+        emoji = str(reaction.get("emoji") or "")
+        if not target or not emoji:
+            logger.debug(
+                "Not reporting WhatsApp reaction %s: it names no message or emoji",
+                message.get("id"),
+            )
+            return
+        await self.report_reaction(
+            sender,
+            str(target),
+            sender_id=sender,
+            reaction=emoji,
+            custom=False,
+            added=True,
+        )
+
+    async def _report_edit(self, sender: str, message: dict[str, Any]) -> None:
+        """A person changed a message they sent. WhatsApp tells a business
+        only on a number it shares with the WhatsApp Business app."""
+        edit = message.get("edit") or {}
+        original = edit.get("original_message_id")
+        edited = edit.get("message") or {}
+        if not original or not isinstance(edited, dict):
+            logger.warning(
+                "Not relaying WhatsApp edit %s: it names no original message or "
+                "new content",
+                message.get("id"),
+            )
+            return
+        content = self._text_of(edited, str(edited.get("type", "")))
+        await self.report_message_edited(sender, str(original), content)
+
+    async def _report_revoke(self, sender: str, message: dict[str, Any]) -> None:
+        """A person deleted a message they sent, which WhatsApp tells a
+        business only on a number it shares with the WhatsApp Business app."""
+        original = (message.get("revoke") or {}).get("original_message_id")
+        if not original:
+            logger.warning(
+                "Not relaying WhatsApp deletion %s: it names no original message",
+                message.get("id"),
+            )
+            return
+        await self.report_message_deleted(sender, str(original))
 
     async def _mark_read(self, message_id: str, *, typing: bool) -> None:
         """Best effort: a read receipt that fails costs the person a blue tick,
@@ -841,7 +903,9 @@ class WhatsAppAdapter(PlatformAdapter):
         """
         agent = await self.agent_rendering(sender_name)
         return await self._send_text(
-            channel_id, _attribute(agent.body_label, content), thread_root_id
+            channel_id,
+            _attribute(sender_name, agent.body_label, content),
+            thread_root_id,
         )
 
     async def _send_text(
@@ -962,7 +1026,7 @@ class WhatsAppAdapter(PlatformAdapter):
 
         agent = await self.agent_rendering(sender_name)
         attributed = _attribute(
-            agent.body_label, self.translate_outbound(caption or "")
+            sender_name, agent.body_label, self.translate_outbound(caption or "")
         )
         overflow_ref: str | None = None
         if kind == "audio" or len(attributed) > MAX_CAPTION:
@@ -1016,11 +1080,43 @@ class WhatsAppAdapter(PlatformAdapter):
         thread_root_id: str | None,
         reason: str,
     ) -> str | None:
-        note = f"_sent an attachment that couldn't be relayed: {filename} ({reason})_"
+        """Post the caption with a note naming the file that did not go out
+        and why. The filename is the sender's and the reason partly Meta's,
+        so both are defused like a label and kept out of the italics, where
+        an underscore in either would end them."""
+        note = (
+            "_sent an attachment that couldn't be relayed:_ "
+            f"{self.escape_label_for_body(filename)} "
+            f"({self.escape_label_for_body(reason)})"
+        )
         body = f"{caption}\n{note}" if caption else note
         return await self.send_message(
             channel_id, sender_name, self.translate_outbound(body), thread_root_id
         )
+
+    async def admin_message(
+        self,
+        channel_id: str,
+        content: str,
+        thread_root_id: str | None = None,
+        *,
+        message_type: str | None = None,
+        drawn: str | None = None,
+    ) -> str | None:
+        """Post a notice unattributed, as Telegram's adapter does, so it reads
+        as Switch speaking rather than as one of the agents. WhatsApp shows
+        the business profile's name over it."""
+        return await self._send_text(
+            channel_id,
+            self._admin_body(self.translate_outbound(content), drawn),
+            thread_root_id,
+        )
+
+    def defuse_mass_mentions(self, text: str) -> str:
+        """Defuse the words as prose only: WhatsApp has no channel-wide
+        mention, and every chat is one person, so leaving code and links
+        exact matters more."""
+        return defuse_mass_mention_words_in_prose(text, keep=CODE_AND_URLS)
 
     async def notify_privately(
         self,
@@ -1088,11 +1184,10 @@ class WhatsAppAdapter(PlatformAdapter):
         seconds.
         """
         if not message_ref.startswith("wamid."):
-            logger.warning(
-                "Cannot mark %s as being worked on: not a WhatsApp message id.",
-                message_ref,
+            raise ActivityMarkRefused(
+                f"Cannot mark {message_ref} as being worked on: it is not a "
+                "WhatsApp message id"
             )
-            return
         try:
             await self._send(
                 channel_id,
@@ -1165,7 +1260,9 @@ class WhatsAppAdapter(PlatformAdapter):
         agent = await self.agent_rendering(agent_name)
         try:
             return await self._send_text(
-                channel_id, _attribute(agent.body_label, text), thread_root_id
+                channel_id,
+                _attribute(agent_name, agent.body_label, text),
+                thread_root_id,
             )
         except MessagePartlySent as partial:
             # Settled, not failed: a failure is posted again, and the parts
@@ -1299,11 +1396,17 @@ class WhatsAppAdapter(PlatformAdapter):
         return to_markdown(raw_message)
 
 
-def _attribute(label: str, content: str) -> str:
-    """Put the agent's name at the head of the body, as Telegram's adapter
-    does: one number posts for every agent, so without it a reader cannot tell
-    them apart. `label` is the escaped body label."""
-    name = f"*{label}*"
+def _attribute(sender_name: str, label: str, content: str) -> str:
+    """Put the agent's mark and name at the head of the body, as Telegram's
+    adapter does: one number posts for every agent, so without them a reader
+    cannot tell agents apart. The mark comes from `sender_name`, the
+    identifier, which a display name cannot imitate (`agent_marker`).
+
+    `label` is the escaped body label. A star in it would close the bold
+    early and leave the rest of the name, and a stray star, in the text, so
+    it is drawn as the asterisk operator instead, which looks the same and
+    is not WhatsApp markup."""
+    name = f"{agent_marker(sender_name)} *{label.replace('*', _ASTERISK_OPERATOR)}*"
     if not content:
         return name
     return f"{name}\n{content}" if "\n" in content else f"{name}: {content}"
@@ -1447,9 +1550,43 @@ def _log_system_message(message: dict[str, Any]) -> None:
 
 
 def _parse_command(text: str) -> tuple[str, str] | None:
-    """Split a `!command args` message, the way Switch's own prefix reads."""
-    parts = text.split(None, 1)
-    name = parts[0][1:]
-    if not name:
+    """Split a `!command args` message, or None for one that is not a command
+    (`_COMMAND`)."""
+    command = _COMMAND.match(text)
+    if command is None:
         return None
-    return name, parts[1].strip() if len(parts) > 1 else ""
+    return command.group(1), (command.group(2) or "").strip()
+
+
+def _pending_files(
+    message: dict[str, Any], kind: str
+) -> tuple[list[PendingFile], list[AttachmentFailure]]:
+    """The file a message carries, to download once it is admitted
+    (`download_inbound_file`), or why it cannot be."""
+    if kind not in _MEDIA_TYPES:
+        return [], []
+    media = message.get(kind) or {}
+    media_id = media.get("id")
+    mimetype = str(media.get("mime_type") or "application/octet-stream")
+    filename = str(
+        media.get("filename")
+        or f"{kind}_{media_id}{mimetypes.guess_extension(mimetype.split(';')[0]) or ''}"
+    )
+    if not media_id:
+        return [], [
+            AttachmentFailure(filename=filename, reason="WhatsApp sent no media id")
+        ]
+    return [
+        PendingFile(
+            filename=filename, mimetype=mimetype, size=None, source=str(media_id)
+        )
+    ], []
+
+
+def _int_or_none(value: Any) -> int | None:
+    """A size Graph gave as a number or as a string of digits."""
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str) and value.isdigit():
+        return int(value)
+    return None

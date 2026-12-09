@@ -17,6 +17,8 @@ from typing import Any
 
 import httpx
 
+from switch_core.bridges.collaboration.inbound_files import read_capped
+
 #: The one Graph API version every call is made against. Meta retires a
 #: version two years after it ships; moving off it is changing this line.
 GRAPH_API_VERSION = "v26.0"
@@ -266,18 +268,4 @@ class WhatsAppGraphClient:
             if response.is_error:
                 await response.aread()
                 raise graph_error(response)
-            data = bytearray()
-            async for chunk in response.aiter_bytes():
-                data.extend(chunk)
-                if len(data) > max_bytes:
-                    raise MediaTooLarge(len(data), max_bytes)
-            return bytes(data)
-
-
-class MediaTooLarge(Exception):
-    """A download ran past the size it was allowed."""
-
-    def __init__(self, size: int, limit: int) -> None:
-        super().__init__(f"more than {size} bytes, over the {limit} byte limit")
-        self.size = size
-        self.limit = limit
+            return await read_capped(response.aiter_bytes(), max_bytes)
