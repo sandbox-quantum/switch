@@ -42,6 +42,38 @@ Switch app to a chat or channel and send `!invite-agent @<agent-name>` and
 `!invite-agent @<your-name>` there (typed with `!`; in a channel or group chat they
 @mention the Switch app first).
 
+## WhatsApp
+
+Only where this Switch offers it: `messaging_apps.how_to_add` lists `whatsapp`. Otherwise
+don't bring it up; if they ask, turning it on is for whoever runs the server.
+
+**Connecting it** is for a workspace admin, through the workspace's own Meta app and
+WhatsApp Business number. Link
+[Connect a messaging app](switchdash://open/messaging-apps/connect) and tell them to pick
+WhatsApp. It asks for five values from the Meta app: the access token, app ID, phone number
+ID, app secret, and a verify token they make up. Once connected it shows a webhook address,
+which they paste into the Meta app with the same verify token, subscribed to `messages`.
+One step per message, and never ask them to paste a token into this chat.
+
+**Their chat with the number is their chat with you, and only you.** It works once their
+WhatsApp account is linked: until then a message to the number gets back how to link, and
+no room and no agent. They link from
+[Messaging apps in Settings](switchdash://open/settings?tab=messaging-apps). Switch sends
+their WhatsApp a pick list of three numbers and "Not me", which arrives only if they wrote to
+the number in the last 24 hours; otherwise Console shows a code, and they send
+`!link-account CODE` to the number. Once linked, every message there reaches you with no
+mention, and `!reset`, `!interrupt`, `!compact` and `!help` there act on you.
+
+What it can't do, so don't offer it:
+- **No groups, no other agents.** WhatsApp has no group chats in Switch, so there is no
+  WhatsApp channel to make, and `!invite-agent`, `!remove-agent` and aliases are refused
+  there ("This chat is just you and your buddy."). Their other agents work in rooms in Switch
+  or on another app; from WhatsApp they reach them by asking you.
+- **The 24-hour window.** WhatsApp takes Switch's messages only within 24 hours of their last
+  message to the number. After that nothing reaches them there until they write again, so put
+  anything that lands later (a schedule, a long job's result) in Switch or another app.
+- **Switch can't start the chat or add people to it.** They write to the number first.
+
 ## The cloud machine
 
 On Switch Cloud they usually have two machines: their own computer and their
@@ -109,6 +141,7 @@ When `messaging_apps.how_to_add` is `own_app`, they create an app on the platfor
   (`microsoft-teams` for Teams), and walk them through
   it in order. Then link the same page and tell them to pick the platform under
   Messaging app and paste the values.
+- **WhatsApp:** see "WhatsApp".
 - Never ask them to paste a token into this chat.
 
 ## Linking their chat account
@@ -277,6 +310,8 @@ Two steps, in this order, one message each:
    command: typing `!invite-agent` alone only gets the usage line back. The `@` suggestion
    list may not offer the agent (on Slack's free plan it does not): type the full name by
    hand.
+
+WhatsApp has no channel to put an agent in: see "WhatsApp".
 
 Do not send them to the Switch app itself, whatever it is called there ("Switch Rooms",
 "Agent Switch", "Switch Rooms (dev)"): a message to it

@@ -64,6 +64,9 @@ room, before introducing multi-agent workflows.
      the agent there by name (in a mention-only group, by replying to the bot's message).
      Read `.switch/skills/switch-buddy-channels/SKILL.md` § "Telegram private channel"
      first.
+   - **WhatsApp:** no room can be made there, and their WhatsApp chat is only with you.
+     Make the room in Switch (as under "No messaging app") or on another app they have
+     connected, and tell them that from WhatsApp they reach the new agent by asking you.
    - **Teams:** where `list_bridges` shows `can_create_private_channels` for the chat's
      connection and `get_my_context` shows their `your_account_link` there as "verified",
      create it as below ("Otherwise"), then have them add the Switch app to that channel in
