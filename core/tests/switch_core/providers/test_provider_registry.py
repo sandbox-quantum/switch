@@ -38,6 +38,7 @@ from switch_core.providers.registry import (
     UnknownProvider,
     agent_provider,
     agent_providers,
+    new_agent_auto_approve,
     new_agent_auto_mode,
     offered_provider_ids,
     provider_ids,
@@ -203,6 +204,7 @@ class TestANewProvider:
             "advanced_fields": [],
             "supports_auto_mode": True,
             "new_agent_auto_mode": True,
+            "new_agent_auto_approve": False,
             # A provider opts into each of these by setting its field.
             "login_kinds": [],
             "browser_sign_in": None,
@@ -338,17 +340,69 @@ def test_a_new_opencode_agent_is_not_in_auto_mode() -> None:
     # OpenCode's auto mode answers every permission ask itself, so nothing
     # reviews a command before it runs.
     assert new_agent_auto_mode("opencode") is False
-    assert {p.id for p in agent_providers() if not p.new_agent_auto_mode} == {
-        "opencode",
-        "hermes",
-    }
     with pytest.raises(UnknownProvider):
         new_agent_auto_mode("nope")
 
 
+def test_auto_mode_is_offered_only_where_the_provider_reviews_actions() -> None:
+    # The auto-mode review: auto mode is offered as the provider's own review
+    # only where one stands behind it. Where it runs commands no review has
+    # seen, a new agent starts asking; where there is no review to turn on,
+    # auto mode is not offered.
+    reviewed = {
+        p.id
+        for p in agent_providers()
+        if p.supports_auto_mode and p.new_agent_auto_mode
+    }
+    unreviewed = {
+        p.id
+        for p in agent_providers()
+        if p.supports_auto_mode and not p.new_agent_auto_mode
+    }
+    without = {p.id for p in agent_providers() if not p.supports_auto_mode}
+    assert reviewed == {
+        "claude",
+        "codex",
+        "antigravity",
+        "mistral-vibe",
+        "goose",
+        "qwen",
+        "junie",
+    }
+    assert unreviewed == {"opencode", "droid", "copilot"}
+    assert without == {"cursor", "deepseek-harness", "pi", "kiro", "cline", "hermes"}
+    assert {p.id for p in agent_providers() if new_agent_auto_mode(p.id)} == reviewed
+
+
+def test_a_new_agent_starts_with_bypass_on_only_on_cursor() -> None:
+    assert {p.id for p in agent_providers() if new_agent_auto_approve(p.id)} == {
+        "cursor"
+    }
+    with pytest.raises(UnknownProvider):
+        new_agent_auto_approve("nope")
+
+
+def test_only_a_provider_without_auto_mode_starts_new_agents_with_bypass_on() -> None:
+    with pytest.raises(ValueError, match="only a provider with no auto mode"):
+        AgentProvider(
+            id="newcli",
+            label="New CLI",
+            sign_in_command="newcli login",
+            flag=None,
+            new_agent_auto_approve=True,
+        )
+
+
 @pytest.mark.parametrize(
     ("provider_id", "expected"),
-    [("claude", True), ("codex", True), ("opencode", False)],
+    [
+        ("claude", True),
+        ("codex", True),
+        ("opencode", False),
+        ("droid", False),
+        ("pi", False),
+        ("copilot", False),
+    ],
 )
 def test_a_definition_without_auto_mode_takes_the_providers_default(
     provider_id: str, expected: bool
@@ -366,24 +420,3 @@ def test_a_definition_with_an_unknown_provider_is_refused_for_the_provider() -> 
     with pytest.raises(ValidationError) as refused:
         DefinitionV1.model_validate({"provider": "nope"})
     assert [error["loc"] for error in refused.value.errors()] == [("provider",)]
-
-
-_CONSOLE_PROVIDER_RUNTIMES = (
-    Path(__file__).resolve().parents[4]
-    / "console/packages/agent-providers/src/providers/registry.ts"
-)
-
-
-def test_switch_console_starts_the_same_providers_new_agents_outside_auto_mode() -> (
-    None
-):
-    text = _CONSOLE_PROVIDER_RUNTIMES.read_text()
-    block = re.search(r"PROVIDER_RUNTIMES[^=]*= \[(.*?)\n\];", text, re.DOTALL)
-    assert block is not None
-    console = set(
-        re.findall(
-            r"id: '([a-z-]+)',(?:(?!\bid: ')[\s\S])*?newAgentAutoMode: false",
-            block.group(1),
-        )
-    )
-    assert console == {p.id for p in agent_providers() if not p.new_agent_auto_mode}

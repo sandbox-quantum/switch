@@ -31,14 +31,22 @@ export type AgentProviderDefinition = {
   loginCommand: string;
   /** The Switch gateway's known-agent type, sent when an agent registers. */
   knownAgentType: string;
-  /** Whether the provider runtime can review tool calls automatically. */
+  /**
+   * Whether it has an automatic review of its own for auto mode to turn on,
+   * from its runtime. Auto mode is offered only where it does.
+   */
   supportsAutoMode: boolean;
   /**
-   * Whether a new agent on this provider starts in auto mode: false where
-   * nothing reviews an action before it runs in auto mode. Read it through
-   * `newAgentPermissions`.
+   * Whether a new agent on this provider starts in auto mode, where it has
+   * one: false where nothing reviews an action before it runs in auto mode.
+   * Read it through `newAgentPermissions`.
    */
   newAgentAutoMode: boolean;
+  /**
+   * Whether a new agent on this provider starts with bypass permissions on:
+   * only Cursor, which has no auto mode. Read it through `newAgentPermissions`.
+   */
+  newAgentAutoApprove: boolean;
   /**
    * What Switch can do for it beyond running it, from its runtime: the logins
    * a machine can be given, its browser sign-in, Switch Cloud and sending this
@@ -167,14 +175,15 @@ export function asAgentProviderId(value: string): AgentProviderId {
 }
 
 /**
- * Whether turning auto mode on for `id` lets every action run without anyone
- * reviewing it first, commands included: the providers a new agent does not
- * start in auto mode on. False for an id this build does not know, which an
- * agent row from a newer install can hold; the settings that show this still
- * render for it.
+ * Whether turning auto mode on for `id` lets commands run without anyone
+ * reviewing them first: the providers with an auto mode a new agent does not
+ * start in (OpenCode, Factory Droid). False for an id this build does not
+ * know, which an agent row from a newer install can hold; the settings that
+ * show this still render for it.
  */
 export function autoModeIsUnreviewed(id: AgentProviderId): boolean {
-  return getProvider(id)?.newAgentAutoMode === false;
+  const provider = getProvider(id);
+  return provider?.supportsAutoMode === true && !provider.newAgentAutoMode;
 }
 
 /**

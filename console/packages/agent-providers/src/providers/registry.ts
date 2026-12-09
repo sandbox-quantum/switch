@@ -92,6 +92,23 @@ export interface ProviderRuntime extends ProviderSupport {
    * core test holds this to. Read it through `newAgentPermissions`.
    */
   newAgentAutoMode: boolean;
+  /**
+   * Whether it has an automatic review of its own that auto mode turns on,
+   * letting safe actions run and asking before risky ones. False where nothing
+   * of the provider's reviews an action (Pi, Kiro, Cline, DeepSeek Harness),
+   * no session mode turns its review on (Hermes), or its interface has no such
+   * mode (Cursor over ACP): auto mode is not offered
+   * for it, and `newAgentAutoMode` is not read. The same as
+   * `supports_auto_mode` in switch-core's `providers/registry.py`.
+   */
+  supportsAutoMode: boolean;
+  /**
+   * Whether a new agent on it starts with bypass permissions on. Only for a
+   * provider with no auto mode whose agents would otherwise ask before every
+   * action (Cursor); one with no review of its own starts asking instead. The
+   * same as `new_agent_auto_approve` in switch-core's `providers/registry.py`.
+   */
+  newAgentAutoApprove: boolean;
   createAdapter(options: ProviderRuntimeOptions): ProviderAdapter;
   /** Whether the CLI is signed in, answered without signing it in. */
   checkSignIn(input: SignInCheckInput): Promise<ProviderReadiness>;
@@ -107,20 +124,52 @@ export interface ProviderRuntime extends ProviderSupport {
   verifySignIn?(input: SignInCheckInput): Promise<ProviderReadiness | null>;
 }
 
-/** An ACP-speaking CLI's runtime, made entirely from its hooks and what Switch can do for it. */
+/** How auto mode stands for a provider, and what a new agent on it starts with. */
+export type ProviderAutoMode = Pick<
+  ProviderRuntime,
+  'supportsAutoMode' | 'newAgentAutoMode' | 'newAgentAutoApprove'
+>;
+
+/** Auto mode is the provider's own review: offered, and a new agent starts in it. */
+export const REVIEWED_AUTO_MODE: ProviderAutoMode = {
+  supportsAutoMode: true,
+  newAgentAutoMode: true,
+  newAgentAutoApprove: false,
+};
+
+/**
+ * Auto mode that can run a risky command unasked (OpenCode answers every ask
+ * itself; Droid runs commands up to a risk level; Copilot's review lets some
+ * through): offered, but a new agent starts asking its owner.
+ */
+export const OPT_IN_AUTO_MODE: ProviderAutoMode = {
+  supportsAutoMode: true,
+  newAgentAutoMode: false,
+  newAgentAutoApprove: false,
+};
+
+/** No review of the provider's own to turn on: auto mode is not offered, and a new agent starts asking. */
+export const NO_AUTO_MODE: ProviderAutoMode = {
+  supportsAutoMode: false,
+  newAgentAutoMode: true,
+  newAgentAutoApprove: false,
+};
+
+/** An ACP-speaking CLI's runtime, made entirely from its hooks, what Switch can do for it and its auto mode. */
 export function acpProviderRuntime(
   hooks: AcpProviderHooks,
-  capabilities: ProviderSupport = NO_SUPPORT
+  capabilities: ProviderSupport = NO_SUPPORT,
+  autoMode: ProviderAutoMode = REVIEWED_AUTO_MODE
 ): ProviderRuntime {
   return {
     ...capabilities,
+    ...autoMode,
     id: hooks.provider,
     loginCommand: hooks.loginCommand,
     ...(hooks.loginCommandFor ? { loginCommandFor: hooks.loginCommandFor } : {}),
     inheritEnv: hooks.inheritEnv ?? [],
     selfUpdateOffEnv: hooks.selfUpdateOffEnv ?? {},
     unsupportedPlatforms: hooks.unsupportedPlatforms ?? {},
-    newAgentAutoMode: true,
     createAdapter: ({ binaryPath, logger }) => createAcpAdapter(hooks, { binaryPath, logger }),
     checkSignIn: (input) => checkAcpSignIn(hooks, input),
     ...(hooks.verifySignIn ? { verifySignIn: hooks.verifySignIn } : {}),
@@ -141,7 +190,7 @@ export const PROVIDER_RUNTIMES: readonly ProviderRuntime[] = [
     inheritEnv: [],
     selfUpdateOffEnv: {},
     unsupportedPlatforms: {},
-    newAgentAutoMode: true,
+    ...REVIEWED_AUTO_MODE,
     createAdapter: ({ binaryPath, logger }) =>
       createClaudeAdapter({ claudeExecutablePath: binaryPath, ...(logger ? { logger } : {}) }),
     checkSignIn: checkClaudeSignIn,
@@ -154,7 +203,7 @@ export const PROVIDER_RUNTIMES: readonly ProviderRuntime[] = [
     inheritEnv: [],
     selfUpdateOffEnv: {},
     unsupportedPlatforms: {},
-    newAgentAutoMode: true,
+    ...REVIEWED_AUTO_MODE,
     createAdapter: ({ binaryPath, logger }) =>
       createCodexAdapter({ binaryPath, ...(logger ? { logger } : {}) }),
     checkSignIn: checkCodexSignIn,
@@ -168,7 +217,7 @@ export const PROVIDER_RUNTIMES: readonly ProviderRuntime[] = [
     unsupportedPlatforms: {},
     // OpenCode's auto mode answers every permission ask itself, as its own
     // `--auto` does: no person and no classifier sees a command first.
-    newAgentAutoMode: false,
+    ...OPT_IN_AUTO_MODE,
     createAdapter: ({ binaryPath, logger, skill, serviceSkills }) =>
       createOpencodeRuntimeAdapter({
         binaryPath,
@@ -178,10 +227,22 @@ export const PROVIDER_RUNTIMES: readonly ProviderRuntime[] = [
     checkSignIn: checkOpencodeSignInAnyLine,
   },
   acpProviderRuntime(antigravityAcp, ANTIGRAVITY_SUPPORT),
-  acpProviderRuntime(copilotAcp),
-  acpProviderRuntime(cursorAcp, CURSOR_SUPPORT),
-  acpProviderRuntime(deepseekHarnessAcp),
-  acpProviderRuntime(kiroAcp),
+  // Auto mode is Copilot's Assisted review (`copilotPermissions`). It weighs
+  // what the prompt asked, and let an explicitly asked `rm -rf` of a folder
+  // through in two of three runs, so a new agent starts asking.
+  acpProviderRuntime(copilotAcp, NO_SUPPORT, OPT_IN_AUTO_MODE),
+  // Cursor's ACP interface has no auto mode, and asking before every action
+  // was judged too much for it.
+  acpProviderRuntime(cursorAcp, CURSOR_SUPPORT, {
+    supportsAutoMode: false,
+    newAgentAutoMode: true,
+    newAgentAutoApprove: true,
+  }),
+  // Its `auto` permission preset is reserved, not built: Switch's own gate
+  // asks before every tool that does more than read.
+  acpProviderRuntime(deepseekHarnessAcp, NO_SUPPORT, NO_AUTO_MODE),
+  // Kiro trusts tools by list or not at all; nothing reviews a call.
+  acpProviderRuntime(kiroAcp, NO_SUPPORT, NO_AUTO_MODE),
   acpProviderRuntime(mistralVibeAcp),
   {
     ...NO_SUPPORT,
@@ -191,23 +252,26 @@ export const PROVIDER_RUNTIMES: readonly ProviderRuntime[] = [
     // Pi never updates itself; this stops its startup check for a newer release.
     selfUpdateOffEnv: { PI_SKIP_VERSION_CHECK: '1' },
     unsupportedPlatforms: {},
-    newAgentAutoMode: true,
+    // Pi never asks before a tool runs; only Switch's own gate does.
+    ...NO_AUTO_MODE,
     createAdapter: ({ binaryPath, logger }) =>
       createPiAdapter({ binaryPath, ...(logger ? { logger } : {}) }),
     checkSignIn: checkPiSignIn,
   },
   acpProviderRuntime(gooseAcp),
   acpProviderRuntime(qwenAcp),
-  acpProviderRuntime(droidAcp),
-  acpProviderRuntime(clineAcp),
+  // Auto mode is Droid's medium autonomy level: edits, installs, builds, tests
+  // and git pushes run without asking, by the risk Droid gives each command
+  // rather than a review of it.
+  acpProviderRuntime(droidAcp, NO_SUPPORT, OPT_IN_AUTO_MODE),
+  // Its CLI approves every tool or none; nothing reviews a call.
+  acpProviderRuntime(clineAcp, NO_SUPPORT, NO_AUTO_MODE),
   acpProviderRuntime(junieAcp),
-  {
-    ...acpProviderRuntime(hermesAcp),
-    id: 'hermes',
-    // Hermes runs any command its own patterns do not flag without asking, in
-    // every mode, so nothing reviews it in auto mode.
-    newAgentAutoMode: false,
-  },
+  // Hermes asks before edits and before the commands its own patterns flag
+  // (its `approvals.mode` may have a reviewer judge those), and runs any other
+  // command unasked in every mode. No ACP mode changes that, so auto mode has
+  // no review to turn on.
+  acpProviderRuntime(hermesAcp, NO_SUPPORT, NO_AUTO_MODE),
 ];
 
 const RUNTIMES = new Map(PROVIDER_RUNTIMES.map((runtime) => [runtime.id, runtime]));
@@ -227,13 +291,18 @@ export function providerUnsupportedReason(id: string, platform: NodeJS.Platform)
 
 /**
  * The permission settings a new agent on `providerId` starts with, wherever it
- * runs: bypass off, and auto mode as its runtime's `newAgentAutoMode` says.
+ * runs: bypass as its runtime's `newAgentAutoApprove` says, and auto mode as
+ * its `newAgentAutoMode` says where it has one (`supportsAutoMode`).
  */
 export function newAgentPermissions(providerId: string): {
-  autoApprove: false;
+  autoApprove: boolean;
   autoMode: boolean;
 } {
-  return { autoApprove: false, autoMode: providerRuntime(providerId).newAgentAutoMode };
+  const runtime = providerRuntime(providerId);
+  return {
+    autoApprove: runtime.newAgentAutoApprove,
+    autoMode: runtime.supportsAutoMode && runtime.newAgentAutoMode,
+  };
 }
 
 /**

@@ -376,8 +376,8 @@ through only as the machine sets it. Its ACP modes are edit-approval policies:
 `accept_edits` for auto-accept-edits and `dont_ask` for full access. No mode
 changes which commands ask: Hermes asks, or has its own reviewer judge, only
 the commands its patterns flag as dangerous (its `approvals.mode`), and runs
-any other command unasked in every mode, so a new agent does not start in
-auto mode. Hermes takes HTTP and SSE MCP servers without declaring them. A
+any other command unasked in every mode, so auto mode has no review to turn on
+and is not offered. Hermes takes HTTP and SSE MCP servers without declaring them. A
 tool call is titled with the tool's name, then `: ` and a preview of its
 arguments; a tool on a server sent in `session/new` is named
 `mcp__editor_<server>_<tag>__<tool>`, the tag 8 hex digits, and `delegate_task`

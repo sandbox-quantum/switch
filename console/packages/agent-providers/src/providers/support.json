@@ -10,7 +10,10 @@
       "login_kinds": ["setup-token", "api-key", "vertex"],
       "sign_in_proxy_host": "platform.claude.com"
     },
-    "local_sign_in": false
+    "local_sign_in": false,
+    "supports_auto_mode": true,
+    "new_agent_auto_mode": true,
+    "new_agent_auto_approve": false
   },
   "codex": {
     "login_kinds": ["api-key", "auth-json"],
@@ -23,7 +26,10 @@
       "login_kinds": ["api-key"],
       "sign_in_proxy_host": "auth.openai.com"
     },
-    "local_sign_in": true
+    "local_sign_in": true,
+    "supports_auto_mode": true,
+    "new_agent_auto_mode": true,
+    "new_agent_auto_approve": false
   },
   "opencode": {
     "login_kinds": ["api-key", "auth-json"],
@@ -36,7 +42,10 @@
       "login_kinds": ["api-key"],
       "sign_in_proxy_host": "auth.openai.com"
     },
-    "local_sign_in": true
+    "local_sign_in": true,
+    "supports_auto_mode": true,
+    "new_agent_auto_mode": false,
+    "new_agent_auto_approve": false
   },
   "antigravity": {
     "login_kinds": ["auth-json", "vertex"],
@@ -49,7 +58,10 @@
       "login_kinds": [],
       "sign_in_proxy_host": "oauth2.googleapis.com"
     },
-    "local_sign_in": true
+    "local_sign_in": true,
+    "supports_auto_mode": true,
+    "new_agent_auto_mode": true,
+    "new_agent_auto_approve": false
   },
   "cursor": {
     "login_kinds": ["api-key"],
@@ -62,72 +74,108 @@
       "login_kinds": [],
       "sign_in_proxy_host": "api2.cursor.sh"
     },
-    "local_sign_in": false
+    "local_sign_in": false,
+    "supports_auto_mode": false,
+    "new_agent_auto_mode": true,
+    "new_agent_auto_approve": true
   },
   "deepseek-harness": {
     "login_kinds": [],
     "browser_sign_in": null,
     "cloud": null,
-    "local_sign_in": false
+    "local_sign_in": false,
+    "supports_auto_mode": false,
+    "new_agent_auto_mode": true,
+    "new_agent_auto_approve": false
   },
   "pi": {
     "login_kinds": [],
     "browser_sign_in": null,
     "cloud": null,
-    "local_sign_in": false
+    "local_sign_in": false,
+    "supports_auto_mode": false,
+    "new_agent_auto_mode": true,
+    "new_agent_auto_approve": false
   },
   "copilot": {
     "login_kinds": [],
     "browser_sign_in": null,
     "cloud": null,
-    "local_sign_in": false
+    "local_sign_in": false,
+    "supports_auto_mode": true,
+    "new_agent_auto_mode": false,
+    "new_agent_auto_approve": false
   },
   "kiro": {
     "login_kinds": [],
     "browser_sign_in": null,
     "cloud": null,
-    "local_sign_in": false
+    "local_sign_in": false,
+    "supports_auto_mode": false,
+    "new_agent_auto_mode": true,
+    "new_agent_auto_approve": false
   },
   "mistral-vibe": {
     "login_kinds": [],
     "browser_sign_in": null,
     "cloud": null,
-    "local_sign_in": false
+    "local_sign_in": false,
+    "supports_auto_mode": true,
+    "new_agent_auto_mode": true,
+    "new_agent_auto_approve": false
   },
   "goose": {
     "login_kinds": [],
     "browser_sign_in": null,
     "cloud": null,
-    "local_sign_in": false
+    "local_sign_in": false,
+    "supports_auto_mode": true,
+    "new_agent_auto_mode": true,
+    "new_agent_auto_approve": false
   },
   "qwen": {
     "login_kinds": [],
     "browser_sign_in": null,
     "cloud": null,
-    "local_sign_in": false
+    "local_sign_in": false,
+    "supports_auto_mode": true,
+    "new_agent_auto_mode": true,
+    "new_agent_auto_approve": false
   },
   "droid": {
     "login_kinds": [],
     "browser_sign_in": null,
     "cloud": null,
-    "local_sign_in": false
+    "local_sign_in": false,
+    "supports_auto_mode": true,
+    "new_agent_auto_mode": false,
+    "new_agent_auto_approve": false
   },
   "cline": {
     "login_kinds": [],
     "browser_sign_in": null,
     "cloud": null,
-    "local_sign_in": false
+    "local_sign_in": false,
+    "supports_auto_mode": false,
+    "new_agent_auto_mode": true,
+    "new_agent_auto_approve": false
   },
   "junie": {
     "login_kinds": [],
     "browser_sign_in": null,
     "cloud": null,
-    "local_sign_in": false
+    "local_sign_in": false,
+    "supports_auto_mode": true,
+    "new_agent_auto_mode": true,
+    "new_agent_auto_approve": false
   },
   "hermes": {
     "login_kinds": [],
     "browser_sign_in": null,
     "cloud": null,
-    "local_sign_in": false
+    "local_sign_in": false,
+    "supports_auto_mode": false,
+    "new_agent_auto_mode": true,
+    "new_agent_auto_approve": false
   }
 }

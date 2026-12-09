@@ -14,7 +14,9 @@ import { parseVertexLogin, VERTEX_CREDENTIALS_FILE, vertexEnvironment } from '..
  * switch-core's `providers/registry.py` holds the same fields for each
  * provider (`login_kinds`, `browser_sign_in`, `cloud`, `local_sign_in`) and
  * serves them to the web; `support.json` beside this file is both
- * registries' values, which a test on each side holds its own to.
+ * registries' values, with each provider's auto mode (`supportsAutoMode`,
+ * `newAgentAutoMode` and `newAgentAutoApprove` on its runtime), which a test
+ * on each side holds its own to.
  */
 
 /** A kind of login Switch can give a machine, sealed to it: switch-core's `LoginKind`. */

@@ -833,7 +833,6 @@ class _Planner:
             if provider is not None and provider in provider_ids()
             else None
         )
-        supports_auto_mode = provider_entry is None or provider_entry.supports_auto_mode
         auto_mode = interpolate(
             entry.get(
                 "auto_mode",
@@ -846,7 +845,8 @@ class _Planner:
         auto_approve = interpolate(
             entry.get(
                 "auto_approve",
-                not supports_auto_mode
+                provider_entry is not None
+                and provider_entry.new_agent_auto_approve
                 and not ("auto_mode" in entry and auto_mode is False),
             ),
             values,

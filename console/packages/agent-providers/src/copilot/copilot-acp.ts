@@ -1,6 +1,42 @@
 import { createAcpAdapter, type AcpAdapter } from '../acp/acp-adapter';
 import type { AcpAdapterOptions, AcpProviderHooks } from '../acp/hooks';
+import type { AcpConfigOption } from '../acp/protocol';
+import type { RuntimeMode } from '../adapter';
 import { checkCopilotSignIn, COPILOT_LOGIN, verifyCopilotSignIn } from './sign-in';
+
+/**
+ * The `allow_all` session option to set for a runtime mode. It is Copilot's
+ * permission level: Manual (`off`) asks before every tool, path and URL
+ * request; Assisted (`auto`) has an LLM review approve the requests it judges
+ * safe and ask about the rest; Allow All (`on`) approves everything. Auto mode
+ * is Assisted. Every other mode is Manual, so Copilot asks and the runtime
+ * mode answers, full access included. A session that offers no `allow_all`
+ * keeps its own level, which asks, except in auto mode, which then has no
+ * review to run with and does not start.
+ */
+export function copilotPermissions(
+  runtimeMode: RuntimeMode,
+  options: AcpConfigOption[]
+): Record<string, string> {
+  const option = options.find((candidate) => candidate.id === 'allow_all');
+  const choices = (option?.options ?? []).flatMap((choice) =>
+    'value' in choice ? [choice] : choice.options
+  );
+  if (runtimeMode === 'auto') {
+    const assisted = choices.find(
+      (choice) => choice.value === 'auto' || /^assisted$/i.test(choice.name)
+    );
+    if (!assisted)
+      throw new Error(
+        "Copilot CLI offers no Assisted permissions in this session, so auto mode has no review to run with. An organization policy can turn Assisted off, and an older Copilot CLI may not have it. Turn auto mode off for this agent, or ask your organization's Copilot admin to allow Assisted permissions."
+      );
+    return { allow_all: assisted.value };
+  }
+  const manual = choices.find((choice) => choice.value === 'off');
+  return option && manual && option.currentValue !== manual.value
+    ? { allow_all: manual.value }
+    : {};
+}
 
 /** GitHub Copilot CLI's `copilot --acp`. */
 export const copilotAcp: AcpProviderHooks = {
@@ -50,10 +86,10 @@ export const copilotAcp: AcpProviderHooks = {
   // can't be read, so a given or rechecked login is tried with a prompt.
   verifySignIn: verifyCopilotSignIn,
   // Copilot's session modes are workflows (agent, plan, autopilot) and an ACP
-  // session starts in agent mode, so none is set: Switch answers its
-  // permission requests by the runtime mode, and auto mode asks the way
-  // approval-required does.
-  //
+  // session starts in agent mode, so none is set. Its permission level is the
+  // `allow_all` session option: auto mode is its Assisted review, and Switch
+  // answers what reaches it by the runtime mode.
+  sessionConfigOptions: copilotPermissions,
   // A tool on an MCP server is announced as `<server>-<tool>` and its
   // permission request names only `<tool>`; nothing else names the server.
   // The servers in Copilot's own configuration are named the same way, so a

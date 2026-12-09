@@ -11,13 +11,13 @@ from typing import Any
 import pytest
 
 from switch_core.providers.registry import agent_providers, provider_ids
-from switch_core.providers.schema import capabilities_wire
+from switch_core.providers.schema import auto_mode_wire, capabilities_wire
 
 _REPO = Path(__file__).resolve().parents[4]
 
-# Both registries' values, in the shape core serves them, with the box's
-# sign-in proxy host. Switch Console's `support.test.ts` holds its runtime
-# registry to the same file.
+# Both registries' values, in the shape core serves them (capabilities and
+# auto mode), with the box's sign-in proxy host. Switch Console's
+# `support.test.ts` holds its runtime registry to the same file.
 _SUPPORT = _REPO / "console/packages/agent-providers/src/providers/support.json"
 
 _EGRESS_LISTS = (
@@ -61,7 +61,7 @@ def test_each_providers_support_is_switch_consoles(provider: Any) -> None:
     proxy_host = None
     if console["cloud"] is not None:
         proxy_host = console["cloud"].pop("sign_in_proxy_host")
-    assert capabilities_wire(provider) == console
+    assert {**capabilities_wire(provider), **auto_mode_wire(provider)} == console
     if provider.cloud is not None:
         # The box asks its proxy for this host before a browser sign-in.
         assert proxy_host in provider.cloud.egress_hosts

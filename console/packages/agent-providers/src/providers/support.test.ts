@@ -1,14 +1,18 @@
 import { describe, expect, it } from 'vitest';
 import { signsInThroughVertex } from '../vertex-login';
-import { PROVIDER_RUNTIMES } from './registry';
+import { PROVIDER_RUNTIMES, type ProviderRuntime } from './registry';
 import { supportWire } from './support';
 import registered from './support.json';
 
 describe("each provider's capabilities", () => {
   it('are the ones support.json names, which switch-core holds its own to', () => {
-    expect(Object.fromEntries(PROVIDER_RUNTIMES.map((r) => [r.id, supportWire(r)]))).toEqual(
-      registered
-    );
+    const served = (runtime: ProviderRuntime) => ({
+      ...supportWire(runtime),
+      supports_auto_mode: runtime.supportsAutoMode,
+      new_agent_auto_mode: runtime.newAgentAutoMode,
+      new_agent_auto_approve: runtime.newAgentAutoApprove,
+    });
+    expect(Object.fromEntries(PROVIDER_RUNTIMES.map((r) => [r.id, served(r)]))).toEqual(registered);
   });
 
   it('agree with one another', () => {
@@ -21,6 +25,8 @@ describe("each provider's capabilities", () => {
       expect(loginKinds.includes('vertex'), id).toBe(signsInThroughVertex(id));
       if (box?.browserSignIn) expect(browserSignIn, id).not.toBeNull();
       for (const kind of box?.loginKinds ?? []) expect(loginKinds, id).toContain(kind);
+      // Only a provider with no auto mode starts new agents with bypass on.
+      if (runtime.newAgentAutoApprove) expect(runtime.supportsAutoMode, id).toBe(false);
     }
   });
 });

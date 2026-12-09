@@ -5,8 +5,8 @@ import type { AgentProviderDefinition } from '@shared/core/providers/agent-provi
 
 /**
  * The provider catalogue: one entry per provider, in plugin registration order,
- * made from its plugin metadata and its runtime's login command, new-agent
- * auto mode and support.
+ * made from its plugin metadata and its runtime's login command, auto mode
+ * and support.
  *
  * A provider registers in two places — a plugin in `packages/plugins` and a
  * runtime in `packages/agent-providers`. One with only one half is a build that
@@ -19,6 +19,8 @@ export function buildAgentProviderCatalogue(
     | 'id'
     | 'loginCommand'
     | 'newAgentAutoMode'
+    | 'supportsAutoMode'
+    | 'newAgentAutoApprove'
     | 'loginKinds'
     | 'localSignIn'
     | 'browserSignIn'
@@ -48,8 +50,9 @@ export function buildAgentProviderCatalogue(
     shortName: metadata.shortName ?? metadata.name,
     loginCommand: runtimeById.get(metadata.id)!.loginCommand,
     knownAgentType: metadata.knownAgentType ?? metadata.id,
-    supportsAutoMode: metadata.supportsAutoMode !== false,
+    supportsAutoMode: runtimeById.get(metadata.id)!.supportsAutoMode,
     newAgentAutoMode: runtimeById.get(metadata.id)!.newAgentAutoMode,
+    newAgentAutoApprove: runtimeById.get(metadata.id)!.newAgentAutoApprove,
     support: providerSupportOf(metadata.id, runtimeById.get(metadata.id)!),
   }));
 }
