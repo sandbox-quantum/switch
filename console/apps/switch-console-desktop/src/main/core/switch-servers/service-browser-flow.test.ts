@@ -96,6 +96,7 @@ async function start(service = 'example', choices: Record<string, string> = {}) 
     url: 'https://auth.example.test/authorize',
     mode: 'loopback',
     callback_url: null,
+    callback_service: null,
   }));
   const open = vi.fn().mockResolvedValue(undefined);
   const { id, callbackUrl } = await startServiceBrowserFlow(server, service, choices, null, open);
@@ -345,6 +346,7 @@ it('hands on the server’s callback when the sign-in returns through it', async
     url: `https://switch.example.test/gateway/service-connections/example/flows/authorize?state=${input.state}`,
     mode: 'core',
     callback_url: callback,
+    callback_service: null,
   }));
   const started = await startServiceBrowserFlow(
     server,
@@ -366,6 +368,7 @@ it('cancels the server flow if the browser cannot open', async () => {
     url: 'https://auth.example.test/authorize',
     mode: 'loopback',
     callback_url: null,
+    callback_service: null,
   }));
   await expect(
     startServiceBrowserFlow(server, 'example', {}, null, async () => {

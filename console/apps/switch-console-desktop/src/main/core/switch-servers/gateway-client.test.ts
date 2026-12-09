@@ -2375,6 +2375,7 @@ describe('a service sign-in', () => {
       mode: 'core',
       url: `${flows}/authorize?state=${state}`,
       callback_url: null,
+      callback_service: null,
     });
   });
 
@@ -2387,6 +2388,31 @@ describe('a service sign-in', () => {
     });
     expect((await startServiceConnection(SERVER, 'example', input)).callback_url).toBe(
       `${flows}/callback`
+    );
+  });
+
+  it('accepts the callback of the app the service signs in through, where the server names it', async () => {
+    const shared = `${flows.replace('/example/', '/example-suite/')}/callback`;
+    answer({
+      id: state,
+      mode: 'core',
+      url: `${flows}/authorize?state=${state}`,
+      callback_url: shared,
+      callback_service: 'example-suite',
+    });
+    expect((await startServiceConnection(SERVER, 'example', input)).callback_url).toBe(shared);
+  });
+
+  it('refuses a callback other than the one of the service the server names', async () => {
+    answer({
+      id: state,
+      mode: 'core',
+      url: `${flows}/authorize?state=${state}`,
+      callback_url: `${flows.replace('/example/', '/other/')}/callback`,
+      callback_service: 'example-suite',
+    });
+    await expect(startServiceConnection(SERVER, 'example', input)).rejects.toThrow(
+      'invalid sign-in URL'
     );
   });
 

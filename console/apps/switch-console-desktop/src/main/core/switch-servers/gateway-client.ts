@@ -5730,7 +5730,8 @@ export async function startServiceConnection(
         ) &&
         url.pathname === `/gateway${serviceFlows(service)}/authorize` &&
         url.searchParams.get('state') === value.id &&
-        (value.callback_url === null || isOwnCallback(value.callback_url, url, service))
+        (value.callback_url === null ||
+          isOwnCallback(value.callback_url, url, value.callback_service ?? service))
       : url.protocol === 'https:' &&
         url.searchParams.get('state') === value.id &&
         url.searchParams.get('redirect_uri') ===
@@ -5743,7 +5744,7 @@ export async function startServiceConnection(
 /**
  * Whether `callback` is the callback beside Core's authorize step at
  * `authorize`, as an admin would allow-list it at the vendor: same origin, the
- * service's own path, nothing else.
+ * path of the service whose app it signs in through, nothing else.
  */
 function isOwnCallback(callback: string, authorize: URL, service: string): boolean {
   let url: URL;

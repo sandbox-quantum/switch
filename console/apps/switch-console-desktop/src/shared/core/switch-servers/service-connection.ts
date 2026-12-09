@@ -17,6 +17,14 @@ export const serviceFlowStartSchema = z.object({
   url: z.string(),
   mode: z.enum(['loopback', 'core']),
   callback_url: z.string().nullable().default(null),
+  /** The entry whose callback the sign-in comes back to, where it signs in
+   * through another's app; absent from older servers, where it is always
+   * the service's own. */
+  callback_service: z
+    .string()
+    .regex(/^[a-z0-9][a-z0-9-]*$/)
+    .nullable()
+    .default(null),
 });
 export type ServiceFlowStart = z.infer<typeof serviceFlowStartSchema>;
 
