@@ -207,6 +207,8 @@ USER_REFERENCES: dict[tuple[str, str], Handling] = {
     ("room_schedules", "author_id"): "database cascades",
     # Kept only to count what someone sent support, so nothing to hand over.
     ("support_requests", "user_id"): "database cascades",
+    # The card stays answered, by a former member.
+    ("card_answers", "answered_by_user_id"): "database clears",
     ("clients", "user_id"): "cleared",
     ("organization_app_credentials", "updated_by"): "database clears",
     ("organization_service_settings", "updated_by"): "database clears",

@@ -149,6 +149,7 @@ export function createWebChats(identity: { userId: string; tenantId: string }): 
             bytes: bytesOf(file.data),
           }),
         send: (roomId, input) => webChatsClient.sendChatMessage(roomId, input),
+        press: (roomId, input) => webChatsClient.pressChatCard(roomId, input),
         newId: () => crypto.randomUUID(),
       }),
       rename: (_server, roomId, name) => webChatsClient.renameChat(roomId, name),
