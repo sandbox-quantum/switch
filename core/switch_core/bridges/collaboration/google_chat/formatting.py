@@ -292,3 +292,38 @@ class ThreadsSeen:
         if not message.get("threadReply"):
             return None
         return self.root_of((message.get("thread") or {}).get("name"))
+
+
+_FENCE = re.compile(r"^\s*(```|~~~)")
+
+
+def keep_line_breaks(text: str) -> str:
+    """`text` with each line break inside running text made a hard break.
+
+    Google Chat's Markdown joins lines separated by one newline into a single
+    paragraph, so an address, a log excerpt or a notice written one item per
+    line would run together. Two spaces before the newline keep the break.
+    Code blocks keep their lines as they are, and a table's rows are left
+    alone so it still reads as a table.
+    """
+    lines = text.split("\n")
+    out: list[str] = []
+    in_code = False
+    for index, line in enumerate(lines):
+        fence = bool(_FENCE.match(line))
+        if fence:
+            in_code = not in_code
+        following = lines[index + 1] if index + 1 < len(lines) else ""
+        joins_next = (
+            not in_code
+            and not fence
+            and line.strip() != ""
+            and following.strip() != ""
+            and not line.lstrip().startswith("|")
+            and not following.lstrip().startswith("|")
+            and not _FENCE.match(following)
+            and not line.endswith("  ")
+            and not line.endswith("\\")
+        )
+        out.append(line + "  " if joins_next else line)
+    return "\n".join(out)

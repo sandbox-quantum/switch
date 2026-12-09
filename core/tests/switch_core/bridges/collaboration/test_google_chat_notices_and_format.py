@@ -568,3 +568,32 @@ class TestGoogleChatSlashCommandMapField:
         described = schema["properties"]["slash_command_map"]["description"]
 
         assert "1=invite-agent, 2=help" in described
+
+
+class TestGoogleChatLineBreaks:
+    """Google Chat's Markdown joins lines one newline apart into a paragraph."""
+
+    def test_lines_of_running_text_stay_on_their_own_lines(self) -> None:
+        from switch_core.bridges.collaboration.google_chat.formatting import (
+            keep_line_breaks,
+        )
+
+        assert keep_line_breaks("one\ntwo\n\nthree\n• a\n• b") == (
+            "one  \ntwo\n\nthree  \n• a  \n• b"
+        )
+
+    def test_code_and_tables_are_left_as_written(self) -> None:
+        from switch_core.bridges.collaboration.google_chat.formatting import (
+            keep_line_breaks,
+        )
+
+        text = "intro\n```py\na = 1\nb = 2\n```\n| a | b |\n|---|---|\n| 1 | 2 |\nafter"
+        assert keep_line_breaks(text) == text.replace("intro\n", "intro\n")
+
+    def test_a_break_already_kept_is_not_doubled(self) -> None:
+        from switch_core.bridges.collaboration.google_chat.formatting import (
+            keep_line_breaks,
+        )
+
+        assert keep_line_breaks("one  \ntwo") == "one  \ntwo"
+        assert keep_line_breaks(keep_line_breaks("one\ntwo")) == "one  \ntwo"

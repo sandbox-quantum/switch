@@ -7,6 +7,7 @@ from typing import Any, cast
 import httpx
 
 from switch_core.bridges.collaboration.google_chat.auth import GoogleAuthManager
+from switch_core.bridges.collaboration.google_chat.formatting import keep_line_breaks
 from switch_core.bridges.collaboration.models import (
     BridgeCredentialError,
     BridgeOperationError,
@@ -348,7 +349,7 @@ class GoogleChatClient:
 
         body: dict[str, Any] = {}
         if text:
-            body["text"] = text
+            body["text"] = keep_line_breaks(text)
             body["markupSyntax"] = MARKUP_SYNTAX
         if cards_v2:
             body["cardsV2"] = cards_v2
@@ -384,7 +385,7 @@ class GoogleChatClient:
         masks: list[str] = []
         body: dict[str, Any] = {}
         if text is not None:
-            body["text"] = text
+            body["text"] = keep_line_breaks(text)
             body["markupSyntax"] = MARKUP_SYNTAX
             masks.append("text")
         if cards_v2 is not None:
