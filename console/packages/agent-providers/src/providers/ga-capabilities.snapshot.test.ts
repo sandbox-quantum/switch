@@ -27,6 +27,7 @@ describe('the GA five, as before provider capabilities became data', () => {
     const optedIn = [
       'cline',
       'copilot',
+      'deepseek-harness',
       'droid',
       'goose',
       'junie',

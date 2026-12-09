@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { DSH_LOGIN_ROUTE } from './deepseek-harness/login-route';
 import { applyHostedProvider } from './host/hosted-provider';
 import { hostedCredentialSchema, providerLoginEnvironment } from './host/provider-login';
 import {
@@ -262,6 +263,70 @@ describe("each CLI's variables for a model provider key", () => {
       JUNIE_ANTHROPIC_API_KEY: KEY,
       JUNIE_MODEL: 'custom:gateway-sonnet',
     });
+  });
+
+  it('DeepSeek Harness: its own key, or a provider’s key and the route to it', () => {
+    expect(
+      providerLoginEnvironment('/root', {
+        status: 'connected',
+        revision: '1',
+        provider: 'deepseek-harness',
+        kind: 'api-key',
+        credential: KEY,
+      })
+    ).toEqual({ DEEPSEEK_API_KEY: KEY, [DSH_LOGIN_ROUTE]: '' });
+    expect(
+      providerLoginEnvironment(
+        '/root',
+        given('deepseek-harness', {
+          provider: 'amazon-bedrock',
+          key: KEY,
+          region: 'eu-central-1',
+          model: 'eu.anthropic.claude-sonnet-5',
+        })
+      )
+    ).toEqual({
+      ANTHROPIC_API_KEY: '',
+      OPENAI_API_KEY: '',
+      AWS_BEARER_TOKEN_BEDROCK: KEY,
+      AWS_REGION: 'eu-central-1',
+      [DSH_LOGIN_ROUTE]: '{"provider":"amazon-bedrock","model":"eu.anthropic.claude-sonnet-5"}',
+    });
+    expect(
+      providerLoginEnvironment(
+        '/root',
+        given('deepseek-harness', {
+          provider: 'openai',
+          key: KEY,
+          model: 'gpt-oss-120b',
+          baseUrl: 'https://gw.example/v1',
+        })
+      )
+    ).toEqual({
+      ANTHROPIC_API_KEY: '',
+      OPENAI_API_KEY: KEY,
+      AWS_BEARER_TOKEN_BEDROCK: '',
+      [DSH_LOGIN_ROUTE]:
+        '{"provider":"openai","model":"gpt-oss-120b","baseUrl":"https://gw.example/v1"}',
+    });
+    // Its route needs the model, and pi-ai's other model providers are not offered.
+    const support = providerRuntime('deepseek-harness').modelKey;
+    expect(
+      modelKeyRefusal(
+        'DeepSeek Harness',
+        support,
+        parseModelKeyLogin(modelKeyLoginCredential({ provider: 'anthropic', key: KEY }))
+      )
+    ).toBe('DeepSeek Harness needs the model to use with the Anthropic key.');
+    expect(
+      modelKeyRefusal(
+        'DeepSeek Harness',
+        support,
+        parseModelKeyLogin(
+          modelKeyLoginCredential({ provider: 'google', key: KEY, model: 'gemini-3-pro' })
+        )
+      )
+    ).toBe('DeepSeek Harness cannot use a Google Gemini key.');
   });
 
   it('Factory Droid and Mistral Vibe: their API key', () => {

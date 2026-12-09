@@ -105,6 +105,22 @@ describe('the providers to pick for switch-buddy on a cloud box', () => {
       expect(tags(kiro(settled, started))).toEqual(['kiro: Runs on your own computer (disabled)']);
   });
 
+  it('says DeepSeek Harness, kept off Switch Cloud while it is a preview, runs on your own computer', () => {
+    const dsh = providerChoices({
+      options: machineProviderOptions(
+        [{ id: 'deepseek-harness', name: 'DeepSeek Harness' }],
+        [],
+        true
+      ),
+      deviceName: 'Switch Cloud',
+      cloud: true,
+      started: true,
+      logins: () => ({ kinds: [], browserNote: null }),
+      support: registeredSupport,
+    });
+    expect(tags(dsh)).toEqual(['deepseek-harness: Runs on your own computer (disabled)']);
+  });
+
   it('cannot pick one with no login to give from here', () => {
     expect(tags(choices([], { settled: false, started: false, logins: [] }))[0]).toBe(
       'claude: Sign in to it on Switch Cloud itself (disabled)'

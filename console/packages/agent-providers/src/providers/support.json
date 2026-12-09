@@ -90,14 +90,18 @@
     "model_key": null
   },
   "deepseek-harness": {
-    "login_kinds": [],
+    "login_kinds": ["api-key", "model-key"],
     "browser_sign_in": null,
     "cloud": null,
     "local_sign_in": false,
     "supports_auto_mode": false,
     "new_agent_auto_mode": true,
     "new_agent_auto_approve": false,
-    "model_key": null
+    "model_key": {
+      "providers": ["anthropic", "openai", "amazon-bedrock"],
+      "model": "required",
+      "base_url": true
+    }
   },
   "pi": {
     "login_kinds": ["model-key"],

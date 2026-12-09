@@ -1,5 +1,10 @@
 import { join } from 'node:path';
 import {
+  DSH_LOGIN_ROUTE,
+  DSH_ROUTE_KEYS,
+  isDshModelProvider,
+} from '../deepseek-harness/login-route';
+import {
   type ModelKeyLogin,
   type ModelKeySupport,
   type ModelProvider,
@@ -536,6 +541,43 @@ export const KIRO_SUPPORT: ProviderSupport = {
 };
 
 /**
+ * DeepSeek Harness signs in with a DeepSeek API key (`DEEPSEEK_API_KEY`), or
+ * runs on a model provider's key of one's own: Anthropic's or OpenAI's, each
+ * maybe at another endpoint, or an Amazon Bedrock API key. That route goes in
+ * `DSH_LOGIN_ROUTE`, which each session turns into a `--patch` overlay, and
+ * needs the model. A machine's own `DEEPSEEK_BASE_URL` still applies to a
+ * DeepSeek key. Kept off Switch Cloud while it is a 0.x preview, which its own
+ * SAFETY.md says is not production-ready.
+ */
+export const DEEPSEEK_HARNESS_SUPPORT: ProviderSupport = {
+  ...NO_SUPPORT,
+  loginKinds: ['api-key', 'model-key'],
+  modelKey: {
+    providers: ['anthropic', 'openai', 'amazon-bedrock'],
+    model: 'required',
+    baseUrl: true,
+  },
+  loginEnvironment: (_root, given) => {
+    // Blank, so a route given before does not stay in the agent's configuration.
+    if (given.kind === 'api-key')
+      return { DEEPSEEK_API_KEY: given.credential, [DSH_LOGIN_ROUTE]: '' };
+    const login = modelKeyOf(given);
+    if (!isDshModelProvider(login.provider) || !login.model)
+      throw new Error(`DeepSeek Harness cannot run on this ${login.provider} login.`);
+    return only(DSH_ROUTE_KEYS, {
+      ...(login.provider === 'amazon-bedrock'
+        ? bedrock(login)
+        : { [DSH_ROUTE_KEYS[login.provider]]: login.key }),
+      [DSH_LOGIN_ROUTE]: JSON.stringify({
+        provider: login.provider,
+        model: login.model,
+        ...(login.baseUrl ? { baseUrl: login.baseUrl } : {}),
+      }),
+    });
+  },
+};
+
+/**
  * Every variable a `loginEnvironment` hands a login's key or settings in,
  * rather than the path of a file it wrote: removed from an agent's saved
  * configuration when the login is withdrawn (the agent controller's
@@ -547,6 +589,7 @@ export const GIVEN_LOGIN_VARIABLES: readonly string[] = [
   'CLAUDE_CODE_USE_VERTEX',
   'CURSOR_API_KEY',
   'CLINE_API_KEY',
+  'DEEPSEEK_API_KEY',
   'COPILOT_GITHUB_TOKEN',
   'ANTHROPIC_BASE_URL',
   'ANTHROPIC_HOST',
@@ -576,6 +619,7 @@ export const GIVEN_LOGIN_VARIABLES: readonly string[] = [
   'OPENROUTER_API_KEY',
   PI_LOGIN_MODEL,
   ...Object.values(PI_BASE_URL_ENV),
+  DSH_LOGIN_ROUTE,
 ];
 
 /**

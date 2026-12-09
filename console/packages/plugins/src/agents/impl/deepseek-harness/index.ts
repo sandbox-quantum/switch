@@ -5,9 +5,11 @@ import { icon } from './icon';
 /**
  * The dsh release Switch's approval gate is verified with, the last of the runtime's
  * `DSH_GATE_VERSIONS` (a test keeps the two in step). A session that is not in full access
- * refuses any other, so the install pins it rather than taking npm's latest.
+ * refuses any other, so the install pins it rather than taking npm's latest. dsh has no
+ * release that is not a release candidate yet; this is npm's `latest` (2026-11-18), and
+ * the conformance run in the agent-providers README passed on it.
  */
-export const DSH_INSTALL_VERSION = '0.2.1-rc.5';
+export const DSH_INSTALL_VERSION = '0.2.2-rc.5';
 
 /**
  * The packages whose install scripts dsh needs: its spawn helper, node-pty and koffi among
@@ -33,7 +35,7 @@ export const plugin = definePlugin(
     id: 'deepseek-harness',
     name: 'DeepSeek Harness',
     description:
-      "DeepSeek's open-source agent harness (dsh, developer preview; verified with 0.2.1-rc.5) over ACP, with sandboxed tools, approvals and resumable conversations.",
+      "DeepSeek's open-source agent harness (dsh, developer preview; verified with 0.2.2-rc.5, which needs Node 24.9 or later) over ACP, with sandboxed tools, approvals and resumable conversations.",
     websiteUrl: 'https://github.com/deepseek-ai/deepseek-harness',
   },
   {

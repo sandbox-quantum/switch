@@ -12,16 +12,24 @@ import { execProvider } from '../provider-process';
 import {
   commandOutputs,
   lastLine,
+  loginWontHelp,
   readiness,
   signInWith,
   type ProviderReadiness,
   type SignInCheckInput,
 } from '../readiness';
+import {
+  DSH_LOGIN_ROUTE,
+  DSH_ROUTE_KEYS,
+  dshRoutePatch,
+  parseDshLoginRoute,
+  type DshLoginRoute,
+} from './login-route';
 
 export const DSH_LOGIN = 'dsh web';
 const KEY = 'DEEPSEEK_API_KEY';
 const ACCOUNT_RECORD = 'deepseek-account-platform/default';
-const SIGN_IN = `${signInWith(DSH_LOGIN)} Save a DeepSeek API key under its Models settings, or set ${KEY}.`;
+const SIGN_IN = `${signInWith(DSH_LOGIN)} Save a DeepSeek API key under its Models settings, or set ${KEY}. Or give it a DeepSeek API key, or a model provider's key, through Switch.`;
 
 function userHome(env: Record<string, string>): string {
   const home = process.platform === 'win32' ? env.USERPROFILE : env.HOME;
@@ -56,14 +64,31 @@ export type DshCredentials =
 /**
  * What `$DSH_HOME/.credentials.yaml` holds for signing in: a `refs.DEEPSEEK_API_KEY`,
  * and the record a DeepSeek account sign-in stores. A file the harness would
- * refuse to load (malformed YAML, a duplicate key, an empty or mistyped value)
- * is reported as such, since the harness then does not start at all.
+ * refuse to load (malformed YAML, a duplicate key, no `version: 1`, an empty
+ * or mistyped value) is reported as such, since the harness then does not
+ * start at all. The flat layout of its early releases (names at the top level,
+ * no `version`) is not refused: the harness rewrites it under `refs` as it
+ * starts.
  */
 export function parseDshCredentials(text: string): DshCredentials {
   const document = parseDocument(text, { uniqueKeys: true });
   if (document.errors.length) return { usable: false, reason: 'it is not valid YAML' };
   const data: unknown = document.toJS() ?? {};
   if (!isMapping(data)) return { usable: false, reason: 'it is not a mapping' };
+  const keys = Object.keys(data);
+  const flat =
+    keys.length > 0 &&
+    !('version' in data) &&
+    Object.values(data).every((value) => typeof value === 'string' && value !== '');
+  if (flat) return { usable: true, apiKey: KEY in data, account: false };
+  if (keys.length > 0 && data.version !== 1)
+    return {
+      usable: false,
+      reason:
+        'version' in data
+          ? `it declares version ${JSON.stringify(data.version)}, not 1`
+          : 'it has no version: 1',
+    };
   const refs = data.refs ?? {};
   const records = data.records ?? {};
   if (!isMapping(refs) || !isMapping(records))
@@ -112,15 +137,107 @@ export async function dshAcpRoute(
 }
 
 /**
+ * The oldest Node the dsh Switch installs declares it runs on (0.2.2-rc.5's
+ * `engines`; 0.2.3 raises it to 24.22.3). Below it, dsh may not run at all:
+ * on Node 22.12, 0.2.2-rc.5 prints nothing and exits 0 for every command, so
+ * a session ends as it starts with no word why (on 22.24 it did answer).
+ */
+export const DSH_MIN_NODE = '24.9.0';
+
+/** Whether `version` (`node --version`'s `v24.8.0`) is older than {@link DSH_MIN_NODE}; null when it is not a version. */
+export function nodeOlderThanDshNeeds(version: string): boolean | null {
+  const match = /^v?(\d+)\.(\d+)\.(\d+)$/.exec(version.trim());
+  if (!match) return null;
+  const have = match.slice(1).map(Number);
+  const need = DSH_MIN_NODE.split('.').map(Number);
+  for (let index = 0; index < 3; index += 1)
+    if (have[index] !== need[index]) return have[index]! < need[index]!;
+  return false;
+}
+
+/** What `command --version` prints, or nothing when it cannot be run or prints nothing. */
+async function printedVersion(
+  command: string,
+  input: { cwd: string; env: Record<string, string> }
+): Promise<string> {
+  try {
+    const { stdout } = await execProvider(command, ['--version'], {
+      cwd: input.cwd,
+      env: input.env,
+      timeout: 15000,
+    });
+    return stdout.trim();
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * What to tell the person when the Node dsh runs on is older than it asks
+ * for: dsh starts with `#!/usr/bin/env node`, so that is the first `node` on
+ * the PATH it is given. `runs` is false when dsh, asked its version there,
+ * prints nothing: it cannot run on it at all. Null when that Node is new
+ * enough, and when there is none or it cannot be asked (dsh then fails with
+ * its own words).
+ */
+export async function dshNodeNotice(input: {
+  binaryPath?: string;
+  cwd: string;
+  env: Record<string, string>;
+}): Promise<{ runs: boolean; text: string } | null> {
+  const node = await printedVersion('node', input);
+  if (!nodeOlderThanDshNeeds(node)) return null;
+  const fix = 'Install a newer Node (nodejs.org) so it comes first on the PATH, then Recheck.';
+  const runs = input.binaryPath ? Boolean(await printedVersion(input.binaryPath, input)) : true;
+  return runs
+    ? {
+        runs,
+        text: `DeepSeek Harness asks for Node ${DSH_MIN_NODE} or later, and the node it runs on here is ${node}, on which it may not work. ${fix}`,
+      }
+    : {
+        runs,
+        text: `DeepSeek Harness needs Node ${DSH_MIN_NODE} or later, and does not start on the node it runs on here, ${node} (dsh --version prints nothing). ${fix}`,
+      };
+}
+
+/** `result` with the Node notice: beside a sign-in that works, after anything else. */
+function withNodeNotice(result: ProviderReadiness, notice: string): ProviderReadiness {
+  if (result.status === 'authenticated')
+    return { ...result, warning: result.warning ? `${result.warning} ${notice}` : notice };
+  return { ...result, message: `${result.message} ${notice}` };
+}
+
+/** The variable that holds the key a given model provider route signs in with. */
+function routeKey(route: DshLoginRoute): string {
+  return DSH_ROUTE_KEYS[route.provider];
+}
+
+/**
  * Looks where the harness looks for the key its ACP profile's default route
  * (`deepseek-official`) signs in with, in its own order: the saved
  * credentials, the environment, the project's `.env`, then the harness home's
- * `.env`. The key itself is never read out here; a login given or rechecked is
- * tried with one request (`verifyDshSignIn`). A profile routed to another
- * provider (Amazon Bedrock, Anthropic, a gateway) signs in with that
- * provider's own credentials, which this cannot see.
+ * `.env`. A saved key wins over the environment's, so a DEEPSEEK_API_KEY
+ * given through Switch is unused while one is saved, which the check warns
+ * of. The key itself is never read out here; a login given or rechecked is
+ * tried with one request (`verifyDshSignIn`). A model provider's key given
+ * through Switch (`DSH_LOGIN_ROUTE`) routes the sessions to that provider
+ * instead. A profile the person routed to another provider (Amazon Bedrock,
+ * Anthropic, a gateway) signs in with that provider's own credentials, which
+ * this cannot see. A Node older than dsh asks for is said too, and first
+ * when dsh cannot start on it at all, as nothing else matters until then.
  */
 export async function checkDshSignIn(input: {
+  binaryPath?: string;
+  cwd: string;
+  env: Record<string, string>;
+}): Promise<ProviderReadiness> {
+  const node = await dshNodeNotice(input);
+  if (node && !node.runs) return loginWontHelp(readiness('unconfigured', node.text));
+  const result = await dshSignInReadiness(input);
+  return node ? withNodeNotice(result, node.text) : result;
+}
+
+async function dshSignInReadiness(input: {
   cwd: string;
   env: Record<string, string>;
 }): Promise<ProviderReadiness> {
@@ -139,26 +256,50 @@ export async function checkDshSignIn(input: {
       'unknown',
       `DeepSeek Harness will not load its saved credentials (${file}) while others can read it. Run chmod 600 on it.`
     );
+  const given = parseDshLoginRoute(input.env[DSH_LOGIN_ROUTE]);
+  if (given === 'invalid')
+    return readiness(
+      'unknown',
+      'The model provider login Switch gave DeepSeek Harness names a route this version of Switch does not read. Give the login again.'
+    );
+  if (given)
+    return input.env[routeKey(given)]?.trim()
+      ? readiness(
+          'authenticated',
+          `Runs on ${given.provider} (${given.model}) with the key given through Switch; Recheck tries it with one request.`
+        )
+      : readiness(
+          'unauthenticated',
+          `DeepSeek Harness was given a ${given.provider} route through Switch, but not its key. Give the login again.`
+        );
   const route = await dshAcpRoute(home);
   if (route && !DEEPSEEK_ROUTES.has(route.provider))
     return readiness(
       'unknown',
       `DeepSeek Harness's ACP profile routes to ${route.provider}${route.model ? ` (${route.model})` : ''}, which signs in with its own credentials; Switch cannot check them, so the first turn will.`
     );
+  const inEnvironment = Boolean(input.env[KEY]?.trim());
   const found = credentials?.apiKey
     ? 'its saved credentials'
-    : input.env[KEY]?.trim()
+    : inEnvironment
       ? KEY
       : dotenvHasKey((await optionalFile(join(input.cwd, '.env'))) ?? '')
         ? "the project's .env"
         : dotenvHasKey((await optionalFile(join(home, '.env'))) ?? '')
           ? "the harness home's .env"
           : null;
-  if (found)
-    return readiness(
+  if (found) {
+    const signedIn = readiness(
       'authenticated',
       `Signs in with the DeepSeek API key in ${found}; Recheck tries it with one request.`
     );
+    return credentials?.apiKey && inEnvironment
+      ? {
+          ...signedIn,
+          warning: `DeepSeek Harness uses the DeepSeek API key saved in ${file}, not the ${KEY} it was given (one given through Switch, say). Remove the saved key under dsh web's Models settings to use the given one.`,
+        }
+      : signedIn;
+  }
   if (credentials?.account)
     return readiness(
       'unknown',
@@ -171,15 +312,36 @@ const DSH_TEST_PROMPT = 'Reply with the word OK and nothing else.';
 const DSH_TEST_PROMPT_TIMEOUT_MS = 45_000;
 
 /**
+ * A model provider's refusal of the key, as pi-ai passes it on
+ * (`PI_AI_ERROR`): Bedrock's AccessDeniedException ("Invalid API Key
+ * format"), Anthropic's and OpenAI's invalid key, or an HTTP 401 or 403.
+ */
+const KEY_REFUSED =
+  /AccessDenied|UnrecognizedClient|Unauthori[sz]ed|invalid[ _-]?(?:x-)?api[ _-]?key|incorrect api key|authentication|\b40[13]\b/i;
+
+/**
  * Reads what `dsh --profile headless --json` printed: run events, one JSON
  * object per line, ending in `final`. Since 0.2.2 `final` says how the turn
  * ended (`reason`, with an error `code` such as `AUTH`); 0.2.1 says only the
- * text, and names a refusal on stderr (`dsh: AUTH: …`). Anything else is not
- * taken for a sign-out.
+ * text, and names a refusal on stderr (`dsh: AUTH: …`). A key the model
+ * provider refused, and no key at all (`MISSING_CREDENTIAL`), are a sign-out;
+ * anything else is not taken for one. `routed`: the request went along a
+ * model provider route given through Switch, so signing in to DeepSeek is not
+ * what to suggest.
  */
-export function parseDshTestReply(stdout: string, stderr: string): ProviderReadiness {
+export function parseDshTestReply(
+  stdout: string,
+  stderr: string,
+  routed = false
+): ProviderReadiness {
   let final:
-    | { text?: unknown; reason?: { kind?: unknown; error?: { code?: unknown; message?: unknown } } }
+    | {
+        text?: unknown;
+        reason?: {
+          kind?: unknown;
+          error?: { code?: unknown; message?: unknown; status?: unknown };
+        };
+      }
     | undefined;
   for (const line of stdout.split('\n')) {
     if (!line.trim().startsWith('{')) continue;
@@ -190,12 +352,17 @@ export function parseDshTestReply(stdout: string, stderr: string): ProviderReadi
       // Not an event.
     }
   }
-  const refusal = /^dsh: AUTH: (.*)$/m.exec(stderr)?.[1]?.trim();
+  const refusal = /^dsh: (?:AUTH|MISSING_CREDENTIAL): (.*)$/m.exec(stderr)?.[1]?.trim();
   const error = final?.reason?.error;
-  if (error?.code === 'AUTH' || refusal !== undefined)
+  const refused =
+    error?.code === 'AUTH' ||
+    error?.code === 'MISSING_CREDENTIAL' ||
+    (error?.code === 'PI_AI_ERROR' &&
+      (error.status === 401 || error.status === 403 || KEY_REFUSED.test(String(error.message))));
+  if (refused || refusal !== undefined)
     return readiness(
       'unauthenticated',
-      `DeepSeek Harness could not answer a test prompt: ${String(error?.message ?? refusal ?? '').slice(0, 200)}. ${SIGN_IN}`
+      `DeepSeek Harness could not answer a test prompt: ${String(error?.message ?? refusal ?? '').slice(0, 200)}. ${routed ? 'Give it a key that works.' : SIGN_IN}`
     );
   if (
     final?.reason?.kind === 'completed' ||
@@ -215,19 +382,40 @@ export function parseDshTestReply(stdout: string, stderr: string): ProviderReadi
 }
 
 /**
+ * Turns the saved credentials on for the headless profile, which ships with
+ * them off: the ACP profile reads a key saved there before the environment's,
+ * so without this the test request could try another key than the sessions
+ * use.
+ */
+export const DSH_SAVED_CREDENTIALS_PATCH = '- id: credentials\n  disabled: false\n';
+
+/**
  * Sends DeepSeek Harness one short task through its headless profile, with
- * the key it would find for the ACP profile, and reads whether it answered:
- * its ACP `authenticate` succeeds with no key at all, so only a request can
- * tell. It costs a request, so it is for a login given or rechecked, never a
- * periodic check.
+ * the key the ACP profile would use (its saved credentials on, and a model
+ * provider route given through Switch applied), and reads whether it
+ * answered: its ACP `authenticate` succeeds with no key at all, so only a
+ * request can tell. It costs a request, so it is for a login given or
+ * rechecked, never a periodic check.
  */
 export async function verifyDshSignIn(input: SignInCheckInput): Promise<ProviderReadiness> {
+  const directory = dshStateDirectory(input.env);
+  await privateDirectory(directory);
+  const patches = [await statePatch(directory, 'credentials', DSH_SAVED_CREDENTIALS_PATCH)];
+  const route = parseDshLoginRoute(input.env[DSH_LOGIN_ROUTE]);
+  if (route && route !== 'invalid')
+    patches.push(await statePatch(directory, 'route', dshRoutePatch(route)));
   let stdout: string;
   let stderr: string;
   try {
     ({ stdout, stderr } = await execProvider(
       input.binaryPath,
-      ['--profile', 'headless', '--json', DSH_TEST_PROMPT],
+      [
+        '--profile',
+        'headless',
+        ...patches.flatMap((patch) => ['--patch', patch]),
+        '--json',
+        DSH_TEST_PROMPT,
+      ],
       {
         cwd: input.cwd,
         env: input.env,
@@ -238,7 +426,7 @@ export async function verifyDshSignIn(input: SignInCheckInput): Promise<Provider
   } catch (error) {
     ({ stdout, stderr } = commandOutputs(error));
   }
-  return parseDshTestReply(stdout, stderr);
+  return parseDshTestReply(stdout, stderr, Boolean(route && route !== 'invalid'));
 }
 
 /**
@@ -289,8 +477,8 @@ export function apply(ctx) {
 }
 `;
 
-/** The dsh versions the ask gate has been verified with. */
-export const DSH_GATE_VERSIONS: readonly string[] = ['0.2.1-rc.5'];
+/** The dsh versions the ask gate has been verified with, the one Switch installs last. */
+export const DSH_GATE_VERSIONS: readonly string[] = ['0.2.1-rc.5', '0.2.2-rc.5'];
 
 const GATE_NOT_LOADED =
   "DeepSeek Harness did not load Switch's approval gate, so the session was not started; it would have run without asking. Run this agent with bypass permissions, or reinstall DeepSeek Harness";
@@ -318,6 +506,20 @@ async function writeAtomically(path: string, text: string): Promise<void> {
 }
 
 /**
+ * A patch overlay in Switch's state directory, named by what it holds, so
+ * sessions launched together with different ones never replace each other's.
+ * Kept: each is a few lines, and there is one per route given.
+ */
+async function statePatch(directory: string, kind: string, text: string): Promise<string> {
+  const path = join(
+    directory,
+    `${kind}-${createHash('sha256').update(text).digest('hex').slice(0, 12)}.patch.yml`
+  );
+  await writeAtomically(path, text);
+  return path;
+}
+
+/**
  * Settings every session gets: no background commands, since Switch stops a
  * turn with `session/cancel`, which does not stop a background job.
  */
@@ -325,8 +527,10 @@ export const DSH_SETTINGS_PATCH = '- id: tool-bash\n  config:\n    enableRunInBa
 
 /**
  * The `--patch` overlays a session launches with: {@link DSH_SETTINGS_PATCH},
- * and when gated one that mounts {@link DSH_ASK_GATE} and makes the ACP bridge
- * wait for it. Rewritten on every launch, so an edited copy does not survive one.
+ * the route of a model provider's key given through Switch
+ * ({@link dshRoutePatch}), and when gated one that mounts {@link DSH_ASK_GATE}
+ * and makes the ACP bridge wait for it, last. Rewritten on every launch, so an
+ * edited copy does not survive one.
  */
 export async function dshPatches(env: Record<string, string>, gated: boolean): Promise<string[]> {
   const directory = dshStateDirectory(env);
@@ -339,6 +543,12 @@ export async function dshPatches(env: Record<string, string>, gated: boolean): P
   const settings = join(directory, `settings-${version}.patch.yml`);
   await writeAtomically(settings, DSH_SETTINGS_PATCH);
   const patches = [settings];
+  const route = parseDshLoginRoute(env[DSH_LOGIN_ROUTE]);
+  if (route === 'invalid')
+    throw new Error(
+      'The model provider login Switch gave DeepSeek Harness names a route this version of Switch does not read. Give the login again.'
+    );
+  if (route) patches.push(await statePatch(directory, 'route', dshRoutePatch(route)));
   if (gated) {
     const plugin = join(directory, `ask-gate-${version}.mjs`);
     const patch = join(directory, `ask-gate-${version}.patch.yml`);
@@ -391,6 +601,8 @@ const contains = (parent: string, path: string) => {
  */
 export async function dshLaunch(input: AcpLaunchInput): Promise<AcpLaunch> {
   const { binaryPath, cwd, env, runtimeMode } = input;
+  const node = await dshNodeNotice(input);
+  if (node && !node.runs) throw new Error(node.text);
   const launch = (args: string[]): AcpLaunch => ({
     command: binaryPath,
     args: ['--profile', 'acp', ...args],
@@ -458,14 +670,17 @@ export const deepseekHarnessAcp: AcpProviderHooks = {
   },
   launch: dshLaunch,
   loginCommand: DSH_LOGIN,
-  inheritEnv: [KEY, 'DEEPSEEK_BASE_URL', 'DSH_HOME'],
+  inheritEnv: [KEY, 'DEEPSEEK_BASE_URL', 'DSH_HOME', DSH_LOGIN_ROUTE],
+  // `dsh web` serves its Web UI until stopped, so it never ends under Console's
+  // piped runner: Console offers the key form instead.
+  terminalLogin: true,
   unsupportedPlatforms: {
     win32:
       'DeepSeek Harness has not been verified with Switch on Windows, where its sandbox only partly confines commands.',
   },
   // `initialize` advertises no auth methods whether or not a key is set, so
   // the check reads where the key comes from instead of starting the agent.
-  checkSignIn: async ({ cwd, env }) => checkDshSignIn({ cwd, env }),
+  checkSignIn: async ({ binaryPath, cwd, env }) => checkDshSignIn({ binaryPath, cwd, env }),
   verifySignIn: verifyDshSignIn,
   mcpServerOf: (toolCall) => MCP_TOOL.exec(toolCall.title ?? '')?.[1],
   itemType: (toolCall): ItemType | undefined => {

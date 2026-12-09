@@ -56,7 +56,7 @@ case "$provider" in
     "$LOCAL_BIN/kiro-cli" settings app.disableAutoupdates true ;;
   deepseek-harness)
     # As the plugin installs it (DSH_INSTALL_VERSION, DSH_ALLOW_SCRIPTS).
-    binary=dsh version=0.2.1-rc.5
+    binary=dsh version=0.2.2-rc.5
     npm install -g \
       --allow-scripts=@deepseek-ai/dsh-subprocess-local,koffi,node-pty,@google/genai,protobufjs \
       "@deepseek-ai/dsh@$version" ;;

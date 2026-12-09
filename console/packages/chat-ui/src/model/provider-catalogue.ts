@@ -147,6 +147,7 @@ const API_KEY_LABELS: Record<string, string> = {
   copilot: 'GitHub token',
   cline: 'Cline API key',
   kiro: 'Kiro API key',
+  'deepseek-harness': 'DeepSeek API key',
 };
 
 /** Where a provider's own API key comes from, where a person would not guess. */
@@ -160,6 +161,8 @@ const API_KEY_HINTS: Record<string, string> = {
     'Paste a fine-grained GitHub personal access token with the Copilot Requests permission, made at github.com/settings/personal-access-tokens. Copilot then uses your own Copilot plan.',
   cline: 'Paste a Cline API key, made in your Cline account at app.cline.bot.',
   kiro: 'Paste a Kiro API key (ksk_…), made at app.kiro.dev. Only paid Kiro plans (Pro, Pro+, Pro Max and Power) have API keys. A Kiro login already stored on the machine is used instead of the key: run kiro-cli logout there first.',
+  'deepseek-harness':
+    'Paste a DeepSeek API key (sk-…), made on platform.deepseek.com under API keys. A key already saved in DeepSeek Harness on the machine (from dsh web) is used instead of this one.',
 };
 
 /** What a provider's model provider key form says above its fields, where it needs saying. */
@@ -167,6 +170,8 @@ const MODEL_KEY_HINTS: Record<string, string> = {
   pi: 'Pi signs in to the model provider you pick with that provider’s own API key, billed by them. Claude Free, Pro and Max subscriptions cannot be used.',
   goose: 'Goose runs on the model provider and model you pick, with that provider’s own API key.',
   qwen: 'Qwen Code runs on the model provider you pick, with that provider’s own API key. Qwen OAuth cannot be used: its free tier has ended.',
+  'deepseek-harness':
+    'DeepSeek Harness runs on the model provider and model you pick instead of DeepSeek’s own, with that provider’s own API key.',
 };
 
 /**
@@ -206,11 +211,12 @@ export function providerLoginKinds(
 
 /**
  * What a Switch Cloud card says, in place of "Coming soon", of a provider no
- * box runs and none is planned to for now: Kiro, which stays on people's own
- * computers.
+ * box runs and none is planned to for now: Kiro, and DeepSeek Harness while
+ * it is a 0.x preview, which stay on people's own computers.
  */
 const OFF_CLOUD: Record<string, string> = {
   kiro: 'Runs on your own computer',
+  'deepseek-harness': 'Runs on your own computer',
 };
 
 /** The Switch Cloud card's words for a provider kept off Switch Cloud (`OFF_CLOUD`); else null. */

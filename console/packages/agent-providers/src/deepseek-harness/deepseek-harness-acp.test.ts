@@ -62,12 +62,18 @@ vi.mock('node:child_process', () => ({
   },
 }));
 const { installed, versionChecks } = vi.hoisted(() => ({
-  installed: { version: '0.2.1-rc.5' },
+  installed: { version: '0.2.2-rc.5', node: 'v24.14.0' as string | null },
   versionChecks: [] as string[],
 }));
 vi.mock('../provider-process', async (original) => ({
   ...(await original<typeof ProviderProcess>()),
   execProvider: async (command: string, args: string[]) => {
+    // The Node dsh would run on; null: there is none on the PATH.
+    if (command === 'node') {
+      if (installed.node === null)
+        throw Object.assign(new Error('spawn node ENOENT'), { code: 'ENOENT' });
+      return { stdout: `${installed.node}\n`, stderr: '' };
+    }
     versionChecks.push([command, ...args].join(' '));
     return { stdout: `${installed.version}\n`, stderr: '' };
   },
@@ -80,13 +86,16 @@ const {
   dshHome,
   DSH_ASK_GATE,
   DSH_SETTINGS_PATCH,
+  nodeOlderThanDshNeeds,
 } = await import('./deepseek-harness-acp');
+const { DSH_LOGIN_ROUTE, dshRoutePatch } = await import('./login-route');
 
 beforeEach(() => {
   servers.length = 0;
   spawned.length = 0;
   versionChecks.length = 0;
-  installed.version = '0.2.1-rc.5';
+  installed.version = '0.2.2-rc.5';
+  installed.node = 'v24.14.0';
 });
 
 const KEY = 'sk-placeholder';
@@ -182,6 +191,7 @@ it('launches the ACP profile in workspace-write, gated unless the session is in 
     'DEEPSEEK_API_KEY',
     'DEEPSEEK_BASE_URL',
     'DSH_HOME',
+    DSH_LOGIN_ROUTE,
   ]);
   expect(deepseekHarnessAcp.unsupportedPlatforms?.win32).toContain('not been verified');
 });
@@ -208,11 +218,57 @@ it('keeps its state private, quotes the plugin path, and leaves no older gate be
 });
 
 it('refuses a gated launch on a dsh version the gate is not verified with', async () => {
-  installed.version = '0.2.2-rc.1';
+  installed.version = '0.2.3-alpha.4';
   await expect(launch(await dir(), 'approval-required')).rejects.toThrow(
-    "Switch's approval gate is verified with DeepSeek Harness 0.2.1-rc.5, not 0.2.2-rc.1. Install it (npm install -g @deepseek-ai/dsh@0.2.1-rc.5), or run this agent with bypass permissions."
+    "Switch's approval gate is verified with DeepSeek Harness 0.2.1-rc.5, 0.2.2-rc.5, not 0.2.3-alpha.4. Install it (npm install -g @deepseek-ai/dsh@0.2.2-rc.5), or run this agent with bypass permissions."
   );
   expect((await launch(await dir(), 'full-access')).args).toHaveLength(4);
+  // The release it was verified with before still runs gated.
+  installed.version = '0.2.1-rc.5';
+  expect((await launch(await dir(), 'approval-required')).args).toHaveLength(6);
+});
+
+it('refuses to launch where dsh cannot start on an old Node, saying so, and lets it run where it can', async () => {
+  installed.node = 'v22.12.0';
+  installed.version = '';
+  for (const mode of ['full-access', 'approval-required'] as const)
+    await expect(launch(await dir(), mode)).rejects.toThrow(
+      'DeepSeek Harness needs Node 24.9.0 or later, and does not start on the node it runs on here, v22.12.0 (dsh --version prints nothing).'
+    );
+  // On Node 22.24, 0.2.2-rc.5 answers: an old Node alone does not stop it.
+  installed.node = 'v22.24.0';
+  installed.version = '0.2.2-rc.5';
+  expect((await launch(await dir(), 'approval-required')).args).toHaveLength(6);
+  installed.node = null;
+  expect((await launch(await dir(), 'full-access')).args).toHaveLength(4);
+  expect(nodeOlderThanDshNeeds('v24.8.0')).toBe(true);
+  expect(nodeOlderThanDshNeeds('v24.9.0')).toBe(false);
+  expect(nodeOlderThanDshNeeds('v24.10.0')).toBe(false);
+  expect(nodeOlderThanDshNeeds('v26.1.0')).toBe(false);
+  expect(nodeOlderThanDshNeeds('v8.17.0')).toBe(true);
+  expect(nodeOlderThanDshNeeds('0.2.2-rc.5')).toBeNull();
+});
+
+it('launches along a model provider route given through Switch, before the gate', async () => {
+  const home = await dir();
+  const route = {
+    provider: 'anthropic' as const,
+    model: 'claude-sonnet-5',
+    baseUrl: 'https://gw.example/anthropic',
+  };
+  const env = { ...homed(home), ANTHROPIC_API_KEY: KEY, [DSH_LOGIN_ROUTE]: JSON.stringify(route) };
+  const at = (runtimeMode: Mode, given: Record<string, string> = env) =>
+    deepseekHarnessAcp.launch({ binaryPath: '/bin/dsh', cwd: '/work', env: given, runtimeMode });
+  const gated = await at('approval-required');
+  expect(gated.args.filter((arg) => arg === '--patch')).toHaveLength(3);
+  expect(await readFile(gated.args[5]!, 'utf8')).toBe(dshRoutePatch(route));
+  expect(await readFile(gated.args[7]!, 'utf8')).toContain('switchAskGate');
+  // The key stays in the environment; the overlay names only where it is.
+  expect(await readFile(gated.args[5]!, 'utf8')).not.toContain(KEY);
+  expect((await at('full-access')).args.filter((arg) => arg === '--patch')).toHaveLength(2);
+  await expect(
+    at('full-access', { ...homed(home), [DSH_LOGIN_ROUTE]: '{"provider":"google","model":"x"}' })
+  ).rejects.toThrow('names a route this version of Switch does not read');
 });
 
 it("refuses auto-accept-edits where the agent's directory holds dsh's own settings", async () => {
@@ -231,7 +287,7 @@ it('stops a session whose gate did not load, saying it would have run without as
       'dsh: startup failed: 1 required plugin did not activate\n\nFailed plugins (1):\n  switch-ask-gate\n'
     )
   ).toBe(
-    "DeepSeek Harness did not load Switch's approval gate, so the session was not started; it would have run without asking. Run this agent with bypass permissions, or reinstall DeepSeek Harness 0.2.1-rc.5."
+    "DeepSeek Harness did not load Switch's approval gate, so the session was not started; it would have run without asking. Run this agent with bypass permissions, or reinstall DeepSeek Harness 0.2.2-rc.5."
   );
   expect(rejectOutputLine?.('dsh: warning: 2 entries did not activate')).toBeUndefined();
 });
@@ -310,7 +366,7 @@ it('is signed out with no key anywhere, saying how to sign in', async () => {
   expect(await checkDshSignIn({ cwd: await dir(), env: homed(home) })).toEqual({
     status: 'unauthenticated',
     message:
-      'DeepSeek Harness has no DeepSeek API key. Run dsh web on this device to sign in. Save a DeepSeek API key under its Models settings, or set DEEPSEEK_API_KEY.',
+      "DeepSeek Harness has no DeepSeek API key. Run dsh web on this device to sign in. Save a DeepSeek API key under its Models settings, or set DEEPSEEK_API_KEY. Or give it a DeepSeek API key, or a model provider's key, through Switch.",
     models: [],
   });
 });
@@ -319,10 +375,14 @@ it('is signed in with a key from each place the harness reads one, never reading
   const saved = await dir({
     '.dsh/.credentials.yaml': `version: 1\n\n# saved from the Models page\nrefs:\n  DEEPSEEK_API_KEY: ${KEY}\n`,
   });
-  const flow = await dir({ '.dsh/.credentials.yaml': `refs: { "DEEPSEEK_API_KEY": "${KEY}" }\n` });
-  const block = await dir({
-    '.dsh/.credentials.yaml': `refs:\n  DEEPSEEK_API_KEY: |\n    ${KEY}\n`,
+  const flow = await dir({
+    '.dsh/.credentials.yaml': `{ version: 1, refs: { "DEEPSEEK_API_KEY": "${KEY}" } }\n`,
   });
+  const block = await dir({
+    '.dsh/.credentials.yaml': `version: 1\nrefs:\n  DEEPSEEK_API_KEY: |\n    ${KEY}\n`,
+  });
+  // The flat layout of early releases, which the harness moves under refs as it starts.
+  const flat = await dir({ '.dsh/.credentials.yaml': `DEEPSEEK_API_KEY: ${KEY}\n` });
   const homeEnv = await dir({ '.dsh/.env': `export DEEPSEEK_API_KEY=${KEY}\n` });
   const project = await dir({ '.env': `OTHER=1\nDEEPSEEK_API_KEY="${KEY}"\n` });
   const empty = await dir();
@@ -330,6 +390,7 @@ it('is signed in with a key from each place the harness reads one, never reading
     [empty, homed(saved), 'its saved credentials'],
     [empty, homed(flow), 'its saved credentials'],
     [empty, homed(block), 'its saved credentials'],
+    [empty, homed(flat), 'its saved credentials'],
     [empty, { ...homed(empty), DEEPSEEK_API_KEY: KEY }, 'DEEPSEEK_API_KEY'],
     [project, homed(empty), "the project's .env"],
     [empty, homed(homeEnv), "the harness home's .env"],
@@ -352,7 +413,7 @@ it('takes no empty key, nor one outside refs, for a sign-in', async () => {
         ...homed(
           await dir({
             '.dsh/.credentials.yaml':
-              'records:\n  llm-pi-ai/x:\n    kind: api-key\n    env:\n      DEEPSEEK_API_KEY: sk-x\n',
+              'version: 1\nrecords:\n  llm-pi-ai/x:\n    kind: api-key\n    env:\n      DEEPSEEK_API_KEY: sk-x\n',
           })
         ),
         DEEPSEEK_API_KEY: ' ',
@@ -365,9 +426,12 @@ it('says so when the harness would refuse its saved credentials, rather than sig
   for (const [text, reason] of [
     ['refs: [unclosed\n', 'it is not valid YAML'],
     [`refs:\n  DEEPSEEK_API_KEY: ${KEY}\n  DEEPSEEK_API_KEY: ${KEY}\n`, 'it is not valid YAML'],
-    ['refs:\n  DEEPSEEK_API_KEY: ""\n', 'a saved key is empty or not text'],
-    ['refs:\n  DEEPSEEK_API_KEY:\n', 'a saved key is empty or not text'],
+    ['version: 1\nrefs:\n  DEEPSEEK_API_KEY: ""\n', 'a saved key is empty or not text'],
+    ['version: 1\nrefs:\n  DEEPSEEK_API_KEY:\n', 'a saved key is empty or not text'],
     ['- a list\n', 'it is not a mapping'],
+    // Refused by dsh 0.2.1-rc.5 and 0.2.2-rc.5 alike: neither the flat layout nor version 1.
+    [`refs:\n  DEEPSEEK_API_KEY: ${KEY}\n`, 'it has no version: 1'],
+    [`version: 2\nrefs:\n  DEEPSEEK_API_KEY: ${KEY}\n`, 'it declares version 2, not 1'],
   ] as const) {
     const result = await checkDshSignIn({
       cwd: await dir(),
@@ -377,7 +441,9 @@ it('says so when the harness would refuse its saved credentials, rather than sig
     expect(result.message).toContain(reason);
   }
   if (process.platform !== 'win32') {
-    const shared = await dir({ '.dsh/.credentials.yaml': `refs:\n  DEEPSEEK_API_KEY: ${KEY}\n` });
+    const shared = await dir({
+      '.dsh/.credentials.yaml': `version: 1\nrefs:\n  DEEPSEEK_API_KEY: ${KEY}\n`,
+    });
     await chmod(join(shared, '.dsh', '.credentials.yaml'), 0o644);
     expect(await checkDshSignIn({ cwd: await dir(), env: homed(shared) })).toMatchObject({
       status: 'unknown',
@@ -394,6 +460,94 @@ it('cannot vouch for a DeepSeek account sign-in alone, which the default route d
   expect(await checkDshSignIn({ cwd: await dir(), env: homed(home) })).toMatchObject({
     status: 'unknown',
   });
+});
+
+it('warns that a saved key is used over the one in its environment, as one given through Switch', async () => {
+  const saved = await dir({
+    '.dsh/.credentials.yaml': `version: 1\nrefs:\n  DEEPSEEK_API_KEY: ${KEY}\n`,
+  });
+  const result = await checkDshSignIn({
+    cwd: await dir(),
+    env: { ...homed(saved), DEEPSEEK_API_KEY: 'sk-given' },
+  });
+  expect(result).toMatchObject({
+    status: 'authenticated',
+    message:
+      'Signs in with the DeepSeek API key in its saved credentials; Recheck tries it with one request.',
+    warning: expect.stringContaining('not the DEEPSEEK_API_KEY it was given'),
+  });
+  expect(JSON.stringify(result)).not.toContain(KEY);
+  expect((await checkDshSignIn({ cwd: await dir(), env: homed(saved) })).warning).toBeUndefined();
+});
+
+it('runs on a model provider route given through Switch, over a route of its own profile', async () => {
+  const route = { provider: 'amazon-bedrock', model: 'eu.anthropic.claude-sonnet-5' };
+  const home = await dir({
+    '.dsh/profiles/acp/cordis.patch.yml': '- id: acp\n  config:\n    provider: anthropic\n',
+  });
+  const given = { ...homed(home), [DSH_LOGIN_ROUTE]: JSON.stringify(route) };
+  expect(
+    await checkDshSignIn({ cwd: await dir(), env: { ...given, AWS_BEARER_TOKEN_BEDROCK: KEY } })
+  ).toEqual({
+    status: 'authenticated',
+    message:
+      'Runs on amazon-bedrock (eu.anthropic.claude-sonnet-5) with the key given through Switch; Recheck tries it with one request.',
+    models: [],
+  });
+  expect(await checkDshSignIn({ cwd: await dir(), env: given })).toMatchObject({
+    status: 'unauthenticated',
+  });
+  expect(
+    await checkDshSignIn({
+      cwd: await dir(),
+      env: { ...homed(home), [DSH_LOGIN_ROUTE]: 'nonsense' },
+    })
+  ).toMatchObject({ status: 'unknown', message: expect.stringContaining('Give the login again') });
+  // Blank, as an API key given after it leaves it: the usual checks.
+  expect(
+    await checkDshSignIn({
+      cwd: await dir(),
+      env: { ...homed(await dir()), [DSH_LOGIN_ROUTE]: '' },
+    })
+  ).toMatchObject({ status: 'unauthenticated' });
+});
+
+it('says when Node is older than dsh asks for: first where dsh cannot start, else beside the sign-in', async () => {
+  installed.node = 'v22.12.0';
+  installed.version = '';
+  const at = async (env: Record<string, string>) =>
+    checkDshSignIn({
+      binaryPath: '/bin/dsh',
+      cwd: await dir(),
+      env: { ...homed(await dir()), ...env },
+    });
+  expect(await at({ DEEPSEEK_API_KEY: KEY })).toEqual({
+    status: 'unconfigured',
+    message:
+      'DeepSeek Harness needs Node 24.9.0 or later, and does not start on the node it runs on here, v22.12.0 (dsh --version prints nothing). Install a newer Node (nodejs.org) so it comes first on the PATH, then Recheck.',
+    models: [],
+    loginHelps: false,
+  });
+  installed.node = 'v22.24.0';
+  installed.version = '0.2.2-rc.5';
+  const notice =
+    'DeepSeek Harness asks for Node 24.9.0 or later, and the node it runs on here is v22.24.0, on which it may not work. Install a newer Node (nodejs.org) so it comes first on the PATH, then Recheck.';
+  expect(await at({ DEEPSEEK_API_KEY: KEY })).toMatchObject({
+    status: 'authenticated',
+    warning: notice,
+  });
+  expect((await at({})).message).toMatch(
+    /^DeepSeek Harness has no DeepSeek API key\. .* Install a newer Node/
+  );
+  // Without the executable to ask, it is said, but not as a stop.
+  expect(
+    (
+      await checkDshSignIn({
+        cwd: await dir(),
+        env: { ...homed(await dir()), DEEPSEEK_API_KEY: KEY },
+      })
+    ).warning
+  ).toBe(notice);
 });
 
 it('cannot vouch for a profile routed to another provider, which signs in with its own credentials', async () => {

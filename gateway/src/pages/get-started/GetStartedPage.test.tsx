@@ -824,6 +824,20 @@ describe("GetStartedPage", () => {
     expect(kiro().textContent).not.toMatch(/Coming soon/);
   });
 
+  it("says DeepSeek Harness, kept off Switch Cloud while it is a preview, runs on your own computer", async () => {
+    management.fetchProviders.mockResolvedValue([
+      ...SERVER_PROVIDERS,
+      servedProvider("deepseek-harness", "DeepSeek Harness"),
+    ]);
+    device.snapshot = snapshot({ controller: reporting(["claude", "codex"]) });
+    renderPage();
+    await screen.findByText(PROVIDER_ASK);
+    const dsh = () => screen.getByRole("button", { name: /^DeepSeek Harness/, pressed: false }) as HTMLButtonElement;
+    await waitFor(() => expect(dsh().textContent).toMatch(/Runs on your own computer/));
+    expect(dsh().disabled).toBe(true);
+    expect(dsh().textContent).not.toMatch(/Coming soon/);
+  });
+
   it("leaves a picked provider alone above its login, with the login's first field focused", async () => {
     device.snapshot = snapshot({ controller: reporting(["claude", "codex"]) });
     renderPage();

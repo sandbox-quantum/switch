@@ -4,7 +4,11 @@ import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { verifyClineSignIn } from './cline/cline-adapter';
-import { verifyDshSignIn } from './deepseek-harness/deepseek-harness-acp';
+import {
+  DSH_SAVED_CREDENTIALS_PATCH,
+  verifyDshSignIn,
+} from './deepseek-harness/deepseek-harness-acp';
+import { DSH_LOGIN_ROUTE, dshRoutePatch } from './deepseek-harness/login-route';
 import { checkProviderReadiness } from './host/provider-readiness';
 import { verifyJunieSignIn } from './junie/junie-adapter';
 import { writeNodeCli } from './testing/node-cli';
@@ -231,14 +235,54 @@ describe('Junie’s test prompt', () => {
 });
 
 describe('DeepSeek Harness’s test prompt', () => {
-  it('runs one task through its headless profile', async () => {
+  it('runs one task through its headless profile, with its saved credentials on', async () => {
     const binaryPath = await cli('dsh', {
       stdout: await captured('deepseek-harness/0.2.2-rc.5/headless-ok.stdout'),
       exitCode: 0,
     });
     expect(
-      await verifyDshSignIn({ binaryPath, cwd: dir, env: { PATH, DEEPSEEK_API_KEY: 'x' } })
+      await verifyDshSignIn({
+        binaryPath,
+        cwd: dir,
+        env: { PATH, HOME: dir, DEEPSEEK_API_KEY: 'x' },
+      })
     ).toMatchObject({ status: 'authenticated' });
-    expect((await ran()).args.slice(0, 3)).toEqual(['--profile', 'headless', '--json']);
+    const { args } = await ran();
+    expect([...args.slice(0, 3), ...args.slice(4, 5)]).toEqual([
+      '--profile',
+      'headless',
+      '--patch',
+      '--json',
+    ]);
+    // The headless profile ships with them off; the sessions read them first.
+    expect(await readFile(args[3]!, 'utf8')).toBe(DSH_SAVED_CREDENTIALS_PATCH);
+  });
+
+  it('runs it along a model provider route given through Switch, saying a refusal is its key', async () => {
+    const binaryPath = await cli('dsh', {
+      stdout: await captured('deepseek-harness/0.2.2-rc.5/headless-route-bad-key.stdout'),
+      stderr: await captured('deepseek-harness/0.2.2-rc.5/headless-route-bad-key.stderr'),
+      exitCode: 1,
+    });
+    const route = { provider: 'amazon-bedrock' as const, model: 'eu.anthropic.claude-sonnet-5' };
+    expect(
+      await verifyDshSignIn({
+        binaryPath,
+        cwd: dir,
+        env: {
+          PATH,
+          HOME: dir,
+          AWS_BEARER_TOKEN_BEDROCK: 'placeholder',
+          AWS_REGION: 'eu-central-1',
+          [DSH_LOGIN_ROUTE]: JSON.stringify(route),
+        },
+      })
+    ).toMatchObject({
+      status: 'unauthenticated',
+      message: expect.stringContaining('Give it a key that works.'),
+    });
+    const { args } = await ran();
+    expect(args.filter((arg) => arg === '--patch')).toHaveLength(2);
+    expect(await readFile(args[5]!, 'utf8')).toBe(dshRoutePatch(route));
   });
 });

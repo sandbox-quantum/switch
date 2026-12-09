@@ -30,6 +30,7 @@ import {
   CODEX_SUPPORT,
   COPILOT_SUPPORT,
   CURSOR_SUPPORT,
+  DEEPSEEK_HARNESS_SUPPORT,
   DROID_SUPPORT,
   GOOSE_SUPPORT,
   JUNIE_SUPPORT,
@@ -269,7 +270,7 @@ export const PROVIDER_RUNTIMES: readonly ProviderRuntime[] = [
   }),
   // Its `auto` permission preset is reserved, not built: Switch's own gate
   // asks before every tool that does more than read.
-  acpProviderRuntime(deepseekHarnessAcp, NO_SUPPORT, NO_AUTO_MODE),
+  acpProviderRuntime(deepseekHarnessAcp, DEEPSEEK_HARNESS_SUPPORT, NO_AUTO_MODE),
   // Kiro trusts tools by list or not at all; nothing reviews a call.
   acpProviderRuntime(kiroAcp, KIRO_SUPPORT, NO_AUTO_MODE),
   acpProviderRuntime(mistralVibeAcp, MISTRAL_VIBE_SUPPORT),

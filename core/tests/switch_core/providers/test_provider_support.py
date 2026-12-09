@@ -147,3 +147,16 @@ def test_kiro_takes_a_key_or_a_device_flow_on_a_machine_of_your_own_and_is_off_c
     assert kiro.cloud is None
     assert kiro.flag is not None
     assert {"shell", "read", "write"} <= {tool.name for tool in kiro.tools}
+
+
+def test_deepseek_harness_takes_its_own_key_or_a_model_key_and_stays_flagged_off_cloud() -> (
+    None
+):
+    dsh = agent_provider("deepseek-harness")
+    assert dsh.login_kinds == ("api-key", "model-key")
+    assert dsh.model_key is not None
+    assert dsh.model_key.providers == ("anthropic", "openai", "amazon-bedrock")
+    assert dsh.model_key.model == "required"
+    assert dsh.browser_sign_in is None
+    assert dsh.cloud is None
+    assert dsh.flag is not None

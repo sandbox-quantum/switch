@@ -22,7 +22,7 @@
  * | Cline CLI | 3.0.76 | `~/.cline/data/settings/providers.json`; `cline --json --auto-approve false …` |
  * | Junie | 26.12.1 (4289.3), and 26.9.7 (3110.7) | ACP `session/new` and its notifications; `junie --output-format json --task …` |
  * | Mistral Vibe | 3.2.2 | ACP `_auth/status`; `vibe -p … --max-turns 1 --output json` (as `verifyVibeSignIn`; the answered prompt went to Devstral 2 on a Bedrock endpoint named in Vibe's config, the refused key to Mistral's API) |
- * | DeepSeek Harness | 0.2.2-rc.5 and 0.2.1-rc.5 | `dsh --profile headless --json …` |
+ * | DeepSeek Harness | 0.2.2-rc.5 and 0.2.1-rc.5 | `dsh --profile headless [--patch …] --json …` |
  *
  * A capture from a version a check does not know must never read as signed
  * in: the last block feeds every reader every other CLI's output.
@@ -418,6 +418,32 @@ describe('DeepSeek Harness', () => {
     expect(
       parseDshTestReply(fixture('deepseek-harness/0.2.2-rc.5/headless-unreachable.stdout'), '')
     ).toMatchObject({ status: 'unknown' });
+  });
+
+  it('0.2.2-rc.5: reads no key at all as signed out', () => {
+    const dir = 'deepseek-harness/0.2.2-rc.5';
+    expect(
+      parseDshTestReply(
+        fixture(`${dir}/headless-no-key.stdout`),
+        fixture(`${dir}/headless-no-key.stderr`)
+      )
+    ).toMatchObject({
+      status: 'unauthenticated',
+      message: expect.stringContaining('no API key for provider route'),
+    });
+  });
+
+  it('0.2.2-rc.5: reads a key the model provider of a given route refused as signed out', () => {
+    const dir = 'deepseek-harness/0.2.2-rc.5';
+    const refused = parseDshTestReply(
+      fixture(`${dir}/headless-route-bad-key.stdout`),
+      fixture(`${dir}/headless-route-bad-key.stderr`),
+      true
+    );
+    expect(refused.status).toBe('unauthenticated');
+    expect(refused.message).toContain('AccessDeniedException: Invalid API Key format');
+    expect(refused.message).toContain('Give it a key that works.');
+    expect(refused.message).not.toContain('dsh web');
   });
 });
 

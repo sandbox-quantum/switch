@@ -211,6 +211,20 @@ describe('loginHint', () => {
     expect(hint).toContain('kiro-cli logout');
   });
 
+  it('asks DeepSeek Harness for a DeepSeek API key or a model provider key, saying a saved key wins', () => {
+    expect(providerLoginKinds(s('deepseek-harness'), true)).toEqual([
+      { value: 'api-key', label: 'DeepSeek API key' },
+      { value: 'model-key', label: 'Model provider key' },
+    ]);
+    expect(providerLoginKinds(s('deepseek-harness'), false, true)).toEqual([]);
+    const hint = loginHint('deepseek-harness', 'DeepSeek Harness', 'api-key', 'key');
+    expect(hint).toContain('platform.deepseek.com');
+    expect(hint).toContain('used instead of this one');
+    expect(loginHint('deepseek-harness', 'DeepSeek Harness', 'model-key', 'key')).toContain(
+      'instead of DeepSeek’s own'
+    );
+  });
+
   it("names each provider's own sign-in file", () => {
     expect(loginHint('codex', 'Codex', 'auth-json', 'key')).toContain('~/.codex/auth.json');
     expect(loginHint('opencode', 'OpenCode', 'auth-json', 'key')).toContain(
@@ -234,8 +248,9 @@ describe('loginHint', () => {
 });
 
 describe('offCloudTag', () => {
-  it('says Kiro runs on your own computer, and leaves the rest to their usual words', () => {
+  it('says Kiro and DeepSeek Harness run on your own computer, and leaves the rest to their usual words', () => {
     expect(offCloudTag(s('kiro'))).toBe('Runs on your own computer');
+    expect(offCloudTag(s('deepseek-harness'))).toBe('Runs on your own computer');
     expect(offCloudTag(s('pi'))).toBeNull();
     expect(offCloudTag(s('claude'))).toBeNull();
   });
