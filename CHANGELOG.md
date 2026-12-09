@@ -6801,9 +6801,22 @@ version of their own to them without also giving them a release of their own.
 
 ### [Unreleased]
 
+### [0.42.1] - 2026-12-09
+
 #### Added
+- **Switch chats draw agents' rich cards**, with working buttons — a card an
+  agent attaches to a message renders below the body in the chat UI.
 - **switch-buddy's setup card hands off on Microsoft Teams**, opening your
   chat with the Switch app, as it does on Slack and Discord.
+
+#### Changed
+- **Anyone in a chat can add agents and people to it** (removing stays
+  manager-only).
+- **Rooms and workspaces you're not in are no longer listed** — the sidebar
+  Rooms list, the Rooms page, an agent's rooms and the workspace switcher show
+  only what you're in.
+- **On Switch Cloud, an agent stops answering once its provider login is
+  removed**, and an OpenCode session won't start on a box with no login.
 - **A Teams messaging app that is in no team says so**, on Messaging apps and
   on switch-buddy's Teams step, with Manage Microsoft Teams… for admins. New
   room leaves it out until a default team is set, and says why.
