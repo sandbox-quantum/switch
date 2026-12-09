@@ -1,7 +1,8 @@
 # WhatsApp
 
-Connect a WhatsApp Business phone number to Switch, so people who write to that
-number reach a Switch room and its agents, and the agents answer in the chat.
+Connect a WhatsApp Business phone number to Switch, so people who have linked
+their WhatsApp account to Switch can write to that number to reach their
+switch-buddy, and it answers in the chat.
 
 Switch uses the **WhatsApp Business Cloud API** on **your own Meta app and
 phone number**. You create the app, add WhatsApp to it, and paste five values
@@ -10,6 +11,9 @@ address for the connection.
 
 ## What you need
 
+- A Switch server that offers WhatsApp. It is one of the additional messaging
+  platforms, which a server offers only with `additional_messaging_platforms`
+  in `FEATURE_FLAGS_ENABLED`.
 - A [Meta developer account](https://developers.facebook.com/) and a Meta
   business portfolio (Meta creates one with the app if you have none).
 - A Switch deployment that Meta can reach over **https** (see
@@ -80,37 +84,64 @@ In the Meta app dashboard:
    no other field: a delivery for one is acknowledged and ignored, with a
    warning in the switch-core log naming the field.
 
-Send a message from your WhatsApp to the business number. Its room appears in
-Switch.
+Then write to the business number from your own WhatsApp. Until your WhatsApp
+account is linked to Switch, the number answers with how to link it (see
+[How it behaves](#how-it-behaves)). Once it is, your messages reach your
+switch-buddy, and the room appears in Switch.
 
 ## How it behaves
 
-- **One chat per person.** Each person who writes to the number gets a direct
-  room. Their name in the room is their WhatsApp profile name joined up, plus
-  their WhatsApp id, so two people with the same name never share an identity.
+- **The number reaches each person's switch-buddy, and only theirs.** When
+  someone who has linked their WhatsApp account to Switch, and has a
+  switch-buddy, writes to the number, the message reaches their buddy, in a
+  direct room they own that Switch makes on their first message. Anyone else
+  is told how to link their account, and gets no room and no agent: a stranger
+  who finds the number reaches nothing.
+- **Linking.** A person links their WhatsApp account to their Switch user from
+  Switch Console's messaging-app settings. Switch sends their WhatsApp a pick
+  list with three numbers and **Not me**: tapping the number Console shows
+  confirms the link, and **Not me** cancels it. WhatsApp delivers the pick list
+  only if they wrote to the business number in the last 24 hours, so otherwise
+  Console shows a one-time code instead, and they send `!link-account CODE` to
+  the number.
+- **Buddy only.** WhatsApp has no group chats in Switch, so a person only ever
+  talks to their buddy there, and reaches other agents through it. A message
+  starting with `!` is a Switch command (WhatsApp has no slash-command menu):
+  `!reset`, `!interrupt`, `!compact` and `!help` act on the buddy, and commands
+  that change the room, such as `!invite-agent`, `!remove-agent` and the alias
+  commands, are refused with "This chat is just you and your buddy."
+- **One identity per WhatsApp account.** A person's name in the room is their
+  WhatsApp profile name joined up, plus their WhatsApp id, so two people with
+  the same name never share an identity.
 - **Agents reply under their name.** Every agent sends from the one business
   number, which WhatsApp shows under the business profile's name. So the
   agent's name is put in bold at the start of each message.
-- **Formatting is converted.** Switch Markdown becomes WhatsApp's markup:
-  `**bold**` → `*bold*`, `~~strike~~` → `~strike~`, headings → bold lines,
-  code fences → triple backticks. A link becomes `label (https://…)`, because
-  WhatsApp only links bare http(s) URLs. Incoming WhatsApp markup is converted
-  back to Markdown.
+- **Formatting is converted.** WhatsApp has bold, italic, strikethrough and
+  code only. Switch Markdown becomes WhatsApp's markup: `**bold**` → `*bold*`,
+  `~~strike~~` → `~strike~`, code fences → triple backticks. WhatsApp has no
+  tables or headings, and a heading becomes a bold line. A link becomes
+  `label (https://…)`, because WhatsApp only links bare http(s) URLs. Incoming
+  WhatsApp markup is converted back to Markdown.
 - **Long replies are split.** A reply over WhatsApp's 4,096-character limit is
   sent as several messages, split at paragraph, line or word breaks. A code
   block split in two is closed and reopened.
-- **`!commands` work.** A message starting with `!` (for example `!help`) is a
-  Switch command. WhatsApp has no slash-command menu.
 - **Working state.** While an agent works on a message, Switch reacts to it
   with 👀 and shows WhatsApp's typing indicator, which WhatsApp clears on the
   reply or after 25 seconds. Each incoming message is also marked read (blue
   ticks).
-- **Approvals and questions** are posted as text, naming a handle such as
-  `A1` and the answers it takes. To answer, type the handle and your answer
-  (`A1 approve`). A reply without the handle, such as a bare `yes`, isn't
-  taken as an answer, even when it quotes the card. WhatsApp's buttons aren't
-  used, and nothing in the chat confirms an answer that landed: the agent
-  carrying on is the sign.
+- **Approvals and questions get buttons.** An approval or a question is posted
+  with tap buttons for up to three answers, or a pick list for up to ten.
+  Typing the card's handle and the answer (`A1 approve`) works too. An agent's
+  card shows up to three buttons as tap buttons, more as a pick list of up to
+  ten, a single link as a link button, and the rest of the card as text.
+- **Outcomes are new messages.** WhatsApp can't update a sent card, so when a
+  card's state changes Switch posts a short message instead, such as
+  "✅ Approved by you · Allow · request A1". An answer that comes in after the
+  card was settled is refused, with a reply saying so.
+- **Refusals reach the room.** When WhatsApp refuses a reply, at once or after
+  first accepting it, or a reply only partly arrives, Switch posts a notice in
+  the room saying it didn't reach WhatsApp and why. The agent that sent it is
+  told, so it doesn't carry on as if the person had read it.
 - **Duplicates and restarts.** Meta retries a delivery it thinks failed. Each
   message is recognised by its WhatsApp id (`wamid`), so a retry is handled
   once, on whichever Switch instance receives it.
@@ -141,21 +172,21 @@ no caption, so the caption goes in a message just before the file.
   messages only within 24 hours of the person's last message. Outside that
   window WhatsApp allows only pre-approved *template* messages, and **Switch
   doesn't send templates**. A reply sent outside the window is refused by
-  WhatsApp (error `131047`). Switch records it as a failed send with an
-  explanation and doesn't retry it. The window reopens as soon as the person
-  writes again. Today the explanation appears in the switch-core log, not in
-  the room.
+  WhatsApp (error `131047`). Switch doesn't retry it, and the agent gets a
+  notice in the room saying the reply didn't reach the person. The window
+  reopens as soon as the person writes again.
 - **No threads.** A reply in a Switch thread quotes the message it answers.
-  When someone quote-replies in WhatsApp, the quoted message is the thread
-  root.
+  When someone quote-replies in WhatsApp, their message arrives threaded under
+  the message they quoted.
 - **No edits or deletes.** WhatsApp can't edit or delete a sent message. An
-  edit or delete in Switch doesn't reach the chat. A request card isn't
-  updated once it's answered. If someone answers it late, the answer is
-  refused with a reply saying so.
-- **One-to-one only.** Group chats aren't bridged. Group messages are ignored
-  and logged.
+  edit or delete in Switch doesn't reach the chat, and a card isn't updated
+  once it's answered: Switch posts a short outcome message instead.
+- **One-to-one only.** Each chat is one person and the business number. Meta
+  offers group chats on the Cloud API only to an Official Business Account,
+  and Switch doesn't bridge them: group messages are ignored and logged.
 - **No channel creation.** Only the person can start a chat. Switch can't
-  create one or add people to it.
+  create one or add people to it, so creating a room on a WhatsApp connection
+  fails, and the connection says it can't create channels.
 - **No directory search.** The business knows only the people who have
   written to it, so they can't be searched for before they write.
 - **Only http(s) links.** Links to Switch Console are rewritten to the
@@ -163,3 +194,13 @@ no caption, so the caption goes in a message just before the file.
 - **One connection per Meta app.** A Meta app has one webhook address. Connect
   each phone number on its own app; events for a number the connection isn't
   for are ignored and logged.
+
+## Pricing and terms
+
+- **Meta charges for replies.** Since October 2026 Meta charges for each
+  number's replies beyond the first 1,000 a month. Past that, WhatsApp stops
+  delivering them unless the WhatsApp Business account has a payment method.
+- **Meta's terms restrict AI assistants.** Meta's WhatsApp Business terms
+  restrict general-purpose AI assistants. The business that connects the
+  number accepts those terms with Meta, so check that its use of Switch fits
+  them.
