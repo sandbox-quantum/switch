@@ -143,7 +143,11 @@ export function enrollTarget(
     workspace === null ? undefined : onServer.find((dir) => dir.workspace?.id === workspace.id);
   if (sameWorkspace) return { dataDir: sameWorkspace.dataDir, replaces: sameWorkspace };
   return {
-    dataDir: workspaceDataDir(base, enrolled.server, workspace?.id ?? enrolled.controllerId),
+    dataDir: workspaceDataDir(
+      base,
+      enrolled.server,
+      workspace ? { workspaceId: workspace.id } : { controllerId: enrolled.controllerId }
+    ),
     replaces: null,
   };
 }

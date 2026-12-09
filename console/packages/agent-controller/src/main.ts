@@ -274,7 +274,7 @@ keyring whenever the controller starts.
 
 The data directory defaults to SWITCH_CONTROLLER_DATA_DIR, then the OS default.
 Each workspace's controller has a folder of its own in it,
-workspace-controllers/<server>/<workspace id>; with more than one, commands take
+workspace-controllers/<server>/workspace-<id>; with more than one, commands take
 --workspace <id or name>.
 The shared host bundle defaults to SWITCH_CONTROLLER_SHARED_HOST_BUNDLE, then
 the one built in the workspace.

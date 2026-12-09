@@ -147,13 +147,27 @@ export const LAYOUT_FILE = 'layout.json';
 export const LAYOUT_VERSION = 2;
 
 /**
- * The data directory under `base` for a controller on `server` of workspace
- * (or, unnamed, controller) `key`. The server is part of it: a workspace's id
+ * The data directory under `base` for a controller on `server`:
+ * `workspace-<id>`, or `controller-<id>` when the server did not say its
+ * workspace. The server is part of it: a workspace's id
  * is unique only on its server, and a server copied from another (a staging
  * one restored from production) has the same ones.
  */
-export function workspaceDataDir(base: string, server: string, key: string): string {
-  return join(base, WORKSPACE_DIRS, serverSegment(server), safeId(key, 'workspace id'));
+export function workspaceDataDir(
+  base: string,
+  server: string,
+  key: { workspaceId: string } | { controllerId: string }
+): string {
+  const folder =
+    'workspaceId' in key
+      ? workspaceFolder(key.workspaceId)
+      : `controller-${safeId(key.controllerId, 'controller id')}`;
+  return join(base, WORKSPACE_DIRS, serverSegment(server), folder);
+}
+
+/** A workspace's folder name, its id labelled: `workspace-<id>`. */
+function workspaceFolder(workspaceId: string): string {
+  return `workspace-${safeId(workspaceId, 'workspace id')}`;
 }
 
 /** A server's address as one folder name: its host and port, `localhost-8000`. */
@@ -224,7 +238,7 @@ export type DataLayout = {
 /**
  * Where agents with no directory of their own work, rather than a path inside
  * a controller's data directory: for a controller that knows its workspace,
- * `~/.switch/workspaces/<server>/<workspace id>`, so agents of the same name
+ * `~/.switch/workspaces/<server>/workspace-<workspace id>`, so agents of the same name
  * in two workspaces don't share a folder. A controller enrolled before it
  * knew its workspace, or adopting an identity, uses
  * `~/.switch/agents/<server>`, shared by every such controller on the machine
@@ -235,7 +249,7 @@ export function serverWorkspacesDir(server: string, workspaceId: string | null):
   const segment = serverSegment(server);
   return workspaceId === null
     ? join(homedir(), '.switch', 'agents', segment)
-    : join(homedir(), '.switch', 'workspaces', segment, safeId(workspaceId, 'workspace id'));
+    : join(homedir(), '.switch', 'workspaces', segment, workspaceFolder(workspaceId));
 }
 
 /** An agent's working directory under `workspaces`, when its definition names none. */

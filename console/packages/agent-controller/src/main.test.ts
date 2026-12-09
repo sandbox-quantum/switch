@@ -317,7 +317,7 @@ describe('main', () => {
       const dataLine = () => /^Data: (.*)$/m.exec(written.join(''))?.[1];
 
       expect(await enroll()).toBe(EXIT_OK);
-      const second = join(base, 'workspace-controllers', 'switch.example.com', 'ws-b');
+      const second = join(base, 'workspace-controllers', 'switch.example.com', 'workspace-ws-b');
       expect(dataLine()).toBe(second);
       expect(written.join('')).toContain('Workspace: Beta');
       expect(written.join('')).toContain(`install-service --data-dir '${second}'`);
@@ -373,7 +373,7 @@ describe('main', () => {
     ).toBe(EXIT_OK);
     vi.unstubAllGlobals();
     expect(/^Data: (.*)$/m.exec(written.join(''))?.[1]).toBe(
-      join(resolve(dir), 'workspace-controllers', 'switch.example.com', 'ws-1')
+      join(resolve(dir), 'workspace-controllers', 'switch.example.com', 'workspace-ws-1')
     );
     expect(await main(['sealing-key', '--data-dir', dir])).toBe(EXIT_OK);
   });
