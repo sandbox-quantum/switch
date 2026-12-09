@@ -466,6 +466,12 @@ function agentLine(agent: AgentListEntry, userId: string | null, rest: MachineRe
   };
 }
 
+/** The rooms the person owns or is in themselves, as the server's room list says. */
+function useYourRoomIds(): ReadonlySet<string> {
+  const rooms = useQuery({ queryKey: ["chat-rooms"], queryFn: loadRooms, ...KEEP_FRESH });
+  return new Set((rooms.data ?? []).filter((room) => room.viewer_is_member).map((room) => room.id));
+}
+
 /** The rooms an agent is in, as its page on the server lists them. */
 function useAgentRooms(agentId: string) {
   return useQuery({
@@ -619,6 +625,7 @@ const AgentPage = observer(function AgentPage({ agent }: { agent: AgentListEntry
   const userId = user?.id ?? null;
   const agentId = agent.id;
   const agentRooms = useAgentRooms(agentId);
+  const yourRoomIds = useYourRoomIds();
   const own = agent.owner_id === userId;
   const managedAgent = useManagedAgent(own ? agentId : null);
   // Someone else's agent Switch runs, for whoever may manage it (the platform
@@ -654,7 +661,8 @@ const AgentPage = observer(function AgentPage({ agent }: { agent: AgentListEntry
         };
   const { direct, rooms } = agentConversations(
     chats.chatsOfAgent(agentId),
-    agentRooms.data ?? [],
+    // Only the rooms the person is in themselves, not every room the agent is in.
+    (agentRooms.data ?? []).filter((room) => chats.chat(room.roomId) !== undefined || yourRoomIds.has(room.roomId)),
     chats.removed,
     (roomId) => roomActivityAt(chats.chat(roomId), null),
   );
