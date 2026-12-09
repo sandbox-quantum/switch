@@ -1313,7 +1313,7 @@ class MattermostAdapter(PlatformAdapter):
         the post cannot carry, or that Mattermost refuses, raises
         `CardRejectedError` before anything is posted, so core sends the text."""
         attachments = self._card_attachments(channel_id, spec)
-        attachments[0]["fallback"] = self._card_text(to_text(spec))
+        attachments[0]["fallback"] = self._card_text(to_text(spec, with_buttons=True))
         props: dict[str, Any] = {_ATTACHMENTS_PROP: attachments}
         size = len(json.dumps(props, ensure_ascii=False))
         if size > _MAX_PROPS:

@@ -73,7 +73,6 @@ from switch_core.bridges.collaboration.discord.slash import (
     slash_forms_in,
 )
 from switch_core.bridges.collaboration.discord.ui_embeds import (
-    parse_card_custom_id,
     settled_notice,
     ui_spec_to_message,
 )
@@ -108,11 +107,15 @@ from switch_core.bridges.collaboration.session.renderers import (
     INTERRUPT_ACTION,
     INTERRUPT_LABEL,
     INTERRUPT_QUEUED_NOTE,
+    OPTION_PRESS_PREFIX,
     PICKS_ACTION,
     Control,
     Drawn,
+    numbered_label,
     offered_controls,
     offered_picks,
+    option_press_id,
+    parse_option_press_id,
     position_action,
 )
 from switch_core.bridges.collaboration.session.renderers.neutral import (
@@ -135,7 +138,7 @@ from switch_core.room_wide_mention import (
     defuse_mass_mention_words_in_prose,
 )
 from switch_core.sessions.contract import TURN_ENDED
-from switch_core.ui_spec import UI_ACTION_PREFIX, UISpec
+from switch_core.ui_spec import UI_ACTION_PREFIX, UISpec, parse_button_press_id
 
 logger = logging.getLogger(__name__)
 
@@ -248,10 +251,10 @@ _ZERO_WIDTH_SPACE = "\u200b"
 # for; the limit stops a busy channel turning one lookup into a history crawl.
 _RECOVERY_SKEW = timedelta(seconds=30)
 
-# What a press hands back, and what it may cost. Discord allows 100 characters
-# in a component's id and 80 on its label; the label's budget is what is left
-# once the option's number and its separator are in front of it.
-_CUSTOM_ID_PREFIX = "sw"
+# What a press may cost. Discord allows 100 characters in a component's id
+# (`option_press_id` for a card's option) and 80 on its label; the label's
+# budget is what is left once the option's number and its separator are in
+# front of it.
 _MAX_CUSTOM_ID = 100
 _MAX_BUTTON_LABEL = 76
 
@@ -426,23 +429,19 @@ def _private_chat_member_refused(
     return BridgeOperationError(f"{prefix}.")
 
 
-def _custom_id(token: str, position: int) -> str:
-    return f"{_CUSTOM_ID_PREFIX}:{token}:{position}"
-
-
 # A menu's id ends in a word where a button's ends in its position, so neither
 # reads as the other.
 _PICKS_SUFFIX = "picks"
 
 
 def _picks_id(token: str) -> str:
-    return f"{_CUSTOM_ID_PREFIX}:{token}:{_PICKS_SUFFIX}"
+    return f"{OPTION_PRESS_PREFIX}:{token}:{_PICKS_SUFFIX}"
 
 
 def _parse_picks_id(custom_id: str) -> str | None:
     """The card a menu's answer names, or None if it is not one of ours."""
     parts = custom_id.split(":")
-    if len(parts) != 3 or parts[0] != _CUSTOM_ID_PREFIX:
+    if len(parts) != 3 or parts[0] != OPTION_PRESS_PREFIX:
         return None
     if parts[2] != _PICKS_SUFFIX or not parts[1]:
         return None
@@ -457,7 +456,7 @@ def _parse_prompt_id(custom_id: str) -> tuple[int, str, int] | None:
     """The server, prompt and button a press on a link prompt names, or None
     if it is not one.
 
-    Read as strictly as `_parse_custom_id`, and trusted no further: the server
+    Read as strictly as `parse_option_press_id`, and trusted no further: the server
     only decides which bridge is asked, and the token is resolved against the
     stored request there, from the account Discord says pressed it.
     """
@@ -491,7 +490,7 @@ def _refresh_id(ref: str) -> str:
 def _parse_refresh_id(custom_id: str) -> str | None:
     """The public status message a refresh is about, or None if it is not one.
 
-    Read as strictly as `_parse_custom_id`, and trusted no further: what comes
+    Read as strictly as `parse_option_press_id`, and trusted no further: what comes
     back is an address, and every check the first view passed is made again
     against it. A reference to a message showing nothing, or to one this reader
     may not read, answers exactly as it would have on the way in.
@@ -518,24 +517,6 @@ def _conversation_in(ref: str) -> int | None:
     if not location.isdigit() or not message.isdigit():
         return None
     return int(location)
-
-
-def _parse_custom_id(custom_id: str) -> tuple[str, int] | None:
-    """The card and the option a press names, or None if it is not ours.
-
-    Read as strictly as it is written. Discord hands back whatever was put in
-    the button and nothing else, so neither half is trusted past its shape: the
-    token is resolved against the stored card and the position against the form
-    that card was drawn from.
-    """
-    parts = custom_id.split(":")
-    if len(parts) != 3 or parts[0] != _CUSTOM_ID_PREFIX:
-        return None
-    token, digits = parts[1], parts[2]
-    if not token or not digits.isascii() or not digits.isdecimal():
-        return None
-    position = int(digits)
-    return (token, position) if position > 0 else None
 
 
 def _parse_interrupt_id(custom_id: str) -> str | None:
@@ -588,7 +569,7 @@ def _press_action(custom_id: str) -> tuple[str, str] | None:
     prompt's button reads back as a request card option's does, its position
     and its token, so the shared path tells the two apart by the token alone.
     """
-    card_button = parse_card_custom_id(custom_id)
+    card_button = parse_button_press_id(custom_id)
     if card_button is not None:
         return card_button
     turn_id = _parse_interrupt_id(custom_id)
@@ -601,7 +582,7 @@ def _press_action(custom_id: str) -> tuple[str, str] | None:
     menu = _parse_picks_id(custom_id)
     if menu is not None:
         return PICKS_ACTION, menu
-    press = _parse_custom_id(custom_id)
+    press = parse_option_press_id(custom_id)
     if press is None:
         return None
     token, position = press
@@ -615,20 +596,6 @@ def _menu_label(control: Control) -> str:
     if len(text) > _MAX_MENU_LABEL:
         text = text[: _MAX_MENU_LABEL - 1].rstrip() + "…"
     return text
-
-
-def _button_label(control: Control) -> str:
-    """What the button says: the option's number, and as much of it as fits.
-
-    Numbered because the body numbers it. A card is answerable by typing
-    whether or not it has buttons, and a reader looking at "2" in the text and
-    "Decline" on a button should not have to work out that they are the same
-    thing.
-    """
-    label = control.label.strip() or f"Option {control.position}"
-    if len(label) > _MAX_BUTTON_LABEL:
-        label = label[: _MAX_BUTTON_LABEL - 1].rstrip() + "…"
-    return f"{control.position}. {label}"
 
 
 _RECOVERY_LIMIT = 100
@@ -2994,7 +2961,7 @@ class DiscordAdapter(PlatformAdapter):
                 )
             )
         for control in offered:
-            custom_id = _custom_id(content.reference.token, control.position)
+            custom_id = option_press_id(content.reference.token, control.position)
             if len(custom_id) > _MAX_CUSTOM_ID:
                 raise RichContentFailed(
                     f"Cannot put a button on request {content.request.request_id} "
@@ -3004,7 +2971,7 @@ class DiscordAdapter(PlatformAdapter):
                 )
             view.add_item(
                 discord.ui.Button(
-                    label=_button_label(control),
+                    label=numbered_label(control, _MAX_BUTTON_LABEL),
                     custom_id=custom_id,
                     style=discord.ButtonStyle.secondary,
                 )

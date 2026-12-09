@@ -543,6 +543,26 @@ def button_action(button: ButtonProps) -> tuple[str, str]:
     return f"{UI_ACTION_PREFIX}{button.id}", button.value or button.id
 
 
+def button_press_id(button: ButtonProps) -> str:
+    """The one string a button carries on a platform whose control holds only
+    that (Discord's custom id, WhatsApp's reply id), from which
+    `parse_button_press_id` gives back its `button_action`. The value is left
+    out when it is the button's id."""
+    action_id, value = button_action(button)
+    if value == button.id:
+        return action_id
+    return f"{action_id} {value}"
+
+
+def parse_button_press_id(data: str) -> tuple[str, str] | None:
+    """The (action id, value) a `button_press_id` carries, or None if it is not
+    a card button's. A button id has no space, so the first one ends it."""
+    if not data.startswith(UI_ACTION_PREFIX):
+        return None
+    action_id, separator, value = data.partition(" ")
+    return action_id, value if separator else action_id.removeprefix(UI_ACTION_PREFIX)
+
+
 def answerer_name(name: str) -> str:
     """Who answered a card, as its settled line names them."""
     if len(name) <= ANSWERER_NAME_MAX:
@@ -556,6 +576,17 @@ def card_buttons(spec: UISpec) -> list[ButtonProps]:
     def walk(key: str) -> list[ButtonProps]:
         element = spec.elements[key]
         own = [element.props] if isinstance(element.props, ButtonProps) else []
+        return own + [b for child in element.children for b in walk(child)]
+
+    return walk(spec.root)
+
+
+def card_link_buttons(spec: UISpec) -> list[LinkButtonProps]:
+    """The card's LinkButtons in the order it draws them, as `card_buttons`."""
+
+    def walk(key: str) -> list[LinkButtonProps]:
+        element = spec.elements[key]
+        own = [element.props] if isinstance(element.props, LinkButtonProps) else []
         return own + [b for child in element.children for b in walk(child)]
 
     return walk(spec.root)
@@ -626,8 +657,10 @@ def trust_text(spec: UISpec) -> str:
     return "\n".join(out)
 
 
-def to_text(spec: UISpec) -> str:
-    """The card as plain markdown text, carrying every string in it."""
+def to_text(spec: UISpec, *, with_buttons: bool) -> str:
+    """The card as plain markdown text, carrying every string in it, or every
+    one but its buttons' and link buttons' where the platform draws those
+    beside the text (`with_buttons` False)."""
 
     def lines(key: str) -> list[str]:
         element = spec.elements[key]
@@ -670,9 +703,9 @@ def to_text(spec: UISpec) -> str:
             out.append("---")
         elif isinstance(p, ImageProps):
             out.append(f"![{p.alt}]({p.url})")
-        elif isinstance(p, ButtonProps):
+        elif isinstance(p, ButtonProps) and with_buttons:
             out.append(f"[{p.label}]" + (f" ({p.value})" if p.value else ""))
-        elif isinstance(p, LinkButtonProps):
+        elif isinstance(p, LinkButtonProps) and with_buttons:
             out.append(f"[{p.label}]({p.url})")
         for child in element.children:
             out += lines(child)

@@ -88,10 +88,12 @@ from switch_core.bridges.collaboration.session.renderers import (
     INTERRUPT_ACTION,
     INTERRUPT_LABEL,
     INTERRUPT_QUEUED_NOTE,
-    Control,
     Drawn,
     Markup,
+    numbered_label,
     offered_controls,
+    option_press_id,
+    parse_option_press_id,
     position_action,
 )
 from switch_core.bridges.collaboration.session.renderers.neutral import (
@@ -169,18 +171,15 @@ _ALLOWED_UPDATES = [
     "message_reaction",
 ]
 
-# What a press on a card's button hands back. Telegram allows 64 bytes for the
-# whole of it, so it holds the request token and the option's position on the
-# card and nothing else — the prefix is two characters for the same reason.
-# Every byte spent here is one the token cannot have.
-_CALLBACK_PREFIX = "sw"
+# Telegram's limit on what a button hands back when pressed. A card's button
+# carries its request token and the option's position (`option_press_id`).
 _MAX_CALLBACK_BYTES = 64
 
-# And what a press on a status message's stop button hands back: the turn to
+# What a press on a status message's stop button hands back: the turn to
 # end. A card's button can leave its option out of the payload because the
 # record it names holds the form; a turn id has no such record here, so it
-# travels whole and takes the rest of the budget. Two characters again, and
-# this time they are worth more than style — a provider chooses how long its
+# travels whole and takes the rest of the budget. Two characters, as a card's
+# prefix is, and this time they are worth more than style — a provider chooses how long its
 # turn ids are, and the prefix is the only part of the payload this bridge can
 # make smaller.
 _INTERRUPT_PREFIX = "sx"
@@ -228,29 +227,6 @@ _FOLD_CLOSE = "</blockquote>"
 _PRESS_NOTICE: ContextVar[list[str] | None] = ContextVar(
     "switch_telegram_press_notice", default=None
 )
-
-
-def _callback_data(token: str, position: int) -> str:
-    return f"{_CALLBACK_PREFIX}:{token}:{position}"
-
-
-def _parse_callback(data: str) -> tuple[str, int] | None:
-    """The request and the control a press names, or None if it is not ours.
-
-    Telegram hands back exactly what was put in the button, so this is read as
-    strictly as it is written: a prefix this bridge minted, a token, and a
-    count in ASCII digits from one. Neither value is trusted past its shape —
-    the token is resolved against the record and the position against the form
-    that record holds.
-    """
-    parts = data.split(":")
-    if len(parts) != 3 or parts[0] != _CALLBACK_PREFIX:
-        return None
-    token, digits = parts[1], parts[2]
-    if not token or not digits.isascii() or not digits.isdecimal():
-        return None
-    position = int(digits)
-    return (token, position) if position > 0 else None
 
 
 def _interrupt_data(turn_id: str) -> str:
@@ -303,25 +279,11 @@ def _press_action(data: str) -> tuple[str, str] | None:
     prefix, separator, card_position = data.partition(":")
     if prefix == _UI_CARD_PREFIX and separator:
         return f"{UI_POSITION_PREFIX}{card_position}", ""
-    press = _parse_callback(data)
+    press = parse_option_press_id(data)
     if press is None:
         return None
     token, position = press
     return position_action(position), token
-
-
-def _button_label(control: Control) -> str:
-    """What the button says: the option's number, and as much of it as fits.
-
-    Numbered because the body numbers it. A card is answerable by typing
-    whether or not it has buttons, and a reader looking at "2" in the text and
-    "Decline" on a button should not have to work out that they are the same
-    thing.
-    """
-    label = control.label.strip() or f"Option {control.position}"
-    if len(label) > _MAX_BUTTON_LABEL:
-        label = label[: _MAX_BUTTON_LABEL - 1].rstrip() + "…"
-    return f"{control.position}. {label}"
 
 
 def _prompt_keyboard(prompt: DirectPrompt) -> InlineKeyboardMarkup:
@@ -333,14 +295,14 @@ def _prompt_keyboard(prompt: DirectPrompt) -> InlineKeyboardMarkup:
         [
             [
                 InlineKeyboardButton(
-                    text=label, callback_data=_callback_data(prompt.token, position)
+                    text=label, callback_data=option_press_id(prompt.token, position)
                 )
                 for position, label in enumerate(numbers, start=1)
             ],
             [
                 InlineKeyboardButton(
                     text=decline,
-                    callback_data=_callback_data(prompt.token, len(prompt.labels)),
+                    callback_data=option_press_id(prompt.token, len(prompt.labels)),
                     api_kwargs={"style": _DANGER_STYLE},
                 )
             ],
@@ -2089,7 +2051,7 @@ class TelegramAdapter(PlatformAdapter):
             return None
         rows: list[list[InlineKeyboardButton]] = []
         for control in offered_controls(content.request):
-            data = _callback_data(content.reference.token, control.position)
+            data = option_press_id(content.reference.token, control.position)
             if len(data.encode()) > _MAX_CALLBACK_BYTES:
                 raise RichContentFailed(
                     f"Cannot put a button on request {content.request.request_id} in "
@@ -2098,7 +2060,12 @@ class TelegramAdapter(PlatformAdapter):
                     text=self.rich_fallback_text(content),
                 )
             rows.append(
-                [InlineKeyboardButton(text=_button_label(control), callback_data=data)]
+                [
+                    InlineKeyboardButton(
+                        text=numbered_label(control, _MAX_BUTTON_LABEL),
+                        callback_data=data,
+                    )
+                ]
             )
         return InlineKeyboardMarkup(rows) if rows else None
 

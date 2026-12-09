@@ -52,6 +52,7 @@ from switch_core.bridges.collaboration.session.renderers import (
     PICKS_ACTION,
     Control,
     RequestReference,
+    numbered_label,
     offered_controls,
     parse_answer_position,
 )
@@ -1133,10 +1134,9 @@ async def test_a_handler_that_raises_is_logged_rather_than_thrown_at_discord(
 
 
 def test_a_buttons_label_is_numbered_the_way_the_body_numbers_it() -> None:
-    from switch_core.bridges.collaboration.discord.adapter import _button_label
-
-    assert _button_label(Control(position=2, label="Deny")) == "2. Deny"
-    assert _button_label(Control(position=1, label="  ")) == "1. Option 1"
+    assert numbered_label(Control(position=2, label="Deny"), 76) == "2. Deny"
+    assert numbered_label(Control(position=1, label="  "), 76) == "1. Option 1"
+    assert numbered_label(Control(position=3, label="Approve all"), 6) == "3. Appro…"
 
 
 class _HttpResponse:
