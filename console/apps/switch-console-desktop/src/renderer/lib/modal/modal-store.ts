@@ -1,4 +1,4 @@
-import { makeAutoObservable, observable } from 'mobx';
+import { makeAutoObservable, observableRef } from 'mobx';
 
 class ModalStore {
   activeModalId: string | null = null;
@@ -9,8 +9,8 @@ class ModalStore {
 
   constructor() {
     makeAutoObservable(this, {
-      activeModalArgs: observable.ref,
-      previousFocus: observable.ref,
+      activeModalArgs: observableRef,
+      previousFocus: observableRef,
     });
   }
 

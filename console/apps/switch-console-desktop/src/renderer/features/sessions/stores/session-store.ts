@@ -1,5 +1,5 @@
 import { err, type Result } from '@switch-console/shared';
-import { makeAutoObservable, observable, runInAction } from 'mobx';
+import { makeAutoObservable, observable, observableRef, runInAction } from 'mobx';
 import { rpc } from '@renderer/lib/ipc';
 import { log } from '@renderer/utils/logger';
 import type {
@@ -72,7 +72,7 @@ export class SessionStore {
     this.data = data;
     this.phase = phase;
     makeAutoObservable(this, {
-      viewModel: observable.ref,
+      viewModel: observableRef,
       /** Deep observable so nested fields (e.g. `status`) notify observers (e.g. sidebar). */
       data: observable,
     });

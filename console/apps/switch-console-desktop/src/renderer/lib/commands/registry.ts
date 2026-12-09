@@ -1,4 +1,4 @@
-import { comparer, makeAutoObservable, reaction } from 'mobx';
+import { compareStructural, makeAutoObservable, reaction } from 'mobx';
 import type { ShortcutSettingsKey } from '@renderer/lib/hooks/useKeyboardShortcuts';
 import { appState } from '@renderer/lib/stores/app-state';
 import { report } from '@renderer/lib/telemetry/report';
@@ -94,6 +94,6 @@ export function setupViewCommandProvider(views: ViewCommandProviders): void {
       const def = views[viewId];
       if (def?.commandProvider) commandRegistry.register(def.commandProvider(params));
     },
-    { fireImmediately: true, equals: comparer.structural }
+    { fireImmediately: true, equals: compareStructural }
   );
 }

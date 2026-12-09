@@ -1,8 +1,8 @@
-import { useObserver } from 'mobx-react-lite';
 import { useCallback, type ComponentType, type ReactNode } from 'react';
 // Type-only, and it must stay that way: importing the registry's value here
 // would close a cycle back through every view module. See workspace-slots.ts.
 import type { ViewId, WrapParams } from '@renderer/app/view-registry';
+import { useObserved } from '@renderer/lib/hooks/use-observed';
 import { appState } from '@renderer/lib/stores/app-state';
 
 export type NonSettingsViewId = Exclude<ViewId, 'settings'>;
@@ -57,11 +57,11 @@ export function useNavigate(): { navigate: NavigateFnTyped } {
  * Callers that only need to know *which* view is active should use this.
  */
 export function useCurrentViewId(): ViewId {
-  return useObserver(() => appState.navigation.currentViewId);
+  return useObserved(() => appState.navigation.currentViewId);
 }
 
 export function useWorkspaceWrapParams(): WrapParamsContextValue {
-  return useObserver(() => ({
+  return useObserved(() => ({
     wrapParams: (appState.navigation.viewParamsStore[appState.navigation.currentViewId] ??
       {}) as Record<string, unknown>,
   }));
@@ -82,7 +82,7 @@ export function useParams<TId extends ViewId>(
     // viewId is a stable string literal
     [viewId]
   );
-  return useObserver(() => ({
+  return useObserved(() => ({
     params: (appState.navigation.viewParamsStore[viewId] ?? {}) as WrapParams<TId>,
     setParams,
   }));

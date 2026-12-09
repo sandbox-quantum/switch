@@ -1,4 +1,4 @@
-import { makeAutoObservable, observable, reaction, runInAction } from 'mobx';
+import { makeAutoObservable, observable, observableRef, reaction, runInAction } from 'mobx';
 import type {
   ChatActivityItem,
   ChatActivityTarget,
@@ -135,7 +135,7 @@ export class AgentActivity {
       resolving: false,
       taken: false,
       takenAt: false,
-      target: observable.ref,
+      target: observableRef,
     });
   }
 

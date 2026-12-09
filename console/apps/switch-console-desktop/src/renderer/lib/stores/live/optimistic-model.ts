@@ -1,5 +1,5 @@
 import type { IDisposable, Result } from '@switch-console/shared';
-import { computed, makeObservable, observable, reaction, runInAction } from 'mobx';
+import { computed, makeObservable, observableShallow, reaction, runInAction } from 'mobx';
 import type { ModelMirror } from './model-mirror';
 
 type OptimisticUpdate<M> = {
@@ -17,7 +17,7 @@ export class OptimisticModel<M> implements IDisposable {
 
   constructor(private readonly mirror: ModelMirror<M>) {
     makeObservable<this, 'optimisticUpdates'>(this, {
-      optimisticUpdates: observable.shallow,
+      optimisticUpdates: observableShallow,
       value: computed,
     });
     this.disposeReaction = reaction(

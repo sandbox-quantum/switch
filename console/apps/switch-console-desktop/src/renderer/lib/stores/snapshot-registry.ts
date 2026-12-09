@@ -1,4 +1,4 @@
-import { comparer, reaction } from 'mobx';
+import { compareStructural, reaction } from 'mobx';
 import { rpc } from '@renderer/lib/ipc';
 import { viewStateCache } from './view-state-cache';
 
@@ -32,7 +32,7 @@ export class SnapshotRegistry {
         viewStateCache.set(key, snapshot);
         void rpc.viewState.save(key, snapshot);
       },
-      { equals: comparer.structural, delay: 1000, fireImmediately: false }
+      { equals: compareStructural, delay: 1000, fireImmediately: false }
     );
 
     this.disposers.set(key, disposer);
