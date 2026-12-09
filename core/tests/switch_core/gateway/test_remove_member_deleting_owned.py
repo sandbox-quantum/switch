@@ -17,16 +17,23 @@ from fastapi import FastAPI
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from switch_core.bridges.agent.registration_bootstrap import (
+    BOOTSTRAP_KEY_TYPE,
+    BOOTSTRAP_OWNER_MARKER_META_KEY,
+    SERVICE_ACCOUNT_REMOVAL_REFUSAL,
+)
 from switch_core.db.audit import AuditAction, OrganizationAuditAction
 from switch_core.db.models import (
     Agent,
     AgentController,
+    ApiKey,
     AuditEvent,
     CloudMachine,
     OrganizationAuditEvent,
     OrganizationMember,
     Room,
     TenantMember,
+    User,
 )
 from switch_core.db.session_scope import tenant_session
 from switch_core.gateway import dependencies as gw_deps
@@ -169,6 +176,28 @@ async def _box(session_factory, box_id: str) -> CloudMachine:
         box = await session.get(CloudMachine, box_id)
     assert box is not None
     return box
+
+
+async def _registration_service_account(
+    session_factory, tenant_id: str, user_id: str
+) -> None:
+    """Make `user_id` the agent-registration service account, and `tenant_id`
+    the workspace holding the bootstrap key."""
+    async with session_factory() as session:
+        account = await session.get(User, user_id)
+        assert account is not None
+        account.metadata_ = {BOOTSTRAP_OWNER_MARKER_META_KEY: True}
+        session.add(
+            ApiKey(
+                tenant_id=tenant_id,
+                user_id=user_id,
+                key_hash=f"bootstrap-{tenant_id}",
+                encrypted_key="unused-in-tests",
+                label="bootstrap",
+                type=BOOTSTRAP_KEY_TYPE,
+            )
+        )
+        await session.commit()
 
 
 class TestRemovingFromALinkedOrganization:
@@ -332,6 +361,30 @@ class TestRemovingFromALinkedOrganization:
         assert agents.deleted == []
         assert await _agents_of(session_factory, tenant_id, bob) == [agent_id]
 
+    async def test_the_service_account_is_refused_before_its_agents_go(
+        self, session_factory
+    ) -> None:
+        ada, robot = _name("ada"), _name("robot")
+        tenant_id = await _workspace(
+            session_factory, {ada: ("admin", "org_admin"), robot: ("member", "member")}
+        )
+        await _registration_service_account(session_factory, tenant_id, robot)
+        agent_id = await _owned_agent(session_factory, tenant_id, robot)
+        app = _with(session_factory, _Directory(None))
+        agents = _Agents(session_factory, None)
+        _wired(app, session_factory, agents)
+
+        async with _client(app, ada, tenant_id) as client:
+            refused = await client.delete(
+                f"/organizations/current/members/{robot}",
+                params={"delete_owned": "true"},
+            )
+
+        assert refused.status_code == 409
+        assert refused.json()["detail"] == SERVICE_ACCOUNT_REMOVAL_REFUSAL
+        assert agents.deleted == []
+        assert await _agents_of(session_factory, tenant_id, robot) == [agent_id]
+
     async def test_a_deletion_stopped_part_way_keeps_what_went_and_finishes_when_asked_again(
         self, session_factory
     ) -> None:
@@ -464,3 +517,30 @@ class TestRemovingFromOneOfItsWorkspaces:
         assert refused.json()["detail"] == "Cannot remove the last admin"
         assert agents.deleted == []
         assert await _agents_of(session_factory, tenant_id, bob) == [agent_id]
+
+    async def test_the_service_account_is_refused_before_its_agents_go(
+        self, session_factory
+    ) -> None:
+        """Where the shared token adds agents, deleting them would take every
+        agent added with it."""
+        ada, robot = _name("ada"), _name("robot")
+        tenant_id = await _workspace(
+            session_factory, {ada: ("admin", "org_admin"), robot: ("member", "member")}
+        )
+        await _registration_service_account(session_factory, tenant_id, robot)
+        agent_id = await _owned_agent(session_factory, tenant_id, robot)
+        app = _app(session_factory)
+        agents = _Agents(session_factory, None)
+        _wired(app, session_factory, agents)
+
+        async with _client(app, ada, tenant_id) as client:
+            refused = await client.delete(
+                f"/organizations/current/workspaces/{tenant_id}/members/{robot}",
+                params={"delete_owned": "true"},
+            )
+
+        assert refused.status_code == 409
+        assert refused.json()["detail"] == SERVICE_ACCOUNT_REMOVAL_REFUSAL
+        assert agents.deleted == []
+        assert await _agents_of(session_factory, tenant_id, robot) == [agent_id]
+        assert await _is_member(session_factory, tenant_id, robot)

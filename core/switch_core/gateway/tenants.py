@@ -3198,9 +3198,24 @@ async def check_member_removable(
     membership = await session.get(TenantMember, (tenant_id, user_id))
     if membership is None:
         raise HTTPException(status_code=404, detail="Not a member of this workspace")
+    await _refuse_service_account(session, user_store, tenant_id, user_id)
     await _refuse_organization_admin(session, user_store, tenant_id, user_id)
     if membership.role == "admin" and await user_store.count_admins(session) <= 1:
         raise HTTPException(status_code=409, detail="Cannot remove the last admin")
+
+
+async def _refuse_service_account(
+    session: AsyncSession, user_store: UserStore, tenant_id: str, user_id: str
+) -> None:
+    """Raise 409 if `user_id` is the agent-registration service account and
+    `tenant_id` is where the shared token adds agents
+    (`registration_bootstrap.service_account_removal_refusal`)."""
+    member = await user_store.get(session, user_id)
+    if member is None:
+        raise RuntimeError(f"Workspace member {user_id} has no user")
+    refusal = await service_account_removal_refusal(session, member, tenant_id)
+    if refusal is not None:
+        raise HTTPException(status_code=409, detail=refusal)
 
 
 async def remove_member_from_workspace(
@@ -3223,12 +3238,7 @@ async def remove_member_from_workspace(
     )
     if membership is None:
         raise HTTPException(status_code=404, detail="Not a member of this workspace")
-    member = await user_store.get(session, user_id)
-    if member is None:
-        raise RuntimeError(f"Workspace member {user_id} has no user")
-    refusal = await service_account_removal_refusal(session, member, tenant_id)
-    if refusal is not None:
-        raise HTTPException(status_code=409, detail=refusal)
+    await _refuse_service_account(session, user_store, tenant_id, user_id)
     await _refuse_organization_admin(session, user_store, tenant_id, user_id)
 
     if membership.role == "admin" and admins <= 1:
