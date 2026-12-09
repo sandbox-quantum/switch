@@ -1,8 +1,15 @@
-import { Reaction, reaction } from 'mobx';
-import { useLayoutEffect, useReducer } from 'react';
+import { Reaction } from 'mobx';
+import { useLayoutEffect, useReducer, useRef } from 'react';
 
 /** How long a render that never commits keeps watching before it lets go. */
 const UNCOMMITTED_RENDER_TTL_MS = 10_000;
+
+interface Watch {
+  reaction: Reaction | null;
+  mounted: boolean;
+  /** Something `read` observed changed before the component committed. */
+  changedBeforeCommit: boolean;
+}
 
 /**
  * Read MobX state from a hook, and re-render when what `read` observed changes.
@@ -11,28 +18,51 @@ const UNCOMMITTED_RENDER_TTL_MS = 10_000;
  * all observer components. mobx-react-lite 4 had `useObserver` for this; 5
  * removed it.
  *
- * The render tracks what `read` touches, so a change made before the commit
- * (by a child's layout effect, say) still re-renders. After the commit a
- * reaction tracks `read` as it is now, including any prop it closes over.
+ * Like `observer`, each component keeps one reaction for as long as it is
+ * mounted, and every render tracks `read` as it is then, so a prop it closes
+ * over is followed and what it observes stays observed across re-renders.
  */
 export function useObserved<T>(read: () => T): T {
   const [, rerender] = useReducer((n: number) => n + 1, 0);
-  const seen = { changed: false };
-  const watch = new Reaction('useObserved', () => {
-    seen.changed = true;
-  });
+  const ref = useRef<Watch | null>(null);
+  const watch = (ref.current ??= { reaction: null, mounted: false, changedBeforeCommit: false });
+
+  if (!watch.reaction) {
+    const reaction = new Reaction('useObserved', () => {
+      if (watch.mounted) rerender();
+      else watch.changedBeforeCommit = true;
+    });
+    watch.reaction = reaction;
+    // A render React throws away never runs the effect below.
+    setTimeout(() => {
+      if (!watch.mounted && watch.reaction === reaction) {
+        reaction.dispose();
+        watch.reaction = null;
+      }
+    }, UNCOMMITTED_RENDER_TTL_MS);
+  }
+
   let value!: T;
-  watch.track(() => {
+  watch.reaction.track(() => {
     value = read();
   });
-  // A render React throws away never runs the effect below.
-  const expiry = setTimeout(() => watch.dispose(), UNCOMMITTED_RENDER_TTL_MS);
+
   useLayoutEffect(() => {
-    clearTimeout(expiry);
-    watch.dispose();
-    const stop = reaction(read, () => rerender());
-    if (seen.changed) rerender();
-    return stop;
-  });
+    const watch = ref.current!;
+    watch.mounted = true;
+    // Strict mode unmounts and remounts once, and a slow first commit can
+    // outlive the timer: either way there is nothing tracking until the
+    // next render.
+    if (!watch.reaction || watch.changedBeforeCommit) {
+      watch.changedBeforeCommit = false;
+      rerender();
+    }
+    return () => {
+      watch.mounted = false;
+      watch.reaction?.dispose();
+      watch.reaction = null;
+    };
+  }, []);
+
   return value;
 }

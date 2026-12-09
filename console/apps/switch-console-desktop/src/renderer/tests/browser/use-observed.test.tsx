@@ -4,8 +4,8 @@
  * mobx-react-lite 4's `useObserver`, which navigation, modals and the command
  * palette are built on.
  */
-import { observable, runInAction } from 'mobx';
-import { act, useLayoutEffect, useState } from 'react';
+import { observable, onBecomeObserved, onBecomeUnobserved, runInAction } from 'mobx';
+import { act, StrictMode, useLayoutEffect, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { useObserved } from '@renderer/lib/hooks/use-observed';
@@ -37,7 +37,9 @@ describe('useObserved', () => {
     expect(container.textContent).toBe('home');
     const before = renders;
 
-    act(() => runInAction(() => (store.view = 'rooms')));
+    act(() => {
+      runInAction(() => (store.view = 'rooms'));
+    });
     expect(container.textContent).toBe('rooms');
     expect(renders).toBe(before + 1);
   });
@@ -52,7 +54,9 @@ describe('useObserved', () => {
 
     act(() => root.render(<View />));
     const before = renders;
-    act(() => runInAction(() => store.other++));
+    act(() => {
+      runInAction(() => store.other++);
+    });
     expect(renders).toBe(before);
   });
 
@@ -69,7 +73,9 @@ describe('useObserved', () => {
     act(() => pick('b'));
     expect(container.textContent).toBe('two');
 
-    act(() => runInAction(() => params.set('b', 'TWO')));
+    act(() => {
+      runInAction(() => params.set('b', 'TWO'));
+    });
     expect(container.textContent).toBe('TWO');
   });
 
@@ -107,7 +113,9 @@ describe('useObserved', () => {
 
     act(() => root.render(<View />));
     expect(renders).toBeLessThanOrEqual(2);
-    act(() => runInAction(() => (store.view = 'rooms')));
+    act(() => {
+      runInAction(() => (store.view = 'rooms'));
+    });
     expect(container.textContent).toBe('rooms');
   });
 
@@ -122,8 +130,51 @@ describe('useObserved', () => {
 
     act(() => root.render(<View />));
     expect(renders).toBeLessThanOrEqual(2);
-    act(() => runInAction(() => store.items.push('c')));
+    act(() => {
+      runInAction(() => store.items.push('c'));
+    });
     expect(container.textContent).toBe('a,b,c');
     expect(renders).toBeLessThanOrEqual(4);
+  });
+
+  it('keeps what it observes observed across re-renders, and lets go on unmount', () => {
+    const store = observable({ view: 'home' });
+    const events: string[] = [];
+    onBecomeObserved(store, 'view', () => events.push('observed'));
+    onBecomeUnobserved(store, 'view', () => events.push('unobserved'));
+    let bump: () => void = () => {};
+    function View() {
+      const [, setN] = useState(0);
+      bump = () => setN((n) => n + 1);
+      return <span>{useObserved(() => store.view)}</span>;
+    }
+
+    act(() => root.render(<View />));
+    act(() => bump());
+    act(() => bump());
+    expect(events).toEqual(['observed']);
+
+    act(() => root.render(<span />));
+    expect(events).toEqual(['observed', 'unobserved']);
+  });
+
+  it('keeps following changes under strict mode', () => {
+    const store = observable({ view: 'home' });
+    function View() {
+      return <span>{useObserved(() => store.view)}</span>;
+    }
+
+    act(() =>
+      root.render(
+        <StrictMode>
+          <View />
+        </StrictMode>
+      )
+    );
+    expect(container.textContent).toBe('home');
+    act(() => {
+      runInAction(() => (store.view = 'rooms'));
+    });
+    expect(container.textContent).toBe('rooms');
   });
 });
