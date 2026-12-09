@@ -22,7 +22,7 @@ const NAMES: Record<string, string> = {
   opencode: 'OpenCode',
   antigravity: 'Antigravity',
   cursor: 'Cursor CLI',
-  kiro: 'Kiro CLI',
+  hermes: 'Hermes Agent',
 };
 
 const kinds = (provider: string, thisComputer: boolean, cloud: boolean) =>
@@ -112,7 +112,7 @@ describe('the GA five, as before provider capabilities became data', () => {
     ]);
     const choices = providerChoices({
       options: machineProviderOptions(
-        [...GA, 'kiro'].map((id) => ({ id, name: NAMES[id]! })),
+        [...GA, 'hermes'].map((id) => ({ id, name: NAMES[id]! })),
         [],
         false
       ),

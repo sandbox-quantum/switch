@@ -14,7 +14,7 @@ const OFFERED = [
   { id: 'claude', name: 'Claude Code' },
   { id: 'codex', name: 'Codex' },
   { id: 'cursor', name: 'Cursor' },
-  { id: 'kiro', name: 'Kiro CLI' },
+  { id: 'hermes', name: 'Hermes Agent' },
 ];
 const BROWSER: LoginKindOption = { value: 'browser', label: 'Sign in with browser' };
 
@@ -42,7 +42,7 @@ describe('the providers to pick for switch-buddy on a cloud box', () => {
       'claude: Not signed in',
       'codex: Not signed in',
       'cursor: Not signed in',
-      'kiro: Available once Switch Cloud has started (disabled)',
+      'hermes: Available once Switch Cloud has started (disabled)',
     ]);
   });
 
@@ -65,7 +65,7 @@ describe('the providers to pick for switch-buddy on a cloud box', () => {
       [
         { provider: 'claude', ready: true, problem: null },
         { provider: 'codex', ready: false, problem: 'not signed in' },
-        { provider: 'kiro', ready: false, problem: 'not installed' },
+        { provider: 'hermes', ready: false, problem: 'not installed' },
       ],
       { settled: false, started: true }
     );
@@ -73,17 +73,17 @@ describe('the providers to pick for switch-buddy on a cloud box', () => {
       'claude: Signed in on Switch Cloud',
       'codex: Not signed in',
       'cursor: Not signed in',
-      'kiro: Coming soon (disabled)',
+      'hermes: Coming soon (disabled)',
     ]);
     expect(list[0]!.tone).toBe('ready');
   });
 
   it('checks one no cloud box installs once the box is up, and calls it coming soon once settled', () => {
     expect(tags(choices([], { settled: false, started: true })).at(-1)).toBe(
-      'kiro: Checking Switch Cloud… (disabled)'
+      'hermes: Checking Switch Cloud… (disabled)'
     );
     expect(tags(choices([], { settled: true, started: true })).at(-1)).toBe(
-      'kiro: Coming soon (disabled)'
+      'hermes: Coming soon (disabled)'
     );
   });
 

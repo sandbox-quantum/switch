@@ -69,7 +69,7 @@ const SERVER_PROVIDERS = [
   ["opencode", "OpenCode"],
   ["antigravity", "Antigravity"],
   ["cursor", "Cursor CLI"],
-  ["kiro", "Kiro CLI"],
+  ["hermes", "Hermes Agent"],
 ].map(([id, label]) => servedProvider(id, label));
 vi.mock("../../data/management", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../data/management")>()),
@@ -352,7 +352,7 @@ describe("GetStartedPage", () => {
     renderPage();
     await screen.findByText(PROVIDER_ASK);
     expect(
-      (screen.getByRole("button", { name: /^Kiro CLI/, pressed: false }) as HTMLButtonElement).textContent,
+      (screen.getByRole("button", { name: /^Hermes Agent/, pressed: false }) as HTMLButtonElement).textContent,
     ).toMatch(/Available once Switch Cloud has started/);
     expect(screen.queryByText("Switch Cloud is starting…")).toBeNull();
     expect(screen.queryByRole("alert")).toBeNull();
@@ -370,7 +370,7 @@ describe("GetStartedPage", () => {
     expect(await screen.findByText("This server does not support cloud agents.")).toBeTruthy();
     expect(screen.queryByText(/Checking Switch Cloud|Switch Cloud is starting/)).toBeNull();
     expect(
-      (screen.getByRole("button", { name: /^Kiro CLI/, pressed: false }) as HTMLButtonElement).textContent,
+      (screen.getByRole("button", { name: /^Hermes Agent/, pressed: false }) as HTMLButtonElement).textContent,
     ).toMatch(/Available once Switch Cloud has started/);
   });
 
@@ -765,8 +765,8 @@ describe("GetStartedPage", () => {
     expect(screen.queryByText("Switch Cloud is starting…")).toBeNull();
     for (const name of [/Claude Code/, /Codex/, /OpenCode/, /Antigravity/, /Cursor CLI/])
       expect(card(name).disabled).toBe(false);
-    expect(card(/^Kiro CLI/).disabled).toBe(true);
-    expect(card(/^Kiro CLI/).textContent).toMatch(/Available once Switch Cloud has started/);
+    expect(card(/^Hermes Agent/).disabled).toBe(true);
+    expect(card(/^Hermes Agent/).textContent).toMatch(/Available once Switch Cloud has started/);
 
     setDevice(
       snapshot({
@@ -785,8 +785,8 @@ describe("GetStartedPage", () => {
     expect(card(/Codex/).disabled).toBe(true);
     expect(screen.queryByText("Switch Cloud is starting…")).toBeNull();
     // Not checked yet: it waits for the device's check rather than being left out.
-    expect(card(/^Kiro CLI/).textContent).toMatch(/Checking Switch Cloud/);
-    expect(card(/^Kiro CLI/).disabled).toBe(true);
+    expect(card(/^Hermes Agent/).textContent).toMatch(/Checking Switch Cloud/);
+    expect(card(/^Hermes Agent/).disabled).toBe(true);
     expect(card(/OpenCode/).disabled).toBe(false);
     expect(card(/Antigravity/).disabled).toBe(false);
   });
@@ -804,13 +804,13 @@ describe("GetStartedPage", () => {
     device.snapshot = snapshot({ controller: reported("2026-11-26T10:00:20Z") });
     renderPage();
     await screen.findByText(PROVIDER_ASK);
-    const kiro = () => screen.getByRole("button", { name: /^Kiro CLI/, pressed: false }) as HTMLButtonElement;
-    expect(kiro().textContent).toMatch(/Checking Switch Cloud/);
+    const hermes = () => screen.getByRole("button", { name: /^Hermes Agent/, pressed: false }) as HTMLButtonElement;
+    expect(hermes().textContent).toMatch(/Checking Switch Cloud/);
 
     setDevice(snapshot({ controller: reported("2026-11-26T10:02:00Z") }));
-    await waitFor(() => expect(kiro().textContent).toMatch(/Coming soon/));
-    expect(kiro().disabled).toBe(true);
-    expect(screen.queryByRole("button", { name: "Sign in to Kiro CLI" })).toBeNull();
+    await waitFor(() => expect(hermes().textContent).toMatch(/Coming soon/));
+    expect(hermes().disabled).toBe(true);
+    expect(screen.queryByRole("button", { name: "Sign in to Hermes Agent" })).toBeNull();
   });
 
   it("says Kiro, kept off Switch Cloud, runs on your own computer rather than coming soon", async () => {
