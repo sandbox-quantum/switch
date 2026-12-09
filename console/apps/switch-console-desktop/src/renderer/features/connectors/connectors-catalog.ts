@@ -145,13 +145,6 @@ export function profileConnectAction(
   return entry.slug === 'github' ? null : 'reconnect';
 }
 
-/** What the sign-in dialog says when the person signs in again to a connected service. */
-export function reconnectNote(entry: Pick<ConnectionCatalogEntry, 'slug' | 'name'>): string {
-  return entry.slug === 'notion'
-    ? `Another workspace replaces this one, and agents need ${entry.name} turned on again.`
-    : `Another account replaces this one, and agents need ${entry.name} turned on again.`;
-}
-
 /**
  * The profile header's line about the connection; null when there is none.
  * A connection made at a site the person picked names it beside the account,

@@ -592,9 +592,7 @@ it('offers a new sign-in on a connected service when it is opened to reconnect',
   );
 
   expect(button(/^(connect|continue to) example/i, dialog())).toBeDefined();
-  expect(dialog().textContent).toContain(
-    'Another account replaces this one, and agents need Example turned on again.'
-  );
+  expect(dialog().textContent).not.toContain('replaces this one');
 });
 
 it('stops waiting on the browser once the vendor refused the sign-in', async () => {

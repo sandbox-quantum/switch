@@ -37,7 +37,6 @@ import {
   keyAccessText,
   moreOnDiscover,
   profileConnectAction,
-  reconnectNote,
   signInLabel,
   tokenLifetimeLabel,
   workspaceOffNotice,
@@ -806,15 +805,6 @@ describe('the profile', () => {
     expect(
       profileConnectAction(entry({ workspace_enabled: false, status: 'needs_reauthorization' }))
     ).toBeNull();
-  });
-
-  it('says what signing in again to another account does', () => {
-    expect(reconnectNote(entry())).toBe(
-      'Another account replaces this one, and agents need Example turned on again.'
-    );
-    expect(reconnectNote(entry({ slug: 'notion', name: 'Notion' }))).toBe(
-      'Another workspace replaces this one, and agents need Notion turned on again.'
-    );
   });
 
   it('says what a pasted connection reaches and how long it lasts, in place of a level', () => {

@@ -37,7 +37,6 @@ import {
   signInProgress,
 } from '@renderer/features/connectors/connect-flow';
 import { ConnectWayList } from '@renderer/features/connectors/connect-way-list';
-import { reconnectNote } from '@renderer/features/connectors/connectors-catalog';
 import { CreateCredential } from '@renderer/features/connectors/create-credential';
 import { LinkedText } from '@renderer/features/connectors/linked-text';
 import { failureText } from '@renderer/lib/errors/describe-failure';
@@ -297,9 +296,6 @@ export function ServiceConnectStep({
                 {connection.reconnect_reason ??
                   `Switch can no longer use your ${name} sign-in. Connect again.`}
               </p>
-            )}
-            {reconnecting && !connected && (
-              <p className="text-sm text-foreground-muted">{reconnectNote(connection)}</p>
             )}
             {connected && (
               <p className="text-xs text-foreground-muted">
