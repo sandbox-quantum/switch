@@ -242,6 +242,10 @@ export default function ConnectorsPage() {
         description={`The services your agents can reach in ${workspaceName}. Connect your own account, then choose which of your agents may use it.`}
         action={
           <>
+            <Button size="sm" onClick={() => setAddingCustom(true)}>
+              <Plus className="size-3.5" />
+              Add custom connector
+            </Button>
             {/* Turning a service on or off for everyone is in Settings; only
                 the way there is here, for whoever may. */}
             {admin && (
@@ -250,10 +254,6 @@ export default function ConnectorsPage() {
                 <ArrowRight className="size-3.5" />
               </Button>
             )}
-            <Button size="sm" onClick={() => setAddingCustom(true)}>
-              <Plus className="size-3.5" />
-              Add custom connector
-            </Button>
           </>
         }
       >
