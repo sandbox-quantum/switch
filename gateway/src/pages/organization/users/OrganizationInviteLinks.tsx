@@ -162,9 +162,7 @@ export default function OrganizationInviteLinks({ version }: { version: number }
       <Stack direction="row" sx={{ alignItems: "flex-end", justifyContent: "space-between" }}>
         <Stack spacing={0.5}>
           <Typography variant="h6">Invite links</Typography>
-          <Typography variant="body2" sx={{
-            color: "text.secondary"
-          }}>
+          <Typography variant="body2" sx={{ color: "text.secondary" }}>
             Links that let several people join as Members. Admins are emailed each time someone
             joins.
           </Typography>

@@ -47,9 +47,7 @@ export default function UrlsValueForm({
 
   return (
     <Stack spacing={1}>
-      <Typography variant="caption" sx={{
-        color: "text.secondary"
-      }}>
+      <Typography variant="caption" sx={{ color: "text.secondary" }}>
         {helperText}
       </Typography>
       <TextField

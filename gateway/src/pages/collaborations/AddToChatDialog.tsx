@@ -32,9 +32,7 @@ export default function AddToChatDialog({ bridge, onClose }: Props) {
       <DialogContent>
         <Stack spacing={2.5} sx={{ mt: 0.5 }}>
           {links.map((link) => (
-            <Stack key={link.key} spacing={1} sx={{
-              alignItems: "flex-start"
-            }}>
+            <Stack key={link.key} spacing={1} sx={{ alignItems: "flex-start" }}>
               <Button
                 variant="contained"
                 startIcon={<ExternalLink size="1em" />}
@@ -44,9 +42,7 @@ export default function AddToChatDialog({ bridge, onClose }: Props) {
               >
                 {link.label}
               </Button>
-              <Typography variant="body2" sx={{
-                color: "text.secondary"
-              }}>
+              <Typography variant="body2" sx={{ color: "text.secondary" }}>
                 {link.description}
               </Typography>
             </Stack>

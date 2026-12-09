@@ -217,9 +217,7 @@ export default function TeamsPlacementDialog({ bridge, onClose, onChanged }: Pro
       <DialogTitle>Microsoft Teams: {bridge?.display_name}</DialogTitle>
       <DialogContent>
         <Stack spacing={2} sx={{ mt: 0.5 }}>
-          <Typography variant="body2" sx={{
-            color: "text.secondary"
-          }}>
+          <Typography variant="body2" sx={{ color: "text.secondary" }}>
             Choose which of your organisation&apos;s teams Switch is in, and which
             one new channels go in by default. Only a team Switch is in can be the
             default, and the first team it joins becomes the default if none is
@@ -227,17 +225,10 @@ export default function TeamsPlacementDialog({ bridge, onClose, onChanged }: Pro
           </Typography>
 
           {loading && (
-            <Stack
-              spacing={1.5}
-              sx={{
-                alignItems: "center",
-                py: 4
-              }}>
+            <Stack spacing={1.5} sx={{ alignItems: "center", py: 4 }}>
               <CircularProgress size={28} />
               {restarting && (
-                <Typography variant="body2" sx={{
-                  color: "text.secondary"
-                }}>
+                <Typography variant="body2" sx={{ color: "text.secondary" }}>
                   Switch is reconnecting to Teams with your change…
                 </Typography>
               )}
@@ -279,9 +270,7 @@ export default function TeamsPlacementDialog({ bridge, onClose, onChanged }: Pro
               {downloadError && <Alert severity="error">{downloadError}</Alert>}
 
               {teams.length === 0 ? (
-                <Typography variant="body2" sx={{
-                  color: "text.secondary"
-                }}>
+                <Typography variant="body2" sx={{ color: "text.secondary" }}>
                   No teams found in your organisation.
                 </Typography>
               ) : (
@@ -294,14 +283,7 @@ export default function TeamsPlacementDialog({ bridge, onClose, onChanged }: Pro
                 >
                   <Stack divider={<Divider />}>
                     {teams.map((team) => (
-                      <Stack
-                        key={team.team_id}
-                        direction="row"
-                        spacing={1}
-                        sx={{
-                          alignItems: "center",
-                          py: 1
-                        }}>
+                      <Stack key={team.team_id} direction="row" spacing={1} sx={{ alignItems: "center", py: 1 }}>
                         <Tooltip
                           title={
                             team.has_switch
@@ -326,9 +308,7 @@ export default function TeamsPlacementDialog({ bridge, onClose, onChanged }: Pro
                         <Stack sx={{ flex: 1 }}>
                           <Typography variant="body2">{team.name}</Typography>
                           {team.has_switch === null && (
-                            <Typography variant="caption" sx={{
-                              color: "text.secondary"
-                            }}>
+                            <Typography variant="caption" sx={{ color: "text.secondary" }}>
                               Switch could not read this team&apos;s apps.
                             </Typography>
                           )}

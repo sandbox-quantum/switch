@@ -223,12 +223,7 @@ describe("createBuddy", () => {
 describe("needsWaking", () => {
   it("is a device asleep or stopped by its owner, never one an admin stopped", () => {
     const machine = (overrides: Partial<CloudMachine>) =>
-      (({
-        desired_state: "running",
-        sleeping: false,
-        stopped_by_admin: false,
-        ...overrides
-      }) as CloudMachine);
+      ({ desired_state: "running", sleeping: false, stopped_by_admin: false, ...overrides }) as CloudMachine;
     expect(needsWaking(machine({}))).toBe(false);
     expect(needsWaking(machine({ sleeping: true }))).toBe(true);
     expect(needsWaking(machine({ desired_state: "stopped" }))).toBe(true);

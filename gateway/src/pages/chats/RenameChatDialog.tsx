@@ -36,7 +36,7 @@ export function RenameChatDialog({
             e.preventDefault();
             if (valid) onConfirm(trimmed);
           },
-        }
+        },
       }}
     >
       <DialogTitle>Rename chat</DialogTitle>

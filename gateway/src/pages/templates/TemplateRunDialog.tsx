@@ -173,11 +173,7 @@ export default function TemplateRunDialog({
       <DialogTitle>Use {templateName}</DialogTitle>
       <DialogContent>
         {loading ? (
-          <Stack
-            sx={{
-              alignItems: "center",
-              py: 3
-            }}>
+          <Stack sx={{ alignItems: "center", py: 3 }}>
             <CircularProgress />
           </Stack>
         ) : (

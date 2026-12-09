@@ -189,9 +189,7 @@ export default function PasteDialog({
               onChange={(event) => setValues({ ...values, [field.name]: event.target.value })}
             />
           ))}
-          <Typography variant="caption" sx={{
-            color: "text.secondary"
-          }}>
+          <Typography variant="caption" sx={{ color: "text.secondary" }}>
             {method.create_url
               ? method.access_note
               : `${pastedLasts(connection.name, method.expires)} ${method.access_note}`}
@@ -203,9 +201,7 @@ export default function PasteDialog({
             !connection.web_sign_in &&
             !connection.manual_sign_in &&
             connection.sign_in_unavailable_reason === null && (
-            <Typography variant="caption" sx={{
-              color: "text.secondary"
-            }}>
+            <Typography variant="caption" sx={{ color: "text.secondary" }}>
               {CONSOLE_SIGN_IN_NOTE}
             </Typography>
           )}

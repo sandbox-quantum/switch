@@ -356,9 +356,7 @@ export default function OrganizationInvitations({
       <Stack direction="row" sx={{ alignItems: "flex-end", justifyContent: "space-between" }}>
         <Stack spacing={0.5}>
           <Typography variant="h6">Invitations</Typography>
-          <Typography variant="body2" sx={{
-            color: "text.secondary"
-          }}>
+          <Typography variant="body2" sx={{ color: "text.secondary" }}>
             Pending invites, plus ones that expired in the last 30 days.
           </Typography>
         </Stack>

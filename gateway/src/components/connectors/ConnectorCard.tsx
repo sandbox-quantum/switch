@@ -55,19 +55,13 @@ export default function ConnectorCard({
           display: "-webkit-box",
           WebkitLineClamp: 2,
           WebkitBoxOrient: "vertical",
-          overflow: "hidden"
-        }}>
+          overflow: "hidden",
+        }}
+      >
         {connector.description}
       </Typography>
       {meta && (
-        <Typography
-          variant="caption"
-          component="p"
-          noWrap
-          sx={{
-            color: "text.secondary",
-            mt: 1
-          }}>
+        <Typography variant="caption" component="p" noWrap sx={{ color: "text.secondary", mt: 1 }}>
           {meta}
         </Typography>
       )}

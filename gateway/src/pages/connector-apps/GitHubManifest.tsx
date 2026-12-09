@@ -177,16 +177,12 @@ export function GitHubOneClick({
     <>
       <DialogContent>
         <Stack spacing={2} sx={{ pt: 1 }}>
-          <Typography variant="body1" sx={{
-            color: "text.secondary"
-          }}>
+          <Typography variant="body1" sx={{ color: "text.secondary" }}>
             Switch fills in GitHub&apos;s form for you. Check it there and click Create. Switch
             saves the keys itself.
           </Typography>
           <Box>
-            <Typography variant="body2" sx={{
-              fontWeight: 600
-            }}>
+            <Typography variant="body2" sx={{ fontWeight: 600 }}>
               Who owns the App?
             </Typography>
             <RadioGroup
@@ -259,9 +255,7 @@ export function GitHubOneClick({
                   "& + &": { borderTop: 1, borderColor: "divider" },
                 }}
               >
-                <Typography component="dt" variant="body2" sx={{
-                  color: "text.secondary"
-                }}>
+                <Typography component="dt" variant="body2" sx={{ color: "text.secondary" }}>
                   {row.label}
                 </Typography>
                 <Typography component="dd" variant="body2" sx={{ m: 0 }}>

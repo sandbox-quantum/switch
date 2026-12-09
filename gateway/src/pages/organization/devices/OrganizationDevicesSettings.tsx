@@ -209,9 +209,7 @@ export default function OrganizationDevicesSettings({ organizationName }: { orga
       <Box sx={{ mb: 3 }}>
         <Typography variant="h5">Devices</Typography>
         <Stack direction="row" spacing={0.5} sx={{ alignItems: "center", mt: 1 }}>
-          <Typography variant="body2" sx={{
-            color: "text.secondary"
-          }}>
+          <Typography variant="body2" sx={{ color: "text.secondary" }}>
             Computers running an agents controller across {organizationName}.
           </Typography>
           <InfoTip>

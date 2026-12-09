@@ -169,9 +169,7 @@ export default function OrganizationAuditSection({
     <Stack spacing={1.5}>
       <Stack spacing={0.5} sx={{ mb: 1.5 }}>
         <Typography variant="h5">Audit log</Typography>
-        <Typography variant="body2" sx={{
-          color: "text.secondary"
-        }}>
+        <Typography variant="body2" sx={{ color: "text.secondary" }}>
           Changes to {organizationName}&apos;s workspaces, users and connectors, platform operator access included.
         </Typography>
       </Stack>

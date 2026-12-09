@@ -52,12 +52,7 @@ function WorkspaceUsage({ tenant }: { tenant: CurrentTenant }) {
     <Box sx={{ display: "flex", flexDirection: "column", flexGrow: 1, minHeight: 0, gap: 3 }}>
       <Box>
         <Typography variant="h5">Usage &amp; budget</Typography>
-        <Typography
-          variant="body2"
-          sx={{
-            color: "text.secondary",
-            mt: 1
-          }}>
+        <Typography variant="body2" sx={{ color: "text.secondary", mt: 1 }}>
           What {tenant.name} uses, and the budgets that limit its agents.
         </Typography>
       </Box>
@@ -124,12 +119,7 @@ function BudgetsSection({ tenantId }: { tenantId: string }) {
         minWidth: 220,
         sortable: false,
         renderCell: ({ row }) => (
-          <Stack
-            spacing={0.5}
-            sx={{
-              justifyContent: "center",
-              height: "100%"
-            }}>
+          <Stack spacing={0.5} sx={{ justifyContent: "center", height: "100%" }}>
             <Typography variant="body2">
               {formatAmount(row.spent)} of {formatAmount(row.amount_limit)} per{" "}
               {formatPeriod(row.period_hours)}
@@ -194,9 +184,7 @@ function BudgetsSection({ tenantId }: { tenantId: string }) {
           </Typography>
         }
         description={
-          <Typography variant="body2" sx={{
-            color: "text.secondary"
-          }}>
+          <Typography variant="body2" sx={{ color: "text.secondary" }}>
             A budget is a soft limit. An agent that reaches one takes no new work until it
             resets, but work it already started finishes and can go past the limit. People are
             never stopped. No budget means no limit.
@@ -331,9 +319,7 @@ function UsageSection({ tenantId }: { tenantId: string }) {
           </Typography>
         }
         description={
-          <Typography variant="body2" sx={{
-            color: "text.secondary"
-          }}>
+          <Typography variant="body2" sx={{ color: "text.secondary" }}>
             Counted in whole hours. Tokens appear only for sessions that report them.
           </Typography>
         }

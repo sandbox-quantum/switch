@@ -169,9 +169,7 @@ export function InfoLine({
   mono?: boolean;
 }) {
   return (
-    <Typography variant="body2" sx={{
-      color: "text.secondary"
-    }}>
+    <Typography variant="body2" sx={{ color: "text.secondary" }}>
       <strong>{label}:</strong>{" "}
       {value ? (
         <Box component="span" sx={mono ? MONO_SX : undefined}>
@@ -205,9 +203,7 @@ export function InPackagesSection({ packageIds }: { packageIds: string[] }) {
         In packages
       </Typography>
       {packageIds.length === 0 ? (
-        <Typography variant="body2" sx={{
-          color: "text.secondary"
-        }}>
+        <Typography variant="body2" sx={{ color: "text.secondary" }}>
           Not in any package.
         </Typography>
       ) : loading && packages === null ? (
@@ -218,12 +214,7 @@ export function InPackagesSection({ packageIds }: { packageIds: string[] }) {
           couldn't be loaded: {error}
         </Alert>
       ) : (
-        <Stack
-          direction="row"
-          sx={{
-            flexWrap: "wrap",
-            gap: 0.5
-          }}>
+        <Stack direction="row" sx={{ flexWrap: "wrap", gap: 0.5 }}>
           {named.map((pid) => (
             <Chip
               key={pid}

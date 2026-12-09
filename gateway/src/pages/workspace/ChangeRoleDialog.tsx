@@ -69,12 +69,7 @@ export default function ChangeRoleDialog({ member, workspaceName, onSave, onClos
         <X size={18} />
       </IconButton>
       <DialogContent sx={{ pb: 3 }}>
-        <Typography
-          variant="body2"
-          sx={{
-            color: "text.secondary",
-            mb: 2
-          }}>
+        <Typography variant="body2" sx={{ color: "text.secondary", mb: 2 }}>
           {member.name}
         </Typography>
         <RadioGroup
@@ -112,9 +107,7 @@ export default function ChangeRoleDialog({ member, workspaceName, onSave, onClos
                     <Typography variant="body2" sx={{ fontWeight: 500 }}>
                       {option.label}
                     </Typography>
-                    <Typography variant="caption" sx={{
-                      color: "text.secondary"
-                    }}>
+                    <Typography variant="caption" sx={{ color: "text.secondary" }}>
                       {option.description}
                     </Typography>
                   </Box>
@@ -123,13 +116,7 @@ export default function ChangeRoleDialog({ member, workspaceName, onSave, onClos
             })}
           </Stack>
         </RadioGroup>
-        <Typography
-          variant="caption"
-          component="p"
-          sx={{
-            color: "text.secondary",
-            mt: 1.5
-          }}>
+        <Typography variant="caption" component="p" sx={{ color: "text.secondary", mt: 1.5 }}>
           This changes their role in {workspaceName} only. People can be in several workspaces, with a role in each.
         </Typography>
         {error && (

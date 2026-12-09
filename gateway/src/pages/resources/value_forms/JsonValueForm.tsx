@@ -43,9 +43,7 @@ export default function JsonValueForm({
 
   return (
     <Stack spacing={1}>
-      <Typography variant="caption" sx={{
-        color: "text.secondary"
-      }}>
+      <Typography variant="caption" sx={{ color: "text.secondary" }}>
         This value is not a list of URLs, so it is shown as raw JSON.
       </Typography>
       <TextField

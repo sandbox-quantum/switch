@@ -128,9 +128,7 @@ export default function BuddyInAppButton({
   };
 
   return (
-    <Stack spacing={1} sx={{
-      alignItems: "center"
-    }}>
+    <Stack spacing={1} sx={{ alignItems: "center" }}>
       <Button
         variant="contained"
         disabled={opening}

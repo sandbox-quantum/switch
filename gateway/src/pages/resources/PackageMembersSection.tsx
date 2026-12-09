@@ -186,9 +186,7 @@ function MemberList<T extends Member>({
           Couldn't load the package's {title.toLowerCase()}: {error}
         </Alert>
       ) : data.length === 0 ? (
-        <Typography variant="body2" sx={{
-          color: "text.secondary"
-        }}>
+        <Typography variant="body2" sx={{ color: "text.secondary" }}>
           No {title.toLowerCase()} in this package.
         </Typography>
       ) : (
@@ -216,8 +214,9 @@ function MemberList<T extends Member>({
                 ...(member.can_read && {
                   cursor: "pointer",
                   "&:hover": { backgroundColor: "action.hover" },
-                })
-              }}>
+                }),
+              }}
+            >
               {leading?.(member)}
               <Typography variant="body2" color={member.can_read ? undefined : "text.secondary"}>
                 {member.name || "(unnamed)"}

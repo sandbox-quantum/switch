@@ -62,9 +62,7 @@ export default function RoomLinkedRoomsSection({ roomId, canWrite }: Props) {
       {loading ? (
         <CircularProgress size={20} />
       ) : loadError ? null : (linked ?? []).length === 0 ? (
-        <Typography variant="body2" sx={{
-          color: "text.secondary"
-        }}>
+        <Typography variant="body2" sx={{ color: "text.secondary" }}>
           No linked rooms.
         </Typography>
       ) : (
@@ -81,17 +79,16 @@ export default function RoomLinkedRoomsSection({ roomId, canWrite }: Props) {
                 py: 0.5,
                 borderRadius: 1,
                 cursor: "pointer",
-                "&:hover": { backgroundColor: "action.hover" }
-              }}>
+                "&:hover": { backgroundColor: "action.hover" },
+              }}
+            >
               <Chip label={link.label} size="small" />
               <Stack sx={{ flexGrow: 1, minWidth: 0 }}>
                 <Typography variant="body2" noWrap>
                   {link.target_room_name}
                 </Typography>
                 {link.target_room_description && (
-                  <Typography variant="caption" noWrap sx={{
-                    color: "text.secondary"
-                  }}>
+                  <Typography variant="caption" noWrap sx={{ color: "text.secondary" }}>
                     {link.target_room_description}
                   </Typography>
                 )}
@@ -210,12 +207,7 @@ function AddLinkedRoomDialog({
                 Couldn't load the rooms: {roomsError}
               </Alert>
             ) : options.length === 0 ? (
-              <Typography
-                variant="body2"
-                sx={{
-                  color: "text.secondary",
-                  p: 2
-                }}>
+              <Typography variant="body2" sx={{ color: "text.secondary", p: 2 }}>
                 No matching rooms.
               </Typography>
             ) : (
@@ -231,8 +223,9 @@ function AddLinkedRoomDialog({
                       secondary={r.description}
                       slotProps={{
                         primary: { noWrap: true },
-                        secondary: { noWrap: true }
-                      }} />
+                        secondary: { noWrap: true },
+                      }}
+                    />
                   </ListItemButton>
                 ))}
               </List>

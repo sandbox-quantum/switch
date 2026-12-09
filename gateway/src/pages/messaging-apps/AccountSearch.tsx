@@ -185,9 +185,7 @@ function Results({
 }) {
   if (result.state === "idle") {
     return (
-      <Typography variant="body2" sx={{
-        color: "text.secondary"
-      }}>
+      <Typography variant="body2" sx={{ color: "text.secondary" }}>
         {app.directory_search_supported
           ? `Type at least ${MIN_QUERY_LENGTH} characters to search ${app.display_name}'s directory.`
           : `Type at least ${MIN_QUERY_LENGTH} characters to search the people Switch has seen in ${app.display_name}. It has no directory, so you appear here once you have sent a message in a chat connected to Switch.`}
@@ -196,13 +194,9 @@ function Results({
   }
   if (result.state === "searching") {
     return (
-      <Stack direction="row" spacing={1} sx={{
-        alignItems: "center"
-      }}>
+      <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
         <CircularProgress size={14} aria-label="Searching" />
-        <Typography variant="body2" sx={{
-          color: "text.secondary"
-        }}>
+        <Typography variant="body2" sx={{ color: "text.secondary" }}>
           Searching…
         </Typography>
       </Stack>
@@ -228,9 +222,7 @@ function Results({
     return (
       <Stack spacing={1}>
         {narrowed}
-        <Typography variant="body2" sx={{
-          color: "text.secondary"
-        }}>
+        <Typography variant="body2" sx={{ color: "text.secondary" }}>
           {search.source === "known"
             ? `Nobody Switch has seen in ${app.display_name} matches “${query}”.`
             : `Nobody in ${app.display_name} matches “${query}”.`}
@@ -271,30 +263,20 @@ function Results({
                   {person.display_name}
                 </Typography>
                 {(person.has_handle || person.email) && (
-                  <Typography variant="caption" noWrap component="div" sx={{
-                    color: "text.secondary"
-                  }}>
+                  <Typography variant="caption" noWrap component="div" sx={{ color: "text.secondary" }}>
                     {[person.has_handle ? `@${handleOf(person)}` : null, person.email]
                       .filter(Boolean)
                       .join(" · ")}
                   </Typography>
                 )}
                 {others.length > 0 && (
-                  <Typography variant="caption" noWrap component="div" sx={{
-                    color: "text.secondary"
-                  }}>
+                  <Typography variant="caption" noWrap component="div" sx={{ color: "text.secondary" }}>
                     Also linked to {others.map((c) => c.user_name).join(", ")}
                   </Typography>
                 )}
               </Box>
               {mine !== null ? (
-                <Stack
-                  direction="row"
-                  spacing={1}
-                  sx={{
-                    alignItems: "center",
-                    flexShrink: 0
-                  }}>
+                <Stack direction="row" spacing={1} sx={{ alignItems: "center", flexShrink: 0 }}>
                   <Chip size="small" label={mine.verified ? "Linked to you" : "Linked, not confirmed"} />
                   {!mine.verified && rowId !== null && (
                     <Button
@@ -316,13 +298,7 @@ function Results({
                   )}
                 </Stack>
               ) : waiting !== null ? (
-                <Stack
-                  direction="row"
-                  spacing={1}
-                  sx={{
-                    alignItems: "center",
-                    flexShrink: 0
-                  }}>
+                <Stack direction="row" spacing={1} sx={{ alignItems: "center", flexShrink: 0 }}>
                   <Chip size="small" label="Waiting for confirmation" />
                   <Button
                     size="small"

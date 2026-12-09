@@ -85,10 +85,13 @@ export const webChatsClient = new ChatsClient({ call: callGateway, warn });
 
 /** Reads as a finished sentence rather than a status line or a stack-ish blob. */
 function isSentence(text: string): boolean {
-  return (text.length >= 12 &&
-  text.length <= 300 &&
-  !text.includes("\n") &&
-  /^[A-Z]/.test(text) && /[.!?]$/.test(text));
+  return (
+    text.length >= 12 &&
+    text.length <= 300 &&
+    !text.includes("\n") &&
+    /^[A-Z]/.test(text) &&
+    /[.!?]$/.test(text)
+  );
 }
 
 const API_CODES: Record<string, ChatFailure["kind"]> = {

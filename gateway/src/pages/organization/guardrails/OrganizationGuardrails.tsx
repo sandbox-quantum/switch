@@ -58,9 +58,7 @@ export default function OrganizationGuardrails({ organizationName }: { organizat
         <Typography variant="h5">Guardrails</Typography>
         {subtitle !== null && (
           <Stack direction="row" spacing={0.5} sx={{ alignItems: "center" }}>
-            <Typography variant="body2" sx={{
-              color: "text.secondary"
-            }}>
+            <Typography variant="body2" sx={{ color: "text.secondary" }}>
               {subtitle}
             </Typography>
             <InfoTip>{EVERYWHERE}</InfoTip>
@@ -102,9 +100,7 @@ export default function OrganizationGuardrails({ organizationName }: { organizat
               />
             }
           />
-          <Typography variant="caption" sx={{
-            color: "text.secondary"
-          }}>
+          <Typography variant="caption" sx={{ color: "text.secondary" }}>
             {data.api_key_last4 !== null ? (
               <>
                 API key ending{" "}

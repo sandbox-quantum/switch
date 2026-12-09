@@ -190,12 +190,7 @@ export default function MessagingAppsPage() {
         sx={{ mb: 3 }}
         title={<Typography variant="h5">Messaging apps</Typography>}
         description={
-          <Typography
-            variant="body2"
-            sx={{
-              color: "text.secondary",
-              mt: 0.5
-            }}>
+          <Typography variant="body2" sx={{ color: "text.secondary", mt: 0.5 }}>
             {`The messaging apps available to people in ${workspaceName}. Admins control which messaging apps are enabled and members link their own accounts.`}
           </Typography>
         }
@@ -221,9 +216,7 @@ export default function MessagingAppsPage() {
         />
       )}
 
-      <Box sx={{
-        mt: isAdmin ? 5 : 0
-      }}>
+      <Box sx={{ mt: isAdmin ? 5 : 0 }}>
         {linkProblem !== null && (
           <Alert severity="warning" sx={{ mb: 2 }} onClose={() => setLinkProblem(null)}>
             {linkProblem}
@@ -475,14 +468,7 @@ function ConnectedApps({
         flex: 1,
         minWidth: 180,
         renderCell: ({ row }) => (
-          <Stack
-            direction="row"
-            spacing={1}
-            sx={{
-              alignItems: "center",
-              height: "100%",
-              minWidth: 0
-            }}>
+          <Stack direction="row" spacing={1} sx={{ alignItems: "center", height: "100%", minWidth: 0 }}>
             <Typography variant="body2" noWrap sx={{ fontWeight: 500 }}>
               {row.display_name}
             </Typography>
@@ -573,9 +559,7 @@ function ConnectedApps({
 
   return (
     <Box component="section" aria-label={`Connected to ${workspaceName}`}>
-      <Typography variant="h6" component="h2" sx={{
-        mb: 2
-      }}>
+      <Typography variant="h6" component="h2" sx={{ mb: 2 }}>
         Connected to {workspaceName}
       </Typography>
 
@@ -716,13 +700,7 @@ function GreetingsSwitch({ row, tabIndex }: { row: AppRow; tabIndex: number }) {
 function ChannelCreationSwitch({ row, tabIndex }: { row: AppRow; tabIndex: number }) {
   const { savingId, save } = useRowControls();
   return (
-    <Stack
-      direction="row"
-      spacing={0.5}
-      sx={{
-        alignItems: "center",
-        height: "100%"
-      }}>
+    <Stack direction="row" spacing={0.5} sx={{ alignItems: "center", height: "100%" }}>
       <Switch
         size="small"
         checked={row.channel_creation_supported && row.channel_creation_enabled}

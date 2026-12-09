@@ -22,7 +22,7 @@ const GROUPS = [group("eng", "Engineering", null), group("be", "Backend", "eng")
 const byId = buildGroupIndex(GROUPS);
 
 const room = (id: string, overrides: Partial<RoomSummary>) =>
-  (({
+  ({
     id,
     name: id,
     description: "",
@@ -33,19 +33,19 @@ const room = (id: string, overrides: Partial<RoomSummary>) =>
     bridge_display_name: null,
     connected_user_names: [],
     archived: false,
-    ...overrides
-  }) as RoomSummary);
+    ...overrides,
+  }) as RoomSummary;
 
 const state = (overrides: Partial<RoomFilterState>) =>
-  (({
+  ({
     search: "",
     showArchived: false,
     group: "",
     owner: "",
     bridge: "",
     user: "",
-    ...overrides
-  }) as RoomFilterState);
+    ...overrides,
+  }) as RoomFilterState;
 
 describe("room filter values", () => {
   it("counts a room in a sub-group as in every group above it", () => {

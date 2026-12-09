@@ -272,9 +272,7 @@ export default function InviteLinksSection({ tenantId, members }: Props) {
       <Stack direction="row" sx={{ alignItems: "flex-end", justifyContent: "space-between" }}>
         <Stack spacing={0.5}>
           <Typography variant="h6">Invitations</Typography>
-          <Typography variant="body2" sx={{
-            color: "text.secondary"
-          }}>
+          <Typography variant="body2" sx={{ color: "text.secondary" }}>
             Live invites and links, plus email invites that expired in the last 30 days.
           </Typography>
         </Stack>
@@ -337,9 +335,7 @@ function ResentDialog({ created, onClose }: { created: CreatedInvitation; onClos
           ) : (
             <>
               <CopyableLink label={created.email ?? "Invite link"} link={link} copyIcon={false} />
-              <Typography variant="body2" sx={{
-                color: "text.secondary"
-              }}>
+              <Typography variant="body2" sx={{ color: "text.secondary" }}>
                 {linkSummary(created)}
               </Typography>
               <Typography

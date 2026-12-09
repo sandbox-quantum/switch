@@ -310,14 +310,7 @@ function LinkSucceeded({
     lead.current?.focus();
   }, []);
   return (
-    <Stack
-      spacing={2}
-      data-testid="link-succeeded"
-      sx={{
-        alignItems: "center",
-        py: 2,
-        textAlign: "center"
-      }}>
+    <Stack spacing={2} data-testid="link-succeeded" sx={{ alignItems: "center", py: 2, textAlign: "center" }}>
       <Box
         sx={{
           display: "flex",
@@ -335,9 +328,7 @@ function LinkSucceeded({
       <Typography ref={lead} tabIndex={-1} variant="body1" sx={{ outline: "none", fontWeight: 600 }}>
         {text}
       </Typography>
-      <Typography variant="body2" sx={{
-        color: "text.secondary"
-      }}>
+      <Typography variant="body2" sx={{ color: "text.secondary" }}>
         {detail}
       </Typography>
       {/* The buddy is the way on where it can go to the app; the dialog's corner still closes it. */}

@@ -175,13 +175,7 @@ export default function YourAccountsSection({
   };
 
   const heading = showHeading && (
-    <Stack
-      direction="row"
-      spacing={1}
-      sx={{
-        alignItems: "center",
-        mb: 2
-      }}>
+    <Stack direction="row" spacing={1} sx={{ alignItems: "center", mb: 2 }}>
       <Typography variant="h6" component="h2">
         Your accounts
       </Typography>
@@ -192,9 +186,7 @@ export default function YourAccountsSection({
   let body;
   if (!standsHere) {
     body = (
-      <Typography variant="body2" sx={{
-        color: "text.secondary"
-      }}>
+      <Typography variant="body2" sx={{ color: "text.secondary" }}>
         You&apos;re here as the platform operator, not as a member of this workspace, so there are no accounts of
         yours to link here.
       </Typography>
@@ -208,9 +200,7 @@ export default function YourAccountsSection({
       );
   } else if (apps.length === 0) {
     body = (
-      <Typography variant="body2" sx={{
-        color: "text.secondary"
-      }}>
+      <Typography variant="body2" sx={{ color: "text.secondary" }}>
         No messaging apps are connected to this workspace yet.
       </Typography>
     );
@@ -359,20 +349,11 @@ function AppAccounts({
       spacing={2}
       aria-label={title}
       role="group"
-      sx={{
-        alignItems: "flex-start",
-        py: 2,
-        outline: "none"
-      }}>
+      sx={{ alignItems: "flex-start", py: 2, outline: "none" }}
+    >
       <BrandTile slug={app.bridge_type} name={platform} size={36} logoUrl={logoUrl} />
       <Box sx={{ minWidth: 0, flexGrow: 1 }}>
-        <Stack
-          direction="row"
-          spacing={1}
-          sx={{
-            alignItems: "center",
-            minHeight: 36
-          }}>
+        <Stack direction="row" spacing={1} sx={{ alignItems: "center", minHeight: 36 }}>
           <Typography variant="body2" noWrap sx={{ fontWeight: 500, flexGrow: 1, minWidth: 0 }}>
             {title}
           </Typography>
@@ -418,23 +399,14 @@ function AppAccounts({
         {/* Said in the row, not in a tooltip on the greyed buttons, which a
             keyboard cannot reach. */}
         {unavailable !== null && (
-          <Typography
-            variant="body2"
-            sx={{
-              color: "text.secondary",
-              mb: 0.5
-            }}>
+          <Typography variant="body2" sx={{ color: "text.secondary", mb: 0.5 }}>
             {unavailable}
           </Typography>
         )}
 
         {lines.length === 0 ? (
-          <Stack direction="row" spacing={0.5} sx={{
-            alignItems: "center"
-          }}>
-            <Typography variant="body2" sx={{
-              color: "text.secondary"
-            }}>
+          <Stack direction="row" spacing={0.5} sx={{ alignItems: "center" }}>
+            <Typography variant="body2" sx={{ color: "text.secondary" }}>
               Not linked
             </Typography>
             {findable && <InfoTip label="How to become findable">{findable}</InfoTip>}
@@ -480,26 +452,10 @@ function AccountRow({
   // screen reader nothing.
   const whose = `${handle} in ${app.display_name}`;
   return (
-    <Stack
-      direction="row"
-      spacing={1}
-      data-testid="account-line"
-      sx={{
-        alignItems: "center",
-        py: 0.5
-      }}>
-      <Stack
-        direction="row"
-        spacing={0.75}
-        sx={{
-          alignItems: "center",
-          minWidth: 0,
-          flexGrow: 1
-        }}>
+    <Stack direction="row" spacing={1} data-testid="account-line" sx={{ alignItems: "center", py: 0.5 }}>
+      <Stack direction="row" spacing={0.75} sx={{ alignItems: "center", minWidth: 0, flexGrow: 1 }}>
         {line.kind === "pending" && <Clock size={14} style={{ color: "var(--mui-palette-text-secondary)" }} />}
-        <Typography variant="body2" noWrap sx={{
-          color: "text.secondary"
-        }}>
+        <Typography variant="body2" noWrap sx={{ color: "text.secondary" }}>
           {line.kind === "pending"
             ? `${handle} · Waiting for confirmation${line.requestedBy ? ` · started by ${line.requestedBy}` : ""}`
             : `${handle} · linked ${formatDate(line.linkedAt)}`}

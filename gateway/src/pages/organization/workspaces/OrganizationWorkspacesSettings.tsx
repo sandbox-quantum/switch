@@ -42,9 +42,7 @@ export default function OrganizationWorkspacesSettings() {
         title={<Typography variant="h5">Workspaces</Typography>}
         description={
           <Stack direction="row" spacing={0.5} sx={{ alignItems: "center", mt: 0.5 }}>
-            <Typography variant="body2" sx={{
-              color: "text.secondary"
-            }}>
+            <Typography variant="body2" sx={{ color: "text.secondary" }}>
               The workspaces in {organization.data?.name ?? "this organization"}.
             </Typography>
             <InfoTip>

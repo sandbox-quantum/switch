@@ -97,9 +97,7 @@ export default function ExportRoomYamlDialog({
         <Stack spacing={2} sx={{ mt: 1 }}>
           {error && <Alert severity="error">{error}</Alert>}
           <Stack spacing={0.5}>
-            <Typography variant="subtitle2" sx={{
-              color: "text.secondary"
-            }}>
+            <Typography variant="subtitle2" sx={{ color: "text.secondary" }}>
               Include sections
             </Typography>
             <FormGroup row>

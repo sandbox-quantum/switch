@@ -62,13 +62,8 @@ function Copyable({ value }: { value: string }) {
     <Stack
       direction="row"
       spacing={0.5}
-      sx={{
-        alignItems: "center",
-        px: 1.25,
-        py: 0.5,
-        bgcolor: "action.hover",
-        borderRadius: 1.5
-      }}>
+      sx={{ alignItems: "center", px: 1.25, py: 0.5, bgcolor: "action.hover", borderRadius: 1.5 }}
+    >
       <Typography
         variant="body2"
         sx={{ fontFamily: "monospace", wordBreak: "break-all", flexGrow: 1 }}
@@ -106,9 +101,7 @@ function SetupFields({ fields }: { fields: SetupField[] }) {
             "& + &": { borderTop: 1, borderColor: "divider" },
           }}
         >
-          <Typography component="dt" variant="body2" sx={{
-            color: "text.secondary"
-          }}>
+          <Typography component="dt" variant="body2" sx={{ color: "text.secondary" }}>
             {field.label}
           </Typography>
           <Box component="dd" sx={{ m: 0, minWidth: 0 }}>
@@ -172,12 +165,7 @@ export function SecretInputs({
                 }}
               />
             </Button>
-            <Typography
-              variant="caption"
-              sx={{
-                color: "text.secondary",
-                display: "block"
-              }}>
+            <Typography variant="caption" sx={{ color: "text.secondary", display: "block" }}>
               Read here in your browser and sent only to Switch; never shown.
             </Typography>
           </Box>
@@ -377,9 +365,7 @@ export default function SetupDialog({
               </Typography>
               {asksWhoConnects(app) && (
                 <Box>
-                  <Typography variant="body1" sx={{
-                    fontWeight: 600
-                  }}>
+                  <Typography variant="body1" sx={{ fontWeight: 600 }}>
                     Who can connect?
                   </Typography>
                   <RadioGroup
@@ -455,9 +441,7 @@ export default function SetupDialog({
                     ))}
                     {instruction.fields.length > 0 && <SetupFields fields={instruction.fields} />}
                     {instruction.after && (
-                      <Typography variant="body2" sx={{
-                        color: "text.secondary"
-                      }}>
+                      <Typography variant="body2" sx={{ color: "text.secondary" }}>
                         {instruction.after}
                       </Typography>
                     )}
@@ -506,9 +490,7 @@ export default function SetupDialog({
                 onChange={(name, value) => setSecrets((current) => ({ ...current, [name]: value }))}
               />
               {app.kind === "github_app" && (
-                <Typography variant="caption" sx={{
-                  color: "text.secondary"
-                }}>
+                <Typography variant="caption" sx={{ color: "text.secondary" }}>
                   The App&apos;s name is read from GitHub when Switch checks it.
                 </Typography>
               )}
@@ -524,14 +506,10 @@ export default function SetupDialog({
                   }
                   label={
                     <Box sx={{ pt: 0.75 }}>
-                      <Typography variant="body2" sx={{
-                        fontWeight: 500
-                      }}>
+                      <Typography variant="body2" sx={{ fontWeight: 500 }}>
                         {confirmation.label}
                       </Typography>
-                      <Typography variant="caption" sx={{
-                        color: "text.secondary"
-                      }}>
+                      <Typography variant="caption" sx={{ color: "text.secondary" }}>
                         {confirmation.why}
                       </Typography>
                     </Box>

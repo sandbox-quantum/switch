@@ -49,13 +49,7 @@ function AppRow({
           {app.name}
         </Typography>
         {line !== null && (
-          <Typography
-            variant="body2"
-            noWrap
-            sx={{
-              color: "text.secondary",
-              mt: 0.25
-            }}>
+          <Typography variant="body2" noWrap sx={{ color: "text.secondary", mt: 0.25 }}>
             {line}
           </Typography>
         )}
@@ -114,13 +108,7 @@ export function AppGroupList({
         .filter((group) => group.apps.length > 0)
         .map(({ key, title, hint, apps }) => (
           <Box key={key} component="section" aria-label={title}>
-            <Typography
-              variant="overline"
-              component="h3"
-              sx={{
-                color: "text.secondary",
-                lineHeight: 2
-              }}>
+            <Typography variant="overline" component="h3" sx={{ color: "text.secondary", lineHeight: 2 }}>
               {title}
               {hint !== null && (
                 <Box component="span" sx={{ textTransform: "none", letterSpacing: 0 }}>
@@ -189,9 +177,7 @@ export function AppPanel({
           <Stack direction="row" spacing={1.5} sx={{ alignItems: "center" }}>
             <BrandTile slug={app.slug} name={app.name} size={40} />
             <Box sx={{ flex: 1, minWidth: 0 }}>
-              <Typography variant="body2" sx={{
-                color: "text.secondary"
-              }}>
+              <Typography variant="body2" sx={{ color: "text.secondary" }}>
                 Connector app
               </Typography>
               <Typography variant="h6" noWrap>
@@ -215,9 +201,7 @@ export function AppPanel({
           />
           {app.scopes.length > 0 && (
             <Box>
-              <Typography variant="overline" sx={{
-                color: "text.secondary"
-              }}>
+              <Typography variant="overline" sx={{ color: "text.secondary" }}>
                 Permissions it asks for
               </Typography>
               <Stack direction="row" useFlexGap spacing={0.75} sx={{ flexWrap: "wrap", mt: 0.5 }}>

@@ -57,9 +57,7 @@ export default function RemoveMemberDialog({
                 {agent.display_name ?? agent.name}
               </Link>
               {!agent.can_transfer && agent.transfer_blocked_reason !== null && (
-                <Typography variant="caption" component="div" sx={{
-                  color: "text.secondary"
-                }}>
+                <Typography variant="caption" component="div" sx={{ color: "text.secondary" }}>
                   {agent.transfer_blocked_reason}
                 </Typography>
               )}

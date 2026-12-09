@@ -201,9 +201,7 @@ export default function ContactSupportDialog({
         <>
           <DialogContent>
             <Stack spacing={2}>
-              <Typography variant="body2" sx={{
-                color: "text.secondary"
-              }}>
+              <Typography variant="body2" sx={{ color: "text.secondary" }}>
                 Tell us what's going on and the Switch team will reply by
                 e-mail.
               </Typography>
@@ -260,9 +258,7 @@ export default function ContactSupportDialog({
                 }}
                 slotProps={{ htmlInput: { maxLength: MESSAGE_MAX } }}
               />
-              <Typography variant="caption" sx={{
-                color: "text.secondary"
-              }}>
+              <Typography variant="caption" sx={{ color: "text.secondary" }}>
                 We'll include{" "}
                 {workspace ? `your workspace (${workspace})` : "your workspace"}{" "}
                 and the page you're on, to help us look into it.

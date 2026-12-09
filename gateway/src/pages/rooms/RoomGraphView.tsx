@@ -272,19 +272,11 @@ export default function RoomGraphView({ roomId }: { roomId: string }) {
 
   return (
     <Box>
-      <Stack
-        direction="row"
-        sx={{
-          alignItems: "baseline",
-          justifyContent: "space-between",
-          mb: 1
-        }}>
+      <Stack direction="row" sx={{ alignItems: "baseline", justifyContent: "space-between", mb: 1 }}>
         <Typography variant="body2" sx={{ fontWeight: 500 }}>
           Linked rooms graph
         </Typography>
-        <Typography variant="caption" sx={{
-          color: "text.secondary"
-        }}>
+        <Typography variant="caption" sx={{ color: "text.secondary" }}>
           Click a node to expand or collapse its linked rooms.
         </Typography>
       </Stack>
@@ -329,9 +321,7 @@ export default function RoomGraphView({ roomId }: { roomId: string }) {
               zIndex: 1,
             }}
           >
-            <Typography variant="body2" sx={{
-              color: "text.secondary"
-            }}>
+            <Typography variant="body2" sx={{ color: "text.secondary" }}>
               No linked rooms yet.
             </Typography>
           </Box>

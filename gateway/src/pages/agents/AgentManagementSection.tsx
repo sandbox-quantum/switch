@@ -66,9 +66,7 @@ export default function AgentManagementSection({
           }
           label="Can manage agents"
         />
-        <Typography variant="body2" sx={{
-          color: "text.secondary"
-        }}>
+        <Typography variant="body2" sx={{ color: "text.secondary" }}>
           {ownedByViewer
             ? "Lets this agent see your devices and managed agents, and create new agents that run on your devices and belong to you."
             : "Lets this agent see its owner's devices and managed agents, and create new agents that run on its owner's devices and belong to its owner."}{" "}

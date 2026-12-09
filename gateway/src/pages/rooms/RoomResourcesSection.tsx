@@ -217,9 +217,7 @@ function RoomReferences({
       {loading ? (
         <CircularProgress size={20} />
       ) : error ? null : (attached ?? []).length === 0 ? (
-        <Typography variant="body2" sx={{
-          color: "text.secondary"
-        }}>
+        <Typography variant="body2" sx={{ color: "text.secondary" }}>
           No references attached.
         </Typography>
       ) : (
@@ -229,13 +227,8 @@ function RoomReferences({
               key={ref.id}
               direction="row"
               spacing={1}
-              sx={{
-                alignItems: "center",
-                px: 1,
-                py: 0.5,
-                borderRadius: 1,
-                "&:hover": { backgroundColor: "action.hover" }
-              }}>
+              sx={{ alignItems: "center", px: 1, py: 0.5, borderRadius: 1, "&:hover": { backgroundColor: "action.hover" } }}
+            >
               <Chip
                 label={ref.type_display_name ?? `${ref.type} (unknown type)`}
                 size="small"
@@ -349,9 +342,7 @@ function RoomDocuments({
       {loading ? (
         <CircularProgress size={20} />
       ) : error ? null : (attached ?? []).length === 0 ? (
-        <Typography variant="body2" sx={{
-          color: "text.secondary"
-        }}>
+        <Typography variant="body2" sx={{ color: "text.secondary" }}>
           No documents attached.
         </Typography>
       ) : (
@@ -363,13 +354,8 @@ function RoomDocuments({
                   key={doc.id}
                   direction="row"
                   spacing={1}
-                  sx={{
-                    alignItems: "center",
-                    px: 1,
-                    py: 0.5,
-                    borderRadius: 1,
-                    "&:hover": { backgroundColor: "action.hover" }
-                  }}>
+                  sx={{ alignItems: "center", px: 1, py: 0.5, borderRadius: 1, "&:hover": { backgroundColor: "action.hover" } }}
+                >
                   <Typography variant="body2" sx={{ flexGrow: 1 }}>
                     {doc.name || doc.description}
                   </Typography>
@@ -395,12 +381,7 @@ function RoomDocuments({
           )}
           {roomScopedDocs.length > 0 && (
             <Stack spacing={0.5}>
-              <Typography
-                variant="caption"
-                sx={{
-                  color: "text.secondary",
-                  pl: 1
-                }}>
+              <Typography variant="caption" sx={{ color: "text.secondary", pl: 1 }}>
                 Room-scoped (created by agents in this room)
               </Typography>
               {roomScopedDocs.map((doc) => (
@@ -408,17 +389,16 @@ function RoomDocuments({
                   key={doc.id}
                   direction="row"
                   spacing={1}
-                  onClick={() =>
-                    navigate(`/rooms/${roomId}/documents/${doc.id}`)
-                  }
+                  onClick={() => navigate(`/rooms/${roomId}/documents/${doc.id}`)}
                   sx={{
                     alignItems: "center",
                     px: 1,
                     py: 0.5,
                     borderRadius: 1,
                     cursor: "pointer",
-                    "&:hover": { backgroundColor: "action.hover" }
-                  }}>
+                    "&:hover": { backgroundColor: "action.hover" },
+                  }}
+                >
                   <Typography variant="body2" sx={{ flexGrow: 1 }}>
                     {doc.name || doc.description}
                   </Typography>
@@ -545,9 +525,7 @@ function RoomPackages({
       {loading ? (
         <CircularProgress size={20} />
       ) : loadError ? null : packages.length === 0 ? (
-        <Typography variant="body2" sx={{
-          color: "text.secondary"
-        }}>
+        <Typography variant="body2" sx={{ color: "text.secondary" }}>
           No packages attached.
         </Typography>
       ) : (
@@ -568,8 +546,9 @@ function RoomPackages({
                 ...(p.can_read && {
                   cursor: "pointer",
                   "&:hover": { backgroundColor: "action.hover" },
-                })
-              }}>
+                }),
+              }}
+            >
               <Typography
                 variant="body2"
                 color={p.can_read ? undefined : "text.secondary"}
@@ -654,9 +633,7 @@ function ReferencePicker({ attachedIds, onClose, onSubmit }: PickerProps) {
         .map((r) => ({
           id: r.id,
           primary: (
-            <Stack direction="row" spacing={1} sx={{
-              alignItems: "center"
-            }}>
+            <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
               <Chip
                 label={r.type_display_name ?? `${r.type} (unknown type)`}
                 size="small"

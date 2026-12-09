@@ -170,14 +170,7 @@ export default function ReferenceTypesTab({ refreshKey }: Props) {
         headerName: "Slug",
         width: 220,
         renderCell: ({ row }) => (
-          <Stack
-            direction="row"
-            spacing={1}
-            sx={{
-              alignItems: "center",
-              minWidth: 0,
-              height: "100%"
-            }}>
+          <Stack direction="row" spacing={1} sx={{ alignItems: "center", minWidth: 0, height: "100%" }}>
             <Box component="span" title={row.type} sx={{ ...MONO_SX, overflow: "hidden", textOverflow: "ellipsis" }}>
               {row.type}
             </Box>

@@ -159,9 +159,7 @@ export default function ConnectorsTab({
 
   return (
     <Stack spacing={2}>
-      <Typography variant="body2" component="div" sx={{
-        color: "text.secondary"
-      }}>
+      <Typography variant="body2" component="div" sx={{ color: "text.secondary" }}>
         Choose which connectors {organizationName} can use. Switching one off takes it out of every
         workspace.{" "}
         <InfoTip>
@@ -201,15 +199,11 @@ export default function ConnectorsTab({
                 }
                 trailing={
                   service.server_switched_off !== null ? (
-                    <Typography variant="body2" sx={{
-                      color: "text.secondary"
-                    }}>
+                    <Typography variant="body2" sx={{ color: "text.secondary" }}>
                       Off for everyone
                     </Typography>
                   ) : need?.kind === "blocked" ? (
-                    <Typography variant="body2" component="div" sx={{
-                      color: "text.secondary"
-                    }}>
+                    <Typography variant="body2" component="div" sx={{ color: "text.secondary" }}>
                       Can't be set up yet <InfoTip>{need.reason}</InfoTip>
                     </Typography>
                   ) : need !== null ? (

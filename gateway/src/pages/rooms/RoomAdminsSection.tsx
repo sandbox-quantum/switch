@@ -53,9 +53,7 @@ export default function RoomAdminsSection({
       <Typography variant="overline" sx={{ color: "text.secondary", display: "block" }}>
         Room admins
       </Typography>
-      <Typography variant="caption" sx={{
-        color: "text.secondary"
-      }}>
+      <Typography variant="caption" sx={{ color: "text.secondary" }}>
         Room admins change this room as its owner does, except deleting it,
         changing who can see it, transferring it and choosing room admins.
       </Typography>
@@ -65,9 +63,7 @@ export default function RoomAdminsSection({
           const isViewer = admin.user_id === viewerId;
           const label = admin.name ?? admin.user_id;
           return (
-            <Stack key={admin.user_id} direction="row" spacing={1} sx={{
-              alignItems: "center"
-            }}>
+            <Stack key={admin.user_id} direction="row" spacing={1} sx={{ alignItems: "center" }}>
               <Typography variant="body2" sx={{ flexGrow: 1 }}>
                 {label}
                 {isViewer && (
@@ -102,18 +98,14 @@ export default function RoomAdminsSection({
           );
         })}
         {admins.length === 0 && (
-          <Typography variant="body2" sx={{
-            color: "text.secondary"
-          }}>
+          <Typography variant="body2" sx={{ color: "text.secondary" }}>
             No room admins.
           </Typography>
         )}
       </Stack>
       {canChoose &&
         (candidates.length > 0 ? (
-          <Stack direction="row" spacing={1} sx={{
-            alignItems: "center"
-          }}>
+          <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
             <TextField
               select
               size="small"
@@ -134,9 +126,7 @@ export default function RoomAdminsSection({
             </Button>
           </Stack>
         ) : (
-          <Typography variant="caption" sx={{
-            color: "text.secondary"
-          }}>
+          <Typography variant="caption" sx={{ color: "text.secondary" }}>
             No one else here can be made a room admin. Only people in the room
             with a Switch account can be.
           </Typography>

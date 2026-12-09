@@ -210,15 +210,7 @@ export function RoomFilters({
   );
 
   return (
-    <Stack
-      direction="row"
-      spacing={2}
-      useFlexGap
-      sx={{
-        flexWrap: "wrap",
-        mb: 2,
-        alignItems: "flex-end"
-      }}>
+    <Stack direction="row" spacing={2} useFlexGap sx={{ flexWrap: "wrap", mb: 2, alignItems: "flex-end" }}>
       <TextField
         label="Search rooms"
         value={state.search}

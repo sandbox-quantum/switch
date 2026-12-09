@@ -171,9 +171,7 @@ export function TransferOwnershipDialog({
         {members === null && !error ? (
           <CircularProgress size={20} />
         ) : members !== null && candidates.length === 0 ? (
-          <Typography variant="body2" sx={{
-            color: "text.secondary"
-          }}>
+          <Typography variant="body2" sx={{ color: "text.secondary" }}>
             There is no one else in this workspace to give it to.
           </Typography>
         ) : (

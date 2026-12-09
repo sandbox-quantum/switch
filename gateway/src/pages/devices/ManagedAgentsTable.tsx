@@ -148,9 +148,7 @@ export default function ManagedAgentsTable({
               {row.display_name ?? row.name}
             </Typography>
             {showOwner && (
-              <Typography variant="caption" noWrap sx={{
-                color: "text.secondary"
-              }}>
+              <Typography variant="caption" noWrap sx={{ color: "text.secondary" }}>
                 {row.owner_name}
               </Typography>
             )}

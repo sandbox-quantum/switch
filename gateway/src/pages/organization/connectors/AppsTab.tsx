@@ -117,9 +117,7 @@ export default function AppsTab({
   return (
     <ConnectorAppScopeContext.Provider value="organization">
       <Stack spacing={1.5}>
-        <Typography variant="body2" sx={{
-          color: "text.secondary"
-        }}>
+        <Typography variant="body2" sx={{ color: "text.secondary" }}>
           Your organization can register its own app at a vendor, and every workspace in it signs in
           through that one instead of Switch&apos;s.
           {apps.public_url !== null && ` ${sentBackTo(apps.public_url)}`}

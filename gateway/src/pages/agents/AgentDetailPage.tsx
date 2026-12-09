@@ -121,13 +121,7 @@ export default function AgentDetailPage() {
 
   return (
     <Box>
-      <Stack
-        direction="row"
-        spacing={1}
-        sx={{
-          alignItems: "center",
-          mb: 2
-        }}>
+      <Stack direction="row" spacing={1} sx={{ alignItems: "center", mb: 2 }}>
         <IconButton onClick={() => navigate("/agents")} size="small" aria-label="Back to agents">
           <ArrowLeft size="1em" />
         </IconButton>
@@ -273,9 +267,7 @@ function InfoLine({
   mono?: boolean;
 }) {
   return (
-    <Typography variant="body2" sx={{
-      color: "text.secondary"
-    }}>
+    <Typography variant="body2" sx={{ color: "text.secondary" }}>
       <strong>{label}:</strong>{" "}
       {value ? (
         <Box component="span" sx={mono ? MONO_SX : undefined}>
@@ -393,9 +385,7 @@ function OptionsSection({
       {!agent.can_manage ? (
         // The server sends its options, which hold where it runs on its
         // owner's machine, to its owner (or the operator) alone.
-        <Typography variant="body2" sx={{
-          color: "text.secondary"
-        }}>
+        <Typography variant="body2" sx={{ color: "text.secondary" }}>
           Only the agent's owner can see its options.
         </Typography>
       ) : typesLoading ? (
@@ -412,9 +402,7 @@ function OptionsSection({
       ) : (
         <>
           {!canEdit && (
-            <Typography variant="body2" sx={{
-              color: "text.secondary"
-            }}>
+            <Typography variant="body2" sx={{ color: "text.secondary" }}>
               Only the agent's owner can edit these options.
             </Typography>
           )}
@@ -456,9 +444,7 @@ export function SessionsSection({ sessions }: { sessions: AgentSessionDetail[] }
         Sessions ({liveCount} live / {sessions.length})
       </Typography>
       {sessions.length === 0 ? (
-        <Typography variant="body2" sx={{
-          color: "text.secondary"
-        }}>
+        <Typography variant="body2" sx={{ color: "text.secondary" }}>
           No active sessions.
         </Typography>
       ) : (
@@ -485,9 +471,7 @@ function SessionRow({ session }: { session: AgentSessionDetail }) {
     <Stack
       direction="row"
       spacing={1.5}
-      onClick={
-        clickable ? () => navigate(`/rooms/${session.room_id}`) : undefined
-      }
+      onClick={clickable ? () => navigate(`/rooms/${session.room_id}`) : undefined}
       sx={{
         alignItems: "center",
         px: 1.5,
@@ -502,8 +486,9 @@ function SessionRow({ session }: { session: AgentSessionDetail }) {
         ...(clickable && {
           cursor: "pointer",
           "&:hover": { bgcolor: "action.hover" },
-        })
-      }}>
+        }),
+      }}
+    >
       <StatusDot color={meta.color} title={meta.label} />
       <Typography
         variant="body2"
@@ -541,15 +526,11 @@ function SessionRow({ session }: { session: AgentSessionDetail }) {
           }}
         />
       ) : (
-        <Typography variant="caption" sx={{
-          color: "text.secondary"
-        }}>
+        <Typography variant="caption" sx={{ color: "text.secondary" }}>
           {meta.label}
         </Typography>
       )}
-      <Typography variant="caption" sx={{
-        color: "text.secondary"
-      }}>
+      <Typography variant="caption" sx={{ color: "text.secondary" }}>
         last seen {formatDateTime(session.last_seen_at)}
       </Typography>
     </Stack>
@@ -563,9 +544,7 @@ function RoomsSection({ rooms }: { rooms: AgentRoomMembership[] }) {
         Rooms ({rooms.length})
       </Typography>
       {rooms.length === 0 ? (
-        <Typography variant="body2" sx={{
-          color: "text.secondary"
-        }}>
+        <Typography variant="body2" sx={{ color: "text.secondary" }}>
           Not in any room.
         </Typography>
       ) : (
@@ -598,8 +577,9 @@ function RoomRow({ room }: { room: AgentRoomMembership }) {
         border: 1,
         borderColor: "divider",
         cursor: "pointer",
-        "&:hover": { bgcolor: "action.hover" }
-      }}>
+        "&:hover": { bgcolor: "action.hover" },
+      }}
+    >
       <StatusDot color={meta.color} title={meta.label} />
       <Typography variant="body2" sx={{ flexGrow: 1 }}>
         {room.room_name}
@@ -615,9 +595,7 @@ function RoomRow({ room }: { room: AgentRoomMembership }) {
       {room.archived && (
         <Chip label="archived" size="small" variant="outlined" />
       )}
-      <Typography variant="caption" sx={{
-        color: "text.secondary"
-      }}>
+      <Typography variant="caption" sx={{ color: "text.secondary" }}>
         {meta.label}
       </Typography>
     </Stack>
@@ -639,18 +617,11 @@ function ListSection({
         {title}
       </Typography>
       {items.length === 0 ? (
-        <Typography variant="body2" sx={{
-          color: "text.secondary"
-        }}>
+        <Typography variant="body2" sx={{ color: "text.secondary" }}>
           {empty}
         </Typography>
       ) : (
-        <Stack
-          direction="row"
-          sx={{
-            flexWrap: "wrap",
-            gap: 0.5
-          }}>
+        <Stack direction="row" sx={{ flexWrap: "wrap", gap: 0.5 }}>
           {items.map((item) => (
             <Chip
               key={item.name}
@@ -673,12 +644,7 @@ function SubagentsSection({ children }: { children: AgentSummary[] }) {
       <Typography variant="overline" sx={{ color: "text.secondary", display: "block" }}>
         Subagents ({children.length})
       </Typography>
-      <Stack
-        direction="row"
-        sx={{
-          flexWrap: "wrap",
-          gap: 0.5
-        }}>
+      <Stack direction="row" sx={{ flexWrap: "wrap", gap: 0.5 }}>
         {children.map((child) => (
           <Chip
             key={child.id}

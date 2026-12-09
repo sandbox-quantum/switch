@@ -52,23 +52,13 @@ export default function WorkspaceGuardrailsPage() {
       <Box sx={{ mb: 3 }}>
         <Typography variant="h5">Guardrails</Typography>
         {configured ? (
-          <Typography
-            variant="body2"
-            sx={{
-              color: "text.secondary",
-              mt: 1
-            }}>
+          <Typography variant="body2" sx={{ color: "text.secondary", mt: 1 }}>
             Switch Trust checks every message in {workspace}.
             {capabilities.administersOrganization && <> Edit in {editLink("organization settings")}.</>}
           </Typography>
         ) : (
           data !== null && (
-            <Typography
-              variant="body2"
-              sx={{
-                color: "text.secondary",
-                mt: 1
-              }}>
+            <Typography variant="body2" sx={{ color: "text.secondary", mt: 1 }}>
               No guardrails configured. Guardrails are configured at the {editLink("organization level")}.
             </Typography>
           )

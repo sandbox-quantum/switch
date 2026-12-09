@@ -78,13 +78,8 @@ export function StepCard({
             {tag !== null && (
               <Typography
                 variant="caption"
-                sx={{
-                  color: "text.secondary",
-                  bgcolor: "action.hover",
-                  borderRadius: 1,
-                  px: 0.75,
-                  lineHeight: 1.6
-                }}>
+                sx={{ color: "text.secondary", bgcolor: "action.hover", borderRadius: 1, px: 0.75, lineHeight: 1.6 }}
+              >
                 {tag}
               </Typography>
             )}

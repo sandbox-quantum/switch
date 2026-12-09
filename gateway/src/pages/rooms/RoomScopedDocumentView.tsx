@@ -68,13 +68,7 @@ export default function RoomScopedDocumentView() {
 
   return (
     <Box>
-      <Stack
-        direction="row"
-        spacing={1}
-        sx={{
-          alignItems: "center",
-          mb: 2
-        }}>
+      <Stack direction="row" spacing={1} sx={{ alignItems: "center", mb: 2 }}>
         <IconButton onClick={() => navigate(`/rooms/${roomId}`)} size="small" aria-label="Back to room">
           <ArrowLeft size="1em" />
         </IconButton>
@@ -90,16 +84,12 @@ export default function RoomScopedDocumentView() {
         <Stack spacing={3}>
           <Stack spacing={1}>
             {doc.description && (
-              <Typography variant="body2" sx={{
-                color: "text.secondary"
-              }}>
+              <Typography variant="body2" sx={{ color: "text.secondary" }}>
                 {doc.description}
               </Typography>
             )}
             {doc.created_by_agent_name && (
-              <Typography variant="caption" sx={{
-                color: "text.secondary"
-              }}>
+              <Typography variant="caption" sx={{ color: "text.secondary" }}>
                 Created by agent {doc.created_by_agent_name}
               </Typography>
             )}
@@ -140,9 +130,7 @@ export default function RoomScopedDocumentView() {
           <Divider />
 
           {doc.can_remove && (
-            <Stack direction="row" sx={{
-              justifyContent: "flex-end"
-            }}>
+            <Stack direction="row" sx={{ justifyContent: "flex-end" }}>
               {isRoomScoped ? (
                 <Button color="error" startIcon={<Trash2 size="1em" />} onClick={() => setConfirming(true)}>
                   Delete

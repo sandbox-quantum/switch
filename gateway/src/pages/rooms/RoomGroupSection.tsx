@@ -59,9 +59,7 @@ export default function RoomGroupSection({
           Couldn't load the room groups, so the room can't be moved to another one: {groupsError}
         </Alert>
       )}
-      <Stack direction="row" spacing={1.5} sx={{
-        alignItems: "center"
-      }}>
+      <Stack direction="row" spacing={1.5} sx={{ alignItems: "center" }}>
         {room.group_id && (
           <Box
             sx={{

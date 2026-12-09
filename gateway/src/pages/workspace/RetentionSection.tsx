@@ -145,14 +145,7 @@ export default function RetentionSection({
               onChange={(event) => setMode(event.target.value as Mode)}
             >
               <FormControlLabel value="forever" control={<Radio />} label="Keep forever" />
-              <Stack
-                direction="row"
-                spacing={1.5}
-                useFlexGap
-                sx={{
-                  alignItems: "center",
-                  flexWrap: "wrap"
-                }}>
+              <Stack direction="row" spacing={1.5} useFlexGap sx={{ alignItems: "center", flexWrap: "wrap" }}>
                 <FormControlLabel
                   value="window"
                   control={<Radio />}
@@ -169,7 +162,7 @@ export default function RetentionSection({
                   onChange={(event) => setPreset(event.target.value)}
                   sx={{ minWidth: 140 }}
                   slotProps={{
-                    htmlInput: { "aria-label": "Retention window" }
+                    htmlInput: { "aria-label": "Retention window" },
                   }}
                 >
                   {PRESET_DAYS.map((days) => (
@@ -200,9 +193,7 @@ export default function RetentionSection({
                 window. You can turn it off.
               </Typography>
             )}
-            <Stack direction="row" spacing={1} sx={{
-              justifyContent: "flex-end"
-            }}>
+            <Stack direction="row" spacing={1} sx={{ justifyContent: "flex-end" }}>
               <Button disabled={unchanged || saving} onClick={resetToCurrent}>
                 Cancel
               </Button>

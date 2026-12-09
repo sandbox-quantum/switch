@@ -179,9 +179,7 @@ export default function ServiceAccessSection({
     <>
       <Divider />
       <Stack spacing={1.5}>
-        <Typography variant="body2" sx={{
-          color: "text.secondary"
-        }}>
+        <Typography variant="body2" sx={{ color: "text.secondary" }}>
           What this agent may use of your own connectors. Its sessions are given
           short-lived access for what you grant, and nothing else.
         </Typography>
@@ -238,74 +236,67 @@ export default function ServiceAccessSection({
             (!grant.account_changed ||
               (canGrant && (grant.service !== "github" || (githubApp && githubBlocked === null))));
           return (
-            <Paper key={grant.service} variant="outlined" sx={{ p: 1.5 }}>
-              <Stack direction="row" spacing={1} sx={{
-                alignItems: "center"
-              }}>
-                <Typography variant="subtitle2" sx={{ flexGrow: 1 }}>
-                  {grant.name}
-                </Typography>
-                <Chip
-                  size="small"
-                  variant="outlined"
-                  label={grant.access === "write" ? "Read and write" : "Read"}
-                />
-                {fixable && (
-                  <Button
-                    size="small"
-                    variant="outlined"
-                    disabled={busy}
-                    onClick={() => (grant.account_changed ? setRegranting(grant) : setFixing(grant))}
-                  >
-                    Fix access
-                  </Button>
-                )}
-                {canGrant && grant.service === "github" && githubBlocked === null && (
-                  <Button size="small" disabled={busy} onClick={() => setEditing(true)}>
-                    Change
-                  </Button>
-                )}
+          <Paper key={grant.service} variant="outlined" sx={{ p: 1.5 }}>
+            <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
+              <Typography variant="subtitle2" sx={{ flexGrow: 1 }}>
+                {grant.name}
+              </Typography>
+              <Chip
+                size="small"
+                variant="outlined"
+                label={grant.access === "write" ? "Read and write" : "Read"}
+              />
+              {fixable && (
                 <Button
                   size="small"
-                  color="error"
+                  variant="outlined"
                   disabled={busy}
-                  title={REMOVED_NOTE}
-                  onClick={() =>
-                    void act(async () => {
-                      const { warning } = await removeServiceGrant(agent.id, grant.service);
-                      return { warning: [warning, REMOVED_NOTE].filter(Boolean).join(" ") };
-                    })
-                  }
+                  onClick={() => (grant.account_changed ? setRegranting(grant) : setFixing(grant))}
                 >
-                  Remove
+                  Fix access
                 </Button>
-              </Stack>
-              <Typography
-                variant="body2"
-                sx={{
-                  color: "text.secondary",
-                  mt: 0.5
-                }}>
-                {grant.summary}
-              </Typography>
-              {grant.access === "write" && readOnlyReasonFor(services, grant.service) && (
-                <Alert severity="warning" sx={{ mt: 1 }}>
-                  {readOnlyReasonFor(services, grant.service)}
-                </Alert>
               )}
-              {grant.service === "github" && (
-                <RepositoryChips
-                  {...(grant.reach
-                    ? reachNames(grant.reach)
-                    : { names: repositoryNames(github, grant), missing: new Set<string>() })}
-                />
+              {canGrant && grant.service === "github" && githubBlocked === null && (
+                <Button size="small" disabled={busy} onClick={() => setEditing(true)}>
+                  Change
+                </Button>
               )}
-              {warning && (
-                <Box sx={{ mt: 1 }} data-testid={`grant-warning-${grant.service}`}>
-                  <GrantStatus tone={warning.tone} text={warning.text} />
-                </Box>
-              )}
-            </Paper>
+              <Button
+                size="small"
+                color="error"
+                disabled={busy}
+                title={REMOVED_NOTE}
+                onClick={() =>
+                  void act(async () => {
+                    const { warning } = await removeServiceGrant(agent.id, grant.service);
+                    return { warning: [warning, REMOVED_NOTE].filter(Boolean).join(" ") };
+                  })
+                }
+              >
+                Remove
+              </Button>
+            </Stack>
+            <Typography variant="body2" sx={{ color: "text.secondary", mt: 0.5 }}>
+              {grant.summary}
+            </Typography>
+            {grant.access === "write" && readOnlyReasonFor(services, grant.service) && (
+              <Alert severity="warning" sx={{ mt: 1 }}>
+                {readOnlyReasonFor(services, grant.service)}
+              </Alert>
+            )}
+            {grant.service === "github" && (
+              <RepositoryChips
+                {...(grant.reach
+                  ? reachNames(grant.reach)
+                  : { names: repositoryNames(github, grant), missing: new Set<string>() })}
+              />
+            )}
+            {warning && (
+              <Box sx={{ mt: 1 }} data-testid={`grant-warning-${grant.service}`}>
+                <GrantStatus tone={warning.tone} text={warning.text} />
+              </Box>
+            )}
+          </Paper>
           );
         })}
 
@@ -327,9 +318,7 @@ export default function ServiceAccessSection({
           ))}
 
         {grants && canGrant && githubApp && githubBlocked !== null && (
-          <Typography variant="body2" sx={{
-            color: "text.secondary"
-          }}>
+          <Typography variant="body2" sx={{ color: "text.secondary" }}>
             {githubService && <BlockedReason reason={githubBlocked} service={githubService} />}
           </Typography>
         )}
@@ -496,14 +485,9 @@ function SetUpLink({ to }: { to: string }) {
 function ConnectFirst({ slug, what, backLabel }: { slug: string; what: string; backLabel: string | null }) {
   const { pathname } = useLocation();
   return (
-    <Typography
-      variant="body2"
-      sx={{
-        color: "text.secondary",
-        mt: 0.5
-      }}>
+    <Typography variant="body2" sx={{ color: "text.secondary", mt: 0.5 }}>
       {what}.
-            <Button
+      <Button
         component={RouterLink}
         to={`/connectors/${slug}`}
         state={backLabel === null ? undefined : { back: { label: backLabel, to: pathname } }}
@@ -541,9 +525,7 @@ function OnOffGrant({
   const blocksOn = grant === null && (!canTurnOn || !connected || blocked !== null);
   return (
     <Paper variant="outlined" sx={{ p: 1.5 }}>
-      <Stack direction="row" spacing={1} sx={{
-        alignItems: "center"
-      }}>
+      <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
         <Typography variant="subtitle2" sx={{ flexGrow: 1 }}>
           {service.name}
         </Typography>
@@ -556,46 +538,25 @@ function OnOffGrant({
         />
       </Stack>
       {grant && (
-        <Typography
-          variant="body2"
-          sx={{
-            color: "text.secondary",
-            mt: 0.5
-          }}>
+        <Typography variant="body2" sx={{ color: "text.secondary", mt: 0.5 }}>
           {grant.summary}
         </Typography>
       )}
       {/* Only while it works: a broken organization app says why below. */}
       {service.app_source === "organization" && service.unavailable_reason === null && (
-        <Typography
-          variant="body2"
-          sx={{
-            color: "text.secondary",
-            mt: 0.5
-          }}>
+        <Typography variant="body2" sx={{ color: "text.secondary", mt: 0.5 }}>
           Signs in through your organization&apos;s {service.name} app.
         </Typography>
       )}
       {blocked && (
-        <Typography
-          variant="body2"
-          sx={{
-            color: "text.secondary",
-            mt: 0.5
-          }}>
+        <Typography variant="body2" sx={{ color: "text.secondary", mt: 0.5 }}>
           <BlockedReason reason={blocked} service={service} />
         </Typography>
       )}
       {!grant && !connected && !blocked && (
         <ConnectFirst slug={service.slug} what={`To turn ${service.name} on, first connect it`} backLabel={agentName} />
       )}
-      <Typography
-        variant="caption"
-        sx={{
-          color: "text.secondary",
-          display: "block",
-          mt: 0.5
-        }}>
+      <Typography variant="caption" sx={{ color: "text.secondary", display: "block", mt: 0.5 }}>
         {onOffGrantNote(agentName, service)}
       </Typography>
     </Paper>
@@ -694,9 +655,7 @@ export function GitHubGrantForm({
           </div>
         )}
         {github.install_url && (
-          <Typography variant="body2" sx={{
-            color: "text.secondary"
-          }}>
+          <Typography variant="body2" sx={{ color: "text.secondary" }}>
             Missing one?{" "}
             <Link href={github.install_url} target="_blank" rel="noopener noreferrer">
               Manage on GitHub
@@ -717,9 +676,7 @@ export function GitHubGrantForm({
           />
         </RadioGroup>
         {readOnlyReason && (
-          <Typography variant="body2" sx={{
-            color: "text.secondary"
-          }}>
+          <Typography variant="body2" sx={{ color: "text.secondary" }}>
             {readOnlyReason}
           </Typography>
         )}

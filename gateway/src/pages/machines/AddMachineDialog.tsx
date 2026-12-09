@@ -35,15 +35,7 @@ function CopyBlock({ text, label }: { text: string; label: string }) {
     setTimeout(() => setCopied(false), 2000);
   };
   return (
-    <Stack
-      direction="row"
-      spacing={1}
-      sx={{
-        alignItems: "center",
-        p: 1.5,
-        borderRadius: 1,
-        bgcolor: "action.hover"
-      }}>
+    <Stack direction="row" spacing={1} sx={{ alignItems: "center", p: 1.5, borderRadius: 1, bgcolor: "action.hover" }}>
       <Typography component="code" sx={{ ...MONO_SX, flexGrow: 1, wordBreak: "break-all" }}>
         {text}
       </Typography>
@@ -124,9 +116,7 @@ export default function AddMachineDialog({
     <Dialog open={open} onClose={onClose} maxWidth="sm" fullWidth>
       <DialogTitle>
         Add a device
-        <Typography variant="body2" sx={{
-          color: "text.secondary"
-        }}>
+        <Typography variant="body2" sx={{ color: "text.secondary" }}>
           {step === "name" ? "Step 1 of 2 · Name it" : "Step 2 of 2 · Install it"}
         </Typography>
       </DialogTitle>
@@ -176,9 +166,7 @@ export default function AddMachineDialog({
                     text={installCommand(enrollment.server_url, enrollment.code, machine)}
                     label="Copy install command"
                   />
-                  <Typography variant="caption" sx={{
-                    color: "text.secondary"
-                  }}>
+                  <Typography variant="caption" sx={{ color: "text.secondary" }}>
                     Installs the controller and runs it as a background service. Needs Linux or
                     macOS and Node 22.13+.
                   </Typography>
@@ -214,19 +202,11 @@ export default function AddMachineDialog({
                           text={enrollCommand(enrollment.server_url, enrollment.code, machine)}
                           label="Copy enroll command"
                         />
-                        <Typography
-                          variant="caption"
-                          component="p"
-                          sx={{
-                            color: "text.secondary",
-                            my: 0.5
-                          }}>
+                        <Typography variant="caption" component="p" sx={{ color: "text.secondary", my: 0.5 }}>
                           Then start it:
                         </Typography>
                         <CopyBlock text={START_COMMAND} label="Copy start command" />
-                        <Typography variant="caption" sx={{
-                          color: "text.secondary"
-                        }}>
+                        <Typography variant="caption" sx={{ color: "text.secondary" }}>
                           If the device reaches Switch at another address, change{" "}
                           <code>--server</code>.
                         </Typography>
@@ -241,9 +221,7 @@ export default function AddMachineDialog({
                   </Stack>
                 </Collapse>
               </Box>
-              <Typography variant="caption" sx={{
-                color: "text.secondary"
-              }}>
+              <Typography variant="caption" sx={{ color: "text.secondary" }}>
                 The code works once, until {formatDate(enrollment.expires_at)}. Device not showing
                 up? Run <code>switch-agent-controller doctor</code> on it.
               </Typography>

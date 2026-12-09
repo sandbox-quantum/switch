@@ -346,13 +346,7 @@ export default function LinkConfirmation({
 
   if (confirmed) {
     return (
-      <Stack
-        direction="row"
-        spacing={1}
-        sx={{
-          alignItems: "center",
-          color: "var(--sw-success-text)"
-        }}>
+      <Stack direction="row" spacing={1} sx={{ alignItems: "center", color: "var(--sw-success-text)" }}>
         <CircleCheck size={18} />
         <Typography ref={lead} tabIndex={-1} variant="body2" sx={{ ...LEAD_SX, color: "inherit", fontWeight: 600 }}>
           {linkedText}
@@ -371,9 +365,7 @@ export default function LinkConfirmation({
 
   if (gone) {
     return (
-      <Stack spacing={2} sx={{
-        alignItems: "flex-start"
-      }}>
+      <Stack spacing={2} sx={{ alignItems: "flex-start" }}>
         {/* The server's words when it said why (an account nobody can link,
             a link removed meanwhile); the screen's guess when it did not. */}
         <Typography ref={lead} tabIndex={-1} variant="body2" sx={{ ...LEAD_SX, overflowWrap: "anywhere" }}>
@@ -394,9 +386,7 @@ export default function LinkConfirmation({
 
   if (confirmationDropped) {
     return (
-      <Stack spacing={2} sx={{
-        alignItems: "flex-start"
-      }}>
+      <Stack spacing={2} sx={{ alignItems: "flex-start" }}>
         <Typography ref={lead} tabIndex={-1} variant="body2" sx={LEAD_SX}>
           {droppedText}
         </Typography>
@@ -423,24 +413,19 @@ export default function LinkConfirmation({
         py: 1.5,
         border: "1px solid var(--sw-border)",
         borderRadius: "12px",
-        bgcolor: "var(--sw-muted)"
-      }}>
+        bgcolor: "var(--sw-muted)",
+      }}
+    >
       {code === null ? (
         issuing ? (
-          <Stack direction="row" spacing={1} sx={{
-            alignItems: "center"
-          }}>
+          <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
             <CircularProgress size={16} aria-label="Getting a code" />
-            <Typography variant="body2" sx={{
-              color: "text.secondary"
-            }}>
+            <Typography variant="body2" sx={{ color: "text.secondary" }}>
               Getting a code…
             </Typography>
           </Stack>
         ) : (
-          <Typography variant="body2" sx={{
-            color: "text.secondary"
-          }}>
+          <Typography variant="body2" sx={{ color: "text.secondary" }}>
             No code yet.
           </Typography>
         )
@@ -472,9 +457,7 @@ export default function LinkConfirmation({
   );
 
   const instructions = code !== null && (
-    <Typography variant="body2" sx={{
-      color: "text.secondary"
-    }}>
+    <Typography variant="body2" sx={{ color: "text.secondary" }}>
       <InlineCode text={code.code.instructions} />
     </Typography>
   );
@@ -493,16 +476,18 @@ export default function LinkConfirmation({
   // buttons no longer work, so opening it steps back for the resend.
   const openButton = (emphasis: "contained" | "outlined", label: string) =>
     openLinks && (
-      <Stack direction="row" spacing={1.5} sx={{
-        alignItems: "center"
-      }}>
+      <Stack direction="row" spacing={1.5} sx={{ alignItems: "center" }}>
         <Button variant={expired ? "outlined" : emphasis} startIcon={<ExternalLink size={18} />} onClick={openInApp}>
           {label}
         </Button>
         {openLinks.browser && (
-          <Link href={openLinks.browser} target="_blank" rel="noopener noreferrer" variant="body2" sx={{
-            color: "text.secondary"
-          }}>
+          <Link
+            href={openLinks.browser}
+            target="_blank"
+            rel="noopener noreferrer"
+            variant="body2"
+            sx={{ color: "text.secondary" }}
+          >
             or open in browser
           </Link>
         )}
@@ -555,9 +540,7 @@ export default function LinkConfirmation({
             </Button>
             <Collapse in={codeFallbackOpen} unmountOnExit>
               <Stack id={codeFallbackId} spacing={1} sx={{ pt: 1 }}>
-                <Typography variant="body2" sx={{
-                  color: "text.secondary"
-                }}>
+                <Typography variant="body2" sx={{ color: "text.secondary" }}>
                   Post this code from that account instead:
                 </Typography>
                 {codeBox}
@@ -569,9 +552,7 @@ export default function LinkConfirmation({
       ) : (
         <>
           {unsentReason !== null && (
-            <Typography variant="body2" data-testid="link-prompt-unavailable" sx={{
-              color: "text.secondary"
-            }}>
+            <Typography variant="body2" data-testid="link-prompt-unavailable" sx={{ color: "text.secondary" }}>
               {unsentReason}
             </Typography>
           )}
@@ -591,13 +572,9 @@ export default function LinkConfirmation({
             This code has expired. {promptSent ? "Send again" : "Get a new one"} to {goal}.
           </Alert>
         ) : (
-          <Stack direction="row" spacing={1} sx={{
-            alignItems: "center"
-          }}>
+          <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
             <CircularProgress size={14} aria-label="Waiting" />
-            <Typography variant="body2" sx={{
-              color: "text.secondary"
-            }}>
+            <Typography variant="body2" sx={{ color: "text.secondary" }}>
               {promptSent
                 ? `Waiting for confirmation. The code expires at ${timeOfDay(code.deadline)}.`
                 : `Waiting for the code. It expires at ${timeOfDay(code.deadline)}.`}
@@ -605,9 +582,7 @@ export default function LinkConfirmation({
           </Stack>
         ))}
 
-      <Stack direction="row" spacing={1} useFlexGap sx={{
-        flexWrap: "wrap"
-      }}>
+      <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: "wrap" }}>
         <Button variant={expired ? "contained" : "outlined"} disabled={busy} loading={issuing} onClick={() => void issue()}>
           {resend}
         </Button>
