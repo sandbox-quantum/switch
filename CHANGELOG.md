@@ -52,6 +52,18 @@ version of their own to them without also giving them a release of their own.
 
 ### [Unreleased]
 
+#### Changed
+- **The dashboard runs on current versions of its libraries**, the same as
+  Switch Trust's: MUI 9 and Data Grid 9, TypeScript 6, React 19.3, React
+  Router 8, Vite 8 and lucide icons 1.x. A few icons are drawn slightly
+  differently, the Data Grid's filter panel says "Column", and long page
+  counts get a thousands separator. Building it needs Node 22.22 or 24.15 and
+  later.
+
+#### Security
+- The dashboard no longer ships prismjs 1.27 (CVE-2024-53382), which the code
+  highlighter it used depended on.
+
 ### [0.33.3] - 2026-12-09
 
 #### Changed
@@ -6800,6 +6812,15 @@ version of their own to them without also giving them a release of their own.
 ## switch-console
 
 ### [Unreleased]
+
+#### Changed
+- **Console runs on the same versions of the libraries it shares with the
+  dashboard**: mobx 7, motion 15, tailwind-merge 3, lucide icons 1.x and React
+  19.3. A few icons are drawn slightly differently.
+
+#### Security
+- Console no longer ships prismjs 1.27 (CVE-2024-53382), which the code
+  highlighter it used depended on.
 
 ### [0.42.1] - 2026-12-09
 
