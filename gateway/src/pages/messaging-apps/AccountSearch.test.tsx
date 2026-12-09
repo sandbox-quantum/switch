@@ -108,7 +108,7 @@ describe("AccountSearch", () => {
     const thisIsMe = await screen.findByRole("button", { name: "This is me: Ada Lovelace, @ada" });
     await act(async () => fireEvent.click(thisIsMe));
 
-    expect(onLinked).toHaveBeenCalledWith("ada");
+    expect(onLinked).toHaveBeenCalledWith("ada", "U-ada");
     expect(onConfirm).not.toHaveBeenCalled();
   });
 

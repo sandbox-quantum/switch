@@ -50,6 +50,7 @@ from .test_teams_adapter import _card_text
 from .test_teams_card_buttons import (
     CARD_ID,
     CONVERSATION,
+    PRESS_TAKEN,
     PRESSER,
     _handled,
     _press,
@@ -362,7 +363,7 @@ async def test_a_stop_press_goes_in_under_the_shared_action_id() -> None:
     and says nothing about who pressed — Teams fills that in."""
     adapter, _connector, seen = _handled()
 
-    assert await adapter._dispatch_activity(_stop_press()) is None
+    assert await adapter._dispatch_activity(_stop_press()) == PRESS_TAKEN
 
     assert seen == [
         InboundInteraction(

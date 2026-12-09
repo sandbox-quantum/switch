@@ -336,7 +336,7 @@ describe("UsersTable", () => {
     const dialog = screen.getByRole("dialog");
 
     expect(await within(dialog).findByText(/Bob still owns 2 agents here/)).toBeTruthy();
-    expect(within(dialog).getByRole("link", { name: "Helper" }).getAttribute("href")).toBe("/agents/a1");
+    expect(within(dialog).getByRole("link", { name: "Helper" }).getAttribute("href")).toBe("/chats/agents/a1");
     expect(within(dialog).getByRole("link", { name: "laptop" })).toBeTruthy();
     expect(within(dialog).getByText(/managed on its owner's device/)).toBeTruthy();
     expect(within(dialog).queryByRole("link", { name: "mine" })).toBeNull();
@@ -373,7 +373,8 @@ describe("UsersTable", () => {
 
     fireEvent.click(within(openMenu("Bob")).getByText("Remove from workspace"));
     const dialog = screen.getByRole("dialog");
-    expect(await within(dialog).findByText(/passes to you\. Chats stay as they are/)).toBeTruthy();
+    expect(await within(dialog).findByText(/passes to you;/)).toBeTruthy();
+    expect(within(dialog).getByText(/chats stay as they are/)).toBeTruthy();
     expect(calls(fetchMock, "GET").some(([url]) => url.includes("/tenants/t1/members/bob/removal"))).toBe(true);
     fireEvent.click(within(dialog).getByRole("button", { name: "Remove" }));
 
@@ -382,7 +383,7 @@ describe("UsersTable", () => {
     expect(url).toContain("/tenants/t1/members/bob");
     expect(onLeft).not.toHaveBeenCalled();
     expect(onRemoved).toHaveBeenCalledWith(
-      "Removed Bob. What they owned there passed to you: 2 rooms, 1 template.",
+      "Removed Bob. What the workspace could see of theirs passed to you: 2 rooms, 1 template.",
       null,
     );
   });
@@ -405,7 +406,7 @@ describe("UsersTable", () => {
     fireEvent.click(within(openMenu("Bob")).getByText("Remove from workspace"));
 
     expect(
-      await within(screen.getByRole("dialog")).findByText(/no other admin, so what they own here stays theirs/),
+      await within(screen.getByRole("dialog")).findByText(/no other admin, so what they own here stays theirs, except that a private room/),
     ).toBeTruthy();
   });
 

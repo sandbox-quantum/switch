@@ -579,6 +579,42 @@ async function forgetLogin(agentId: string, deps: ReconcileDeps, why: string): P
   deps.log.info('Deleted the agent’s login copies', { agentId, why });
 }
 
+/**
+ * Box mode: restarts the running agents on `provider` whose host is alive,
+ * after a login their CLI keeps itself (Cursor's, Antigravity's) was signed
+ * out on the box: a host keeps a login it has loaded, so it would carry on
+ * answering on it. A resting host loads none until its next message, which
+ * then finds the provider signed out. Answers the agents restarted.
+ */
+export async function restartAgentsOn(
+  provider: Provider,
+  assignment: Assignment | null,
+  deps: ReconcileDeps
+): Promise<string[]> {
+  const restarted: string[] = [];
+  for (const entry of assignment?.agents ?? []) {
+    if (entry.desired_state !== 'running') continue;
+    if (effectiveDefinition(entry, deps.context()).provider !== provider) continue;
+    if (!(await deps.runtime.observe(entry.agent_id)).alive) continue;
+    await startAgent(
+      {
+        kind: 'start',
+        agentId: entry.agent_id,
+        entry,
+        restart: true,
+        replaceIdentity: false,
+        clearTakenOver: false,
+        relaunch: true,
+        asked: false,
+        why: `its ${provider} sign-in was signed out on this machine`,
+      },
+      deps
+    );
+    restarted.push(entry.agent_id);
+  }
+  return restarted;
+}
+
 /** Carries out one action. Per-agent failures are recorded on the agent and logged. */
 export async function executeAction(action: Action, deps: ReconcileDeps): Promise<void> {
   const now = new Date(deps.now()).toISOString();
@@ -834,8 +870,14 @@ export async function reconcile(
  * What `ensureCredentials` changed for an agent: nothing (`false`), or the
  * reason its host must pick up new credentials. Box only for now: the box
  * tells a login change, a withdrawn login and a moved relay apart.
+ *
+ * - `'login'`: a login replaced by another; the host restarts once its turn ends.
+ * - `'given'`: a login where the agent had none, so no turn can be using one:
+ *   the host restarts at once, as for a moved relay.
+ * - `'withdrawn'`: the login taken back; the host restarts at once.
+ * - `'relay'`: a new relay endpoint or token.
  */
-export type CredentialChange = false | 'login' | 'withdrawn' | 'relay' | boolean;
+export type CredentialChange = false | 'login' | 'given' | 'withdrawn' | 'relay' | boolean;
 
 export { syncDefinitionSkills } from './skills';
 

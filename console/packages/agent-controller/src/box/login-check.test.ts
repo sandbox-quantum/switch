@@ -2,7 +2,13 @@ import { generateKeyPairSync } from 'node:crypto';
 import { vertexCredentialFixture } from '@switch-console/agent-providers/testing';
 import { describe, expect, it } from 'vitest';
 import type { GivenLogin } from '../sealed-logins';
-import { givenLoginCheck, type OpenAiModels, proxiedOpenAiModels, verdictFor } from './login-check';
+import {
+  givenLoginCheck,
+  type KeyStatus,
+  proxiedOpenAiModels,
+  proxiedOpenCodeGoUsage,
+  verdictFor,
+} from './login-check';
 import { type TokenPost, TokenRefused, TokenUnreachable, VertexTokens } from './vertex-tokens';
 
 const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
@@ -122,7 +128,7 @@ describe('the given-login check of a Codex API key', () => {
 
   function withOpenAi(answer: number | 'network') {
     const keys: string[] = [];
-    const models: OpenAiModels = async (key) => {
+    const models: KeyStatus = async (key) => {
       keys.push(key);
       if (answer === 'network') throw new Error(`connect ECONNREFUSED ${key}`);
       return answer;
@@ -193,5 +199,74 @@ describe('the given-login check of a Codex API key', () => {
     ]);
     expect(ended).toBe(true);
     expect(drained).toBe(true);
+  });
+});
+
+describe('the given-login check of an OpenCode Go key', () => {
+  const goKey: GivenLogin = {
+    status: 'connected',
+    provider: 'opencode',
+    revision: '1',
+    kind: 'api-key',
+    credential: 'oc_sk_test-key-0001',
+  };
+
+  function withGo(answer: number | 'network') {
+    const keys: string[] = [];
+    const usage: KeyStatus = async (key) => {
+      keys.push(key);
+      if (answer === 'network') throw new Error(`connect ECONNREFUSED ${key}`);
+      return answer;
+    };
+    const openAi: KeyStatus = async () => {
+      throw new Error('OpenAI is not asked about OpenCode Go keys.');
+    };
+    return { keys, check: givenLoginCheck(undefined, openAi, usage) };
+  }
+
+  it('passes a key OpenCode Go answers its usage for, asking once with that key', async () => {
+    const { keys, check } = withGo(200);
+    expect(await check(goKey)).toBe('ok');
+    expect(keys).toEqual(['oc_sk_test-key-0001']);
+  });
+
+  it('tells a key OpenCode Go refuses (401) from one with no subscription (403)', async () => {
+    expect(await withGo(401).check(goKey)).toBe('rejected');
+    expect(await withGo(403).check(goKey)).toBe('unsubscribed');
+  });
+
+  it.each([429, 500, 404])(
+    'knows nothing of the key when OpenCode Go answers HTTP %i',
+    async (status) => {
+      expect(await withGo(status).check(goKey)).toBe('unreachable');
+    }
+  );
+
+  it('knows nothing of the key when OpenCode Go cannot be reached', async () => {
+    expect(await withGo('network').check(goKey)).toBe('unreachable');
+  });
+
+  it("doesn't ask about OpenCode's sign-in files", async () => {
+    const { keys, check } = withGo(401);
+    expect(await check({ ...goKey, kind: 'auth-json', credential: '{}' })).toBe('ok');
+    expect(keys).toEqual([]);
+  });
+
+  it('asks for the usage on opencode.ai, sending the key only as the bearer', async () => {
+    const sent: { url: string; headers: Record<string, unknown> }[] = [];
+    const usage = proxiedOpenCodeGoUsage(async (url, options) => {
+      sent.push({ url: url.toString(), headers: options.headers as Record<string, unknown> });
+      return {
+        request: { end: () => {}, destroy: () => {} } as never,
+        response: Promise.resolve({ statusCode: 403, resume: () => {} } as never),
+      };
+    });
+    expect(await usage('oc_sk_test-key-0001')).toBe(403);
+    expect(sent).toEqual([
+      {
+        url: 'https://opencode.ai/inference/go/v1/usage',
+        headers: { authorization: 'Bearer oc_sk_test-key-0001', accept: 'application/json' },
+      },
+    ]);
   });
 });

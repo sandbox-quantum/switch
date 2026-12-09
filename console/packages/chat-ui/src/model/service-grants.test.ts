@@ -113,16 +113,53 @@ describe('turning an on/off grant on', () => {
 
 describe('the note on an on/off grant', () => {
   it('says a longer-lived token may keep working, and promises nothing of disconnecting', () => {
-    const note = onOffGrantNote('helper', { name: 'Example', token_lifetime: 8 * 3600, key: null });
+    const note = onOffGrantNote('helper', {
+      name: 'Example',
+      token_lifetime: 8 * 3600,
+      key: null,
+      grant_levels: false,
+      levels_from_vendor: false,
+    });
     expect(note).toContain(
       'A token already handed out may keep working at Example until it expires, up to 8 hours after it was handed out.'
     );
     expect(note).not.toContain('disconnect');
   });
 
+  it('says what Read and Read and write offer where the grant has a level', () => {
+    const note = onOffGrantNote('helper', {
+      name: 'Stripe',
+      token_lifetime: 3600,
+      key: null,
+      grant_levels: true,
+      levels_from_vendor: false,
+    });
+    expect(note).toContain('With Read it is offered only the tools that look things up');
+    expect(note).not.toContain('everything your Stripe connection allows');
+  });
+
+  it('says the vendor’s own labels decide the levels where they do', () => {
+    const note = onOffGrantNote('helper', {
+      name: 'Stripe',
+      token_lifetime: 3600,
+      key: null,
+      grant_levels: true,
+      levels_from_vendor: true,
+    });
+    expect(note).toContain(
+      'Permissions are based on Stripe-provided tool classifications, with additional restrictions enforced by Switch.'
+    );
+  });
+
   it('says nothing of a token that lives an hour at most', () => {
     expect(
-      onOffGrantNote('helper', { name: 'Example', token_lifetime: 3600, key: null })
+      onOffGrantNote('helper', {
+        name: 'Example',
+        token_lifetime: 3600,
+        key: null,
+        grant_levels: false,
+        levels_from_vendor: false,
+      })
     ).not.toContain('A token');
   });
 });

@@ -13,7 +13,8 @@
  *   {@link appUrlForChannelLink} gives the link the app itself answers.
  *
  * Console knows which apps are installed and picks one; a web page cannot, so
- * {@link webPageChannelLinks} offers the app's link with the web one beside it.
+ * {@link webPageChannelLinks} offers the app's link with the web one beside it,
+ * except for Teams, whose own web link already opens the app where there is one.
  */
 
 /** Slack's web client, where a workspace/channel pair addresses a channel. */
@@ -184,11 +185,15 @@ function telegramAppUrl(path: string, query: string): string | null {
  * link that nothing answers fails without a trace — so where the platform's app
  * has its own link the button opens the app and the web address stays one
  * click away. `browser` is null when `primary` already is the web address.
+ *
+ * Teams is the exception: its https link goes through Teams' own launch page,
+ * which opens the desktop app where there is one and offers Teams on the web
+ * where there is not, so it is the button and nothing goes beside it.
  */
 export function webPageChannelLinks(link: string): { primary: string; browser: string | null } {
   const app = appUrlForChannelLink(link);
   const browser = browserUrlForChannelLink(link);
-  if (app) return { primary: app.url, browser };
+  if (app && app.scheme !== 'msteams') return { primary: app.url, browser };
   return { primary: browser ?? link, browser: null };
 }
 

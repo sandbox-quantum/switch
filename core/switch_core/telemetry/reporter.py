@@ -143,7 +143,9 @@ class SnapshotReporter:
 
     async def _send_snapshot(self, now: datetime) -> UsageCounts:
         """Collect and emit the snapshot. Raises only before the emit."""
-        counts = await collect_usage(self._session_factory, now=now)
+        counts = await collect_usage(
+            self._session_factory, now=now, excluded=self._telemetry.excluded
+        )
         self._telemetry.emit(
             "usage_snapshot",
             **counts.as_event_properties(
@@ -180,7 +182,10 @@ class SnapshotReporter:
             )
             active = (
                 await newly_active_rooms(
-                    self._session_factory, since=window_start, now=now
+                    self._session_factory,
+                    since=window_start,
+                    now=now,
+                    excluded=self._telemetry.excluded,
                 )
                 if window_start is not None
                 else []
@@ -233,6 +238,7 @@ class SnapshotReporter:
             counted = await collect_each_period_counts(
                 self._session_factory,
                 [(period.start, period.end) for period, _ in periods],
+                excluded=self._telemetry.excluded,
             )
         except Exception:
             logger.exception(

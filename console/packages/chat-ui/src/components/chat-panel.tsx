@@ -1,4 +1,4 @@
-import { Lock, UserPlus } from 'lucide-react';
+import { Lock, SearchX, UserPlus } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
 import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 import { SERVER_TOO_OLD_FOR_ACTIVITY } from '../contracts/activity';
@@ -16,7 +16,7 @@ import {
   useMessageScroller,
 } from '../ui/message-scroller';
 import { ChatComposer } from './chat-composer';
-import { Entrance, TypedEntranceSaid, useChatEntrance } from './chat-entrance';
+import { Entrance, TypedEntranceSaid, useChatEntrance, useEntranceHeld } from './chat-entrance';
 import { ChatTimelineView } from './chat-timeline';
 
 /** How often the session behind each agent is looked up again while the chat is open. */
@@ -98,6 +98,7 @@ export const ChatPanel = observer(function ChatPanel({
   const [replyTo, setReplyTo] = useState<ChatMessage | null>(null);
   const lost = timeline.accessLost || chatsStore.removed.has(roomId);
   const entrance = useChatEntrance(roomId);
+  const held = useEntranceHeld();
   const [typedSaid, setTypedSaid] = useState(false);
   const onTypedSaid = useCallback(() => setTypedSaid(true), []);
   // What is under a typed first message waits for it to be said; with no
@@ -109,10 +110,11 @@ export const ChatPanel = observer(function ChatPanel({
     timeline.messages.some((message) => message.sender.kind === 'agent');
 
   useEffect(() => {
-    if (!timeline.loaded && !lost && !timeline.notMember) void timeline.load();
-  }, [timeline, lost, timeline.notMember]);
+    if (!timeline.loaded && !lost && !timeline.notMember && !timeline.notFound)
+      void timeline.load();
+  }, [timeline, lost, timeline.notMember, timeline.notFound]);
   const panel = useRef<HTMLDivElement>(null);
-  const shown = useShown(panel, lost || timeline.notMember);
+  const shown = useShown(panel, lost || timeline.notMember || timeline.notFound);
 
   // Reasoning lives only on a local or SSH host and is read while a turn runs,
   // and whenever the joined turns change.
@@ -158,6 +160,14 @@ export const ChatPanel = observer(function ChatPanel({
         body="You were removed from it, left it, or lost your role in this workspace. Its messages are no longer shown here."
       />
     );
+  if (timeline.notFound)
+    return (
+      <Notice
+        icon={<SearchX className="size-5 text-foreground-muted" />}
+        title="This chat isn't available"
+        body="It may have been deleted, or you may not be in it."
+      />
+    );
   if (timeline.notMember)
     return (
       <Notice
@@ -200,11 +210,12 @@ export const ChatPanel = observer(function ChatPanel({
                   onReply={setReplyTo}
                   entrance={entrance}
                   disabled={composerDisabled !== null}
+                  direct={chat ? chat.channelType === 'direct' : unsaved !== undefined}
                 />
               </TypedEntranceSaid.Provider>
             )}
             {/* Under the first message, it comes in just after it. */}
-            {timeline.loaded && !typing && (
+            {timeline.loaded && !typing && !(held && entrance.firstAgent) && (
               <Entrance play={entrance.firstAgent} order={entrance.typed ? 0 : 1}>
                 {afterMessages}
               </Entrance>

@@ -3,7 +3,10 @@ import type { BrowserSignInState } from '../contracts/machine-logins';
 /** A `provider.login` operation as the server shows its owner, as far as a browser sign-in reads it. */
 export type SignInOperation = {
   state: 'pending' | 'claimed' | 'succeeded' | 'failed' | 'cancelled' | 'expired';
-  progress?: { sign_in?: { url: string; user_code?: string; needs_code: boolean } } | null;
+  progress?: {
+    message?: string;
+    sign_in?: { url: string; user_code?: string; needs_code: boolean };
+  } | null;
   result: Record<string, unknown> | null;
 };
 
@@ -20,7 +23,10 @@ export function browserSignInState(
   if (!operation) return { state: 'starting' };
   if (operation.state === 'pending' || operation.state === 'claimed') {
     const signIn = operation.progress?.sign_in;
-    if (!signIn || !signIn.url.startsWith('https://')) return { state: 'starting' };
+    if (!signIn || !signIn.url.startsWith('https://')) {
+      const message = operation.progress?.message;
+      return message ? { state: 'starting', message } : { state: 'starting' };
+    }
     return {
       state: 'open',
       url: signIn.url,

@@ -21,6 +21,7 @@ export function stubChatHost(overrides: Partial<ChatHost> = {}): ChatHost {
     saveAttachment: async () => {},
     openLink: () => {},
     isOwnBuddy: () => false,
+    useAskBuddy: () => null,
     isModalOpen: () => false,
     toast: () => {},
     bridgePlatformLabel: (bridgeType) => bridgeType ?? 'messaging app',

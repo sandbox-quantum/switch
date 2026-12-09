@@ -119,6 +119,7 @@ const bridge = (id: string, type: string, displayName: string) => ({
   displayName,
   status: 'active',
   canCreateChannels: true,
+  channelCreationBlocker: null,
   channelIdsRefused: null,
   privateChannels: null,
   privateChannelNeedsLinkedAccount: false,
@@ -192,13 +193,13 @@ const channelIdInput = (host: HTMLElement) =>
   host.querySelector<HTMLInputElement>('input[aria-label="Channel id"]');
 const participants = (host: HTMLElement) =>
   host.querySelector<HTMLInputElement>('#new-room-participants')!;
-const options = (host: HTMLElement) =>
-  [...host.querySelectorAll('[role="option"]')].map((each) => each.textContent ?? '');
+const options = (_host: HTMLElement) =>
+  [...document.querySelectorAll('[role="option"]')].map((each) => each.textContent ?? '');
 
 async function pick(host: HTMLElement, query: string) {
   await act(async () => participants(host).focus());
   await typeInto(participants(host), query);
-  const option = [...host.querySelectorAll<HTMLElement>('[role="option"]')][0]!;
+  const option = [...document.querySelectorAll<HTMLElement>('[role="option"]')][0]!;
   await act(async () => option.click());
 }
 

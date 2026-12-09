@@ -1,9 +1,9 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Controller, ProviderStatus } from "../../data/management";
+import type { CloudMachine, Controller, ProviderStatus } from "../../data/management";
 import { answer } from "../../test/signedIn";
-import AIProvidersPage from "./AIProvidersPage";
+import AIProvidersPage, { cloudRestLabel } from "./AIProvidersPage";
 import { providersQueryClient } from "./DeviceProviders";
 
 function report(provider: string, extra: Partial<ProviderStatus> = {}): ProviderStatus {
@@ -38,6 +38,31 @@ function device(id: string, providers: ProviderStatus[], extra: Partial<Controll
     can_remove: true,
     public_key: null,
     browser_sign_in: true,
+    ...extra,
+  };
+}
+
+/** Switch Cloud's box behind controller `box-1`, stopped unless `extra` says otherwise. */
+function cloudMachine(extra: Partial<CloudMachine> = {}): CloudMachine {
+  return {
+    machine_id: "m1",
+    state: "stopped",
+    desired_state: "stopped",
+    stop_reason: "idle",
+    stopped_by_admin: false,
+    sleeping: false,
+    revision: 3,
+    instance_type: null,
+    error: null,
+    error_code: null,
+    retain_until: null,
+    heartbeat_at: null,
+    disk: null,
+    memory: null,
+    agents: [],
+    controller_id: "box-1",
+    backend: "box",
+    start: null,
     ...extra,
   };
 }
@@ -256,7 +281,7 @@ describe("AIProvidersPage", () => {
       "GET /management/controllers": [
         200,
         [
-          device("cloud-1", [report("cursor", { auth: "missing" }), report("antigravity")], {
+          device("cloud-1", [report("cursor", { auth: "missing" }), report("antigravity", { auth: "missing" })], {
             kind: "ec2",
             public_key: await sealingKey(),
           }),
@@ -284,6 +309,94 @@ describe("AIProvidersPage", () => {
     expect(within(providerRow("Antigravity")).getByRole("button", { name: /^Sign in$/ })).toBeTruthy();
   });
 
+  it("never replaces a working login: Sign in only while the provider isn't signed in", async () => {
+    answer({
+      "GET /management/controllers": [
+        200,
+        [
+          device("laptop", [report("claude", { auth_source: "sealed" }), report("codex", { auth: "expired", auth_source: "sealed" })], {
+            public_key: await sealingKey(),
+          }),
+        ],
+      ],
+      "GET /management/providers": [200, PROVIDERS],
+      "GET /hosted-machines": [200, { available: false, machines: [] }],
+    });
+    renderPage();
+
+    await waitFor(() => expect(within(providerRow("Codex")).getByRole("button", { name: /^Sign in$/ })).toBeTruthy());
+    expect(within(providerRow("Claude Code")).queryByRole("button", { name: /^Sign in$/ })).toBeNull();
+  });
+
+  it("removes a login Switch gave a device, working or not, once confirmed, offering no Sign in over it, and points elsewhere for one made on the device", async () => {
+    const calls = answer({
+      "GET /management/controllers": [
+        200,
+        [device("laptop", [report("claude", { auth: "expired", auth_source: "sealed" }), report("codex")], { public_key: await sealingKey() })],
+      ],
+      "GET /management/controllers/laptop/provider-logins": [
+        [200, [{ provider: "claude", revision: 2, key_id: "k1", updated_at: "2026-12-01T10:00:00Z" }]],
+        [200, []],
+      ],
+      "DELETE /management/controllers/laptop/provider-logins/claude": [200, { ok: true }],
+      "GET /management/providers": [200, PROVIDERS],
+      "GET /hosted-machines": [200, { available: false, machines: [] }],
+    });
+    renderPage();
+
+    const remove = await screen.findByRole("button", { name: "Remove Claude Code's login from laptop" });
+    expect(within(providerRow("Codex")).queryByRole("button", { name: /Remove/ })).toBeNull();
+    // Switch holds a login for it: removed first, never signed in over.
+    expect(within(providerRow("Claude Code")).queryByRole("button", { name: /^Sign in$/ })).toBeNull();
+    expect(within(providerRow("Codex")).getByText("On the device").getAttribute("title")).toContain(
+      "Signed in on laptop itself",
+    );
+    fireEvent.click(remove);
+    expect(calls.some((call) => call.method === "DELETE")).toBe(false);
+    fireEvent.click(await screen.findByRole("button", { name: "Remove login" }));
+
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "Remove Claude Code's login from laptop" })).toBeNull(),
+    );
+    expect(calls.filter((call) => call.method === "DELETE").map((call) => call.path)).toEqual([
+      "/management/controllers/laptop/provider-logins/claude",
+    ]);
+  });
+
+  it("signs Cursor out on a cloud device, which keeps that sign-in itself", async () => {
+    const calls = answer({
+      "GET /management/controllers": [
+        200,
+        [device("cloud-1", [report("cursor"), report("codex")], { kind: "ec2", public_key: await sealingKey() })],
+      ],
+      "GET /management/controllers/cloud-1/provider-logins": [200, []],
+      "DELETE /management/controllers/cloud-1/provider-logins/cursor": [200, { ok: true }],
+      "GET /management/providers": [
+        200,
+        {
+          providers: [
+            { id: "cursor", label: "Cursor CLI", advanced_fields: [] },
+            { id: "codex", label: "Codex", advanced_fields: [] },
+          ],
+        },
+      ],
+      "GET /hosted-machines": [200, { available: true, machines: [] }],
+    });
+    renderPage();
+
+    const remove = await screen.findByRole("button", { name: "Remove Cursor CLI's login from Switch Cloud" });
+    // Signed in on the device by its own CLI, but nobody signs out there: no pointer to a CLI.
+    expect(within(providerRow("Cursor CLI")).getByText("On the device").getAttribute("title")).toBeNull();
+    expect(within(providerRow("Codex")).queryByRole("button", { name: /Remove/ })).toBeNull();
+    fireEvent.click(remove);
+    fireEvent.click(await screen.findByRole("button", { name: "Remove login" }));
+    await waitFor(() =>
+      expect(calls.filter((call) => call.method === "DELETE").map((call) => call.path)).toEqual([
+        "/management/controllers/cloud-1/provider-logins/cursor",
+      ]),
+    );
+  });
+
   it("offers no login where the device keeps no key to seal one to, or is offline", async () => {
     answer({
       "GET /management/controllers": [
@@ -299,6 +412,50 @@ describe("AIProvidersPage", () => {
     expect(screen.queryByRole("button", { name: /^Sign in$/ })).toBeNull();
     expect(screen.queryByRole("button", { name: "Recheck Claude Code on desk" })).toBeNull();
     expect(screen.getByRole("button", { name: "Recheck Codex on laptop" })).toBeTruthy();
+  });
+
+  it("rechecks a provider on Switch Cloud asleep, which the request wakes, saying it is waking up", async () => {
+    const calls = answer({
+      "GET /management/controllers": [200, [device("box-1", [report("codex")], { kind: "ec2", state: "offline" })]],
+      "GET /management/providers": [200, PROVIDERS],
+      "GET /hosted-machines": [200, { available: true, machines: [cloudMachine({ sleeping: true })] }],
+      "POST /management/operations": [201, { id: "op1" }],
+      "GET /management/operations": [200, [{ id: "op1", state: "pending", result: null }]],
+    });
+    renderPage();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Recheck Codex on Switch Cloud" }));
+    expect(await screen.findByText(/Switch Cloud is waking up/)).toBeTruthy();
+    expect(calls.filter((call) => call.method === "POST").map((call) => call.path)).toEqual(["/management/operations"]);
+  });
+
+  it("asks before starting Switch Cloud its owner stopped, then rechecks", async () => {
+    const calls = answer({
+      "GET /management/controllers": [200, [device("box-1", [report("codex")], { kind: "ec2", state: "offline" })]],
+      "GET /management/providers": [200, PROVIDERS],
+      "GET /hosted-machines": [200, { available: true, machines: [cloudMachine({ stop_reason: "owner" })] }],
+      "POST /hosted-machines/m1/lifecycle": [200, { machine: cloudMachine({ desired_state: "running" }) }],
+      "POST /management/operations": [201, { id: "op1" }],
+      "GET /management/operations": [200, [{ id: "op1", state: "pending", result: null }]],
+    });
+    renderPage();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Recheck Codex on Switch Cloud" }));
+    expect((await screen.findByRole("dialog", { name: "Start Switch Cloud?" })).textContent).toContain(
+      "Switch Cloud is stopped. Start it to check Codex",
+    );
+    expect(calls.some((call) => call.method === "POST")).toBe(false);
+
+    fireEvent.click(screen.getByRole("button", { name: "Start and recheck" }));
+    await waitFor(() =>
+      expect(calls.filter((call) => call.method === "POST").map((call) => [call.path, call.body])).toEqual([
+        ["/hosted-machines/m1/lifecycle", { action: "start", revision: 3 }],
+        [
+          "/management/operations",
+          { controller_id: "box-1", agent_id: null, kind: "provider.recheck", params: { provider: "codex" } },
+        ],
+      ]),
+    );
   });
 
   it("offers no way to add a device of its own, and leads to Devices when you have none", async () => {
@@ -348,5 +505,40 @@ describe("AIProvidersPage", () => {
     renderPage();
 
     expect(await screen.findByText("Couldn't load your devices: Switch is restarting.", {}, { timeout: 5000 })).toBeTruthy();
+  });
+});
+
+describe("cloudRestLabel", () => {
+  const asleep = {
+    state: "stopped",
+    desired_state: "stopped",
+    sleeping: true,
+    stopped_by_admin: false,
+    error_code: null,
+    retain_until: null,
+    backend: "box",
+    start: null,
+  } as unknown as CloudMachine;
+  const starting = { ...asleep, state: "provisioning", desired_state: "running", sleeping: false } as CloudMachine;
+
+  it("says asleep for a box that slept, and waking up once it was asked to run again", () => {
+    expect(cloudRestLabel(asleep)).toMatch(/^Asleep/);
+    expect(cloudRestLabel({ ...starting, state: "stopped" } as CloudMachine)).toMatch(/^Waking up/);
+    expect(
+      cloudRestLabel({ ...starting, start: { kind: "wake", since: null, waiting_for_room: false } } as CloudMachine),
+    ).toMatch(/^Waking up/);
+  });
+
+  it("says neither for a first start, a box waiting for room, a v1 machine, one in error, or one that is up", () => {
+    const first = { kind: "first", since: null, waiting_for_room: false };
+    const noRoom = { kind: "wake", since: null, waiting_for_room: true };
+    expect(cloudRestLabel({ ...starting, start: first } as CloudMachine)).toBeNull();
+    expect(cloudRestLabel({ ...starting, start: noRoom } as CloudMachine)).toBeNull();
+    expect(cloudRestLabel({ ...starting, backend: "vm" } as CloudMachine)).toBeNull();
+    expect(cloudRestLabel({ ...asleep, state: "error" } as CloudMachine)).toBeNull();
+    expect(cloudRestLabel({ ...asleep, stopped_by_admin: true } as CloudMachine)).toBeNull();
+    expect(cloudRestLabel({ ...asleep, desired_state: "deleted" } as CloudMachine)).toBeNull();
+    expect(cloudRestLabel({ ...starting, state: "ready" } as CloudMachine)).toBeNull();
+    expect(cloudRestLabel(undefined)).toBeNull();
   });
 });

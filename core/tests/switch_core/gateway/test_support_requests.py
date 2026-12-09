@@ -19,7 +19,7 @@ from fastapi import FastAPI
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from switch_core.db.models import SupportRequest, User
+from switch_core.db.models import SupportRequest, Tenant, User
 from switch_core.db.stores.user_store import UserStore
 from switch_core.gateway import dependencies as gw_deps
 from switch_core.gateway.auth import create_jwt
@@ -30,6 +30,7 @@ from switch_core.gateway.invite_mail import (
 )
 from switch_core.gateway.support import router as support_router
 from switch_core.keys import Keyring
+from switch_core.tenant_context import tenant_scope
 
 _SECRET = "unit-test-jwt-key-unit-test-jwt-key-unit-test"  # gitleaks:allow
 _KEYRING = Keyring.parse("test:" + _SECRET, legacy_secret=None)
@@ -57,7 +58,7 @@ def _config(per_hour: int = 5, per_day: int = 50) -> SimpleNamespace:
     return SimpleNamespace(
         keyring=_KEYRING,
         gateway_tenant_choice_enabled=False,
-        gateway_onboarding_enabled=False,
+        hosted_agents_enabled=False,
         gateway_support_email=SUPPORT,
         gateway_support_requests_per_hour=per_hour,
         gateway_support_requests_per_day=per_day,
@@ -298,6 +299,40 @@ class TestLimits:
         assert refused.status_code == 429
         assert "daily limit of 2" in refused.json()["detail"]
         assert "Try again in 22 hours" in refused.json()["detail"]
+
+    async def test_another_workspace_is_not_held_to_someone_elses_daily_limit(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        ada = await _seed_user(session_factory, "Ada")
+        other_tenant = f"tenant-{secrets.token_hex(4)}"
+        with tenant_scope(other_tenant):
+            async with session_factory() as session:
+                session.add(
+                    Tenant(id=other_tenant, slug=other_tenant, name="Other Workspace")
+                )
+                await session.flush()
+                grace = User(
+                    name="Grace",
+                    email=f"{secrets.token_hex(4)}@example.invalid",
+                    role="user",
+                )
+                await _USER_STORE.create(session, grace)
+                await session.commit()
+                grace_id = grace.id
+
+        mailer = FakeMailer()
+        app = _app(session_factory, mailer, _config(per_hour=5, per_day=1))
+        async with _client(app, ada) as client:
+            assert (
+                await client.post("/support/requests", json=REQUEST)
+            ).status_code == 200
+            assert (
+                await client.post("/support/requests", json=REQUEST)
+            ).status_code == 429
+        async with _client(app, grace_id) as client:
+            assert (
+                await client.post("/support/requests", json=REQUEST)
+            ).status_code == 200
 
     async def test_requests_sent_at_once_are_counted_exactly(
         self, session_factory: async_sessionmaker[AsyncSession]

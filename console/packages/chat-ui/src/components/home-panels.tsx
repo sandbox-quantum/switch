@@ -107,9 +107,15 @@ export function AskBuddyPanel({
 export function ConnectAiPanel({
   onConnect,
   unavailableReason,
+  label = 'Connect to an AI provider to get started',
+  actionLabel = 'Connect to AI',
 }: {
   onConnect: (() => void) | null;
   unavailableReason: string | null;
+  /** What the panel says will happen; defaults to connecting an AI provider. */
+  label?: string;
+  /** The button's text; defaults to "Connect to AI". */
+  actionLabel?: string;
 }) {
   return (
     <div className="flex w-full max-w-[560px] flex-col items-center gap-8">
@@ -118,7 +124,7 @@ export function ConnectAiPanel({
         className="flex w-full items-center justify-between gap-4 rounded-2xl px-5 py-4"
         style={{ background: CONNECT_AI_BACKGROUND }}
       >
-        <p className="text-sm text-foreground">Connect to an AI provider to get started</p>
+        <p className="text-sm text-foreground">{label}</p>
         {/* The title sits on a wrapper: a disabled button shows no tooltip. */}
         <span className="shrink-0" title={unavailableReason ?? undefined}>
           <Button
@@ -127,7 +133,7 @@ export function ConnectAiPanel({
             disabled={onConnect === null}
             onClick={() => onConnect?.()}
           >
-            Connect to AI
+            {actionLabel}
           </Button>
         </span>
       </div>

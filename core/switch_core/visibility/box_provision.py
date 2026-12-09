@@ -38,8 +38,9 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Literal
 
-from sqlalchemy import ColumnElement, func, or_, select
+from sqlalchemy import ColumnElement, Select, exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.orm import aliased
 
 from switch_core.box_cluster import box_cluster_on
 from switch_core.config import SwitchConfig
@@ -849,24 +850,39 @@ async def request_box_if_needed(
     return request_id
 
 
+def _open_provisions(now: datetime) -> Select[tuple[str | None]]:
+    """The machine id of each open provision: asked for within `TTL`, with
+    no result linked to it yet."""
+    answer = aliased(ServerAuditEvent)
+    return select(ServerAuditEvent.details["machine_id"].astext).where(
+        ServerAuditEvent.action == ACTION,
+        ServerAuditEvent.details["phase"].astext == "requested",
+        ServerAuditEvent.occurred_at > now - TTL,
+        ~exists().where(
+            answer.action == ACTION,
+            answer.details["linked_to"].astext == ServerAuditEvent.id,
+            answer.details["phase"].astext == "result",
+        ),
+    )
+
+
 async def open_provision_machines(
     session: AsyncSession, now: datetime
 ) -> frozenset[str]:
     """Machine ids with an open provision, for the sweep to hold their clocks."""
-    rows = await session.execute(
-        select(ServerAuditEvent).where(
-            ServerAuditEvent.action == ACTION,
-            ServerAuditEvent.details["phase"].astext == "requested",
-            ServerAuditEvent.occurred_at > now - TTL,
-        )
+    machine_ids = await session.scalars(_open_provisions(now))
+    return frozenset(machine_id for machine_id in machine_ids if machine_id)
+
+
+async def provision_open(session: AsyncSession, machine_id: str, now: datetime) -> bool:
+    """Whether this machine has an open provision (`open_provision_machines`),
+    reading only its own."""
+    found = await session.scalar(
+        _open_provisions(now)
+        .where(ServerAuditEvent.details["machine_id"].astext == machine_id)
+        .limit(1)
     )
-    open_ids: set[str] = set()
-    for request in rows.scalars().all():
-        if _result_of(await _linked(session, request.id)) is None:
-            machine_id = (request.details or {}).get("machine_id")
-            if isinstance(machine_id, str):
-                open_ids.add(machine_id)
-    return frozenset(open_ids)
+    return found is not None
 
 
 # The order the operator is handed actions in, oldest first within each kind: a

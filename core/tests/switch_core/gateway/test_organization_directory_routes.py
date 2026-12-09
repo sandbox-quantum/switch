@@ -156,6 +156,14 @@ class _Directory:
     ) -> None:
         self._answer("remove", organization.id, user_id)
 
+    async def other_admins(
+        self, organization: Organization, subject: str | None
+    ) -> int | None:
+        return None
+
+    async def leave(self, organization: Organization, subject: str | None) -> None:
+        self._answer("leave", organization.id, subject)
+
 
 class _SignInWhileRemoving(_Directory):
     """When asked to remove someone, checks whether a sign-in at that moment
@@ -253,7 +261,7 @@ def _creating_with(
         trust_app_url="https://app.switchagents.ai",
         one_organization_one_workspace=True,
         dashboard_base_url="https://rooms.example.test",
-        gateway_onboarding_enabled=False,
+        hosted_agents_enabled=False,
     )
     return app
 
@@ -813,9 +821,7 @@ class TestRemoving:
             response = await client.delete(f"/organizations/current/members/{bob}")
 
         assert response.status_code == 409
-        assert response.json()["detail"] == (
-            "Unable to remove user with active workspace agents"
-        )
+        assert response.json()["detail"]["error"] == "owns_agents"
         assert directory.asked == []
         async with tenant_session(session_factory, tenant_id) as session:
             assert await session.get(TenantMember, (tenant_id, bob)) is not None

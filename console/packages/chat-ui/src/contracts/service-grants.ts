@@ -17,6 +17,19 @@ export type ServiceGrant = {
    * gives no access until it is made again. An older server leaves it out.
    */
   account_changed?: boolean;
+  /**
+   * How much of what a GitHub grant chose its App reaches, as Switch last
+   * checked; null where it has not checked. An app or server that doesn't
+   * say leaves it out.
+   */
+  reach?: GrantReach | null;
+};
+
+/** A GitHub grant's repositories as Switch last checked them. */
+export type GrantReach = {
+  /** ok: every repository is reached; partial: some; no_access: none. */
+  state: 'ok' | 'partial' | 'no_access';
+  repositories: { id: number; state: 'ok' | 'missing' }[];
 };
 
 export type ServiceGrants = {
@@ -40,6 +53,13 @@ export type GrantableService = {
   read_only_reason: string | null;
   /** Whether a grant hands the agent the owner's own token: on or off, at the connection's level. */
   pass_through: boolean;
+  /**
+   * Whether a pass-through grant still names Read or Write: the service lists
+   * its tools by level, and a Read grant is offered only the reading ones.
+   */
+  grant_levels: boolean;
+  /** Whether those levels follow the vendor's own labels on its tools, not lists in Switch. */
+  levels_from_vendor: boolean;
   /** The longest a token handed out lives, in seconds; null when the catalog does not say. */
   token_lifetime: number | null;
   /** Its key form, for a service connected with a key; else null. Only its presence is read. */
@@ -55,3 +75,14 @@ export type GrantGitHub =
       status: 'connected';
       installations: { id: number; repositories: { id: number; name: string }[] }[];
     };
+
+/**
+ * What each level of a service offers, where the vendor's own tool labels
+ * decide (`levels_from_vendor`): the tools it marks read-only, the rest, and
+ * those no grant is offered. Read from the vendor when asked.
+ */
+export type ToolLevels = {
+  read: string[];
+  write: string[];
+  never: string[];
+};

@@ -17,10 +17,14 @@ import { failureReason } from "../../telemetry/failure";
 import { reportDone, reportFailed, useOnboardingPage } from "../../telemetry/onboarding";
 
 /** "Join Acme in Acme Inc as Member": what the person is about to join,
- * before they accept. */
+ * before they accept. An organization invite link joins the organization,
+ * so it names that alone: "Join Acme Inc as Member". */
 export function joinSentence(preview: InvitationPreview): string {
   const role = workspaceRoleLabel(preview.role);
-  return preview.organization_name === null
+  if (preview.joins_organization && preview.organization_name !== null)
+    return `Join ${preview.organization_name} as ${role}`;
+  // An organization named as its workspace is said once.
+  return preview.organization_name === null || preview.organization_name === preview.workspace_name
     ? `Join ${preview.workspace_name} as ${role}`
     : `Join ${preview.workspace_name} in ${preview.organization_name} as ${role}`;
 }
@@ -29,7 +33,7 @@ export function joinSentence(preview: InvitationPreview): string {
  * token and says what it is to before they accept, and refuses one that
  * would not work, so they never accept blind. */
 export default function AcceptInvitePage({ token }: { token: string }) {
-  const { refresh } = useAuth();
+  const { refresh, session } = useAuth();
   const [preview, setPreview] = useState<InvitationPreview | null>(null);
   const [error, setError] = useState<string | null>(null);
   // The invitation is to the account's address, which it hasn't confirmed.
@@ -99,7 +103,10 @@ export default function AcceptInvitePage({ token }: { token: string }) {
     preview === null ? "You've been invited to a Switch workspace." : `${joinSentence(preview)}?`;
 
   return (
-    <CenteredCard title="Join a workspace" subtitle={subtitle}>
+    <CenteredCard
+      title={preview?.joins_organization ? "Join an organization" : "Join a workspace"}
+      subtitle={subtitle}
+    >
       {alreadyIn !== null ? (
         <div className="flex flex-col gap-3">
           <Alert variant="info">{alreadyIn}</Alert>
@@ -108,12 +115,22 @@ export default function AcceptInvitePage({ token }: { token: string }) {
       ) : error ? (
         <div className="flex flex-col gap-3">
           {unconfirmed ? (
-            <ConfirmEmailNotice message={error} />
+            // Refused only for an invitation addressed to this account's own
+            // address, so naming it says nothing new.
+            <ConfirmEmailNotice
+              message={
+                session?.user
+                  ? `To accept this invitation, confirm that ${session.user.email} is yours.`
+                  : error
+              }
+              inviteToken={token}
+            />
           ) : (
             <Alert variant="destructive">{error}</Alert>
           )}
+          {/* The invitation stays good: following its link again comes back here. */}
           <Button variant="outline" onClick={decline}>
-            Continue
+            {unconfirmed ? "Not now" : "Continue"}
           </Button>
         </div>
       ) : preview === null ? (

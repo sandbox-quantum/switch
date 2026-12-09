@@ -1,4 +1,5 @@
 import { Alert, Box, Button, CircularProgress } from "@mui/material";
+import { signInErrorMessage } from "@switch-console/chat-ui/model/sign-in-options";
 import { useState } from "react";
 import {
   Navigate,
@@ -19,10 +20,11 @@ import {
 } from "./data/sessionState";
 import { DevRoleCorner } from "./layout/DevRoleSlot";
 import PageShell from "./layout/PageShell";
+import { OpenConsoleLink } from "./routes/OpenConsoleLink";
 import { renderRoutes } from "./routes/renderRoutes";
 import { NotFoundPage } from "./routes/StatusPages";
 import BrowserHandoffPage from "./pages/auth/BrowserHandoffPage";
-import LoginPage, { signInErrorMessage } from "./pages/auth/LoginPage";
+import LoginPage from "./pages/auth/LoginPage";
 import AcceptInvitePage from "./pages/onboarding/AcceptInvitePage";
 import ConfirmEmailCapture from "./pages/onboarding/ConfirmEmailCapture";
 import ConfirmEmailPage from "./pages/onboarding/ConfirmEmailPage";
@@ -162,6 +164,8 @@ export function AppRoutes() {
       <Routes>
         <Route element={<PageShell />}>
           {renderRoutes()}
+          {/* A link to a Switch Console page, sent here from a chat app. */}
+          <Route path="/open/*" element={<OpenConsoleLink />} />
           <Route path="*" element={<NotFoundPage />} />
         </Route>
         <Route path="/invite" element={<InviteCapture />} />

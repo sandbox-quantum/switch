@@ -65,6 +65,8 @@ export function BuddyFace({ size, expression }: { size: number; expression: Expr
       viewBox={`${-inset} ${-inset} ${73 + 2 * inset} ${73 + 2 * inset}`}
       aria-hidden
       className="block"
+      // Inline, so a button or menu item sizing the icons in it leaves the face its size.
+      style={{ width: size, height: size }}
     >
       <defs>
         <BuddyGradient id={gradient} />

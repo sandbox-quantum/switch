@@ -1,8 +1,8 @@
-"""What Switch sends a chat account while it is being linked: who is asking,
-and how to take a confirmed link back.
+"""What Switch sends a chat account while it is being linked, and how to take
+a confirmed link back.
 
-On a local server the first user's address is one the server made up
-(`admin@switch.local`), and showing it tells the person nothing. And a link
+The prompt names nobody: the account may not be the requester's, and a
+stranger must not learn their name or email. A link
 confirmed by tapping a number ran no command, so "run `unlink-account`" with
 no `/` or `!` was not something anyone could follow, least of all in the
 read-only conversation the prompt arrived in."""
@@ -13,7 +13,7 @@ import pytest
 
 from switch_core.bridges.collaboration.adapter import PlatformAdapter
 from switch_core.bridges.collaboration.discord.adapter import DiscordAdapter
-from switch_core.bridges.collaboration.link_prompts import compose_prompt, shown_email
+from switch_core.bridges.collaboration.link_prompts import compose_prompt
 from switch_core.bridges.collaboration.mattermost.adapter import MattermostAdapter
 from switch_core.bridges.collaboration.slack.adapter import SlackAdapter
 from switch_core.bridges.collaboration.teams.adapter import TeamsAdapter
@@ -23,36 +23,35 @@ from switch_core.chat_account_links import linked_notice, unlink_the_way_you_ran
 NAME = "Mohammad Karzand"
 
 
-def _prompt_text(email: str) -> str:
-    return compose_prompt(
-        requester_name=NAME,
-        requester_email=email,
-        platform="Slack",
-        choices=[12, 42, 77],
-        token="t",
-        escape=lambda text: text,
-    ).text
+class TestThePromptKeepsWhoIsAskingPrivate:
+    """The account may belong to someone else, so the prompt carries nothing
+    about the Switch user who started the link."""
 
+    def test_says_only_that_someone_is_linking_and_how_to_answer(self) -> None:
+        text = compose_prompt(
+            platform="Slack",
+            choices=[12, 42, 77],
+            token="t",
+            way_back=None,
+        ).text
 
-class TestThePromptNamesWhoIsAsking:
-    @pytest.mark.parametrize(
-        "email", ["admin@switch.local", "someone@mac.local", "ADMIN@SWITCH.LOCAL", ""]
-    )
-    def test_without_an_address_a_local_server_made_up(self, email: str) -> None:
-        text = _prompt_text(email)
-
-        assert text.startswith(f"**{NAME}** is linking this Slack account")
-        assert ".local" not in text.lower()
-        assert "()" not in text
-
-    def test_with_a_real_address(self) -> None:
-        assert _prompt_text("mo@example.com").startswith(
-            f"**{NAME}** (mo@example.com) is linking this Slack account"
+        assert text == (
+            "Someone is linking this Slack account to a Switch account.\n\n"
+            "If that's you, tap the number Switch is showing you to finish. If "
+            "you didn't start this, tap **Not me** and nothing is linked."
         )
 
-    def test_only_a_local_domain_is_left_out(self) -> None:
-        assert shown_email("ops@local.example.com") == "ops@local.example.com"
-        assert shown_email("ops@example.local") is None
+    def test_ends_with_the_way_back(self) -> None:
+        text = compose_prompt(
+            platform="Slack",
+            choices=[12, 42, 77],
+            token="t",
+            way_back="Back to Switch: https://switch.example/settings/messaging-apps",
+        ).text
+
+        assert text.endswith(
+            "Back to Switch: https://switch.example/settings/messaging-apps"
+        )
 
 
 class TestTheConfirmationSaysHowToUnlink:

@@ -2294,6 +2294,7 @@ class MattermostAdapter(PlatformAdapter):
             responder=responder,
             unavailable_reason=content.unavailable_reason,
             control_label_limit=MAX_BUTTON_LABEL if controls else None,
+            tick_menu=False,
         )
         return replace(drawn, text=f"{lead}{drawn.text}{tail}")
 

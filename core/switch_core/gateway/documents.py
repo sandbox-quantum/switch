@@ -9,11 +9,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from switch_core import room_admins, room_policy
 from switch_core.authz import Principal, can, can_manage, owns
 from switch_core.bridges.resource.service import ResourceService
-from switch_core.db.models import Document, Room, User
+from switch_core.db.models import Document, Room, User, require_tenant_id
 from switch_core.db.stores.agent_store import AgentStore
 from switch_core.db.stores.room_store import RoomStore
 from switch_core.db.stores.user_store import UserStore
 from switch_core.gateway.auth import (
+    caller_principal,
     ensure_room_action,
     get_current_user,
     get_tenant_is_admin,
@@ -46,7 +47,8 @@ def _to_detail(
     doc: Document,
     reader: Principal,
     *,
-    owner_name: str | None = None,
+    owner_name: str | None,
+    owner_in_workspace: bool,
     attached_rooms_count: int = 0,
     hidden_rooms_count: int,
     packages: list[str] | None = None,
@@ -56,6 +58,7 @@ def _to_detail(
         id=doc.id,
         owner_id=doc.owner_id,
         owner_name=owner_name,
+        owner_in_workspace=owner_in_workspace,
         read_visibility=doc.read_visibility,
         write_visibility=doc.write_visibility,
         name=doc.name,
@@ -82,7 +85,8 @@ def _to_summary(
     reader: Principal,
     *,
     readable: bool,
-    owner_name: str | None = None,
+    owner_name: str | None,
+    owner_in_workspace: bool,
     attached_rooms_count: int = 0,
     hidden_rooms_count: int,
     packages: list[str] | None = None,
@@ -92,6 +96,7 @@ def _to_summary(
         id=doc.id,
         owner_id=doc.owner_id,
         owner_name=owner_name,
+        owner_in_workspace=owner_in_workspace,
         read_visibility=doc.read_visibility,
         write_visibility=doc.write_visibility,
         name=doc.name,
@@ -163,11 +168,8 @@ async def _enrich_summaries(
         session, [d.id for d in docs]
     )
     owner_ids = {d.owner_id for d in docs if d.owner_id is not None}
-    owners: dict[str, str] = {}
-    for oid in owner_ids:
-        u = await user_store.get(session, oid)
-        if u is not None:
-            owners[oid] = u.name
+    owners = await user_store.names_by_id(session, owner_ids)
+    staying = await user_store.on_roster(session, require_tenant_id(), owner_ids)
     agent_ids = {d.created_by_agent_id for d in docs if d.created_by_agent_id}
     agent_names: dict[str, str] = {}
     for aid in agent_ids:
@@ -180,6 +182,7 @@ async def _enrich_summaries(
             reader,
             readable=readable(d),
             owner_name=owners.get(d.owner_id) if d.owner_id else None,
+            owner_in_workspace=d.owner_id in staying,
             attached_rooms_count=counts[d.id].attached,
             hidden_rooms_count=counts[d.id].hidden,
             packages=pkg_map.get(d.id, []),
@@ -206,6 +209,11 @@ async def _enrich_detail(
     )
     pkg_map = await resource_service.get_packages_for_documents(session, [doc.id])
     owner = await user_store.get(session, doc.owner_id) if doc.owner_id else None
+    staying = (
+        await user_store.on_roster(session, require_tenant_id(), [doc.owner_id])
+        if doc.owner_id
+        else set()
+    )
     agent = (
         await agent_store.get(session, doc.created_by_agent_id)
         if doc.created_by_agent_id
@@ -215,6 +223,7 @@ async def _enrich_detail(
         doc,
         reader,
         owner_name=owner.name if owner else None,
+        owner_in_workspace=doc.owner_id in staying,
         attached_rooms_count=counts[doc.id].attached,
         hidden_rooms_count=counts[doc.id].hidden,
         packages=pkg_map.get(doc.id, []),
@@ -232,9 +241,9 @@ async def list_documents(
     is_admin: Annotated[bool, Depends(get_tenant_is_admin)],
 ) -> list[DocumentSummary]:
     docs = await resource_service.list_documents_shown_to(
-        session, user.id, is_admin=is_admin
+        session, caller_principal(user, is_admin)
     )
-    reader = Principal(user.id, is_admin)
+    reader = caller_principal(user, is_admin)
     return await _enrich_summaries(
         session,
         docs,
@@ -276,7 +285,7 @@ async def create_document(
         resource_service,
         user_store,
         agent_store,
-        Principal(user.id, is_admin),
+        caller_principal(user, is_admin),
     )
 
 
@@ -292,7 +301,7 @@ async def get_document(
 ) -> DocumentDetail:
     try:
         doc = await resource_service.open_document(
-            session, document_id, user.id, is_admin=is_admin
+            session, document_id, caller_principal(user, is_admin)
         )
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e)) from e
@@ -304,7 +313,7 @@ async def get_document(
         resource_service,
         user_store,
         agent_store,
-        Principal(user.id, is_admin),
+        caller_principal(user, is_admin),
     )
 
 
@@ -312,15 +321,14 @@ async def _refuse_room_document(
     session: AsyncSession,
     resource_service: ResourceService,
     document_id: str,
-    user_id: str,
-    is_admin: bool,
+    principal: Principal,
 ) -> None:
     """Raise 409 for a room's own document, which is changed and removed in
     its room, not here; first refusing whoever may not read it, as the change
     itself would, so the refusal names nothing they couldn't see."""
     try:
         doc = await resource_service.get_document_for_user(
-            session, document_id, user_id, is_admin=is_admin
+            session, document_id, principal
         )
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e)) from e
@@ -345,14 +353,13 @@ async def patch_document(
     is_admin: Annotated[bool, Depends(get_tenant_is_admin)],
 ) -> DocumentDetail:
     await _refuse_room_document(
-        session, resource_service, document_id, user.id, is_admin
+        session, resource_service, document_id, caller_principal(user, is_admin)
     )
     try:
         doc = await resource_service.update_document(
             session,
             document_id,
-            user_id=user.id,
-            is_admin=is_admin,
+            principal=caller_principal(user, is_admin),
             name=req.name,
             description=req.description,
             instructions=req.instructions,
@@ -371,7 +378,7 @@ async def patch_document(
         resource_service,
         user_store,
         agent_store,
-        Principal(user.id, is_admin),
+        caller_principal(user, is_admin),
     )
 
 
@@ -384,7 +391,7 @@ async def delete_document(
     is_admin: Annotated[bool, Depends(get_tenant_is_admin)],
 ) -> DocumentDeleteResponse:
     await _refuse_room_document(
-        session, resource_service, document_id, user.id, is_admin
+        session, resource_service, document_id, caller_principal(user, is_admin)
     )
     affected_packages = await resource_service.list_packages_for_document(
         session, document_id
@@ -393,8 +400,7 @@ async def delete_document(
         detached = await resource_service.delete_document(
             session,
             document_id,
-            user_id=user.id,
-            is_admin=is_admin,
+            principal=caller_principal(user, is_admin),
         )
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e)) from e
@@ -419,20 +425,20 @@ async def list_rooms_for_document(
 ) -> list[ResourceRoom]:
     try:
         resource = await resource_service.open_document(
-            session, document_id, user.id, is_admin=is_admin
+            session, document_id, caller_principal(user, is_admin)
         )
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e)) from e
     except PermissionError as e:
         raise HTTPException(status_code=403, detail=str(e)) from e
     rooms = await resource_service.list_rooms_for_document(
-        session, document_id, reader_id=user.id, reader_is_admin=is_admin
+        session, document_id, reader=caller_principal(user, is_admin)
     )
     return await resource_rooms(
         session,
         room_store,
         rooms,
-        Principal(user.id, is_admin),
+        caller_principal(user, is_admin),
         resource_owner_id=resource.owner_id,
     )
 
@@ -452,7 +458,7 @@ async def list_room_documents(
         session, room_store, room_id, user, "read", is_admin
     )
     where = await room_admins.standing(session, room_store, room.id, user.id)
-    principal = Principal(user.id, is_admin)
+    principal = caller_principal(user, is_admin)
     docs = await resource_service.list_room_documents(session, room_id)
     # Attaching shares: whoever may read the room reads what is in it.
     summaries = await _enrich_summaries(
@@ -491,8 +497,7 @@ async def attach_document_to_room(
             session,
             room_id,
             document_id,
-            user_id=user.id,
-            is_admin=is_admin,
+            principal=caller_principal(user, is_admin),
         )
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e)) from e
@@ -500,7 +505,7 @@ async def attach_document_to_room(
         raise HTTPException(status_code=403, detail=str(e)) from e
     await session.commit()
     doc = await resource_service.get_document_for_user(
-        session, document_id, user.id, is_admin=is_admin
+        session, document_id, caller_principal(user, is_admin)
     )
     return await _enrich_detail(
         session,
@@ -508,7 +513,7 @@ async def attach_document_to_room(
         resource_service,
         user_store,
         agent_store,
-        Principal(user.id, is_admin),
+        caller_principal(user, is_admin),
     )
 
 
@@ -523,13 +528,13 @@ async def detach_document_from_room(
     is_admin: Annotated[bool, Depends(get_tenant_is_admin)],
 ) -> None:
     """For globally-owned docs: unlink from the room, which its owner and
-    admins may do, and the document's owner if they are in the room. For
+    room admins may do, and the document's owner if they are in the room. For
     room-scoped docs: hard-delete them entirely (since they live only in this
-    room), which their creator, the room's owner and admins may do."""
+    room), which their creator, the room's owner and room admins may do."""
     room = await require_room_access(
         session, room_store, room_id, user, "read", is_admin
     )
-    principal = Principal(user.id, is_admin)
+    principal = caller_principal(user, is_admin)
     scoped = await resource_service.get_room_scoped_document_or_none(
         session, room_id, document_id
     )
@@ -576,7 +581,7 @@ async def get_room_document(
         raise HTTPException(
             status_code=404, detail=f"Document {document_id} not in room {room_id}"
         )
-    principal = Principal(user.id, is_admin)
+    principal = caller_principal(user, is_admin)
     detail = await _enrich_detail(
         session, doc, resource_service, user_store, agent_store, principal
     )

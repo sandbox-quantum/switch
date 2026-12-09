@@ -53,6 +53,9 @@ class Identity:
     match_legacy: bool
     # The provider session the sign-in stands on (WorkOS AuthKit only).
     provider_session: ProviderSession | None
+    # The WorkOS organization the sign-in was for, the one an invitation was
+    # to or the person picked on AuthKit's page (WorkOS AuthKit only).
+    workos_organization_id: str | None
 
 
 def challenge_of(verifier: str) -> str:

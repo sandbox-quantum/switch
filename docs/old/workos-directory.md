@@ -199,8 +199,9 @@ The platform operator is refused too. An archived workspace can be restored
 only while the organization has no open workspace.
 
 An Org Admin administers the workspace without an admin membership. They may
-erase people, set when messages are deleted, and delete it. Other members do
-not stop a deletion while another workspace is open, because they are in that
+erase people, set when messages are deleted, and delete it. The Organization
+page does not report that the workspace has no admin. Other members do not
+stop a deletion while another workspace is open, because they are in that
 one too. The last open workspace cannot be deleted. An organization linked
 with several workspaces is brought down to one by deleting the others.
 Nothing deletes a workspace automatically.
@@ -368,24 +369,53 @@ Accepting signs the person in. Switch brings in their membership at sign-in,
 as for anyone the organization has in WorkOS, and they join each of its open
 workspaces as every member does.
 
-Invitations to one of a workspace's own links, which Switch sends itself,
-still can't add someone new to a linked organization: accepting one is
-refused with "Accept the email invitation to this organization first."
+A workspace's own invitations and links, which Switch makes itself, still
+can't add someone new to a linked organization: accepting one is refused,
+including a link made before the organization was linked.
+
+### Invite links
+
+An Org Admin can also make an **organization invite link**: one link, good
+for several people, that adds whoever opens it to the organization as a
+Member. `POST /organizations/current/invitation-links` with
+`expires_in_hours` (at most 30 days), `uses_remaining` (at most 50) and,
+optionally, `allowed_domains`, the email domains it is good for (never a
+public provider's) answers with its token, once. `GET` lists them and
+`DELETE …/{id}` revokes one. Before making one, Switch asks WorkOS, with
+its API key, whether the maker is still the organization's `org_admin`.
+
+The link is an invitation of the organization's one workspace, redeemed
+like any other at `/invite`. Redeeming it needs a confirmed email address,
+in one of the link's domains when it names any. Before the join commits,
+Switch reads with its API key whether the maker is still `org_admin` in
+WorkOS and which memberships of the organization the person holds, in any
+state, then creates a `viewer` membership for them with the API key. It
+refuses someone with an inactive membership, whom the organization removed,
+because WorkOS's create would quietly reactivate it. It refuses someone with
+a pending one, who has an invitation to accept instead. Refused, or with
+WorkOS out of reach, nothing is joined and no use is spent. Every
+`org_admin` of the organization is e-mailed about each join, and the
+organization's audit log records the link being made, revoked and used
+(`organization.invite_link_created`, `…_revoked`,
+`organization.member_joined_by_link`). A link is revoked with everything
+else its maker made when they stop administering the workspace.
 
 In the dashboard, Organization settings › Users invites through the
 organization's account settings wherever they take changes: Invite users
 opens the same email dialog as a workspace's, asking for one or more email
 addresses and a role (Viewer or Org Admin; Org Admin warns that the person
-also becomes Org Admin in Switch Trust, with billing permissions), with no
-shareable link, as an invitation there is for one address. The invitations
+also becomes Org Admin in Switch Trust, with billing permissions). The invitations
 are listed below the users, pending ones and those that expired in the last
 30 days (the rest under "Show ended"): a pending one can be resent or
 revoked, and an expired one is resent as a new invitation to the same
 address and role. What the service refuses is shown in its words. An admin
 whose sign-in to the organization has to be done again is sent to do it,
 and the invitations still to send, the resend or the revoke are made on
-coming back, as a member change is. An organization whose members are
-Switch's own keeps its workspace invite links.
+coming back, as a member change is. The dialog's "Get a shareable link"
+makes an organization invite link (above) for Members, and the links are
+listed under the invitations, with how many uses each has left and a
+Revoke action. An organization whose members are Switch's own keeps its
+workspace invite links.
 
 ## Creating an organization
 
@@ -521,12 +551,49 @@ platform operator, on a linked organization with no admin, is told the admin
 has to be made in WorkOS. The workspace pages and the organization's Users
 page offer no workspace changes (see Workspaces).
 
-The service does not let a person remove themselves, so Switch does not
-offer it on a linked organization. Switch refuses
-`DELETE /organizations/current/members/{id}` with the caller's own id with
-409 and does not ask the service. Another
-Org Admin can remove them. Leaving (`POST /organizations/{id}/leave`) is
-refused for every member of a linked organization, Org Admins included.
+## Leaving a linked organization
+
+Anyone in a linked organization can leave it themselves, whatever their
+role: from Account in the dashboard, from Settings → Account in Switch
+Console, and, for an Org Admin, from their own row on the organization's
+Users page. The members service does not let a person remove themselves, so
+leaving does not go through it. Switch deletes the person's WorkOS
+memberships of the organization itself, with `WORKOS_API_KEY`, in every
+status (active, inactive and pending), as deleting an account does. It
+deletes them rather than deactivating them, so an invitation or invite link
+can bring the person back, and neither a sign-in nor the daily check adds
+them back meanwhile. One WorkOS membership serves every product that shares
+the environment, so leaving here also takes them out of the organization in
+Switch Trust, and the dialog says so.
+
+`GET /organizations/{id}/leave` says what leaving would do, changing
+nothing: the workspaces they leave, who receives what they own in each, what
+they own there, and why leaving would be refused, if it would.
+`POST /organizations/{id}/leave` leaves. While they own agents in its
+workspaces, it is refused with what they own listed until they ask again
+with `delete_owned`, which deletes their agents, devices and Switch Cloud
+machines there first. It is refused, with nothing changed, for:
+
+- the last Org Admin, counted both in Switch and in WorkOS as it stands,
+  since Switch's copy can lag WorkOS;
+- the last admin of a workspace that other people are in.
+
+WorkOS is asked before anything changes in Switch. If WorkOS refuses or
+can't be reached, nothing else changes; what was already deleted at their
+request stays deleted, and they can try again. Once WorkOS has removed them,
+Switch takes them out of every workspace of the organization as an Org
+Admin's removal does: their keys and service connections go, what they own
+passes to the workspace's other admin or, where it has none (as in a linked
+organization's workspace, whose Org Admins hold no admin membership), to the
+organization's longest-standing other Org Admin. The organization's audit
+log records that they left, its Org Admins are e-mailed when an Org Admin
+leaves, and the session moves to a workspace of another organization, or to
+none. If Switch fails after WorkOS removed them, the answer says so, and the
+mirror finishes the removal.
+
+`DELETE /organizations/current/members/{id}` with the caller's own id is
+the same leave. Removing anyone else still goes through the members service
+with the admin's own token.
 
 ## Not done yet
 

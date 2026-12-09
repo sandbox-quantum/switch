@@ -1,7 +1,10 @@
-"""Removing a member hands what they own in the workspace to an heir
-(`organization_access.remove_membership`), so nothing there is left owned by
-someone who can no longer reach it: the admin removing them, or, for a
-removal from outside the workspace, its longest-standing other admin."""
+"""Removing a member hands what they own in the workspace that the workspace
+can see to an heir (`organization_access.remove_membership`), so nothing
+there is left owned by someone who can no longer reach it: the admin removing
+them, or, for a removal from outside the workspace, its longest-standing other
+admin. What they kept private is not handed to an admin: a private room nobody
+else is in, and a private library item, stay theirs (`test_admin_privacy`
+covers a private room passing to someone in it)."""
 
 from __future__ import annotations
 
@@ -47,14 +50,19 @@ def _library_document(owner_id: str, room_id: str | None = None) -> Document:
     )
 
 
-def _room(owner_id: str, metadata: dict[str, str] | None = None) -> Room:
+def _room(
+    owner_id: str,
+    metadata: dict[str, str] | None = None,
+    *,
+    read_visibility: str = "private",
+) -> Room:
     return Room(
         transport_room_id=f"!{uuid.uuid4().hex}:test",
         name=f"room-{uuid.uuid4().hex[:6]}",
         description="",
         owner_id=owner_id,
         created_by=owner_id,
-        read_visibility="private",
+        read_visibility=read_visibility,
         metadata_=metadata,
     )
 
@@ -75,12 +83,20 @@ async def test_the_admin_removing_a_member_takes_over_what_they_own(
             name="kit",
             description="",
             instructions="",
+            read_visibility="public",
+            write_visibility="private",
+        )
+        private_package = Package(
+            owner_id=member_id,
+            name="own-kit",
+            description="",
+            instructions="",
             read_visibility="private",
             write_visibility="private",
         )
         reference = Reference(
             owner_id=member_id,
-            read_visibility="private",
+            read_visibility="public",
             write_visibility="private",
             type="url",
             name="link",
@@ -88,7 +104,18 @@ async def test_the_admin_removing_a_member_takes_over_what_they_own(
             instructions="",
             value={"url": "https://example.test"},
         )
-        room = _room(member_id)
+        private_reference = Reference(
+            owner_id=member_id,
+            read_visibility="private",
+            write_visibility="private",
+            type="url",
+            name="own-link",
+            description="",
+            instructions="",
+            value={"url": "https://example.test"},
+        )
+        room = _room(member_id, read_visibility="public")
+        private_room = _room(member_id)
         chat = _room(member_id, {"chat_operation_id": "op"})
         library = _library_document(member_id)
         template = Template(
@@ -119,9 +146,12 @@ async def test_the_admin_removing_a_member_takes_over_what_they_own(
         session.add_all(
             [
                 package,
+                private_package,
                 reference,
+                private_reference,
                 reference_type,
                 room,
+                private_room,
                 chat,
                 library,
                 template,
@@ -141,7 +171,16 @@ async def test_the_admin_removing_a_member_takes_over_what_they_own(
             Document: library.id,
             Template: template.id,
         }
-        kept = {Room: chat.id, Document: in_chat.id, Template: clashing.id}
+        kept = {
+            Room: chat.id,
+            Document: in_chat.id,
+            Template: clashing.id,
+        }
+        kept_private = {
+            Room: private_room.id,
+            Package: private_package.id,
+            Reference: private_reference.id,
+        }
         kept_elsewhere = clashing_elsewhere.id
     # Template names are unique per owner across workspaces, and the removal's
     # session can't see this one in another workspace.
@@ -187,7 +226,7 @@ async def test_the_admin_removing_a_member_takes_over_what_they_own(
                 select(model.owner_id).where(model.id == row_id)
             )
             assert owner == admin_id, model.__name__
-        for model, row_id in kept.items():
+        for model, row_id in (*kept.items(), *kept_private.items()):
             owner = await session.scalar(
                 select(model.owner_id).where(model.id == row_id)
             )
@@ -298,7 +337,7 @@ async def test_an_admin_leaving_is_told_who_takes_over_before_and_after(
         session_factory, name="leaving", tenant_id=TENANT_A, role="admin"
     )
     async with tenant_session(session_factory, TENANT_A) as session:
-        session.add(_room(leaving))
+        session.add(_room(leaving, read_visibility="public"))
         await session.commit()
 
     token = _token(leaving, "leaving@example.invalid", TENANT_A)

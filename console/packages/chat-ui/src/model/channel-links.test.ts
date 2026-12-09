@@ -150,6 +150,13 @@ describe('webPageChannelLinks', () => {
     });
   });
 
+  it('opens a Discord direct message in the app, with the web page beside it', () => {
+    expect(webPageChannelLinks('https://discord.com/channels/@me/111/222')).toEqual({
+      primary: 'discord://-/channels/@me/111/222',
+      browser: 'https://discord.com/channels/@me/111/222',
+    });
+  });
+
   it("offers Slack's web client beside the app link", () => {
     expect(webPageChannelLinks('slack://channel?team=T1&id=C2')).toEqual({
       primary: 'slack://channel?team=T1&id=C2',
@@ -169,6 +176,19 @@ describe('webPageChannelLinks', () => {
       primary: 'https://matrix.to/#/!room:example.com',
       browser: null,
     });
+  });
+
+  it('opens Teams through its own web link, which picks the app or Teams on the web', () => {
+    // `msteams:` with no Teams app installed does nothing a page can see.
+    const link =
+      'https://teams.microsoft.com/l/channel/19%3Aabc%40thread.tacv2/channel?groupId=G1&tenantId=T1';
+    expect(webPageChannelLinks(link)).toEqual({ primary: link, browser: null });
+  });
+
+  it('opens a Teams chat link as it is too', () => {
+    const link =
+      'https://teams.microsoft.com/l/chat/19%3Agrp%40thread.v2/conversations?tenantId=T1';
+    expect(webPageChannelLinks(link)).toEqual({ primary: link, browser: null });
   });
 
   it('offers no web page when the app link has none', () => {

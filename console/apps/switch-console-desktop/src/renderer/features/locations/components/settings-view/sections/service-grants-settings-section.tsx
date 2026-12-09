@@ -147,7 +147,7 @@ export function ServiceGrantsRow({
   // GitHub connected with a pasted token is on or off, among the others.
   const githubService = services.data?.find((service) => service.slug === 'github');
   const githubApp = githubService === undefined || githubThroughApp(githubService);
-  // Services whose agents use the owner's own token: on or off, nothing to choose.
+  // Services whose agents use the owner's own token: on or off, at a level where it lists its tools.
   const onOff = (services.data ?? []).filter((service) => service.enabled && service.pass_through);
   const onOffSlugs = new Set(onOff.map((service) => service.slug));
   return (
@@ -217,8 +217,11 @@ export function ServiceGrantsRow({
           grant={current.grants.find((grant) => grant.service === service.slug) ?? null}
           agentName={agentName}
           busy={change.isPending}
-          onTurnOn={() => set(service.slug, null, {})}
+          onTurnOn={(access) => set(service.slug, access, {})}
           onTurnOff={() => remove(service.slug)}
+          readToolLevels={() =>
+            rpc.workspaces.getToolLevels({ workspaceId, service: service.slug })
+          }
         />
       ))}
 
@@ -257,7 +260,7 @@ export function GitHubGrantForm({
   onSave,
 }: {
   github: { data: GitHubConnection | undefined; isError: boolean; error: unknown };
-  current: ServiceGrant | null;
+  current: Pick<ServiceGrant, 'access' | 'resources'> | null;
   /** Why the server's App lets agents read only; null where pushing can be granted. */
   readOnlyReason: string | null;
   agentName: string;
@@ -307,6 +310,7 @@ export function GitHubGrantForm({
           github={reach}
           value={choice}
           readOnlyReason={readOnlyReason}
+          label={`Repositories ${agentName} can use`}
           onChange={setChoice}
         />
       )}

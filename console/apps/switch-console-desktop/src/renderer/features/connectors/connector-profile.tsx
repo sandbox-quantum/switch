@@ -2,16 +2,20 @@ import {
   ConnectorGeneral,
   ConnectorNotice,
   ConnectorProfileHeader,
+  Fact,
 } from '@switch-console/chat-ui/components/connector-profile';
 import { FIX_LABEL } from '@switch-console/chat-ui/contracts/connectors';
+import { Alert, AlertDescription, AlertTitle } from '@switch-console/chat-ui/primitives/alert';
 import { Button } from '@switch-console/chat-ui/primitives/button';
 import { Spinner } from '@switch-console/chat-ui/primitives/spinner';
+import { CirclePause, ExternalLink, TriangleAlert } from 'lucide-react';
 import { useState } from 'react';
 import { ConnectionIcon } from '@renderer/features/switch-servers/connection-icon';
 import { failureText } from '@renderer/lib/errors/describe-failure';
 import { rpc } from '@renderer/lib/ipc';
 import { useNavigate } from '@renderer/lib/layout/navigation-provider';
 import { useShowModal } from '@renderer/lib/modal/modal-provider';
+import { openExternalUrl } from '@renderer/lib/open-external';
 import {
   type ConnectionCatalogEntry,
   githubThroughApp,
@@ -28,9 +32,10 @@ import {
   tokenLifetimeLabel,
   workspaceOffNotice,
 } from './connectors-catalog';
-import { useReloadConnectors } from './connectors-queries';
-import { GitHubAccessSection } from './github-access-section';
+import { useConnectionAgents, useReloadConnectors } from './connectors-queries';
+import { GitHubReach } from './github-access-section';
 import { offersAddAgent } from './grant-agents';
+import { replacedAppNotice } from './grant-trouble';
 import { useConnectService } from './use-connect-service';
 
 const ACTION_LABEL = {
@@ -86,6 +91,24 @@ export function ConnectorProfile({
   const connectedAs = connectedAsLine(connection);
   const pasted = pastedConnection(connection);
   const action = profileConnectAction(connection);
+  const github = connection.slug === 'github';
+  const agents = useConnectionAgents(workspaceId, connection.slug);
+  const granted = agents.data?.filter((agent) => agent.granted) ?? [];
+  const replaced = replacedAppNotice(connection, granted.length);
+  // GitHub, working, may move between its App and a pasted token in place:
+  // its agents' App grants are kept either way, giving no access while it is
+  // on a token. Every other service's grants go with such a switch, so it is
+  // not offered there.
+  const switchesWay =
+    github &&
+    connection.status === 'connected' &&
+    connection.connectable &&
+    connection.paste.some((offered) => offered.method === 'token');
+  const onToken = github && connection.method === 'token';
+  const paused =
+    onToken &&
+    connection.status === 'connected' &&
+    granted.some((agent) => agent.grant?.reach !== null && agent.grant?.reach !== undefined);
 
   const enable = async () => {
     setEnabling(true);
@@ -139,6 +162,16 @@ export function ConnectorProfile({
                 {action === 'connect' ? `Connect ${connection.name}` : ACTION_LABEL[action]}
               </Button>
             )}
+            {switchesWay && !onToken && (
+              <Button variant="ghost" onClick={() => connect(connection, 'paste_again', () => {})}>
+                Use a token instead
+              </Button>
+            )}
+            {switchesWay && onToken && connection.sign_in_unavailable_reason === null && (
+              <Button variant="ghost" onClick={() => connect(connection, 'reconnect', () => {})}>
+                Sign in with the GitHub App instead
+              </Button>
+            )}
             {hasConnection && (
               <Button variant="outline" onClick={() => showDisconnect({ workspaceId, connection })}>
                 Disconnect
@@ -159,6 +192,28 @@ export function ConnectorProfile({
         )}
       </ConnectorProfileHeader>
 
+      {replaced && (
+        <Alert
+          className="border-border *:[svg]:text-foreground-warning"
+          data-testid="replaced-app-notice"
+        >
+          <TriangleAlert aria-hidden />
+          <AlertTitle>{replaced.title}</AlertTitle>
+          <AlertDescription>{replaced.description}</AlertDescription>
+        </Alert>
+      )}
+      {paused && (
+        <Alert
+          className="border-border *:[svg]:text-foreground-muted"
+          data-testid="grants-paused-notice"
+        >
+          <CirclePause aria-hidden />
+          <AlertTitle>Repository grants are paused while GitHub is on a token</AlertTitle>
+          <AlertDescription>
+            Sign in with the GitHub App to resume them. Nothing needs granting again.
+          </AlertDescription>
+        </Alert>
+      )}
       {offNotice && (
         <ConnectorNotice
           action={
@@ -183,17 +238,24 @@ export function ConnectorProfile({
 
       <ConnectorGeneral
         category={connection.category}
-        facts={[
-          { label: 'Sign-in', value: signInLabel(connection) },
-          { label: 'Agent access lasts', value: tokenLifetimeLabel(connection) },
-        ]}
+        facts={
+          connection.unavailable_code === 'key_never_expires'
+            ? []
+            : [
+                { label: 'Sign-in', value: signInLabel(connection) },
+                { label: 'Agent access lasts', value: tokenLifetimeLabel(connection) },
+              ]
+        }
         note={connection.agent_access_note}
-        more={null}
+        more={
+          <>
+            <MoreAbout connection={connection} />
+            {githubThroughApp(connection) && state.kind === 'connected' && (
+              <GitHubReach serverId={serverId} workspaceId={workspaceId} />
+            )}
+          </>
+        }
       />
-
-      {githubThroughApp(connection) && state.kind === 'connected' && (
-        <GitHubAccessSection serverId={serverId} workspaceId={workspaceId} />
-      )}
 
       <ConnectorAgentsSection
         serverId={serverId}
@@ -204,6 +266,41 @@ export function ConnectorProfile({
         onAddingChange={setAdding}
         notice={notice}
       />
+    </div>
+  );
+}
+
+/** A vendor's own page, opened in the browser. */
+function OutLink({ href, label }: { href: string; label: string }) {
+  return (
+    <button
+      type="button"
+      className="inline-flex items-center gap-1 text-foreground underline underline-offset-2"
+      onClick={() => void openExternalUrl(href, `Could not open ${label.toLowerCase()}`)}
+    >
+      {label}
+      <ExternalLink className="size-3.5" />
+    </button>
+  );
+}
+
+/** Who makes it and its own pages, under its facts. */
+function MoreAbout({ connection }: { connection: ConnectionCatalogEntry }) {
+  if (!connection.publisher && !connection.links) return null;
+  return (
+    <div className="grid grid-cols-3 gap-6 border-t border-border pt-4">
+      {connection.publisher && <Fact label="Made by">{connection.publisher}</Fact>}
+      {connection.links && (
+        <div className="col-span-2">
+          <Fact label="More info">
+            <span className="flex flex-wrap gap-4">
+              <OutLink href={connection.links.documentation} label="Documentation" />
+              <OutLink href={connection.links.support} label="Support" />
+              <OutLink href={connection.links.privacy} label="Privacy policy" />
+            </span>
+          </Fact>
+        </div>
+      )}
     </div>
   );
 }

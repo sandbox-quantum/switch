@@ -5,13 +5,16 @@ import { useEffect, useState } from 'react';
 import { failureText } from '@renderer/lib/errors/describe-failure';
 import { rpc } from '@renderer/lib/ipc';
 import type { CloudMachine } from '@shared/core/cloud-agents/cloud-agents';
-import { type MachineAction, machinePresentation } from './cloud-machine-state';
+import {
+  firstSeenStarts,
+  gettingReadyNotice,
+  type MachineAction,
+  machinePresentation,
+} from './cloud-machine-state';
 import { CLOUD_MACHINES_KEY } from './use-cloud-agents';
 
 /** How long a box usually takes to come back, for the card's helper line. */
 const GETTING_READY_SECONDS = 30;
-/** Past this, the card says it's taking longer and offers Try again. */
-export const GETTING_READY_SLOW_MS = 2 * 60 * 1000;
 
 function gigabytes(bytes: number): string {
   return `${(bytes / 1024 ** 3).toFixed(1)} GB`;
@@ -25,35 +28,35 @@ export function CloudMachineCard({
   machine: CloudMachine;
   serverId: string;
 }) {
-  const shown = machinePresentation(machine, Date.now());
+  // Drawn again every few seconds while the box gets ready, so the wait moves on.
+  const [, setTick] = useState(0);
+  const now = Date.now();
+  const shown = machinePresentation(machine, now);
+  // From the box's own start time, so leaving the card and coming back keeps the wait.
+  const notice = gettingReadyNotice(machine, now, firstSeenStarts);
   const [pending, setPending] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   useEffect(() => setActionError(null), [machine.revision, machine.state]);
   const [confirmStop, setConfirmStop] = useState(false);
-  // When this card first saw the box getting ready, for the 2-minute nudge.
-  const [readySince, setReadySince] = useState<number | null>(null);
-  const [now, setNow] = useState(() => Date.now());
+  // The revision a Try again started the box over at, while it is still on it.
+  const [startedOver, setStartedOver] = useState<number | null>(null);
   useEffect(() => {
-    if (!shown.gettingReady) {
-      setReadySince(null);
-      return;
-    }
-    setReadySince((since) => since ?? Date.now());
-    const timer = setInterval(() => setNow(Date.now()), 5000);
+    if (!shown.gettingReady) return;
+    const timer = setInterval(() => setTick((tick) => tick + 1), 5000);
     return () => clearInterval(timer);
   }, [shown.gettingReady]);
-  const slow = readySince !== null && now - readySince >= GETTING_READY_SLOW_MS;
   const queryClient = useQueryClient();
   const run = async (action: MachineAction) => {
     setPending(true);
     setActionError(null);
     try {
-      await rpc.switchServers.cloudMachineLifecycle(
+      const updated = await rpc.switchServers.cloudMachineLifecycle(
         serverId,
         machine.machine_id,
         action,
         machine.revision
       );
+      if (action === 'retry') setStartedOver(updated.revision);
       await queryClient.invalidateQueries({ queryKey: [CLOUD_MACHINES_KEY] });
       setConfirmStop(false);
     } catch (error) {
@@ -72,26 +75,31 @@ export function CloudMachineCard({
         {machine.instance_type && ` · ${machine.instance_type}`} · {agentCount}{' '}
         {agentCount === 1 ? 'agent' : 'agents'}
       </div>
-      {shown.gettingReady && (
+      {notice && (
         <div role="status" className="mt-2 text-xs">
-          {slow ? (
+          {notice.kind === 'waiting_for_room' ? (
+            <p>
+              Waiting for room in Switch Cloud. Your box starts as soon as there is room. You can
+              carry on where you left off.
+            </p>
+          ) : notice.kind === 'slow' ? (
             <>
               <p>Still getting ready. This is taking longer than usual.</p>
-              <Button
-                variant="outline"
-                size="sm"
-                className="mt-1"
-                disabled={pending}
-                onClick={() => {
-                  setReadySince(Date.now());
-                  void run('start');
-                }}
-              >
-                Try again
-              </Button>
+              {notice.retry && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="mt-1"
+                  disabled={pending}
+                  onClick={() => void run('retry')}
+                >
+                  Try again
+                </Button>
+              )}
             </>
           ) : (
             <p>
+              {startedOver === machine.revision && 'Started your cloud box again. '}
               This takes about {GETTING_READY_SECONDS} seconds. You can carry on where you left off.
             </p>
           )}

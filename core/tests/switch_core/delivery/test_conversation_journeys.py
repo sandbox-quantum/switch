@@ -276,12 +276,10 @@ class Journey:
                 external_user_store=ExternalUserStore(),
                 live_connection_ids=lambda: set(),
             ),
-            _follow_the_conversation_enabled=True,
             _decision_availability=(
                 self.decisions.availability
                 if self.decisions is not None
                 else DecisionAvailability(
-                    enabled=False,
                     server=ServerDefault(
                         endpoint_url=None, api_key=None, endpoint_allowed=True
                     ),
@@ -315,9 +313,7 @@ def _seconds_ago(seconds: float) -> ColumnElement[datetime]:
     return func.now() - timedelta(seconds=seconds)
 
 
-ON = ConversationSettings(
-    enabled=True, window_seconds=300, default_routing=RoutingMode.FOLLOW_UPS
-)
+ON = ConversationSettings(window_seconds=300, default_routing=RoutingMode.FOLLOW_UPS)
 
 
 @pytest.fixture
@@ -424,8 +420,7 @@ class TestJourneys:
         assert await room.reached(from_alice) == {"helper"}
         refusals = await room.auto_replies("helper")
         assert not any(
-            "can't give me instructions" in body or "only take" in body
-            for body in refusals
+            "can't talk to me" in body or "only talk" in body for body in refusals
         )
 
     async def test_11_after_assign_agent_every_message_reaches_it(
@@ -480,9 +475,7 @@ class TestJourneys:
         )
         assert await room.reached(question) == set()
         # Assigning is a room setting, and bob is not the room's owner.
-        assert refused.startswith(
-            "Only the room's owner, a room admin or a workspace admin"
-        )
+        assert refused.startswith("Only the room's owner or a room admin")
         assert await room.reached(after) == set()
 
 
@@ -594,7 +587,7 @@ class TestRoutingModes:
         refused = await self.command_routing(room, "auto", at=0)
 
         assert refused.endswith("Nothing was changed.")
-        assert "Auto-route isn't switched on here" in refused
+        assert "Auto-route needs a decision service." in refused
 
 
 class TestWhyTheAgentWasGivenIt:
@@ -720,8 +713,7 @@ class TestAttachments:
         assert await room.reached(told) == set()
         refusals = await room.auto_replies("helper")
         assert not any(
-            "can't give me instructions" in body or "only take" in body
-            for body in refusals
+            "can't talk to me" in body or "only talk" in body for body in refusals
         )
 
     async def test_a_file_to_the_room_reaches_nobody(self, room: Journey) -> None:
@@ -895,26 +887,6 @@ class TestAttachments:
         assert await room.reached(told) == set()
 
 
-class TestWithTheFlagOff:
-    async def test_nothing_changes(self, world: World) -> None:
-        room = await Journey(
-            world,
-            ConversationSettings(
-                enabled=False,
-                window_seconds=300,
-                default_routing=RoutingMode.FOLLOW_UPS,
-            ),
-        ).start()
-        await room.say("alice", "@helper what does just migrate do?", at=0)
-        answer = await room.post("helper", "It applies migrations", at=10)
-
-        in_thread = await room.say("alice", "why?", at=20, thread=answer)
-        in_channel = await room.say("alice", "and just down?", at=30)
-
-        assert await room.reached(in_thread) == set()
-        assert await room.reached(in_channel) == set()
-
-
 class TestAgentsDoNotSetEachOtherOff:
     async def test_an_agent_reply_in_a_thread_reaches_no_other_agent(
         self, room: Journey
@@ -971,40 +943,6 @@ class TestReviewFixesThroughTheClients:
         told = await room.say("alice", "it's in PR 12", at=30)
 
         assert await room.reached(told) == set()
-
-
-class TestCommandsWhileTheFlagIsOff:
-    async def test_they_say_so_and_change_nothing(self, world: World) -> None:
-        room = await Journey(world, ON).start()
-        host = room._host(at=0)
-        host._follow_the_conversation_enabled = False
-        replies: list[str] = []
-
-        async def _reply_command(_room: str, body: str, **_kw: object) -> None:
-            replies.append(body)
-
-        host.reply_command = _reply_command
-        for command, args in (
-            ("assign-agent", "@helper"),
-            ("follow-ups", "off"),
-            ("unassign-agent", ""),
-        ):
-            event = SimpleNamespace(
-                command=command, args=args, thread_id=None, user_id=world.mxid("alice")
-            )
-            handler = {
-                "assign-agent": _cmd_assign_agent,
-                "follow-ups": _cmd_follow_ups,
-                "unassign-agent": _cmd_unassign_agent,
-            }[command]
-            await handler(
-                host, RoomRef(room_id=room.room.transport_room_id), event, False
-            )  # type: ignore[arg-type]
-
-        assert len(replies) == 3
-        assert all("isn't switched on" in r for r in replies)
-        async with world.session_factory() as session:
-            assert await RoomStore().routing_choice(session, world.room_id) is None
 
 
 class TestReadOnceForTheRoom:

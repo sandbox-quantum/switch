@@ -1,20 +1,24 @@
+import { firstRunShown } from "@switch-console/chat-ui/components/buddy-frame";
+import { FIRST_RUN_PRIMARY_BUTTON } from "@switch-console/chat-ui/components/first-run";
+import type { LicenseAcceptance, TeamSurvey } from "@switch-console/chat-ui/contracts/onboarding";
+import {
+  TEAM_SURVEY_LINES,
+  buddyIntro,
+  clearPendingAccept,
+  greeting,
+  licenseLines,
+} from "@switch-console/chat-ui/model/first-run";
 import { Alert } from "@switch-console/chat-ui/primitives/alert";
 import { Button } from "@switch-console/chat-ui/primitives/button";
 import { type ReactNode, useCallback, useEffect, useState } from "react";
-import {
-  type LicenseAcceptance,
-  type TeamSurvey,
-  fetchLicenseAcceptance,
-  fetchTeamSurvey,
-} from "../../data/api";
+import { fetchLicenseAcceptance, fetchTeamSurvey } from "../../data/api";
 import { useAuth } from "../../data/AuthContext";
-import { GATEWAY_ONBOARDING } from "../../data/featureFlags";
-import { PRIMARY_BUTTON } from "../auth/AuthLayout";
+import { HOSTED_AGENTS } from "../../data/featureFlags";
 import CenteredCard from "./CenteredCard";
-import BuddyFrame, { BuddyFrameBackdrop, firstRunShown, greeting } from "./BuddyFrame";
+import BuddyFrame, { BuddyFrameBackdrop } from "./BuddyFrame";
 import { Spinner } from "@switch-console/chat-ui/primitives/spinner";
-import { LicenseStep, clearPendingAccept, licenseLines } from "./License";
-import TeamSurveyStep, { TEAM_SURVEY_LINES } from "./TeamSurveyStep";
+import { LicenseStep } from "./License";
+import TeamSurveyStep from "./TeamSurveyStep";
 
 interface Steps {
   survey: TeamSurvey | null;
@@ -30,7 +34,7 @@ interface Steps {
  * shows the dashboard as it is. */
 export default function SetupGate({ children }: { children: ReactNode }) {
   const { capabilities, session } = useAuth();
-  const onboarding = capabilities.features[GATEWAY_ONBOARDING] === true;
+  const onboarding = capabilities.features[HOSTED_AGENTS] === true;
   if (!onboarding && session?.organizations_in_directory !== true) return <>{children}</>;
   return <FirstRunSteps onboarding={onboarding}>{children}</FirstRunSteps>;
 }
@@ -63,7 +67,7 @@ function FirstRunSteps({ onboarding, children }: { onboarding: boolean; children
       <CenteredCard title="Something went wrong" subtitle="Switch couldn't check whether your account is set up.">
         <div className="flex flex-col gap-5">
           <Alert variant="destructive">{error}</Alert>
-          <Button className={PRIMARY_BUTTON} onClick={load}>
+          <Button className={FIRST_RUN_PRIMARY_BUTTON} onClick={load}>
             Try again
           </Button>
         </div>
@@ -86,7 +90,9 @@ function FirstRunSteps({ onboarding, children }: { onboarding: boolean; children
   const signingUp = steps.license.accepted_version === null;
   const step = !accepted ? (
     <BuddyFrame carriedLineId={null} lastLineId={null} cardDelay={0} exit={null} actions={null} leaving={false}
+      intro={signingUp ? buddyIntro(user?.name) : null}
       step="license"
+      wide
       title="Review the license"
       lines={signingUp ? [greeting(user?.name), ...licenseLines("first")] : licenseLines("changed")}
     >
@@ -97,7 +103,7 @@ function FirstRunSteps({ onboarding, children }: { onboarding: boolean; children
       />
     </BuddyFrame>
   ) : steps.survey !== null && steps.survey.answers === null && steps.survey.asked !== false ? (
-    <BuddyFrame carriedLineId={null} lastLineId={null} cardDelay={0} exit={null} actions={null} leaving={false} step="team" title="Tell us about your team" lines={TEAM_SURVEY_LINES}>
+    <BuddyFrame carriedLineId={null} lastLineId={null} cardDelay={0} exit={null} actions={null} leaving={false} intro={null} step="team" title="Tell us about your team" lines={TEAM_SURVEY_LINES}>
       <TeamSurveyStep survey={steps.survey} onAnswered={(survey) => setSteps({ ...steps, survey })} />
     </BuddyFrame>
   ) : null;

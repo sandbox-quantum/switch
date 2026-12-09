@@ -769,6 +769,12 @@ pnpm run test
   installed app. To test deeplinks against the dev build, run with
   `SWITCHDASH_REGISTER_DEEPLINK=1 pnpm run dev`; afterwards run
   `pnpm run deeplink:reset` (macOS) to hand the scheme back to the installed app.
+  The links a build makes for itself (the "Open Switch Console" link after a
+  browser sign-in) use its own scheme — `switchdash-canary://` for canary,
+  `switchdash-dev://` for dev, `switchdash://` for stable — so with stable and
+  canary both installed each gets its own back. Every build still accepts
+  `switchdash://`; canary claims it only while no other app does
+  (`OWN_DEEPLINK_SCHEME`, `src/main/app/deeplinks.ts`).
 - Path aliases are defined in `tsconfig.json` and mirrored in `electron.vite.config.ts`:
   `@/*`, `@renderer/*`, `@main/*`, `@shared/*`, and `@root/*`.
 - Versioned JSON column schemas are defined in `src/shared/` using

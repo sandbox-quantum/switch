@@ -58,10 +58,17 @@ class FakeVendor:
         self.grant_error: Exception | None = None
         self.checked: list[tuple[str, dict[str, Any]]] = []
         self.resolved: list[list[str]] = []
+        # The MCP tools it lists, each with whether it is annotated read-only.
+        self.labels: dict[str, bool] = {}
+        self.labels_read: list[tuple[str, str]] = []
         self.client_id: str | None = None
 
     def current_client_id(self, choices: Mapping[str, str]) -> str | None:
         return self.client_id
+
+    async def tool_labels(self, access_token: str, mcp_url: str) -> dict[str, bool]:
+        self.labels_read.append((access_token, mcp_url))
+        return dict(self.labels)
 
     async def refresh(self, secret: ConnectionSecret) -> ConnectionSecret:
         self.refreshes += 1
@@ -406,6 +413,8 @@ class FakeOAuthServer:
         # keys, sent in the example's own headers with the site they are for.
         self.pasted_tokens: dict[str, bool] = {}
         self.pasted_keys: dict[tuple[str, str], bool] = {}
+        # What the account endpoint answers in place of `{"account": account}`.
+        self.identity_answer: Any = None
 
     def client(self) -> httpx.AsyncClient:
         return httpx.AsyncClient(transport=httpx.MockTransport(self.handle))
@@ -503,6 +512,8 @@ class FakeOAuthServer:
                     return _json(401, {"error": "invalid_token"})
                 if not reads:
                     return _json(403, {"errors": ["Forbidden"]})
+            if self.identity_answer is not None:
+                return _json(200, self.identity_answer)
             return _json(200, {"account": self.account})
         if where == self.mcp_url:
             return self._mcp(request)

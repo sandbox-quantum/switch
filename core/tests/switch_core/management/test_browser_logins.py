@@ -241,7 +241,7 @@ class TestBrowserSignIn:
         assert codex.status_code == 200, codex.text
         assert second_seen["state"] == "pending"
 
-    async def test_a_cloud_device_signs_in_each_of_its_five_providers_through_a_browser(
+    async def test_a_cloud_device_signs_in_its_providers_but_opencode_through_a_browser(
         self, harness: Harness
     ) -> None:
         async with harness.client() as client:
@@ -267,8 +267,10 @@ class TestBrowserSignIn:
                 )
             }
 
-        # Every provider the box image carries; any other still takes a key.
+        # Every provider the box image carries but OpenCode, which takes an
+        # OpenCode Go key there; any other still takes a key.
         assert answered.pop("pi").status_code == 422
+        assert answered.pop("opencode").status_code == 422
         for provider, response in answered.items():
             assert response.status_code == 200, (provider, response.text)
 

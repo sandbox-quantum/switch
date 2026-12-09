@@ -1,6 +1,6 @@
 """The "Tell us about your team" questions, which each person who set up an
 organization answers once where the dashboard onboards people
-(`gateway_onboarding`), right after setting it up. Someone who joined an
+(on a server with cloud machines), right after setting it up. Someone who joined an
 organization, by invitation or otherwise, is not asked.
 
 The choices live here and nowhere else: the dashboard draws the questions from

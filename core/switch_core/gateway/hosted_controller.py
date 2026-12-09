@@ -128,6 +128,9 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/hosted-controller")
 
 QUEUED_TIMEOUT = timedelta(minutes=10)
+# A box in error that never hosted an agent is released this long after it
+# failed, however long idle boxes are kept awake: nobody is waiting on it.
+ERRORED_UNCLAIMED_AFTER = timedelta(minutes=30)
 
 
 def _now() -> datetime:
@@ -374,11 +377,13 @@ def _start_timed_out(machine: CloudMachine, now: datetime) -> bool:
 
 
 def _errored_unclaimed(machine: CloudMachine, now: datetime, idle_minutes: int) -> bool:
+    """Whether a box in error is past `ERRORED_UNCLAIMED_AFTER`. Never with
+    idle stops off (`idle_minutes` 0), when Switch releases nothing idle."""
     return (
         idle_minutes > 0
         and machine.state == "error"
         and machine.desired_state not in {"retained", "deleted"}
-        and now - machine.updated_at > timedelta(minutes=idle_minutes)
+        and now - machine.updated_at > ERRORED_UNCLAIMED_AFTER
     )
 
 
@@ -1064,8 +1069,9 @@ class Observation(_UpstreamObservation):
     # and the node it runs on (for the restart alert and the operator's Boxes tab).
     restarts: int | None = Field(default=None, ge=0, le=1_000_000)
     node: str | None = Field(default=None, pattern=NODE_NAME, max_length=253)
-    # The digest of the box container's image in the live pod, for the
-    # version gauge and the operator's Boxes tab. Never a registry or name.
+    # The digest of the box container's image in the live pod, or in the box's
+    # pod template while it sleeps, for the version gauge and the operator's
+    # Boxes tab. Never a registry or name.
     image: str | None = Field(default=None, pattern=r"^sha256:[0-9a-f]{64}$")
     # The box scaler: a box still `provisioning` is waiting for room in the
     # cluster (its pod Pending and unschedulable), under its own longer

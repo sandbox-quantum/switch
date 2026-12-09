@@ -9,7 +9,7 @@ import json
 
 import pytest
 
-from switch_hosted_controller.box_scaler import reconcile_once
+from switch_hosted_controller.box_scaler import KubeApi, reconcile_once
 from switch_hosted_controller.cluster_watch import (
     CALL_TIMEOUT_S,
     METRICS_BUDGET_S,
@@ -29,6 +29,7 @@ from switch_hosted_controller.cluster_watch import (
     node_entries,
     restart_counter_from_env,
     services_from_env,
+    template_image,
 )
 from switch_hosted_controller.evictions import EvictionWatch
 
@@ -472,3 +473,93 @@ def test_box_image_is_the_box_containers_digest_of_the_live_pod():
     assert box_image([going]) is None
     assert box_image([tagged]) is None
     assert box_image([]) is None
+
+
+def _sts(image):
+    return {
+        "spec": {
+            "replicas": 0,
+            "template": {
+                "spec": {
+                    "containers": [
+                        {"name": "valve", "image": "registry.example.com/valve@sha256:" + "d" * 64},
+                        {"name": "box", "image": image},
+                    ]
+                }
+            },
+        }
+    }
+
+
+def test_template_image_is_the_box_containers_digest_in_the_pod_template():
+    digest = "sha256:" + "e" * 64
+    assert template_image(_sts(f"registry.example.com/box@{digest}")) == digest
+    assert template_image(_sts("registry.example.com/box:v1")) is None
+    assert template_image({}) is None
+
+
+class SleepingKube(ScalerKube):
+    def __init__(self, image):
+        super().__init__([])
+        self.image = image
+
+    def scale(self, ns):
+        return 0, 0
+
+    def last_template_image(self, ns):
+        return self.image
+
+
+def test_a_sleeping_box_reports_the_image_it_wakes_on():
+    digest = "sha256:" + "e" * 64
+    kube = SleepingKube(digest)
+    core = ScalerCore()
+    core.machines = lambda: [{"machine_id": M, "desired_state": "stopped", "revision": 3}]
+    reconcile_once(core, kube, {M: NS}, watch=EvictionWatch(kube), box_facts=RestartCounter())
+    assert core.seen == [{"restarts": 0, "node": None, "image": digest}]
+
+
+def test_the_live_pod_wins_over_the_template():
+    live = "sha256:" + "c" * 64
+    pod = box_pod(restarts=0)
+    pod["spec"]["containers"] = [{"name": "box", "image": f"registry.example.com/box@{live}"}]
+
+    class AwakeKube(ScalerKube):
+        def last_template_image(self, ns):
+            return "sha256:" + "e" * 64
+
+    kube = AwakeKube([pod])
+    core = ScalerCore()
+    reconcile_once(core, kube, {M: NS}, watch=EvictionWatch(kube), box_facts=RestartCounter())
+    assert core.seen[0]["image"] == live
+
+
+def test_the_kube_api_keeps_the_template_image_scale_read():
+    digest = "sha256:" + "e" * 64
+    api = KubeApi("https://kube.example.invalid", "t", None)  # type: ignore[arg-type]
+    answers = {
+        f"/apis/apps/v1/namespaces/{NS}/statefulsets/box/scale": {"spec": {"replicas": 0}},
+        f"/apis/apps/v1/namespaces/{NS}/statefulsets/box": _sts(
+            f"registry.example.com/box@{digest}"
+        ),
+    }
+    api._call = lambda method, path, body=None, timeout=None: answers[path]  # type: ignore[method-assign]
+    assert api.last_template_image(NS) is None
+    assert api.scale(NS) == (0, 0)
+    assert api.last_template_image(NS) == digest
+
+
+def test_the_split_box_reports_its_agents_containers_image():
+    digest = "sha256:" + "f" * 64
+    split = {
+        "metadata": {"name": "box-0"},
+        "spec": {
+            "containers": [
+                {"name": "controller", "image": "registry.example.com/box@sha256:" + "0" * 64},
+                {"name": "agents", "image": f"registry.example.com/box@{digest}"},
+            ]
+        },
+        "status": {"phase": "Running"},
+    }
+    assert box_image([split]) == digest
+    assert template_image({"spec": {"template": {"spec": split["spec"]}}}) == digest

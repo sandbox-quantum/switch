@@ -14,8 +14,9 @@ process that stops between the two leaves that run unsent rather than risk
 sending it a second time.
 
 Each run asks again whether its author may still change the room's settings
-(its owner, a room admin or a workspace admin), the gate that let them set it. One whose author may not is paused and the room told,
-so a schedule never goes on speaking for someone who has lost the room.
+(its owner, a room admin or the operator), the gate that let them set it. One
+whose author may not is paused and the room told, so a schedule never goes on
+speaking for someone who has lost the room.
 
 A run missed while no process was running is sent once, late, and says so;
 the runs before it are not replayed, since the next one is worked out from
@@ -470,11 +471,17 @@ class RoomScheduler:
 
     async def _may_manage(self, db: AsyncSession, room: Room, creator: User) -> bool:
         """Whether a schedule's author may still change the room's settings
-        (`room_policy`'s `configure`): its owner, a room admin, or an admin."""
+        (`room_policy`'s `configure`): its owner, a room admin, or the
+        operator. A workspace admin who set one up in a room they do not own
+        or administer may not, and the schedule pauses at its next run."""
         where = await room_admins.standing(db, self._rooms, room.id, creator.id)
         return room_policy.allows(
             RoomCaller(
-                Principal(creator.id, await self._users.administers(db, creator)),
+                Principal(
+                    creator.id,
+                    is_admin=await self._users.administers(db, creator),
+                    is_operator=creator.role == "admin",
+                ),
                 in_room=where.in_room,
                 room_admin=where.room_admin,
             ),

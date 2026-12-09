@@ -77,7 +77,10 @@ def _adapter(
     http = vendor.client()
     client = StaticClient(
         OAuthClientCredentials(
-            STATIC_CLIENT_ID, STATIC_CLIENT_SECRET, authentication=None
+            STATIC_CLIENT_ID,
+            STATIC_CLIENT_SECRET,
+            authentication=None,
+            pinned_choices={},
         )
     )
     return OAuthAdapter(_definition(text), client, http), http
@@ -286,7 +289,9 @@ class TestIntrospection:
         adapter = OAuthAdapter(
             _definition(INTROSPECTED),
             StaticClient(
-                OAuthClientCredentials("public-client", None, authentication=None)
+                OAuthClientCredentials(
+                    "public-client", None, authentication=None, pinned_choices={}
+                )
             ),
             http,
         )
@@ -337,7 +342,10 @@ class TestIntrospection:
         http = httpx.AsyncClient(transport=httpx.MockTransport(record))
         client = StaticClient(
             OAuthClientCredentials(
-                STATIC_CLIENT_ID, STATIC_CLIENT_SECRET, authentication=None
+                STATIC_CLIENT_ID,
+                STATIC_CLIENT_SECRET,
+                authentication=None,
+                pinned_choices={},
             )
         )
         adapter = OAuthAdapter(_definition(INTROSPECTED), client, http)
@@ -530,6 +538,66 @@ class TestRevocationDomain:
         assert vendor.revoked == []
 
 
+LISTED = STATIC.replace(
+    "    account_id: account.id\n    label: account.email\n",
+    "    account_id: 0.id\n    label: 0.name\n",
+)
+
+
+class TestAnAccountInAList:
+    async def test_reads_the_one_account_the_list_holds(self, vendor) -> None:
+        vendor.identity_answer = [{"id": "org-1", "name": "Ada's org"}]
+        adapter, _ = _adapter(vendor, LISTED)
+        secret = await _sign_in(adapter, vendor)
+        identity = await adapter.identify(secret.access_token or "", {})
+        assert (identity.account_id, identity.label) == ("org-1", "Ada's org")
+
+    @pytest.mark.parametrize("count", [0, 2])
+    async def test_a_list_without_exactly_one_account_is_refused(
+        self, vendor, count
+    ) -> None:
+        vendor.identity_answer = [
+            {"id": f"org-{n}", "name": f"Org {n}"} for n in range(count)
+        ]
+        adapter, _ = _adapter(vendor, LISTED)
+        secret = await _sign_in(adapter, vendor)
+        with pytest.raises(
+            ServiceAdapterError, match=f"answered with {count} accounts"
+        ):
+            await adapter.identify(secret.access_token or "", {})
+
+    async def test_an_object_where_a_list_is_named_names_no_account(
+        self, vendor
+    ) -> None:
+        vendor.identity_answer = {"id": "org-1", "name": "Ada's org"}
+        adapter, _ = _adapter(vendor, LISTED)
+        secret = await _sign_in(adapter, vendor)
+        with pytest.raises(ServiceAdapterError, match="did not name the account"):
+            await adapter.identify(secret.access_token or "", {})
+
+    async def test_a_list_inside_the_answer_is_indexed_too(self, vendor) -> None:
+        vendor.identity_answer = {"data": {"orgs": [{"id": 42, "name": "Ada"}]}}
+        adapter, _ = _adapter(
+            vendor,
+            STATIC.replace(
+                "    account_id: account.id\n    label: account.email\n",
+                "    account_id: data.orgs.0.id\n    label: data.orgs.0.name\n",
+            ),
+        )
+        secret = await _sign_in(adapter, vendor)
+        identity = await adapter.identify(secret.access_token or "", {})
+        assert (identity.account_id, identity.label) == ("42", "Ada")
+
+    async def test_an_answer_that_is_neither_object_nor_list_is_refused(
+        self, vendor
+    ) -> None:
+        vendor.identity_answer = "org-1"
+        adapter, _ = _adapter(vendor, LISTED)
+        secret = await _sign_in(adapter, vendor)
+        with pytest.raises(ServiceAdapterError, match="not a JSON object or list"):
+            await adapter.identify(secret.access_token or "", {})
+
+
 class TestRefresh:
     async def test_a_rotating_refresh_spends_the_old_token(self, vendor) -> None:
         adapter, _ = _adapter(vendor)
@@ -584,7 +652,9 @@ class TestRefresh:
             "client_secret_basic"
         ]
         client = StaticClient(
-            OAuthClientCredentials(STATIC_CLIENT_ID, unusual, authentication=None)
+            OAuthClientCredentials(
+                STATIC_CLIENT_ID, unusual, authentication=None, pinned_choices={}
+            )
         )
         adapter = OAuthAdapter(_definition(), client, vendor.client())
         secret = await _sign_in(adapter, vendor)
@@ -700,7 +770,10 @@ class TestChoices:
         sites = FakeSites("example.test", "eu.example.test")
         client = StaticClient(
             OAuthClientCredentials(
-                STATIC_CLIENT_ID, STATIC_CLIENT_SECRET, authentication=None
+                STATIC_CLIENT_ID,
+                STATIC_CLIENT_SECRET,
+                authentication=None,
+                pinned_choices={},
             )
         )
         definition = _definition(
@@ -1111,6 +1184,7 @@ class TestThroughTheBroker:
                     tool_mode="deny",
                     tools=[],
                     resources={},
+                    chosen_resources={},
                     account_id="acct-1",
                     created_by=owner.id,
                 )
@@ -1223,7 +1297,10 @@ class TestTheShippedGitLabEntry:
             definition,
             StaticClient(
                 OAuthClientCredentials(
-                    STATIC_CLIENT_ID, STATIC_CLIENT_SECRET, authentication=None
+                    STATIC_CLIENT_ID,
+                    STATIC_CLIENT_SECRET,
+                    authentication=None,
+                    pinned_choices={},
                 )
             ),
             httpx.AsyncClient(transport=httpx.MockTransport(gitlab)),

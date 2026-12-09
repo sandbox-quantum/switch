@@ -65,6 +65,7 @@ def test_the_browser_goes_to_authkit_with_pkce_and_what_workos_sent() -> None:
         redirect_uri=REDIRECT,
         state="the-state",
         challenge="the-challenge",
+        provider="authkit",
         extra={"invitation_token": "invite-token", "login_hint": "ada@example.test"},
     )
     parts = urlsplit(url)
@@ -90,11 +91,34 @@ def test_what_workos_sent_cannot_override_the_sign_in() -> None:
         redirect_uri=REDIRECT,
         state="the-state",
         challenge="the-challenge",
+        provider="authkit",
         extra={"redirect_uri": "https://elsewhere.example.test/", "state": "other"},
     )
     query = parse_qs(urlsplit(url).query)
     assert query["redirect_uri"] == [REDIRECT]
     assert query["state"] == ["the-state"]
+
+
+def test_the_browser_can_go_straight_to_an_identity_provider() -> None:
+    url = _authkit(lambda request: httpx.Response(500)).authorize_url(
+        redirect_uri=REDIRECT,
+        state="the-state",
+        challenge="the-challenge",
+        provider="GoogleOAuth",
+        extra={"provider": "authkit"},
+    )
+    assert parse_qs(urlsplit(url).query)["provider"] == ["GoogleOAuth"]
+
+
+def test_a_provider_authkit_does_not_sign_in_through_is_refused() -> None:
+    with pytest.raises(ValueError):
+        _authkit(lambda request: httpx.Response(500)).authorize_url(
+            redirect_uri=REDIRECT,
+            state="the-state",
+            challenge="the-challenge",
+            provider="OktaSAML",
+            extra={},
+        )
 
 
 def test_sign_out_goes_to_workos_and_comes_back() -> None:

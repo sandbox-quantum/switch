@@ -1,5 +1,5 @@
 {
-  "revision": 8,
+  "revision": 13,
   "bodies": {
     "switch_core.gateway.agent_sessions.AnswerBody": [
       "answer",
@@ -58,11 +58,22 @@
     "switch_core.gateway.browser_handoff.MintHandoffBody": [
       "next"
     ],
+    "switch_core.gateway.connector_apps.ConvertManifest": [
+      "code",
+      "replace"
+    ],
     "switch_core.gateway.connector_apps.SaveApp": [
+      "choices",
       "client_id",
       "client_secret",
       "private_key",
       "replace"
+    ],
+    "switch_core.gateway.connector_apps.StartManifest": [
+      "name_tag",
+      "only_owner",
+      "organization",
+      "redirect_url"
     ],
     "switch_core.gateway.github_connections.CompleteFlow": [
       "code",
@@ -159,6 +170,9 @@
     "switch_core.gateway.schemas.UpdateMeRequest": [
       "name"
     ],
+    "switch_core.gateway.service_connections.DropBody": [
+      "repository_ids"
+    ],
     "switch_core.gateway.service_connections.GrantBody": [
       "access",
       "resources",
@@ -185,11 +199,17 @@
     "switch_core.gateway.service_flows.FlowSecret": [
       "completion_secret"
     ],
+    "switch_core.gateway.service_flows.PastedAddress": [
+      "address"
+    ],
     "switch_core.gateway.service_flows.StartFlow": [
       "choices",
       "completion_secret",
       "port",
       "state"
+    ],
+    "switch_core.gateway.service_flows.StartWebFlow": [
+      "choices"
     ],
     "switch_core.gateway.workspace_services.SwitchBody": [
       "enabled"

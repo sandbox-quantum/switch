@@ -7,6 +7,7 @@ from __future__ import annotations
 import logging
 
 from fastapi import HTTPException
+from fastapi.responses import JSONResponse
 
 from switch_core.config import SwitchConfig
 from switch_core.organization_directory import (
@@ -27,29 +28,43 @@ OPERATOR_CANNOT_CREATE = (
 )
 
 # The members service answered with an organization the creator made before
-# and is no longer in.
+# and is no longer in. It hands a creator back the one they made, so a new one
+# can't be made with this sign-in while that one exists.
 NOT_IN_IT_ANY_MORE = (
-    "You're no longer a member of the organization you created in your "
-    "organization's account. Ask its admin to add you back."
+    "This account already created an organization, and isn't a member of it "
+    "any more, so it can't create another one. Ask that organization's admin "
+    "to add you back, or sign up with a different account."
 )
 # `directory_failed`'s outcome once the members service has answered: the
 # organization is there, and creating it again connects the same one.
 CONNECT_IT_AGAIN = "Try again to connect it: trying again connects the same one."
 
 
-def license_first(config: SwitchConfig) -> str:
-    """Why creating an organization waits, where organizations are created
-    in the account every Switch product shares: the license comes first, and
-    the dashboard is where it is read and accepted."""
-    where = (
-        f"Open {config.dashboard_base_url} to read and accept it."
-        if config.dashboard_base_url
-        else "Open the Switch dashboard to read and accept it."
-    )
-    return (
-        "Accept the Switch license before setting up your organization: nothing "
-        f"is created in your organization's account until you have. {where}"
-    )
+class LicenseFirst(Exception):
+    """Creating an organization before accepting the current license, where
+    organizations are created in the account every Switch product shares. The
+    routes that create one answer it with `response()`."""
+
+    def __init__(self, config: SwitchConfig) -> None:
+        where = (
+            f"Open {config.dashboard_base_url} to read and accept it."
+            if config.dashboard_base_url
+            else "Open the Switch dashboard to read and accept it."
+        )
+        super().__init__(
+            "Accept the Switch license before setting up your organization: "
+            "nothing is created in your organization's account until you have. "
+            f"{where}"
+        )
+
+    def response(self) -> JSONResponse:
+        """409 with `detail` the sentence, as every client already reads it,
+        and `code` beside it, which a client that can show the license
+        (`gateway/license_acceptance.py`) acts on."""
+        return JSONResponse(
+            status_code=409,
+            content={"detail": str(self), "code": "license_first", "retryable": False},
+        )
 
 
 def directory_sign_in_required(

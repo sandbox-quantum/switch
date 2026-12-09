@@ -10,18 +10,21 @@ import {
   type RemoteBridge,
   buddyRestartedHandoffRequestId,
   buddyHandoffRequestId,
+  buddyHandoffSpace,
 } from "@switch-console/chat-ui/model/buddy-setup-step";
 import { buddyChannelOpener } from "@switch-console/chat-ui/model/buddy-welcome-message";
 import { webPageChannelLinks } from "@switch-console/chat-ui/model/channel-links";
 import { useQuery } from "@tanstack/react-query";
 import { observer } from "mobx-react-lite";
 import { useCallback, useEffect, useState } from "react";
-import { useNavigate } from "react-router";
+import { useNavigate, useSearchParams } from "react-router";
 import { useAuth } from "../../data/AuthContext";
 import { type BridgeDetail, fetchBridges, fetchMyIdentities, fetchRoom } from "../../data/api";
 import { openChannelLink } from "../../data/channelLinks";
 import { ConnectMessagingAppContent } from "../collaborations/RegisterMessagingAppDialog";
+import TeamsPlacementDialog from "../collaborations/TeamsPlacementDialog";
 import { LinkAccountPanel } from "../messaging-apps/LinkAccountDialog";
+import { LINKED_PARAM } from "../messaging-apps/linkReturn";
 import { isListed } from "../../telemetry/events";
 import { report } from "../../telemetry/report";
 import { ChatRequestError, webChatsClient } from "./webChatClient";
@@ -37,6 +40,15 @@ function refusalOf(cause: unknown): BuddyRefusal | null {
 
 function failureText(cause: unknown, fallback: string): string {
   return cause instanceof Error && cause.message ? cause.message : fallback;
+}
+
+/** The workspace's messaging-app connections, as the setup cards and the banner above New Room read them. */
+export function useWorkspaceBridges() {
+  const { session } = useAuth();
+  return useQuery({
+    queryKey: ["workspace-bridges", session?.tenant?.id ?? "none"],
+    queryFn: async () => (await fetchBridges()) ?? [],
+  });
 }
 
 /**
@@ -57,16 +69,31 @@ export const WebBuddySetupCards = observer(function WebBuddySetupCards({
   agentId: string;
   agentName: string;
 }) {
-  const { user, session } = useAuth();
+  const { user, session, canAdminTenant } = useAuth();
   const host = useChatHost();
   const navigate = useNavigate();
+  const [params, setParams] = useSearchParams();
+  // Back here from linking an account in a messaging app (`?linked=<app>`,
+  // `linkReturn.ts`): the walk-through opens on that app again. Taken from
+  // the address, so a refresh or Back does not open it again.
+  const [openOnBridgeId] = useState(() => params.get(LINKED_PARAM));
+  useEffect(() => {
+    if (!params.has(LINKED_PARAM)) return;
+    setParams(
+      (current) => {
+        const next = new URLSearchParams(current);
+        next.delete(LINKED_PARAM);
+        return next;
+      },
+      { replace: true },
+    );
+  }, [params, setParams]);
   const scope = session?.tenant?.id ?? "none";
   const firstName = user?.name?.split(/\s+/)[0] || null;
 
-  const bridgesQuery = useQuery({
-    queryKey: ["buddy-setup-bridges", scope],
-    queryFn: async () => (await fetchBridges()) ?? [],
-  });
+  const bridgesQuery = useWorkspaceBridges();
+  // The connection whose Microsoft Teams teams are being managed, from the Teams step.
+  const [teamsTarget, setTeamsTarget] = useState<BridgeDetail | null>(null);
   const identitiesQuery = useQuery({
     queryKey: ["buddy-setup-identities", scope],
     queryFn: fetchMyIdentities,
@@ -85,8 +112,13 @@ export const WebBuddySetupCards = observer(function WebBuddySetupCards({
         name: null,
         bridgeId: bridge.id,
         requestId,
-        greeting: buddyChannelOpener(firstName, host.bridgePlatformLabel(bridge.type)),
+        greeting: buddyChannelOpener(
+          firstName,
+          host.bridgePlatformLabel(bridge.type),
+          buddyHandoffSpace(bridge.type),
+        ),
         resumeOnly,
+        announceRoomId: roomId,
       })
       .then((chat: ChatSummary) => {
         host.chats.add(serverId, chat);
@@ -104,6 +136,7 @@ export const WebBuddySetupCards = observer(function WebBuddySetupCards({
 
   const services: BuddySetupServices = {
     scope,
+    canConnect: canAdminTenant,
     useBridges: () => ({
       data:
         bridgesQuery.data?.map((bridge) => ({
@@ -112,6 +145,8 @@ export const WebBuddySetupCards = observer(function WebBuddySetupCards({
           displayName: bridge.display_name,
           status: bridge.status,
           directorySearchSupported: bridge.directory_search_supported,
+          channelCreationBlocker: bridge.channel_creation_blocker ?? null,
+          teamPlacementSupported: bridge.team_placement_supported,
         })) ?? null,
       isError: bridgesQuery.isError,
       refetch: bridgesQuery.refetch,
@@ -210,6 +245,14 @@ export const WebBuddySetupCards = observer(function WebBuddySetupCards({
         requestId: null,
       }),
     bridgeIcon: (bridgeType, size) => <host.BridgeIcon bridgeType={bridgeType} size={size} />,
+    platformLabel: (bridgeType) => host.bridgePlatformLabel(bridgeType),
+    manageTeams: canAdminTenant
+      ? (bridge) => {
+          const app = bridgesQuery.data?.find((each) => each.bridge_id === bridge.id);
+          if (!app) throw new Error(`Messaging app ${bridge.id} is not one of this workspace's.`);
+          setTeamsTarget(app);
+        }
+      : null,
     inviteCommand: (bridge, name) => (
       <code className="rounded bg-background px-2 py-1 font-mono text-sm select-all">
         {bridge.type === "telegram" ? "/invite_agent" : "!invite-agent"} @{name}
@@ -229,7 +272,21 @@ export const WebBuddySetupCards = observer(function WebBuddySetupCards({
       }),
   };
 
-  return <BuddySetupCards services={services} agentId={agentId} agentName={agentName} />;
+  return (
+    <>
+      <BuddySetupCards
+        services={services}
+        agentId={agentId}
+        agentName={agentName}
+        openOnBridgeId={openOnBridgeId}
+      />
+      <TeamsPlacementDialog
+        bridge={teamsTarget}
+        onClose={() => setTeamsTarget(null)}
+        onChanged={() => void bridgesQuery.refetch()}
+      />
+    </>
+  );
 });
 
 /**
@@ -257,8 +314,11 @@ function LinkAccountStep({
     <LinkAccountPanel
       open={{ app, confirm: null }}
       currentUserId={currentUserId}
+      doneLabel="Continue"
+      offerBuddy={false}
       onBusy={onBusy}
       onConfirming={() => {}}
+      onLinked={() => {}}
       onDone={(outcome) => {
         if (outcome !== null) onLinked();
       }}

@@ -56,6 +56,8 @@ class _FakeProvisioning:
 
 
 class _RecordingAdapter:
+    dm_channel_is_private_channel = False
+
     def __init__(self, calls: list[str]) -> None:
         self._calls = calls
 
@@ -236,7 +238,7 @@ async def test_link_bridge_refuses_another_tenants_bridge(setup: Any) -> None:
                 bridge_a,
                 "channel_public",
                 acting_user_id=None,
-                acting_is_admin=True,
+                acting_is_operator=True,
             )
     assert core_a.calls == []
 
@@ -252,7 +254,7 @@ async def test_change_bridge_refuses_another_tenants_bridge(setup: Any) -> None:
                 own.room.id,
                 bridge_id=bridge_a,
                 acting_user_id=None,
-                acting_is_admin=True,
+                acting_is_operator=True,
             )
     assert core_a.calls == []
 

@@ -271,6 +271,7 @@ export const READ_ONLY_SWITCH_TOOLS = new Set([
   'list_templates',
   'load_internal_documents',
   'read_context',
+  'suggest_agent_rule',
 ]);
 
 /**
@@ -1194,6 +1195,7 @@ export async function runSharedHost(
         return busyNow();
       });
       host.onPublished((event) => parent.push(event));
+      host.onSignInRefused(() => parent.signInRefused());
       announceBusy();
       parent.ready();
     }

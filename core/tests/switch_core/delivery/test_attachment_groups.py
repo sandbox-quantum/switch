@@ -12,12 +12,14 @@ process can decide a post another started.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
-from datetime import timedelta
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
 from sqlalchemy import select, update
+from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.bridges.agent.protocol.agent_connections import (
@@ -34,10 +36,12 @@ from switch_core.db.models import (
     Message,
     PendingAttachmentGroup,
     Room,
+    Tenant,
 )
 from switch_core.db.session_scope import tenant_session
 from switch_core.delivery import router as router_module
 from switch_core.delivery.recipient import AgentRecipient
+from switch_core.tenant_context import no_tenant
 from tests.routing import (
     Process,
     add_member,
@@ -46,6 +50,7 @@ from tests.routing import (
     make_room,
     own_events,
     process_on,
+    router_on,
 )
 
 
@@ -596,3 +601,110 @@ def _count_calls(monkeypatch: pytest.MonkeyPatch, name: str) -> list[object]:
 
     monkeypatch.setattr(AgentRecipient, name, counting)
     return calls
+
+
+async def test_flushing_due_groups_stays_within_the_tenant(
+    session_factory: async_sessionmaker[AsyncSession],
+    scene: _Scene,
+    long_wait: None,
+) -> None:
+    other_tenant = "tenant-other"
+    with no_tenant():
+        async with session_factory() as session:
+            session.add(Tenant(id=other_tenant, slug=other_tenant, name=other_tenant))
+            await session.commit()
+    other_room = await make_room(session_factory, tenant_id=other_tenant)
+    other_alice = await make_person(session_factory, "alice", tenant_id=other_tenant)
+    other_agent, other_client = await make_agent(
+        session_factory, "agent-b", tenant_id=other_tenant
+    )
+    await add_member(session_factory, other_room, other_alice)
+    await add_member(session_factory, other_room, other_client, agent=other_agent)
+    await scene.process.send_file(
+        other_room,
+        "secret.png",
+        sender=other_alice,
+        caption="@agent-b one of two",
+        group={"id": "grp-other", "index": 0, "total": 2},
+    )
+    async with tenant_session(session_factory, other_tenant) as session:
+        await session.execute(
+            update(PendingAttachmentGroup)
+            .where(PendingAttachmentGroup.tenant_id == other_tenant)
+            .values(deadline=PendingAttachmentGroup.deadline - timedelta(minutes=10))
+        )
+        await session.commit()
+
+    assert await scene.process.router.flush_due_groups(TENANT_ZERO_ID) == 0
+    await scene.process.idle()
+    assert (
+        await own_events(session_factory, other_agent.id, tenant_id=other_tenant) == []
+    )
+    async with tenant_session(session_factory, other_tenant) as session:
+        remaining = list(
+            (
+                await session.scalars(
+                    select(PendingAttachmentGroup).where(
+                        PendingAttachmentGroup.tenant_id == other_tenant
+                    )
+                )
+            ).all()
+        )
+    assert len(remaining) == 1
+
+    assert await scene.process.router.flush_due_groups(other_tenant) == 1
+    await scene.process.idle()
+    assert (
+        len(await own_events(session_factory, other_agent.id, tenant_id=other_tenant))
+        == 1
+    )
+
+
+async def test_flush_one_queries_and_updates_scoped_to_tenant(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    statements: list[tuple[str, dict[str, Any]]] = []
+    due_row = PendingAttachmentGroup(
+        tenant_id="tenant-a",
+        room_id="room-a",
+        group_id="grp-a",
+        total=2,
+        from_seq=1,
+        deadline=datetime.now(UTC),
+    )
+
+    class _FakeSession:
+        async def scalar(self, stmt: Any) -> Any:
+            compiled = stmt.compile(dialect=postgresql.dialect())
+            statements.append((str(compiled), dict(compiled.params)))
+            return due_row
+
+        async def execute(self, stmt: Any) -> None:
+            compiled = stmt.compile(dialect=postgresql.dialect())
+            statements.append((str(compiled), dict(compiled.params)))
+
+        async def rollback(self) -> None:
+            pass
+
+        async def commit(self) -> None:
+            pass
+
+    @asynccontextmanager
+    async def fake_factory() -> AsyncIterator[Any]:
+        yield _FakeSession()
+
+    router = router_on(fake_factory)  # type: ignore[arg-type]
+
+    async def fail_decide_due(*_args: Any, **_kwargs: Any) -> Any:
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(router, "_decide_due", fail_decide_due)
+
+    assert await router._flush_one("tenant-a") is False
+    assert len(statements) == 2
+    select_sql, select_params = statements[0]
+    assert "pending_attachment_groups.tenant_id =" in select_sql
+    assert "tenant-a" in select_params.values()
+    update_sql, update_params = statements[1]
+    assert "pending_attachment_groups.tenant_id =" in update_sql
+    assert "tenant-a" in update_params.values()

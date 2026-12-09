@@ -63,6 +63,7 @@ from . import (
     example_value,
     is_steered,
     offered_controls,
+    offered_picks,
     surface_label,
     turn_state,
     unanswerable,
@@ -650,6 +651,7 @@ def request_summary(
         responder=responder,
         unavailable_reason=unavailable_reason,
         control_label_limit=None,
+        tick_menu=False,
     ).text
 
 
@@ -663,8 +665,12 @@ def render_request(
     responder: str | None,
     unavailable_reason: str | None,
     control_label_limit: int | None,
+    tick_menu: bool,
 ) -> Drawn:
     """The text form of a request: the question, the options, and how to answer.
+
+    `tick_menu` says the platform draws a list to tick beside a question that
+    takes several options (`offered_picks`), so the footer points at it.
 
     The same function serves the first post and every edit after it, because
     the card is one message edited in place and the state it is in is the whole
@@ -731,6 +737,7 @@ def render_request(
             markup=markup,
             responder=responder,
             buttons=buttons,
+            menu=tick_menu and bool(offered_picks(request)),
         )
     if unavailable_reason and request.state in {"open", "submitting"}:
         body = []
@@ -790,7 +797,10 @@ def request_record(
         said = (
             "Closed without being answered"
             if outcome is None
-            else f"Closed, though the host called it {outcome}"
+            else (
+                "Closed, though the host called it "
+                f"{_fit(outcome, _share(limit, 150, 8), escape=escape)}"
+            )
         )
     else:
         said = _decision(request, escape=escape, limit=limit, responder=responder)
@@ -1034,6 +1044,7 @@ def _questions_form(
     markup: Markup,
     responder: str | None,
     buttons: bool,
+    menu: bool,
 ) -> tuple[list[str], list[str], str, bool]:
     fit = _Faithful(escape)
     handle = markup.literal(escape)(reference.handle)
@@ -1072,6 +1083,7 @@ def _questions_form(
         markup=markup,
         responder=responder,
         buttons=buttons,
+        menu=menu,
     )
     too_big = _too_big(request, reference, escape=escape, limit=limit, markup=markup)
     reserved = max(len(footer), len(too_big) if invites_answer else 0)
@@ -1208,11 +1220,14 @@ def _questions_footer(
     markup: Markup,
     responder: str | None,
     buttons: bool,
+    menu: bool,
 ) -> str:
     if request.state == "open":
         stuck = unanswerable(content.questions)
         if stuck is not None:
             return stuck
+        if menu:
+            return _tick_or_reply(handle, _example(handle, content.questions), markup)
         if buttons:
             return _press_or_reply(handle, _example(handle, content.questions), markup)
         example = markup.code(_example(handle, content.questions))
@@ -1245,6 +1260,15 @@ def _press_or_reply(handle: str, example: str, markup: Markup) -> str:
     return (
         f"Press a button, or {reply[:1].lower()}{reply[1:]} and the button's "
         f"number, e.g. {markup.code(example)}."
+    )
+
+
+def _tick_or_reply(handle: str, example: str, markup: Markup) -> str:
+    """The instruction under a question whose options are also a list to tick."""
+    reply = markup.reply_with(markup.code(handle))
+    return (
+        f"Pick all that apply from the menu, or {reply[:1].lower()}{reply[1:]} "
+        f"and their numbers, e.g. {markup.code(example)}."
     )
 
 
@@ -1343,7 +1367,11 @@ def _closed(
     # A closed request reporting `answered` contradicts itself. Say both rather
     # than pick one, and never the word that would read as a decision.
     summary = CLOSED.get(
-        settled.outcome, f"Closed, though the host called it {settled.outcome}."
+        settled.outcome,
+        (
+            "Closed, though the host called it "
+            f"{_fit(settled.outcome, _share(limit, 150, 8), escape=escape)}."
+        ),
     )
     if request.decided_by is not None:
         actor = _actor(

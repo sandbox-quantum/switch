@@ -9,7 +9,7 @@ import type {
 export type LibraryAccess = 'private' | 'shared' | 'open';
 
 export const LIBRARY_ACCESS_OPTIONS: { value: LibraryAccess; label: string; hint: string }[] = [
-  { value: 'private', label: 'Private', hint: 'Only you and admins can see it or attach it.' },
+  { value: 'private', label: 'Private', hint: 'Only you can see it or attach it.' },
   {
     value: 'shared',
     label: 'Shared',
@@ -52,10 +52,10 @@ export type Viewer = { id: string | null; isAdmin: boolean };
 /**
  * What the viewer may do with an item, as the server says. The server's flags
  * are taken together: if it sends either, a flag it leaves out counts as no,
- * so its answer is never mixed with the rule below. Only a server too old to
- * send either leaves it to the server's rule, mirrored here: its owner and
- * admins change and delete it, and anyone changes an open one. The server
- * still checks every change.
+ * so its answer is never mixed with the rule below. That rule is for a server
+ * that predates the per-item flags, mirrored here from its own, older rule:
+ * its owner and admins change and delete it, and anyone changes an open one.
+ * The server still checks every change.
  */
 export function libraryPermissions(
   item: Pick<LibraryItem, 'ownerId' | 'writeVisibility' | 'canEdit' | 'canManage'>,
@@ -78,8 +78,9 @@ export function libraryPermissions(
 /**
  * Whether the viewer may open an item's own page. A package lists everything
  * in it to whoever may read the package, including an item its owner keeps
- * private, whose page would refuse them. A server too old to say leaves it to
- * the rule: its owner, an admin, or anyone when it is open to read.
+ * private, whose page would refuse them. A server that predates the per-item
+ * flags leaves it to its own, older rule: its owner, an admin, or anyone when
+ * it is open to read.
  */
 export function libraryItemOpens(
   item: Pick<LibraryItem, 'ownerId' | 'readVisibility' | 'canRead'>,
@@ -176,10 +177,16 @@ export function parseUrls(text: string): string[] {
 }
 
 export function ownerText(
-  item: Pick<LibraryItem, 'ownerId' | 'ownerName'>,
+  item: Pick<LibraryItem, 'ownerId' | 'ownerName' | 'ownerInWorkspace'>,
   viewerId: string | null
 ) {
   if (viewerId !== null && item.ownerId === viewerId) return 'Owned by you';
+  // Someone who has left can no longer change it, so the name alone would
+  // send people to ask them.
+  if (!item.ownerInWorkspace)
+    return item.ownerName
+      ? `Owned by ${item.ownerName}, a former member`
+      : 'Owned by a former member';
   return item.ownerName ? `Owned by ${item.ownerName}` : null;
 }
 

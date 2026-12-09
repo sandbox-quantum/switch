@@ -203,9 +203,11 @@ async def record_operator(
 ) -> None:
     """Keep the operator's last report: its revision, its capabilities, its
     live boxes and ceiling, and its update rollout summary (None from an
-    operator that doesn't send them)."""
+    operator that doesn't send them), with when its target image was first
+    reported."""
     row = await session.get(HostedOperatorReport, OPERATOR_ROW, populate_existing=True)
     words = sorted(known_capabilities(list(capabilities)))
+    target = (rollout or {}).get("image")
     if row is None:
         session.add(
             HostedOperatorReport(
@@ -216,9 +218,16 @@ async def record_operator(
                 boxes_live=boxes_live,
                 box_ceiling=box_ceiling,
                 rollout=rollout,
+                rollout_target_since=None if target is None else now,
             )
         )
     else:
+        if target is None:
+            row.rollout_target_since = None
+        elif (row.rollout or {}).get(
+            "image"
+        ) != target or row.rollout_target_since is None:
+            row.rollout_target_since = now
         row.template_revision = template_revision
         row.capabilities = words
         row.seen_at = now

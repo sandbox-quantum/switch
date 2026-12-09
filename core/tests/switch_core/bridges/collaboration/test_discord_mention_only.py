@@ -150,7 +150,7 @@ def test_the_no_agents_notice_offers_the_slash_command_and_the_bot_mention() -> 
     adapter, _ = _shared_adapter(message_content=False)
 
     notice = _no_agents_notice(
-        adapter.slash_invite_hint(), adapter.replies_and_commands_hint()
+        adapter.slash_invite_hint("C1"), adapter.replies_and_commands_hint()
     )
 
     assert "`/invite-agent agent:agent-name`" in notice
@@ -194,7 +194,7 @@ def test_a_direct_message_is_answered_in_discord_s_own_words() -> None:
     sends link prompts to."""
     adapter = _own_adapter()
 
-    for command in (None, "start", "invite-agent"):
+    for command in ("start", "invite-agent"):
         notice = adapter.lobby_notice(command)
         assert "link prompts" in notice
         assert "server" in notice

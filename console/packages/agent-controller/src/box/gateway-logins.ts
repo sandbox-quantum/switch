@@ -1,4 +1,5 @@
 import { parseVertexLogin } from '@switch-console/agent-providers';
+import type { BrowserSignInProvider } from '@switch-console/plugins/browser-sign-in';
 import type { GivenLogin } from '../sealed-logins';
 import { type ChatgptTokenCache, parseChatgptSignIn } from './chatgpt-tokens';
 import { baseUrlWithToken, type GatewayRoute, upstreamFor } from './provider-gateway';
@@ -28,20 +29,33 @@ export type LoginCaches = { vertex: VertexTokenCache; chatgpt: ChatgptTokenCache
 
 /**
  * The providers a box signs in through a browser. Claude Code's sign-in ends
- * in a setup token, and Codex's and OpenCode's in a ChatGPT sign-in, which
- * `gatewayPlanFor` fronts (the gateway renews a ChatGPT sign-in itself).
- * Cursor and Antigravity read their login only from their own files, so
- * theirs is kept on the box where the agents' CLI reads it (`kept-logins.ts`):
- * for those two the agents hold the real login, a risk accepted because a box
- * is one person's.
+ * in a setup token, and Codex's in a ChatGPT sign-in, which `gatewayPlanFor`
+ * fronts (the gateway renews a ChatGPT sign-in itself). Cursor and
+ * Antigravity read their login only from their own files, so theirs is kept
+ * on the box where the agents' CLI reads it (`kept-logins.ts`): for those two
+ * the agents hold the real login, a risk accepted because a box is one
+ * person's. OpenCode is given an OpenCode Go API key instead.
  */
-export const BOX_BROWSER_SIGN_IN: readonly string[] = [
-  'claude',
-  'codex',
-  'opencode',
-  'cursor',
-  'antigravity',
-];
+export const BOX_BROWSER_SIGN_IN: readonly string[] = ['claude', 'codex', 'cursor', 'antigravity'];
+
+/**
+ * A host each browser sign-in reaches, asked of the box's egress proxy before
+ * the sign-in starts. Each is on the hosted egress lists (`ai-providers` or
+ * `provider-clis`), so the proxy refuses a tunnel to it only for the login.
+ */
+export const SIGN_IN_PROXY_HOSTS: Record<BrowserSignInProvider, string> = {
+  claude: 'platform.claude.com',
+  codex: 'auth.openai.com',
+  opencode: 'auth.openai.com',
+  cursor: 'api2.cursor.sh',
+  antigravity: 'oauth2.googleapis.com',
+};
+/** How often a sign-in asks the box's proxy again while it refuses the login (407). */
+export const SIGN_IN_PROXY_RETRY_MS = 5_000;
+/** How long a sign-in waits for the box's proxy to take its login. */
+export const SIGN_IN_PROXY_WAIT_MS = 2 * 60_000;
+/** How long one ask of the proxy may take. */
+export const SIGN_IN_PROXY_ASK_MS = 10_000;
 
 /** One `VertexTokens` per login revision, shared by every agent using it. */
 export class VertexTokenCache {
@@ -141,15 +155,42 @@ function openCodeGatewayAuth(token: string): string {
   });
 }
 
-/** Whether `value` is exactly the OpenCode sign-in `openCodeGatewayEnv` gives for some gateway token. */
+/**
+ * OpenCode's environment for a gateway-backed OpenCode Go key: its
+ * `opencode-go` provider's key (`OPENCODE_AUTH_CONTENT`) is the agent's
+ * opaque token, and its base URL the gateway (`OPENCODE_CONFIG_CONTENT`),
+ * with OpenCode Zen off as above. OpenCode sends every model's calls to that
+ * one base URL, and the gateway sends each on to its path on opencode.ai.
+ */
+export function openCodeGoGatewayEnv(baseUrl: string, token: string): Record<string, string> {
+  return {
+    OPENCODE_AUTH_CONTENT: openCodeGoGatewayAuth(token),
+    OPENCODE_CONFIG_CONTENT: JSON.stringify({
+      provider: { 'opencode-go': { options: { baseURL: baseUrl } } },
+      disabled_providers: ['opencode'],
+    }),
+  };
+}
+
+function openCodeGoGatewayAuth(token: string): string {
+  return JSON.stringify({ 'opencode-go': { type: 'api', key: token } });
+}
+
+/** Whether `value` is exactly an OpenCode sign-in this module gives, for some gateway token. */
 export function isOpenCodeGatewayAuth(
   value: string,
   isGatewayToken: (token: string) => boolean
 ): boolean {
   try {
-    const access = (JSON.parse(value) as { openai?: { access?: unknown } }).openai?.access;
+    const parsed = JSON.parse(value) as {
+      openai?: { access?: unknown };
+      'opencode-go'?: { key?: unknown };
+    };
+    const token = parsed.openai?.access ?? parsed['opencode-go']?.key;
     return (
-      typeof access === 'string' && isGatewayToken(access) && value === openCodeGatewayAuth(access)
+      typeof token === 'string' &&
+      isGatewayToken(token) &&
+      (value === openCodeGatewayAuth(token) || value === openCodeGoGatewayAuth(token))
     );
   } catch {
     return false;
@@ -251,7 +292,18 @@ export function gatewayPlanFor(login: GivenLogin, caches: LoginCaches): GatewayP
       codexConfig: (endpoint) => codexGatewayConfig(`${endpoint}/backend-api/codex`),
     };
   }
+  // An OpenCode Go key, sent in the header each route's SDK uses.
+  if (login.provider === 'opencode' && login.kind === 'api-key')
+    return {
+      route: {
+        provider: 'opencode-go',
+        upstream: upstreamFor('opencode-go'),
+        credential: async () => ({ header: 'authorization', value: login.credential }),
+      },
+      env: (endpoint, token) => openCodeGoGatewayEnv(endpoint, token),
+    };
   // OpenCode's ChatGPT sign-in: the same tokens, backend and renewal as Codex's.
+  // No longer offered on a box, but one given before is still fronted.
   if (
     login.provider === 'opencode' &&
     login.kind === 'auth-json' &&

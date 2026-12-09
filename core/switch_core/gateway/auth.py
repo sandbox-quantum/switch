@@ -46,6 +46,7 @@ from switch_core.db.stores.revoked_session_store import RevokedSessionStore
 from switch_core.db.stores.room_store import RoomStore
 from switch_core.db.stores.user_store import UserStore
 from switch_core.db.tenant_lookup import (
+    directory_organizations_of_user,
     only_organization_id,
     tenant_of_invitation,
     tenants_bindable_by_user,
@@ -909,6 +910,9 @@ class AuthenticatedCaller:
     # None while it has not (`gateway/email_verification.py`).
     email_verified_at: datetime.datetime | None
     is_operator: bool
+    # The workspace the session selects, as minted and not checked against a
+    # membership, or None (`AuthenticatedSession.tenant_claim`).
+    tenant_claim: str | None
 
 
 async def get_authenticated_caller(
@@ -944,6 +948,7 @@ async def get_authenticated_caller(
         email=user.email,
         email_verified_at=user.email_verified_at,
         is_operator=user.role == "admin",
+        tenant_claim=payload.get("tenant_id"),
     )
 
 
@@ -1481,6 +1486,41 @@ async def initial_tenant_claim(
     return None
 
 
+async def signed_in_tenant_claim(
+    session_factory: async_sessionmaker[AsyncSession],
+    user_store: UserStore,
+    user: User,
+    workos_organization_id: str | None,
+) -> str | None:
+    """`initial_tenant_claim`, except that a sign-in for one WorkOS
+    organization (an invitation to it, or the one picked on AuthKit's page)
+    lands in that organization's workspace, where the person may enter it,
+    rather than where they were last or on the workspace picker, which would
+    ask them to choose again."""
+    if workos_organization_id is not None:
+        bindable = set(await tenants_bindable_by(session_factory, user.id))
+        # The lookup also returns the organizations following WorkOS that the
+        # person is already in, so keep only the one this sign-in was for.
+        for organization_id in await directory_organizations_of_user(
+            session_factory, user.id, [workos_organization_id]
+        ):
+            async with organization_session(
+                session_factory, organization_id
+            ) as session:
+                organization = await session.get(Organization, organization_id)
+            if (
+                organization is None
+                or organization.workos_organization_id != workos_organization_id
+            ):
+                continue
+            for tenant_id in sorted(
+                await tenants_of_organization(session_factory, organization_id)
+            ):
+                if tenant_id in bindable:
+                    return tenant_id
+    return await initial_tenant_claim(session_factory, user_store, user)
+
+
 async def rebind_if_left(
     request: Request,
     response: Response,
@@ -1494,7 +1534,32 @@ async def rebind_if_left(
     onto the one `initial_tenant_claim` picks, or none, as deleting a
     workspace does, rather than leave it naming one they left. A re-mint, so
     it keeps the session's sign-in time (`session_auth_time`)."""
-    if require_tenant_id() in await tenants_bindable_by(session_factory, user.id):
+    await rebind_unless_enters(
+        request,
+        response,
+        session_factory,
+        user_store,
+        user,
+        config,
+        require_tenant_id(),
+    )
+
+
+async def rebind_unless_enters(
+    request: Request,
+    response: Response,
+    session_factory: async_sessionmaker[AsyncSession],
+    user_store: UserStore,
+    user: User,
+    config: SwitchConfig,
+    tenant_claim: str | None,
+) -> None:
+    """`rebind_if_left` for the workspace the session selects,
+    `tenant_claim`, on a route that binds none: nothing when it selects
+    none, or one they may still enter."""
+    if tenant_claim is None or tenant_claim in await tenants_bindable_by(
+        session_factory, user.id
+    ):
         return
     set_session_cookie(
         response,
@@ -1742,6 +1807,7 @@ def describe_session_state(
         ),
         organizations_unreadable=directory_organizations == "unreadable",
         in_unfollowed_organization=directory_organizations == "member",
+        free_beta_seen=user.free_beta_seen_at is not None,
         can_add_workspace=tenants_isolated
         and tenant is not None
         and not linked_organization
@@ -2157,6 +2223,12 @@ async def require_deployment_manager(
     return manager
 
 
+def caller_principal(user: User, is_admin: bool) -> Principal:
+    """The `Principal` a gateway request decides as: `is_admin` from
+    `get_tenant_is_admin`, and the operator bit read from `user` itself."""
+    return Principal(user.id, is_admin=is_admin, is_operator=user.role == "admin")
+
+
 async def get_tenant_is_admin(
     session: Annotated[AsyncSession, Depends(get_session)],
     user: Annotated[User, Depends(get_current_user)],
@@ -2205,8 +2277,9 @@ async def require_room_access(
     *,
     owns_target: bool = False,
 ) -> Room:
-    """Load a room (404 if missing) and authorize `action` for `user` by the
-    room policy (`room_policy`), raising HTTP 403 with its reason if denied.
+    """Load a room (404 if missing, or if `user` may not see it) and
+    authorize `action` for `user` by the room policy (`room_policy`), raising
+    HTTP 403 with its reason if denied.
 
     Shared chokepoint for gateway routers that act on a room they receive by
     id (attaching references, linking rooms, …) so they cannot operate on a
@@ -2214,15 +2287,15 @@ async def require_room_access(
 
     `is_admin` comes from ``get_tenant_is_admin``; it is a parameter rather
     than a read of its own so that a route cannot end up authorizing against
-    a different admin bit than the one its own dependencies resolved. A
-    workspace admin is in the owner tier of every room in their workspace,
-    private ones included.
+    a different admin bit than the one its own dependencies resolved.
+    Administering the workspace puts nobody in a room's owner tier: only the
+    room's owner and the operator are in it (`room_policy`).
     """
     return await authorize_room(
         session,
         room_store,
         room_id,
-        Principal(user.id, is_admin),
+        caller_principal(user, is_admin),
         action,
         owns_target=owns_target,
     )
@@ -2258,15 +2331,21 @@ async def ensure_room_action(
     owns_target: bool = False,
 ) -> None:
     """Raise HTTP 403 with the policy's reason unless `principal` may do
-    `action` to `room`. A room they may not see is not found, so the answer
-    does not confirm that a private room exists."""
+    `action` to `room`. A room they may not see is not found, whatever the
+    action, so the answer does not confirm that a private room exists."""
     decision = await decide_room_action(
         session, room_store, room, principal, action, owns_target=owns_target
     )
-    if not decision.allowed:
-        if action == "read":
-            raise HTTPException(status_code=404, detail="Room not found")
-        raise HTTPException(status_code=403, detail=decision.reason)
+    if decision.allowed:
+        return
+    if (
+        action == "read"
+        or not (
+            await decide_room_action(session, room_store, room, principal, "read")
+        ).allowed
+    ):
+        raise HTTPException(status_code=404, detail="Room not found")
+    raise HTTPException(status_code=403, detail=decision.reason)
 
 
 async def decide_room_action(
@@ -2307,9 +2386,10 @@ async def require_room_unlink(
     owns_target: bool,
 ) -> Room:
     """Load a room and authorize unlinking a reference, document or package
-    from it: raise HTTP 403 unless `user` is its owner or a tenant admin, or
-    owns what is unlinked and is in the room. `owns_target` is whether `user`
-    owns it."""
+    from it: raise HTTP 404 if `user` may not see the room, else 403 unless
+    they are its owner, one of its room admins or the operator, or own what
+    is unlinked and are in the room. `owns_target` is whether `user` owns
+    it."""
     return await require_room_access(
         session, room_store, room_id, user, "unlink", is_admin, owns_target=owns_target
     )
@@ -2327,16 +2407,14 @@ async def takes_part_in_room(
 
 
 async def readable_room_ids(
-    session: AsyncSession, room_store: RoomStore, user: User, is_admin: bool
+    session: AsyncSession, room_store: RoomStore, reader: Principal
 ) -> set[str]:
-    """Ids of every room `user` may read, archived ones included.
+    """Ids of every room `reader` may read, archived ones included.
 
     For endpoints that list rooms reached through something else (a document,
     a package, a reference) so they do not name rooms the caller cannot see.
     """
-    rooms = await room_store.list_readable(
-        session, user.id, is_admin=is_admin, include_archived=True
-    )
+    rooms = await room_store.list_readable(session, reader, include_archived=True)
     return {r.id for r in rooms}
 
 

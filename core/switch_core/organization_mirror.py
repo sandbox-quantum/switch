@@ -69,6 +69,7 @@ from switch_core.gateway.auth import (
     workspaces_reached_through_organization,
 )
 from switch_core.gateway.dependencies import current_telemetry
+from switch_core.invitation_revocation import revoke_organization_links_made_by
 from switch_core.organization_access import (
     AccessRevocation,
     end_organization_admin_access,
@@ -362,11 +363,21 @@ async def _take_away_workspace_access(
                     actor_id=None,
                     details={"reason": reason, **details},
                     keep_agent_keys=True,
+                    organization_heir=None,
                 )
                 await session.commit()
                 warning = await revocation.finish(session, user_id, revoked)
             if warning:
                 warnings.append(f"{tenant.name}: {warning}")
+        # The loop above reaches only workspaces they are in as `org_admin`
+        # alone; their organization invite links go wherever they sit.
+        await revoke_organization_links_made_by(
+            session_factory,
+            organization_id=organization_id,
+            user_id=user_id,
+            actor_id=None,
+            reason="organization_admin_access_ended",
+        )
 
     if wanted is None:
         for tenant in await workspaces_in_organization(
@@ -400,6 +411,7 @@ async def _take_away_workspace_access(
                     actor_id=None,
                     details=details,
                     keep_agent_keys=True,
+                    organization_heir=None,
                 )
                 report_workspace_leave(
                     session, current_telemetry(), removed_by="directory", person=user_id

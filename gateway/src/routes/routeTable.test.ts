@@ -41,7 +41,7 @@ describe("the route table's reach", () => {
 
   it("sends each redirect to a page", () => {
     const pages = new Set(ROUTES.filter((r) => r.kind !== "redirect").map((r) => r.path));
-    // A redirect may carry a query for the page it leads to (`/chats?tab=rooms`).
+    // A redirect may carry a query for the page it leads to (`/rooms?new=room`).
     const dangling = ROUTES.filter(
       (r) => r.kind === "redirect" && !pages.has(r.to.split("?")[0]),
     ).map((r) => r.path);
@@ -97,12 +97,7 @@ describe("Connector apps", () => {
       membersFromDirectory: false,
       canManageConnectorApps,
       connectorAppsInDashboard: null,
-      features: featureFlagsFrom(
-        ["agent_management", "service_connections", "organization_connector_apps"].map((key) => ({
-          key,
-          enabled: true,
-        })),
-      ),
+      features: featureFlagsFrom([{ key: "agent_management", enabled: true }]),
     };
   }
 
@@ -172,12 +167,7 @@ describe("Connector apps", () => {
 
 describe("Organization settings for everyone else", () => {
   it("still admits only the organization's admins and the operator to its pages", () => {
-    const flags = featureFlagsFrom(
-      ["agent_management", "service_connections", "organization_connector_apps"].map((key) => ({
-        key,
-        enabled: true,
-      })),
-    );
+    const flags = featureFlagsFrom([{ key: "agent_management", enabled: true }]);
     const member: Capabilities = {
       isOperator: false,
       administersWorkspace: true,
@@ -205,7 +195,7 @@ describe("Organization settings for everyone else", () => {
 });
 
 describe("Message routing", () => {
-  function caps(administersWorkspace: boolean, decisionRouting: boolean): Capabilities {
+  function caps(administersWorkspace: boolean): Capabilities {
     return {
       isOperator: false,
       administersWorkspace,
@@ -216,73 +206,49 @@ describe("Message routing", () => {
       membersFromDirectory: false,
       canManageConnectorApps: false,
       connectorAppsInDashboard: null,
-      features: featureFlagsFrom([
-        { key: "agent_management", enabled: true },
-        { key: "decision_routing", enabled: decisionRouting },
-      ]),
+      features: featureFlagsFrom([{ key: "agent_management", enabled: true }]),
     };
   }
 
-  it("is accessible to workspace admins when decision_routing is enabled", () => {
-    const admin = caps(true, true);
-    expect(accessTo("/settings/message-routing", admin)?.allowed).toBe(true);
+  it("is accessible to workspace admins", () => {
+    expect(accessTo("/settings/message-routing", caps(true))?.allowed).toBe(true);
   });
 
-  it("is hidden from non-admins even when decision_routing is enabled", () => {
-    const member = caps(false, true);
-    expect(accessTo("/settings/message-routing", member)).toEqual({
+  it("is hidden from non-admins", () => {
+    expect(accessTo("/settings/message-routing", caps(false))).toEqual({
       allowed: false,
       reason: "not_permitted",
       message: "Only this workspace's admins can open this page.",
     });
   });
-
-  it("is hidden when decision_routing is disabled, even for admins", () => {
-    const admin = caps(true, false);
-    expect(accessTo("/settings/message-routing", admin)).toEqual({
-      allowed: false,
-      reason: "not_enabled",
-      flag: "decision_routing",
-      message: "Message routing isn't turned on here.",
-    });
-  });
 });
 
 describe("the rail", () => {
-  function member(chats: boolean): Capabilities {
-    return {
-      isOperator: false,
-      administersWorkspace: false,
-      administersOrganization: false,
-      inOrganization: true,
-      canDeleteWorkspace: false,
-      canManageDataProtection: false,
-      membersFromDirectory: false,
-      canManageConnectorApps: false,
-      connectorAppsInDashboard: null,
-      features: featureFlagsFrom([{ key: "gateway_chats", enabled: chats }]),
-    };
-  }
-  const item = (caps: Capabilities, label: string) =>
-    railFor(caps).find((each) => each.label === label);
+  const member: Capabilities = {
+    isOperator: false,
+    administersWorkspace: false,
+    administersOrganization: false,
+    inOrganization: true,
+    canDeleteWorkspace: false,
+    canManageDataProtection: false,
+    membersFromDirectory: false,
+    canManageConnectorApps: false,
+    connectorAppsInDashboard: null,
+    features: featureFlagsFrom([]),
+  };
+  const item = (label: string) => railFor(member).find((each) => each.label === label);
 
   it("takes Agents to the agents list Home links to, and lights it only there", () => {
-    for (const chats of [true, false]) {
-      expect(item(member(chats), "Agents")).toMatchObject({ to: "/agents", activeFor: ["/agents"] });
-    }
+    expect(item("Agents")).toMatchObject({ to: "/agents", activeFor: ["/agents"] });
   });
 
-  it("leaves rooms to Chats where there are chats, and keeps Rooms only where there are none", () => {
-    expect(item(member(true), "Rooms")).toBeUndefined();
-    expect(item(member(true), "Chats")).toMatchObject({ to: "/chats", activeFor: ["/chats", "/rooms"] });
-    expect(item(member(false), "Chats")).toBeUndefined();
-    expect(item(member(false), "Rooms")?.to).toBe("/rooms");
+  it("takes Rooms to the rooms list, and lights Chats only on Chats", () => {
+    expect(item("Rooms")).toMatchObject({ to: "/rooms", activeFor: ["/rooms"] });
+    expect(item("Chats")).toMatchObject({ to: "/chats", activeFor: ["/chats"] });
   });
 
-  it("makes /rooms and /rooms/new pages anyone may open only where there are no chats", () => {
-    for (const path of ["/rooms", "/rooms/new"]) {
-      expect(accessTo(path, member(true))).toBeNull();
-      expect(accessTo(path, member(false))?.allowed).toBe(true);
-    }
+  it("makes /rooms a page and /rooms/new a redirect", () => {
+    expect(accessTo("/rooms", member)).toEqual({ allowed: true });
+    expect(accessTo("/rooms/new", member)).toBeNull();
   });
 });

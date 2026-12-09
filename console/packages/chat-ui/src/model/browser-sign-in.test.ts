@@ -15,6 +15,15 @@ describe('browserSignInState', () => {
     });
   });
 
+  it('says what the machine is doing while it starts, once it says', () => {
+    expect(
+      browserSignInState(
+        operation({ progress: { message: 'Switch Cloud is still getting its network ready' } }),
+        WORDS
+      )
+    ).toEqual({ state: 'starting', message: 'Switch Cloud is still getting its network ready' });
+  });
+
   it('offers the page the machine reported, and the code to type there', () => {
     expect(
       browserSignInState(

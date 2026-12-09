@@ -830,6 +830,19 @@ class CollaborationBridgeLifecycleService:
             return True
         return adapter_cls.renders_custom_url_schemes
 
+    def file_relay_gap(self, bridge_type: str) -> str | None:
+        """The platform's name when a file an agent sends reaches it as a
+        notice rather than a file (`PlatformAdapter.relays_files`); None when
+        it relays files.
+
+        Read from the adapter class, like `renders_custom_url_schemes`. An
+        unknown type is reported as relaying them, matching the base class
+        default."""
+        adapter_cls = self._adapter_registry.get(bridge_type)
+        if adapter_cls is None or adapter_cls.relays_files:
+            return None
+        return adapter_cls.display_name
+
     def get_config_schema(self, bridge_type: str) -> dict[str, object]:
         config_cls = self._config_registry.get(bridge_type)
         if config_cls is None:
@@ -1379,6 +1392,7 @@ class CollaborationBridgeLifecycleService:
             adapter.set_max_attachment_bytes(self._config.agent_media_max_bytes)
             adapter.set_third_party_avatars(self._config.third_party_avatars_enabled)
             adapter.set_gateway_public_url(self._config.gateway_public_url)
+            adapter.set_dashboard_base_url(self._config.dashboard_base_url)
 
             callback_endpoint = self._callback_ingress.endpoint_for(
                 bridge.type, bridge_id

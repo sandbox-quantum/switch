@@ -4,22 +4,31 @@ import { Spinner } from "@switch-console/chat-ui/primitives/spinner";
 import { useEffect, useState } from "react";
 import { type EmailConfirmed, confirmEmail } from "../../data/api";
 import { useAuth } from "../../data/AuthContext";
-import { clearPendingEmailConfirmation } from "../../data/sessionState";
+import {
+  clearPendingEmailConfirmation,
+  storePendingInvite,
+  takeInviteAfterConfirmation,
+} from "../../data/sessionState";
 import CenteredCard from "./CenteredCard";
 
 /** A signed-in person arriving with the link that confirms their address.
  * The link is dropped from this tab whatever the answer: one that failed will
  * not succeed on a retry, and a new one is sent from where it was asked for. */
 export default function ConfirmEmailPage({ token }: { token: string }) {
-  const { refresh } = useAuth();
+  const { refresh, session } = useAuth();
   const [confirmed, setConfirmed] = useState<EmailConfirmed | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // The invitation that asked for this confirmation, from the tab it was
+  // asked in, to go on to once confirmed.
+  const [invite, setInvite] = useState<string | null>(null);
 
   useEffect(() => {
     let current = true;
     confirmEmail(token).then(
       (answer) => {
-        if (current) setConfirmed(answer);
+        if (!current) return;
+        if (session?.user) setInvite(takeInviteAfterConfirmation(session.user.id));
+        setConfirmed(answer);
       },
       (err: unknown) => {
         if (current) setError(err instanceof Error ? err.message : "Could not confirm your address.");
@@ -32,6 +41,7 @@ export default function ConfirmEmailPage({ token }: { token: string }) {
 
   const carryOn = async () => {
     clearPendingEmailConfirmation();
+    if (invite !== null) storePendingInvite(invite);
     await refresh();
   };
 
@@ -56,7 +66,9 @@ export default function ConfirmEmailPage({ token }: { token: string }) {
               ? `${confirmed.email} was already confirmed.`
               : `${confirmed.email} is confirmed. You can now accept invitations sent to it.`}
           </Alert>
-          <Button onClick={() => void carryOn()}>Continue</Button>
+          <Button onClick={() => void carryOn()}>
+            {invite !== null ? "Continue to your invitation" : "Continue"}
+          </Button>
         </div>
       )}
     </CenteredCard>

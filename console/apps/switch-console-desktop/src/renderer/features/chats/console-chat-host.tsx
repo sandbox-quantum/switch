@@ -4,6 +4,7 @@ import { CONSOLE_LINK_PREFIX } from '@switch-console/chat-ui/model/console-links
 import type { ReactNode } from 'react';
 import { followConsoleLink } from '@renderer/features/deeplinks/console-link-handler';
 import { isOwnBuddy } from '@renderer/features/switch-buddy/own-buddies';
+import { useAskBuddy } from '@renderer/features/switch-buddy/use-ask-buddy';
 import { navigateHome } from '@renderer/features/switch-servers/home-target';
 import { switchServersStore } from '@renderer/features/switch-servers/switch-servers-store';
 import { workspacesStore } from '@renderer/features/workspaces/workspaces-store';
@@ -56,6 +57,7 @@ export const consoleChatHost: ChatHost = {
   openLink: (href) =>
     href.startsWith(CONSOLE_LINK_PREFIX) ? followConsoleLink(href) : openContentLink(href),
   isOwnBuddy,
+  useAskBuddy,
   isModalOpen: () => modalStore.isOpen,
   toast: (each) => void toast(each),
   bridgePlatformLabel,

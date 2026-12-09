@@ -15,10 +15,13 @@ import {
   RefreshCw,
   Trash2,
   Unplug,
+  UserPlus,
 } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
 import { useState } from 'react';
 import { agentsStore } from '@renderer/features/locations/stores/agents-store';
+import { useWorkspaceInvite } from '@renderer/features/workspaces/invite-access';
+import { InviteNotAllowedTooltip } from '@renderer/features/workspaces/invite-not-allowed';
 import { WorkspaceAvatar } from '@renderer/features/workspaces/workspace-avatar';
 import { breadcrumbTitle } from '@renderer/features/workspaces/workspace-title';
 import { workspacesStore } from '@renderer/features/workspaces/workspaces-store';
@@ -56,6 +59,9 @@ export const HomeHeader = observer(function HomeHeader({
   const showRenameServerModal = useShowModal('renameServerModal');
   const showDeleteServerModal = useShowModal('deleteServerModal');
   const [refreshingPage, setRefreshingPage] = useState(false);
+  const { access: inviteAccess, invite } = useWorkspaceInvite(
+    workspacesStore.onServerInScope(serverId)
+  );
 
   /**
    * Everything the page goes by, re-read: the connection, and the lists the
@@ -139,7 +145,7 @@ export const HomeHeader = observer(function HomeHeader({
               onClick={() => showRenameServerModal({ serverId, currentName: server.name })}
             >
               <Pencil className="size-4" />
-              Rename…
+              Rename
             </DropdownMenuItem>
             {!server.managed && (
               <DropdownMenuItem
@@ -152,8 +158,22 @@ export const HomeHeader = observer(function HomeHeader({
                 }
               >
                 <ExternalLink className="size-4" />
-                Edit connection…
+                Edit connection
               </DropdownMenuItem>
+            )}
+            {inviteAccess.kind === 'allowed' && (
+              <DropdownMenuItem onClick={invite}>
+                <UserPlus className="size-4" />
+                Invite members
+              </DropdownMenuItem>
+            )}
+            {inviteAccess.kind === 'not-allowed' && (
+              <InviteNotAllowedTooltip reason={inviteAccess.reason}>
+                <DropdownMenuItem disabled className="w-full">
+                  <UserPlus className="size-4" />
+                  Invite members
+                </DropdownMenuItem>
+              </InviteNotAllowedTooltip>
             )}
             <DropdownMenuSeparator />
             {/* Only a server Switch Console runs is one it can delete; for
@@ -170,10 +190,10 @@ export const HomeHeader = observer(function HomeHeader({
                 <Unplug className="size-4" />
               )}
               {!server.managed
-                ? 'Disconnect from server…'
+                ? 'Disconnect from server'
                 : server.managementKind === 'remote'
-                  ? 'Disconnect or delete…'
-                  : 'Delete server…'}
+                  ? 'Disconnect or delete'
+                  : 'Delete server'}
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>

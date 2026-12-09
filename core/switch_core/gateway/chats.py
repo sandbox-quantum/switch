@@ -156,6 +156,10 @@ class CreateChatRequest(CamelModel):
     # Only finishes the create this request id already started: 404 when it
     # started none; older clients send none.
     resume_only: bool = False
+    # The caller's direct chat with the agent where it posts a link to the
+    # bridged chat once made (switch-buddy's Welcome chat); older clients
+    # send none.
+    announce_room_id: str | None = None
     # The room's own settings, as a room made on a messaging app takes them;
     # older clients send none. The visibilities go together.
     description: str | None = None
@@ -190,6 +194,12 @@ class SendRequest(CamelModel):
     mention_agent_ids: list[str] = []
     mention_user_ids: list[str] = []
     mention_spans: list[ChatMention] = []
+
+
+class CardPressRequest(CamelModel):
+    request_id: str
+    # The pressed Button's `id`, as the card names it.
+    button_id: str
 
 
 class ControlRequest(CamelModel):
@@ -315,16 +325,11 @@ async def _summaries(
     """The rooms' summaries, read in a fixed number of queries."""
     if not rooms:
         return []
-    administers = await service.administers(session, tenant_id, user)
     return await chat_summaries(
         session,
         rooms,
         viewer_id=user.id,
-        can_manage={
-            room.id: administers
-            or (room.owner_id is not None and room.owner_id == user.id)
-            for room in rooms
-        },
+        can_manage={room.id: service.can_manage(user, room) for room in rooms},
     )
 
 
@@ -407,6 +412,7 @@ async def create_chat(
         kind=req.kind,
         bridge_id=req.bridge_id,
         resume_only=req.resume_only,
+        announce_room_id=req.announce_room_id,
         description=req.description,
         instructions=req.instructions,
         group_id=req.group_id,
@@ -655,6 +661,32 @@ async def send_message(
         mention_user_ids=req.mention_user_ids,
         mention_spans=req.mention_spans,
         command=None if req.upload_ids else room_command(req.body),
+        card_press=None,
+    )
+    async with tenant_session(service.session_factory, tenant_id) as session:
+        return SentMessages(messages=await chat_messages(session, room, posted))
+
+
+@router.post("/{room_id}/cards/{card_id}/press", response_model=SentMessages)
+async def press_card(
+    room_id: str,
+    card_id: str,
+    req: CardPressRequest,
+    user: CurrentUser,
+    service: Service,
+) -> SentMessages:
+    """Press a Button on an agent's card (`card_id`, its message) as the
+    signed-in member: posted as their message to the agent in the card's
+    thread, the way a press on a messaging app is (`ChatService.press_card`).
+    The answer is the posted message; a card takes one press."""
+    tenant_id = require_tenant_id()
+    room, posted = await service.press_card(
+        tenant_id,
+        user,
+        room_id,
+        request_id=req.request_id,
+        card_id=card_id,
+        button_id=req.button_id,
     )
     async with tenant_session(service.session_factory, tenant_id) as session:
         return SentMessages(messages=await chat_messages(session, room, posted))

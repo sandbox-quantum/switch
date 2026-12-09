@@ -1,4 +1,4 @@
-import { Copy, ExternalLink, Link, Plus, ShieldCheck, Trash2, Users } from "lucide-react";
+import { Copy, ExternalLink, Link, Plus, ShieldCheck, Trash2, Unplug, Users } from "lucide-react";
 import {
   Alert,
   Box,
@@ -11,8 +11,9 @@ import {
   Tooltip,
   Typography,
 } from "@mui/material";
+import type { ConnectedMessagingApp } from "@switch-console/chat-ui/components/connect-messaging-app";
 import { webPageChannelLinks } from "@switch-console/chat-ui/model/channel-links";
-import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import ConfirmDialog from "../../components/ConfirmDialog";
 import InfoTip from "../../components/InfoTip";
 import DataTable, { type TableColumn, TableEmptyState } from "../../components/DataTable";
@@ -21,7 +22,9 @@ import RowActionsMenu, { type RowAction } from "../../components/RowActionsMenu"
 import {
   type BridgeDetail,
   type BridgeUpdateInput,
+  type InstalledApp,
   beginAppInstall,
+  fetchBridges,
   fetchUnconfirmedLinks,
   requireLinkConfirmation,
   type UnconfirmedLink,
@@ -30,19 +33,20 @@ import {
 import { openChannelLink } from "../../data/channelLinks";
 import { useAuth } from "../../data/AuthContext";
 import { openInstallTab, whenBack } from "../../data/installTab";
-import { useBridges, useInstallablePlatforms } from "../../data/hooks";
+import { useBridges, useInstallablePlatforms, useInstalledApps } from "../../data/hooks";
 import { formatDate, platformLabel, pluralize, sentenceCase, TABULAR_SX } from "../../theme/format";
 import AddToChatDialog from "../collaborations/AddToChatDialog";
 import AttentionBanner from "../collaborations/AttentionBanner";
 import DeleteConnectionText from "../collaborations/DeleteConnectionText";
-import { deleteConnection, mayHoldChats } from "../collaborations/deleteConnection";
-import InstalledAppsSection from "../collaborations/InstalledAppsSection";
+import { deleteConnection, installsBacking } from "../collaborations/deleteConnection";
+import DisconnectAppDialog from "../collaborations/DisconnectAppDialog";
 import RegisterMessagingAppDialog from "../collaborations/RegisterMessagingAppDialog";
+import TeamPlacementNotice from "../collaborations/TeamPlacementNotice";
 import TeamsPlacementDialog from "../collaborations/TeamsPlacementDialog";
 import { useAppLogos } from "./appLogos";
 import { accountHandle, statusColor } from "./chatAccounts";
 import { useMyAccounts } from "./useMyAccounts";
-import YourAccountsSection from "./YourAccountsSection";
+import YourAccountsSection, { type LinkOffer } from "./YourAccountsSection";
 
 type AppRow = BridgeDetail & { id: string };
 
@@ -55,7 +59,13 @@ type Notice = { severity: "success" | "error"; text: string };
  * from the account, slower than the dialog's own watch. */
 const WAITING_POLL_MS = 10_000;
 
+/** How many times, and how far apart, the page reads the apps for one just
+ * added to show as running before it offers to link an account there. */
+export const NEW_APP_READS = 5;
+export const NEW_APP_READ_GAP_MS = 2000;
+
 const PINNED = ["actions"];
+const NO_INSTALLS: InstalledApp[] = [];
 const BUSIEST_FIRST = { field: "room_count", sort: "desc" } as const;
 
 const SEARCH = {
@@ -99,6 +109,7 @@ export default function MessagingAppsPage() {
   // may be in one they entered without belonging to it.
   const standsHere = session?.tenants.some((t) => t.id === session.tenant?.id) ?? false;
   const { data: bridges, loading, error: loadError, refetch } = useBridges();
+  const { data: installs, refetch: refetchInstalls } = useInstalledApps();
   // Read again now and then while a link waits to be confirmed: the number
   // is often tapped on a phone after the dialog is closed, and the row should
   // not go on saying it waits.
@@ -111,9 +122,15 @@ export default function MessagingAppsPage() {
   }, [accounts.pending, accounts.linked]);
   const logos = useAppLogos();
   const [registerOpen, setRegisterOpen] = useState(false);
-  // Bumped to reload the chats and installs below after something that
-  // changes them: deleting an app disconnects its chats.
-  const [installsVersion, setInstallsVersion] = useState(0);
+  const [linkOffer, setLinkOffer] = useState<LinkOffer | null>(null);
+  const [linkProblem, setLinkProblem] = useState<string | null>(null);
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+    };
+  }, []);
 
   const appsFailed = loadError !== null && bridges === null;
   // Both stable, so the table's columns, which depend on this, are not
@@ -122,7 +139,50 @@ export default function MessagingAppsPage() {
   const refreshAll = useCallback(() => {
     refetch();
     refreshAccounts();
-  }, [refetch, refreshAccounts]);
+    refetchInstalls();
+  }, [refetch, refreshAccounts, refetchInstalls]);
+
+  // Adding an app goes straight on to linking your own account there, as in
+  // Console: an admin back from installing it would not know that is still
+  // to do. Not where the app has no directory to search, since nobody has
+  // written to a connection made a moment ago and there is nobody to find.
+  const connected = useCallback(
+    async (added: ConnectedMessagingApp) => {
+      const askedAt = Date.now();
+      refreshAll();
+      setLinkProblem(null);
+      if (!added.directorySearchSupported) return;
+      let app: BridgeDetail | undefined;
+      let reads = 0;
+      try {
+        while (reads < NEW_APP_READS && app?.status !== "active") {
+          if (reads > 0) await new Promise((resolve) => setTimeout(resolve, NEW_APP_READ_GAP_MS));
+          if (!alive.current) return;
+          app = ((await fetchBridges()) ?? []).find((b) => b.bridge_id === added.bridgeId);
+          reads += 1;
+        }
+      } catch (e) {
+        if (alive.current) {
+          setLinkProblem(
+            `Couldn't check that ${added.displayName} is running, so linking your account there didn't start (${e instanceof Error ? e.message : String(e)}). Link it below.`,
+          );
+        }
+        return;
+      }
+      if (!alive.current) return;
+      if (app?.status !== "active") {
+        setLinkProblem(
+          `${added.displayName} isn't running yet, so linking your account there didn't start. Link it below once it is.`,
+        );
+        return;
+      }
+      // The list read when the app was added showed it not running yet.
+      if (reads > 1) refetch();
+      setLinkOffer({ app, askedAt });
+    },
+    [refreshAll, refetch],
+  );
+  const offerSettled = useCallback(() => setLinkOffer(null), []);
 
   return (
     <Box>
@@ -147,16 +207,21 @@ export default function MessagingAppsPage() {
         <ConnectedApps
           workspaceName={workspaceName}
           bridges={bridges}
+          installs={installs ?? NO_INSTALLS}
           loading={loading && bridges === null}
           failed={appsFailed}
           staleError={bridges !== null ? loadError : null}
           logos={logos}
           onChanged={refreshAll}
-          onChatsChanged={() => setInstallsVersion((v) => v + 1)}
         />
       )}
 
       <Box mt={isAdmin ? 5 : 0}>
+        {linkProblem !== null && (
+          <Alert severity="warning" sx={{ mb: 2 }} onClose={() => setLinkProblem(null)}>
+            {linkProblem}
+          </Alert>
+        )}
         <YourAccountsSection
           apps={bridges}
           appsFailed={appsFailed}
@@ -165,16 +230,16 @@ export default function MessagingAppsPage() {
           currentUserId={user?.id ?? null}
           standsHere={standsHere}
           showHeading={isAdmin}
+          linkOffer={linkOffer}
+          onLinkOfferSettled={offerSettled}
         />
       </Box>
-
-      <InstalledAppsSection key={installsVersion} onConnectionsChanged={refreshAll} memberView={!isAdmin} />
 
       <RegisterMessagingAppDialog
         open={registerOpen}
         initialType=""
         onClose={() => setRegisterOpen(false)}
-        onSuccess={refreshAll}
+        onSuccess={(app) => void connected(app)}
       />
     </Box>
   );
@@ -185,22 +250,24 @@ export default function MessagingAppsPage() {
 function ConnectedApps({
   workspaceName,
   bridges,
+  installs,
   loading,
   failed,
   staleError,
   logos,
   onChanged,
-  onChatsChanged,
 }: {
   workspaceName: string;
   bridges: BridgeDetail[] | null;
+  /** The live and ended installs of this deployment's own apps, which decide
+   * whether an app is disconnected or deleted. */
+  installs: InstalledApp[];
   loading: boolean;
   failed: boolean;
   /** A re-read that failed after the list loaded, which still shows. */
   staleError: string | null;
   logos: ReadonlyMap<string, string>;
   onChanged: () => void;
-  onChatsChanged: () => void;
 }) {
   const { data: installablePlatforms } = useInstallablePlatforms();
   const [savingId, setSavingId] = useState<string | null>(null);
@@ -209,6 +276,7 @@ function ConnectedApps({
   const [installTarget, setInstallTarget] = useState<BridgeDetail | null>(null);
   const [teamsTarget, setTeamsTarget] = useState<BridgeDetail | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<BridgeDetail | null>(null);
+  const [disconnectTarget, setDisconnectTarget] = useState<InstalledApp | null>(null);
   const [olderTarget, setOlderTarget] = useState<{ app: BridgeDetail; links: UnconfirmedLink[] } | null>(null);
   const [olderLinks, setOlderLinks] = useState<OlderLinks>({});
 
@@ -367,7 +435,19 @@ function ConnectedApps({
           });
         }
       }
-      if (row.can_delete) {
+      const backing = installsBacking(row, installs);
+      if (backing.length > 0) {
+        for (const install of backing) {
+          if (!install.can_disconnect) continue;
+          actions.push({
+            label:
+              backing.length === 1 ? "Disconnect…" : `Disconnect ${install.name ?? install.external_workspace_id}…`,
+            icon: <Unplug size={18} />,
+            destructive: true,
+            onClick: () => setDisconnectTarget(install),
+          });
+        }
+      } else if (row.can_delete) {
         actions.push({
           label: "Delete…",
           icon: <Trash2 size={18} />,
@@ -377,7 +457,7 @@ function ConnectedApps({
       }
       return actions;
     },
-    [olderLinks],
+    [olderLinks, installs],
   );
 
   const columns = useMemo<TableColumn<AppRow>[]>(
@@ -469,6 +549,13 @@ function ConnectedApps({
   const controls = useMemo<RowControls>(() => ({ savingId, save, actionsOf }), [savingId, save, actionsOf]);
 
   const needsAttention = rows.filter((row) => row.attention);
+  // Teams connections Switch is in no team on, while channel creation is on:
+  // not shown to an admin who turned it off on purpose.
+  const needsTeam = rows.flatMap((row) =>
+    row.team_placement_supported && row.channel_creation_enabled && row.channel_creation_blocker
+      ? [{ row, reason: row.channel_creation_blocker }]
+      : [],
+  );
 
   return (
     <Box component="section" aria-label={`Connected to ${workspaceName}`}>
@@ -488,6 +575,15 @@ function ConnectedApps({
           }
           approving={approvingId === row.bridge_id}
           onApproveAgain={() => void approveAgain(row)}
+        />
+      ))}
+
+      {needsTeam.map(({ row, reason }) => (
+        <TeamPlacementNotice
+          key={row.bridge_id}
+          displayName={row.display_name}
+          reason={reason}
+          onManage={row.can_manage ? () => setTeamsTarget(row) : null}
         />
       ))}
 
@@ -536,11 +632,18 @@ function ConnectedApps({
             await deleteConnection(deleteTarget);
           } finally {
             onChanged();
-            // Its chats were disconnected on the way, however far it got.
-            if (mayHoldChats(deleteTarget)) onChatsChanged();
           }
         }}
         onClose={() => setDeleteTarget(null)}
+      />
+
+      <DisconnectAppDialog
+        install={disconnectTarget}
+        onClose={() => setDisconnectTarget(null)}
+        onDisconnected={() => {
+          setDisconnectTarget(null);
+          onChanged();
+        }}
       />
 
       <ConfirmDialog

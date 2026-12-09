@@ -1,189 +1,33 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import type { GridRowId } from "@mui/x-data-grid";
-import type { ReactNode } from "react";
-import { useState } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { SelectFilter, TableColumn } from "../../components/DataTable";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { userEvent } from "@testing-library/user-event";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { RoomSummary, Session } from "../../data/api";
-import * as api from "../../data/api";
 import { useAuth } from "../../data/AuthContext";
 import { capabilitiesOf } from "../../data/capabilities";
 import { ALL_OFF } from "../../data/featureFlags";
 import RoomsPage from "./RoomsPage";
 
-// The list offers each room's actions as the server allows them (archive on
-// write access, delete on managing it), confirms archive and delete, and
-// narrows a member's list to the rooms they take part in.
-
-const navigate = vi.fn();
-let locationState: unknown = null;
-vi.mock("react-router", () => ({
-  useNavigate: () => navigate,
-  useLocation: () => ({ pathname: "/rooms", state: locationState }),
-}));
-
 vi.mock("../../data/AuthContext", () => ({ useAuth: vi.fn() }));
-
-const room = (id: string, overrides: Partial<RoomSummary>) =>
-  ({
-    id,
-    name: id,
-    description: "",
-    channel_type: null,
-    admin_mode: false,
-    agent_count: 0,
-    connected_user_count: 0,
-    connected_user_names: [],
-    bridge_id: null,
-    bridge_display_name: null,
-    group_id: null,
-    group_name: null,
-    owner_id: "someone",
-    owner_name: "someone",
-    read_visibility: "public",
-    write_visibility: "private",
-    created_at: "2026-10-01T00:00:00Z",
-    archived: false,
-    viewer_is_member: false,
-    viewer_is_room_admin: false,
-    can_write: false,
-    can_change_members: false,
-    can_manage: false,
-    can_archive: false,
-    can_manage_admins: false,
-    can_unlink: false,
-    can_transfer: false,
-    ...overrides,
-  }) as RoomSummary;
-
-const ROOMS = [
-  room("mine", {
-    owner_id: "u1",
-    viewer_is_member: true,
-    can_write: true,
-    can_manage: true,
-    can_archive: true,
-    can_manage_admins: true,
-    created_at: "2026-10-03T00:00:00Z",
-  }),
-  // Changed and archived, as a room admin may, but not managed.
-  room("open", {
-    write_visibility: "public",
-    can_write: true,
-    can_archive: true,
-    created_at: "2026-10-02T00:00:00Z",
-  }),
-  room("readonly", { created_at: "2026-10-01T00:00:00Z" }),
-  room("bridged", {
-    bridge_id: "b1",
-    bridge_display_name: "Slack",
-    viewer_is_member: true,
-    can_write: true,
-    can_manage: true,
-    can_archive: true,
-    can_manage_admins: true,
-  }),
-  room("old", { archived: true, viewer_is_member: true, can_write: true, can_archive: true }),
-];
-
-vi.mock("../../data/hooks", () => ({
-  useRoomGroups: () => ({ data: [], loading: false, error: null, refetch: vi.fn() }),
-}));
-
-vi.mock("../../data/api", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../../data/api")>();
-  return {
-    ...actual,
-    loadRoomsWithArchived: vi.fn(),
-    archiveRoom: vi.fn(),
-    unarchiveRoom: vi.fn(),
-    bulkArchiveRooms: vi.fn(),
-    deleteRoom: vi.fn(),
-  };
-});
-
-// The data grid lays rows out from measured sizes, which jsdom does not have,
-// so it renders none. This draws each select filter with what it offers, then
-// each row in the order given, its owner, its selection checkbox when the row
-// is selectable, and its action cell. The order the table opens in and whether
-// it holds only the viewer's rooms are on the table's element.
-vi.mock("../../components/DataTable", () => ({
-  TableEmptyState: ({ title, children }: { title: string; children?: ReactNode }) => (
-    <div>
-      <p>{title}</p>
-      {children}
-    </div>
-  ),
-  default: function FakeTable({
-    rows,
-    columns,
-    selectFilters,
-    initialSort,
-    yours,
-    isRowSelectable,
-    onRowSelectionModelChange,
-  }: {
-    rows: RoomSummary[];
-    columns: TableColumn<RoomSummary>[];
-    selectFilters?: SelectFilter[];
-    initialSort?: { field: string; sort: string };
-    yours?: boolean;
-    isRowSelectable?: (row: RoomSummary) => boolean;
-    onRowSelectionModelChange?: (ids: GridRowId[]) => void;
-  }) {
-    const [picked, setPicked] = useState<GridRowId[]>([]);
-    const actions = columns.find((c) => c.field === "actions");
-    const owner = columns.find((c) => c.field === "owner_name");
-    return (
-      <div
-        data-testid="table"
-        data-sort={initialSort ? `${initialSort.field} ${initialSort.sort}` : ""}
-        data-yours={String(Boolean(yours))}
-      >
-        {(selectFilters ?? []).map((select) => (
-          <select key={select.field} aria-label={select.label}>
-            <option>{select.allLabel}</option>
-            {columns
-              .find((c) => c.field === select.field)
-              ?.filter?.options?.map((option) => <option key={option.value}>{option.label}</option>)}
-          </select>
-        ))}
-        {rows.map((row) => (
-          <div key={row.id} data-testid={`row-${row.name}`}>
-            {row.name}
-            <span data-testid={`owner-${row.name}`}>
-              {owner?.renderCell?.({ row, value: row.owner_name } as never)}
-            </span>
-            {(isRowSelectable?.(row) ?? true) && (
-              <input
-                type="checkbox"
-                aria-label={`select ${row.name}`}
-                onChange={() => {
-                  const next = [...picked, row.id];
-                  setPicked(next);
-                  onRowSelectionModelChange?.(next);
-                }}
-              />
-            )}
-            {actions?.renderCell?.({ row, tabIndex: 0 } as never)}
-          </div>
-        ))}
+vi.mock("../chats/NewRoomDialog", () => ({
+  NewRoomDialog: ({ open, onClose }: { open: boolean; onClose: () => void }) =>
+    open ? (
+      <div role="dialog" aria-label="New room">
+        <button type="button" onClick={onClose}>
+          Close dialog
+        </button>
       </div>
-    );
-  },
+    ) : null,
 }));
 
-type Role = "member" | "admin";
-
-function signedInAs(role: Role) {
+function signedIn(role: "admin" | "member" = "admin") {
   const tenant = {
     id: "t1",
     slug: "acme",
     name: "Acme",
-    role: role === "admin" ? ("admin" as const) : ("member" as const),
+    role,
     organization_role: null,
     organization_id: null,
-    archived_at: null,
   };
   const session: Session = {
     user: { id: "u1", name: "Ada", email: "ada@example.com", is_operator: false },
@@ -194,16 +38,17 @@ function signedInAs(role: Role) {
     can_add_workspace: false,
     invite_email_enabled: false,
     can_manage_connector_apps: false,
-  };
+  } as unknown as Session;
   vi.mocked(useAuth).mockReturnValue({
     session,
+    user: session.user,
     capabilities: capabilitiesOf(
       session,
       {
         id: "t1",
         slug: "acme",
         name: "Acme",
-        role: tenant.role,
+        role,
         administers: role === "admin",
         can_delete: false,
         can_manage_data_protection: false,
@@ -214,257 +59,218 @@ function signedInAs(role: Role) {
   } as unknown as ReturnType<typeof useAuth>);
 }
 
-const rowNames = () => screen.queryAllByTestId(/^row-/).map((el) => el.dataset.testid?.slice(4));
-
-async function openMenu(name: string) {
-  const row = await screen.findByTestId(`row-${name}`);
-  const trigger = within(row).queryByRole("button", { name: `Actions for ${name}` });
-  if (trigger) fireEvent.click(trigger);
-  return trigger;
+function room(id: string, extra: Partial<RoomSummary> = {}): RoomSummary {
+  return {
+    id,
+    name: id,
+    description: `${id} description`,
+    channel_type: null,
+    admin_mode: false,
+    agent_count: 1,
+    connected_user_count: 2,
+    connected_user_names: ["Ada", "Grace"],
+    bridge_id: null,
+    bridge_display_name: null,
+    bridge_type: null,
+    group_id: null,
+    group_name: null,
+    owner_id: "u1",
+    owner_name: "Ada",
+    read_visibility: "private",
+    write_visibility: "private",
+    created_at: "2026-12-01T10:00:00Z",
+    archived: false,
+    viewer_is_member: true,
+    is_console_chat: true,
+    can_write: true,
+    can_manage: true,
+    can_archive: true,
+    can_attach: true,
+    can_invite_agents: true,
+    can_add_people: true,
+    can_remove_members: true,
+    can_unlink: true,
+    can_transfer: false,
+    ...extra,
+  };
 }
 
-beforeEach(() => {
-  locationState = null;
-  signedInAs("admin");
-  vi.mocked(api.loadRoomsWithArchived).mockResolvedValue(ROOMS);
-});
+function mockFetch(routes: Record<string, [number, unknown] | (() => [number, unknown])>) {
+  const calls: { method: string; path: string }[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.pathname + input.search : input.url;
+      const path = url.replace(/^https?:\/\/[^/]+/, "").replace(/^\/gateway/, "");
+      const method = (init?.method ?? "GET").toUpperCase();
+      calls.push({ method, path });
+      const entry = routes[`${method} ${path}`] ?? routes[path];
+      if (!entry) return new Response(JSON.stringify([]), { status: 200, headers: { "Content-Type": "application/json" } });
+      const [status, body] = typeof entry === "function" ? entry() : entry;
+      return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+    }),
+  );
+  return calls;
+}
+
+function Where() {
+  const { pathname, search } = useLocation();
+  return <div data-testid="where">{pathname + search}</div>;
+}
+
+function renderRooms(initialEntry: string | { pathname: string; state?: unknown } = "/rooms") {
+  return render(
+    <MemoryRouter initialEntries={[initialEntry]}>
+      <Routes>
+        <Route path="/rooms" element={<RoomsPage />} />
+        <Route path="/chats/rooms/:roomId" element={<Where />} />
+      </Routes>
+    </MemoryRouter>,
+  );
+}
 
 afterEach(() => {
   cleanup();
+  vi.unstubAllGlobals();
   vi.clearAllMocks();
 });
 
-describe("RoomsPage rows and actions", () => {
-  it("lists active rooms newest first, with archived ones on their own tab", async () => {
-    render(<RoomsPage />);
-    await screen.findByTestId("row-mine");
-    expect(rowNames()).toEqual(["mine", "open", "readonly", "bridged"]);
-    expect(screen.getByTestId("table").dataset.sort).toBe("created_at desc");
-    expect(screen.getByRole("tab", { name: "Active 4" })).toBeTruthy();
-
-    fireEvent.click(screen.getByRole("tab", { name: "Archived 1" }));
-    expect(rowNames()).toEqual(["old"]);
-  });
-
-  it("offers Group, Owner, Bridge and Connected users dropdowns, from the rooms in view", async () => {
-    const offered = (label: string) =>
-      Array.from(screen.getByRole("combobox", { name: label }).querySelectorAll("option")).map((o) => o.textContent);
-    render(<RoomsPage />);
-    await screen.findByTestId("row-mine");
-    expect(offered("Group")).toEqual(["All groups", "No group"]);
-    expect(offered("Owner")[0]).toBe("All owners");
-    expect(offered("Bridge")).toEqual(["All bridges", "Not bridged", "Slack"]);
-    expect(offered("Connected users")).toEqual(["Anyone"]);
-
-    // The archived room isn't bridged, so Slack would return nothing there.
-    fireEvent.click(screen.getByRole("tab", { name: "Archived 1" }));
-    expect(offered("Bridge")).toEqual(["All bridges", "Not bridged"]);
-  });
-
-  it("says No owner for a room nobody owns, and Unknown for an owner with no name", async () => {
-    vi.mocked(api.loadRoomsWithArchived).mockResolvedValue([
-      room("orphan", { owner_id: null, owner_name: null }),
-      room("nameless", { owner_id: "u9", owner_name: null }),
-    ]);
-    render(<RoomsPage />);
-    expect((await screen.findByTestId("owner-orphan")).textContent).toBe("No owner");
-    expect(screen.getByTestId("owner-nameless").textContent).toBe("Unknown");
-  });
-
-  it("offers archive on rooms the viewer may archive, delete on rooms they manage", async () => {
-    render(<RoomsPage />);
-
-    await openMenu("mine");
-    expect(screen.getByRole("menuitem", { name: "Archive" })).toBeTruthy();
-    expect(screen.getByRole("menuitem", { name: "Delete" })).toBeTruthy();
-    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
-
-    await openMenu("open");
-    expect(screen.getByRole("menuitem", { name: "Archive" })).toBeTruthy();
-    expect(screen.queryByRole("menuitem", { name: "Delete" })).toBeNull();
-    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
-
-    // Nothing to offer: no "…" at all, and nothing to tick.
-    expect(await openMenu("readonly")).toBeNull();
-    expect(within(screen.getByTestId("row-readonly")).queryByRole("checkbox")).toBeNull();
-  });
-
-  it("archives a room once confirmed", async () => {
-    vi.mocked(api.archiveRoom).mockResolvedValue({} as never);
-    render(<RoomsPage />);
-    await openMenu("open");
-    fireEvent.click(screen.getByRole("menuitem", { name: "Archive" }));
-
-    const dialog = await screen.findByRole("dialog", { name: "Archive open?" });
-    expect(api.archiveRoom).not.toHaveBeenCalled();
-    fireEvent.click(within(dialog).getByRole("button", { name: "Archive room" }));
-
-    await waitFor(() => expect(api.archiveRoom).toHaveBeenCalledWith("open"));
-    await waitFor(() => expect(api.loadRoomsWithArchived).toHaveBeenCalledTimes(2));
-  });
-
-  it("keeps the dialog open with the server's reason when archiving fails", async () => {
-    vi.mocked(api.archiveRoom).mockRejectedValue(new Error("Not authorized"));
-    render(<RoomsPage />);
-    await openMenu("open");
-    fireEvent.click(screen.getByRole("menuitem", { name: "Archive" }));
-    const dialog = await screen.findByRole("dialog", { name: "Archive open?" });
-    fireEvent.click(within(dialog).getByRole("button", { name: "Archive room" }));
-
-    expect((await within(dialog).findByRole("alert")).textContent).toContain("Not authorized");
-  });
-
-  it("deletes a room once confirmed, keeping its platform channel and saying so", async () => {
-    vi.mocked(api.deleteRoom).mockResolvedValue({ ok: true, channel: null });
-    render(<RoomsPage />);
-    await openMenu("bridged");
-    fireEvent.click(screen.getByRole("menuitem", { name: "Delete" }));
-
-    const dialog = await screen.findByRole("dialog", { name: "Delete bridged?" });
-    expect(dialog.textContent).toContain("Its Slack channel is kept");
-    fireEvent.click(within(dialog).getByRole("button", { name: "Delete room" }));
-
-    await waitFor(() => expect(api.deleteRoom).toHaveBeenCalledWith("bridged", false));
-  });
-
-  it("unarchives without asking, and says when it fails", async () => {
-    vi.mocked(api.unarchiveRoom).mockRejectedValue(new Error("Room not found"));
-    render(<RoomsPage />);
-    await screen.findByTestId("row-mine");
-    fireEvent.click(screen.getByRole("tab", { name: "Archived 1" }));
-    await openMenu("old");
-    fireEvent.click(screen.getByRole("menuitem", { name: "Unarchive" }));
-
-    await waitFor(() => expect(api.unarchiveRoom).toHaveBeenCalledWith("old"));
-    expect((await screen.findByRole("alert")).textContent).toContain(
-      "Couldn't unarchive the room: Room not found",
-    );
-  });
-
-  it("says which rooms a bulk archive left alone, and why", async () => {
-    vi.mocked(api.bulkArchiveRooms).mockResolvedValue({
-      updated: 1,
-      refused: [
-        {
-          room_id: "open",
-          reason: "Only the room's owner, a room admin or a workspace admin can archive or unarchive this room.",
-        },
+describe("RoomsPage", () => {
+  it("shows Mine by default, excludes 1-1 direct chats, and reveals others under All rooms", async () => {
+    signedIn();
+    mockFetch({
+      "GET /rooms?include_archived=true": [
+        200,
+        [
+          room("r-mine", { name: "Alpha", is_console_chat: true }),
+          room("r-direct", { name: "Buddy DM", is_console_chat: true, channel_type: "direct" }),
+          room("r-other", {
+            name: "ops",
+            owner_id: "u2",
+            owner_name: "Grace",
+            viewer_is_member: false,
+            is_console_chat: false,
+            bridge_id: "b1",
+            bridge_type: "slack",
+            bridge_display_name: "Acme Slack",
+            read_visibility: "public",
+          }),
+        ],
       ],
     });
-    render(<RoomsPage />);
-    fireEvent.click(await screen.findByRole("checkbox", { name: "select mine" }));
-    fireEvent.click(screen.getByRole("checkbox", { name: "select open" }));
 
-    fireEvent.click(screen.getByRole("button", { name: "Archive (2)" }));
-    const dialog = await screen.findByRole("dialog", { name: "Archive 2 rooms?" });
-    fireEvent.click(within(dialog).getByRole("button", { name: "Archive rooms" }));
+    renderRooms();
 
-    await waitFor(() => expect(api.bulkArchiveRooms).toHaveBeenCalledWith(["mine", "open"], true));
-    expect((await screen.findByRole("alert")).textContent).toContain(
-      "Archived 1 of 2. open: Only the room's owner, a room admin or a workspace admin can archive or unarchive this room.",
-    );
+    await waitFor(() => expect(screen.getByRole("button", { name: "Open Alpha" })).toBeTruthy());
+    expect(screen.queryByRole("button", { name: "Open Buddy DM" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Open ops" })).toBeNull();
+
+    await userEvent.click(screen.getByRole("button", { name: "All rooms" }));
+    expect(screen.getByRole("button", { name: "Open ops" })).toBeTruthy();
+    expect(screen.getByText("#ops")).toBeTruthy();
+    expect(screen.getByText("Yours")).toBeTruthy();
   });
 
-  it("clears an earlier notice once a later action succeeds", async () => {
-    vi.mocked(api.bulkArchiveRooms).mockResolvedValue({
-      updated: 1,
-      refused: [{ room_id: "open", reason: "Room not found" }],
+  it("navigates to /chats/rooms/:roomId when clicking a room card", async () => {
+    signedIn();
+    mockFetch({
+      "GET /rooms?include_archived=true": [200, [room("room-1", { name: "Design" })]],
     });
-    vi.mocked(api.archiveRoom).mockResolvedValue({} as never);
-    render(<RoomsPage />);
-    fireEvent.click(await screen.findByRole("checkbox", { name: "select mine" }));
-    fireEvent.click(screen.getByRole("checkbox", { name: "select open" }));
-    fireEvent.click(screen.getByRole("button", { name: "Archive (2)" }));
-    fireEvent.click(
-      within(await screen.findByRole("dialog", { name: "Archive 2 rooms?" })).getByRole("button", {
-        name: "Archive rooms",
-      }),
+
+    renderRooms();
+
+    const openBtn = await screen.findByRole("button", { name: "Open Design" });
+    await userEvent.click(openBtn);
+    expect(screen.getByTestId("where").textContent).toBe("/chats/rooms/room-1");
+  });
+
+  it("filters by search and switches between Active and Archived", async () => {
+    signedIn();
+    mockFetch({
+      "GET /rooms?include_archived=true": [
+        200,
+        [
+          room("r1", { name: "Incident response" }),
+          room("r2", { name: "Release notes" }),
+          room("r3", { name: "Old project", archived: true }),
+        ],
+      ],
+    });
+
+    renderRooms();
+
+    await screen.findByRole("button", { name: "Open Incident response" });
+    expect(screen.getByRole("button", { name: "Open Release notes" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Open Old project" })).toBeNull();
+
+    await userEvent.type(screen.getByRole("textbox", { name: "Search rooms by name" }), "release");
+    expect(screen.queryByRole("button", { name: "Open Incident response" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Open Release notes" })).toBeTruthy();
+
+    await userEvent.clear(screen.getByRole("textbox", { name: "Search rooms by name" }));
+    await userEvent.click(screen.getByRole("button", { name: "Archived" }));
+    expect(screen.getByRole("button", { name: "Open Old project" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Open Release notes" })).toBeNull();
+  });
+
+  it("opens NewRoomDialog from Create room button and ?new=room", async () => {
+    signedIn();
+    mockFetch({ "GET /rooms?include_archived=true": [200, []] });
+
+    renderRooms("/rooms?new=room");
+
+    expect(await screen.findByRole("dialog", { name: "New room" })).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Close dialog" }));
+    expect(screen.queryByRole("dialog", { name: "New room" })).toBeNull();
+
+    await userEvent.click(screen.getByRole("button", { name: "Create room" }));
+    expect(screen.getByRole("dialog", { name: "New room" })).toBeTruthy();
+  });
+
+  it("confirms and archives a room, and hides the actions menu when not allowed", async () => {
+    signedIn();
+    let archived = false;
+    const calls = mockFetch({
+      "GET /rooms?include_archived=true": () => [
+        200,
+        [
+          room("r-manage", { name: "Editable", is_console_chat: false, archived }),
+          room("r-ro", { name: "ReadOnly", can_archive: false, can_manage: false }),
+        ],
+      ],
+      "POST /rooms/r-manage/archive": () => {
+        archived = true;
+        return [200, room("r-manage", { name: "Editable", is_console_chat: false, archived: true })];
+      },
+    });
+
+    renderRooms();
+
+    await screen.findByRole("button", { name: "Open Editable" });
+    expect(screen.queryByRole("button", { name: "ReadOnly actions" })).toBeNull();
+
+    await userEvent.click(screen.getByRole("button", { name: "Editable actions" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Archive" }));
+
+    const dialog = await screen.findByRole("dialog");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Archive" }));
+
+    await waitFor(() =>
+      expect(calls).toContainEqual({ method: "POST", path: "/rooms/r-manage/archive" }),
     );
-    await screen.findByText(/Archived 1 of 2/);
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-
-    await openMenu("bridged");
-    fireEvent.click(screen.getByRole("menuitem", { name: "Archive" }));
-    fireEvent.click(
-      within(await screen.findByRole("dialog", { name: "Archive bridged?" })).getByRole("button", {
-        name: "Archive room",
-      }),
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "Open Editable" })).toBeNull(),
     );
-    await waitFor(() => expect(api.archiveRoom).toHaveBeenCalledWith("bridged"));
-    await waitFor(() => expect(screen.queryByText(/Archived 1 of 2/)).toBeNull());
   });
 
-  it("reads the rooms again when the viewer's role changes while the page is open", async () => {
-    const { rerender } = render(<RoomsPage />);
-    await screen.findByTestId("row-mine");
-    expect(api.loadRoomsWithArchived).toHaveBeenCalledTimes(1);
+  it("shows a one-shot navigation notice and allows dismissing it", async () => {
+    signedIn();
+    mockFetch({ "GET /rooms?include_archived=true": [200, []] });
 
-    signedInAs("member");
-    rerender(<RoomsPage />);
-    await waitFor(() => expect(api.loadRoomsWithArchived).toHaveBeenCalledTimes(2));
-  });
+    renderRooms({ pathname: "/rooms", state: { notice: "Room deleted." } });
 
-  it("shows a notice another page left, such as a channel left to clean up", async () => {
-    locationState = { notice: "The room was deleted, but its Slack channel could not be archived." };
-    render(<RoomsPage />);
-    expect((await screen.findByRole("alert")).textContent).toContain("could not be archived");
-  });
-
-  it("says why the rooms could not be loaded, rather than showing an empty list", async () => {
-    vi.mocked(api.loadRoomsWithArchived).mockRejectedValue(new Error("Service unavailable"));
-    render(<RoomsPage />);
-    expect((await screen.findByRole("alert")).textContent).toContain(
-      "Couldn't load the rooms: Service unavailable",
-    );
-    expect(screen.queryByTestId("empty")).toBeNull();
-  });
-});
-
-describe("RoomsPage scope", () => {
-  it("shows a member only their own rooms, and words a search that matches none of them for them", async () => {
-    signedInAs("member");
-    render(<RoomsPage />);
-    await screen.findByTestId("row-mine");
-    expect(rowNames()).toEqual(["mine", "bridged"]);
-    expect(screen.getByText("Rooms in Acme that you own, are in, or have an agent in.")).toBeTruthy();
-    expect(screen.getByTestId("table").dataset.yours).toBe("true");
-  });
-
-  it("shows an admin every room", async () => {
-    render(<RoomsPage />);
-    await screen.findByTestId("row-mine");
-    expect(rowNames()).toEqual(["mine", "open", "readonly", "bridged"]);
-    expect(screen.getByText("Rooms in Acme.")).toBeTruthy();
-    expect(screen.getByTestId("table").dataset.yours).toBe("false");
-  });
-
-  it("says a workspace with no rooms has none, to anyone, on a card in place of the table", async () => {
-    vi.mocked(api.loadRoomsWithArchived).mockResolvedValue([]);
-    render(<RoomsPage />);
-    expect(await screen.findByText("No rooms in Acme yet")).toBeTruthy();
-    expect(screen.queryByTestId("table")).toBeNull();
-    expect(screen.queryByRole("tab")).toBeNull();
-    expect(screen.getAllByRole("button", { name: "New room" })).toHaveLength(2);
-    cleanup();
-
-    signedInAs("member");
-    render(<RoomsPage />);
-    expect(await screen.findByText("No rooms in Acme yet")).toBeTruthy();
-  });
-
-  it("tells a member in none of the workspace's rooms that they are in none", async () => {
-    signedInAs("member");
-    vi.mocked(api.loadRoomsWithArchived).mockResolvedValue([room("theirs", {})]);
-    render(<RoomsPage />);
-    expect(await screen.findByText("You’re not in any rooms in Acme yet")).toBeTruthy();
-    expect(screen.queryByTestId("table")).toBeNull();
-  });
-
-  it("says when there are no archived rooms", async () => {
-    vi.mocked(api.loadRoomsWithArchived).mockResolvedValue([ROOMS[0]]);
-    render(<RoomsPage />);
-    await screen.findByTestId("row-mine");
-    fireEvent.click(screen.getByRole("tab", { name: "Archived 0" }));
-    expect(screen.getByText("No archived rooms")).toBeTruthy();
+    expect(await screen.findByText("Room deleted.")).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    expect(screen.queryByText("Room deleted.")).toBeNull();
   });
 });

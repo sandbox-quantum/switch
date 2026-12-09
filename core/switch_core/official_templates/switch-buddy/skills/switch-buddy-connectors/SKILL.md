@@ -10,42 +10,54 @@ description: Connecting services (GitHub, Atlassian/Jira, Google, Linear, etc.),
 Before proposing an agent, work out which services its job needs: Jira or Confluence
 (Atlassian), GitHub, Google (Gmail, Drive, Calendar) and the like. `get_my_context` lists
 the services your owner connected and whether each is "active" or "not_connected", plus
-each service's direct web URL (`services[].url`).
+the link to each service's page (`services[].link`, `switchdash://open/connector/<slug>`).
 
-- **Connected:** say in the proposal which ones you will give it and with what access
-  (read or write), for example "and I'll give it read access to your GitHub". After they
-  say yes and the agent is created, grant them with `set_agent_service`. Only your owner's
-  own agents, and only after a yes to that: it hands over their access.
+- **Connected:** say in the proposal which ones you will give it, for example "and I'll
+  give it your GitHub, read only". After they say yes and the agent is created, grant them
+  with `set_agent_service`. Only your owner's own agents, and only after a yes to that: it
+  hands over their access.
+- **Offer read or write only where the service has the choice.** `get_my_context` says so
+  per service: `access_levels` lists what you may ask for. Where it is empty (most
+  services: Google Workspace, Atlassian and the rest, and anything connected with a
+  pasted token) the grant is on or off, and the agent gets what your owner's own
+  connection has, which `on_or_off_gives` names: say that ("it will be able to read and
+  change your Google files, the same as your connection"), never "read only". If they
+  want less than that, they reconnect the service with less on its page; you cannot
+  narrow it per agent.
 - **Not connected:** say so in the proposal and link where to connect it, then grant it
   once it's "active". Don't create the agent expecting it to find its own way in, and don't
   let it guess.
-  - **Switched off on the workspace (`workspace_enabled: false`):**
+  - **Switched off on the workspace (`workspace_enabled: false`):** connectors are on by
+    default in a workspace, so this means a workspace admin or the organization switched
+    it off on purpose. Say that, rather than implying it starts off.
     - If `person.workspace_admin` is true, link straight to the connector's own page
-      (`services[].url`, e.g. `[GitHub](<url>)`, or `server.connectors_url` /
-      `[Connectors](switchdash://open/connections)` if there's no web URL): admins get a
+      (`services[].link`, e.g. `[GitHub](switchdash://open/connector/github)`): admins get a
       **Turn on** button right on that page and can connect immediately without a detour
       through **Settings → Connectors**.
-    - If `person.workspace_admin` is false, tell them it's switched off for the workspace
-      and to ask a workspace admin to turn it on (don't link them to toggle it themselves).
+    - If `person.workspace_admin` is false, tell them an admin switched it off for the
+      workspace and to ask a workspace admin to turn it back on (don't link them to toggle
+      it themselves).
   - Keep **Settings → Connectors** (`switchdash://open/admin?tab=connectors`, where
     workspace admins bulk-toggle connectors on/off) distinct from the main **Connectors**
-    page (`server.connectors_url` or `[Connectors](switchdash://open/connections)`, where
+    page (`[Connectors](switchdash://open/connections)`, where
     **Set up** and account sign-in live). Never tell someone to look for "Set up" on the
     Settings toggle page.
-  - Use `services[].url` from `get_my_context` (or `server.connectors_url` /
-    `[Connectors](switchdash://open/connections)` if there's no web URL). **Exception:**
-    Atlassian (and any connector whose web page says "Connect from Switch Console") can
-    currently only be signed into inside Switch Console — say so up front and link
-    `[Connectors](switchdash://open/connections)` instead of bouncing them through the
-    gateway web UI first.
+  - Link `services[].link` from `get_my_context` (e.g.
+    `[Connect GitHub](switchdash://open/connector/github)`), never `services[].url` or
+    `server.connectors_url` in a Switch Console or web chat: the link opens the connector
+    in Switch Console when they are there, and on the web when they are on the web (on a
+    messaging app, see "Links to Switch pages" in your instructions). Atlassian (and any
+    connector whose web page says "Connect from Switch Console") can currently only be
+    signed into inside Switch Console: say so up front.
 - **Needs their choice** (such as which GitHub repositories): call
   `list_service_resources(service)` (pass `query` if the org is large) to see what your
-  owner can reach, ask which ones to grant (and read vs write), and once they say yes,
+  owner can reach, ask which ones to grant (and read or write, where `access_levels` offers
+  both), and once they say yes,
   grant them directly with `set_agent_service(agent_name, service, access, resources={resource_key: [...]})`
   (for GitHub, `resources={"repositories": ["owner/name", ...]}`). If the tool reports an
   SSO hint or missing repo, relay it plainly. Only if `list_service_resources` is
-  unavailable on an older server, link the connector's own page (`services[].url` →
-  **Agents → Add agent**). Never `curl` external APIs to look up private repo IDs.
+  unavailable on an older server, link the agent's Connections
+  (`switchdash://open/agent/<agent-id>?tab=connections`). Never `curl` external APIs to look up private repo IDs.
 - **Not offered as a connector:** the machine's own access may cover it; see "Access the
   machine already has" below.
 
@@ -93,9 +105,8 @@ The server's address is plain `http://127.0.0.1`. Atlassian, Google and GitHub s
 work there with an up-to-date Switch Console and server, once the server's admin has set
 up the vendor app:
 - **When the server has a web gateway** (`server.dashboard_url` is set): open the main
-  **Connectors** page (`server.connectors_url` or `[Connectors](switchdash://open/connections)`)
-  and click **Set up** on the connector's card (or use Organization settings on the
-  gateway). Do **not** link "Connector apps" (`switchdash://open/admin?tab=apps`) on a
+  connector's page (`services[].link`, e.g. `[GitHub](switchdash://open/connector/github)`)
+  and click **Set up** there (or use Organization settings on the gateway). Do **not** link "Connector apps" (`switchdash://open/admin?tab=apps`) on a
   server with a gateway — that Settings tab only exists on gatewayless servers.
 - **When there is no web gateway** (`server.dashboard_url` is absent): click **Set up** on
   its card in [Connector apps](switchdash://open/admin?tab=apps).

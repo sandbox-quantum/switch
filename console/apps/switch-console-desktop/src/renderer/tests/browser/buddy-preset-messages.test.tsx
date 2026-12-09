@@ -48,6 +48,7 @@ const api: TimelineApi = {
     throw new Error('No uploads in this test.');
   },
   send: async () => [],
+  press: async () => [],
   newId: () => 'req-1',
 };
 
@@ -76,6 +77,11 @@ function openerMessage(body: string): ChatMessage {
     namedUserIds: [],
     mentions: [],
     kickoff: null,
+    agentChange: null,
+    agentChangeSettled: null,
+    ui: null,
+    uiAnswer: null,
+    uiPress: null,
   };
 }
 
@@ -113,6 +119,7 @@ async function renderPresetChat(name: string, body: string, dark = false) {
             activities={[]}
             onReply={() => {}}
             entrance={NO_ENTRANCE}
+            direct={false}
           />
         </ChatHostProvider>
       </QueryClientProvider>

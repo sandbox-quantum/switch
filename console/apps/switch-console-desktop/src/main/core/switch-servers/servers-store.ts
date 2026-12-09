@@ -18,6 +18,7 @@ import {
 import { db } from '@main/db/client';
 import { type SwitchServerRow, switchServers } from '@main/db/schema';
 import { log } from '@main/lib/logger';
+import { shownServerName } from '@shared/core/switch-servers/switch-cloud';
 import {
   normaliseServerUrl,
   sameApiEndpoint,
@@ -51,7 +52,7 @@ function mapRow(row: SwitchServerRow): SwitchServer {
     : null;
   return {
     id: row.id,
-    name: row.name,
+    name: shownServerName(row, namedCloudUrl()),
     url: row.url,
     dashboardUrl: row.dashboardUrl ?? null,
     managed: row.managed,
@@ -60,6 +61,33 @@ function mapRow(row: SwitchServerRow): SwitchServer {
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   };
+}
+
+/** The unreadable Switch Cloud setting last warned about, so it is said once. */
+let unreadableCloudSetting: string | null = null;
+
+/**
+ * Where this build or run says Switch Cloud is, for naming rows: null when it
+ * names none, and when its setting cannot be read — that is raised wherever
+ * the Cloud is offered, and only warned about here, once, not on every read of
+ * the server list.
+ */
+function namedCloudUrl(): string | null {
+  try {
+    return switchCloudEndpoint()?.url ?? null;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (unreadableCloudSetting !== message) {
+      unreadableCloudSetting = message;
+      log.warn(
+        'switch-servers: the Switch Cloud setting cannot be read; servers keep their names',
+        {
+          error: message,
+        }
+      );
+    }
+    return null;
+  }
 }
 
 /** The spelling an address is stored and compared in; see {@link normaliseServerUrl}. */
@@ -501,8 +529,9 @@ function addressedServerKind(url: string): TelemetryServerKind {
  * "First" means the first that can actually be opened, where there is one: a
  * withdrawn membership and an unmatched placeholder are both refused by the
  * gateway, and landing on either is not a wrong guess a click corrects. Where
- * there is no such workspace it still picks, for the same reason it does not
- * refuse a choice between several — the seam says why on the first call.
+ * there is no such workspace it selects none and leaves the selection where it
+ * was, without refusing, for the same reason it does not refuse a choice
+ * between several.
  */
 export async function setActiveServerId(id: string): Promise<void> {
   const server = await getServer(id);
@@ -517,7 +546,10 @@ export async function setActiveServerId(id: string): Promise<void> {
   const openable = found.find(
     (candidate) => workspaceUnavailability(candidate, found.length) === null
   );
-  await setActiveWorkspaceId((openable ?? found[0]!).id);
+  // None can be opened (the account left or was removed from every workspace
+  // it had here): the selection stays where it was rather than landing on a
+  // workspace every call is refused for, with no way back out of it.
+  if (openable) await setActiveWorkspaceId(openable.id);
 }
 
 // ---------------------------------------------------------------------------

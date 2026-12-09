@@ -58,6 +58,8 @@ export function applyHostedProvider(
   if (credential.kind === 'auth-json') return;
   if (!/^[\x21-\x7e]+$/.test(credential.credential))
     throw new Error('Provider credential format is invalid.');
+  // An OpenCode Go key goes in OpenCode's own login file (`materializeHostedProvider`).
+  if (credential.provider === 'opencode' && credential.kind === 'api-key') return;
   const variable =
     credential.provider === 'claude'
       ? credential.kind === 'api-key'
@@ -136,7 +138,7 @@ export async function materializeHostedProvider(
     // The retired Antigravity ACP runtime signs in only through its own profile.
     if (credential.provider === 'antigravity' && isLegacyAntigravityRuntime(binaryPath))
       throw new Error(
-        "Antigravity signs in through Vertex AI only with Google's agy CLI. Install it on the execution machine and select it in provider setup."
+        "Antigravity signs in through Vertex AI only with Google's agy CLI. Install it on this device and select it in provider setup."
       );
     await writeAuthentication(
       root,
@@ -164,7 +166,13 @@ export async function materializeHostedProvider(
     if (env.CODEX_HOME !== sourceHome) await refreshCodexAuthentication(env.CODEX_HOME, sourceHome);
   } else if (credential.provider === 'opencode') {
     env.XDG_DATA_HOME = join(root, OPENCODE_DATA_HOME);
-    if (JSON.parse(credential.credential).format === 'switch-opencode-console-v1') {
+    if (credential.kind === 'api-key') {
+      await writeAuthentication(
+        env.XDG_DATA_HOME,
+        OPENCODE_LOGIN,
+        JSON.stringify({ 'opencode-go': { type: 'api', key: credential.credential } })
+      );
+    } else if (JSON.parse(credential.credential).format === 'switch-opencode-console-v1') {
       await importOpenCodeConsole(env.XDG_DATA_HOME, env, binaryPath, credential.credential);
     } else {
       await writeAuthentication(env.XDG_DATA_HOME, OPENCODE_LOGIN, credential.credential);
@@ -176,7 +184,7 @@ export async function materializeHostedProvider(
     // session signed out, or signed in as whoever the machine already has.
     if (!isLegacyAntigravityRuntime(binaryPath))
       throw new Error(
-        `This agent's Antigravity sign-in was made for Antigravity ACP (antigravity-acp), which Google's agy CLI cannot use. Sign in on the execution machine with ${AGY_LOGIN}, or set GEMINI_API_KEY there, and disconnect the Antigravity login Switch holds for the agent.`
+        `This agent's Antigravity sign-in was made for Antigravity ACP (antigravity-acp), which Google's agy CLI cannot use. Run ${AGY_LOGIN} on this device, or set GEMINI_API_KEY there, and disconnect the Antigravity login Switch holds for the agent.`
       );
     env.GEMINI_HOME = join(root, ANTIGRAVITY_HOME);
     await writeAuthentication(env.GEMINI_HOME, ANTIGRAVITY_LOGIN, credential.credential);

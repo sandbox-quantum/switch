@@ -20,6 +20,7 @@ const slack: RemoteBridge = {
   homeUrl: null,
   channelCreationSupported: true,
   canCreateChannels: true,
+  channelCreationBlocker: null,
 } as RemoteBridge;
 
 const helper: Participant = {
@@ -115,7 +116,6 @@ describe('ParticipantPicker', () => {
         inputId: 'participants',
         autoFocus: false,
         busy: false,
-        overlay: false,
       })
     );
     expect(html).toContain('aria-label="Remove helper"');

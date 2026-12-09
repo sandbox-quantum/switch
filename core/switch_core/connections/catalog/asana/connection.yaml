@@ -64,7 +64,12 @@ auth:
     label: data.email
 # Access tokens live 3600 s, the first one and each refreshed one (measured
 # expires_in; documented as one hour).
-token: { kind: pass_through, max_lifetime: 3600 }
+token:
+  kind: pass_through
+  max_lifetime: 3600
+  # The account id is the user's gid, the same in every workspace, so a
+  # reconnect to another workspace keeps the agents' grants: say so.
+  note: "Agents reach the workspace you pick when you connect. Reconnecting to another workspace moves their access there."
 mcp:
   servers:
     # The standard V2 server only. Asana's separately licensed Command server

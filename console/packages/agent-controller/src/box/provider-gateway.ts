@@ -41,8 +41,11 @@ export function baseUrlWithToken(endpoint: string, token: string): string {
   return `${endpoint}/t/${token}`;
 }
 
-/** The provider APIs the gateway fronts. `chatgpt` is Codex's ChatGPT backend. */
-export type GatewayProvider = 'anthropic' | 'openai' | 'vertex' | 'chatgpt';
+/**
+ * The provider APIs the gateway fronts. `chatgpt` is Codex's ChatGPT backend;
+ * `opencode-go` is OpenCode's subscription (OpenCode Go) on opencode.ai.
+ */
+export type GatewayProvider = 'anthropic' | 'openai' | 'vertex' | 'chatgpt' | 'opencode-go';
 
 /** The headers a route adds upstream: the credential, and any headers bound to it. Never logged. */
 export type GatewayCredential = { header: string; value: string; extra?: Record<string, string> };
@@ -106,8 +109,25 @@ export type GatewayDeps = {
   now?: () => number;
 };
 
+/**
+ * One route a provider's CLI may call. `to` is the upstream path, when it
+ * isn't the path called. `keyIn` is where the route sends the login's key,
+ * when the provider takes it in a header of the route's own (the route's
+ * credential is then the bare key): `authorization` as a bearer token.
+ */
+type AllowedRoute = {
+  method: string;
+  path: RegExp;
+  name: string;
+  to?: (match: RegExpExecArray) => string;
+  keyIn?: 'authorization' | 'x-api-key' | 'x-goog-api-key';
+};
+
+/** OpenCode Go's API on opencode.ai, under which each model's SDK has its own path. */
+const OPENCODE_GO = '/inference/go';
+
 /** The routes each provider's CLI needs, and nothing else. */
-const ROUTES: Record<GatewayProvider, { method: string; path: RegExp; name: string }[]> = {
+const ROUTES: Record<GatewayProvider, AllowedRoute[]> = {
   anthropic: [
     { method: 'POST', path: /^\/v1\/messages$/, name: 'messages' },
     { method: 'POST', path: /^\/v1\/messages\/count_tokens$/, name: 'count_tokens' },
@@ -128,6 +148,46 @@ const ROUTES: Record<GatewayProvider, { method: string; path: RegExp; name: stri
     { method: 'POST', path: /^\/backend-api\/codex\/responses$/, name: 'responses' },
     { method: 'POST', path: /^\/backend-api\/codex\/responses\/compact$/, name: 'compact' },
   ],
+  // OpenCode sends every model's calls to the one base URL it is given, each
+  // with its SDK's own suffix and key header; OpenCode Go serves each SDK
+  // under a path of its own.
+  'opencode-go': [
+    {
+      method: 'POST',
+      path: /^\/chat\/completions$/,
+      name: 'chat_completions',
+      to: () => `${OPENCODE_GO}/openai/v1/chat/completions`,
+      keyIn: 'authorization',
+    },
+    {
+      method: 'POST',
+      path: /^\/responses$/,
+      name: 'responses',
+      to: () => `${OPENCODE_GO}/openai/v1/responses`,
+      keyIn: 'authorization',
+    },
+    {
+      method: 'POST',
+      path: /^\/messages$/,
+      name: 'messages',
+      to: () => `${OPENCODE_GO}/anthropic/v1/messages`,
+      keyIn: 'x-api-key',
+    },
+    {
+      method: 'POST',
+      path: /^\/models\/([A-Za-z0-9._-]+):(streamGenerateContent|generateContent)$/,
+      name: 'generate_content',
+      to: (match) => `${OPENCODE_GO}/google/v1beta/models/${match[1]}:${match[2]}`,
+      keyIn: 'x-goog-api-key',
+    },
+    {
+      method: 'GET',
+      path: /^\/models$/,
+      name: 'models',
+      to: () => `${OPENCODE_GO}/v1/models`,
+      keyIn: 'authorization',
+    },
+  ],
 };
 
 /** The one host each provider's calls may go to. Vertex's depends on the login's region. */
@@ -135,6 +195,7 @@ const PROVIDER_HOSTS: Record<Exclude<GatewayProvider, 'vertex'>, string> = {
   anthropic: 'api.anthropic.com',
   openai: 'api.openai.com',
   chatgpt: 'chatgpt.com',
+  'opencode-go': 'opencode.ai',
 };
 
 /** A Vertex region with its own host, e.g. `us-east5`, `europe-west1`, `northamerica-northeast1`. */
@@ -192,11 +253,15 @@ const REQUEST_HEADERS: Record<GatewayProvider, ReadonlySet<string>> = {
     'x-client-request-id',
     'x-openai-internal-codex-responses-lite',
   ]),
+  // The Anthropic SDK's version and features, for OpenCode Go's Anthropic-shaped models.
+  'opencode-go': new Set([...COMMON_REQUEST, 'anthropic-version', 'anthropic-beta']),
 };
 /** The SDKs' own descriptive headers (language, version, retry count): allowed for every provider. */
 const SDK_HEADER = /^x-stainless-[a-z0-9-]{1,40}$/;
 /** Codex's own request headers (its window, turn and beta features): its backend only. */
 const CODEX_HEADER = /^x-codex-[a-z0-9-]{1,40}$/;
+/** OpenCode's own request headers (its session, project, request and client): OpenCode Go only. */
+const OPENCODE_HEADER = /^x-opencode-[a-z0-9-]{1,40}$/;
 
 /** The query parameters passed on, for each provider, with their allowed values. All else is dropped. */
 const QUERY: Record<GatewayProvider, Record<string, readonly string[]>> = {
@@ -204,6 +269,7 @@ const QUERY: Record<GatewayProvider, Record<string, readonly string[]>> = {
   openai: {},
   vertex: { alt: ['sse', 'json'] },
   chatgpt: {},
+  'opencode-go': { alt: ['sse', 'json'] },
 };
 
 /** Response headers never passed back. */
@@ -427,7 +493,7 @@ export class ProviderGateway {
   private authenticate(req: IncomingMessage, fromPath: string | null): string {
     const bearer = req.headers.authorization ?? '';
     const fromBearer = bearer.startsWith('Bearer ') ? bearer.slice(7).trim() : '';
-    const apiKey = header(req.headers, 'x-api-key') ?? '';
+    const apiKey = header(req.headers, 'x-api-key') ?? header(req.headers, 'x-goog-api-key') ?? '';
     const token = fromPath ?? (fromBearer.startsWith(GATEWAY_TOKEN_PREFIX) ? fromBearer : apiKey);
     const agentId = token.startsWith(GATEWAY_TOKEN_PREFIX)
       ? this.byToken.get(hashToken(token))
@@ -444,7 +510,12 @@ export class ProviderGateway {
     throw new Refusal(401, 'unknown_token');
   }
 
-  private route(state: AgentState, method: string, path: string): string {
+  /** The route called, and the upstream path it goes to. */
+  private route(
+    state: AgentState,
+    method: string,
+    path: string
+  ): { allowed: AllowedRoute; upstreamPath: string } {
     for (const allowed of ROUTES[state.route.provider]) {
       if (allowed.method !== method) continue;
       const match = allowed.path.exec(path);
@@ -454,7 +525,7 @@ export class ProviderGateway {
         if (!bound || match[1] !== bound.project || match[2] !== bound.region)
           throw new Refusal(403, 'vertex_project');
       }
-      return allowed.name;
+      return { allowed, upstreamPath: allowed.to ? allowed.to(match) : path };
     }
     throw new Refusal(403, 'route');
   }
@@ -493,7 +564,8 @@ export class ProviderGateway {
       agentId = this.authenticate(req, inPath ? inPath[1]! : null);
       const state = this.agents.get(agentId)!;
       provider = state.route.provider;
-      routeName = this.route(state, method, path);
+      const { allowed, upstreamPath } = this.route(state, method, path);
+      routeName = allowed.name;
       const length = header(req.headers, 'content-length');
       if (length !== null && Number(length) > this.limits.maxBodyBytes)
         throw new Refusal(413, 'body_too_large');
@@ -515,9 +587,11 @@ export class ProviderGateway {
         }
       };
       const target = (credential: GatewayCredential) => ({
-        url: new URL(`${route.upstream}${path}${keptQuery(route.provider, url.searchParams)}`),
+        url: new URL(
+          `${route.upstream}${upstreamPath}${keptQuery(route.provider, url.searchParams)}`
+        ),
         method,
-        headers: requestHeaders(route.provider, req.headers, credential),
+        headers: requestHeaders(route.provider, req.headers, keyAsRouteSends(allowed, credential)),
       });
       const credential = await credentialFor(async () => {});
       let status: number;
@@ -691,7 +765,8 @@ function requestHeaders(
       !(
         allowed.has(name) ||
         SDK_HEADER.test(name) ||
-        (provider === 'chatgpt' && CODEX_HEADER.test(name))
+        (provider === 'chatgpt' && CODEX_HEADER.test(name)) ||
+        (provider === 'opencode-go' && OPENCODE_HEADER.test(name))
       )
     )
       continue;
@@ -701,6 +776,15 @@ function requestHeaders(
     headers[name.toLowerCase()] = value;
   headers[credential.header.toLowerCase()] = credential.value;
   return headers;
+}
+
+/** The credential as `allowed` sends it: its key in the route's own header, where it has one. */
+function keyAsRouteSends(allowed: AllowedRoute, credential: GatewayCredential): GatewayCredential {
+  if (!allowed.keyIn) return credential;
+  return {
+    header: allowed.keyIn,
+    value: allowed.keyIn === 'authorization' ? `Bearer ${credential.value}` : credential.value,
+  };
 }
 
 /** The query string passed on: only the provider's own parameters, with allowed values. */

@@ -61,9 +61,12 @@ async def set_agent_service(
     grant the agent already has on that service. It hands their access to
     another agent, so this call grants nothing itself: the request is posted
     in the room you are connected to (connect to one first) and waits for
-    your owner to send `!agent-change <agent_name> confirm` there within two
-    minutes; otherwise it lapses. Only the owner can confirm it, never you or
-    another agent. Tell them what it grants and what to send.
+    your owner to press Approve on Switch's notice or send `!agent-change
+    <agent_name> confirm` there within ten minutes; otherwise it expires, and
+    your owner can reopen it for another ten minutes with the notice's Ask
+    again button or `!agent-change <agent_name> again`. Only the owner can
+    confirm it, never you or another agent. Tell them what it grants and how
+    to approve it.
 
     Requires the "can manage agents" capability. Only your owner's own agents,
     never yourself, and only services your owner has connected
@@ -76,8 +79,10 @@ async def set_agent_service(
     Args:
         agent_name: The agent to give access to, by its name.
         service: The service's slug, as `get_my_context` lists it ("github").
-        access: "read" or "write"; omit for read. Leave it out for a service
-            that is on or off and reaches what your owner's connection does.
+        access: "read" or "write"; omit for read. Only a level that
+            `get_my_context` lists in the service's `access_levels`: where
+            that is empty the grant is on or off, reaches what your owner's
+            connection does (`on_or_off_gives`), and takes no `access`.
         resources: What the service needs to know about the grant's reach
             (e.g. `{"repositories": ["owner/name"]}` from
             `list_service_resources`); omit for account-wide connectors.

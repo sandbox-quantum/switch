@@ -56,10 +56,16 @@ class CreatedChannel(BaseModel):
     reports when the channel is renamed. It can differ from what was asked
     for: the platform's naming rules applied, and a suffix where the name was
     taken.
+
+    `setup_note` is what someone has to do on the platform before Switch can
+    post in the channel, in words for the person who made the room, or None
+    when the channel is ready. Most platforms never need one; a Teams private
+    channel does, because the app has to be added to it by hand.
     """
 
     id: str
     name: str
+    setup_note: str | None = None
 
 
 class ChannelCreationUnsupported(ValueError):
@@ -331,6 +337,9 @@ class InboundInteraction(BaseModel):
     sender_display_name: str
     action_id: str
     value: str
+    # What was ticked when the control sends several options at once, as
+    # positions on the card. Empty for every other control.
+    picked: list[str] = []
     # The platform's id for the message the control sits on, in the same form
     # `InboundMessage.message_ref` uses.
     message_ref: str | None = None
@@ -338,6 +347,10 @@ class InboundInteraction(BaseModel):
     # level. Only a platform that answers a press with a new post rather than
     # through the interaction needs it, so most adapters leave it unset.
     thread_ref: str | None = None
+    # The platform's own id for this one press, the same when it delivers
+    # the press again and different for the next press (Slack's trigger_id,
+    # Discord's interaction id). None where the platform gives none.
+    interaction_id: str | None = None
 
 
 class InboundAgentJoin(BaseModel):

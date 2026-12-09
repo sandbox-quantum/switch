@@ -35,8 +35,8 @@ const NO_AGENT = '';
  *
  * Shows what the server says: the choice moves only once the server has
  * answered, and a refusal leaves it as it was with the reason beside it. The
- * room's owner, a room admin or a workspace admin may change it; anyone else
- * sees it held, with the reason.
+ * room's owner or a room admin may change it; anyone else sees it held, with
+ * the reason.
  */
 export function RoomRoutingSection({
   routing,
@@ -216,7 +216,7 @@ export function RoomRoutingSection({
 
       {!canWrite && (
         <p className="text-xs text-foreground-muted" role="note">
-          Only the room’s owner, a room admin or a workspace admin can change this.
+          Only the room’s owner or a room admin can change this.
         </p>
       )}
       {pending !== null && <span className="text-xs text-foreground-muted">Saving…</span>}

@@ -3,9 +3,10 @@ it.
 
 An account's address decides what it may join: an invitation addressed to it,
 a workspace open to its domain, the domains it may open its own workspace to,
-and an identity provider's sign-in linked by matching it. All of that requires
-`users.email_verified_at` (`require_verified_email`), a property of the
-account rather than of how it signed in this time. It is set when a sign-in's
+and an identity provider's sign-in linked by matching it. On Switch Cloud, all
+of that requires `users.email_verified_at` (`require_verified_email`), a
+property of the account rather than of how it signed in this time; a server
+Switch Console runs, or one its operator runs, takes the address as given. It is set when a sign-in's
 identity provider asserts the address verified (`UserStore.get_or_create_oidc_user`),
 when WorkOS says so as an operator links the account (`workos_linking.py`),
 when an operator vouches for it (`switch-accounts verify-email`), and by the
@@ -107,9 +108,16 @@ _LINK_INVALID = (
 )
 
 
-def require_verified_email(user_verified_at: datetime | None) -> None:
-    """403 unless the account has proved it owns its address. Its `error`
-    lets the dashboard and Switch Console tell the person how to."""
+def require_verified_email(
+    config: SwitchConfig, user_verified_at: datetime | None
+) -> None:
+    """403 unless the account has proved it owns its address, on Switch Cloud:
+    a server that Switch Console runs, or one its operator runs, takes the
+    address as given, so its people are not asked for a confirmation it may
+    have no relay to send. Its `error` lets the dashboard and Switch Console
+    tell the person how to."""
+    if config.deployment_kind != "switch_cloud":
+        return
     if user_verified_at is None:
         raise HTTPException(
             status_code=403,
@@ -367,6 +375,19 @@ class EmailConfirmationRequested(BaseModel):
     retry_after_seconds: int
 
 
+def _not_sent_message(config: SwitchConfig) -> str:
+    """Why no link went out, and where to turn. Retrying may not help: a relay
+    that refuses the address (a mail service in its sandbox, say) refuses it
+    every time. Switch Cloud names its support address, as the dashboard's
+    Contact Support does; elsewhere whoever runs Switch is the one to ask."""
+    turn_to = (
+        f"contact {config.gateway_support_email}"
+        if config.deployment_kind == "switch_cloud"
+        else "ask your administrator"
+    )
+    return f"We couldn't send the email. Try again later, or {turn_to} if it keeps happening."
+
+
 @router.post("/auth/email/confirmation")
 async def request_email_confirmation(
     caller: Annotated[AuthenticatedCaller, Depends(get_authenticated_caller)],
@@ -408,10 +429,7 @@ async def request_email_confirmation(
             ),
         ) from None
     except ConfirmationNotSent:
-        raise HTTPException(
-            status_code=502,
-            detail="The confirmation link couldn't be sent. Try again in a moment.",
-        ) from None
+        raise HTTPException(status_code=502, detail=_not_sent_message(config)) from None
     return EmailConfirmationRequested(
         status=outcome.status,
         email=outcome.email,

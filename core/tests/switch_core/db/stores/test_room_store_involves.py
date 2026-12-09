@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from switch_core.authz import Principal
 from switch_core.chats import MEMBER_CLIENT_TYPE
 from switch_core.db.models import (
     Client,
@@ -96,7 +97,9 @@ async def test_a_person_reads_the_rooms_they_take_part_in_and_no_other(
         session.add(ClientRoom(client_id=bob_member.id, room_id=unrelated.id))
         await session.commit()
 
-        readable = await store.list_readable(session, alice.id, is_admin=False)
+        readable = await store.list_readable(
+            session, Principal(alice.id, is_admin=False, is_operator=False)
+        )
         expected = {owned.id, console.id, discord.id, with_agent.id}
         assert {room.id for room in readable} == expected
         assert (

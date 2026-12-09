@@ -312,6 +312,26 @@ async function openState(dataDirFlag: string | undefined) {
   };
 }
 
+/**
+ * A refusal Switch says won't change on its own (an enrolment code that's
+ * invalid, expired or spent, or a server with no such route) as a
+ * configuration error, so `enroll` exits 2 and a caller that retries (the
+ * box's entrypoint) stops at once. Anything that may pass on a later try exits
+ * 1 as before: a network or proxy failure, a 5xx, a 429, and the proxy's own
+ * 407 or a 408, which aren't Switch's answer about the code.
+ */
+export function refusedEnrollment(error: unknown): unknown {
+  if (
+    error instanceof ControllerApiError &&
+    !error.retryable &&
+    error.status !== 407 &&
+    error.status !== 408
+  )
+    // Worded as before (`code: message`), so a caller showing the last line sees the same reason.
+    return new ConfigurationError(`${error.code}: ${error.message}`);
+  return error;
+}
+
 async function enrollCommand(args: string[], box: boolean): Promise<number> {
   const { values } = parseArgs({
     args,
@@ -359,6 +379,8 @@ async function enrollCommand(args: string[], box: boolean): Promise<number> {
         version: VERSION,
         ...(deviceId === null ? {} : { device_id: deviceId }),
       },
+    }).catch((error: unknown) => {
+      throw refusedEnrollment(error);
     });
     await secrets.set(CONTROLLER_CREDENTIAL, enrolled.credential);
     await secrets.set(SEALING_KEY, JSON.stringify(keys));

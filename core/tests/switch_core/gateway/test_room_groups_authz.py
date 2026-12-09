@@ -1,5 +1,6 @@
 """Room groups are shared by the workspace: only an admin manages them, or
-puts a room in one."""
+puts a room in one, and only a room they can see: filing someone's room takes
+access to it."""
 
 from __future__ import annotations
 
@@ -7,7 +8,7 @@ import pytest
 from fastapi import HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from switch_core.db.models import Room, User
+from switch_core.db.models import TENANT_ZERO_ID, Room, TenantMember, User
 from switch_core.db.stores.agent_store import AgentStore
 from switch_core.db.stores.decision_settings_store import DecisionSettingsStore
 from switch_core.db.stores.room_group_store import RoomGroupStore
@@ -35,7 +36,6 @@ from switch_core.gateway.schemas import (
 _GROUPS = RoomGroupStore()
 _ROOMS = RoomStore()
 _NO_DECISIONS = DecisionAvailability(
-    enabled=False,
     server=ServerDefault(endpoint_url=None, api_key=None, endpoint_allowed=True),
     store=DecisionSettingsStore(),
     default_routing=RoutingMode.FOLLOW_UPS,
@@ -51,6 +51,14 @@ async def _is_admin(session: AsyncSession, user: User) -> bool:
 async def _add_user(session: AsyncSession, *, name: str, role: str = "user") -> User:
     user = User(name=name, email=f"{name}@example.com", role=role)
     session.add(user)
+    await session.flush()
+    return user
+
+
+async def _add_workspace_admin(session: AsyncSession, *, name: str) -> User:
+    """An admin of the workspace by membership, not the operator."""
+    user = await _add_user(session, name=name)
+    session.add(TenantMember(tenant_id=TENANT_ZERO_ID, user_id=user.id, role="admin"))
     await session.flush()
     return user
 
@@ -116,7 +124,7 @@ class TestManagingGroups:
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
         async with session_factory() as session:
-            admin = await _add_user(session, name="admin", role="admin")
+            admin = await _add_workspace_admin(session, name="admin")
             await session.commit()
             is_admin = await _is_admin(session, admin)
 
@@ -141,12 +149,12 @@ class TestManagingGroups:
 
 
 class TestFilingRooms:
-    """Putting a room in a group needs a workspace admin; taking it out needs
-    write access to the room."""
+    """Putting a room in a group needs a workspace admin who can see it;
+    taking it out needs write access to the room, or such an admin."""
 
     async def _setup(self, session: AsyncSession) -> tuple[User, User, Room, str]:
         member = await _add_user(session, name="member")
-        admin = await _add_user(session, name="admin", role="admin")
+        admin = await _add_workspace_admin(session, name="admin")
         room = await _add_room(
             session, name="mine", owner_id=member.id, read_visibility="private"
         )
@@ -269,7 +277,7 @@ class TestFilingRooms:
 
             assert created.value.status_code == 403
 
-    async def test_an_admin_files_a_room_and_its_writer_takes_it_out(
+    async def test_an_admin_files_a_room_they_can_see_and_its_writer_takes_it_out(
         self,
         session_factory: async_sessionmaker[AsyncSession],
         monkeypatch: pytest.MonkeyPatch,
@@ -279,7 +287,11 @@ class TestFilingRooms:
 
         monkeypatch.setattr(rooms_routes, "_build_room_detail", detail)
         async with session_factory() as session:
-            member, admin, room, group_id = await self._setup(session)
+            member, admin, _private, group_id = await self._setup(session)
+            room = await _add_room(
+                session, name="open", owner_id=member.id, read_visibility="public"
+            )
+            await session.commit()
 
             response = await assign_rooms_to_group(
                 group_id,
@@ -306,6 +318,64 @@ class TestFilingRooms:
             )
             refreshed = await _ROOMS.get(session, room.id)
             assert refreshed is not None and refreshed.group_id is None
+
+            # And files it again on its own, as a room they can see.
+            await put_room_group(
+                room.id,
+                RoomSetGroupRequest(group_id=group_id),
+                session,
+                _ROOMS,
+                None,  # type: ignore[arg-type]
+                None,  # type: ignore[arg-type]
+                None,  # type: ignore[arg-type]
+                _NO_DECISIONS,
+                admin,
+                await _is_admin(session, admin),
+            )
+            refreshed = await _ROOMS.get(session, room.id)
+            assert refreshed is not None and refreshed.group_id == group_id
+
+    async def test_an_admin_cannot_file_a_private_room_they_cannot_see(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        """Nor tell it from one that does not exist: in bulk it is skipped as
+        an unknown id is, and on its own it is not found."""
+        async with session_factory() as session:
+            member, admin, private, group_id = await self._setup(session)
+            visible = await _add_room(
+                session, name="open", owner_id=member.id, read_visibility="public"
+            )
+            await session.commit()
+
+            bulk = await assign_rooms_to_group(
+                group_id,
+                RoomGroupAssignRequest(
+                    room_ids=[private.id, visible.id, "no-such-room"]
+                ),
+                session,
+                _GROUPS,
+                _ROOMS,
+                admin,
+                await _is_admin(session, admin),
+            )
+            with pytest.raises(HTTPException) as single:
+                await put_room_group(
+                    private.id,
+                    RoomSetGroupRequest(group_id=group_id),
+                    session,
+                    _ROOMS,
+                    None,  # type: ignore[arg-type]
+                    None,  # type: ignore[arg-type]
+                    None,  # type: ignore[arg-type]
+                    _NO_DECISIONS,
+                    admin,
+                    await _is_admin(session, admin),
+                )
+
+            assert bulk.assigned == 1
+            assert single.value.status_code == 404
+            assert (await _ROOMS.get(session, private.id)).group_id is None  # type: ignore[union-attr]
+            assert (await _ROOMS.get(session, visible.id)).group_id == group_id  # type: ignore[union-attr]
 
 
 class TestRoomCounts:

@@ -18,7 +18,7 @@ function heirLabel(heir: RemovalHeir, selfId: string): string {
   return heir.user_id === selfId ? "you" : `${heir.name} (${heir.email})`;
 }
 
-function handedOverSummary(handed: HandedOver): string {
+export function handedOverSummary(handed: HandedOver): string {
   return (Object.keys(HANDED_OVER_LABELS) as (keyof HandedOver)[])
     .filter((kind) => (handed[kind] ?? 0) > 0)
     .map((kind) => {
@@ -49,14 +49,17 @@ export function removalNotice(
   const owner = leaving ? "you" : "they";
   const summary = handedOverSummary(result.handed_over);
   if (result.handed_over_to && summary) {
-    return `${done} What ${owner} owned there passed to ${heirLabel(result.handed_over_to, selfId)}: ${summary}.`;
+    return `${done} What the workspace could see of ${leaving ? "yours" : "theirs"} passed to ${heirLabel(result.handed_over_to, selfId)}: ${summary}.`;
   }
   return `${done} Nothing ${owner} owned there changed hands.`;
 }
 
 /** What the removal will do, before it is confirmed: `heir` is who the server
- * would hand what they own to now, or null when the workspace has no other
- * admin. */
+ * would hand what the workspace can see to now, or null when the workspace
+ * has no other admin. What was kept private does not go to `heir`: a private
+ * room passes to someone already in it (a room admin first) regardless of
+ * whether the workspace has a heir, and stays as it is otherwise; a private
+ * library item always stays as it is. */
 export function removalDescription(
   member: Pick<Member, "user_id" | "name">,
   heir: RemovalHeir | null,
@@ -71,11 +74,14 @@ export function removalDescription(
     ? `You will lose access to ${where}, along with your API keys and connector sign-ins ${place}.`
     : `${member.name} will lose access to ${where}, along with their API keys and connector sign-ins ${place}.`;
   const owned = leaving ? "you own" : "they own";
+  const stays = leaving ? "yours" : "theirs";
+  const privateRoom = "a private room someone else is in passes to one of them, a room admin first";
   if (heir === null) {
-    return `${lose} The workspace has no other admin, so what ${owned} here stays ${leaving ? "yours" : "theirs"}.`;
+    return `${lose} The workspace has no other admin, so what ${owned} here stays ${stays}, except that ${privateRoom}.`;
   }
   return (
-    `${lose} Anything ${owned} here (rooms, packages, references, reference types, ` +
-    `library documents and templates) passes to ${heirLabel(heir, selfId)}. Chats stay as they are.`
+    `${lose} What ${owned} here that the workspace can see (open rooms, and references, documents, ` +
+    `packages, reference types and templates anyone can read) passes to ${heirLabel(heir, selfId)}; ` +
+    `${privateRoom}. Anything else private stays ${stays}, and chats stay as they are.`
   );
 }

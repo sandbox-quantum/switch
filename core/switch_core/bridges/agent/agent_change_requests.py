@@ -10,11 +10,18 @@ moving its working folder, machine or provider, opening who may address it,
 or new instructions for an agent that skips every permission check once the
 change is made; a new agent with bypass on or a folder other than its
 machine's own workspace for it; and giving another agent its owner's
-connection to a service (`set_agent_service`). It is posted in the room the
-asking agent is connected to and kept (`AgentRequests`, in memory, like a
-deletion request) until the owner confirms it there with `!agent-change <name> confirm` within
-two minutes. A prompt injected into anything an agent reads can make it ask
-for one; only its owner can make it so. Nothing is held in a frozen or
+connection to a service (`set_agent_service`); and a rule letting more
+people or agents talk to an agent (`request_agent_rule`), which an agent may
+also ask for itself. It is posted in the room the
+asking agent is connected to and kept in Postgres (`AgentRequests`) until the
+owner confirms it there with `!agent-change <name> confirm`, or the notice's
+Approve button where the platform draws one, within ten minutes. One nobody
+answers in time is announced as expired by the lapse sweep
+(`own_agent_change_lapses`) and stays, for its owner to reopen for another ten
+minutes with `!agent-change <name> again` or the notice's Ask again button,
+once Switch has checked it still makes sense. The notice is one message that
+keeps its state: waiting, approved, dropped or expired. A prompt injected into
+anything an agent reads can make it ask for one; only its owner can make it so. Nothing is held in a frozen or
 archived room, which takes no command, and a confirmation makes nothing while
 the owner, the asking agent or the agent it changes is suspended. A change in
 the safer direction (bypass or auto mode off, any other permission mode, a
@@ -27,16 +34,25 @@ audit log.
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import logging
+import secrets
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import replace
+from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.accounts.suspension import owner_is_suspended
-from switch_core.addressing import ANY, AddressingPolicy, parse_policy
+from switch_core.addressing import (
+    ANY,
+    AddressingPolicy,
+    AddressingRule,
+    parse_policy,
+)
 from switch_core.agent_display_name import agent_label_with_identifier
 from switch_core.bridges.agent.protocol.agent_core import VALID_AGENT_NAME_RE
 from switch_core.bridges.agent.protocol.agent_detail import addressing_policy_for
@@ -47,18 +63,26 @@ from switch_core.bridges.agent.protocol.agent_management import (
     NewManagedAgent,
 )
 from switch_core.clients.actor import SystemActor
-from switch_core.clients.admin_messages import AdminMessageType
+from switch_core.clients.admin_messages import (
+    AGENT_CHANGE_KEY,
+    AGENT_CHANGE_SETTLED_KEY,
+    AdminMessageType,
+)
 from switch_core.clients.agent_admin import (
-    CONFIRM_SECONDS,
+    CHANGE_CONFIRM_SECONDS,
     AgentRequests,
     ChangeRequest,
 )
 from switch_core.db.audit import AuditAction, record_audit_event
 from switch_core.db.models import Agent, User, require_tenant_id
-from switch_core.room_read_only import require_postable
+from switch_core.db.tenant_lookup import tenants_with_agent_changes_lapsed
+from switch_core.room_read_only import read_only_state, require_postable
+from switch_core.tenant_context import no_tenant, tenant_scope
+from switch_core.ui_spec import UI_CONTENT_KEY
 
 if TYPE_CHECKING:
     from switch_core.bridges.agent.protocol.agent_core import AgentCore
+    from switch_core.ownership import Fence, OwnedKind, Ownership
 
 logger = logging.getLogger(__name__)
 
@@ -76,12 +100,58 @@ AUTO_PERMISSION_MODE = "auto"
 # How much of an agent's text the owner is shown in a request.
 _SHOWN_CHARS = 200
 
-_CONFIRM_MINUTES = int(CONFIRM_SECONDS // 60)
+_CHANGE_MINUTES = int(CHANGE_CONFIRM_SECONDS // 60)
+
+# How often the lapse sweep looks for a change nobody answered in time.
+LAPSE_EVERY_SECONDS = 5.0
+LAPSE_KIND = "agent_change_lapses"
+LAPSE_KEY = "all"
 
 
 def confirm_with(agent_name: str) -> str:
     """What the owner sends to confirm the change waiting for `agent_name`."""
     return f"!{CONFIRM_COMMAND} {agent_name} confirm"
+
+
+def _card(nonce: str, buttons: Sequence[tuple[str, str, str]]) -> dict[str, Any]:
+    """A `ui_spec` card of `buttons` (action, label, style), each carrying
+    `nonce`, so a press answers only the request it was drawn for."""
+    return {
+        "root": "card",
+        "elements": {
+            "card": {"type": "Card", "props": {}, "children": ["actions"]},
+            "actions": {
+                "type": "Actions",
+                "props": {},
+                "children": [action for action, _label, _style in buttons],
+            },
+            **{
+                action: {
+                    "type": "Button",
+                    "props": {
+                        "id": action,
+                        "label": label,
+                        "style": style,
+                        "value": nonce,
+                    },
+                    "children": [],
+                }
+                for action, label, style in buttons
+            },
+        },
+    }
+
+
+def notice_card(nonce: str) -> dict[str, Any]:
+    """The Approve and Drop buttons under the notice while it waits. A press
+    runs `!agent-change <agent> confirm|drop <nonce>` as the presser."""
+    return _card(nonce, (("confirm", "Approve", "primary"), ("drop", "Drop", "danger")))
+
+
+def again_card(nonce: str) -> dict[str, Any]:
+    """The Ask again button on the notice once it expired. A press runs
+    `!agent-change <agent> again <nonce>` as the presser."""
+    return _card(nonce, (("again", "Ask again", "primary"),))
 
 
 def _code(value: object) -> str:
@@ -234,6 +304,14 @@ async def apply_change_request(protocol: AgentCore, request: ChangeRequest) -> N
         if warning:
             logger.warning("Granting %s to agent %s: %s", service, agent_id, warning)
         return
+    if kind == "addressing_rule":
+        await add_addressing_rule(
+            protocol,
+            agent_id=str(action["agent_id"]),
+            owner_id=request.owner_id,
+            rule=AddressingRule.model_validate(action["rule"]),
+        )
+        return
     if kind == "agent_change":
         agent_id = str(action["agent_id"])
         changes_data = action.get("changes")
@@ -294,6 +372,36 @@ async def apply_change_request(protocol: AgentCore, request: ChangeRequest) -> N
         )
         return
     raise RuntimeError(f"Unknown confirmed change request action kind: {kind!r}")
+
+
+async def add_addressing_rule(
+    protocol: AgentCore, *, agent_id: str, owner_id: str, rule: AddressingRule
+) -> None:
+    """Add `rule` to the rules the agent `agent_id` has now, keeping every
+    one of them; a rule it already has is not added twice.
+
+    Raises ValueError when the agent is no longer `owner_id`'s, or answers
+    anyone already: a rule there would shut out everyone it does not name."""
+    async with protocol.session_factory() as session:
+        target = await protocol.agent_store.get(session, agent_id)
+        if target is None or target.owner_id != owner_id:
+            raise ValueError(f"Agent not found: {agent_id}")
+        policy = parse_policy(target.addressing_policy)
+        if policy.is_open():
+            raise ValueError(
+                f"Nothing was changed: anyone in {target.name}'s rooms can "
+                "already talk to it."
+            )
+        if rule in policy.rules:
+            return
+        await protocol.agent_store.update(
+            session,
+            agent_id,
+            addressing_policy=AddressingPolicy(
+                rules=[*policy.rules, rule]
+            ).model_dump(),
+        )
+        await session.commit()
 
 
 def changed_fields(changes: ManagedAgentChanges) -> tuple[str, ...]:
@@ -453,52 +561,240 @@ def _advanced_line(config: Mapping[str, Any]) -> str:
     return f"advanced settings {_shown(settings)}"
 
 
-_ADDRESSING_LINES = {
-    "owner_only": "who may address it: only its owner",
-    "owner_and_owner_agents": "who may address it: its owner and the owner's agents",
-    "anyone": "who may address it: anyone",
+_ADDRESSING_SHOWN = {
+    "owner_only": "only its owner",
+    "owner_and_owner_agents": "its owner and the owner's agents",
+    "anyone": "anyone",
 }
 
+# The fields whose value before the change the owner is shown ("was: …"),
+# and that must still hold it for a lapsed request to be reopened.
+_BEFORE_FIELDS = ("auto_approve", "auto_mode", "directory", "machine", "provider")
 
-def _change_lines(changes: ManagedAgentChanges) -> tuple[str, ...]:
-    """What `changes` does, a line per change, as its owner is shown it."""
-    lines = []
-    if changes.auto_approve is not None:
-        lines.append(
-            f"bypass mode {_on_off(changes.auto_approve)}"
-            + (
-                ": every tool runs without asking anyone"
-                if changes.auto_approve
-                else ""
+
+def _change_pairs(
+    changes: ManagedAgentChanges | None, addressing: str | None
+) -> tuple[tuple[str, str], ...]:
+    """What `changes` and the new `addressing` do, a (field, line) per
+    change, as the owner is shown it."""
+    pairs: list[tuple[str, str]] = []
+    if changes is not None:
+        if changes.auto_approve is not None:
+            pairs.append(
+                (
+                    "auto_approve",
+                    f"bypass mode {_on_off(changes.auto_approve)}"
+                    + (
+                        ": every tool runs without asking anyone"
+                        if changes.auto_approve
+                        else ""
+                    ),
+                )
             )
+        if changes.auto_mode is not None:
+            pairs.append(("auto_mode", f"auto mode {_on_off(changes.auto_mode)}"))
+        if changes.directory is not None:
+            pairs.append(
+                (
+                    "directory",
+                    f"working folder {_shown(changes.directory)}"
+                    if changes.directory
+                    else "working folder: its machine's own workspace for it",
+                )
+            )
+        if changes.machine is not None:
+            pairs.append(("machine", f"move to machine {_shown(changes.machine)}"))
+        if changes.provider is not None:
+            pairs.append(("provider", f"provider {_shown(changes.provider)}"))
+        if changes.model is not None:
+            pairs.append(
+                (
+                    "model",
+                    f"model {_shown(changes.model)}"
+                    if changes.model
+                    else "model: the provider's default",
+                )
+            )
+        if changes.advanced_config is not None:
+            pairs.append(("advanced_config", _advanced_line(changes.advanced_config)))
+        if changes.instructions is not None:
+            pairs.append(
+                ("instructions", f"instructions {_shown(changes.instructions)}")
+            )
+        if changes.isolation is not None:
+            pairs.append(("isolation", f"isolation {_shown(changes.isolation)}"))
+        if changes.desired_state is not None:
+            pairs.append(
+                ("desired_state", f"run state {_shown(changes.desired_state)}")
+            )
+    if addressing is not None:
+        pairs.append(
+            ("addressing", f"who may address it: {_ADDRESSING_SHOWN[addressing]}")
         )
-    if changes.auto_mode is not None:
-        lines.append(f"auto mode {_on_off(changes.auto_mode)}")
-    if changes.directory is not None:
-        lines.append(
-            f"working folder {_shown(changes.directory)}"
-            if changes.directory
-            else "working folder: its machine's own workspace for it"
+    return tuple(pairs)
+
+
+def capture_before(
+    changes: ManagedAgentChanges | None,
+    managed: Mapping[str, Any] | None,
+    addressing: str | None,
+    policy: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """The values `changes` and the new `addressing` replace on an agent that
+    `managed` (as `AgentManagementPort.managed_agent` shows it) and its
+    stored addressing `policy` describe now."""
+    before: dict[str, Any] = {}
+    if changes is not None:
+        if managed is None:
+            raise ValueError("A managed change needs the agent as it is now")
+        for field in _BEFORE_FIELDS:
+            if getattr(changes, field) is None:
+                continue
+            value = managed.get(field)
+            if field == "machine" and value is not None:
+                value = {"id": value["id"], "name": value["name"]}
+            before[field] = value
+    if addressing is not None:
+        before["addressing"] = policy
+    return before
+
+
+def _addressing_was(policy: dict[str, Any] | None) -> str:
+    for choice, shown in _ADDRESSING_SHOWN.items():
+        if addressing_policy_for(choice) == policy:
+            return shown
+    return "rules of its own"
+
+
+def _was(field: str, value: Any) -> str:
+    if field in ("auto_approve", "auto_mode"):
+        return _on_off(bool(value))
+    if field == "directory":
+        return _shown(value) if value else "its machine's own workspace for it"
+    if field == "machine":
+        return _shown(value["name"]) if value else "none"
+    if field == "provider":
+        return _shown(value) if value else "none"
+    if field == "addressing":
+        return _addressing_was(value)
+    raise ValueError(f"No earlier value is shown for {field!r}")
+
+
+def _waiting_lines(request: ChangeRequest) -> tuple[str, ...]:
+    """The request's lines with what each change replaces, where it says."""
+    if not request.before:
+        return request.summary
+    action = request.action
+    if action is None or action.get("kind") != "agent_change":
+        raise RuntimeError(
+            f"The change to {request.agent_name} records earlier values but "
+            "no agent change to show them on"
         )
-    if changes.machine is not None:
-        lines.append(f"move to machine {_shown(changes.machine)}")
-    if changes.provider is not None:
-        lines.append(f"provider {_shown(changes.provider)}")
-    if changes.model is not None:
-        lines.append(
-            f"model {_shown(changes.model)}"
-            if changes.model
-            else "model: the provider's default"
-        )
-    if changes.advanced_config is not None:
-        lines.append(_advanced_line(changes.advanced_config))
-    if changes.instructions is not None:
-        lines.append(f"instructions {_shown(changes.instructions)}")
-    if changes.isolation is not None:
-        lines.append(f"isolation {_shown(changes.isolation)}")
-    if changes.desired_state is not None:
-        lines.append(f"run state {_shown(changes.desired_state)}")
-    return tuple(lines)
+    changes = (
+        _deserialize_managed_changes(action["changes"])
+        if action.get("changes") is not None
+        else None
+    )
+    return tuple(
+        f"{line} (was: {_was(field, request.before[field])})"
+        if field in request.before
+        else line
+        for field, line in _change_pairs(changes, action.get("addressing"))
+    )
+
+
+def _heading(request: ChangeRequest, *, past: bool) -> str:
+    return (
+        f"🛠️ **{request.requested_by_label}** "
+        f"{'wanted' if past else 'wants'} to {request.asks_to}"
+    )
+
+
+def _bullets(lines: Sequence[str]) -> str:
+    return "".join(f"- {line}\n" for line in lines)
+
+
+def waiting_text(request: ChangeRequest) -> str:
+    """The notice while it waits, where the platform draws its Approve and
+    Drop buttons and its expiry beside them."""
+    return (
+        f"{_heading(request, past=False)}\n\n{_bullets(_waiting_lines(request))}\n"
+        f"Only {request.owner_name} can approve"
+    )
+
+
+def owner_can_reply(request: ChangeRequest) -> str:
+    """What the owner types to answer `request` while it waits, and by when."""
+    return (
+        f"{request.owner_name} can reply `{confirm_with(request.agent_name)}` or "
+        f"`… drop` within {_CHANGE_MINUTES} minutes."
+    )
+
+
+def typed_text(request: ChangeRequest) -> str:
+    """The notice while it waits, as text that says what to type: the room
+    message itself, read by agents and on every platform that draws no
+    buttons."""
+    return (
+        f"{_heading(request, past=False)}\n\n{_bullets(_waiting_lines(request))}\n"
+        + owner_can_reply(request)
+    )
+
+
+def ended_text(request: ChangeRequest, result: str) -> str:
+    """The notice once it is decided: what was asked, and `result`."""
+    return f"{_heading(request, past=False)}\n\n{_bullets(request.summary)}\n{result}"
+
+
+def expired_text(request: ChangeRequest) -> str:
+    """The notice once nobody answered it in time, above its Ask again."""
+    return (
+        f"{_heading(request, past=True)}\n\n{_bullets(request.summary)}\n"
+        "⌛ **Expired** · nothing changed\n\n"
+        f"Ask again reopens this request for {_CHANGE_MINUTES} minutes. Only "
+        f"{request.owner_name} can press it."
+    )
+
+
+def made_result(request: ChangeRequest, approver: str) -> str:
+    """The result line of a request its owner approved and Switch made."""
+    kind = (request.action or {}).get("kind")
+    if request.agent_id is None:
+        made = "was created"
+    elif kind == "service_grant":
+        made = "was given access"
+    elif kind == "addressing_rule":
+        made = "has the new rule"
+    else:
+        made = "was changed"
+    return f"✅ **Approved by {approver}** · {request.agent_name} {made}"
+
+
+def settled_extra(
+    request: ChangeRequest,
+    *,
+    state: str,
+    text: str,
+    brief: str,
+    expires_at: datetime | None,
+) -> dict[str, object] | None:
+    """What rides on a message that moves the request's notice to `state`
+    (waiting, expired, or how it ended), showing `text`, so the notice can be
+    edited to it; None when no notice was recorded for it. `brief` stands for
+    the message where the notice draws its buttons, so it names no command."""
+    if request.notice_event_id is None:
+        return None
+    settled: dict[str, object] = {
+        "notice_event_id": request.notice_event_id,
+        "agent": request.agent_name,
+        "nonce": request.nonce,
+        "state": state,
+        "text": text,
+        "brief": brief,
+    }
+    if expires_at is not None:
+        settled["expires_at"] = int(expires_at.timestamp())
+    return {AGENT_CHANGE_SETTLED_KEY: settled}
 
 
 def _new_agent_lines(
@@ -605,13 +901,16 @@ async def hold_change(
     agent_id: str,
     changes: ManagedAgentChanges | None,
     addressing: str | None,
+    managed_now: Mapping[str, Any] | None,
+    policy_now: dict[str, Any] | None,
     confirming: Sequence[str],
 ) -> dict[str, Any]:
     """Hold, for its owner to confirm in `room_id`, the managed `changes` to
     the agent `agent_id` and its new `addressing`, either of which may be
     None, and return what the asking agent is told. Every managed change in
     the call is held together: a provider and its model, or a machine and the
-    run state, only make sense as one.
+    run state, only make sense as one. `managed_now` and `policy_now` are the
+    agent as it is (`capture_before`).
 
     Raises `ChangeAlreadyWaiting` while another change to the agent waits."""
     tenant_id = require_tenant_id()
@@ -639,28 +938,30 @@ async def hold_change(
                 await session.commit()
 
     fields = changed_fields(changes) if changes is not None else ()
-    summary = _change_lines(changes) if changes is not None else ()
     if addressing is not None:
         fields += ("addressing",)
-        summary += (_ADDRESSING_LINES[addressing],)
     return await _hold(
         protocol,
         room_id=room_id,
         transport_room_id=transport_room_id,
-        caller=caller,
-        owner=owner,
         confirming=confirming,
-        asks_to=(
-            f"change **{agent_label_with_identifier(target.display_name, target.name)}**"
-        ),
         request=ChangeRequest(
             requested_by_id=caller.id,
             requested_by=caller.name,
+            requested_by_label=agent_label_with_identifier(
+                caller.display_name, caller.name
+            ),
             owner_id=owner.id,
+            owner_name=owner.name,
             agent_name=target.name,
             agent_id=agent_id,
+            asks_to=(
+                "change "
+                f"**{agent_label_with_identifier(target.display_name, target.name)}**"
+            ),
             fields=fields,
-            summary=summary,
+            summary=tuple(line for _field, line in _change_pairs(changes, addressing)),
+            before=capture_before(changes, managed_now, addressing, policy_now),
             apply=apply,
             action={
                 "kind": "agent_change",
@@ -711,18 +1012,21 @@ async def hold_new_agent(
         protocol,
         room_id=room_id,
         transport_room_id=transport_room_id,
-        caller=caller,
-        owner=owner,
         confirming=confirming,
-        asks_to=f"create the agent {_shown(spec.name)}",
         request=ChangeRequest(
             requested_by_id=caller.id,
             requested_by=caller.name,
+            requested_by_label=agent_label_with_identifier(
+                caller.display_name, caller.name
+            ),
             owner_id=owner.id,
+            owner_name=owner.name,
             agent_name=spec.name,
             agent_id=None,
+            asks_to=f"create the agent {_shown(spec.name)}",
             fields=("new_agent", *confirming),
             summary=_new_agent_lines(spec, placement),
+            before={},
             apply=apply,
             action={
                 "kind": "new_agent",
@@ -763,21 +1067,24 @@ async def hold_service_grant(
         protocol,
         room_id=room_id,
         transport_room_id=transport_room_id,
-        caller=caller,
-        owner=owner,
         confirming=("service",),
-        asks_to=(
-            f"give **{agent_label_with_identifier(agent.display_name, agent.name)}** "
-            "access to a service"
-        ),
         request=ChangeRequest(
             requested_by_id=caller.id,
             requested_by=caller.name,
+            requested_by_label=agent_label_with_identifier(
+                caller.display_name, caller.name
+            ),
             owner_id=owner.id,
+            owner_name=owner.name,
             agent_name=agent.name,
             agent_id=agent.id,
+            asks_to=(
+                f"give **{agent_label_with_identifier(agent.display_name, agent.name)}** "
+                "access to a service"
+            ),
             fields=("service",),
             summary=tuple(summary),
+            before={},
             apply=apply,
             action={
                 "kind": "service_grant",
@@ -791,22 +1098,65 @@ async def hold_service_grant(
     )
 
 
-async def _hold(
+async def hold_addressing_rule(
     protocol: AgentCore,
     *,
     room_id: str,
-    transport_room_id: str,
-    caller: Agent,
+    caller_id: str,
     owner: User,
-    confirming: Sequence[str],
-    asks_to: str,
-    request: ChangeRequest,
+    agent: Agent,
+    rule: AddressingRule,
+    who: Sequence[str],
+    where: str,
 ) -> dict[str, Any]:
-    tenant_id = require_tenant_id()
-    waiting = _requests(protocol)
-    await waiting.hold_change_async(room_id, request)
+    """Hold, for its owner to confirm in `room_id`, adding `rule` to who may
+    talk to `agent`, and return what the asking agent is told. `who` names
+    the people and agents it lets in (empty for anyone) and `where` says the
+    rooms, both in words for the notice."""
+    caller, transport_room_id = await _caller_and_room(protocol, caller_id, room_id)
+    itself = caller.id == agent.id
+    label = agent_label_with_identifier(agent.display_name, agent.name)
+    subjects = ", ".join(_shown(name) for name in who) if who else "anyone"
+    return await _hold(
+        protocol,
+        room_id=room_id,
+        transport_room_id=transport_room_id,
+        confirming=("addressing_rule",),
+        request=ChangeRequest(
+            requested_by_id=caller.id,
+            requested_by=caller.name,
+            requested_by_label=agent_label_with_identifier(
+                caller.display_name, caller.name
+            ),
+            owner_id=owner.id,
+            owner_name=owner.name,
+            agent_name=agent.name,
+            agent_id=agent.id,
+            asks_to=(
+                "let more people or agents talk to it"
+                if itself
+                else f"let more people or agents talk to **{label}**"
+            ),
+            fields=("addressing_rule",),
+            summary=(
+                f"let {subjects} talk to it {where}",
+                "its other rules stay as they are",
+            ),
+            before={},
+            apply=None,
+            action={
+                "kind": "addressing_rule",
+                "tenant_id": require_tenant_id(),
+                "agent_id": agent.id,
+                "rule": rule.model_dump(),
+            },
+        ),
+    )
 
-    admin = next(
+
+def _admin(protocol: AgentCore, tenant_id: str) -> SystemActor | None:
+    """The tenant's admin actor, which posts Switch's notices."""
+    return next(
         (
             client
             for client in protocol.client_lifecycle.get_by_type("admin", tenant_id)
@@ -814,38 +1164,77 @@ async def _hold(
         ),
         None,
     )
+
+
+async def _hold(
+    protocol: AgentCore,
+    *,
+    room_id: str,
+    transport_room_id: str,
+    confirming: Sequence[str],
+    request: ChangeRequest,
+) -> dict[str, Any]:
+    tenant_id = require_tenant_id()
+    waiting = _requests(protocol)
+    request = replace(request, nonce=secrets.token_urlsafe(9))
+    held = await waiting.hold_change_async(room_id, request)
+    extra: dict[str, object] = {
+        UI_CONTENT_KEY: notice_card(request.nonce),
+        AGENT_CHANGE_KEY: {
+            "agent": request.agent_name,
+            "nonce": request.nonce,
+            "owner_id": request.owner_id,
+            "owner": request.owner_name,
+            "text": waiting_text(request),
+            "expires_at": int(held.expires_at.timestamp()),
+        },
+    }
+    if held.replaced is not None:
+        extra |= (
+            settled_extra(
+                held.replaced,
+                state="replaced",
+                text=ended_text(
+                    held.replaced, "⌛ **Expired** · a newer request replaced it"
+                ),
+                brief="⌛ A newer request replaced this one.",
+                expires_at=None,
+            )
+            or {}
+        )
+
+    admin = _admin(protocol, tenant_id)
     command = confirm_with(request.agent_name)
     try:
         posted = (
             await admin.send_admin(
                 transport_room_id,
-                f"🛠️ **{agent_label_with_identifier(caller.display_name, caller.name)}** "
-                f"asks to {asks_to}:\n\n"
-                + "".join(f"- {line}\n" for line in request.summary)
-                + "\n"
-                + f"Nothing has changed yet. Only the owner, {owner.name}, can make "
-                f"it so, by sending `{command}` here within {_CONFIRM_MINUTES} "
-                f"minutes, or drop it with `!{CONFIRM_COMMAND} {request.agent_name} "
-                "drop`; otherwise it lapses.",
+                typed_text(request),
                 message_type=AdminMessageType.AGENT_LIFECYCLE,
                 thread_root_id=None,
+                extra_content=extra,
             )
             if admin is not None
             else None
         )
     except Exception as exc:
         # The owner was never shown it, so it must not stay confirmable.
-        await waiting.take_change_async(room_id, request.agent_name)
+        await waiting.take_change_async(
+            room_id, request.agent_name, nonce=request.nonce
+        )
         raise RuntimeError(
             "Nothing was changed: the request for your owner to confirm could "
             f"not be posted in the room: {exc}"
         ) from exc
     if posted is None:
-        await waiting.take_change_async(room_id, request.agent_name)
+        await waiting.take_change_async(
+            room_id, request.agent_name, nonce=request.nonce
+        )
         raise RuntimeError(
             "Nothing was changed: the request for your owner to confirm could "
             "not be posted in the room."
         )
+    await waiting.note_notice_async(room_id, request.agent_name, request.nonce, posted)
 
     async with protocol.session_factory() as session:
         await record_audit_event(
@@ -857,8 +1246,8 @@ async def _hold(
             target_id=request.agent_id,
             details={
                 "agent_name": request.agent_name,
-                "requested_by_agent_id": caller.id,
-                "requested_by_agent_name": caller.name,
+                "requested_by_agent_id": request.requested_by_id,
+                "requested_by_agent_name": request.requested_by,
                 "room_id": room_id,
                 "fields": list(request.fields),
                 "needs_confirmation_for": list(confirming),
@@ -868,25 +1257,216 @@ async def _hold(
         await session.commit()
     logger.info(
         "Agent %s asked for a change to %s that waits for its owner, in room %s",
-        caller.id,
+        request.requested_by_id,
         request.agent_name,
         room_id,
     )
+    owner = request.owner_name
     return {
         "status": "awaiting_confirmation",
         "agent_name": request.agent_name,
-        "owner": owner.name,
+        "owner": owner,
         "fields": list(request.fields),
         "needs_confirmation_for": list(confirming),
         "confirm_with": command,
-        "expires_in_seconds": int(CONFIRM_SECONDS),
+        "expires_in_seconds": int(CHANGE_CONFIRM_SECONDS),
         "message": (
             "Nothing in this request has been applied yet. It waits for "
-            f"{owner.name}, the owner, to send `{command}` in this room within "
-            f"{_CONFIRM_MINUTES} minutes, and lapses otherwise. Tell them what "
-            "it changes and what to send."
+            f"{owner}, the owner, to press Approve on Switch's notice in this "
+            f"room, or send `{command}` there, within {_CHANGE_MINUTES} minutes. "
+            f"If it expires, {owner} can reopen it for another {_CHANGE_MINUTES} "
+            "minutes with the notice's Ask again button or "
+            f"`!{CONFIRM_COMMAND} {request.agent_name} again`. Tell them what it "
+            "changes and how to approve it."
         ),
     }
+
+
+async def reopen_refusal(protocol: AgentCore, request: ChangeRequest) -> str | None:
+    """Why the lapsed `request` no longer makes sense to reopen, or None: the
+    owner, the agent that asked or the agent it changes is suspended or gone,
+    an agent it would create has a taken name, an agent it changes or gives
+    a service to is no longer the owner's, or one it changes no longer has
+    the values it was asked about (`before`)."""
+    action = request.action or {}
+    kind = action.get("kind")
+    async with protocol.session_factory() as session:
+        suspended = await suspension_refusal(session, request)
+        if suspended is not None:
+            return suspended
+        if await protocol.agent_store.get(session, request.requested_by_id) is None:
+            return (
+                f"{_code(request.requested_by)}, which asked for it, no longer exists"
+            )
+        if kind == "new_agent":
+            if await protocol.agent_store.get_by_name_insensitive(
+                session, request.agent_name
+            ):
+                return f"an agent named {_code(request.agent_name)} exists now"
+            return None
+        target = (
+            await protocol.agent_store.get(session, request.agent_id)
+            if request.agent_id is not None
+            else None
+        )
+    if target is None or target.owner_id != request.owner_id:
+        return f"{_code(request.agent_name)} is no longer {request.owner_name}'s agent"
+    if kind != "agent_change":
+        return None
+    changes = (
+        _deserialize_managed_changes(action["changes"])
+        if action.get("changes") is not None
+        else None
+    )
+    managed = None
+    if changes is not None:
+        port = (
+            protocol.management_port() if protocol.management_port is not None else None
+        )
+        if port is None:
+            return "agent management is turned off"
+        managed = await port.managed_agent(
+            require_tenant_id(), request.owner_id, target.id
+        )
+        if managed is None:
+            return f"{_code(request.agent_name)} is no longer a managed agent"
+    now = capture_before(
+        changes, managed, action.get("addressing"), target.addressing_policy
+    )
+    if now != request.before:
+        return (
+            f"{_code(request.agent_name)} has changed since it was asked for, "
+            "so it would not do what you were shown"
+        )
+    return None
+
+
+async def announce_lapses(protocol: AgentCore) -> None:
+    """One pass of the lapse sweep: every change nobody answered in time is
+    claimed and announced as expired in its room, threaded under its notice,
+    which the announcement edits to say so and offer Ask again.
+
+    A tenant whose admin actor this process lacks keeps its requests for one
+    that has it. A request whose room is frozen or archived stays claimed
+    and unannounced: the room takes no post. One that could not be posted is
+    handed back, for the next pass."""
+    requests = _requests(protocol)
+    async with protocol.session_factory() as session:
+        now = (await session.execute(select(func.now()))).scalar_one()
+    for tenant_id in await tenants_with_agent_changes_lapsed(
+        protocol.session_factory, now
+    ):
+        admin = _admin(protocol, tenant_id)
+        if admin is None:
+            continue
+        with tenant_scope(tenant_id):
+            for room_id, request in await requests.claim_lapsed_async():
+                await _announce_lapse(protocol, requests, admin, room_id, request)
+
+
+async def _announce_lapse(
+    protocol: AgentCore,
+    requests: AgentRequests,
+    admin: SystemActor,
+    room_id: str,
+    request: ChangeRequest,
+) -> None:
+    async with protocol.session_factory() as session:
+        room = await protocol.room_store.get(session, room_id)
+    if room is None:
+        raise RuntimeError(f"A lapsed change to {request.agent_name} has no room")
+    state = read_only_state(room)
+    if state is not None:
+        logger.warning(
+            "The change %s asked for to %s expired in room %s, which is %s, so "
+            "it is not announced there",
+            request.requested_by,
+            request.agent_name,
+            room_id,
+            state,
+        )
+        return
+    try:
+        posted = await admin.send_admin(
+            room.transport_room_id,
+            f"⌛ The change {request.requested_by} asked for to "
+            f"`{request.agent_name}` expired. Nothing changed. "
+            f"{request.owner_name} can reopen it for {_CHANGE_MINUTES} minutes "
+            f"with `!{CONFIRM_COMMAND} {request.agent_name} again`.",
+            message_type=AdminMessageType.AGENT_LIFECYCLE,
+            thread_root_id=request.notice_event_id,
+            extra_content=settled_extra(
+                request,
+                state="expired",
+                text=expired_text(request),
+                brief="⌛ Expired. Nothing changed.",
+                expires_at=None,
+            ),
+        )
+        failure = None if posted is not None else "the room refused the post"
+    except Exception as exc:
+        failure = str(exc)
+    if failure is not None:
+        await requests.unclaim_lapsed_async(room_id, request.agent_name, request.nonce)
+        logger.warning(
+            "Could not announce that the change %s asked for to %s expired in "
+            "room %s (%s); trying again on the next pass",
+            request.requested_by,
+            request.agent_name,
+            room_id,
+            failure,
+        )
+
+
+async def lapse_loop(protocol: AgentCore) -> None:
+    """`announce_lapses` every `LAPSE_EVERY_SECONDS`, for as long as it is
+    owned here."""
+    with no_tenant():
+        while True:
+            await asyncio.sleep(LAPSE_EVERY_SECONDS)
+            try:
+                await announce_lapses(protocol)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.error("Announcing expired agent changes failed", exc_info=True)
+
+
+def own_agent_change_lapses(ownership: Ownership, protocol: AgentCore) -> OwnedKind:
+    """Register the lapse sweep as owned work, wanted by this process; it runs
+    here only while it holds it. Each request is claimed in the database
+    before it is announced, so two processes overlapping as ownership moves
+    announce it once."""
+    running: dict[str, asyncio.Task[None]] = {}
+
+    def launch(key: str) -> None:
+        task = asyncio.create_task(lapse_loop(protocol), name="agent-change-lapses")
+        running[key] = task
+        task.add_done_callback(lambda done: ended(key, done))
+
+    def ended(key: str, task: asyncio.Task[None]) -> None:
+        if task.cancelled() or running.get(key) is not task:
+            return
+        logger.error(
+            "Announcing expired agent changes stopped unexpectedly; restarting",
+            exc_info=task.exception(),
+        )
+        launch(key)
+
+    async def start(key: str, fence: Fence) -> None:
+        launch(key)
+
+    async def stop(key: str) -> None:
+        task = running.pop(key, None)
+        if task is None:
+            return
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+
+    kind = ownership.kind(LAPSE_KIND, start=start, stop=stop)
+    kind.want(LAPSE_KEY)
+    return kind
 
 
 async def record_change_by_agent(

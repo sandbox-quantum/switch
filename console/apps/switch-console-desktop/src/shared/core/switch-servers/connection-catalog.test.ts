@@ -68,8 +68,8 @@ describe('the service connections answer', () => {
         },
       ],
     }).connections;
-    // A server from before prefilled forms sends no create_url.
-    expect(connection.paste).toEqual([{ ...token, create_url: null }]);
+    // A server from before prefilled forms and tips sends neither.
+    expect(connection.paste).toEqual([{ ...token, create_url: null, tip: null }]);
     expect([
       connection.access_note,
       connection.reconnect_code,
@@ -114,6 +114,7 @@ describe('the paste methods this Console offers', () => {
     fields: [{ name: 'api_key', label: 'API key', secret: true, help: null, choices: null }],
     help_url: 'https://docs.example.test/keys',
     create_url: null,
+    tip: null,
     expires: 'never',
     access_note: 'Reaches what your keys allow.',
   };

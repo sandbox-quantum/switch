@@ -50,6 +50,7 @@ const {
   findServerByUrl,
   findServerByWebAddress,
   getServer,
+  listServers,
   removeServer,
   renameServer,
   serverKindOf,
@@ -57,7 +58,8 @@ const {
   setDashboardUrl,
   updateServer,
 } = await import('./servers-store');
-const { getActiveWorkspaceId } = await import('@main/core/workspaces/workspaces-store');
+const { getActiveWorkspaceId, setActiveWorkspaceId } =
+  await import('@main/core/workspaces/workspaces-store');
 const { deleteSessionCookie } = await import('./servers-store');
 const { recordServerDeploymentKind, resetServerDeploymentKindsForTest } =
   await import('./server-deployment-kind');
@@ -659,14 +661,38 @@ describe('selecting a server', () => {
     expect(await getActiveWorkspaceId()).toBe('ws-1');
   });
 
-  // Nothing else to fall back to, and refusing here takes a healthy managed
-  // stack start down; the seam says why on the first call instead.
-  it('still picks one when every workspace on the server is withdrawn', async () => {
+  /**
+   * What leaving the only organization the account had here leaves. Selecting
+   * it opened a Home refused on every read, with no way back out; refusing
+   * would take a healthy managed stack start down. The selection stays put.
+   */
+  it('selects none when every workspace on the server is withdrawn', async () => {
     await seedWorkspace('ws-1', 't-gone', null);
 
     await setActiveServerId('srv-1');
 
-    expect(await getActiveWorkspaceId()).toBe('ws-1');
+    expect(await getActiveWorkspaceId()).toBeNull();
+  });
+
+  it('leaves the selection on another server when every workspace here is withdrawn', async () => {
+    await fixture.db.insert(switchServers).values({
+      id: 'srv-2',
+      name: 'Cloud',
+      url: 'https://srv-2.example.com',
+    });
+    await fixture.db.insert(workspaces).values({
+      id: 'ws-home',
+      serverId: 'srv-2',
+      name: 'Home',
+      tenantId: 't-home',
+      role: 'member',
+    });
+    await setActiveWorkspaceId('ws-home');
+    await seedWorkspace('ws-1', 't-gone', null);
+
+    await setActiveServerId('srv-1');
+
+    expect(await getActiveWorkspaceId()).toBe('ws-home');
   });
 
   it('refuses a server with no workspace at all', async () => {
@@ -721,6 +747,49 @@ describe('servers-store: one address per server', () => {
         'https://switch.example.com is already the address of “Company server”.'
       );
       expect(await fixture.db.select().from(switchServers)).toHaveLength(1);
+    });
+  });
+
+  describe('a Switch Cloud row after the Cloud has moved', () => {
+    afterEach(() => vi.unstubAllEnvs());
+
+    it('is shown with its address, while the stored name waits for the Cloud to return', async () => {
+      await insertServer({ id: 'old', name: 'Switch Cloud', url: 'https://old-cloud.example.com' });
+      vi.stubEnv('SWITCH_CLOUD_URL', 'https://cloud.example.com');
+
+      expect((await getServer('old'))?.name).toBe('old-cloud.example.com');
+      const [stored] = await fixture.db.select().from(switchServers);
+      expect(stored?.name).toBe('Switch Cloud');
+
+      vi.stubEnv('SWITCH_CLOUD_URL', 'https://old-cloud.example.com/');
+      expect((await getServer('old'))?.name).toBe('Switch Cloud');
+    });
+
+    it('no longer shares its name with the row adding the Cloud again makes', async () => {
+      await insertServer({ id: 'old', name: 'Switch Cloud', url: 'https://old-cloud.example.com' });
+      vi.stubEnv('SWITCH_CLOUD_URL', 'https://cloud.example.com');
+
+      await addServer({ name: 'Switch Cloud', url: 'https://cloud.example.com' });
+
+      const names = (await listServers()).map((server) => server.name).sort();
+      expect(names).toEqual(['Switch Cloud', 'old-cloud.example.com']);
+    });
+
+    it('keeps its name in a build that names no Cloud, or cannot read which', async () => {
+      await insertServer({ id: 'old', name: 'Switch Cloud', url: 'https://old-cloud.example.com' });
+      const warn = vi.spyOn(log, 'warn').mockImplementation(() => {});
+
+      expect((await getServer('old'))?.name).toBe('Switch Cloud');
+      vi.stubEnv('SWITCH_CLOUD_URL', 'not a url');
+      expect((await getServer('old'))?.name).toBe('Switch Cloud');
+      await listServers();
+
+      // Said once, not on every row read.
+      expect(warn).toHaveBeenCalledExactlyOnceWith(
+        expect.stringContaining('Switch Cloud setting cannot be read'),
+        { error: 'SWITCH_CLOUD_URL is not a URL: not a url' }
+      );
+      warn.mockRestore();
     });
   });
 

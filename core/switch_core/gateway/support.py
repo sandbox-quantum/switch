@@ -116,9 +116,15 @@ def _wait(
 
 
 async def _sent_since(
-    session: AsyncSession, since: datetime, *, user_id: str | None = None
+    session: AsyncSession,
+    since: datetime,
+    *,
+    tenant_id: str | None = None,
+    user_id: str | None = None,
 ) -> list[datetime]:
     query = select(SupportRequest.created_at).where(SupportRequest.created_at > since)
+    if tenant_id is not None:
+        query = query.where(SupportRequest.tenant_id == tenant_id)
     if user_id is not None:
         query = query.where(SupportRequest.user_id == user_id)
     return list(await session.scalars(query.order_by(SupportRequest.created_at)))
@@ -145,7 +151,7 @@ async def _admit(
                 "to support in the last hour.",
             )
         )
-    workspace = await _sent_since(session, now - _DAY)
+    workspace = await _sent_since(session, now - _DAY, tenant_id=tenant_id)
     wait = _wait(workspace, config.gateway_support_requests_per_day, _DAY, now)
     if wait is not None:
         refusals.append(

@@ -66,6 +66,16 @@ _ALLOWED_MODULES = {
     # and claim its due schedules under its own policy, the same shape as
     # session-activity upkeep above.
     "switch_core.room_schedules",
+    # Agent changes nobody answered in time are announced as expired from
+    # every tenant: enumerate the tenants with one due, then bind each and
+    # claim its requests under its own policy, the same shape as room
+    # schedules above.
+    "switch_core.bridges.agent.agent_change_requests",
+    # The hosted sweep's login-check upkeep expires stale checks and cuts the
+    # sealed login from finished ones on every controller: enumerate the
+    # tenants with one to sweep, then bind each and work under its own
+    # policy, the same shape as agent changes above.
+    "switch_core.management.service",
     # Service-token upkeep revokes tokens whose grant or owner is gone and
     # prunes issuance records past retention, in every tenant: enumerate,
     # then bind each tenant and work under its own policy, the same shape as
@@ -246,6 +256,12 @@ _ALLOWED_MODULES = {
     "switch_core.visibility.hosted_migration",
     # Making the first workspace asks whether the organization has any, before one is bound.
     "switch_core.gateway.workspace_creation",
+    # An organization invite link stops when its maker stops being the
+    # organization's `org_admin`, whichever of its workspaces it sits in and
+    # whatever their membership there: enumerate the organization's
+    # workspaces, then revoke each one's links with it bound. The WorkOS
+    # mirror calls this with nothing bound at all.
+    "switch_core.invitation_revocation",
 }
 
 # Every module allowed to open a session straight from the factory. Not short,
@@ -267,6 +283,9 @@ _RAW_SESSION_FACTORY_MODULES = {
     "switch_core.bridges.agent.operations.context",
     "switch_core.bridges.agent.operations.definitions",
     "switch_core.bridges.agent.operations.agent_management",
+    # `request_agent_rule` and `suggest_agent_rule`: agent operations, run
+    # from an authenticated agent call like the two modules above.
+    "switch_core.bridges.agent.operations.rule_links",
     # An agent's risky change is held from its authenticated operation and
     # applied from the owner's `!agent-change` command, which `commands`
     # below runs with the room's tenant bound.
@@ -276,6 +295,10 @@ _RAW_SESSION_FACTORY_MODULES = {
     # Runs: reached from the gateway's run endpoints and from an agent's room
     # creation, both of which have bound the caller's tenant.
     "switch_core.agent_runs",
+    # The one-buddy-per-person lock: reached only from an authenticated
+    # template run (the gateway's rooms endpoint and an agent's run_template).
+    # Its session holds a Postgres advisory lock and reads no table.
+    "switch_core.template_runs",
     # ── Reached only from inside a unit of work that has already bound the
     # tenant of the row it is acting on — an inbound bridge event, a delivery,
     # a sweep row, an authenticated agent operation.
