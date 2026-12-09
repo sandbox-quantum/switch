@@ -32,6 +32,7 @@ from switch_core.db.models import (
     SteeredMessageMark,
     TurnStatusPost,
 )
+from switch_core.db.stores.room_store import RoomStore
 from switch_core.delivery.addressing import AddressingDecision
 from switch_core.session_activity import publisher as publisher_module
 from switch_core.session_activity.bridge_turns import status_state
@@ -113,6 +114,10 @@ def online() -> Online:
     return Online()
 
 
+async def _never_gone(channel_id: str, error: BaseException) -> bool:
+    return False
+
+
 def _publisher(session_factory, bridged, listener, platform, online):
     tenant = current_tenant_id()
     assert tenant is not None
@@ -124,6 +129,7 @@ def _publisher(session_factory, bridged, listener, platform, online):
         listener=listener,
         session_factory=session_factory,
         agent_online=online,
+        channel_gone=_never_gone,
     )
 
 
@@ -461,6 +467,7 @@ def _bare_publisher() -> AgentSessionActivityPublisher:
         listener=MagicMock(),
         session_factory=MagicMock(),
         agent_online=Online(),
+        channel_gone=_never_gone,
     )
 
 
@@ -1379,6 +1386,75 @@ async def test_an_ended_turn_refused_a_bounded_number_of_times_is_then_dropped(
     assert platform.post_attempts == publisher_module._MAX_REFUSALS
     assert _key("turn-1") not in publisher._retries.refusals
     assert "refused it 5 times in a row; dropping it." in caplog.text
+
+
+class _GoneRefusal(RichContentFailed):
+    """What `_GonePlatform` reads as a channel gone for good."""
+
+
+class _GonePlatform(RecordingPlatform):
+    @classmethod
+    def refused_as_gone(cls, exc: BaseException) -> bool:
+        return isinstance(exc, _GoneRefusal)
+
+
+async def test_a_turn_refused_because_its_channel_is_gone_unlinks_the_room(
+    service, session_factory, bridged, listener, online, monkeypatch, caplog
+):
+    """The bridge unlinks the room, and the publisher stops sending there
+    rather than retrying the turn for as long as it runs."""
+    monkeypatch.setattr(publisher_module, "_RETRY_MIN_SECONDS", 0.05)
+    platform = _GonePlatform()
+    platform.turn_post_errors["turn-1"] = _GoneRefusal("channel_not_found", text="")
+    gone: list[str] = []
+
+    async def channel_gone(channel_id: str, error: BaseException) -> bool:
+        gone.append(channel_id)
+        async with session_factory() as db, db.begin():
+            await RoomStore().clear_bridge(db, bridged.room_id)
+        return True
+
+    tenant = current_tenant_id()
+    assert tenant is not None
+    publisher = AgentSessionActivityPublisher(
+        adapter=platform,  # type: ignore[arg-type]
+        bridge_id=bridged.bridge_id,
+        bridge_type="slack",
+        tenant_id=tenant,
+        listener=listener,
+        session_factory=session_factory,
+        agent_online=online,
+        channel_gone=channel_gone,
+    )
+    publisher.start()
+    try:
+        await _turn(service, bridged.room_id, "running", 1)
+        await platform.wait_until(lambda: bool(gone))
+        await _turn(service, bridged.room_id, "completed", 2)
+        await asyncio.sleep(0.5)
+    finally:
+        await publisher.stop()
+
+    assert gone == [bridged.channel_id]
+    assert platform.post_attempts == 1
+    assert publisher._retries.waits == {}
+    assert "Could not post the activity" not in caplog.text
+
+
+async def test_a_turn_refused_as_gone_but_not_unlinked_is_reported_as_before(
+    service, session_factory, bridged, listener, online, caplog
+):
+    platform = _GonePlatform()
+    platform.turn_post_errors["turn-1"] = _GoneRefusal("channel_not_found", text="")
+    publisher = _publisher(session_factory, bridged, listener, platform, online)
+    publisher.start()
+    try:
+        await _turn(service, bridged.room_id, "running", 1)
+        await platform.wait_until(lambda: platform.post_attempts >= 1)
+    finally:
+        await publisher.stop()
+
+    assert "Could not post the activity" in caplog.text
 
 
 async def test_the_asking_message_is_marked_once_on_a_turns_first_draw(

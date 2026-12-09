@@ -12,19 +12,31 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from switch_core.bridges.collaboration.adapter import PlatformRefused
 from switch_core.bridges.collaboration.collaboration_core import CollaborationCore
 from switch_core.bridges.collaboration.models import (
     InboundChannelRemoved,
     InboundMessageDeleted,
     InboundMessageEdited,
 )
+from switch_core.bridges.collaboration.teams.adapter import TeamsAdapter
+from switch_core.bridges.collaboration.teams.connector import (
+    BotConnectorNotInConversation,
+)
+from switch_core.clients.actor import SystemActor
+from switch_core.clients.admin_messages import AdminMessageType
 from switch_core.db.models import (
     BridgeMessageMap,
+    ChannelConnectionNotice,
     Client,
     CollaborationBridge,
     ExternalUser,
     Message,
     Room,
+)
+from switch_core.db.stores.bridge_message_map_store import BridgeMessageMapStore
+from switch_core.db.stores.channel_connection_notice_store import (
+    ChannelConnectionNoticeStore,
 )
 from switch_core.db.stores.external_user_store import ExternalUserStore
 from switch_core.db.stores.message_store import MessageStore
@@ -62,14 +74,31 @@ class _Adapter:
         self.notices.append((channel_id, body))
 
 
-class _ArchivedRefusal(Exception):
-    """What the adapter below reads as a post refused for an archived channel."""
+class _GoneRefusal(Exception):
+    """What the adapter below reads as a post refused for a channel gone."""
 
 
-class _ArchivingAdapter(_Adapter):
+class _GoneAdapter(_Adapter):
+    def __init__(self, *, still_gone: bool = True) -> None:
+        super().__init__()
+        self.still_gone = still_gone
+        self.asked: list[str] = []
+
     @classmethod
-    def refused_as_archived(cls, exc: BaseException) -> bool:
-        return isinstance(exc, _ArchivedRefusal)
+    def refused_as_gone(cls, exc: BaseException) -> bool:
+        return isinstance(exc, _GoneRefusal)
+
+    async def confirm_gone(self, channel_id: str, exc: BaseException) -> bool:
+        self.asked.append(channel_id)
+        return self.still_gone
+
+
+class _TeamsLikeAdapter(_GoneAdapter):
+    platform_name = "Microsoft Teams"
+
+    @classmethod
+    def refused_as_gone(cls, exc: BaseException) -> bool:
+        return TeamsAdapter.refused_as_gone(exc)
 
 
 class _RefusingRelay:
@@ -86,7 +115,8 @@ def _refusing_relay(core: CollaborationCore, error: Exception) -> _RefusingRelay
     """`core` relaying an agent's message to CHANNEL, the platform refusing
     it with `error`."""
     relay = _RefusingRelay(error)
-    core._adapter = _ArchivingAdapter()  # type: ignore[assignment]
+    if not isinstance(core._adapter, _GoneAdapter):
+        core._adapter = _GoneAdapter()  # type: ignore[assignment]
     core._bridge_type = "slack"
     core._workspace_consumer_transport_user_id = "@bridge:test"
     core._relay_outbound_message = relay  # type: ignore[method-assign]
@@ -124,12 +154,29 @@ class _Person:
         self._limits.admit(self._client_id, authored, actor="human")
 
 
+class _Admin(SystemActor):
+    """The workspace's admin client, as far as the notices it posts."""
+
+    def __init__(self) -> None:
+        self.notices: list[tuple[str, str, AdminMessageType]] = []
+
+    async def send_admin(  # type: ignore[override]
+        self, room_id: str, body: str, *, message_type: AdminMessageType, **_: Any
+    ) -> str | None:
+        self.notices.append((room_id, body, message_type))
+        return "$notice"
+
+
 class _People:
-    """The running human actors, each held to `limits`."""
+    """The running human actors, each held to `limits`, and the admin client."""
 
     def __init__(self, limits: SendLimits) -> None:
         self.limits = limits
         self._running: dict[str, _Person] = {}
+        self.admin = _Admin()
+
+    def get_by_type(self, client_type: str, tenant_id: str) -> list[Any]:
+        return [self.admin] if client_type == "admin" else []
 
     def get(self, client_id: str) -> _Person:
         if client_id not in self._running:
@@ -266,7 +313,30 @@ async def _setup(
     core._external_user_store = ExternalUserStore()
     core._room_store = RoomStore()
     core._client_lifecycle = _People(_limits())  # type: ignore[assignment]
+    core._channel_connection_notice_store = ChannelConnectionNoticeStore()
+    core._bridge_message_map_store = BridgeMessageMapStore()
     return core, room, person.transport_user_id
+
+
+async def _told_connected(
+    session_factory: async_sessionmaker[AsyncSession], room: Room
+) -> None:
+    """Record CHANNEL as told it is connected to Switch: the app posted there."""
+    assert room.bridge_id is not None
+    async with session_factory() as session:
+        session.add(
+            ChannelConnectionNotice(
+                tenant_id=room.tenant_id,
+                bridge_id=room.bridge_id,
+                external_channel_id=CHANNEL,
+            )
+        )
+        await session.commit()
+
+
+def _notices(core: CollaborationCore) -> list[tuple[str, str, AdminMessageType]]:
+    people: Any = core._client_lifecycle
+    return people.admin.notices
 
 
 async def _bodies(session_factory: async_sessionmaker[AsyncSession]) -> dict[str, str]:
@@ -489,22 +559,96 @@ class TestChannelRemoved:
         assert len(await _bodies(session_factory)) == 3
         assert service.unlinked == [room.id]
 
-    async def test_a_post_refused_as_archived_unlinks_the_room(
+    async def test_a_post_refused_as_gone_unlinks_the_room_and_tells_it(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
-        """The archive event was missed: the first refused post does what it
-        would have done, and does not fail the message."""
+        """The platform sent no event for it (missed, or the app was removed
+        from the channel): the first refused post does what the event would
+        have done, and does not fail the message."""
         core, room, _ = await _setup(session_factory)
-        relay = _refusing_relay(core, _ArchivedRefusal())
+        await _told_connected(session_factory, room)
+        relay = _refusing_relay(core, _GoneRefusal())
 
         await core.handle_outbound_message(
             RoomRef(room_id=room.transport_room_id), _agent_message(room)
         )
 
         service: Any = core._room_service
+        adapter: Any = core._adapter
         assert relay.calls == 1
+        assert adapter.asked == [CHANNEL]
         assert service.unlinked == [room.id]
         assert len(await _bodies(session_factory)) == 3
+        [(notified, body, kind)] = _notices(core)
+        assert notified == room.transport_room_id
+        assert "no longer linked to its Slack channel" in body
+        assert kind == AdminMessageType.ROOM_SETTINGS_NOTICE
+
+    async def test_a_channel_not_gone_when_asked_again_keeps_its_room(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        core, room, _ = await _setup(session_factory)
+        await _told_connected(session_factory, room)
+        core._adapter = _GoneAdapter(still_gone=False)  # type: ignore[assignment]
+        _refusing_relay(core, _GoneRefusal())
+
+        with pytest.raises(_GoneRefusal):
+            await core.handle_outbound_message(
+                RoomRef(room_id=room.transport_room_id), _agent_message(room)
+            )
+
+        service: Any = core._room_service
+        assert service.unlinked == []
+        assert _notices(core) == []
+
+    async def test_a_channel_the_app_never_posted_in_keeps_its_room(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        """A private channel nobody has added the app to yet is refused the
+        same way, and is waiting to be set up, not gone."""
+        core, room, _ = await _setup(session_factory)
+        _refusing_relay(core, _GoneRefusal())
+
+        with pytest.raises(_GoneRefusal):
+            await core.handle_outbound_message(
+                RoomRef(room_id=room.transport_room_id), _agent_message(room)
+            )
+
+        service: Any = core._room_service
+        adapter: Any = core._adapter
+        assert service.unlinked == []
+        assert adapter.asked == []
+
+    async def test_a_teams_post_refused_as_not_in_the_roster_unlinks_the_room(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        """Teams' refusal reaches the bridge as `PlatformRefused`, which is
+        otherwise told in the room as a message that did not arrive."""
+        core, room, _ = await _setup(session_factory)
+        await _told_connected(session_factory, room)
+        core._adapter = _TeamsLikeAdapter()  # type: ignore[assignment]
+        core._bridge_type = "teams"
+        roster = BotConnectorNotInConversation(
+            "send failed (403)",
+            status=403,
+            retry_after=None,
+            code="BotNotInConversationRoster",
+        )
+        refused = PlatformRefused(
+            str(roster),
+            reason="the app isn't in this channel.",
+            channel_reachable=False,
+        )
+        refused.__cause__ = roster
+
+        await core._settle_refused(
+            CHANNEL, _agent_message(room), "$new", "agent", None, refused
+        )
+
+        service: Any = core._room_service
+        assert service.unlinked == [room.id]
+        [(_, body, _)] = _notices(core)
+        assert "Microsoft Teams says the channel is gone" in body
 
     async def test_any_other_refusal_still_fails_the_message(
         self, session_factory: async_sessionmaker[AsyncSession]

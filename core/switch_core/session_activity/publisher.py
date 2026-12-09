@@ -44,7 +44,7 @@ import asyncio
 import logging
 import secrets
 from collections import OrderedDict, deque
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import Literal, cast
@@ -65,6 +65,7 @@ from switch_core.bridges.collaboration.adapter import (
     RichContentWedged,
     ThreadUnavailable,
     TurnActivity,
+    refused_as_gone,
 )
 from switch_core.db.models import (
     Agent,
@@ -235,6 +236,11 @@ class _ThreadNotMappedYet(Exception):
     pass
 
 
+class _ChannelGone(Exception):
+    """The platform refused a publication because its channel is gone, and the
+    bridge unlinked the room from it: nothing more of this key goes there."""
+
+
 _Key = tuple[str, ...]
 _RESYNC: _Key = ("resync",)
 
@@ -250,6 +256,7 @@ class AgentSessionActivityPublisher:
         listener: AgentSessionActivityListener,
         session_factory: async_sessionmaker[AsyncSession],
         agent_online: Callable[[str], bool],
+        channel_gone: Callable[[str, BaseException], Awaitable[bool]],
     ) -> None:
         self._adapter = adapter
         self._bridge_id = bridge_id
@@ -258,6 +265,7 @@ class AgentSessionActivityPublisher:
         self._listener = listener
         self._sessions = session_factory
         self._agent_online = agent_online
+        self._channel_gone = channel_gone
         self._approvals = ApprovalRequestStore()
         self._rooms = RoomStore()
         self._addressing = AddressingResolver(
@@ -399,6 +407,15 @@ class AgentSessionActivityPublisher:
         self._retry_later(key)
         return "The turn has ended; trying again after a wait."
 
+    async def _unless_gone(self, channel_id: str, error: RichContentFailed) -> None:
+        """Raise `_ChannelGone` when `error` refused a publication because
+        `channel_id` is gone and the bridge unlinked its room, so the refusal
+        is neither logged as a failure nor tried again."""
+        if refused_as_gone(self._adapter, error) and await self._channel_gone(
+            channel_id, error
+        ):
+            raise _ChannelGone(channel_id) from error
+
     async def _next(self) -> tuple[_Key, int]:
         """The first key in the most urgent lane holding one, and that lane.
 
@@ -438,6 +455,10 @@ class AgentSessionActivityPublisher:
                 self._enqueue_later(key, throttled.retry_after, _SOON)
             except _ThreadNotMappedYet:
                 self._enqueue_later(key, _THREAD_WAIT_SECONDS, lane)
+            except _ChannelGone:
+                self._retries.clear(key)
+                self._forget_turn(key)
+                self._open_cards.pop(key, None)
             except Exception as error:
                 reason = self._give_up_on(key, error)
                 if reason is not None:
@@ -863,8 +884,9 @@ class AgentSessionActivityPublisher:
                 ref = await self._adapter.post_rich(
                     target.channel_id, target.agent_name, card, None
                 )
-        except RichContentFailed:
+        except RichContentFailed as error:
             await self._release(post)
+            await self._unless_gone(target.channel_id, error)
             raise
         async with tenant_session(self._sessions, self._tenant_id) as db, db.begin():
             stored = await self._card_posts.get(
@@ -930,6 +952,7 @@ class AgentSessionActivityPublisher:
         except RichContentThrottled:
             raise
         except RichContentFailed as error:
+            await self._unless_gone(post.external_channel_id, error)
             logger.error(
                 "Could not update the card for request %s in channel %s: %s. "
                 "Posting the outcome as a reply instead.",
@@ -1447,6 +1470,7 @@ class AgentSessionActivityPublisher:
         except RichContentThrottled:
             raise
         except RichContentFailed as error:
+            await self._unless_gone(target.channel_id, error)
             what_next = self._retry_ended_turn(key, error, view.ended)
             logger.error(
                 "Could not post the activity for turn %s of session %s in "
@@ -1523,6 +1547,7 @@ class AgentSessionActivityPublisher:
             await self._say_wedged(post, view, target)
             return
         except RichContentFailed as error:
+            await self._unless_gone(post.external_channel_id, error)
             what_next = self._retry_ended_turn(key, error, view.ended)
             logger.error(
                 "Could not update the activity for turn %s of session %s in "
@@ -2014,6 +2039,7 @@ class AgentSessionActivityPublisher:
         except RichContentWedged as wedged:
             logger.error("%s", wedged)
         except RichContentFailed as error:
+            await self._unless_gone(post.external_channel_id, error)
             logger.error(
                 "Could not draw the attention message for turn %s in channel "
                 "%s: %s. The next change to the turn will try again.",

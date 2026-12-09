@@ -604,6 +604,13 @@ class SupportsReadBack(Protocol):
         ...
 
 
+def refused_as_gone(adapter: object, exc: BaseException) -> bool:
+    """`PlatformAdapter.refused_as_gone`, read with getattr: an adapter
+    without the hook never says so."""
+    refused = getattr(type(adapter), "refused_as_gone", None)
+    return refused is not None and bool(refused(exc))
+
+
 class PlatformAdapter(ABC):
     #: The platform as a person names it — "Microsoft Teams", not "teams".
     #:
@@ -1191,12 +1198,20 @@ class PlatformAdapter(ABC):
         return "transient"
 
     @classmethod
-    def refused_as_archived(cls, exc: BaseException) -> bool:
-        """Whether the platform refused a send because the channel is
-        archived. The bridge then unlinks the room, as when the platform
-        reports the archiving itself, instead of failing every message after.
-        False unless the adapter can tell."""
+    def refused_as_gone(cls, exc: BaseException) -> bool:
+        """Whether the platform refused a send because the channel is gone
+        for this app: archived, deleted, or the app removed from it. The
+        bridge then unlinks the room (once `confirm_gone` agrees), as when the
+        platform reports the channel removed itself, instead of failing every
+        message after. False unless the adapter can tell."""
         return False
+
+    async def confirm_gone(self, channel_id: str, exc: BaseException) -> bool:
+        """Whether `channel_id` is still gone when asked again, after a send
+        to it was refused with `exc` (`refused_as_gone`). For a platform whose
+        refusal can also mean something passing; one whose refusal is
+        unambiguous need not ask."""
+        return True
 
     @classmethod
     async def prepare_config(

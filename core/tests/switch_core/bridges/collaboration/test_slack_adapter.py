@@ -828,34 +828,105 @@ def test_a_send_slack_refuses_raises_for_the_caller() -> None:
     assert SlackAdapter.classify_refusal(refused.value) == "transient"
 
 
-def test_a_send_to_an_archived_channel_is_told_apart(
-    caplog: pytest.LogCaptureFixture,
+@pytest.mark.parametrize("error", ["is_archived", "channel_not_found"])
+def test_a_send_to_a_channel_gone_is_told_apart(
+    caplog: pytest.LogCaptureFixture, error: str
 ) -> None:
     """The bridge unlinks the room on it, so it is a warning, not an error."""
     adapter = _adapter()
-    adapter._web_client = _RefusingWebClient("is_archived")  # type: ignore[assignment]
+    adapter._web_client = _RefusingWebClient(error)  # type: ignore[assignment]
 
     with pytest.raises(SlackApiError) as refused:
         _run(adapter.send_message("C123", "agent-bot", "hi", thread_root_id=None))
 
-    assert SlackAdapter.refused_as_archived(refused.value)
+    assert SlackAdapter.refused_as_gone(refused.value)
     assert [r.levelname for r in caplog.records if "refused" in r.message] == [
         "WARNING"
     ]
 
 
 @pytest.mark.parametrize(
-    "error", ["channel_not_found", "not_in_channel", "ratelimited"]
+    ("error", "level"), [("not_in_channel", "WARNING"), ("invalid_blocks", "ERROR")]
 )
-def test_only_is_archived_counts_as_archived(error: str) -> None:
-    """channel_not_found is also what a private channel the app was removed
-    from answers, so it does not unlink the room."""
+def test_a_send_to_a_channel_the_app_is_not_in_is_a_warning(
+    caplog: pytest.LogCaptureFixture, error: str, level: str
+) -> None:
+    """Inviting the app fixes it, so it is the channel's setup, not a failure
+    of Switch's; a refusal nobody expects is still an error."""
+    adapter = _adapter()
+    adapter._web_client = _RefusingWebClient(error)  # type: ignore[assignment]
+
+    with pytest.raises(SlackApiError) as refused:
+        _run(adapter.send_message("C123", "agent-bot", "hi", thread_root_id=None))
+
+    assert not SlackAdapter.refused_as_gone(refused.value)
+    assert [r.levelname for r in caplog.records if "refused" in r.message] == [level]
+
+
+@pytest.mark.parametrize("error", ["not_in_channel", "ratelimited", "msg_too_long"])
+def test_only_a_channel_archived_or_not_found_counts_as_gone(error: str) -> None:
     refusal = SlackApiError(error, {"error": error})
     wrapped = RuntimeError("relay failed")
-    wrapped.__cause__ = SlackApiError("is_archived", {"error": "is_archived"})
+    wrapped.__cause__ = SlackApiError(
+        "channel_not_found", {"error": "channel_not_found"}
+    )
 
-    assert not SlackAdapter.refused_as_archived(refusal)
-    assert SlackAdapter.refused_as_archived(wrapped)
+    assert not SlackAdapter.refused_as_gone(refusal)
+    assert SlackAdapter.refused_as_gone(wrapped)
+
+
+class _DescribingWebClient(_FakeWebClient):
+    """Answers `conversations.info` with `info`, or refuses it with `refusal`."""
+
+    def __init__(
+        self, *, info: dict[str, Any] | None = None, refusal: str | None = None
+    ) -> None:
+        super().__init__()
+        self.info = info
+        self.refusal = refusal
+        self.described: list[str] = []
+
+    async def conversations_info(self, channel: str) -> dict[str, Any]:
+        self.described.append(channel)
+        if self.refusal is not None:
+            raise SlackApiError(
+                self.refusal, response={"ok": False, "error": self.refusal}
+            )
+        return {"ok": True, "channel": self.info}
+
+
+_NOT_FOUND = SlackApiError("channel_not_found", {"error": "channel_not_found"})
+
+
+@pytest.mark.parametrize(
+    ("client", "gone"),
+    [
+        (_DescribingWebClient(refusal="channel_not_found"), True),
+        (_DescribingWebClient(info={"id": "C123", "is_archived": True}), True),
+        (_DescribingWebClient(info={"id": "C123", "is_archived": False}), False),
+        (_DescribingWebClient(refusal="ratelimited"), False),
+    ],
+)
+def test_a_channel_not_found_is_gone_only_if_slack_still_says_so(
+    client: _DescribingWebClient, gone: bool
+) -> None:
+    """channel_not_found on a post can be passing, so Slack is asked about the
+    channel again before the bridge unlinks its room."""
+    adapter = _adapter()
+    adapter._web_client = client  # type: ignore[assignment]
+
+    assert _run(adapter.confirm_gone("C123", _NOT_FOUND)) is gone
+    assert client.described == ["C123"]
+
+
+def test_an_archived_channel_needs_no_asking_again() -> None:
+    adapter = _adapter()
+    client = _DescribingWebClient(refusal="ratelimited")
+    adapter._web_client = client  # type: ignore[assignment]
+
+    archived = SlackApiError("is_archived", {"error": "is_archived"})
+    assert _run(adapter.confirm_gone("C123", archived))
+    assert client.described == []
 
 
 def test_a_send_with_no_client_raises() -> None:

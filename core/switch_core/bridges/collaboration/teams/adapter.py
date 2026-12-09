@@ -1131,6 +1131,18 @@ class TeamsAdapter(PlatformAdapter):
             return "network"
         return None
 
+    @classmethod
+    def refused_as_gone(cls, exc: BaseException) -> bool:
+        """Teams answers `BotNotInConversationRoster` once someone has removed
+        the app from the channel, and for a channel nobody has added it to yet;
+        the bridge only unlinks a channel the app has posted in before."""
+        seen: BaseException | None = exc
+        while seen is not None:
+            if isinstance(seen, BotConnectorNotInConversation):
+                return True
+            seen = seen.__cause__
+        return False
+
     # Graph's people search matches a name, a handle or an address.
     directory_search_hint: ClassVar[str] = "Your name, handle or email"
     # Switch is not granted Channel.Delete.All, so a deleted room's channel

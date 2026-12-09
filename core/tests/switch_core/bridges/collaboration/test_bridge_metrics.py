@@ -155,25 +155,40 @@ def _slack_refusal(code: str) -> SlackApiError:
     return SlackApiError(code, {"ok": False, "error": code})
 
 
+async def _relay_refused(
+    bridge: CollaborationCore, error: Exception, *, unlinked: bool
+) -> None:
+    """An outbound relay the platform refuses with `error`, wrapped as the
+    bridge wraps one; the room unlinked on it when `unlinked`."""
+
+    async def _unlink_gone_channel(channel_id: str, exc: BaseException) -> bool:
+        return unlinked
+
+    bridge._unlink_gone_channel = _unlink_gone_channel  # type: ignore[method-assign]
+    async with bridge._unlinked_if_gone("C1", counted=True):
+        with bridge._counted_outbound("message"):
+            raise error
+
+
 @pytest.mark.parametrize(
     ("error", "kind"),
     [
         # The adapter's own wrapper, with Slack's refusal as its cause.
         (RichContentFailed("not posted", text="hi"), "other"),
         (_wrapped(_slack_refusal("token_revoked")), "auth"),
+        # A channel Slack cannot find, which it does not confirm when asked again.
         (_wrapped(_slack_refusal("channel_not_found")), "not_found"),
         (RichContentThrottled(retry_after=3.0, text="hi"), "rate_limited"),
         (TimeoutError(), "network"),
     ],
 )
-def test_a_failing_outbound_relay_says_what_kind_of_error_it_was(
+async def test_a_failing_outbound_relay_says_what_kind_of_error_it_was(
     registry, error: Exception, kind: str
 ) -> None:
     bridge = _bridge()
 
     with pytest.raises(type(error)):
-        with bridge._counted_outbound("message"):
-            raise error
+        await _relay_refused(bridge, error, unlinked=False)
 
     assert _points(registry, "switch.bridge.errors") == {
         (
@@ -185,15 +200,15 @@ def test_a_failing_outbound_relay_says_what_kind_of_error_it_was(
     }
 
 
-def test_a_refusal_because_the_channel_is_archived_is_not_a_bridge_error(
-    registry,
+@pytest.mark.parametrize("code", ["is_archived", "channel_not_found"])
+async def test_a_refusal_that_unlinks_the_room_is_not_a_bridge_error(
+    registry, code: str
 ) -> None:
-    """The bridge unlinks the room on it, so there is nothing to alert on."""
+    """The channel is gone and the room no longer linked to it, so there is
+    nothing to alert on."""
     bridge = _bridge()
 
-    with pytest.raises(RichContentFailed):
-        with bridge._counted_outbound("message"):
-            raise _wrapped(_slack_refusal("is_archived"))
+    await _relay_refused(bridge, _wrapped(_slack_refusal(code)), unlinked=True)
 
     assert _points(registry, "switch.bridge.errors") == {}
 

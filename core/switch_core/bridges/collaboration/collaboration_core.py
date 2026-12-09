@@ -51,6 +51,7 @@ from switch_core.bridges.collaboration.adapter import (
     SupportsReadBack,
     SupportsSharedConnection,
     agent_identity,
+    refused_as_gone,
 )
 from switch_core.bridges.collaboration.error_kind import classify_bridge_error
 from switch_core.bridges.collaboration.inbound_files import FileTooLarge
@@ -146,6 +147,7 @@ from switch_core.observability.catalogue import (
     BRIDGE_EVENTS_OUT,
 )
 from switch_core.observability.metrics import metrics
+from switch_core.private_channel_rooms import notice_poster
 from switch_core.process_lease import LEASE_TTL, RENEW_EVERY_SECONDS
 from switch_core.provisioning import Provisioning
 from switch_core.retention.platform_deletes import PlatformDeletions
@@ -279,13 +281,6 @@ def _warn_no_room(platform: str, channel_id: str, message_ref: str) -> None:
         _log_id(message_ref),
         last[1] if last is not None else 0,
     )
-
-
-def _refused_as_archived(adapter: PlatformAdapter, exc: BaseException) -> bool:
-    """Whether the platform refused a send because its channel is archived.
-    Read with getattr: an adapter without the hook never says so."""
-    refused = getattr(type(adapter), "refused_as_archived", None)
-    return refused is not None and bool(refused(exc))
 
 
 def _log_id(value: object) -> str:
@@ -820,6 +815,7 @@ class CollaborationCore:
                 listener=session_activity_listener,
                 session_factory=session_factory,
                 agent_online=connections.is_live,
+                channel_gone=self._unlink_gone_channel,
             )
             if adapter.draws_session_activity
             else None
@@ -875,8 +871,8 @@ class CollaborationCore:
         Only a relay that succeeded is timed. A call that raised took however
         long its own failure took, which is a different distribution living
         under the same name; `switch.bridge.errors` is where that shows. A
-        refusal because the channel is archived is not counted there:
-        `_unlinked_if_archived` handles it by unlinking the room.
+        refusal because the channel is gone is left to `_unlinked_if_gone`,
+        which counts it only when the channel turns out not to be gone.
         """
         metrics().increment(
             BRIDGE_EVENTS_OUT,
@@ -886,21 +882,24 @@ class CollaborationCore:
         try:
             yield
         except Exception as exc:
-            if not _refused_as_archived(self._adapter, exc):
-                metrics().increment(
-                    BRIDGE_ERRORS,
-                    {
-                        "bridge": "collaboration",
-                        "platform": self._bridge_type,
-                        "direction": "outbound",
-                        "kind": classify_bridge_error(exc, type(self._adapter)),
-                    },
-                )
+            if not refused_as_gone(self._adapter, exc):
+                self._count_outbound_error(exc)
             raise
         metrics().observe(
             BRIDGE_CALL_DURATION,
             {"bridge": "collaboration", "platform": self._bridge_type, "kind": kind},
             (time.perf_counter() - started) * 1000.0,
+        )
+
+    def _count_outbound_error(self, exc: BaseException) -> None:
+        metrics().increment(
+            BRIDGE_ERRORS,
+            {
+                "bridge": "collaboration",
+                "platform": self._bridge_type,
+                "direction": "outbound",
+                "kind": classify_bridge_error(exc, type(self._adapter)),
+            },
         )
 
     @contextlib.asynccontextmanager
@@ -3963,51 +3962,129 @@ class CollaborationCore:
         )
 
     @contextlib.asynccontextmanager
-    async def _unlinked_if_archived(self, channel_id: str) -> AsyncIterator[None]:
-        """A post the platform refused because its channel is archived unlinks
-        the room, as the platform's own archive event would have: that event
-        can be missed (the app predates subscribing to it, or no pod was
-        listening), and without this every later message fails the same way."""
+    async def _unlinked_if_gone(
+        self, channel_id: str, *, counted: bool
+    ) -> AsyncIterator[None]:
+        """A post the platform refused because its channel is gone unlinks the
+        room (`_unlink_gone_channel`), as the platform's own archive event
+        would have: that event can be missed (the app predates subscribing to
+        it, or no pod was listening), a channel the app was removed from sends
+        none, and without this every later message fails the same way.
+
+        `counted`: whether the post ran under `_counted_outbound`, which
+        leaves a refusal like this to be counted here if it is not unlinked."""
         try:
             yield
         except Exception as exc:
-            if not _refused_as_archived(self._adapter, exc):
+            if not refused_as_gone(self._adapter, exc):
                 raise
-            await self._handle_channel_removed(
-                InboundChannelRemoved(channel_id=channel_id, deleted=False)
+            if not await self._unlink_gone_channel(channel_id, exc):
+                if counted:
+                    self._count_outbound_error(exc)
+                raise
+
+    async def _unlink_gone_channel(self, channel_id: str, exc: BaseException) -> bool:
+        """Unlink the room of a channel the platform refused a send to as gone
+        (`PlatformAdapter.refused_as_gone`); whether the room is now unlinked
+        from it.
+
+        Only a channel told it was connected to Switch, which the app has
+        posted in: one it never got into, such as a private channel nobody
+        has added the app to yet, is answered the same, and is not gone. The
+        adapter is then asked again (`confirm_gone`), for a platform whose
+        refusal can also mean something passing."""
+        if not refused_as_gone(self._adapter, exc) or (
+            channel_id not in self._channel_to_room
+        ):
+            return False
+        async with tenant_session(
+            self._session_factory, self._bridge_tenant_id
+        ) as session:
+            reached = await self._channel_connection_notice_store.get(
+                session, self._bridge_id, channel_id
             )
+        if reached is None:
+            return False
+        if not await self._adapter.confirm_gone(channel_id, exc):
+            logger.warning(
+                "[BRIDGE-OUT] %s refused a post to channel %s as gone, but does "
+                "not say so when asked again; keeping the room linked",
+                self._adapter.platform_name,
+                channel_id,
+            )
+            return False
+        await self._unlink_channel(channel_id, deleted=False, how="gone")
+        return True
 
     async def _handle_channel_removed(self, event: InboundChannelRemoved) -> None:
         """A channel was deleted or archived on the platform: its room is
-        unlinked from it, and kept as a room of Switch alone.
+        unlinked from it (`_unlink_channel`)."""
+        await self._unlink_channel(
+            event.channel_id,
+            deleted=event.deleted,
+            how="deleted" if event.deleted else "archived",
+        )
+
+    async def _unlink_channel(
+        self,
+        channel_id: str,
+        *,
+        deleted: bool,
+        how: Literal["deleted", "archived", "gone"],
+    ) -> None:
+        """Unlink a channel's room from it, keep it as a room of Switch alone,
+        and say so in the room.
 
         A deleted channel takes every message of its room with it, whoever
         wrote them: the room was the channel's copy, and a room has one
-        channel. An archived one takes none, since the platform can bring it
-        back: only the link goes, as when someone unlinks the room by hand,
-        and linking it again later relays from then on."""
-        lock = self._channel_locks.setdefault(event.channel_id, asyncio.Lock())
+        channel. Any other takes none, since the channel can come back: only
+        the link goes, as when someone unlinks the room by hand, and linking
+        it again later relays from then on."""
+        lock = self._channel_locks.setdefault(channel_id, asyncio.Lock())
         async with lock:
-            room_ids = self._channel_to_room.get(event.channel_id)
+            room_ids = self._channel_to_room.get(channel_id)
             if room_ids is None:
                 return
-            room_id = room_ids[0]
+            room_id, transport_room_id = room_ids
             tenant_id = await self._room_tenant(room_id)
-            deleted = 0
-            if event.deleted:
-                deleted = await self._platform_deletions.delete_room_messages(
+            removed = 0
+            if deleted:
+                removed = await self._platform_deletions.delete_room_messages(
                     self._session_factory, tenant_id, room_id
                 )
-            await self._room_service.unlink_bridge_from_room(room_id)
+            with tenant_scope(tenant_id):
+                await self._room_service.unlink_bridge_from_room(room_id)
         self._room_service.room_changed(tenant_id, room_id)
+        platform = self._adapter.platform_name
         logger.warning(
-            "Channel %s was %s on %s: room %s is no longer linked to it%s",
-            event.channel_id,
-            "deleted" if event.deleted else "archived",
-            self._adapter.platform_name,
+            "Channel %s %s on %s: room %s is no longer linked to it on bridge %s%s",
+            channel_id,
+            "is gone" if how == "gone" else f"was {how}",
+            platform,
             room_id,
-            f", and its {deleted} message(s) were deleted" if event.deleted else "",
+            self._bridge_id,
+            f", and its {removed} message(s) were deleted" if deleted else "",
         )
+        why = (
+            f"{platform} says the channel is gone or the Switch app was removed from it"
+            if how == "gone"
+            else f"the channel was {how}"
+        )
+        body = (
+            f"⚠️ This room is no longer linked to its {platform} channel: {why}. "
+            "It carries on as a Switch room, and can be linked to a channel again."
+        )
+        try:
+            await notice_poster(self._client_lifecycle)(
+                tenant_id, transport_room_id, body
+            )
+        except Exception:
+            logger.warning(
+                "Could not tell room %s it is no longer linked to channel %s",
+                room_id,
+                channel_id,
+                exc_info=True,
+            )
 
     # ── Auto-room creation ────────────────────────────────────────────────────
 
@@ -5456,7 +5533,7 @@ class CollaborationCore:
 
         room_id, _ = self._channel_to_room[channel_id]
         with tenant_scope(await self._room_tenant(room_id)):
-            async with self._unlinked_if_archived(channel_id):
+            async with self._unlinked_if_gone(channel_id, counted=True):
                 with self._counted_outbound("message"):
                     await self._relay_outbound_message(channel_id, event)
 
@@ -5852,7 +5929,7 @@ class CollaborationCore:
 
         room_id, _ = self._channel_to_room[channel_id]
         with tenant_scope(await self._room_tenant(room_id)):
-            async with self._unlinked_if_archived(channel_id):
+            async with self._unlinked_if_gone(channel_id, counted=True):
                 with self._counted_outbound("media"):
                     await self._relay_outbound_media(room, channel_id, event, client)
 
@@ -6092,7 +6169,7 @@ class CollaborationCore:
         del self._outbound_groups[group_id]
         self._flushing_outbound_groups.append(pending)
         try:
-            async with self._unlinked_if_archived(channel_id):
+            async with self._unlinked_if_gone(channel_id, counted=False):
                 await self._flush_outbound_group(
                     group_id, pending, channel_id, sender_name, thread_root_ref
                 )
@@ -6374,7 +6451,13 @@ class CollaborationCore:
         there, the claim is let go. Either way the room is told, under the
         message (`_tell_room_relay_failed`). The refusal is counted as a
         bridge error, since it never reaches `_counted_outbound` as one.
+
+        A refusal because the channel is gone unlinks the room instead
+        (`_unlink_gone_channel`), and lets the claim go.
         """
+        if await self._unlink_gone_channel(channel_id, refused):
+            await asyncio.shield(self._release_outbound(claim_event_id))
+            return
         platform = self._adapter.platform_name
         logger.warning(
             "[BRIDGE-OUT] %s refused %s in channel %s: %s",
