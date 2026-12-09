@@ -306,3 +306,22 @@ properties:
       follow the move's edges and end at the record's step, each step
       leaves what it should, the seeded agents keep their ids and sit on
       their workspace's controller, and the person has one machine.
+  - id: hosted.wake-respects-stop-and-deletion
+    title: Automatic wakes never override an owner, admin, pause, or deletion stop
+    statement: >
+      Automatic wake triggers (`message`, `agent_placed`, `returned`,
+      `provider_setup`) wake an idle-sleeping box and never wake a box that is
+      owner-stopped, admin-stopped, paused, suspended, migrating, retained, or
+      deleted; and lower-precedence stops never overwrite higher-precedence
+      stops.
+    kind: safety
+    formality: semi-formal
+    levels: [code]
+    owner: platform
+    status: checked
+    notes: >
+      `db/stores/hosted_machine_store.py` (`CloudMachineStore.start`,
+      `CloudMachineStore.stop`, `idle_sleeping`) and
+      `gateway/cloud_controllers.py` (`wake_controller_machine`). Checked by
+      `test_hosted_wake.py` over generated stop-reason sequences and across
+      all automatic wake triggers against Postgres.

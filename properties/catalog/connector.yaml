@@ -62,3 +62,23 @@ properties:
       `test_tool_levels.py` over the loaded connector catalog and generated
       tool lists. Host-side filtering of `readOnlyHint` and `never` tools is
       additionally covered by `console/packages/agent-providers/src/host/vendor-mcp.test.ts`.
+  - id: connector.github-grant-reach-sound
+    title: GitHub grant placement only reaches valid chosen repositories
+    statement: >
+      Placing a GitHub grant across installations never places a repository
+      the owner did not choose, never places through a suspended installation,
+      never places a non-writable repository on a write grant, always picks an
+      installation that maximizes placed repositories (breaking ties in favor
+      of the previous installation), and never silently drops chosen
+      repositories.
+    kind: safety
+    formality: semi-formal
+    levels: [code]
+    owner: platform
+    status: checked
+    notes: >
+      `connections/adapters/github_placement.py` (`place`, `grant_state`,
+      `missing_repositories`). Checked by `test_github_placement.py` over
+      generated chosen repository sets, multi-account installations,
+      suspensions, SSO-hidden orgs, read/write permissions, and re-placement
+      idempotence.

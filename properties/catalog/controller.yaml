@@ -48,3 +48,20 @@ properties:
       Socket calls are not fenced by connection, only by the controller's
       token, so a call on a socket taken over is answered until the socket
       closes. They are not checked here.
+  - id: controller.removed-login-stops-agents
+    title: Removing a kept provider login leaves no stale login files behind
+    statement: >
+      Removing a kept provider login (`forgetKeptLogin`) deletes every known
+      login file for that provider without touching other providers' files,
+      replacing a login removes stale optional files from the earlier login,
+      and writing refuses unknown or traversal paths and never writes through
+      symlinks.
+    kind: safety
+    formality: semi-formal
+    levels: [code]
+    owner: platform
+    status: checked
+    notes: >
+      `console/packages/agent-controller/src/box/kept-logins.ts`
+      (`writeKeptLogin`, `forgetKeptLogin`). Checked at the TypeScript code
+      level in `kept-logins.test.ts`.
