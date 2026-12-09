@@ -21,7 +21,7 @@ after the response, holding no connection (`organization_admin_notices.py`). See
 from __future__ import annotations
 
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Collection, Iterable
 from datetime import datetime
 from typing import Annotated, NamedTuple
 
@@ -46,13 +46,10 @@ from switch_core.accounts.member_belongings import (
     belongings_in,
     owns_agents_refusal,
 )
+from switch_core.accounts.service_account import admin_refusal, removal_refusal
 from switch_core.authz import ORGANIZATION_ADMIN_ROLE, Principal, administers_tenant
 from switch_core.bridges.agent.protocol.agent_core import AgentCore
-from switch_core.bridges.agent.registration_bootstrap import (
-    SERVICE_ACCOUNT_ADMIN_REFUSAL,
-    is_bootstrap_owner,
-    service_account_removal_refusal,
-)
+from switch_core.bridges.agent.registration_bootstrap import is_bootstrap_owner
 from switch_core.clients.client_lifecycle_service import ClientLifecycleService
 from switch_core.config import SwitchConfig
 from switch_core.connections.broker import (
@@ -231,20 +228,28 @@ def _member_detail(
     access: OrganizationAccess | None,
     accepts_promotion: bool,
     admin_count: int,
+    workspace_ids: Collection[str],
 ) -> OrganizationMemberDetail:
     """`member`, with what the caller, who passes the role-change gate as
     `access` says (None: they don't), may do with them: their own row
     included, so an `org_admin` steps down or leaves while another remains.
     `admin_count` is the organization's `org_admin`s, read without a lock:
     the last one is answered as the routes would answer now, and the routes
-    check again, locked, when asked."""
+    check again, locked, when asked. `workspace_ids` are the organization's
+    workspaces they are in, which removing them leaves too."""
     change = access is not None
     # Removing takes the organization's own admin; the operator restoring
     # one is let through to change roles only.
     remove = access is not None and not access.platform_access
     last_admin = member.role == ORGANIZATION_ADMIN_ROLE and admin_count <= 1
     change_refusal = LAST_ORGANIZATION_ADMIN_REFUSAL if change and last_admin else None
-    remove_refusal = LAST_ORGANIZATION_ADMIN_REFUSAL if remove and last_admin else None
+    remove_refusal = None
+    if remove:
+        remove_refusal = (
+            LAST_ORGANIZATION_ADMIN_REFUSAL
+            if last_admin
+            else _removal_refusal(user, workspace_ids)
+        )
     return OrganizationMemberDetail(
         user_id=user.id,
         name=user.name,
@@ -255,10 +260,9 @@ def _member_detail(
         service_account=is_bootstrap_owner(user),
         can_change_role=change and change_refusal is None,
         change_role_blocked_reason=change_refusal,
-        # Never the registration service account (`SERVICE_ACCOUNT_ADMIN_REFUSAL`).
         can_grant_org_admin=change
         and accepts_promotion
-        and not is_bootstrap_owner(user),
+        and admin_refusal(user) is None,
         can_remove=remove and remove_refusal is None,
         remove_blocked_reason=remove_refusal,
     )
@@ -1415,17 +1419,6 @@ async def list_organization_members(
     admin_count = sum(
         1 for _, member in members if member.role == ORGANIZATION_ADMIN_ROLE
     )
-    details = [
-        _member_detail(
-            member_user,
-            member,
-            None,
-            access=access,
-            accepts_promotion=accepts_promotion,
-            admin_count=admin_count,
-        )
-        for member_user, member in members
-    ]
     # Let go of the request's connection while each workspace is read on a
     # session of its own.
     await session.commit()
@@ -1434,9 +1427,18 @@ async def list_organization_members(
     )
     return [
         OrganizationMemberListEntry(
-            **detail.model_dump(), workspaces=held.get(detail.user_id, [])
+            **_member_detail(
+                member_user,
+                member,
+                None,
+                access=access,
+                accepts_promotion=accepts_promotion,
+                admin_count=admin_count,
+                workspace_ids=[w.id for w in held.get(member_user.id, [])],
+            ).model_dump(),
+            workspaces=held.get(member_user.id, []),
         )
-        for detail in details
+        for member_user, member in members
     ]
 
 
@@ -1447,8 +1449,9 @@ async def _memberships_in_organization(
     organization_id: str,
 ) -> dict[str, list[OrganizationMemberWorkspace]]:
     """Each person's memberships in the organization's workspaces, by user id,
-    the workspaces in name order: every workspace of it the caller reaches,
-    which for its `org_admin` and the operator is every one."""
+    the workspaces in name order, and why they can't be removed from one
+    (`service_account.removal_refusal`): every workspace of it the caller
+    reaches, which for its `org_admin` and the operator is every one."""
     held: dict[str, list[OrganizationMemberWorkspace]] = {}
     workspaces = await organization_workspaces_bindable_by(
         session_factory,
@@ -1461,18 +1464,19 @@ async def _memberships_in_organization(
         async with tenant_session(session_factory, workspace.id) as bound:
             rows = (
                 await bound.execute(
-                    select(TenantMember.user_id, TenantMember.role).where(
-                        TenantMember.tenant_id == workspace.id
-                    )
+                    select(TenantMember.role, User)
+                    .join(User, User.id == TenantMember.user_id)
+                    .where(TenantMember.tenant_id == workspace.id)
                 )
             ).all()
-        for user_id, role in rows:
-            held.setdefault(user_id, []).append(
+        for role, person in rows:
+            held.setdefault(person.id, []).append(
                 OrganizationMemberWorkspace(
                     id=workspace.id,
                     name=workspace.name,
                     role=role,
                     archived=workspace.archived_at is not None,
+                    remove_blocked_reason=removal_refusal(person, workspace.id),
                 )
             )
     return held
@@ -1646,23 +1650,45 @@ async def _lock_admins_keeping_one(
     return member
 
 
-async def _check_not_last_workspace_admin(
+def _removal_refusal(user: User, workspace_ids: Iterable[str]) -> str | None:
+    """Why `user` can't be removed from the organization, which removes them
+    from each of `workspace_ids` too, or None (`service_account.removal_refusal`).
+    The last `org_admin` is refused apart."""
+    for tenant_id in workspace_ids:
+        refusal = removal_refusal(user, tenant_id)
+        if refusal is not None:
+            return refusal
+    return None
+
+
+async def _check_removable_from_workspaces(
     session_factory: async_sessionmaker[AsyncSession],
     user_store: UserStore,
     user_id: str,
     workspaces: list[Tenant],
+    *,
+    linked: bool,
 ) -> None:
-    """Raise 409 if `user_id` is the last admin of any of `workspaces`, or
-    is the agent-registration service account and one is the default
-    workspace."""
+    """Raise 409 if `user_id`, in the organization's `workspaces`, can't be
+    removed from it: as a member who stays in one (`_removal_refusal`); from
+    an organization that isn't `linked`, until they are removed from each;
+    and from a linked one, which removes them from each, as the last admin of
+    one."""
+    async with session_factory() as session:
+        member = await user_store.get(session, user_id)
+    if member is None:
+        raise RuntimeError(f"Organization member {user_id} has no user")
+    refusal = _removal_refusal(member, [tenant.id for tenant in workspaces])
+    if refusal is not None:
+        raise HTTPException(status_code=409, detail=refusal)
+    if not linked:
+        names = ", ".join(sorted(tenant.name for tenant in workspaces))
+        raise HTTPException(
+            status_code=409,
+            detail=(f"Remove them from the organization's workspaces first: {names}"),
+        )
     for tenant in workspaces:
         async with tenant_session(session_factory, tenant.id) as bound:
-            member = await user_store.get(bound, user_id)
-            if member is None:
-                raise RuntimeError(f"Organization member {user_id} has no user")
-            refusal = service_account_removal_refusal(member, tenant.id)
-            if refusal is not None:
-                raise HTTPException(status_code=409, detail=refusal)
             role = await user_store.tenant_role(bound, tenant.id, user_id)
             if role == "admin" and await user_store.count_admins(bound) <= 1:
                 raise HTTPException(
@@ -1909,8 +1935,9 @@ async def update_organization_member_role(
         target = await user_store.get(session, user_id)
         if target is None:
             raise RuntimeError(f"Organization member {user_id} has no user")
-        if is_bootstrap_owner(target):
-            raise HTTPException(status_code=409, detail=SERVICE_ACCOUNT_ADMIN_REFUSAL)
+        refusal = admin_refusal(target)
+        if refusal is not None:
+            raise HTTPException(status_code=409, detail=refusal)
     last_admin = "Cannot demote the last organization admin"
     # Before the directory is asked, so the plain case costs no sign-in; the
     # count that decides is taken under the lock below.
@@ -2027,6 +2054,12 @@ async def update_organization_member_role(
         ),
         accepts_promotion=_accepts_promotion(organization_directory, organization),
         admin_count=await organization_store.count_admins(session, organization_id),
+        workspace_ids=[
+            tenant.id
+            for tenant in await workspaces_in_organization(
+                session_factory, user_id, organization_id
+            )
+        ],
     )
     # The e-mail goes out after the response, before this session closes:
     # end the read above so it holds no connection meanwhile.
@@ -2077,7 +2110,7 @@ async def remove_organization_member(
 
     A linked organization is different. Its members are in its workspaces
     because they are in the organization, so this request removes them from
-    the workspaces too, under the same rules (`_check_not_last_workspace_admin`),
+    the workspaces too, under the same rules (`_check_removable_from_workspaces`),
     as `_remove_linked_member` says.
 
     An `org_admin` also stands in workspaces they hold no membership row in,
@@ -2150,15 +2183,9 @@ async def remove_organization_member(
     workspaces = await workspaces_in_organization(
         session_factory, user_id, organization_id
     )
-    if workspaces and not linked:
-        names = ", ".join(sorted(tenant.name for tenant in workspaces))
-        raise HTTPException(
-            status_code=409,
-            detail=(f"Remove them from the organization's workspaces first: {names}"),
-        )
     if workspaces:
-        await _check_not_last_workspace_admin(
-            session_factory, user_store, user_id, workspaces
+        await _check_removable_from_workspaces(
+            session_factory, user_store, user_id, workspaces, linked=linked
         )
     tenant_ids = await organization_workspace_ids(
         session_factory, user.id, organization_id
@@ -2434,6 +2461,12 @@ async def _remove_linked_member(
     )
     took_any = deleted is not None and any(deleted.detail().values())
     outcome = _DELETED_STAYS_DELETED if took_any else NOTHING_CHANGED
+    person = await user_store.get(session, user_id)
+    if person is None:
+        raise RuntimeError(f"Organization member {user_id} has no user")
+    refusal = _removal_refusal(person, [tenant.id for tenant in workspaces])
+    if refusal is not None:
+        raise HTTPException(status_code=409, detail=f"{refusal} {outcome}")
     try:
         await step(organization)
     except DirectorySignInRequired as error:

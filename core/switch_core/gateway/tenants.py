@@ -20,6 +20,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from switch_core.accounts.service_account import admin_refusal, removal_refusal
 from switch_core.accounts.workspace_deletion import (
     WorkspaceDeletionRefused,
     delete_workspace,
@@ -40,11 +41,7 @@ from switch_core.authz import (
 )
 from switch_core.box_cluster import box_cluster_on
 from switch_core.bridges.agent.protocol.agent_core import AgentCore
-from switch_core.bridges.agent.registration_bootstrap import (
-    SERVICE_ACCOUNT_ADMIN_REFUSAL,
-    is_bootstrap_owner,
-    service_account_removal_refusal,
-)
+from switch_core.bridges.agent.registration_bootstrap import is_bootstrap_owner
 from switch_core.bridges.collaboration.lifecycle_service import (
     CollaborationBridgeLifecycleService,
 )
@@ -332,10 +329,10 @@ def _member_detail(
         if last_admin:
             change_refusal = remove_refusal = LAST_ADMIN_REFUSAL
         else:
-            if membership.role != "admin" and is_bootstrap_owner(user):
+            if membership.role != "admin":
                 # Admin is the only other role, so there is nothing to change it to.
-                change_refusal = SERVICE_ACCOUNT_ADMIN_REFUSAL
-            remove_refusal = service_account_removal_refusal(user, membership.tenant_id)
+                change_refusal = admin_refusal(user)
+            remove_refusal = removal_refusal(user, membership.tenant_id)
     return MemberDetail(
         user_id=user.id,
         name=user.name,
@@ -2330,8 +2327,9 @@ async def _join_through(
     )
     if invitation.role == "admin" and not already_member:
         joiner = await user_store.get(session, caller.id)
-        if joiner is not None and is_bootstrap_owner(joiner):
-            raise HTTPException(status_code=409, detail=SERVICE_ACCOUNT_ADMIN_REFUSAL)
+        refusal = None if joiner is None else admin_refusal(joiner)
+        if refusal is not None:
+            raise HTTPException(status_code=409, detail=refusal)
     if existing is None:
         await _consume(session, invitation_store, invitation)
         role = invitation.role
@@ -3016,8 +3014,9 @@ async def change_member_role(
     await _refuse_organization_admin(session, user_store, tenant_id, user_id)
     user = await user_store.get(session, user_id)
     assert user is not None
-    if role == "admin" and membership.role != "admin" and is_bootstrap_owner(user):
-        raise HTTPException(status_code=409, detail=SERVICE_ACCOUNT_ADMIN_REFUSAL)
+    refusal = admin_refusal(user)
+    if role == "admin" and membership.role != "admin" and refusal is not None:
+        raise HTTPException(status_code=409, detail=refusal)
 
     if membership.role == "admin" and role != "admin":
         if await user_store.lock_admins(session) <= 1:
@@ -3118,7 +3117,7 @@ async def remove_member(
 
     Refuses to remove the last admin, as demoting one does, and the
     agent-registration service account from the default workspace
-    (`registration_bootstrap.service_account_removal_refusal`).
+    (`service_account.removal_refusal`).
 
     Removal also revokes what the member's own credentials in this tenant let
     them do here, in the same transaction as the membership row going away —
@@ -3190,22 +3189,21 @@ async def check_member_removable(
     membership = await session.get(TenantMember, (tenant_id, user_id))
     if membership is None:
         raise HTTPException(status_code=404, detail="Not a member of this workspace")
-    await _refuse_service_account(session, user_store, tenant_id, user_id)
+    await _refuse_unremovable(session, user_store, tenant_id, user_id)
     await _refuse_organization_admin(session, user_store, tenant_id, user_id)
     if membership.role == "admin" and await user_store.count_admins(session) <= 1:
         raise HTTPException(status_code=409, detail="Cannot remove the last admin")
 
 
-async def _refuse_service_account(
+async def _refuse_unremovable(
     session: AsyncSession, user_store: UserStore, tenant_id: str, user_id: str
 ) -> None:
-    """Raise 409 if `user_id` is the agent-registration service account and
-    `tenant_id` the default workspace
-    (`registration_bootstrap.service_account_removal_refusal`)."""
+    """Raise 409 if `user_id` stays in `tenant_id` whoever asks
+    (`service_account.removal_refusal`)."""
     member = await user_store.get(session, user_id)
     if member is None:
         raise RuntimeError(f"Workspace member {user_id} has no user")
-    refusal = service_account_removal_refusal(member, tenant_id)
+    refusal = removal_refusal(member, tenant_id)
     if refusal is not None:
         raise HTTPException(status_code=409, detail=refusal)
 
@@ -3230,7 +3228,7 @@ async def remove_member_from_workspace(
     )
     if membership is None:
         raise HTTPException(status_code=404, detail="Not a member of this workspace")
-    await _refuse_service_account(session, user_store, tenant_id, user_id)
+    await _refuse_unremovable(session, user_store, tenant_id, user_id)
     await _refuse_organization_admin(session, user_store, tenant_id, user_id)
 
     if membership.role == "admin" and admins <= 1:

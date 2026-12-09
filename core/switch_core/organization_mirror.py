@@ -42,8 +42,8 @@ from sqlalchemy import delete, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from switch_core.accounts.service_account import admin_refusal
 from switch_core.authz import ORGANIZATION_ADMIN_ROLE
-from switch_core.bridges.agent.registration_bootstrap import is_bootstrap_owner
 from switch_core.db.audit import (
     AuditAction,
     OrganizationAuditAction,
@@ -443,9 +443,9 @@ async def _grant(
         user = await session.get(User, user_id)
         if user is None:
             raise RuntimeError(f"Directory member {user_id} has no user")
-        if is_bootstrap_owner(user):
+        if admin_refusal(user) is not None:
             # Never Org Admin, whatever the directory says
-            # (`SERVICE_ACCOUNT_ADMIN_REFUSAL`): it joins as a member, if
+            # (`service_account.admin_refusal`): it joins as a member, if
             # joining, and the refusal is recorded for an admin to see.
             await _conflict(
                 session,

@@ -17,9 +17,11 @@ from fastapi import FastAPI
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from switch_core.accounts.service_account import (
+    SERVICE_ACCOUNT_REMOVAL_REFUSAL,
+)
 from switch_core.bridges.agent.registration_bootstrap import (
     BOOTSTRAP_OWNER_MARKER_META_KEY,
-    SERVICE_ACCOUNT_REMOVAL_REFUSAL,
 )
 from switch_core.db.audit import AuditAction, OrganizationAuditAction
 from switch_core.db.models import (

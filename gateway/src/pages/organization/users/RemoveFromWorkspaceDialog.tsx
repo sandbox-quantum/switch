@@ -31,7 +31,8 @@ interface Props {
  * Mounted only while open. */
 export default function RemoveFromWorkspaceDialog({ member, selfId, onRemoved, onOwned, onClose }: Props) {
   const choices = member.workspaces;
-  const [workspaceId, setWorkspaceId] = useState(choices.length === 1 ? choices[0].id : "");
+  const removable = choices.filter((w) => w.remove_blocked_reason === null);
+  const [workspaceId, setWorkspaceId] = useState(removable.length === 1 ? removable[0].id : "");
   const [heir, setHeir] = useState<{ for: string; heir: RemovalHeir | null } | null>(null);
   const [previewError, setPreviewError] = useState<string | null>(null);
   const workspace = choices.find((w) => w.id === workspaceId);
@@ -83,8 +84,17 @@ export default function RemoveFromWorkspaceDialog({ member, selfId, onRemoved, o
             fullWidth
           >
             {choices.map((w) => (
-              <MenuItem key={w.id} value={w.id}>
-                {w.name}
+              <MenuItem key={w.id} value={w.id} disabled={w.remove_blocked_reason !== null}>
+                {w.remove_blocked_reason === null ? (
+                  w.name
+                ) : (
+                  <Stack>
+                    {w.name}
+                    <Typography variant="caption" color="text.secondary" sx={{ whiteSpace: "normal" }}>
+                      {w.remove_blocked_reason}
+                    </Typography>
+                  </Stack>
+                )}
               </MenuItem>
             ))}
           </TextField>

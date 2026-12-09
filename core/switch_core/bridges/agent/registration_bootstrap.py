@@ -25,21 +25,27 @@ entry points here refuse to adopt an existing account at that address unless
 it is provably genuine, and refuse an admin role on top of that as a second,
 independent check.
 
-The genuine account is never deleted (`accounts/deletion.py`,
-`accounts/organization_purge.py`). Its metadata is the only record of the
-bootstrap key values that were revoked: an account startup seeding created
-in its place would start with none, and reseed a revoked
-``AGENT_REGISTRATION_TOKEN`` as if it had never been revoked. Nor is it
-removed from the default workspace (`service_account_removal_refusal`). An
-account at the address that is not genuine may be deleted like any other.
+The genuine account is never deleted, removed from the default workspace,
+made an admin or signed in as (`accounts/service_account.py`, which keeps
+every such rule). Its metadata is the only record of the bootstrap key values
+that were revoked: an account startup seeding created in its place would
+start with none, and reseed a revoked ``AGENT_REGISTRATION_TOKEN`` as if it
+had never been revoked. It also owns the bootstrap key itself, so the key
+outlives every person: removing, deleting or suspending someone never revokes
+it as a side effect. An account at the address that is not genuine may be
+deleted like any other.
 """
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from switch_core.db.models import TENANT_ZERO_ID, Agent, ApiKey, User
-from switch_core.db.stores.user_store import UserStore
+from switch_core.db.models import Agent, ApiKey, User
+
+if TYPE_CHECKING:
+    from switch_core.db.stores.user_store import UserStore
 
 BOOTSTRAP_KEY_TYPE = "bootstrap"
 
@@ -106,30 +112,6 @@ BOOTSTRAP_LAST_SEEDED_HASH_META_KEY = "agent_bootstrap_key_last_hash"
 BOOTSTRAP_REVOKED_HASHES_META_KEY = "agent_bootstrap_revoked_hashes"
 
 
-SERVICE_ACCOUNT_ADMIN_REFUSAL = (
-    "Agents added with the shared registration token act with this account's "
-    "role, so it can't be made an admin."
-)
-"""Why the bootstrap owner is never made a workspace or organization admin.
-The agents it owns act for nobody (`acting_owner_id`), so its role reaches
-none of them through the acting identity; it stays a non-admin so that no
-path reading an agent's owner of record, the gateway's included, finds an
-admin behind every agent added with the shared token."""
-
-SERVICE_ACCOUNT_DELETION_REFUSAL = (
-    "This is the agent-registration service account, which can't be deleted. "
-    "Agents added with the shared registration token belong to it, and it "
-    "keeps the record of revoked registration tokens: without it, a revoked "
-    "token would work again after the next restart."
-)
-
-SERVICE_ACCOUNT_REMOVAL_REFUSAL = (
-    "This is the agent-registration service account, which agents added with "
-    "the shared registration token belong to. It stays in the default "
-    "workspace, so it can't be removed from there."
-)
-
-
 def is_bootstrap_owner(owner: User) -> bool:
     """Whether `owner` is the account bootstrap-registered agents are owned
     by: a service account, not a person."""
@@ -150,19 +132,6 @@ async def acting_owner_id(session: AsyncSession, agent: Agent) -> str | None:
     if owner is not None and is_bootstrap_owner(owner):
         return None
     return agent.owner_id
-
-
-def service_account_removal_refusal(user: User, tenant_id: str) -> str | None:
-    """Why `user` can't be removed from `tenant_id`, or None. The bootstrap
-    owner stays in the default workspace, which startup seeding makes it a
-    member of and creates a fresh deployment's bootstrap key in, and which
-    can't be deleted, so keeping it there never stops anyone deleting their
-    account or their workspace. In any other workspace, one holding an older
-    deployment's bootstrap key included, it is removed like any member who
-    owns what it owns."""
-    if is_bootstrap_owner(user) and tenant_id == TENANT_ZERO_ID:
-        return SERVICE_ACCOUNT_REMOVAL_REFUSAL
-    return None
 
 
 def _raise_unless_genuine(owner: User) -> None:
@@ -188,10 +157,9 @@ def _raise_unless_genuine(owner: User) -> None:
     if owner.role == "admin":
         raise RuntimeError(
             f"{BOOTSTRAP_OWNER_EMAIL} must never be an admin, but the "
-            "account at that address currently has the admin role. There is "
-            "no gateway endpoint that changes a user's role: this needs a "
-            "direct edit to the users table before agent-registration "
-            "bootstrap can run."
+            "account at that address currently has the admin role. Take it "
+            f"away with `switch-accounts revoke-operator {BOOTSTRAP_OWNER_EMAIL}` "
+            "and restart."
         )
 
 

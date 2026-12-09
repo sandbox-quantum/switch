@@ -78,6 +78,7 @@ from switch_core.accounts.deletion import (
     is_server_administrator,
     workspaces_naming,
 )
+from switch_core.accounts.service_account import deletion_refusal
 from switch_core.accounts.workspace_deletion import (
     WORKSPACE_TABLES,
     live_service_tokens,
@@ -87,7 +88,6 @@ from switch_core.authz import ORGANIZATION_ADMIN_ROLE
 from switch_core.bridges.agent.protocol.connection_rows import (
     CHANGED_SIGNAL as AGENT_CONNECTIONS_CHANGED_SIGNAL,
 )
-from switch_core.bridges.agent.registration_bootstrap import is_bootstrap_owner
 from switch_core.bridges.collaboration.bridge_signals import BRIDGE_CHANGED_SIGNAL
 from switch_core.bridges.collaboration.install_service import let_go_at_platform
 from switch_core.clients.client_signals import CLIENT_CHANGED_SIGNAL
@@ -623,7 +623,7 @@ class OrganizationPurge:
             return "the server's administrator account"
         if user.role == "admin":
             return "a platform operator account"
-        if is_bootstrap_owner(user):
+        if deletion_refusal(user) is not None:
             return "the agent-registration service account"
         elsewhere = set(await tenants_of_user(self.session_factory, user.id))
         if elsewhere - tenant_ids:

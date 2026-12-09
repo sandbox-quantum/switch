@@ -179,15 +179,12 @@ async def test_a_key_an_admin_deletes_stops_working_at_once(
     assert refused.value.status_code == 401
 
 
-@pytest.mark.parametrize("key_type", ["agent", "bootstrap"])
-async def test_an_admin_cannot_delete_someone_elses_agent_or_bootstrap_key(
-    session_factory: async_sessionmaker[AsyncSession], key_type: str
+async def test_an_admin_cannot_delete_someone_elses_agent_key(
+    session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     holder = await add_member(session_factory, "holder")
     admin = await _admin(session_factory, "admin")
-    key = await _key(
-        session_factory, holder, token=f"a-{key_type}-key", key_type=key_type
-    )
+    key = await _key(session_factory, holder, token="an-agent-key", key_type="agent")
 
     async with _client(session_factory, admin) as client:
         workspace = await client.get("/api-keys/workspace")
@@ -196,6 +193,26 @@ async def test_an_admin_cannot_delete_someone_elses_agent_or_bootstrap_key(
     assert [k["can_delete"] for k in workspace.json() if k["id"] == key.id] == [False]
     assert deleted.status_code == 403, deleted.text
     assert await _exists(session_factory, key.id)
+
+
+async def test_an_admin_revokes_the_shared_registration_tokens_key(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """It belongs to the agent-registration service account, which nobody
+    signs in as, so the workspace's admins are who can revoke it."""
+    holder = await add_member(session_factory, "service-account")
+    admin = await _admin(session_factory, "admin")
+    key = await _key(
+        session_factory, holder, token="the-shared-token", key_type="bootstrap"
+    )
+
+    async with _client(session_factory, admin) as client:
+        workspace = await client.get("/api-keys/workspace")
+        deleted = await client.delete(f"/api-keys/{key.id}")
+
+    assert [k["can_delete"] for k in workspace.json() if k["id"] == key.id] == [True]
+    assert deleted.status_code == 200, deleted.text
+    assert not await _exists(session_factory, key.id)
 
 
 async def test_a_member_cannot_delete_someone_elses_key(

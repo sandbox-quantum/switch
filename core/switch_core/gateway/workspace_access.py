@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from switch_core.bridges.agent.protocol.agent_core import AgentCore
+from switch_core.bridges.agent.registration_bootstrap import BOOTSTRAP_KEY_TYPE
 from switch_core.connections.broker import ServiceBroker, SignIn
 from switch_core.connections.sign_in_flows import SignInFlows
 from switch_core.db.stores.agent_store import AgentStore
@@ -50,7 +51,14 @@ async def revoke_workspace_access(
     reference anyway. Every other key of theirs goes.
     """
     removed_services = await broker.remove_connections(session, user_id)
-    keys = await api_key_store.get_by_user(session, user_id)
+    # The shared registration token's key outlives whoever holds it: deleting
+    # it here would revoke the token for good at the next start. It is
+    # revoked by deleting it, on purpose, from the API Keys page.
+    keys = [
+        key
+        for key in await api_key_store.get_by_user(session, user_id)
+        if key.type != BOOTSTRAP_KEY_TYPE
+    ]
     if keep_agent_keys:
         in_use = await AgentStore().holders_of_keys(session, [key.id for key in keys])
         keys = [key for key in keys if key.id not in in_use]

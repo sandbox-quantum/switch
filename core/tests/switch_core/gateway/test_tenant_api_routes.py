@@ -32,11 +32,14 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from switch_core.accounts.service_account import (
+    SERVICE_ACCOUNT_ADMIN_REFUSAL,
+    SERVICE_ACCOUNT_REMOVAL_REFUSAL,
+    SERVICE_ACCOUNT_SIGN_IN_REFUSAL,
+)
 from switch_core.bridges.agent.registration_bootstrap import (
     BOOTSTRAP_KEY_TYPE,
     BOOTSTRAP_OWNER_MARKER_META_KEY,
-    SERVICE_ACCOUNT_ADMIN_REFUSAL,
-    SERVICE_ACCOUNT_REMOVAL_REFUSAL,
 )
 from switch_core.clients.client_lifecycle_service import ClientLifecycleService
 from switch_core.connections.adapters.github import GitHubAdapter
@@ -1133,12 +1136,12 @@ class TestInvitationLifecycle:
         assert joined.status_code == 200, joined.text
         assert joined.json()["id"] == TENANT_A
 
-    async def test_the_service_account_cannot_accept_an_admin_invitation(
+    async def test_a_session_as_the_service_account_accepts_nothing(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
-        """Agents added with the shared registration token act with its role,
-        so an admin invitation is refused to it as a promotion is, and is not
-        spent."""
+        """Nobody signs in as it, so a session claiming to be it, however it
+        was got, is refused before anything is asked of it: here an admin
+        invitation, which is not spent."""
         await _make_tenant(session_factory, TENANT_A)
         admin_id = await _make_member(
             session_factory, name="inviter", tenant_id=TENANT_A, role="admin"
@@ -1160,8 +1163,8 @@ class TestInvitationLifecycle:
         async with _client(_app(session_factory), caller_token) as client:
             response = await client.post("/invitations/accept", json={"token": token})
 
-        assert response.status_code == 409, response.text
-        assert response.json()["detail"] == SERVICE_ACCOUNT_ADMIN_REFUSAL
+        assert response.status_code == 403, response.text
+        assert response.json()["detail"] == SERVICE_ACCOUNT_SIGN_IN_REFUSAL
         async with tenant_session(session_factory, TENANT_A) as session:
             assert await session.get(TenantMember, (TENANT_A, bootstrap_id)) is None
             invitation = await session.get(Invitation, invitation_id)
@@ -1713,8 +1716,9 @@ class TestMemberRoutes:
         stays: bool,
     ) -> None:
         """Its row says why, and the route refuses when asked anyway.
-        Anywhere else it may be removed, a workspace holding a bootstrap key
-        included, so every other workspace can still be emptied and deleted."""
+        Anywhere else it may be removed, a workspace holding the bootstrap
+        key included, so every other workspace can still be emptied and
+        deleted; the key stays, revoked only on purpose."""
         if workspace != TENANT_ZERO_ID:
             await _make_tenant(session_factory, workspace)
         admin_id = await _make_member(
@@ -1728,11 +1732,12 @@ class TestMemberRoutes:
             assert bootstrap is not None
             bootstrap.metadata_ = {BOOTSTRAP_OWNER_MARKER_META_KEY: True}
             await session.commit()
+        bootstrap_key = None
         if holds_key:
-            await _make_api_key(
+            bootstrap_key = await _make_api_key(
                 session_factory,
                 tenant_id=workspace,
-                user_id=admin_id,
+                user_id=bootstrap_id,
                 key_type=BOOTSTRAP_KEY_TYPE,
             )
         token = _token(admin_id, "sa-remover@example.invalid", workspace)
@@ -1751,7 +1756,12 @@ class TestMemberRoutes:
             assert removed.json()["detail"] == SERVICE_ACCOUNT_REMOVAL_REFUSAL
         async with session_factory() as session:
             kept = await session.get(TenantMember, (workspace, bootstrap_id))
+            # Removing it never takes the shared token's key with it.
+            key_left = bootstrap_key is None or (
+                await ApiKeyStore().get_by_hash(session, bootstrap_key) is not None
+            )
         assert (kept is not None) is stays
+        assert key_left
 
     @pytest.mark.parametrize("another_admin", [True, False])
     async def test_an_admin_steps_down_while_another_admin_remains(

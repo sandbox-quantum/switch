@@ -372,18 +372,15 @@ class TestCanDeleteApiKey:
             ADMIN, "u-alice", key_type, an_agent_holds_it=True
         )
 
-    @pytest.mark.parametrize("key_type", ["registration", "retired"])
+    @pytest.mark.parametrize("key_type", ["registration", "bootstrap", "retired"])
     def test_an_admin_may_delete_anyones_key_for_adding_agents(
         self, key_type: str
     ) -> None:
         assert can_delete_api_key(ADMIN, "u-alice", key_type, an_agent_holds_it=False)
 
-    @pytest.mark.parametrize("key_type", ["agent", "bootstrap"])
-    def test_not_someone_elses_agent_or_bootstrap_key_even_as_an_admin(
-        self, key_type: str
-    ) -> None:
+    def test_not_someone_elses_agent_key_even_as_an_admin(self) -> None:
         assert not can_delete_api_key(
-            ADMIN, "u-alice", key_type, an_agent_holds_it=False
+            ADMIN, "u-alice", "agent", an_agent_holds_it=False
         )
 
     def test_not_someone_elses_as_a_member(self) -> None:

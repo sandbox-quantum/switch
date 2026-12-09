@@ -2491,6 +2491,17 @@ async def _seed_agent_registration_bootstrap_key(
                     LEGACY_BOOTSTRAP_KEY_LABEL,
                 )
 
+        if bootstrap_key is not None and bootstrap_key.user_id != bootstrap_owner_id:
+            # Held by anyone else, it goes when they are removed or deleted,
+            # and the next start then refuses it forever as revoked. The
+            # service account is never deleted, removed from the default
+            # workspace or signed in as (`accounts/service_account.py`).
+            bootstrap_key.user_id = bootstrap_owner_id
+            logger.info(
+                "Moved the agent-registration bootstrap key to the "
+                "agent-registration service account"
+            )
+
         if bootstrap_key is not None:
             if bootstrap_key.key_hash != token_hash:
                 if token_hash in revoked_hashes:
@@ -2521,7 +2532,7 @@ async def _seed_agent_registration_bootstrap_key(
             # every other scoped insert in the tree does. Naming a constant
             # here was the shape that only worked while nothing enforced it.
             bootstrap_key = ApiKey(
-                user_id=admin_id,
+                user_id=bootstrap_owner_id,
                 key_hash=token_hash,
                 encrypted_key=encrypted_key,
                 label=BOOTSTRAP_KEY_LABEL,

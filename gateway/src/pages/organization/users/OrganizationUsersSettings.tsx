@@ -303,7 +303,9 @@ export default function OrganizationUsersSettings({
               ? orgAdminStays
               : row.workspaces.length === 0
                 ? "They're in no workspace."
-                : null,
+                : row.workspaces.every((w) => w.remove_blocked_reason !== null)
+                  ? row.workspaces[0].remove_blocked_reason
+                  : null,
           },
         );
       }

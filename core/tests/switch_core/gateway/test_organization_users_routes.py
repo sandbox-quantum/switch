@@ -83,6 +83,7 @@ async def test_an_org_admin_adds_someone_in_the_organization_to_another_workspac
         "name": "Acme",
         "role": "member",
         "archived": False,
+        "remove_blocked_reason": None,
     }
     assert again.status_code == 409
     # Bob's join, though Ada's request: it is Bob in the workspace.

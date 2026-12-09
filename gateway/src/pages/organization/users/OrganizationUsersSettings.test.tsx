@@ -67,14 +67,14 @@ const ME = member({
   user_id: "me",
   name: "Me",
   role: "org_admin",
-  workspaces: [{ id: "w1", name: "Core", role: "admin", archived: false }],
+  workspaces: [{ id: "w1", name: "Core", role: "admin", archived: false, remove_blocked_reason: null }],
 });
 const BOB = member({
   user_id: "bob",
   name: "Bob",
   workspaces: [
-    { id: "w1", name: "Core", role: "member", archived: false },
-    { id: "w3", name: "Old", role: "admin", archived: true },
+    { id: "w1", name: "Core", role: "member", archived: false, remove_blocked_reason: null },
+    { id: "w3", name: "Old", role: "admin", archived: true, remove_blocked_reason: null },
   ],
 });
 const LONE = member({ user_id: "lone", name: "Lone", role: "org_admin", workspaces: [] });
@@ -182,6 +182,29 @@ describe("OrganizationUsersSettings", () => {
     ]);
   });
 
+  it("says why the service account stays in the default workspace, both ways it could be removed", async () => {
+    const reason = "This is the agent-registration service account. It stays in the default workspace.";
+    const robot = member({
+      user_id: "robot",
+      name: "Robot",
+      service_account: true,
+      can_grant_org_admin: false,
+      can_remove: false,
+      remove_blocked_reason: reason,
+      workspaces: [{ id: "w1", name: "Core", role: "member", archived: false, remove_blocked_reason: reason }],
+    });
+    answerFetch({
+      "GET /organizations/current/members": [200, [ME, robot]],
+      "GET /organizations/current/workspaces": [200, WORKSPACES],
+    });
+    renderPage();
+    await screen.findByTestId("row-robot");
+
+    const items = menuItems("Robot");
+    expect(items.find((item) => item.label === "Remove from a workspace")?.reason).toBe(reason);
+    expect(items.find((item) => item.label === "Remove from organization")?.reason).toBe(reason);
+  });
+
   it("tells the only org admin to make someone else one first, not to step down", async () => {
     const reason = "This is the organization's only org admin. Make someone else an org admin first.";
     const onlyMe = {
@@ -247,7 +270,7 @@ describe("OrganizationUsersSettings", () => {
       "GET /organizations/current/workspaces": [200, WORKSPACES],
       "POST /organizations/current/workspaces/w2/members": [
         201,
-        { id: "w2", name: "Lab", role: "admin", archived: false },
+        { id: "w2", name: "Lab", role: "admin", archived: false, remove_blocked_reason: null },
       ],
     });
     renderPage();
@@ -281,7 +304,7 @@ describe("OrganizationUsersSettings", () => {
       "GET /organizations/current/workspaces": [200, WORKSPACES],
       "PATCH /organizations/current/workspaces/w1/members/bob": [
         200,
-        { id: "w1", name: "Core", role: "admin", archived: false },
+        { id: "w1", name: "Core", role: "admin", archived: false, remove_blocked_reason: null },
       ],
     });
     renderPage();

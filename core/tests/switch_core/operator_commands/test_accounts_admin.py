@@ -436,7 +436,7 @@ class TestOperators:
             stored.metadata_ = {BOOTSTRAP_OWNER_MARKER_META_KEY: True}
             await session.commit()
 
-        with pytest.raises(CommandRefused, match="service account"):
+        with pytest.raises(CommandRefused, match="can't be made an admin"):
             await grant_operator(rls_harness.restricted, robot.email)
 
 

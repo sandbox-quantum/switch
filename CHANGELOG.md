@@ -60,13 +60,24 @@ version of their own to them without also giving them a release of their own.
   `switch-accounts delete` and account deletion refuse it, saying why, and an
   organization purge keeps it, as it keeps the server's administrator
   account. It can't be removed from the default workspace either: the
-  workspace's Users page says why instead of offering Remove, and the
-  workspace, organization-workspace and organization member removals refuse
-  it, 409, before deleting anything it owns. It can still be removed from any
-  other workspace, so every other workspace can be emptied and deleted. An
-  account something else put at its address is not protected: deleting it is
-  how to clear the way for the real one, and the startup error now says when
-  to do that and when to keep the account and mark it instead.
+  workspace's and the organization's Users pages say why instead of offering
+  Remove, and every member removal refuses it, 409, before deleting anything
+  it owns. It can still be removed from any other workspace, so every other
+  workspace can be emptied and deleted, and it no longer counts as someone
+  else in the default workspace, so its last admin can still delete their
+  account. An account something else put at its address is not protected:
+  deleting it is how to clear the way for the real one, and the startup error
+  now says when to do that and when to keep the account and mark it instead.
+- **Nobody can sign in as the agent-registration service account.** An
+  identity provider asserting its address as a verified email was linked to
+  it, and whoever signed in held every agent added with the shared token.
+  Signing in, and linking a WorkOS user, now refuse it.
+- **The registration bootstrap key belongs to the service account, not the
+  administrator.** Removing or deleting the administrator deleted it as a
+  side effect, and a key gone since the last start is revoked for good, so
+  shared-token registration stopped for good too; suspending them stopped it
+  until they were reinstated. Startup moves an existing key over. A workspace
+  admin can still revoke it from the workspace's API Keys page.
 
 ### [0.33.3] - 2026-12-09
 

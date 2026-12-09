@@ -2175,6 +2175,9 @@ class OrganizationMemberWorkspace(BaseModel):
     name: str
     role: str
     archived: bool
+    # Why they can't be removed from it, whoever asks: set only for the
+    # agent-registration service account in the default workspace.
+    remove_blocked_reason: str | None
 
 
 class OrganizationMemberAddRequest(BaseModel):

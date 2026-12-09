@@ -50,7 +50,7 @@ from switch_core.db.audit import (
 from switch_core.db.engine import create_engine_from_config, create_session_factory
 from switch_core.db.models import OidcIdentity, Organization, User
 from switch_core.db.session_scope import organization_session
-from switch_core.db.stores.user_store import UserStore
+from switch_core.db.stores.user_store import OidcIdentityConflictError, UserStore
 from switch_core.organization_directory import DirectoryError
 from switch_core.outbound import guarded_async_client
 from switch_core.tenant_context import no_tenant
@@ -396,6 +396,8 @@ async def _link(
     except IntegrityError:
         # A sign-in linked it meanwhile, which a live server does.
         return result(f"{which} was linked meanwhile, by a sign-in{note}", False)
+    except OidcIdentityConflictError as refused:
+        return result(f"{which} is not linked: {refused}{note}", False)
     email = workos_user.get("email")
     if workos_user.get("email_verified") is True and isinstance(email, str):
         # `user` was read on a session of its own; this one writes.

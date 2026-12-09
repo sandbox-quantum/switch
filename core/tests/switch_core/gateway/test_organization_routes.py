@@ -19,9 +19,12 @@ from fastapi import FastAPI
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from switch_core.accounts.service_account import (
+    SERVICE_ACCOUNT_ADMIN_REFUSAL,
+    SERVICE_ACCOUNT_REMOVAL_REFUSAL,
+)
 from switch_core.bridges.agent.registration_bootstrap import (
     BOOTSTRAP_OWNER_MARKER_META_KEY,
-    SERVICE_ACCOUNT_ADMIN_REFUSAL,
 )
 from switch_core.config import SwitchConfig
 from switch_core.connections.broker import ServiceBroker
@@ -278,6 +281,41 @@ class TestListing:
             ada: "org_admin",
             bob: "member",
         }
+
+    async def test_the_service_account_says_why_it_stays_in_the_default_workspace(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        """Both ways the page offers to remove it, from the organization and
+        from a workspace, say why instead of failing when tried, and the
+        route refuses it in the same words."""
+        ada, robot = _name("ada"), _name("robot")
+        tenant_id = await _in_the_default_workspace(
+            session_factory, {ada: ("admin", "org_admin"), robot: ("member", "member")}
+        )
+        async with session_factory() as session:
+            account = await session.get(User, robot)
+            assert account is not None
+            account.metadata_ = {BOOTSTRAP_OWNER_MARKER_META_KEY: True}
+            await session.commit()
+
+        async with _client(_app(session_factory), ada, tenant_id) as client:
+            response = await client.get("/organizations/current/members")
+            removed = await client.delete(f"/organizations/current/members/{robot}")
+
+        assert (removed.status_code, removed.json()["detail"]) == (
+            409,
+            SERVICE_ACCOUNT_REMOVAL_REFUSAL,
+        )
+        assert response.status_code == 200, response.text
+        rows = {row["user_id"]: row for row in response.json()}
+        assert (rows[robot]["can_remove"], rows[robot]["remove_blocked_reason"]) == (
+            False,
+            SERVICE_ACCOUNT_REMOVAL_REFUSAL,
+        )
+        assert [w["remove_blocked_reason"] for w in rows[robot]["workspaces"]] == [
+            SERVICE_ACCOUNT_REMOVAL_REFUSAL
+        ]
+        assert [w["remove_blocked_reason"] for w in rows[ada]["workspaces"]] == [None]
 
     async def test_a_workspace_admin_who_is_no_org_admin_is_refused(
         self, session_factory: async_sessionmaker[AsyncSession]
