@@ -417,12 +417,56 @@ function escapeHtml(value: string): string {
     .replace(/'/g, '&#39;');
 }
 
+function stripCssComments(value: string): string {
+  let prev = value;
+  while (true) {
+    const next = prev.replace(/\/\*[\s\S]*?(?:\*\/|$)/g, '');
+    if (next === prev) return next;
+    prev = next;
+  }
+}
+
+function decodeCssEscapes(value: string): string {
+  return value
+    .replace(/\\(?:\r\n|[\n\r\f])/g, '')
+    .replace(
+      /\\([0-9a-fA-F]{1,6})(?:\r\n|[ \t\r\n\f])?|\\([\s\S])/g,
+      (_, hex: string | undefined, char: string | undefined) => {
+        if (hex !== undefined) {
+          const code = Number.parseInt(hex, 16);
+          return Number.isFinite(code) && code > 0 && code <= 0x10ffff
+            ? String.fromCodePoint(code)
+            : '';
+        }
+        return char ?? '';
+      }
+    );
+}
+
+const SAFE_FRAGMENT_URL_RE = /^url\(\s*['"]?#[a-zA-Z0-9_.:-]+['"]?\s*\)$/i;
+
+function hasSafeCssUrls(raw: string, unescaped: string, normalized: string): boolean {
+  const rawMatches = raw.match(/url\s*\([^)]*\)?/gi) ?? [];
+  const unescapedMatches = unescaped.match(/url\s*\([^)]*\)?/gi) ?? [];
+  const normalizedMatches = normalized.match(/url\s*\([^)]*\)?/gi) ?? [];
+  if (
+    rawMatches.length !== unescapedMatches.length ||
+    unescapedMatches.length !== normalizedMatches.length
+  ) {
+    return false;
+  }
+  for (const match of [...rawMatches, ...unescapedMatches, ...normalizedMatches]) {
+    if (!SAFE_FRAGMENT_URL_RE.test(match.trim())) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function isSafeSvgAttrValue(rawValue: string): boolean {
-  const decoded = decodeNumericEntities(rawValue);
-  const normalized = decoded
-    .replace(/\\([0-9a-fA-F]{1,6}\s?|.)/g, '')
-    .replace(/[\u0000-\u0020]+/g, '')
-    .toLowerCase();
+  const decoded = stripCssComments(decodeNumericEntities(rawValue));
+  const unescaped = decodeCssEscapes(decoded);
+  const normalized = unescaped.replace(/[\u0000-\u0020]+/g, '').toLowerCase();
   if (
     normalized.includes('javascript:') ||
     normalized.includes('vbscript:') ||
@@ -430,19 +474,12 @@ function isSafeSvgAttrValue(rawValue: string): boolean {
     normalized.includes('expression(') ||
     normalized.includes('-moz-binding') ||
     normalized.includes('behavior:') ||
-    normalized.includes('@import')
+    normalized.includes('@import') ||
+    normalized.includes('image-set(')
   ) {
     return false;
   }
-  const urlMatches = decoded.match(/url\s*\(([^)]*)\)/gi);
-  if (urlMatches) {
-    for (const match of urlMatches) {
-      if (!/^url\(\s*['"]?#[a-zA-Z0-9_.:-]+['"]?\s*\)$/i.test(match.trim())) {
-        return false;
-      }
-    }
-  }
-  return true;
+  return hasSafeCssUrls(decoded, unescaped, normalized);
 }
 
 function isSafeMermaidLinkHref(rawValue: string): boolean {
@@ -460,9 +497,10 @@ function isSafeFragmentHref(rawValue: string): boolean {
 }
 
 function isSafeSvgStyleContent(css: string): boolean {
-  const withoutComments = decodeNumericEntities(css).replace(/\/\*[\s\S]*?\*\//g, '');
-  if (withoutComments.includes('<')) return false;
-  return isSafeSvgAttrValue(withoutComments);
+  const withoutComments = stripCssComments(css);
+  const decodedWithoutComments = stripCssComments(decodeNumericEntities(css));
+  if (withoutComments.includes('<') || decodedWithoutComments.includes('<')) return false;
+  return isSafeSvgAttrValue(withoutComments) && isSafeSvgAttrValue(decodedWithoutComments);
 }
 
 function sanitizeWithDOMPurify(raw: string): string {
@@ -505,7 +543,7 @@ export function sanitizeMermaidSvg(raw: string): string {
     /<style\b[^>]*>([\s\S]*?)<\/style\s*>/gi,
     (_, cssContent: string) => {
       if (!isSafeSvgStyleContent(cssContent)) return '';
-      const sanitizedCss = cssContent.replace(/\/\*[\s\S]*?\*\//g, '');
+      const sanitizedCss = stripCssComments(cssContent);
       const index = styleBlocks.push(`<style>${sanitizedCss}</style>`) - 1;
       return `\u0000STYLE_${index}\u0000`;
     }
