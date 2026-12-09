@@ -80,9 +80,9 @@ describe("each provider's capabilities", () => {
     expect(variables('droid')).toEqual(['FACTORY_API_KEY']);
     expect(variables('cline')).toEqual(['CLINE_API_KEY']);
     expect(variables('junie')).toEqual(['JUNIE_API_KEY']);
+    expect(variables('kiro')).toEqual(['KIRO_API_KEY']);
     // A sign-in file goes in a folder, not a variable.
     expect(variables('codex')).toEqual([]);
-    expect(variables('kiro')).toEqual([]);
   });
 
   it('keep sign-in files on a box only for a kept browser sign-in', () => {
