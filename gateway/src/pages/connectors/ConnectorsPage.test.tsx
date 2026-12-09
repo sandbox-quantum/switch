@@ -234,6 +234,7 @@ describe("the Connectors catalogue", () => {
     });
     renderPage();
     expect(await screen.findByText("Google Workspace")).toBeTruthy();
+    expect(screen.getByText("Replaced")).toBeTruthy();
   });
 
   it("says Google will warn of an unverified app before leaving for it, from the card's plus", async () => {

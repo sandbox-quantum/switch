@@ -254,6 +254,9 @@ export function connectorCardView(
   busy: boolean
 ): ConnectorCardView {
   const state = connectorCardState(entry, viewer);
+  // Listed only while connected, and not connected anew: it says so in
+  // place of its state.
+  const replaced = entry.replaced_by.length > 0;
   return {
     slug: entry.slug,
     name: entry.name,
@@ -261,11 +264,12 @@ export function connectorCardView(
     meta: entry.category,
     comingSoon: state.kind === 'coming_soon',
     blocked: BLOCKED.has(state.kind),
-    badge:
-      state.kind !== 'connect' && state.kind !== 'connected'
+    badge: replaced
+      ? { label: 'Replaced', tone: 'muted' }
+      : state.kind !== 'connect' && state.kind !== 'connected'
         ? { label: state.label, tone: state.tone }
         : null,
-    detail: state.detail,
+    detail: replaced ? null : state.detail,
     quick: cardQuickAction(entry, state),
     busy,
   };

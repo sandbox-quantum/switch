@@ -452,6 +452,15 @@ export function connectorCardView(
       : viewer.administers
         ? muted("Off in this workspace", "Turn it on so people in this workspace can connect it.", "turn_on")
         : muted("Off in this workspace", "Ask a workspace admin to turn it on.", null);
+  // Listed only while connected, and not connected anew: it says so in
+  // place of its state.
+  if ((connection.replaced_by ?? []).length > 0)
+    return {
+      ...base,
+      badge: { label: "Replaced", tone: "muted" },
+      detail: null,
+      quick: connection.status === "active" ? "connected" : null,
+    };
   if (connection.status === "needs_reauthorization")
     return { ...base, badge: { label: "Reconnect needed", tone: "problem" }, detail: brokenLine(connection), quick: null };
   if (connection.status === "active") return { ...base, badge: null, detail: null, quick: "connected" };
