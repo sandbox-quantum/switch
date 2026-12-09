@@ -852,8 +852,9 @@ async def post_message(
             thread_id.
         ui: Optional. A rich card to show with the message, as a spec of
             `root` and `elements` (see the skill's "Rich cards" section).
-            Slack and Teams draw the card natively; Discord, Mattermost and
-            Telegram draw it in part, as the skill says; anywhere else shows
+            Switch chats (the dashboard and Switch Console), Slack and Teams
+            draw the card; Discord, Mattermost and Telegram draw it in part,
+            as the skill says; anywhere else shows
             only `body`, as do `read_context` and other agents, so `body`
             must still say what matters. An invalid spec fails the call,
             listing each problem, and nothing is posted. Where Slack, Teams,
@@ -934,8 +935,9 @@ async def send_targeted_message(
             normalised to the thread root. Omit for a top-level message.
         ui: Optional. A rich card to show with the message, as a spec of
             `root` and `elements` (see the skill's "Rich cards" section).
-            Slack and Teams draw the card natively; Discord, Mattermost and
-            Telegram draw it in part, as the skill says; anywhere else shows
+            Switch chats (the dashboard and Switch Console), Slack and Teams
+            draw the card; Discord, Mattermost and Telegram draw it in part,
+            as the skill says; anywhere else shows
             only `body`, as do `read_context` and other agents, so `body`
             must still say what matters. An invalid spec fails the call,
             listing each problem, and nothing is posted. Where Slack, Teams,

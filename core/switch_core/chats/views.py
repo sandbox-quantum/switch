@@ -6,9 +6,10 @@ describe a room in exactly the same terms.
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Mapping, Sequence
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict
 from pydantic.alias_generators import to_camel
@@ -28,6 +29,8 @@ from switch_core.clients.admin_messages import (
 from switch_core.db.models import (
     Agent,
     AgentDefinition,
+    BridgeMessageMap,
+    CardAnswer,
     ChatRead,
     Client,
     CollaborationBridge,
@@ -45,6 +48,15 @@ from switch_core.delivery.addressing import (
 )
 from switch_core.events import typed_command
 from switch_core.providers.registry import agent_providers
+from switch_core.ui_spec import (
+    UI_CONTENT_KEY,
+    UI_PRESS_KEY,
+    UISpecError,
+    answerer_name,
+    parse_ui_spec,
+)
+
+logger = logging.getLogger(__name__)
 
 MESSAGE_EVENT_TYPE = "m.room.message"
 COMMAND_EVENT_TYPE = "com.switch.command"
@@ -98,6 +110,8 @@ class ChatSummary(CamelModel):
     channel_name: str | None
     agents: list[ChatAgent]
     can_manage: bool
+    # Whether the viewer may add agents and people: anyone in the room may.
+    can_add_members: bool
     # The viewer owns one of the agents, which keeps them in the room.
     owns_agent: bool
     # The people in the room, sorted, so any membership change re-sends the summary.
@@ -169,6 +183,26 @@ class ChatAgentChangeSettled(CamelModel):
     expires_at: int | None
 
 
+class ChatCardAnswer(CamelModel):
+    """Who answered an agent's card, and the label of the button they pressed."""
+
+    by: str
+    label: str
+
+
+class ChatCardPress(CamelModel):
+    """On a person's press of a button on an agent's card: the card's message
+    (`card_id`), and the button's id and label."""
+
+    card_id: str
+    action: str
+    label: str
+
+
+# Who answered a card when their account is gone.
+FORMER_ANSWERER = "a former member"
+
+
 class ChatMessage(CamelModel):
     message_id: str
     seq: int
@@ -194,6 +228,12 @@ class ChatMessage(CamelModel):
     kickoff: ChatKickoff | None = None
     agent_change: ChatAgentChange | None = None
     agent_change_settled: ChatAgentChangeSettled | None = None
+    # On an agent's message carrying a card: its spec, validated again
+    # (`parse_ui_spec`), and once a press answered it, who and with what.
+    ui: dict[str, Any] | None = None
+    ui_answer: ChatCardAnswer | None = None
+    # On the message a press became.
+    ui_press: ChatCardPress | None = None
 
 
 class ChatMention(CamelModel):
@@ -364,6 +404,7 @@ async def chat_summaries(
                     for agent, alias, owner_name in rows
                 ],
                 can_manage=can_manage[room.id],
+                can_add_members=can_manage[room.id] or viewer_id in member_user_ids,
                 owns_agent=any(agent.owner_id == viewer_id for agent, _, _ in rows),
                 member_count=len(member_user_ids),
                 member_user_ids=member_user_ids,
@@ -471,6 +512,12 @@ async def chat_messages(
                 if kickoff.agent_id == agent_id:
                     kickoff.display_name = display_name
                     kickoff.icon_url = icon_url
+    cards = {
+        message.id: card
+        for message in shown
+        if message.sender_client_id in agents and (card := _card(message)) is not None
+    }
+    answers = await card_answers(session, [m for m in shown if m.id in cards])
     out: list[ChatMessage] = []
     for message in shown:
         client = clients.get(message.sender_client_id or "")
@@ -541,9 +588,90 @@ async def chat_messages(
                 agent_change_settled=(
                     _agent_change_settled(message) if kind == "system" else None
                 ),
+                ui=cards.get(message.id) if kind == "agent" else None,
+                ui_answer=answers.get(message.id) if kind == "agent" else None,
+                ui_press=_card_press(message) if kind == "human" else None,
             )
         )
     return out
+
+
+def _card(message: Message) -> dict[str, Any] | None:
+    """The card a message carries, as the chat UI draws it: the spec validated
+    again, since it was stored. One that no longer parses is left out, the
+    body standing alone, as a bridge leaves it."""
+    if message.event_type != MESSAGE_EVENT_TYPE or UI_CONTENT_KEY not in (
+        message.content or {}
+    ):
+        return None
+    try:
+        spec = parse_ui_spec(message.content[UI_CONTENT_KEY])
+    except UISpecError as error:
+        logger.warning(
+            "Not drawing the card on message %s in room %s: its spec no longer "
+            "parses: %s",
+            message.transport_event_id,
+            message.room_id,
+            error,
+        )
+        return None
+    return spec.model_dump(mode="json", exclude_none=True)
+
+
+async def card_answers(
+    session: AsyncSession, cards: Sequence[Message]
+) -> dict[str, ChatCardAnswer]:
+    """The answer each card has, by its message's row id: pressed in Switch's
+    own chats (`CardAnswer`), or else on a messaging app the room is bridged
+    to (`BridgeMessageMap.card_answer`), its first answer there."""
+    if not cards:
+        return {}
+    answers: dict[str, ChatCardAnswer] = {}
+    for card_id, name, label in await session.execute(
+        select(CardAnswer.card_message_id, User.name, CardAnswer.label)
+        .outerjoin(User, User.id == CardAnswer.answered_by_user_id)
+        .where(CardAnswer.card_message_id.in_([card.id for card in cards]))
+    ):
+        answers[card_id] = ChatCardAnswer(
+            by=answerer_name(name) if name else FORMER_ANSWERER, label=label
+        )
+    by_event = {
+        card.transport_event_id: card.id for card in cards if card.id not in answers
+    }
+    if by_event:
+        for event_id, answer in await session.execute(
+            select(BridgeMessageMap.transport_event_id, BridgeMessageMap.card_answer)
+            .where(
+                BridgeMessageMap.tenant_id == cards[0].tenant_id,
+                BridgeMessageMap.transport_event_id.in_(by_event),
+                BridgeMessageMap.card_answer.is_not(None),
+            )
+            .order_by(BridgeMessageMap.created_at)
+        ):
+            card_id = by_event[event_id]
+            if card_id not in answers and isinstance(answer, dict):
+                answers[card_id] = ChatCardAnswer(
+                    by=str(answer.get("by", "")), label=str(answer.get("label", ""))
+                )
+    return answers
+
+
+def _card_press(message: Message) -> ChatCardPress | None:
+    press = (message.content or {}).get(UI_PRESS_KEY)
+    if not isinstance(press, dict):
+        return None
+    card_id, action, label = (
+        press.get("card_event_id"),
+        press.get("action"),
+        press.get("label"),
+    )
+    if (
+        not isinstance(card_id, str)
+        or not isinstance(action, str)
+        or not isinstance(label, str)
+    ):
+        return None
+    return ChatCardPress(card_id=card_id, action=action, label=label)
 
 
 def _agent_change(message: Message) -> ChatAgentChange | None:

@@ -301,6 +301,11 @@ async def _build_room_detail(
     owner = await session.get(User, room.owner_id) if room.owner_id else None
     where = await room_admins.standing(session, room_store, room.id, principal.id)
     takes_part = where.in_room
+    in_person = (
+        takes_part
+        and principal.id is not None
+        and bool(await room_store.person_room_ids(session, principal.id, [room.id]))
+    )
     admins = await room_admins.list_admins(session, room_store, room.id)
     admin_names = await UserStore().names_by_id(session, {a.user_id for a in admins})
     flags = _room_flags(
@@ -342,7 +347,7 @@ async def _build_room_detail(
         created_at=str(room.created_at),
         archived=room.archived_at is not None,
         frozen=room.frozen_at is not None,
-        viewer_is_member=takes_part,
+        viewer_is_member=in_person,
         viewer_is_room_admin=where.room_admin,
         room_admins=[
             RoomAdminEntry(
@@ -537,6 +542,7 @@ async def list_rooms(
         session, room_ids, bridge_ids
     )
     involved = await room_store.involved_room_ids(session, user.id, room_ids)
+    present = await room_store.person_room_ids(session, user.id, list(involved))
     administered = await room_store.admin_room_ids(session, user.id, list(involved))
     chat_members = await room_store.member_users_by_room(
         session, [room.id for room in rooms if people_are_members(room)]
@@ -586,7 +592,7 @@ async def list_rooms(
                 ),
                 archived=room.archived_at is not None,
                 frozen=room.frozen_at is not None,
-                viewer_is_member=room.id in involved,
+                viewer_is_member=room.id in present,
                 viewer_is_room_admin=room.id in administered,
                 is_console_chat=is_console_chat(room),
                 people_are_members=people_are_members(room),

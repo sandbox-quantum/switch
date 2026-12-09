@@ -496,6 +496,17 @@ class RoomStore:
         )
         return set(result.scalars().all())
 
+    async def person_room_ids(
+        self, session: AsyncSession, user_id: str, room_ids: Collection[str]
+    ) -> set[str]:
+        """Of `room_ids`, the rooms the user is in themselves (`is_in_person`)."""
+        if not room_ids:
+            return set()
+        result = await session.execute(
+            select(Room.id).where(Room.id.in_(room_ids), is_in_person(user_id))
+        )
+        return set(result.scalars().all())
+
     async def last_message_at(
         self, session: AsyncSession, room_ids: Collection[str]
     ) -> dict[str, datetime]:
@@ -1761,6 +1772,34 @@ def _still_a_member(
             TenantMember.user_id == user_id,
         )
         .correlate_except(TenantMember)
+    )
+
+
+def is_in_person(
+    user_id: "str | ColumnElement[str] | InstrumentedAttribute[str]",
+) -> ColumnElement[bool]:
+    """True for a `Room` row the user is in themselves: they own it, or their
+    Switch Console member client or a platform account they have claimed is
+    in it. `involves` without an agent of theirs counting: what the apps
+    list as the person's own rooms."""
+    return or_(
+        Room.owner_id == user_id,
+        exists()
+        .where(
+            ClientRoom.room_id == Room.id,
+            ClientRoom.client_id == Client.id,
+            Client.user_id == user_id,
+            Client.type == MEMBER_CLIENT_TYPE,
+        )
+        .correlate_except(ClientRoom, Client),
+        exists()
+        .where(
+            ClientRoom.room_id == Room.id,
+            ClientRoom.client_id == ExternalUser.client_id,
+            ExternalUser.id == ExternalUserClaim.external_user_id,
+            ExternalUserClaim.user_id == user_id,
+        )
+        .correlate_except(ClientRoom, ExternalUser, ExternalUserClaim),
     )
 
 
