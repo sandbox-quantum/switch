@@ -270,6 +270,7 @@ export {
   providerRuntime,
   providerRuntimeIds,
   providerUnsupportedReason,
+  withSelfUpdateOff,
 } from './providers/registry';
 export type { ProviderRuntime, ProviderRuntimeOptions } from './providers/registry';
 export {

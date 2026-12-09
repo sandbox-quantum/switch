@@ -33,6 +33,25 @@ const PROVIDER_KEYS: Record<string, string> = {
 /** Providers that run a model with no key of their own (a local server). */
 const KEYLESS = new Set(['ollama']);
 
+/**
+ * Providers that sign in with a cloud's own credentials, and the variables
+ * that carry them. Without one of these the credentials may still come from a
+ * file or an instance role this check does not read.
+ */
+const CLOUD_CREDENTIALS: Record<string, { cloud: string; names: readonly string[] }> = {
+  aws_bedrock: {
+    cloud: 'AWS',
+    names: [
+      'AWS_ACCESS_KEY_ID',
+      'AWS_PROFILE',
+      'AWS_BEARER_TOKEN_BEDROCK',
+      'AWS_WEB_IDENTITY_TOKEN_FILE',
+      'AWS_CONTAINER_CREDENTIALS_FULL_URI',
+      'AWS_CONTAINER_CREDENTIALS_RELATIVE_URI',
+    ],
+  },
+};
+
 /** What `goose info -v` resolves, from the environment and Goose's config. */
 export interface GooseInfo {
   provider: string;
@@ -87,6 +106,16 @@ export function gooseKeyReadiness(
 ): ProviderReadiness {
   const uses = `Uses ${info.provider} (${info.model})`;
   if (KEYLESS.has(info.provider)) return readiness('authenticated', `${uses}, which needs no key.`);
+  const cloud = CLOUD_CREDENTIALS[info.provider];
+  if (cloud) {
+    const found = cloud.names.find((variable) => env[variable]?.trim());
+    return found
+      ? readiness('authenticated', `${uses}, with the ${cloud.cloud} credentials in ${found}.`)
+      : readiness(
+          'unconfirmed',
+          `${uses}, with no ${cloud.cloud} credentials in its environment; they may come from a file or the machine's role, which this check doesn't read. Recheck tries them with one request.`
+        );
+  }
   const name = PROVIDER_KEYS[info.provider];
   if (!name)
     return readiness(
@@ -141,6 +170,8 @@ export async function checkGooseSignIn({
 }
 
 const GOOSE_TEST_PROMPT = 'Reply with the word OK and nothing else.';
+/** What Goose 1.62 says when it stops before a turn for want of its provider's credentials. */
+const NO_CREDENTIALS = /Failed to load \w+ credentials|Configuration value not found/i;
 const GOOSE_TEST_PROMPT_TIMEOUT_MS = 45_000;
 
 /**
@@ -158,6 +189,13 @@ export function parseGooseRunReply(stdout: string, stderr: string): ProviderRead
   try {
     run = JSON.parse(start < 0 ? '' : stdout.slice(start)) as typeof run;
   } catch {
+    // Goose stops before any turn when it can't load its provider's credentials.
+    const stopped = /^\s*error: (?:Error )?(.+)$/m.exec(`${stdout}\n${stderr}`)?.[1]?.trim();
+    if (stopped && NO_CREDENTIALS.test(stopped))
+      return readiness(
+        'unauthenticated',
+        `Goose could not start a test prompt: ${stopped.slice(0, 300)}`
+      );
     const said = lastLine(stderr) || lastLine(stdout);
     return readiness(
       'unknown',

@@ -83,6 +83,15 @@ export function parseClineSignIn(text: string | undefined, path: string): Provid
     : readiness('unauthenticated', signInWith(CLINE_LOGIN));
 }
 
+/**
+ * The provider Cline's ACP mode runs on with `CLINE_API_KEY` set: the one
+ * `CLINE_PROVIDER` names (Bedrock, say, signing in with the AWS credentials
+ * it is passed, the key then only a placeholder), else Cline's own.
+ */
+export function clineEnvProvider(env: Record<string, string>): string {
+  return env.CLINE_PROVIDER?.trim() || 'cline';
+}
+
 const CLINE_TEST_PROMPT = 'Reply with the word OK and nothing else.';
 const CLINE_TEST_PROMPT_TIMEOUT_S = 40;
 
@@ -135,7 +144,9 @@ export function parseClineTestReply(stdout: string, stderr: string): ProviderRea
 export async function verifyClineSignIn(
   input: SignInCheckInput
 ): Promise<ProviderReadiness | null> {
-  let provider: string | null = input.env.CLINE_API_KEY?.trim() ? 'cline' : null;
+  let provider: string | null = input.env.CLINE_API_KEY?.trim()
+    ? clineEnvProvider(input.env)
+    : null;
   if (!provider) {
     const text = await readFile(clineProviderSettingsPath(input.env), 'utf8').catch(() => null);
     provider = text === null ? null : (clineAcpSignIn(text)?.[0] ?? null);
@@ -157,6 +168,9 @@ export async function verifyClineSignIn(
           String(CLINE_TEST_PROMPT_TIMEOUT_S),
           '--provider',
           provider,
+          ...(input.env.CLINE_API_KEY?.trim() && input.env.CLINE_MODEL?.trim()
+            ? ['--model', input.env.CLINE_MODEL.trim()]
+            : []),
           '--cwd',
           dir,
           CLINE_TEST_PROMPT,
@@ -310,7 +324,12 @@ export const clineAcp: AcpProviderHooks = {
   // `authenticate` would start a browser sign-in when none is saved.
   checkSignIn: async ({ env }) => {
     if (env.CLINE_API_KEY?.trim())
-      return readiness('authenticated', 'Signs in with the Cline API key it was given.');
+      return readiness(
+        'authenticated',
+        clineEnvProvider(env) === 'cline'
+          ? 'Signs in with the Cline API key it was given.'
+          : `Runs on ${clineEnvProvider(env)} (CLINE_PROVIDER), with that provider's own key or credentials; Recheck tries them with one request.`
+      );
     const path = clineProviderSettingsPath(env);
     let text: string | undefined;
     try {

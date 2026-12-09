@@ -122,6 +122,27 @@ describe('Cline’s test prompt', () => {
     ]);
   });
 
+  it('tries the provider and model CLINE_PROVIDER and CLINE_MODEL pick, as ACP runs on', async () => {
+    const binaryPath = await cli('cline', {
+      stdout: await captured('cline/3.0.76/prompt-ok.stdout'),
+      exitCode: 0,
+    });
+    const result = await verifyClineSignIn({
+      binaryPath,
+      cwd: dir,
+      env: {
+        PATH,
+        CLINE_API_KEY: 'placeholder',
+        CLINE_PROVIDER: 'bedrock',
+        CLINE_MODEL: 'anthropic.claude-sonnet-5',
+      },
+    });
+    expect(result?.status).toBe('authenticated');
+    const { args } = await ran();
+    expect(args[args.indexOf('--provider') + 1]).toBe('bedrock');
+    expect(args[args.indexOf('--model') + 1]).toBe('anthropic.claude-sonnet-5');
+  });
+
   it('has nothing to try when ACP has no sign-in to use', async () => {
     const binaryPath = await cli('cline', { stdout: '', exitCode: 0 });
     const settings = join(dir, 'providers.json');

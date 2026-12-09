@@ -7,9 +7,9 @@ import {
   type ProviderReadiness,
   providerRuntime,
   providerUnsupportedReason,
-  providerRuntime,
   readCliToolStatuses,
   SIGN_IN_ON_CLOUD,
+  withSelfUpdateOff,
   worthTrying,
 } from '@switch-console/agent-providers';
 import { pluginRegistry } from '@switch-console/plugins/agents';
@@ -1421,9 +1421,12 @@ export function providerLoginTest(
       ? runtime.verifySignIn({
           binaryPath,
           cwd,
-          env: Object.fromEntries(
-            Object.entries(process.env).filter(
-              (entry): entry is [string, string] => entry[1] !== undefined
+          env: withSelfUpdateOff(
+            provider,
+            Object.fromEntries(
+              Object.entries(process.env).filter(
+                (entry): entry is [string, string] => entry[1] !== undefined
+              )
             )
           ),
         })

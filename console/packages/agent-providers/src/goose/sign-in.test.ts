@@ -95,6 +95,22 @@ describe('looking for the provider’s key', () => {
     ).toMatchObject({ status: 'authenticated' });
   });
 
+  it('signs in to Amazon Bedrock with the AWS credentials in its environment, or cannot confirm them', () => {
+    const bedrock = parsed(
+      '  GOOSE_MODEL: anthropic.claude-sonnet-5\n  GOOSE_PROVIDER: aws_bedrock\n'
+    );
+    expect(
+      gooseKeyReadiness(bedrock, { AWS_PROFILE: 'dev', AWS_REGION: 'eu-west-1' }, null)
+    ).toMatchObject({
+      status: 'authenticated',
+      message:
+        'Uses aws_bedrock (anthropic.claude-sonnet-5), with the AWS credentials in AWS_PROFILE.',
+    });
+    expect(gooseKeyReadiness(bedrock, { AWS_REGION: 'eu-west-1' }, null).status).toBe(
+      'unconfirmed'
+    );
+  });
+
   it('cannot confirm the login of a provider it does not know', () => {
     expect(
       gooseKeyReadiness(parsed('  GOOSE_MODEL: m\n  GOOSE_PROVIDER: databricks\n'), {}, null)

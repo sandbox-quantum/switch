@@ -74,7 +74,8 @@ describe('Pi 1.8.0', () => {
   });
 
   it('reads each answer of pi auth check: ready with a key or an account, not ready, invalid', () => {
-    const answer = (name: string) => parsePiAuthCheck(fixture(`pi/1.8.0/auth-check-${name}.stdout`));
+    const answer = (name: string) =>
+      parsePiAuthCheck(fixture(`pi/1.8.0/auth-check-${name}.stdout`));
     expect(answer('ready-api-key')).toEqual({
       status: 'ready',
       provider: 'anthropic',
@@ -152,9 +153,12 @@ describe('Factory Droid 1.30.0', () => {
     expect(parseDroidDoctor(fixture('droid/1.30.0/doctor-auth-api-key.stdout'))).toEqual({
       kind: 'key-untried',
     });
-    expect(parseDroidDoctor(fixture('droid/1.30.0/doctor-connectivity-auth-bad-key.stdout'))).toEqual(
-      { kind: 'rejected', detail: 'FACTORY_API_KEY is set but the Factory API rejected it' }
-    );
+    expect(
+      parseDroidDoctor(fixture('droid/1.30.0/doctor-connectivity-auth-bad-key.stdout'))
+    ).toEqual({
+      kind: 'rejected',
+      detail: 'FACTORY_API_KEY is set but the Factory API rejected it',
+    });
   });
 });
 
@@ -196,6 +200,13 @@ describe('Goose 1.62.0', () => {
     expect(parseGooseRunReply(fixture('goose/1.62.0/run-unreachable.stdout'), '')).toMatchObject({
       status: 'unknown',
     });
+    // Amazon Bedrock with no AWS credentials: Goose stops before the turn.
+    const noCredentials = parseGooseRunReply(
+      fixture('goose/1.62.0/run-bedrock-no-credentials.stdout'),
+      ''
+    );
+    expect(noCredentials.status).toBe('unauthenticated');
+    expect(noCredentials.message).toContain('Failed to load AWS credentials');
   });
 });
 
