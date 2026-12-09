@@ -14,8 +14,8 @@ from fastapi.routing import APIRoute, APIWebSocketRoute
 from fastapi.testclient import TestClient
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from tests.route_cache import cached_routes
 from tests.switch_core.gateway.role_matrix import harness
-from tests.switch_core.gateway.role_matrix.route_cache import cached_routes
 
 
 def _named(call: Any) -> Any:

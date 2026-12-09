@@ -317,34 +317,6 @@ class TestBindingsAcrossProcesses:
     harness is that process; `processes` is a process announcing it and
     another that has to bind the agent from the tables."""
 
-    async def test_a_placement_binds_the_agent_in_the_other_process(
-        self,
-        harness: Harness,
-        processes: tuple[
-            ControllerSignals, tuple[ControllerSignals, AgentConnectionRegistry]
-        ],
-    ) -> None:
-        announcing, (_, there) = processes
-        owner = await add_member(harness.session_factory, "ada")
-        async with harness.client() as client:
-            controller = await enroll_console(harness, client, owner)
-            agent_id = await place_agent(client, controller, name="reviewer")
-
-        announcing.assignment_changed(
-            TENANT_ZERO_ID,
-            controller.controller_id,
-            await _revision(harness.session_factory, controller.controller_id),
-        )
-        await _eventually(lambda: there.controllers.is_bound(agent_id))
-
-        binding = there.controllers.binding(agent_id)
-        assert binding is not None
-        assert (binding.controller_id, binding.controller_name, binding.running) == (
-            controller.controller_id,
-            "laptop",
-            True,
-        )
-
     async def test_a_move_and_a_removal_follow_in_the_other_process(
         self,
         harness: Harness,

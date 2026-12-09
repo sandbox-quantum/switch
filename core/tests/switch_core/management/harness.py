@@ -80,6 +80,7 @@ from switch_core.signals import SignalBus
 from switch_core.telemetry import TelemetryService
 from switch_core.user_changes import LocalUserChanges, SignalUserChanges
 from tests.db_buffer import db_buffer_on
+from tests.route_cache import cached_routes
 from tests.switch_core.connections.fake_vendor import FakeVendor
 from tests.switch_core.connections.github_seed import github_broker
 
@@ -278,14 +279,18 @@ def build_harness(
 
     agent_app = FastAPI()
     gateway_app = FastAPI()
-    gateway_app.include_router(providers_router)
     vendor = FakeVendor()
     broker = github_broker(session_factory, TEST_KEYRING, vendor)
     agent_app.state.service_broker = broker
     gateway_app.state.service_broker = broker
-    management.install(
-        agent_bridge_app=agent_app, gateway_app=gateway_app, protocol=protocol
-    )
+    with cached_routes():
+        gateway_app.include_router(providers_router)
+        management.install(
+            agent_bridge_app=agent_app, gateway_app=gateway_app, protocol=protocol
+        )
+        agent_app.include_router(activity_router)
+        agent_app.include_router(api_router, prefix="/agents")
+        agent_app.include_router(operations_router)
     # `install` sets management's request dependencies in module state, one
     # per process, and two harnesses in one test are two processes: each app
     # is pointed at its own, or the first's routes record what they do as the
@@ -294,9 +299,6 @@ def build_harness(
         app.dependency_overrides[get_management] = lambda: management.service
         app.dependency_overrides[get_authenticator] = lambda: management.authenticator
 
-    agent_app.include_router(activity_router)
-    agent_app.include_router(api_router, prefix="/agents")
-    agent_app.include_router(operations_router)
     agent_app.dependency_overrides[bridge_deps.get_session] = _session
     agent_app.dependency_overrides[bridge_deps.get_session_factory] = lambda: (
         session_factory

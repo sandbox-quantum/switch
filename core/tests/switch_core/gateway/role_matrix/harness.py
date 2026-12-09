@@ -97,6 +97,7 @@ from switch_core.signals import SignalBus
 from switch_core.tenant_context import tenant_scope
 from switch_core.transport.observer import IgnoreParticipantMessages
 from switch_core.user_changes import LocalUserChanges, SignalUserChanges
+from tests.route_cache import cached_routes
 from tests.switch_core.connections.fake_vendor import FakeVendor
 from tests.switch_core.connections.github_seed import github_broker
 from tests.switch_core.gateway.conftest import (
@@ -105,7 +106,6 @@ from tests.switch_core.gateway.conftest import (
     _FakeLifecycle,
     _FakeListener,
 )
-from tests.switch_core.gateway.role_matrix.route_cache import cached_routes
 from tests.switch_core.gateway.test_messaging_install_routes import _Service
 from tests.switch_core.management.harness import (
     SERVER_URL,

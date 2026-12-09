@@ -76,53 +76,6 @@ async def test_missing_actor_falls_back_to_claimed_owner_in_same_room():
     assert "client_rooms.room_id = 'room'" in query
 
 
-async def test_the_asker_leads_even_where_a_mention_is_the_whole_notification():
-    """The person waiting on the answer is named, not the agent's owner.
-
-    A platform that only notifies by mention is the tempting place to name the
-    owner instead — they are the one who can open Console — but the mention is
-    also how the asker learns their own turn needs them, and naming somebody
-    else leaves them watching a channel that never says their name."""
-    db = AsyncMock()
-    db.scalar.return_value = "UACTOR"
-
-    assert (
-        await notification_recipient(
-            db,
-            bridge_id="bridge",
-            room_id="room",
-            surface="mattermost",
-            actor_id="@actor:switch",
-            agent=SimpleNamespace(owner_id="owner"),
-            thread_id="root-1",
-        )
-        == "UACTOR"
-    )
-    query = str(
-        db.scalar.call_args.args[0].compile(compile_kwargs={"literal_binds": True})
-    )
-    assert "clients.matrix_user_id = '@actor:switch'" in query
-    assert db.scalar.call_count == 1
-
-
-async def test_an_asker_with_no_account_here_still_reaches_the_owner():
-    db = AsyncMock()
-    db.scalar.side_effect = [None, None, "UOWNER"]
-
-    assert (
-        await notification_recipient(
-            db,
-            bridge_id="bridge",
-            room_id="room",
-            surface="mattermost",
-            actor_id="@actor:switch",
-            agent=SimpleNamespace(owner_id="owner"),
-            thread_id="root-1",
-        )
-        == "UOWNER"
-    )
-
-
 @pytest.mark.parametrize(
     "turn_status,online,expected",
     [

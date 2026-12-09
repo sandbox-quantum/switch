@@ -11,6 +11,7 @@ import pytest
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from switch_core import box_cluster
 from switch_core.db.models import (
     TENANT_ZERO_ID,
     AgentController,
@@ -291,16 +292,6 @@ async def _exchange(harness: Harness, controller: EnrolledController):
         )
 
 
-async def test_without_a_box_cluster_a_boxs_controller_gets_no_token(
-    harness: Harness, box_cluster_off
-) -> None:
-    controller = await _cloud_controller(harness)
-    await _on_machine(harness, controller, "box")
-    refused = await _exchange(harness, controller)
-    assert refused.status_code == 403, refused.text
-    assert refused.json()["error"]["code"] == "hosted_v2_off"
-
-
 async def test_without_a_box_cluster_a_v1_machines_controller_works_as_before(
     harness: Harness, box_cluster_off
 ) -> None:
@@ -310,22 +301,17 @@ async def test_without_a_box_cluster_a_v1_machines_controller_works_as_before(
     assert exchanged.status_code == 200, exchanged.text
 
 
-async def test_without_a_box_cluster_a_paused_owners_v1_controller_is_not_refused(
-    harness: Harness, box_cluster_off
+@pytest.mark.parametrize("on", [False, True], ids=["box_cluster_off", "box_cluster_on"])
+async def test_a_paused_owners_v1_controller_is_not_refused(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch, on: bool
 ) -> None:
-    """The pause is a box power; without a box cluster nothing reads it."""
+    """Pause and turn-off are powers over boxes: without a box cluster nothing
+    reads them, and with one a v1 machine keeps upstream's lifecycle whatever
+    the switch says."""
+    monkeypatch.setattr(box_cluster, "_process_on", on)
     controller = await _cloud_controller(harness, "lin")
     await _on_machine(harness, controller, "vm")
     await _pause(harness, controller.owner.id)
-    exchanged = await _exchange(harness, controller)
-    assert exchanged.status_code == 200, exchanged.text
-
-
-async def test_with_a_box_cluster_a_boxs_controller_still_gets_its_token(
-    harness: Harness,
-) -> None:
-    controller = await _cloud_controller(harness, "ken")
-    await _on_machine(harness, controller, "box")
     exchanged = await _exchange(harness, controller)
     assert exchanged.status_code == 200, exchanged.text
 
@@ -380,35 +366,6 @@ async def test_without_a_box_cluster_a_box_cannot_enrol_with_its_code(
     async with tenant_session(harness.session_factory, TENANT_ZERO_ID) as session:
         still = await session.get(MachineWorkspace, (TENANT_ZERO_ID, workspace_id))
     assert still.controller_id is None  # nothing enrolled
-
-
-async def test_without_a_box_cluster_a_boxs_controller_cannot_reconnect_or_open_a_sealed_login(
-    harness: Harness, box_cluster_off
-) -> None:
-    from switch_core.bridges.agent.auth import ControllerPrincipal
-    from switch_core.management.errors import ManagementError
-
-    controller = await _cloud_controller(harness, "noor")
-    await _on_machine(harness, controller, "box")
-    principal = ControllerPrincipal(
-        controller_id=controller.controller_id,
-        owner_id=controller.owner.id,
-        tenant_id=TENANT_ZERO_ID,
-        key_id=None,
-    )
-    service = harness.management.service
-    async with tenant_session(harness.session_factory, TENANT_ZERO_ID) as session:
-        with pytest.raises(ManagementError) as reconnect:
-            await service.record_opened(
-                session,
-                principal,
-                connection_id="c-1",
-                generation=1,
-                resume_cursors={},
-            )
-        with pytest.raises(ManagementError) as sealed:
-            await service.own_sealed_login(session, principal, "claude")
-    assert reconnect.value.status_code == sealed.value.status_code == 403
 
 
 async def test_without_a_box_cluster_a_refused_box_is_never_revoked_or_deleted(
@@ -562,17 +519,6 @@ async def test_without_a_box_cluster_a_v1_machine_enrols_with_its_code(
     async with harness.client() as client:
         enrolled = await client.post("/v1/management/controllers/enroll", json=body)
     assert enrolled.status_code == 201, enrolled.text
-
-
-async def test_with_a_box_cluster_a_paused_owners_v1_machine_is_not_refused(
-    harness: Harness,
-) -> None:
-    """Pause and turn-off are powers over boxes;
-    a v1 machine keeps upstream's lifecycle whatever the switch says."""
-    controller = await _cloud_controller(harness, "pia")
-    await _on_machine(harness, controller, "vm")
-    await _pause(harness, controller.owner.id)
-    assert (await _exchange(harness, controller)).status_code == 200
 
 
 async def test_off_then_on_the_box_carries_on_with_the_same_credential_and_login(

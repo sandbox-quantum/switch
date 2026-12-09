@@ -1,17 +1,22 @@
-"""Building the gateway without analysing its routes again for every test.
+"""Building FastAPI apps without analysing their routes again for every test.
 
-Every gateway test builds its own app (`harness.build_gateway`), and most of
-that time is FastAPI's `include_router` analysing the same few hundred routes
-again: their signatures, dependencies and response models, none of which
-differ from one app to the next. Inside `cached_routes()`, `include_router`
+The role-matrix gateway tests (`role_matrix/harness.build_gateway`), the
+management harness (`management/harness.build_harness`) and the surface
+snapshot tests (`test_e2e_surface.py`, whose every render builds the gateway
+once per feature flag) each build many apps, and most of that time is
+FastAPI's `include_router` analysing the same few hundred routes again: their
+signatures, dependencies and response models, none of which differ from one
+app to the next. Inside `cached_routes()`, `include_router`
 analyses each router once per process and gives every later app a shallow copy
 of each route, rebound to that app so its `dependency_overrides` apply to it
 alone.
 
 A router is analysed again if it is not the same object or no longer has the
 same number of routes; the arguments it is included with, and the including
-app's own route defaults, are part of the key. `test_route_cache.py` checks
-that an app built this way has the routes one built without it has.
+app's own route defaults, are part of the key.
+`gateway/role_matrix/test_route_cache.py` checks that an app built this way
+has the routes one built without it has, and `test_e2e_surface.py` that a
+surface rendered this way is the one rendered without it.
 
 It reaches into FastAPI's routing internals; if one of them goes, the import
 below fails, rather than the cache doing something else.

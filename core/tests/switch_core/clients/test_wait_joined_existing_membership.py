@@ -62,11 +62,6 @@ async def test_wait_joined_still_waits_for_a_pending_join() -> None:
     await task
 
 
-async def test_wait_joined_times_out_when_the_join_never_lands() -> None:
-    client = _client(_CountingTransport([]))
-    assert await client.wait_joined(TRANSPORT_ROOM_ID, 0.05) is False
-
-
 async def test_wait_joined_falls_back_to_waiting_when_the_lookup_reports_nothing() -> (
     None
 ):

@@ -20,8 +20,6 @@ from switch_core.db.models import (
     Client,
     CollaborationBridge,
     Document,
-    ReferenceType,
-    Room,
     RoomGroup,
     Tenant,
     User,
@@ -137,97 +135,6 @@ class TestCrossTenantForeignKeyRejected:
 
 
 class TestPerTenantUniqueness:
-    async def test_same_agent_name_in_two_tenants(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        async with session_factory() as session:
-            tenant_a = await _make_tenant(session, TENANT_A)
-            tenant_b = await _make_tenant(session, TENANT_B)
-            owner = await _make_user(session, "reviewer-owner")
-
-            agent_a = await _make_agent(session, tenant_a.id, "reviewer", owner.id)
-            agent_b = await _make_agent(session, tenant_b.id, "reviewer", owner.id)
-            await session.commit()
-
-            assert agent_a.id != agent_b.id
-            assert agent_a.name == agent_b.name == "reviewer"
-
-    async def test_same_transport_user_id_in_two_tenants(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        async with session_factory() as session:
-            tenant_a = await _make_tenant(session, TENANT_A)
-            tenant_b = await _make_tenant(session, TENANT_B)
-
-            client_a = await _make_client(session, tenant_a.id, "@shared:test")
-            client_b = await _make_client(session, tenant_b.id, "@shared:test")
-            await session.commit()
-
-            assert client_a.id != client_b.id
-            assert (
-                client_a.transport_user_id
-                == client_b.transport_user_id
-                == "@shared:test"
-            )
-
-    async def test_same_transport_room_id_in_two_tenants(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        async with session_factory() as session:
-            tenant_a = await _make_tenant(session, TENANT_A)
-            tenant_b = await _make_tenant(session, TENANT_B)
-
-            room_a = Room(
-                tenant_id=tenant_a.id,
-                transport_room_id="!shared:test",
-                name="room",
-                description="room desc",
-            )
-            room_b = Room(
-                tenant_id=tenant_b.id,
-                transport_room_id="!shared:test",
-                name="room",
-                description="room desc",
-            )
-            session.add_all([room_a, room_b])
-            await session.commit()
-
-            assert room_a.id != room_b.id
-            assert (
-                room_a.transport_room_id == room_b.transport_room_id == "!shared:test"
-            )
-
-    async def test_each_tenant_can_have_its_own_default_bridge(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        async with session_factory() as session:
-            tenant_a = await _make_tenant(session, TENANT_A)
-            tenant_b = await _make_tenant(session, TENANT_B)
-            client_a = await _make_client(session, tenant_a.id, "@bridge-a:test")
-            client_b = await _make_client(session, tenant_b.id, "@bridge-b:test")
-
-            bridge_a = CollaborationBridge(
-                tenant_id=tenant_a.id,
-                type="slack",
-                display_name="Bridge A",
-                client_id=client_a.id,
-                status="active",
-                is_default=True,
-            )
-            bridge_b = CollaborationBridge(
-                tenant_id=tenant_b.id,
-                type="slack",
-                display_name="Bridge B",
-                client_id=client_b.id,
-                status="active",
-                is_default=True,
-            )
-            session.add_all([bridge_a, bridge_b])
-            await session.commit()
-
-            assert bridge_a.is_default is True
-            assert bridge_b.is_default is True
-
     async def test_second_default_bridge_in_same_tenant_still_rejected(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
@@ -260,40 +167,6 @@ class TestPerTenantUniqueness:
             session.add(second)
             with pytest.raises(IntegrityError):
                 await session.flush()
-
-    async def test_reference_types_accepts_same_slug_in_two_tenants(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        async with session_factory() as session:
-            tenant_a = await _make_tenant(session, TENANT_A)
-            tenant_b = await _make_tenant(session, TENANT_B)
-            owner = await _make_user(session, "reftype-owner")
-
-            type_a = ReferenceType(
-                tenant_id=tenant_a.id,
-                type="doc",
-                owner_id=owner.id,
-                read_visibility="private",
-                write_visibility="private",
-                display_name="Doc",
-                instructions="Use doc links.",
-                value_hint="Paste a URL.",
-            )
-            type_b = ReferenceType(
-                tenant_id=tenant_b.id,
-                type="doc",
-                owner_id=owner.id,
-                read_visibility="private",
-                write_visibility="private",
-                display_name="Doc",
-                instructions="Use doc links.",
-                value_hint="Paste a URL.",
-            )
-            session.add_all([type_a, type_b])
-            await session.commit()
-
-            assert type_a.tenant_id != type_b.tenant_id
-            assert type_a.type == type_b.type == "doc"
 
 
 class TestSetNullOnDeleteKeepsTenantIdIntact:

@@ -5,6 +5,7 @@ go, the Test button's classified errors, and what is reported to telemetry."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import socket
@@ -72,13 +73,15 @@ _GOOD = {
 class _Stub:
     """A decision service on 127.0.0.1 that answers every request with
     `status` and `body`, after `delay` seconds, and records what it was
-    sent."""
+    sent. A request still waiting out its delay when the service shuts down
+    gets no answer."""
 
     status: int = 200
     body: bytes = json.dumps(_GOOD).encode()
     delay: float = 0.0
     received: list[tuple[dict[str, str], dict[str, Any]]] = field(default_factory=list)
     url: str = ""
+    shut_down: asyncio.Event = field(default_factory=asyncio.Event)
 
     async def handle(
         self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
@@ -91,7 +94,11 @@ class _Stub:
         }
         body = await reader.readexactly(int(headers.get("content-length", "0")))
         self.received.append((headers, json.loads(body)))
-        await asyncio.sleep(self.delay)
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(self.shut_down.wait(), self.delay)
+        if self.shut_down.is_set():
+            writer.close()
+            return
         reason = {
             200: "OK",
             400: "Bad Request",
@@ -118,6 +125,7 @@ async def stub() -> AsyncIterator[_Stub]:
     service.url = f"http://127.0.0.1:{port}/decide"
     async with server:
         yield service
+        service.shut_down.set()
         server.close()
 
 
@@ -130,6 +138,7 @@ async def other() -> AsyncIterator[_Stub]:
     service.url = f"http://127.0.0.1:{port}/decide"
     async with server:
         yield service
+        service.shut_down.set()
         server.close()
 
 
@@ -802,7 +811,6 @@ class TestTheTestButton:
                 b'{"detail": "no", "code": "backend_unavailable"}',
                 "backend_unavailable",
             ),
-            ("endpoint", 500, b'{"detail": "boom"}', "bad_answer"),
             ("endpoint", 200, b"[]", "bad_answer"),
         ],
     )
@@ -1170,21 +1178,6 @@ class TestMetrics:
                 2 if name == names[0] else 1
             )
         assert readings.total(DECISION_REQUESTS.name, model="other") == 2
-
-    async def test_an_answer_of_nobody(
-        self,
-        session_factory: async_sessionmaker[AsyncSession],
-        stub: _Stub,
-        http: httpx.AsyncClient,
-    ) -> None:
-        stub.body = json.dumps({**_GOOD, "agent": None}).encode()
-
-        with recording_metrics() as registry:
-            await _decide(_client(session_factory, http, stub.url))
-            readings = Readings(registry)
-
-        assert readings.total(DECISION_REQUESTS.name, outcome="none") == 1
-        assert readings.total(DECISION_REQUESTS.name, outcome="agent") == 0
 
     async def test_an_answer_without_model_time_still_routes(
         self,

@@ -227,22 +227,6 @@ async def _counts(session: AsyncSession, tenant_id: str = TENANT_ZERO) -> UsageC
 
 
 class TestWhatCountsAsActive:
-    async def test_a_human_talking_to_an_agent_makes_the_room_active(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        async with session_factory() as session:
-            room = await _room(session)
-            human = await _client(session, "user")
-            agent = await _client(session, "agent")
-            await _join(session, human, room)
-            await _join(session, agent, room)
-            await _say(session, room, human, seq=1)
-
-            counts = await _counts(session)
-
-        assert counts.room_active_1d == 1
-        assert counts.chat_identity_active_1d == 1
-
     async def test_two_agents_talking_is_not_activity(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
@@ -261,19 +245,6 @@ class TestWhatCountsAsActive:
 
         assert counts.room_active_1d == 0
         assert counts.chat_identity_active_1d == 0
-
-    async def test_a_human_in_a_room_with_no_agent_is_not_activity(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        async with session_factory() as session:
-            room = await _room(session)
-            human = await _client(session, "user")
-            await _join(session, human, room)
-            await _say(session, room, human, seq=1)
-
-            counts = await _counts(session)
-
-        assert counts.room_active_1d == 0
 
     async def test_a_bridge_relay_is_not_a_person(
         self, session_factory: async_sessionmaker[AsyncSession]
@@ -1004,29 +975,6 @@ class TestNewlyActiveRooms:
 
         assert found == []
 
-    async def test_a_room_with_humans_and_no_agent_never_becomes_active(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        """The defect this predicate now shares with `room_active_1d`: two
-        people talking with no agent in the room is not "using the product",
-        so it must not surface here either, even though nobody has ever
-        called this room active by the room-count definition."""
-        async with session_factory() as session:
-            room = await _room(session)
-            first = await _client(session, "user")
-            second = await _client(session, "user")
-            await _join(session, first, room)
-            await _join(session, second, room)
-            await _say(session, room, first, seq=1, when=NOW - timedelta(hours=2))
-            await _say(session, room, second, seq=2, when=NOW - timedelta(hours=1))
-            await session.commit()
-
-        found = await newly_active_rooms(
-            session_factory, since=NOW - timedelta(hours=4), now=NOW
-        )
-
-        assert found == []
-
     async def test_backfilled_history_does_not_report_a_room_as_newly_active(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
@@ -1098,21 +1046,6 @@ class TestRoomHadHumanActivity:
             assert (
                 await room_had_human_activity(session, TENANT_ZERO, quiet.id) is False
             )
-
-    async def test_a_room_with_no_agent_never_had_human_activity(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        """Same predicate as `room_active_1d`: a person posting in a room with
-        no agent is not the activity this telemetry means, so it must not make
-        `room_deleted.was_ever_active` or `room_archived.was_ever_active`
-        `True` either."""
-        async with session_factory() as session:
-            room = await _room(session)
-            human = await _client(session, "user")
-            await _join(session, human, room)
-            await _say(session, room, human, seq=1)
-
-            assert await room_had_human_activity(session, TENANT_ZERO, room.id) is False
 
     async def test_backfilled_history_is_not_human_activity(
         self, session_factory: async_sessionmaker[AsyncSession]

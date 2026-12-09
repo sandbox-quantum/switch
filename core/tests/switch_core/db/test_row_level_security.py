@@ -394,7 +394,11 @@ class TestCatalogueCoverage:
     ) -> None:
         """The list the rest of this class rests on, checked for the failure
         mode a derived list has: silently being short."""
-        assert unscoped_tables(Base.metadata) == []
+        assert unscoped_tables(Base.metadata) == [], (
+            "table(s) hold customer data with no tenant and no exemption; "
+            "inherit TenantScoped, or name them in rls_ddl.GLOBAL_TABLES and "
+            "update test_tenant_schema_catalogue.py"
+        )
         scoped = scoped_tables(Base.metadata)
         organization_scoped = organization_scoped_tables(Base.metadata)
         assert set(scoped).isdisjoint(organization_scoped)
@@ -413,6 +417,7 @@ class TestCatalogueCoverage:
         assert scoped["tenants"] == "id"
         assert scoped["messages"] == "tenant_id"
         assert scoped["tenant_members"] == "tenant_id"
+        assert "agents" in scoped
 
     async def test_every_scoped_table_has_rls_enabled_and_the_right_policy(
         self, session_factory: async_sessionmaker

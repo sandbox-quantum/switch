@@ -170,7 +170,11 @@ class TestBindings:
             )
             binding = there.protocol.connections.controllers.binding(agent_id)
             assert binding is not None
-            assert binding.controller_id == controller.controller_id
+            assert (
+                binding.controller_id,
+                binding.controller_name,
+                binding.running,
+            ) == (controller.controller_id, "laptop", True)
 
             removed = await client.delete(
                 f"/gateway/management/agents/{agent_id}",

@@ -1,6 +1,6 @@
 # Test suite consolidation: from unit tests to properties
 
-Status: in progress. Phase 0 (measurement and tooling) is built. Phases 1 to 7 are done without the property checkers, which are still on an open branch.
+Status: in progress. Phase 0 (measurement and tooling) is built. Phases 1 to 8 are done without the property checkers, which are still on an open branch.
 
 Switch's core test suite has grown one unit test at a time. Property-based
 testing (`docs/design/property-testing-v1.md`, the `testing` skill) now checks
@@ -502,6 +502,63 @@ files, and the loaders, adapters, OAuth clients and sign-in flows.
 - **What it bought.** 353 fewer lines and a few seconds. The area was
   mostly one claim per test already.
 
+## Phase 8: the rest (done)
+
+The areas left after phases 1 to 7, apart from the top-level files and
+config (phase 9): `db`, `management`, `telemetry`, `observability`,
+`visibility`, `session_activity`, `accounts`, `retention`, `clients`,
+`decision`, `operator_commands`, `trust`, `bridges/resource`, `providers`,
+`sessions` and `provisioning`. Five reviewers split them, and a sixth looked
+only at where the time goes. The tooling files (the e2e and integration
+harnesses, the conftest pins, the benchmarks and this plan's own tool tests)
+were left out of the review.
+
+- **What went.** 66 test functions:
+  - `observability/test_hosted_metrics_v1.py` had copied about half of
+    `test_hosted_metrics.py`, sometimes with weaker checks;
+  - single-path activity tests in `telemetry/test_snapshot.py` that the
+    later "four paths agree" class covers;
+  - mock tests of the bridge store's tenant isolation with real-Postgres
+    twins, and model-level "same value in two tenants" tests that the
+    per-store tenant tests make stronger;
+  - single-case refusal tests beside the parametrized door table in
+    `management/test_hosted_block_refusals.py`;
+  - refusals the role matrix asserts for the same role and route, and
+    route-over-service repeats in `session_activity`;
+  - a handful of folds and merges, each keeping every case.
+- **The parity check.** 4,872 mutants on lines a dropped test runs; the
+  dropped tests kill 1,555, and the remaining tests kill 1,539. Of the 16
+  misses:
+  - 10 were tool errors: the baseline coverage still names tests that
+    phase 5 deleted, so pytest was handed ids that no longer exist. Planted
+    by hand, the kept tests kill all 10;
+  - 1 was the in-process HTTP limit from phase 6; planted by hand, 13 kept
+    tests catch it;
+  - 2 are caught again by a fold;
+  - 3 put two tests back. `AgentStore.get_by_api_key_id` (two mutants) has no caller in
+    the product, so the dropped test was its only coverage (gate 4); and a
+    mock test pins the flush in `merge_connection_config`, which no real
+    test can see because the commit flushes anyway. It stays rather than
+    being argued away.
+- **Time.** The route cache from phase 6 moved to `core/tests/route_cache.py`
+  and now also serves the management harness and `test_e2e_surface.py`
+  (about 55 seconds to 9 alone). Four files that parsed the whole package
+  in every test now parse it once. A decision-client stub server no longer
+  holds its teardown for its full 2-second delay, and the template-update
+  tests work out the shipped template's revision once per module. Two
+  ideas were left: a shorter settle wait in `session_activity` would weaken
+  its "nothing else happened" checks, and an earlier watch patch in
+  `management/test_controllers_across_processes.py` makes a race that is
+  already there show more often.
+- **What it bought.** About 1,000 fewer lines. On the same suites, run the
+  same way before and after (gateway included, since it shares the
+  harnesses), summed test time went from 2,575 to 2,269 seconds and wall
+  time from 334 to 250.
+- **Leftover containers.** The runs set `TESTCONTAINERS_RYUK_DISABLED`, so a
+  run killed part way leaves its Postgres containers behind. After two days
+  of parity runs about 30 had piled up and Docker stopped answering for an
+  hour. Remove stale ones between long runs.
+
 ## Steps for each area
 
 1. Run the inventory for the area and group its tests by claim.
@@ -537,3 +594,4 @@ measured when a phase starts.
 | bridges/agent | 38,783 | 37,881 | 151 | about 145 (dropped tests and two waits) | not measured | parity: 1 of the 923 mutants the dropped tests killed was missed, caught again by a fold; 4 tests that could not fail fixed |
 | gateway | 80,143 | 79,339 | 1,777 | about 1,558 (measured; the route cache and cheap bcrypt) | not measured | parity: 18 of the 2,021 mutants the dropped tests killed were missed; 8 caught again by folds, 9 caught by kept tests the tool does not credit, 1 flaky; 1 weak test fixed |
 | connections | 15,230 | 14,877 | 89 | about 86 (89 less the dropped tests) | not measured | parity: 0 failures over the 1,095 mutants the dropped tests killed |
+| phase 8 areas (db, management, telemetry and the rest) | 101,247 | about 100,240 | about 808 | measured on the same suites: 2,575 to 2,269 summed, with gateway | not measured | parity: 16 of the 1,555 mutants the dropped tests killed were missed; 11 caught by kept tests when planted, 2 by a fold, 3 put 2 tests back |
