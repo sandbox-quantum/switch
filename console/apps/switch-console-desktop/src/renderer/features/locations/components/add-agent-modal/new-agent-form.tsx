@@ -18,6 +18,7 @@ import { observer } from 'mobx-react-lite';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { isMachineAsleep } from '@renderer/features/cloud-agents/cloud-machine-state';
 import { useCloudMachines } from '@renderer/features/cloud-agents/use-cloud-agents';
+import { useEverySecond } from '@renderer/features/cloud-agents/use-every-second';
 import { agentsStore } from '@renderer/features/locations/stores/agents-store';
 import { getLocationManagerStore } from '@renderer/features/locations/stores/location-selectors';
 import {
@@ -45,6 +46,7 @@ import { useWorkspaceAgents } from '@renderer/lib/stores/use-workspace-agents';
 import { ConfirmButton } from '@renderer/lib/ui/confirm-button';
 import { ModalLayout } from '@renderer/lib/ui/modal-layout';
 import { log } from '@renderer/utils/logger';
+import { cn } from '@renderer/utils/utils';
 import type { AgentProviderConfig } from '@shared/core/agents/agent-provider-config';
 import {
   describeRemoteDirRefusal,
@@ -56,7 +58,13 @@ import { AgentAdvancedConfig } from './agent-advanced-config';
 import { isAgentNameTaken } from './agent-name-taken';
 import { AgentTypePicker } from './agent-type-picker';
 import { cloudBoxesFull } from './cloud-boxes-full';
-import { cloudFailureLine, cloudWaitLine, ensurePollDelay, offlineCloudLine } from './cloud-wait';
+import {
+  cloudBoxWait,
+  cloudFailureLine,
+  cloudWaitLine,
+  ensurePollDelay,
+  offlineCloudLine,
+} from './cloud-wait';
 import { AgentIdentityFields, AgentSettingsSection } from './configure-agent-panel';
 import { LaunchProfileConfig } from './launch-profile-config';
 import { LocalDirectorySelector } from './local-directory-selector';
@@ -488,6 +496,11 @@ export const NewAgentForm = observer(function NewAgentForm({
               error: machineQuery.error,
               machine,
             }) ?? (managedRun ? `${runLocationLabel} is not a machine on this server yet.` : null));
+  const boxWait =
+    isCloudRun && !cloudFull && !cloudFailure && cloudMachineQuery.data
+      ? cloudBoxWait(cloudMachineQuery.data, Date.now())
+      : null;
+  useEverySecond(boxWait !== null);
   const { value: defaultAgent } = useAppSettingsKey('defaultAgent');
   const machineProviderReady =
     !isMachineRun ||
@@ -965,10 +978,23 @@ export const NewAgentForm = observer(function NewAgentForm({
             {cloudFailure}
           </p>
         )}
-        {isCloudRun && machineReason && !cloudFull && !cloudFailure && (
-          <RunLocationLine icon="cloud" status>
-            {machineReason}
+        {boxWait ? (
+          <RunLocationLine icon="cloud" status={false}>
+            {boxWait.line}
+            <br />
+            <span role="status" className={cn(boxWait.attention && 'text-foreground-warning')}>
+              {boxWait.helper}
+            </span>
           </RunLocationLine>
+        ) : (
+          isCloudRun &&
+          machineReason &&
+          !cloudFull &&
+          !cloudFailure && (
+            <RunLocationLine icon="cloud" status>
+              {machineReason}
+            </RunLocationLine>
+          )
         )}
 
         {canConfigureAgent && !!pickState.providerId && managedRun && pickState.serverId && (

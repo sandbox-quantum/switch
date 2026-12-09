@@ -107,16 +107,24 @@ export class FirstSeenStarts {
 
 export const firstSeenStarts = new FirstSeenStarts();
 
+/** Switch Cloud's start target: a box is ready within this long of the click. */
+export const START_TARGET_MS = 20_000;
+
+/** What a box start usually takes, well inside the start target. */
+export const USUAL_START_SECONDS = 15;
+
 /**
- * What the card says under a box getting ready: still within the usual time,
- * waiting for room in Switch Cloud (nothing to retry), or slow. A slow start
- * can be started over (`retry`) only where the server says the box is starting
- * (`start`), which is where it takes that retry; elsewhere the card just says so.
+ * What the card says under a box getting ready: still within the start target,
+ * past it (`longer`), waiting for room in Switch Cloud (nothing to retry), or
+ * slow. A slow start can be started over (`retry`) only where the server says
+ * the box is starting (`start`), which is where it takes that retry; elsewhere
+ * the card just says so.
  */
 export type GettingReadyNotice =
-  | { kind: 'starting' }
+  | { kind: 'starting'; elapsedMs: number }
+  | { kind: 'longer'; elapsedMs: number }
   | { kind: 'waiting_for_room' }
-  | { kind: 'slow'; retry: boolean };
+  | { kind: 'slow'; retry: boolean; elapsedMs: number };
 
 /** The notice for a box getting ready, or null when it is not getting ready. */
 export function gettingReadyNotice(
@@ -132,8 +140,33 @@ export function gettingReadyNotice(
     machine.start?.kind === 'first' && machine.start.from_pool === false
       ? FRESH_BOX_SLOW_MS
       : GETTING_READY_SLOW_MS;
-  if (now - began < slowAfter) return { kind: 'starting' };
-  return { kind: 'slow', retry: Boolean(machine.start) };
+  const elapsedMs = Math.max(0, now - began);
+  if (elapsedMs < START_TARGET_MS) return { kind: 'starting', elapsedMs };
+  if (elapsedMs < slowAfter) return { kind: 'longer', elapsedMs };
+  return { kind: 'slow', retry: Boolean(machine.start), elapsedMs };
+}
+
+/** A wait as the person reads it: "12s" under a minute, then "1m 05s". */
+export function formatElapsed(ms: number): string {
+  const seconds = Math.max(0, Math.floor(ms / 1000));
+  if (seconds < 60) return `${seconds}s`;
+  return `${Math.floor(seconds / 60)}m ${String(seconds % 60).padStart(2, '0')}s`;
+}
+
+export type BoxWait = { line: string; helper: string; attention: boolean };
+
+/** The wait as the machine card and the new agent form show it; null while waiting for room. */
+export function boxWait(notice: GettingReadyNotice): BoxWait | null {
+  if (notice.kind === 'waiting_for_room') return null;
+  const line = `${GETTING_READY_LABEL} · ${formatElapsed(notice.elapsedMs)}`;
+  if (notice.kind === 'starting')
+    return { line, helper: `Usually about ${USUAL_START_SECONDS} seconds.`, attention: false };
+  if (notice.kind === 'longer') return { line, helper: 'Just a bit longer…', attention: true };
+  return {
+    line,
+    helper: 'Still getting ready. This is taking longer than usual.',
+    attention: true,
+  };
 }
 
 /** A server administrator holds the machine stopped; only they can release it. */
