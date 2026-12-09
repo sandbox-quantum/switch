@@ -289,55 +289,60 @@ describe('runController in box mode', () => {
     expect(await running).toBe('stopped');
   });
 
-  it('holds a login given while a turn runs, then restarts once, unasked, within a status poll of the turn ending', async () => {
+  it('holds a login changed while a turn runs, then restarts once, unasked, within a status poll of the turn ending', async () => {
     runtime.readiness = { status: 'unauthenticated', message: 'Not signed in.', models: [] };
     core.setAssignment({ revision: 1, agents: [agent(1)] });
     running = runController(deps(), stop.signal);
     await waitFor(() => runtime.launches('agent-1').length === 1, 'the first start');
     await waitFor(() => core.publicKey !== null, 'the machine registering its key');
+    const give = async (revision: number, credential: string) => {
+      core.sealedLogins.set('claude', {
+        revision,
+        sealed: sealProviderLogin({
+          publicKey: core.publicKey!,
+          controllerId: core.controllerId,
+          provider: 'claude',
+          login: { kind: 'setup-token', credential },
+        }),
+      });
+      const id = `op-give-${revision}`;
+      core.addOperation({
+        id,
+        kind: 'provider.login',
+        agent_id: null,
+        params: { provider: 'claude', method: 'sealed', revision },
+        created_at: '2026-01-01T00:00:00Z',
+      });
+      core.push('operation.pending', { operation_id: id, kind: 'provider.login', agent_id: null });
+      await waitFor(() => core.results.has(id), `login ${revision} taken up`);
+    };
+
+    // A first login, where the agent had none: no turn can be using one, so
+    // the host restarts onto it at once.
+    await give(1, 'sk-ant-oat-first');
+    await waitFor(() => runtime.launches('agent-1').length === 2, 'the start on the first login');
     const health = runtime.observation('agent-1').health!;
     health.placements = { 'session-1': 'room-a' };
     health.busy = ['session-1'];
 
-    core.sealedLogins.set('claude', {
-      revision: 1,
-      sealed: sealProviderLogin({
-        publicKey: core.publicKey!,
-        controllerId: core.controllerId,
-        provider: 'claude',
-        login: { kind: 'setup-token', credential: 'sk-ant-oat-given' },
-      }),
-    });
-    core.addOperation({
-      id: 'op-give',
-      kind: 'provider.login',
-      agent_id: null,
-      params: { provider: 'claude', method: 'sealed', revision: 1 },
-      created_at: '2026-01-01T00:00:00Z',
-    });
-    core.push('operation.pending', {
-      operation_id: 'op-give',
-      kind: 'provider.login',
-      agent_id: null,
-    });
-    await waitFor(() => core.results.has('op-give'), 'the login taken up');
+    await give(2, 'sk-ant-oat-second');
     // Several status polls pass with the turn still running: no restart.
     await new Promise((resolve) => setTimeout(resolve, 200));
-    expect(runtime.launches('agent-1')).toHaveLength(1);
+    expect(runtime.launches('agent-1')).toHaveLength(2);
 
     // The turn ends. Nothing reported changes; the status poll brings it round.
     health.busy = [];
     // Status polls run every 20 ms here and the periodic report is a minute
     // off, so a restart inside a second came from a poll, not a report.
-    await waitFor(() => runtime.launches('agent-1').length === 2, 'the owed restart', 1_000);
-    expect(runtime.launches('agent-1')[1]!.options).toMatchObject({
+    await waitFor(() => runtime.launches('agent-1').length === 3, 'the owed restart', 1_000);
+    expect(runtime.launches('agent-1')[2]!.options).toMatchObject({
       restart: true,
       asked: false,
       isolation: 'isolated',
     });
     // Paid once: later polls owe nothing.
     await new Promise((resolve) => setTimeout(resolve, 200));
-    expect(runtime.launches('agent-1')).toHaveLength(2);
+    expect(runtime.launches('agent-1')).toHaveLength(3);
     stop.abort();
     expect(await running).toBe('stopped');
   });
