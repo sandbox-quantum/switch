@@ -102,8 +102,8 @@ run "rendered_permissions" {
     error_message = "Workers must not expose inbound ports."
   }
   assert {
-    condition     = toset([for rule in aws_vpc_security_group_egress_rule.worker : "${rule.ip_protocol}:${rule.from_port}-${rule.to_port}"]) == toset(["tcp:80-80", "tcp:443-443"])
-    error_message = "Workers must allow only HTTP(S) egress."
+    condition     = length(aws_security_group.worker.egress) == 0 && toset([for rule in aws_vpc_security_group_egress_rule.worker : "${rule.ip_protocol}:${rule.from_port}-${rule.to_port}"]) == toset(["tcp:80-80", "tcp:443-443"])
+    error_message = "Workers must remove default egress and allow only HTTP(S) egress."
   }
   assert {
     condition     = length(aws_security_group.isolation.ingress) == 0 && length(aws_security_group.isolation.egress) == 0
