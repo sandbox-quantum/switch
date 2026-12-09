@@ -13,6 +13,7 @@ from sqlalchemy import insert
 
 from switch_core.bridges.collaboration.adapter import (
     RefusalKind,
+    RequestCard,
     RichContent,
     RichContentFailed,
     RichContentFailedAfterPost,
@@ -100,6 +101,7 @@ class RecordingPlatform:
     recovers_uncertain_posts: bool = True
     discloses_unconfirmed_posts: bool = False
     removes_answered_cards: bool = False
+    edits_messages: bool = True
     drawn: list[Drawn] = field(default_factory=list)
     marks: list[tuple[str, str, bool]] = field(default_factory=list)
     refuse_posts: bool = False
@@ -115,6 +117,9 @@ class RecordingPlatform:
     open_unfilled: set[str] = field(default_factory=set)
     held_for: float = 0.0
     found_card: str | None = None
+    # Raised by `post_request_outcome`, one per attempt, until none are left.
+    outcome_errors: list[Exception] = field(default_factory=list)
+    outcome_attempts: int = 0
     first_reply: bool = True
     _next: int = 0
 
@@ -164,6 +169,23 @@ class RecordingPlatform:
         self.drawn.append(
             Drawn("update_rich", channel_id, message_ref, thread_root_id, content)
         )
+
+    async def post_request_outcome(
+        self,
+        channel_id: str,
+        agent_name: str,
+        card: RequestCard,
+        card_ref: str,
+        thread_root_id: str | None,
+    ) -> str:
+        """Recorded with `ref` naming the card the outcome is about."""
+        self.outcome_attempts += 1
+        if self.outcome_errors:
+            raise self.outcome_errors.pop(0)
+        self.drawn.append(
+            Drawn("post_request_outcome", channel_id, card_ref, thread_root_id, card)
+        )
+        return self._ref()
 
     def classify_refusal(self, exc: BaseException) -> RefusalKind:
         if isinstance(exc, RefusedForGood):

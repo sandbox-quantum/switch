@@ -4927,6 +4927,9 @@ class ApprovalRequestPost(TenantScoped, Base):
     platform confirms the post. `removed_at` is set once an answered card has
     been taken off a platform that removes them, and `unconfirmed_notice_at`
     once the channel has been told a card's delivery could not be confirmed.
+    `outcome_posted_at` is set as a settled card's outcome is replied under it,
+    on a platform that cannot redraw the card (`edits_messages`), so the reply
+    is made once.
     """
 
     __tablename__ = "approval_request_posts"
@@ -4972,6 +4975,9 @@ class ApprovalRequestPost(TenantScoped, Base):
     unconfirmed_notice_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    outcome_posted_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
@@ -4980,12 +4986,16 @@ class ApprovalRequestPost(TenantScoped, Base):
 class TurnStatusPost(TenantScoped, Base):
     """The message a turn is drawn in on a bridge, and what hangs off it.
 
-    `reaction_message_ref` is the asking message as posted on this platform,
-    and `mark` the work marker this turn has put on it (`queued` / `working`),
-    or null. `attention_post_id` is the separate message that says the turn is
-    stuck, on a platform that uses one. `removed_at` is set once the message
-    has been taken down because the turn ended well, on a platform that marks
-    the asking message instead of keeping the status as a record.
+    `external_post_id` is that message, or null on a platform that cannot edit
+    one (`edits_messages`), where a turn has no message and the row keeps only
+    what hangs off it. `reaction_message_ref` is the asking message as posted
+    on this platform, and `mark` the work marker this turn has put on it
+    (`queued` / `working`), or null. `attention_post_id` is the separate
+    message that says the turn is stuck, on a platform that uses one, and
+    `attention_summary` what the latest one said where it cannot be redrawn,
+    so the same problem is not posted twice. `removed_at` is set once the
+    message has been taken down because the turn ended well, on a platform that
+    marks the asking message instead of keeping the status as a record.
     """
 
     __tablename__ = "turn_status_posts"
@@ -5016,11 +5026,12 @@ class TurnStatusPost(TenantScoped, Base):
     session_id: Mapped[str] = mapped_column(Text, nullable=False)
     turn_id: Mapped[str] = mapped_column(Text, nullable=False)
     external_channel_id: Mapped[str] = mapped_column(Text, nullable=False)
-    external_post_id: Mapped[str] = mapped_column(Text, nullable=False)
+    external_post_id: Mapped[str | None] = mapped_column(Text, nullable=True)
     thread_ref: Mapped[str | None] = mapped_column(Text, nullable=True)
     reaction_message_ref: Mapped[str | None] = mapped_column(Text, nullable=True)
     mark: Mapped[str | None] = mapped_column(Text, nullable=True)
     attention_post_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    attention_summary: Mapped[str | None] = mapped_column(Text, nullable=True)
     removed_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )

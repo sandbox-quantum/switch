@@ -34,6 +34,12 @@ of room for the message does not hold it back — and a platform that says a
 turn is stuck in a message of its own gets one, cleared again once it no
 longer applies. All of it sits in `turn_status_posts`.
 
+**A platform that cannot edit a sent message** (`edits_messages` False) is
+never asked to edit or remove one. A turn gets no message there, only its
+marks; each new problem gets an attention post of its own, and the row keeps
+what it said so a restart does not say it again; and a card stays as it was
+posted, with one reply under it once it is settled (`outcome_posted_at`).
+
 Failures of a key are retried on a widening interval; a platform that asks for
 a wait gets exactly that wait.
 """
@@ -745,7 +751,8 @@ class AgentSessionActivityPublisher:
                 db, self._bridge_id, agent_id, session_id, request_id, for_update=False
             )
             if (post is None and row.state != "open") or (
-                post is not None and post.removed_at is not None
+                post is not None
+                and (post.removed_at is not None or post.outcome_posted_at is not None)
             ):
                 self._open_cards.pop(key, None)
                 return
@@ -802,6 +809,15 @@ class AgentSessionActivityPublisher:
             if recovered is None:
                 return
             post = recovered
+        if not self._adapter.edits_messages:
+            # The card stays as it was posted: a settled one gets a reply
+            # saying so, and an open one is left alone.
+            if row.state != "open":
+                await self._post_outcome(
+                    row, post, target, decided_by=decided_by, responder=responder
+                )
+            self._retries.clear(key)
+            return
         if getattr(self._adapter, "removes_answered_cards", False) and decided(
             approval_request(row, decided_by)
         ):
@@ -1161,6 +1177,88 @@ class AgentSessionActivityPublisher:
                 post.handle,
             )
 
+    async def _post_outcome(
+        self,
+        row: ApprovalRequest,
+        post: ApprovalRequestPost,
+        target: _Target,
+        *,
+        decided_by: DecidedBy | None,
+        responder: str | None,
+    ) -> None:
+        """Reply under a settled card with what became of it, once, on a
+        platform that cannot redraw the card.
+
+        The row is claimed before the reply is sent, so neither a restart nor
+        a second process sends it again. A refusal lets the claim go and
+        raises, for the reply to be tried again after the usual wait; a reply
+        that went out in part keeps it, since sending it again would repeat
+        the part that is there.
+        """
+        assert post.external_post_id is not None
+        async with tenant_session(self._sessions, self._tenant_id) as db, db.begin():
+            stored = await self._card_posts.get(
+                db,
+                self._bridge_id,
+                post.agent_id,
+                post.session_id,
+                post.request_id,
+                for_update=True,
+            )
+            if stored is None or stored.outcome_posted_at is not None:
+                return
+            stored.outcome_posted_at = datetime.now(UTC)
+        card = approval_card(
+            row,
+            post,
+            decided_by=decided_by,
+            responder_external_id=responder,
+            unavailable_reason=None,
+            notify_external_id=None,
+            notify_unreachable=False,
+        )
+        try:
+            await self._adapter.post_request_outcome(
+                post.external_channel_id,
+                target.agent_name,
+                card,
+                post.external_post_id,
+                post.thread_ref,
+            )
+        except MessagePartlySent as partial:
+            logger.error(
+                "The outcome of request %s reached channel %s only in part, "
+                "under card %s: %s. It is not sent again.",
+                post.request_id,
+                post.external_channel_id,
+                post.handle,
+                partial,
+            )
+            return
+        except RichContentFailed:
+            await self._release_outcome(post)
+            raise
+        logger.info(
+            "Replied with the outcome of request %s (%s) under card %s in channel %s",
+            row.request_id,
+            row.state,
+            post.handle,
+            post.external_channel_id,
+        )
+
+    async def _release_outcome(self, post: ApprovalRequestPost) -> None:
+        async with tenant_session(self._sessions, self._tenant_id) as db, db.begin():
+            stored = await self._card_posts.get(
+                db,
+                self._bridge_id,
+                post.agent_id,
+                post.session_id,
+                post.request_id,
+                for_update=True,
+            )
+            if stored is not None:
+                stored.outcome_posted_at = None
+
     # ── Turns ─────────────────────────────────────────────────────────────────
 
     async def _publish_turn(
@@ -1275,6 +1373,11 @@ class AgentSessionActivityPublisher:
             )
             if post is not None or (view.ended and unposted.mark is None):
                 self._unposted.pop(key, None)
+        elif not self._adapter.edits_messages:
+            # No message to redraw: the marks are all the turn shows here.
+            drawn.status_state = state
+            drawn.final = view.ended
+            await self._marks(key, post, view, target, waiting_behind=bool(unended))
         elif post.removed_at is None:
             if self._finished_well(view):
                 await self._remove_status(key, post, view)
@@ -1387,10 +1490,12 @@ class AgentSessionActivityPublisher:
             session_id=view.row.session_id,
             turn_id=view.turn.turn_id,
             external_channel_id=target.channel_id,
+            external_post_id=None,
             thread_ref=target.thread_ref,
             reaction_message_ref=asked_on,
             mark=None,
             attention_post_id=None,
+            attention_summary=None,
         )
 
     async def _begin_turn(
@@ -1413,8 +1518,23 @@ class AgentSessionActivityPublisher:
         Once per turn, which is why the "agent has started" nudge belongs here.
         A refusal is logged; the next change to the turn tries again, and an
         ended turn is tried again after a wait.
+
+        On a platform that cannot edit a sent message the turn gets no message
+        at all, since it could never move on from its first state; the row is
+        stored without one, for the marks and the attention post.
         """
         await self._nudge(view, target, post, drawn)
+        if not self._adapter.edits_messages:
+            async with (
+                tenant_session(self._sessions, self._tenant_id) as db,
+                db.begin(),
+            ):
+                await self._turn_posts.create(db, post)
+                db.expunge(post)
+            self._retries.clear(key)
+            drawn.status_state = state
+            drawn.final = view.ended
+            return post
         drew = True
         try:
             ref = await self._adapter.post_rich(
@@ -1503,6 +1623,7 @@ class AgentSessionActivityPublisher:
         drawn: _TurnDrawn,
     ) -> None:
         """Rewrite the turn's message as the turn now stands, unless nothing shown moved."""
+        assert post.external_post_id is not None
         if drawn.wedged:
             return
         if drawn.status_state == state and (not view.ended or drawn.final):
@@ -1712,6 +1833,7 @@ class AgentSessionActivityPublisher:
         tried again after a wait; the status meanwhile still shows the turn
         as it last was.
         """
+        assert post.external_post_id is not None
         try:
             await self._adapter.remove_publication(
                 post.external_channel_id, post.external_post_id
@@ -1960,6 +2082,9 @@ class AgentSessionActivityPublisher:
         """
         if not self._adapter.separate_attention_slot:
             return
+        if not self._adapter.edits_messages:
+            await self._attention_posted(post, view, target, error_summary, recipient)
+            return
         if error_summary is None and post.attention_post_id is None:
             return
         if error_summary is None and self._adapter.removes_cleared_attention:
@@ -1986,21 +2111,7 @@ class AgentSessionActivityPublisher:
                     replace(content, notify_external_id=recipient),
                     post.thread_ref,
                 )
-                async with (
-                    tenant_session(self._sessions, self._tenant_id) as db,
-                    db.begin(),
-                ):
-                    stored = await self._turn_posts.get(
-                        db,
-                        self._bridge_id,
-                        post.agent_id,
-                        post.session_id,
-                        post.turn_id,
-                        for_update=True,
-                    )
-                    if stored is not None:
-                        stored.attention_post_id = ref
-                post.attention_post_id = ref
+                await self._record_attention(post, ref, None)
             else:
                 await self._adapter.update_rich(
                     post.external_channel_id,
@@ -2023,6 +2134,74 @@ class AgentSessionActivityPublisher:
             )
             return
         drawn.attention_state = state
+
+    async def _attention_posted(
+        self,
+        post: TurnStatusPost,
+        view: TurnView,
+        target: _Target,
+        error_summary: str | None,
+        recipient: str | None,
+    ) -> None:
+        """A post of its own for each new problem, on a platform where none can
+        be redrawn or taken down: nothing again for the same problem, and
+        nothing when it clears.
+
+        What the latest post said is kept on the row rather than in memory, so
+        neither a restart nor the next process to hold the bridge posts the
+        same problem twice. It is recorded once the platform has the post: a
+        crash in between repeats a notice rather than losing one.
+        """
+        if error_summary == post.attention_summary:
+            return
+        if error_summary is None:
+            await self._record_attention(post, None, None)
+            return
+        content = TurnActivity(
+            [],
+            view.turn,
+            status_only=True,
+            notify_external_id=recipient,
+            notify_unreachable=recipient is None
+            and self._adapter.notifies_only_by_mention,
+            error_summary=error_summary,
+        )
+        try:
+            ref = await self._adapter.post_rich(
+                post.external_channel_id, target.agent_name, content, post.thread_ref
+            )
+        except RichContentThrottled:
+            raise
+        except RichContentFailed as error:
+            logger.error(
+                "Could not post the attention message for turn %s in channel "
+                "%s: %s. The next change to the turn will try again.",
+                view.turn.turn_id,
+                post.external_channel_id,
+                error,
+            )
+            return
+        await self._record_attention(post, ref, error_summary)
+
+    async def _record_attention(
+        self, post: TurnStatusPost, ref: str | None, summary: str | None
+    ) -> None:
+        """Store the turn's attention post and, where it cannot be redrawn,
+        what it said; None for both once there is none."""
+        async with tenant_session(self._sessions, self._tenant_id) as db, db.begin():
+            stored = await self._turn_posts.get(
+                db,
+                self._bridge_id,
+                post.agent_id,
+                post.session_id,
+                post.turn_id,
+                for_update=True,
+            )
+            if stored is not None:
+                stored.attention_post_id = ref
+                stored.attention_summary = summary
+        post.attention_post_id = ref
+        post.attention_summary = summary
 
     async def _remove_attention(self, post: TurnStatusPost) -> None:
         """Take down an attention post nobody has to act on any more.
@@ -2047,18 +2226,7 @@ class AgentSessionActivityPublisher:
                 refusal,
             )
             return
-        async with tenant_session(self._sessions, self._tenant_id) as db, db.begin():
-            stored = await self._turn_posts.get(
-                db,
-                self._bridge_id,
-                post.agent_id,
-                post.session_id,
-                post.turn_id,
-                for_update=True,
-            )
-            if stored is not None:
-                stored.attention_post_id = None
-        post.attention_post_id = None
+        await self._record_attention(post, None, None)
 
     # ── Read back for a control pressed on a turn's message ───────────────────
 
