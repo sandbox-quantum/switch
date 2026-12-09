@@ -402,9 +402,8 @@ that machine's key in the browser or in Console, and Switch only passes it on.
 #### A model provider's key (`model-key`)
 
 For a CLI that signs in to a model provider rather than to an account of its
-own (Goose, and the bring-your-own-key paths of Pi, Qwen Code, Junie and
-DeepSeek Harness). The
-login is JSON, sealed like any other:
+own (Goose, and the bring-your-own-key paths of Pi, Qwen Code, Junie, Cline
+and DeepSeek Harness). The login is JSON, sealed like any other:
 
 ```json
 {"v": 1, "provider": "anthropic", "key": "…", "model": "…", "baseUrl": "…", "region": "…"}
@@ -433,6 +432,12 @@ environment, gets the route in a variable of Switch's own, which its `launch`
 Switch writing the person's files: DeepSeek Harness's `SWITCH_DSH_LOGIN_ROUTE`
 becomes a `--patch` file (`agent-providers/src/deepseek-harness/login-route.ts`).
 Add that variable to the runtime's `inheritEnv` and to `GIVEN_LOGIN_VARIABLES`.
+Where a CLI reads the provider
+and the key from variables of its own instead, set those over whatever the
+machine has, as `CLINE_SUPPORT` does (`CLINE_PROVIDER`, `CLINE_MODEL` and
+`CLINE_API_KEY`). A CLI that may quietly run on another model than the one
+the login names (Cline does, for a model it does not list) should say so from
+its `verifySignIn`.
 
 The web form and Console's form then offer the kinds. A device row whose
 provider is installed and signed out shows "Give login". Once the machine

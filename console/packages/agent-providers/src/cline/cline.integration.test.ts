@@ -7,9 +7,10 @@ import { clineAcp, createClineAdapter } from './cline-adapter';
  * Passed through from the shell, since the harness hands the CLI a minimal
  * environment: what a host passes Cline, and Groq's key. Cline signs in with
  * the sign-in it saved or with `CLINE_API_KEY`; with that set,
- * `CLINE_PROVIDER` and `CLINE_MODEL` pick another provider, which reads its
- * own key (`GROQ_API_KEY`, say) or cloud credentials (AWS's for Bedrock). On
- * Windows, Node also needs the system variables to run at all.
+ * `CLINE_PROVIDER` and `CLINE_MODEL` pick another provider, which takes that
+ * key as its own, as a `model-key` login gives it (a Bedrock API key with
+ * `AWS_REGION`, say). On Windows, Node also needs the system variables to run
+ * at all.
  */
 const KEYS = [
   ...AGENT_ENV_VARS,

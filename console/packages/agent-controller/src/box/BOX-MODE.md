@@ -54,6 +54,9 @@ Each item below is gated on box mode, with a test for box on and one showing box
   which the Switch extension its sessions load registers as that provider's base URL, as Pi reads no endpoint from its
   environment), so the key never reaches the agents. Pi's other model providers (Google, OpenRouter, Bedrock) are not
   offered on a box.
+- Cline takes a model key on a person's own computer but not on a box: Cline 3.0.76 ignores `ANTHROPIC_BASE_URL` and
+  `OPENAI_BASE_URL` and reads an endpoint only from its own saved settings, and only for OpenAI, so the gateway can't
+  front its key.
 - Copilot, Droid, Cline and Junie sign in on a box only with the person's own API key, given like any pasted login
   (`box.login` of `kept`, with `box.loginKinds`): never a subscription, a shared login or a sign-in file. The gateway
   doesn't speak their APIs, so the key goes in their agents' environment (`keptLoginEnvironment` in
