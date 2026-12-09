@@ -146,6 +146,7 @@ const API_KEY_LABELS: Record<string, string> = {
   junie: 'Junie API key',
   copilot: 'GitHub token',
   cline: 'Cline API key',
+  kiro: 'Kiro API key',
 };
 
 /** Where a provider's own API key comes from, where a person would not guess. */
@@ -158,6 +159,7 @@ const API_KEY_HINTS: Record<string, string> = {
   copilot:
     'Paste a fine-grained GitHub personal access token with the Copilot Requests permission, made at github.com/settings/personal-access-tokens. Copilot then uses your own Copilot plan.',
   cline: 'Paste a Cline API key, made in your Cline account at app.cline.bot.',
+  kiro: 'Paste a Kiro API key (ksk_…), made at app.kiro.dev. Only paid Kiro plans (Pro, Pro+, Pro Max and Power) have API keys. A Kiro login already stored on the machine is used instead of the key: run kiro-cli logout there first.',
 };
 
 /** What a provider's model provider key form says above its fields, where it needs saying. */
@@ -193,6 +195,20 @@ export function providerLoginKinds(
 }
 
 /**
+ * What a Switch Cloud card says, in place of "Coming soon", of a provider no
+ * box runs and none is planned to for now: Kiro, which stays on people's own
+ * computers.
+ */
+const OFF_CLOUD: Record<string, string> = {
+  kiro: 'Runs on your own computer',
+};
+
+/** The Switch Cloud card's words for a provider kept off Switch Cloud (`OFF_CLOUD`); else null. */
+export function offCloudTag(provider: ProviderSupport): string | null {
+  return provider.cloud === null ? (OFF_CLOUD[provider.id] ?? null) : null;
+}
+
+/**
  * Whether a Switch Cloud device keeps the provider's browser sign-in itself
  * (Cursor's and Antigravity's, in its agents' home) rather than being given it
  * through Switch: removing it signs the provider out on the device. A key a
@@ -215,6 +231,7 @@ const BROWSER_HINTS: Record<string, string> = {
     'Sign in with your Cursor account on a page that opens in a new tab; the machine notices by itself. The sign-in stays on the machine, where its agents use it.',
   antigravity:
     'Sign in with your Google account on a page that opens in a new tab, then paste back the code the page shows. The sign-in stays on the machine, where its agents use it.',
+  kiro: 'Sign in with your AWS Builder ID on a page that opens in a new tab, and type in the code shown here. The sign-in stays on the machine, where its agents use it. A Kiro account made with Google, GitHub or IAM Identity Center signs in on the machine itself, or with a Kiro API key.',
 };
 
 /** What to paste back into a browser sign-in waiting for the code its page shows. */

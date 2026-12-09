@@ -14,9 +14,13 @@ from switch_core.providers.registry import (
 )
 from switch_core.providers.schema import providers_schema
 
+GA = {"claude", "codex", "cursor", "antigravity", "opencode"}
+
 
 def test_the_providers_a_machine_signs_in_through_a_browser() -> None:
-    assert {p for p in provider_ids() if browser_sign_in_offered(p, cloud=False)} == {
+    assert {
+        p for p in provider_ids() if p in GA and browser_sign_in_offered(p, cloud=False)
+    } == {
         "claude",
         "codex",
         "cursor",

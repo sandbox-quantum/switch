@@ -50,6 +50,20 @@ describe('machineProvider', () => {
     });
   });
 
+  it('keeps what the machine warns of a ready provider, still ready', () => {
+    const warning =
+      'Signed in to Kiro CLI with the login stored on this device, which Kiro uses instead of the KIRO_API_KEY it was given. Run kiro-cli logout on this device to use the key.';
+    expect(
+      machineProvider({
+        provider: 'kiro',
+        installed: true,
+        auth: 'ok',
+        problem: warning,
+        loginHelps: true,
+      })
+    ).toEqual({ provider: 'kiro', ready: true, problem: null, detail: warning, loginHelps: true });
+  });
+
   it('says why a provider is not ready', () => {
     const problem = (installed: boolean, auth: 'ok' | 'expired' | 'missing' | 'unknown') =>
       machineProvider({ provider: 'codex', installed, auth, problem: null, loginHelps: true });

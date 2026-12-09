@@ -36,7 +36,8 @@ export function machineProvider(report: ControllerProviderReport): MachineProvid
     provider: report.provider,
     ready: problem === null,
     problem,
-    detail: problem === null ? null : report.problem,
+    // A ready provider's is a warning about the login it uses (Kiro's stored login over its key).
+    detail: report.problem,
     loginHelps: report.loginHelps,
   };
 }

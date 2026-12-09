@@ -15,7 +15,7 @@
  * |---|---|---|
  * | Pi | 1.8.0 | `pi --list-models` (PI_OFFLINE=1), `pi auth check --provider <p> --json --no-refresh` |
  * | Copilot CLI | 1.0.124 | `copilot -p … --output-format json …` (as `verifyCopilotSignIn`) |
- * | Kiro CLI | 3.10.0 | `kiro-cli whoami --format json` |
+ * | Kiro CLI | 3.10.0 | `kiro-cli whoami [--format json]`; `kiro-cli chat --list-models --format json` with a key |
  * | Factory Droid | 1.30.0 | `droid doctor --checks auth --json`, and `--checks connectivity,auth` |
  * | Goose | 1.62.0 | `goose info -v`; `goose run --no-session --no-profile --max-turns 1 --output-format json -t …` |
  * | Qwen Code | 0.29.7 | ACP `initialize` then `session/new` |
@@ -37,7 +37,7 @@ import { parseDshTestReply } from './deepseek-harness/deepseek-harness-acp';
 import { parseDroidDoctor } from './droid/droid-adapter';
 import { gooseKeyReadiness, parseGooseInfo, parseGooseRunReply } from './goose/sign-in';
 import { junieReadiness, junieSessionReport, parseJunieTaskReply } from './junie/junie-adapter';
-import { parseKiroWhoami } from './kiro/kiro-acp';
+import { kiroKeyTestReadiness, parseKiroWhoami } from './kiro/kiro-acp';
 import { parseVibeAuthStatus } from './mistral-vibe/mistral-vibe-acp';
 import { parsePiAuthCheck, parsePiModelList, piAuthReadiness } from './pi/sign-in';
 import { parseQwenSessionNew } from './qwen/qwen-acp';
@@ -134,8 +134,31 @@ describe('Kiro CLI 3.10.0', () => {
     );
     expect(parseKiroWhoami(fixture('kiro/3.10.0/whoami-api-key.stdout'))).toMatchObject({
       status: 'authenticated',
-      message: 'Signs in with the Kiro API key it was given.',
+      message: 'Signs in with the Kiro API key it was given; Recheck tries it with Kiro.',
     });
+    expect(parseKiroWhoami(fixture('kiro/3.10.0/whoami-text-signed-out.stdout'))?.status).toBe(
+      'unauthenticated'
+    );
+    expect(parseKiroWhoami(fixture('kiro/3.10.0/whoami-text-api-key.stdout'))?.status).toBe(
+      'authenticated'
+    );
+  });
+
+  it('reads a key Kiro turns down, and one it could not send, from listing the models', () => {
+    expect(
+      kiroKeyTestReadiness({
+        ok: false,
+        stdout: '',
+        stderr: fixture('kiro/3.10.0/list-models-bad-key.stderr'),
+      })
+    ).toMatchObject({ status: 'unauthenticated' });
+    expect(
+      kiroKeyTestReadiness({
+        ok: false,
+        stdout: '',
+        stderr: fixture('kiro/3.10.0/list-models-offline.stderr'),
+      })
+    ).toMatchObject({ status: 'unknown' });
   });
 });
 

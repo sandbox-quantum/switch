@@ -20,6 +20,12 @@ export const providerReadinessSchema = z.object({
    * the provider's usual login command (an older runtime of the provider).
    */
   loginCommand: z.string().optional(),
+  /**
+   * Said of a login that works but is not the one the person may expect:
+   * Kiro signs in with the login stored on the machine and ignores the
+   * KIRO_API_KEY it was given. Shown beside "signed in", never instead of it.
+   */
+  warning: z.string().optional(),
 });
 export type ProviderReadiness = z.infer<typeof providerReadinessSchema>;
 

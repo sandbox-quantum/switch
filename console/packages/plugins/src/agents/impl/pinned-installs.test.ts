@@ -7,7 +7,12 @@ import { DROID_VERSION } from './droid';
 import { GOOSE_VERSION } from './goose';
 import { HERMES_COMMIT } from './hermes';
 import { JUNIE_BUILD, junieLatestVersion } from './junie';
-import { KIRO_VERSION, kiroManifestVersion } from './kiro';
+import {
+  KIRO_INSTALL_COMMAND,
+  KIRO_UPDATE_COMMAND,
+  KIRO_VERSION,
+  kiroManifestVersion,
+} from './kiro';
 import { MISTRAL_VIBE_VERSION } from './mistral-vibe';
 import { PI_VERSION } from './pi';
 import { QWEN_VERSION } from './qwen';
@@ -89,6 +94,15 @@ describe.each(Object.entries(PINS))('%s install', (id, { pin, platforms }) => {
     // Kiro and Junie read their vendor's own feed.
     const hasResolver = plugin?.behavior.hostDependency?.resolveLatestVersion !== undefined;
     expect(hasSource || hasResolver).toBe(true);
+  });
+});
+
+describe('Kiro install', () => {
+  it('turns off its background updates once installed from Switch, which Update leaves off', () => {
+    expect(KIRO_INSTALL_COMMAND).toMatch(
+      / --force && "\$HOME\/\.local\/bin\/kiro-cli" settings app\.disableAutoupdates true$/
+    );
+    expect(KIRO_UPDATE_COMMAND).not.toContain('disableAutoupdates');
   });
 });
 

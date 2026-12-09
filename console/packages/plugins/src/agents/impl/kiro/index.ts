@@ -7,9 +7,17 @@ import { icon } from './icon';
  * not have. Update runs the script without a version, which installs the
  * latest. Kiro's Windows installer takes no version, so Windows installs the
  * latest.
+ *
+ * On macOS and Linux nothing but Kiro's own `app.disableAutoupdates` setting
+ * stops its background updates (`KIRO_NO_AUTO_UPDATE` is read on Windows), so
+ * an install from Switch, which is of the version Switch tested, turns that
+ * setting on, in the person's own Kiro settings. A Kiro installed some other
+ * way keeps its settings; `kiro-cli settings --delete app.disableAutoupdates`
+ * gives the updates back. Both installers put `kiro-cli` in `~/.local/bin`.
  */
 export const KIRO_VERSION = '3.10.0';
-export const KIRO_INSTALL_COMMAND = `curl -fsSL https://cli.kiro.dev/install | bash -s -- --version ${KIRO_VERSION} --force`;
+const KIRO_AUTOUPDATES_OFF = '"$HOME/.local/bin/kiro-cli" settings app.disableAutoupdates true';
+export const KIRO_INSTALL_COMMAND = `curl -fsSL https://cli.kiro.dev/install | bash -s -- --version ${KIRO_VERSION} --force && ${KIRO_AUTOUPDATES_OFF}`;
 export const KIRO_UPDATE_COMMAND = 'curl -fsSL https://cli.kiro.dev/install | bash -s -- --force';
 /** The latest release Kiro's own installer and updater read. */
 export const KIRO_MANIFEST_URL = 'https://prod.download.cli.kiro.dev/stable/latest/manifest.json';

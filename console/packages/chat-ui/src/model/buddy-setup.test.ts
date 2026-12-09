@@ -87,6 +87,24 @@ describe('the providers to pick for switch-buddy on a cloud box', () => {
     );
   });
 
+  it('says Kiro, kept off Switch Cloud, runs on your own computer, before and after the box reports', () => {
+    const kiro = (settled: boolean, started: boolean) =>
+      providerChoices({
+        options: machineProviderOptions([{ id: 'kiro', name: 'Kiro' }], [], settled),
+        deviceName: 'Switch Cloud',
+        cloud: true,
+        started,
+        logins: () => ({ kinds: [], browserNote: null }),
+        support: registeredSupport,
+      });
+    for (const [settled, started] of [
+      [false, false],
+      [false, true],
+      [true, true],
+    ] as const)
+      expect(tags(kiro(settled, started))).toEqual(['kiro: Runs on your own computer (disabled)']);
+  });
+
   it('cannot pick one with no login to give from here', () => {
     expect(tags(choices([], { settled: false, started: false, logins: [] }))[0]).toBe(
       'claude: Sign in to it on Switch Cloud itself (disabled)'
@@ -111,8 +129,9 @@ describe('what buddy says', () => {
     expect(account('opencode', 'OpenCode')).toBe('ChatGPT');
     expect(account('cursor', 'Cursor')).toBe('Cursor');
     expect(account('antigravity', 'Antigravity')).toBe('Google');
+    expect(account('kiro', 'Kiro CLI')).toBe('AWS Builder ID');
     // One with no browser sign-in of its own is named as itself.
-    expect(account('kiro', 'Kiro CLI')).toBe('Kiro CLI');
+    expect(account('hermes', 'Hermes Agent')).toBe('Hermes Agent');
   });
 
   it('sets itself up out loud: the sign-in it needs, the wait, a long one, and done', () => {

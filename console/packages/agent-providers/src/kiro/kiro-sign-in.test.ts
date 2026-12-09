@@ -5,10 +5,13 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { checkAcpSignIn } from '../acp/acp-adapter';
 import { writeNodeCli } from '../testing/node-cli';
 import {
+  KIRO_KEY_UNUSED,
   KIRO_SIGN_IN,
   kiroAcp,
   kiroHandshakeReadiness,
+  kiroKeyTestReadiness,
   kiroPermissionKind,
+  kiroWhoamiReadiness,
   parseKiroWhoami,
 } from './kiro-acp';
 
@@ -48,10 +51,11 @@ const ENGINE_INITIALIZE = {
 };
 
 /**
- * A stand-in `kiro-cli`: `whoami` answers as `FAKE_KIRO` says, and `acp`
- * answers `initialize` signed out unless it was given a key. Every invocation
- * and every request it receives is logged, so a test can show the check never
- * started a sign-in.
+ * A stand-in `kiro-cli`: `whoami` answers as `FAKE_KIRO` says, a stored login
+ * winning over a KIRO_API_KEY as Kiro's does, `chat --list-models` takes the
+ * key `good-key` only, and `acp` answers `initialize` signed out unless it
+ * was given a key. Every invocation and every request it receives is logged,
+ * so a test can show the check never started a sign-in.
  */
 const FAKE_KIRO = `
 const { appendFileSync } = require('node:fs');
@@ -61,9 +65,17 @@ log('argv ' + args.join(' '));
 const state = process.env.FAKE_KIRO;
 if (args[0] === 'whoami') {
   if (state === 'old') { process.stderr.write("error: unexpected argument '--format' found\\n"); process.exit(2); }
+  if (state === 'signed-in') {
+    if (process.env.KIRO_API_KEY) process.stderr.write('KIRO_API_KEY is set but your stored login takes precedence, so the API key is not used.\\n');
+    process.stdout.write(JSON.stringify({ accountType: 'BuilderId', email: 'user@example.com' })); process.exit(0);
+  }
   if (process.env.KIRO_API_KEY) { process.stdout.write(JSON.stringify({ accountType: 'ApiKey', email: null })); process.exit(0); }
-  if (state === 'signed-in') { process.stdout.write(JSON.stringify({ accountType: 'BuilderId', email: 'user@example.com' })); process.exit(0); }
   process.stdout.write(JSON.stringify({ account: null })); process.exit(1);
+}
+if (args[0] === 'chat' && args.includes('--list-models')) {
+  const key = process.env.KIRO_API_KEY;
+  if (key === 'good-key') { process.stdout.write(JSON.stringify({ models: [{ model_id: 'auto' }] })); process.exit(0); }
+  process.stderr.write(key === 'offline-key' ? 'error: dispatch failure\\n' : 'error: service error\\n'); process.exit(1);
 }
 if (args[0] === 'acp') {
   const signedIn = state === 'signed-in' || Boolean(process.env.KIRO_API_KEY);
@@ -141,15 +153,73 @@ describe('the Kiro sign-in check', () => {
     const { result, log } = await check('signed-out', { KIRO_API_KEY: 'synthetic-key' });
     expect(result).toEqual({
       status: 'authenticated',
-      message: 'Signs in with the Kiro API key it was given.',
+      message: 'Signs in with the Kiro API key it was given; Recheck tries it with Kiro.',
       models: [],
     });
     expect(log).toEqual(['argv whoami --format json']);
   });
 
+  it('warns that a stored login is used instead of a KIRO_API_KEY, still signed in', async () => {
+    const { result, log } = await check('signed-in', { KIRO_API_KEY: 'synthetic-key' });
+    expect(result).toEqual({
+      status: 'authenticated',
+      message: KIRO_KEY_UNUSED,
+      warning: KIRO_KEY_UNUSED,
+      models: [],
+    });
+    expect(result.message).toContain('kiro-cli logout');
+    expect(log).toEqual(['argv whoami --format json']);
+  });
+
+  async function verify(state: string, extraEnv: Record<string, string> = {}) {
+    logPath = join(dir, `log-${++run}.txt`);
+    const result = await kiroAcp.verifySignIn!({
+      binaryPath,
+      cwd: dir,
+      env: {
+        ...(process.env.PATH ? { PATH: process.env.PATH } : {}),
+        ...(process.env.SYSTEMROOT ? { SYSTEMROOT: process.env.SYSTEMROOT } : {}),
+        FAKE_KIRO: state,
+        FAKE_KIRO_LOG: logPath,
+        ...extraEnv,
+      },
+    });
+    let log: string[] = [];
+    try {
+      log = (await readFile(logPath, 'utf8')).trim().split('\n');
+    } catch {
+      // It ran nothing.
+    }
+    return { result, log };
+  }
+
+  it('tries a KIRO_API_KEY by listing the models, which costs no credits', async () => {
+    const good = await verify('signed-out', { KIRO_API_KEY: 'good-key' });
+    expect(good.result?.status).toBe('authenticated');
+    expect(good.log).toEqual([
+      'argv whoami --format json',
+      'argv chat --list-models --format json',
+    ]);
+    const bad = await verify('signed-out', { KIRO_API_KEY: 'bad-key' });
+    expect(bad.result?.status).toBe('unauthenticated');
+    expect(bad.result?.message).toContain('service error');
+    const offline = await verify('signed-out', { KIRO_API_KEY: 'offline-key' });
+    expect(offline.result?.status).toBe('unknown');
+    expect(offline.result?.message).toContain('dispatch failure');
+  });
+
+  it('tries nothing without a key, or when a stored login is used instead of it', async () => {
+    expect((await verify('signed-in')).result).toBeNull();
+    const stored = await verify('signed-in', { KIRO_API_KEY: 'good-key' });
+    expect(stored.result).toBeNull();
+    expect(stored.log).toEqual(['argv whoami --format json']);
+  });
+
   it('asks the agent, never sending authenticate, when whoami cannot answer for a key', async () => {
     const { result, log } = await check('old', { KIRO_API_KEY: 'synthetic-key' });
-    expect(result.message).toBe('Signs in with the Kiro API key it was given.');
+    expect(result.message).toBe(
+      'Signs in with the Kiro API key it was given; Recheck tries it with Kiro.'
+    );
     expect(log).toEqual(['argv whoami --format json', 'argv acp', 'request initialize']);
   });
 
@@ -170,14 +240,53 @@ describe('reading Kiro', () => {
       models: [],
     });
     expect(parseKiroWhoami('{"accountType":"ApiKey","email":null}')?.message).toBe(
-      'Signs in with the Kiro API key it was given.'
+      'Signs in with the Kiro API key it was given; Recheck tries it with Kiro.'
     );
     expect(parseKiroWhoami('{"account":{"id":"x"}}')?.status).toBe('authenticated');
+    // An Identity Center login prints its profile after the JSON.
+    expect(
+      parseKiroWhoami('{"accountType":"IamIdentityCenter","email":null}\nProfile:\nexample\n')
+        ?.status
+    ).toBe('authenticated');
   });
 
   it('reads whoami text output', () => {
     expect(parseKiroWhoami('Not logged in')?.status).toBe('unauthenticated');
     expect(parseKiroWhoami('Logged in with Builder ID')?.status).toBe('authenticated');
+    expect(parseKiroWhoami('Authenticated with API key')?.message).toContain('Kiro API key');
+  });
+
+  it('says a KIRO_API_KEY is unused only while a stored login is what whoami names', () => {
+    const key = { KIRO_API_KEY: 'k' };
+    const stored = { stdout: '{"accountType":"BuilderId","email":null}', stderr: '' };
+    const keyed = { stdout: '{"accountType":"ApiKey","email":null}', stderr: '' };
+    expect(kiroWhoamiReadiness(stored, key)?.warning).toBe(KIRO_KEY_UNUSED);
+    expect(kiroWhoamiReadiness(stored, {})?.warning).toBeUndefined();
+    expect(kiroWhoamiReadiness(keyed, key)?.warning).toBeUndefined();
+    expect(
+      kiroWhoamiReadiness(
+        { stdout: 'Logged in with Builder ID', stderr: 'your stored login takes precedence' },
+        key
+      )?.warning
+    ).toBe(KIRO_KEY_UNUSED);
+    expect(kiroWhoamiReadiness({ stdout: '{"account":null}', stderr: '' }, key)?.status).toBe(
+      'unauthenticated'
+    );
+  });
+
+  it('reads a key test: taken, turned down, or not sent', () => {
+    expect(kiroKeyTestReadiness({ ok: true, stdout: '[]', stderr: '' }).status).toBe(
+      'authenticated'
+    );
+    expect(
+      kiroKeyTestReadiness({ ok: false, stdout: '', stderr: 'error: service error\n' })
+    ).toMatchObject({ status: 'unauthenticated' });
+    expect(
+      kiroKeyTestReadiness({ ok: false, stdout: '', stderr: 'error: dispatch failure\n' })
+    ).toMatchObject({ status: 'unknown' });
+    expect(kiroKeyTestReadiness({ ok: false, stdout: '', stderr: '' }).message).toContain(
+      'it printed nothing'
+    );
   });
 
   it('leaves output it cannot read to the handshake', () => {
@@ -190,7 +299,7 @@ describe('reading Kiro', () => {
     expect(kiroHandshakeReadiness(SIGNED_OUT_INITIALIZE, {}).status).toBe('unauthenticated');
     expect(kiroHandshakeReadiness(ENGINE_INITIALIZE, {}).status).toBe('authenticated');
     expect(kiroHandshakeReadiness({ authMethods: [] }, { KIRO_API_KEY: 'k' }).message).toBe(
-      'Signs in with the Kiro API key it was given.'
+      'Signs in with the Kiro API key it was given; Recheck tries it with Kiro.'
     );
   });
 

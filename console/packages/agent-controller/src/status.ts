@@ -250,7 +250,14 @@ export function providerStatusFrom(
   const said = readiness.message ? { auth_problem: readiness.message.slice(0, 300) } : {};
   switch (readiness.status) {
     case 'authenticated':
-      return { ...base, auth: 'ok', auth_source: 'local' };
+      // Signed in, but not with the login the person may expect (Kiro's
+      // stored login over its KIRO_API_KEY): said beside "signed in".
+      return {
+        ...base,
+        auth: 'ok',
+        auth_source: 'local',
+        ...(readiness.warning ? { auth_problem: readiness.warning.slice(0, 300) } : {}),
+      };
     case 'unauthenticated':
     case 'unconfigured':
       return {

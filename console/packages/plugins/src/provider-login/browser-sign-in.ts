@@ -19,6 +19,7 @@ export const BROWSER_SIGN_IN_PROVIDERS = [
   'cursor',
   'antigravity',
   'opencode',
+  'kiro',
 ] as const;
 export type BrowserSignInProvider = (typeof BROWSER_SIGN_IN_PROVIDERS)[number];
 
@@ -81,6 +82,8 @@ const CLEARED = [
   'CODEX_HOME',
   'CURSOR_API_KEY',
   'CURSOR_AUTH_TOKEN',
+  // `kiro-cli login` refuses to start while one is set.
+  'KIRO_API_KEY',
   'OPENAI_API_KEY',
   'OPENAI_BASE_URL',
   'OPENCODE_AUTH_CONTENT',
@@ -154,6 +157,9 @@ function underTerminal(file: string, args: string[]): { file: string; args: stri
  *   (or the address) the page ends on to be pasted back, and keeps the login
  *   on the machine (the system keychain, or a file in `~/.gemini` without
  *   one), the only place Google's agy reads a Google sign-in from.
+ * - Kiro: `kiro-cli login --use-device-flow` prints an AWS Builder ID page
+ *   and a one-time code to type there, and keeps the login on the machine
+ *   (its own database), where its agents read it.
  *
  * With `keepLoginFiles`, Cursor and Antigravity sign in with a home of their
  * own and their file store (never a keyring), and it ends with the files
@@ -240,6 +246,9 @@ export function startBrowserSignIn(input: {
       args = ['auth', 'login', '--pure', '--provider', 'openai', '--method', OPENCODE_METHOD];
       what = 'opencode auth login';
       loginFile = join(home, 'data', 'opencode', 'auth.json');
+    } else if (provider === 'kiro') {
+      args = ['login', '--use-device-flow'];
+      what = 'kiro-cli login --use-device-flow';
     } else if (provider === 'cursor') {
       env.NO_OPEN_BROWSER = '1';
       // Its file, never a keyring, so there is a file to read.
@@ -261,7 +270,7 @@ export function startBrowserSignIn(input: {
       what = 'agy acp --login';
     }
     /** Whether it shows a one-time code to type on its page, which is how its page is known. */
-    const deviceCode = provider === 'codex' || provider === 'opencode';
+    const deviceCode = provider === 'codex' || provider === 'opencode' || provider === 'kiro';
 
     return new Promise<SignedIn>((resolve, reject) => {
       let raw = '';

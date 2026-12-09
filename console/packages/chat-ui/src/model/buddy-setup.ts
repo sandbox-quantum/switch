@@ -5,6 +5,7 @@ import {
   type LoginKindOption,
   type MachineProviderOption,
   modelKeyOn,
+  offCloudTag,
   type ProviderSupport,
 } from './provider-catalogue';
 
@@ -96,6 +97,8 @@ export function providerChoices(input: {
         tone: 'ready',
         disabled: false,
       } as const;
+    const offCloud = cloud ? offCloudTag(support) : null;
+    if (offCloud) return { ...card, tag: offCloud, tone: 'plain', disabled: true } as const;
     if (cloud && (problem === 'not installed' || problem === 'not available'))
       return { ...card, tag: 'Coming soon', tone: 'plain', disabled: true } as const;
     if (problem === 'not installed')

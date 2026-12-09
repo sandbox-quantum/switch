@@ -39,6 +39,7 @@ import {
   loginHint,
   machineProviderOptions,
   modelKeyOn,
+  offCloudTag,
   providerLoginKinds,
   providerReportSettled,
 } from "@switch-console/chat-ui/model/provider-catalogue";
@@ -910,6 +911,8 @@ function providerCards(
     if (ready && apiKeyOnly && givenThroughSwitch(controller, id))
       return { ...card, tag: "Connected", tone: "ready", disabled: false };
     if (ready) return { ...card, tag: `Signed in on ${deviceName}`, tone: "ready", disabled: false };
+    const offCloud = cloud ? offCloudTag(support) : null;
+    if (offCloud) return { ...card, tag: offCloud, tone: "plain", disabled: true };
     if (cloud && (problem === "not installed" || problem === "not available"))
       return { ...card, tag: "Coming soon", tone: "plain", disabled: true };
     if (problem === "not installed")
@@ -1196,6 +1199,7 @@ function ProviderPage({
                       key="browser"
                       provider={selected.id}
                       name={selected.name}
+                      account={selected.account}
                       kinds={selected.logins.filter((each) => each.value === "browser")}
                       onStart={(login) => onStart(selected.id, login)}
                       onUnusable={(kind) =>
@@ -1260,6 +1264,7 @@ function ProviderPage({
                   key={selected.id}
                   provider={selected.id}
                   name={selected.name}
+                  account={selected.account}
                   kinds={selected.logins}
                   modelKey={selected.modelKey}
                   onStart={(login) => onStart(selected.id, login)}
@@ -1321,15 +1326,6 @@ function WithCode({ text }: { text: string }) {
   );
 }
 
-/** Whose account a browser sign-in is with, by provider, where it isn't the provider's own name. */
-const SIGN_IN_ACCOUNTS: Record<string, string> = {
-  claude: "Claude",
-  codex: "ChatGPT",
-  opencode: "ChatGPT",
-  cursor: "Cursor",
-  antigravity: "Google",
-};
-
 const INPUT_CLASS =
   "h-9 w-full rounded-md border border-border bg-background px-3 text-sm text-foreground outline-none focus:border-foreground";
 
@@ -1343,6 +1339,7 @@ function typedLogin(kind: "setup-token" | "api-key" | null, credential: string):
 function LoginForm({
   provider,
   name,
+  account,
   kinds,
   modelKey = null,
   onStart,
@@ -1350,6 +1347,8 @@ function LoginForm({
 }: {
   provider: string;
   name: string;
+  /** Whose account its browser sign-in is with (`browserSignInAccount`). */
+  account: string;
   /** The logins it can be given here, the first picked at first. */
   kinds: LoginKindOption[];
   /** How it takes a model provider key here, where `kinds` offers one. */
@@ -1367,7 +1366,6 @@ function LoginForm({
   const [error, setError] = useState<string | null>(null);
   const picker = useRef<HTMLInputElement>(null);
   const browser = shown.value === "browser";
-  const account = SIGN_IN_ACCOUNTS[provider] ?? name;
   const vertex = shown.value === "vertex";
   const signInFile = shown.value === "auth-json";
   const typed = shown.value === "setup-token" || shown.value === "api-key" ? shown.value : null;

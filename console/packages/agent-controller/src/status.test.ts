@@ -266,6 +266,26 @@ describe('providerStatusFrom', () => {
     ).toMatchObject({ auth: 'unknown', login_helps: false });
   });
 
+  it('says what a signed-in check warns of beside "signed in", and says nothing for a plain one', () => {
+    const warning = 'Kiro uses the login stored on this device instead of the KIRO_API_KEY.';
+    expect(
+      providerStatusFrom(
+        'kiro',
+        located,
+        { status: 'authenticated', message: warning, models: [], warning },
+        at
+      )
+    ).toMatchObject({ auth: 'ok', auth_source: 'local', auth_problem: warning });
+    expect(
+      providerStatusFrom(
+        'kiro',
+        located,
+        { status: 'authenticated', message: 'Signed in to Kiro CLI.', models: [] },
+        at
+      )
+    ).not.toHaveProperty('auth_problem');
+  });
+
   it('maps a missing CLI and each readiness answer', () => {
     expect(providerStatusFrom('claude', null, null, at)).toMatchObject({
       installed: false,

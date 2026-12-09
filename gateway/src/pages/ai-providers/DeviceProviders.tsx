@@ -83,7 +83,8 @@ export function providerLogin(login: MachineLoginInput): ProviderLogin {
 
 function signIn(report: ProviderStatus): { tone: Tone; label: string; detail: string | null } {
   const detail = report.auth_problem ?? null;
-  if (report.auth === "ok") return { tone: "ok", label: "Signed in", detail: null };
+  // A signed-in provider's is a warning about the login it uses (Kiro's stored login over its key).
+  if (report.auth === "ok") return { tone: "ok", label: "Signed in", detail };
   if (report.auth === "missing") return { tone: "warning", label: "Not signed in", detail };
   if (report.auth === "expired") return { tone: "warning", label: "Sign-in expired", detail };
   if (report.auth === "unconfirmed") return { tone: "warning", label: "Sign-in not confirmed", detail };

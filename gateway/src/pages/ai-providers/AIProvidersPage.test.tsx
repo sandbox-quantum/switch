@@ -153,6 +153,21 @@ describe("AIProvidersPage", () => {
     expect(screen.getByRole("button", { name: "Recheck copilot on laptop" })).toBeTruthy();
   });
 
+  it("says a signed-in Kiro uses its stored login over its key, on the sign-in cell, still signed in", async () => {
+    const warning =
+      "Signed in to Kiro CLI with the login stored on this device, which Kiro uses instead of the KIRO_API_KEY it was given. Run kiro-cli logout on this device to use the key.";
+    answer({
+      "GET /management/controllers": [200, [device("laptop", [report("kiro", { auth_problem: warning })])]],
+      "GET /management/providers": [200, PROVIDERS],
+      "GET /hosted-machines": [200, { available: false, machines: [] }],
+    });
+    renderPage();
+
+    await waitFor(() => expect(providerRow("kiro").textContent).toContain("Signed in"));
+    expect(providerRow("kiro").textContent).toContain("On the device");
+    expect(within(providerRow("kiro")).getByTitle(warning)).toBeTruthy();
+  });
+
   it("rechecks a provider and shows when the device last checked it", async () => {
     const calls = answer({
       "GET /management/controllers": [

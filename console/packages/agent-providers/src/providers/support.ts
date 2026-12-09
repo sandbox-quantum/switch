@@ -505,6 +505,19 @@ export const MISTRAL_VIBE_SUPPORT: ProviderSupport = {
 };
 
 /**
+ * Kiro CLI signs in with a Kiro API key (paid Kiro plans only), or through
+ * its device flow on a machine nobody sits at, with an AWS Builder ID; the
+ * CLI keeps that login on the machine itself. A login stored there wins over
+ * the key, which its check says (`KIRO_KEY_UNUSED`).
+ */
+export const KIRO_SUPPORT: ProviderSupport = {
+  ...NO_SUPPORT,
+  loginKinds: ['api-key'],
+  loginEnvironment: (_root, login) => ({ KIRO_API_KEY: login.credential }),
+  browserSignIn: { account: 'AWS Builder ID' },
+};
+
+/**
  * Every variable a `loginEnvironment` hands a login's key or settings in,
  * rather than the path of a file it wrote: removed from an agent's saved
  * configuration when the login is withdrawn (the agent controller's
@@ -535,6 +548,7 @@ export const GIVEN_LOGIN_VARIABLES: readonly string[] = [
   'JUNIE_MODEL',
   'JUNIE_OPENAI_API_KEY',
   'JUNIE_OPENROUTER_API_KEY',
+  'KIRO_API_KEY',
   'MISTRAL_API_KEY',
   'OPENAI_API_KEY',
   'OPENAI_BASE_PATH',
