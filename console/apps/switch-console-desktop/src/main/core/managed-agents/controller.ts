@@ -113,6 +113,7 @@ const sealingKeyDeps: SealingKeyDeps = {
       ? hostControllerService.sealingPublicKey(record)
       : { kind: 'unknown', reason: `Console no longer has a record of ${sshHost}.` };
   },
+  thisComputerKey: (serverId) => embeddedControllerService.sealingPublicKey(serverId),
   warn: (message, fields) => log.warn(message, fields),
 };
 

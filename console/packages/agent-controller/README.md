@@ -359,8 +359,11 @@ swapped in its own key could open the login:
   to it, and refuses to seal to a different one until its owner trusts the new
   key. Switch keeps one key per controller, and enrolling again makes a new
   controller, so a pinned machine whose key changes is suspect.
-- This computer's own controller is handed its credential and keeps no key, so
-  it takes no given logins.
+- This computer's own controller is handed its credential and its keypair
+  together (`--credential-stdin --sealing-key-stdin`): Console keeps the
+  keypair in its encrypted secrets store across starts, and seals a login
+  given to this computer (the key form in Meet switch-buddy and Settings → AI
+  providers) to that key alone, whatever Switch reports.
 
 Console shows the key's fingerprint where the login is given. `enroll` prints
 it (`Login key:`), and `status` shows it, so it can be checked on the machine.

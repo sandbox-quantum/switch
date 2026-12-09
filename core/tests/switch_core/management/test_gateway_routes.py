@@ -659,6 +659,7 @@ class TestManagedAgents:
                 "browser_sign_in",
                 "cloud",
                 "local_sign_in",
+                "model_key",
             }
             assert (
                 entry["supports_auto_mode"]

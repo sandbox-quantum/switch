@@ -4,6 +4,8 @@ import {
   type DeviceConsentNeed,
   type DevicePolicy,
   disallowInPolicy,
+  generateSealingKeyPair,
+  type SealingKeyPair,
 } from '@switch-console/agent-providers';
 import { MovedAgentsHereError } from '@shared/core/agent-migration/agent-migration';
 import type {
@@ -20,6 +22,7 @@ import type {
 } from '@shared/core/embedded-controller/embedded-controller';
 import {
   credentialSecretKey,
+  sealingKeySecretKey,
   type DeviceConsentDenial,
   type DeviceConsentDenials,
   denialsFor,
@@ -344,7 +347,7 @@ export class EmbeddedControllerService {
           });
         } catch (error) {
           // Enrolled but not kept: revoke it rather than leave a machine nobody can run.
-          await this.deps.secrets.deleteSecret(credentialSecretKey(serverId)).catch(() => {});
+          await this.forgetSecrets(serverId).catch(() => {});
           await this.revokeQuietly(workspaceId, enrolled.controllerId);
           throw error;
         }
@@ -696,7 +699,7 @@ export class EmbeddedControllerService {
     const at = new Date(this.deps.now()).toISOString();
     await this.exclusive(serverId, async () => {
       await this.retire(serverId);
-      await this.deps.secrets.deleteSecret(credentialSecretKey(serverId));
+      await this.forgetSecrets(serverId);
       await this.deps.records.set(serverId, {
         kind: 'removed',
         controllerId: record.controllerId,
@@ -748,6 +751,44 @@ export class EmbeddedControllerService {
     runner.supervisor.start();
   }
 
+  /** Forgets this computer's credential for `serverId`, and the keypair logins given to it were sealed to. */
+  private async forgetSecrets(serverId: string): Promise<void> {
+    await this.deps.secrets.deleteSecret(credentialSecretKey(serverId));
+    await this.deps.secrets.deleteSecret(sealingKeySecretKey(serverId));
+  }
+
+  /**
+   * The keypair provider logins given to this computer are sealed to, made
+   * and kept in the encrypted secrets store the first time: the controller
+   * is handed it with its credential and registers its public half with
+   * Switch, so a key given from the key form or Give login opens here.
+   */
+  private async sealingKeyPair(serverId: string): Promise<SealingKeyPair> {
+    const saved = await this.deps.secrets.getSecret(sealingKeySecretKey(serverId));
+    if (saved !== null) {
+      const parsed = JSON.parse(saved) as Partial<SealingKeyPair>;
+      if (typeof parsed.publicKey === 'string' && typeof parsed.privateKey === 'string')
+        return { publicKey: parsed.publicKey, privateKey: parsed.privateKey };
+      throw new Error(
+        'The key for logins given to this computer could not be read. Turn it off and on again to enroll afresh.'
+      );
+    }
+    const keys = generateSealingKeyPair();
+    await this.deps.secrets.setSecret(sealingKeySecretKey(serverId), JSON.stringify(keys));
+    return keys;
+  }
+
+  /**
+   * The public half of the key logins given to this computer for `serverId`
+   * are sealed to, or null before its controller first started with one.
+   */
+  async sealingPublicKey(serverId: string): Promise<string | null> {
+    const saved = await this.deps.secrets.getSecret(sealingKeySecretKey(serverId));
+    if (saved === null) return null;
+    const { publicKey } = JSON.parse(saved) as { publicKey?: unknown };
+    return typeof publicKey === 'string' ? publicKey : null;
+  }
+
   private async launchFor(serverId: string): Promise<ControllerLaunch> {
     const record = await this.followedRecord(serverId);
     let credential: string | null;
@@ -776,6 +817,7 @@ export class EmbeddedControllerService {
         '--name',
         record.name,
         '--credential-stdin',
+        '--sealing-key-stdin',
         '--shared-host-bundle',
         this.deps.bundles.sharedHost(),
         '--device-root',
@@ -787,7 +829,8 @@ export class EmbeddedControllerService {
         ELECTRON_RUN_AS_NODE: '1',
         SWITCH_CONTROLLER_LOG_LEVEL: 'info',
       },
-      credential,
+      // With the keypair given logins are sealed to (`--sealing-key-stdin`).
+      credential: JSON.stringify({ credential, sealingKey: await this.sealingKeyPair(serverId) }),
     };
   }
 
@@ -852,7 +895,7 @@ export class EmbeddedControllerService {
     );
     this.runners.delete(serverId);
     try {
-      await this.deps.secrets.deleteSecret(credentialSecretKey(serverId));
+      await this.forgetSecrets(serverId);
       const dataDir = this.deps.files.dataDir(serverId);
       await this.deps.files.turnOffWatchers(dataDir);
       await this.deps.files.wipeIdentity(dataDir);
@@ -889,7 +932,7 @@ export class EmbeddedControllerService {
   private async forget(serverId: string): Promise<void> {
     if (this.needs.delete(serverId)) this.deps.emitConsent({ serverId, asks: [] });
     await this.deps.denials.forgetServer(serverId);
-    await this.deps.secrets.deleteSecret(credentialSecretKey(serverId));
+    await this.forgetSecrets(serverId);
     await this.deps.files.wipeIdentity(this.deps.files.dataDir(serverId));
     await this.deps.records.delete(serverId);
     this.setPhase(serverId, { kind: 'off' });

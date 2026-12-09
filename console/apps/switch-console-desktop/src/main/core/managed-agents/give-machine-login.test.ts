@@ -25,6 +25,7 @@ const mocks = vi.hoisted(() => ({
   readLocalProviderSignIn: vi.fn(),
   pins: new Map<string, string>(),
   thisComputer: null as string | null,
+  thisComputerKey: null as string | null,
   sshHosts: [] as { controllerId: string; sshHost: string }[],
   hostKey: vi.fn(),
 }));
@@ -32,7 +33,10 @@ const mocks = vi.hoisted(() => ({
 vi.mock('@main/core/agent-migration/agent-migration', () => ({ agentMigrationService: {} }));
 vi.mock('@main/lib/logger', () => ({ log: { warn: vi.fn(), error: vi.fn(), info: vi.fn() } }));
 vi.mock('@main/core/embedded-controller/embedded-controllers', () => ({
-  embeddedControllerService: { enrolledControllerId: async () => mocks.thisComputer },
+  embeddedControllerService: {
+    enrolledControllerId: async () => mocks.thisComputer,
+    sealingPublicKey: async () => mocks.thisComputerKey,
+  },
 }));
 vi.mock('@main/core/host-controllers/host-controllers', () => ({
   hostControllerService: {
@@ -105,6 +109,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   mocks.pins.clear();
   mocks.thisComputer = null;
+  mocks.thisComputerKey = null;
   mocks.sshHosts = [];
   mocks.giveMachineLogin.mockResolvedValue({ operationId: 'op-1', revision: 1 });
 });
@@ -396,15 +401,29 @@ describe('giving a machine a provider login', () => {
       expect(mocks.pins.size).toBe(0);
     });
 
-    it('refuses any key the server reports for this computer, whose controller keeps none', async () => {
+    it("seals to this computer's own key, the one Console keeps for it, and refuses any other", async () => {
       mocks.thisComputer = 'controller-1';
-      mocks.fetchManagementControllers.mockResolvedValue([keyed(attacker.publicKey)]);
+      // Before its controller first started with one.
+      mocks.fetchManagementControllers.mockResolvedValue([keyed(keys.publicKey)]);
+      expect(await shown()).toMatchObject({ state: 'refused' });
 
+      mocks.thisComputerKey = keys.publicKey;
+      mocks.fetchManagementControllers.mockResolvedValue([keyed(attacker.publicKey)]);
       expect(await shown()).toMatchObject({ state: 'refused' });
       await expect(give(sealingKeyFingerprint(attacker.publicKey))).rejects.toThrow(
-        /this computer, whose controller keeps no key.*not this computer’s/
+        /another key for build-box, this computer .* than its controller holds/
       );
       expect(mocks.giveMachineLogin).not.toHaveBeenCalled();
+
+      mocks.fetchManagementControllers.mockResolvedValue([keyed(keys.publicKey)]);
+      expect(await shown()).toEqual({
+        state: 'verified',
+        fingerprint: FINGERPRINT,
+        source: 'machine',
+      });
+      await give();
+      expect(mocks.giveMachineLogin).toHaveBeenCalledOnce();
+      // Nothing to pin: Console holds the key itself.
       expect(mocks.pins.size).toBe(0);
     });
 

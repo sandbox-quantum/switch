@@ -7,7 +7,6 @@ import {
   ThisComputerKeyForm,
 } from '@renderer/features/machines/this-computer-key-form';
 import { MANAGED_AGENTS_KEY } from '@renderer/features/managed-agents/use-managed-agents';
-import { thisComputerIn } from '@renderer/features/switch-buddy/use-this-computer';
 import { ProviderConnectionStatus } from '@renderer/lib/components/provider-connection-status';
 import { ReportedProviderLine } from '@renderer/lib/components/provider-status-row';
 import { reportedHeadline } from '@renderer/lib/components/reported-provider';
@@ -127,7 +126,7 @@ function KeySignIn({
     queryFn: () => rpc.managedAgents.machines(serverId),
     enabled: open,
   });
-  const machine = thisComputerIn(machines.data);
+  const machine = machines.data?.find((each) => each.local?.kind === 'this-computer') ?? null;
   if (!open)
     return (
       <Button className="mt-2" variant="outline" size="sm" onClick={() => setOpen(true)}>

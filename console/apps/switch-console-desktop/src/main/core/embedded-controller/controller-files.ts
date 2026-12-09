@@ -59,6 +59,15 @@ export function credentialSecretKey(serverId: string): string {
   return `agent-controller:${serverId}:credential`;
 }
 
+/**
+ * Where the keypair provider logins given to this computer are sealed to is
+ * kept, beside the credential: Console keeps it across the controller's
+ * starts, and hands it over with the credential on stdin.
+ */
+export function sealingKeySecretKey(serverId: string): string {
+  return `agent-controller:${serverId}:sealing-key`;
+}
+
 const recordSchema = z.discriminatedUnion('kind', [
   z.object({
     kind: z.literal('enrolled'),
