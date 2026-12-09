@@ -38,6 +38,11 @@ name: Provider conformance
 #   PROVIDER_ENV_MISTRAL_VIBE      MISTRAL_API_KEY
 #   PROVIDER_ENV_KIRO              KIRO_API_KEY
 #   PROVIDER_ENV_DEEPSEEK_HARNESS  DEEPSEEK_API_KEY
+#   PROVIDER_ENV_HERMES            a model provider's key Hermes finds on its
+#                                  own (OPENROUTER_API_KEY, ANTHROPIC_API_KEY,
+#                                  OPENAI_API_KEY, GEMINI_API_KEY or
+#                                  DEEPSEEK_API_KEY), and HERMES_TEST_MODEL
+#                                  for a model other than its default
 #
 # The value of every variable whose name says it is a secret (…KEY…, …TOKEN…
 # and the like) is masked in the log; settings such as a model name are not.
@@ -80,8 +85,9 @@ jobs:
           HAS_mistral_vibe: ${{ secrets.PROVIDER_ENV_MISTRAL_VIBE != '' }}
           HAS_kiro: ${{ secrets.PROVIDER_ENV_KIRO != '' }}
           HAS_deepseek_harness: ${{ secrets.PROVIDER_ENV_DEEPSEEK_HARNESS != '' }}
+          HAS_hermes: ${{ secrets.PROVIDER_ENV_HERMES != '' }}
         run: |
-          PROVIDERS="copilot pi droid qwen cline goose junie mistral-vibe kiro deepseek-harness"
+          PROVIDERS="copilot pi droid qwen cline goose junie mistral-vibe kiro deepseek-harness hermes"
           [ "$REQUESTED" = all ] && REQUESTED="$PROVIDERS"
           run='[]'
           not_run='[]'

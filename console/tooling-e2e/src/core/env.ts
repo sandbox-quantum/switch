@@ -63,6 +63,7 @@ export const AGENT_TYPES = [
   'junie',
   'mistral-vibe',
   'kiro',
+  'hermes',
 ] as const;
 
 export type HarnessAgentType = (typeof AGENT_TYPES)[number];
@@ -411,6 +412,7 @@ export const PROSE_QUESTION_AGENT_TYPES: ReadonlySet<HarnessAgentType> = new Set
   'goose',
   'junie',
   'kiro',
+  'hermes',
 ]);
 
 function questionModeFrom(raw: string | undefined, agentType: HarnessAgentType): QuestionMode {
