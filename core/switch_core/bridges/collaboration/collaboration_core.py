@@ -682,10 +682,10 @@ class CollaborationCore:
     # Whose Switch account each chat account that spoke is linked to
     # (`_linked_person`): until when, and who.
     _linked_people: dict[str, tuple[float, str | None]] = {}
-    # (channel id, "post" or "card", agent id or None) for each failure to
-    # reach a channel its room has been told about, until something of that
-    # kind gets through there again (`_tell_room_relay_failed`). Replaced
-    # rather than mutated, so this default is never shared.
+    # (channel id, "post", "partial" or "card", agent id or None) for each
+    # failure to reach a channel its room has been told about, until something
+    # of that kind gets through there again (`_tell_room_relay_failed`).
+    # Replaced rather than mutated, so this default is never shared.
     _relay_failures_told: frozenset[tuple[str, str, str | None]] = frozenset()
 
     def __init__(
@@ -5638,6 +5638,7 @@ class CollaborationCore:
         if not await self._claim_outbound(channel_id, event.event_id):
             return
         refused: PlatformRefused | None = None
+        cut_short: MessagePartlySent | None = None
         try:
             message_ref = await self._post_outbound_message(
                 channel_id,
@@ -5648,6 +5649,7 @@ class CollaborationCore:
                 is_system=is_system,
             )
         except MessagePartlySent as partial:
+            cut_short = partial
             message_ref = self._partly_posted(event.event_id, channel_id, partial)
         except PlatformRefused as refusal:
             refused = refusal
@@ -5665,7 +5667,14 @@ class CollaborationCore:
             )
         else:
             await self._settle_outbound(event.event_id, message_ref)
-            self._relay_got_through(channel_id, "post", message_ref)
+            await self._relay_reached(
+                channel_id,
+                event,
+                claim_event_id=event.event_id,
+                sender_name=sender_name,
+                ref=message_ref,
+                cut_short=cut_short,
+            )
         settled = event_content.get(AGENT_CHANGE_SETTLED_KEY)
         if admin_marker is not None and isinstance(settled, dict):
             await self._settle_agent_change_notice(channel_id, settled)
@@ -6062,6 +6071,7 @@ class CollaborationCore:
         if not await self._claim_outbound(channel_id, event.event_id):
             return
         message_ref: str | None
+        cut_short: MessagePartlySent | None = None
         try:
             if data is None or len(data) > self._max_attachment_bytes:
                 size: int | None
@@ -6096,6 +6106,7 @@ class CollaborationCore:
                     thread_root_id=thread_root_ref,
                 )
         except MessagePartlySent as partial:
+            cut_short = partial
             message_ref = self._partly_posted(event.event_id, channel_id, partial)
         except PlatformRefused as refused:
             await self._settle_refused(
@@ -6111,7 +6122,14 @@ class CollaborationCore:
             await asyncio.shield(self._release_outbound(event.event_id))
             raise
         await self._settle_outbound(event.event_id, message_ref)
-        self._relay_got_through(channel_id, "post", message_ref)
+        await self._relay_reached(
+            channel_id,
+            event,
+            claim_event_id=event.event_id,
+            sender_name=sender_name,
+            ref=message_ref,
+            cut_short=cut_short,
+        )
 
     def held_from(self, room_id: str) -> int | None:
         """The first file of a multi-file message in this room still waiting
@@ -6247,6 +6265,7 @@ class CollaborationCore:
                 "It's in the Switch room."
             )
             caption = f"{caption}\n\n{line}" if caption else line
+        cut_short: MessagePartlySent | None = None
         try:
             if pending.parts:
                 message_ref = await self._adapter.send_attachments(
@@ -6264,6 +6283,7 @@ class CollaborationCore:
                     thread_root_id=thread_root_ref,
                 )
         except MessagePartlySent as partial:
+            cut_short = partial
             message_ref = self._partly_posted(claim_event_id, channel_id, partial)
         except PlatformRefused as refused:
             await self._settle_refused(
@@ -6279,7 +6299,14 @@ class CollaborationCore:
             await asyncio.shield(self._release_outbound(claim_event_id))
             raise
         await self._settle_outbound(claim_event_id, message_ref)
-        self._relay_got_through(channel_id, "post", message_ref)
+        await self._relay_reached(
+            channel_id,
+            pending.lead,
+            claim_event_id=claim_event_id,
+            sender_name=sender_name,
+            ref=message_ref,
+            cut_short=cut_short,
+        )
 
     async def _download_media(
         self, client: WorkspaceConsumer, media_uri: str | None, filename: str
@@ -6408,7 +6435,8 @@ class CollaborationCore:
 
         Settled rather than let go: a claim let go is posted again by the next
         delivery, and the parts already in the channel would show twice. What
-        is missing has been said in the channel by the adapter."""
+        is missing has been said in the channel by the adapter, and the room
+        is told once the claim is settled (`_relay_reached`)."""
         logger.error(
             "[BRIDGE-OUT] %s reached channel %s only in part, and is not posted "
             "again: %s",
@@ -6417,6 +6445,45 @@ class CollaborationCore:
             partial,
         )
         return partial.first_ref
+
+    async def _relay_reached(
+        self,
+        channel_id: str,
+        event: TransportMessage,
+        *,
+        claim_event_id: str,
+        sender_name: str | None,
+        ref: str | None,
+        cut_short: MessagePartlySent | None,
+    ) -> None:
+        """A claimed message settled as `ref`: whole, or only in part
+        (`cut_short`).
+
+        Either way something got through, so the next refusal there is a new
+        one. A message cut short tells the room, under it and addressed to
+        the agent that wrote it, as a refused one does
+        (`_tell_room_relay_failed`), but as its own kind, "partial": a
+        refusal told does not keep a cut-short message from being told, nor
+        the other way round. Only a message that gets through whole ends a
+        run of cut-short ones, since a message cut short did get through in
+        part and would otherwise end its own."""
+        self._relay_got_through(channel_id, "post", ref)
+        if cut_short is None:
+            self._relay_got_through(channel_id, "partial", ref)
+            return
+        name = self._adapter.escape_label_for_body(sender_name or "Switch")
+        await self._tell_room_relay_failed(
+            channel_id,
+            event,
+            about_event_id=claim_event_id,
+            what="partial",
+            body=(
+                f"⚠️ Only {cut_short.delivered} of {cut_short.total} parts of "
+                f"{name}'s message reached {self._adapter.platform_name}, so "
+                "people there see it cut short. Until a message gets through "
+                "there whole, Switch won't repeat this notice."
+            ),
+        )
 
     async def _settle_outbound(
         self, transport_event_id: str, external_post_id: str | None
@@ -6543,7 +6610,7 @@ class CollaborationCore:
         event: TransportMessage,
         *,
         about_event_id: str,
-        what: Literal["post", "card"],
+        what: Literal["post", "partial", "card"],
         body: str,
     ) -> None:
         """Tell the room, under the message, that it did not reach the

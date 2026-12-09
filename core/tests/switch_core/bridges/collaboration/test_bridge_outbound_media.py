@@ -199,7 +199,16 @@ def _fake_bridge(
     ns._flush_outbound_group = CollaborationCore._flush_outbound_group.__get__(ns)
     ns._partly_posted = CollaborationCore._partly_posted
     ns._relay_got_through = CollaborationCore._relay_got_through.__get__(ns)
+    ns._relay_reached = CollaborationCore._relay_reached.__get__(ns)
     ns._relay_failures_told = frozenset()
+    ns.told = []
+
+    async def _tell_room_relay_failed(
+        channel_id: str, event: InboundMedia, **kwargs: Any
+    ) -> None:
+        ns.told.append({"channel_id": channel_id, "event_id": event.event_id, **kwargs})
+
+    ns._tell_room_relay_failed = _tell_room_relay_failed
 
     async def _download_media(uri: str) -> DownloadResult:
         if isinstance(download, TransportError):
@@ -633,6 +642,15 @@ async def test_an_attachment_sent_only_in_part_keeps_its_claim() -> None:
             "external_post_id": "ext-first",
         }
     ]
+    [told] = bridge.told
+    assert (told["event_id"], told["about_event_id"], told["what"]) == (
+        "$partly",
+        "$partly",
+        "partial",
+    )
+    assert told["body"].startswith(
+        "⚠️ Only 1 of 2 parts of agent-a's message reached Chat"
+    )
 
 
 async def test_a_throttled_group_keeps_its_files_for_when_the_last_comes_again() -> (
