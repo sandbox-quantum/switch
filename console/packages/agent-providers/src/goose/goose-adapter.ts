@@ -24,7 +24,10 @@ const GOOSE_EXTENSIONS = new Set([
 
 // A new Goose session starts in the machine's GOOSE_MODE, `auto` unless set,
 // which approves every tool call; so every session gets a mode. Goose keeps it
-// on the session and never writes it to its config.
+// on the session and never writes it to its config. In `smart_approve` its
+// model judge reviews only tools with no read-only annotation: Goose 1.62
+// marks its own `shell`, `write` and `edit` not read-only, so every command
+// asks (`cat` included) and only its read-only `tree` runs unasked.
 const GOOSE_MODES: Record<RuntimeMode, string> = {
   'approval-required': 'approve',
   'auto-accept-edits': 'approve',
