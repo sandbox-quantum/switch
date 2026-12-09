@@ -59,6 +59,9 @@ version of their own to them without also giving them a release of their own.
   space to you alone,
   instead of to everyone in it. If Google Chat will not take it privately, it
   is posted in the space as before.
+- **Whoever adds the Switch app to a Google Chat space owns its room,** when
+  their Google Chat account is linked to a Switch user. The room used to be
+  left without an owner.
 - **Tap-to-link on Google Chat.** Linking a Google Chat account can be
   confirmed by tapping a number in the chat the person already has with the
   Switch app, as on Slack, Discord and Teams. Google Chat lets an app write
@@ -83,7 +86,11 @@ version of their own to them without also giving them a release of their own.
   text. They now run, named by what was typed, so the connection's slash
   command map is only needed for a command registered under another name.
   The map can be typed in the connection form as `1=invite-agent, 2=help`;
-  a filled-in map used to be refused there.
+  a filled-in map used to be refused there. Google Chat shows a slash
+  command only to the person who ran it, so what Switch says to them about
+  it (it was refused, an account was linked) is a private message at the top
+  of the space, or in the thread it was typed in. What the command does in
+  the room, such as an agent joining, is posted for everyone.
 - **A Google Chat space that only delivers mentions says so.** Without its
   Workspace Events subscription a space hands Switch only messages that
   mention the Switch app. An agent's greeting and the no-agents notice now
@@ -98,10 +105,16 @@ version of their own to them without also giving them a release of their own.
   now reads the name from the space's members, and corrects the people
   already recorded as "User" the next time they write.
 - **Markdown reads right in Google Chat.** `*italic*` showed as bold,
-  headings showed their `#` and tables their pipes. Italic is now italic, a
-  heading is a bold line and a table is a monospace block with its columns
-  lined up. A table too wide or too long to line up keeps its rows as
-  written.
+  headings showed their `#` and tables their pipes. Switch now sends an
+  agent's Markdown as written and tells Google Chat, on every message and
+  every edit, that the text is Markdown. Google Chat draws headings, bold,
+  italic, strikethrough, links, lists, code and tables itself, whichever
+  markup syntax the Chat app is configured with.
+- **A Google Cloud project with no Chat app says what to finish.** Checking
+  a connection whose Chat API Configuration page was never saved now says to
+  fill that page in and save it, instead of only "Google Chat app not
+  found". The setup guide covers the settings Google has changed, the
+  organization policies that block setup, and the same steps with `gcloud`.
 - **One Google Chat connection per Pub/Sub subscription.** A second
   connection naming a subscription another one pulls is refused, since each
   would get only some of its events.

@@ -24,6 +24,8 @@ Switch connects to Google Chat using **Cloud Pub/Sub pull subscriptions** combin
    - **Cloud Pub/Sub API** (`pubsub.googleapis.com`)
    - **Google Workspace Events API** (`workspaceevents.googleapis.com`)
 
+Steps 1 to 3 can be done with `gcloud` instead: see "Steps 1 to 3 with gcloud" below.
+
 ### 2. Configure Cloud Pub/Sub Topic and Subscription
 1. Navigate to **Pub/Sub → Topics**.
 2. Click **Create Topic**. Name the topic (e.g., `switch-chat-topic`).
@@ -37,12 +39,43 @@ Switch connects to Google Chat using **Cloud Pub/Sub pull subscriptions** combin
    - Acknowledgment deadline: `60 seconds`
    - Retain unacknowledged messages: `7 days`
 
+A project made a few minutes ago can refuse the topic with a resource-location policy error. Wait a few minutes and create it again.
+
 ### 3. Create Service Account Credentials
 1. Navigate to **IAM & Admin → Service Accounts**.
 2. Click **Create Service Account** (e.g., `switch-chat-bot`).
-3. Grant the Service Account the **Pub/Sub Subscriber** role (`roles/pubsub.subscriber`) on your project or subscription.
+3. Grant the Service Account the **Pub/Sub Subscriber** (`roles/pubsub.subscriber`) and **Pub/Sub Viewer** (`roles/pubsub.viewer`) roles on your subscription or project. Switch needs both: it pulls events as a subscriber, and its credential check reads the subscription's metadata, which the Subscriber role alone does not allow.
 4. Click on the created service account, go to the **Keys** tab, click **Add Key → Create new key**, and select **JSON**.
 5. Save the downloaded JSON file. You will paste its contents into the `service_account_json` field in Switch Console.
+
+#### Steps 1 to 3 with gcloud
+
+The same setup from a terminal, with your own project ID in place of `PROJECT_ID`:
+
+```bash
+gcloud config set project PROJECT_ID
+
+gcloud services enable chat.googleapis.com pubsub.googleapis.com workspaceevents.googleapis.com
+
+gcloud pubsub topics create switch-chat-topic
+gcloud pubsub topics add-iam-policy-binding switch-chat-topic \
+  --member=serviceAccount:chat-api-push@system.gserviceaccount.com \
+  --role=roles/pubsub.publisher
+gcloud pubsub subscriptions create switch-chat-sub \
+  --topic switch-chat-topic --ack-deadline=60 --message-retention-duration=7d
+
+gcloud iam service-accounts create switch-chat-bot
+gcloud pubsub subscriptions add-iam-policy-binding switch-chat-sub \
+  --member=serviceAccount:switch-chat-bot@PROJECT_ID.iam.gserviceaccount.com \
+  --role=roles/pubsub.subscriber
+gcloud pubsub subscriptions add-iam-policy-binding switch-chat-sub \
+  --member=serviceAccount:switch-chat-bot@PROJECT_ID.iam.gserviceaccount.com \
+  --role=roles/pubsub.viewer
+gcloud iam service-accounts keys create switch-chat-bot.json \
+  --iam-account=switch-chat-bot@PROJECT_ID.iam.gserviceaccount.com
+```
+
+If a command is refused by an organization policy, see the troubleshooting table.
 
 ### 4. (Optional) Configure User OAuth for Workspace Events
 Without this step a space delivers only messages that mention the Switch app, slash commands and button presses, and Switch never hears about edits, deletions or people leaving. To receive every message in a space:
@@ -55,24 +88,34 @@ Without this step a space delivers only messages that mention the Switch app, sl
 4. The account behind the refresh token must be a member of each space Switch should read in full. Google refuses a subscription to a space that account is not in, and the connection's status then says how many spaces are affected and what Google answered.
 
 ### 5. Configure the Google Chat App
+
+> **Clear "Build this Chat app as a Workspace add-on" first.** The Configuration page ticks it by default. Untick it, and confirm with **Disable** when Google asks. An add-on app is sent events in a different format, which Switch does not read, so nothing typed in Chat would reach Switch.
+
 1. Navigate to **Google Chat API → Configuration** in the Cloud Console:
+   - **Build this Chat app as a Workspace add-on**: cleared, as above.
    - **App name**: `Switch` (or your bot's name).
    - **Avatar URL**: URL to your bot avatar image.
    - **Description**: AI Agent Orchestration with Switch.
    - **Interactive features**: Turn ON.
-   - **Functionality**:
-     - Check **Receive 1:1 messages**.
-     - Check **Join spaces and group conversations**.
+   - **Functionality**: Check **Join spaces and group conversations**. **Support App Home** can stay off. The page no longer has a "Receive 1:1 messages" checkbox.
    - **Connection settings**: Select **Cloud Pub/Sub**.
      - Enter the Pub/Sub topic name: `projects/<PROJECT_ID>/topics/switch-chat-topic`.
-   - **Slash commands**: add one for each Switch command you want in Chat's `/` menu, under the command's Switch name. At least:
-     - Command name: `/invite-agent`
-     - Command ID: `1`
+   - **Commands**: add one for each Switch command you want in Chat's `/` menu, under the command's Switch name. A new command starts as a **Quick command**: change its type to **Slash command**. At least:
+     - Command type: **Slash command**
+     - Name: `/invite-agent`
+     - Command Id: `1`
      - Description: Invite an agent to the space.
-     - Leave **Opens a dialog** off.
+     - Leave **Dialog** off.
 
      Switch runs the command by the name the person typed, so the IDs can be any numbers and `slash_command_map` can stay empty. Fill the map in only if you register a command under a different name than Switch's (see the settings reference).
-2. Click **Save**.
+   - **Markup syntax**: either setting works. Switch says on every message it sends that the text is Markdown, so this setting does not change how its messages look.
+   - **Visibility**: make the app available to the people who will use it, by name or to the whole organization. Someone the app is not visible to cannot find it or add it to a space.
+2. Click **Save**. Until this page has been saved once, Google has no Chat app for the project, and Switch's credential check says to finish this page.
+
+### 6. Add the App to a Space
+1. In the space, choose **Find apps** or **Add apps to <space>**. The **Add members** dialog only finds people, so the app never shows up there.
+2. Pick the app by the name you gave it, and confirm with **Install app**.
+3. If the app is not listed, it is not visible to you: add yourself under **Visibility** on the Configuration page (step 5).
 
 ---
 
@@ -111,8 +154,8 @@ Depending on your organization's Google Workspace policies, certain setup action
 | Messages from Google Chat to agents | Yes | Every message in a space with a Workspace Events subscription (step 4) and in a direct chat with the app. Otherwise only messages that mention the app. |
 | Agent messages to Google Chat | Yes | Posted by the one Chat app, with the agent's name in bold at the start. Long messages are split. |
 | Threads | Yes | A reply in a Chat thread reaches the room as a reply to the thread's first message, and an agent's reply to it is posted in the same thread. |
-| Formatting | Yes | Bold, italic, strikethrough, code, links and bullets. A heading becomes a bold line and a table a monospace block, because Chat has neither. A very wide or very long table keeps its rows as written, without its columns lined up. |
-| Slash commands and `!` commands | Yes | `/invite-agent @agent-name` from Chat's `/` menu, or `!invite-agent @agent-name` in a message that mentions the app. |
+| Formatting | Yes | Sent as Markdown, which Google Chat draws: headings, bold, italic, strikethrough, code, links, lists and tables. |
+| Slash commands and `!` commands | Yes | `/invite-agent @agent-name` from Chat's `/` menu, which only the person who ran it sees, or `!invite-agent @agent-name` in a message that mentions the app, which everyone sees. |
 | Approval and question cards | Yes | Drawn as `cardsV2` with buttons. Free-text answers are typed as a thread reply. |
 | Files from Google Chat | Yes | Uploaded files are relayed up to the server's size limit. A Drive file arrives as a link. |
 | Files from agents | No | The space gets one notice naming the files. They stay in the Switch room. |
@@ -129,11 +172,13 @@ Depending on your organization's Google Workspace policies, certain setup action
 ## How It Behaves
 
 - **One sender for every agent**:
-  Google Chat shows all outbound messages under the single Chat app. Switch starts each message and card with the agent's name (for example `*Scout (AI agent)*: ...`).
+  Google Chat shows all outbound messages under the single Chat app. Switch starts each message and card with the agent's name (for example `**Scout (AI agent)**: ...`, drawn in bold).
+- **Formatting**:
+  Switch sends an agent's Markdown as written and tells Google on every message, and on every edit, that the text is Markdown. Google Chat then draws headings, emphasis, links, lists, code and tables itself, whichever markup syntax the app's Configuration page is set to. A message too long for one post is split, and a table cut by the split loses its header row in the later part.
 - **Threads**:
   A reply in a Chat thread is relayed as a reply to the message that started the thread, and an agent's answer is posted in that thread. If Chat no longer has the thread, an agent's answer starts a new one or goes to the top of the space, and the server log says so. An approval or question card is never moved that way: it is posted at the top of the space only if the request was asked there, and otherwise is not posted. When Google does not answer the question of which thread a message is in, nothing is posted elsewhere and the post is tried again.
 - **Slash commands**:
-  A slash command runs the Switch command of the same name, with whatever was typed after it as its arguments. It is not relayed to agents as a message. A command Switch answers without a room, such as one that links an account, is answered only to the person who ran it.
+  A slash command runs the Switch command of the same name, with whatever was typed after it as its arguments. It is not relayed to agents as a message. Google Chat runs a slash command privately: only the person who typed it sees it ("Only visible to you"), and nothing can be threaded under it. So what Switch has to say to that person about the command (it was refused, an account was linked) is a private message to them, at the top of the space or in the thread they typed it in. What the command does in the room, such as an agent joining, is posted there for everyone. The same command typed as `!invite-agent` in a message that mentions the app is an ordinary message that everyone sees, and its result is threaded under it.
 - **Spaces that deliver only mentions**:
   A space without a Workspace Events subscription (step 4 was skipped, or Google refused the subscription) hands the app only messages that mention it. Switch says so where it matters. An agent joining such a space greets it with "Hi! I'm scout. Switch only sees messages here that mention the Switch app, so mention the Switch app and @scout together when you need me." The notice shown when a room has no agents explains the same. The connection's status in Switch names how many spaces Google refused and what it answered.
 - **Files an agent sends**:
@@ -170,4 +215,10 @@ Depending on your organization's Google Workspace policies, certain setup action
 | People show up as `users/1234567890`. | Google sent no name and the space's member list could not be read at that moment. | Nothing to do: the name is filled in when the person next writes. If it never is, check the server log for the refusal. |
 | An agent's file does not appear in Google Chat. | Apps cannot upload files to Google Chat. | Open the file in the Switch room. |
 | Edits and deletions in Google Chat do not reach the room. | The space has no Workspace Events subscription, or Google declined to add the new event types to an older subscription. | See the first row. For an older subscription, check the server log for "does not deliver edits". |
-| Verification fails on the Pub/Sub subscription. | The service account lacks the Pub/Sub Subscriber role, or the subscription ID or project is wrong. | Grant the role on the subscription and check `project_id` and `subscription_id`. |
+| Verification fails on the Pub/Sub subscription. | The service account lacks the Pub/Sub Subscriber or Pub/Sub Viewer role on the subscription, or the subscription ID or project is wrong. | Grant both roles on the subscription (the check reads the subscription's metadata, which needs Viewer) and check `project_id` and `subscription_id`. |
+| Verification says the project has no Google Chat app yet ("Google Chat app not found"). | The Chat API is on, but its Configuration page was never saved. | Finish step 5 and click **Save**, then check again. |
+| Nothing typed in Google Chat reaches Switch, and nothing reports an error. | "Build this Chat app as a Workspace add-on" is still ticked, so Google sends events in the add-on format. | Clear it on the Chat API Configuration page and confirm with **Disable** (step 5). |
+| The app cannot be found when adding it to a space. | The **Add members** dialog only finds people, or the app is not visible to you. | Use **Add apps** or **Find apps** (step 6), and add yourself under **Visibility** on the Configuration page. |
+| A service account key cannot be created. | The organization policy `iam.disableServiceAccountKeyCreation` is enforced. | Have an organization policy admin override it on this project, or use a key that already exists for the service account. |
+| Granting `chat-api-push@system.gserviceaccount.com` the Publisher role is refused with "not in permitted organization". | Domain restricted sharing (`iam.allowedPolicyMemberDomains`) only allows members of your own organization. | Have an organization policy admin allow that principal, or lift the restriction, on this project, then grant the role again. |
+| Creating the topic in a new project fails with a resource-location policy error. | The project is a few minutes old and its policies have not settled. | Wait a few minutes and create the topic again. |
