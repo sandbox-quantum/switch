@@ -32,8 +32,13 @@ vi.mock('node:child_process', () => ({
     return server;
   },
 }));
-const { createCursorAdapter, cursorAcp, cursorMcpServerOf, grokBuildLoginCommand } =
-  await import('./cursor-adapter');
+const {
+  createCursorAdapter,
+  cursorAcp,
+  cursorConversationMissing,
+  cursorMcpServerOf,
+  grokBuildLoginCommand,
+} = await import('./cursor-adapter');
 beforeEach(() => {
   servers.length = 0;
   acp.http = true;
@@ -91,6 +96,12 @@ it("runs Grok Build's `grok agent stdio`, and `acp` under Cursor's names", async
   expect(
     (await cursorAcp.launch({ binaryPath: 'C:\\u\\.grok\\bin\\grok.exe', env: {}, cwd: '/' })).args
   ).toEqual(['agent', 'stdio']);
+});
+
+it("hands sessions GROK_HOME, which moves Grok Build's login out of ~/.grok", async () => {
+  const { PROVIDER_ENV_VARS } = await import('../host/agent-env');
+  expect(cursorAcp.inheritEnv).toEqual(['GROK_HOME']);
+  expect(PROVIDER_ENV_VARS).toContain('GROK_HOME');
 });
 
 it('signs Grok Build in with nothing: it picks its own login, or answers that it has none', async () => {
@@ -475,6 +486,29 @@ it("auto-approves Grok Build's use_tool on a session MCP server, and shows its s
   expect(events.find((e) => e.type === 'item.completed' && e.item.id === 'spawn-1')).toMatchObject({
     item: { type: 'subagent', status: 'completed' },
   });
+});
+
+it('reads a conversation either CLI no longer has as missing, so a new one can be offered', async () => {
+  const { JsonRpcError } = await import('../transport/stdio-json-rpc');
+  // As each answers `session/load` for a conversation it has not got: Grok
+  // Build 1.0.106 (also for one Cursor's CLI kept), and Cursor's CLI 2026.12.04.
+  expect(
+    cursorConversationMissing(
+      new JsonRpcError(-32603, 'Path not found.', {
+        detail: 'No such file or directory (os error 2)',
+        code: 'FS_NOT_FOUND',
+      })
+    )
+  ).toBe(true);
+  expect(
+    cursorConversationMissing(
+      new JsonRpcError(-32602, 'Invalid params', { message: 'Session "abc" not found' })
+    )
+  ).toBe(true);
+  expect(cursorConversationMissing(new JsonRpcError(-32603, 'Internal error'))).toBe(false);
+  expect(
+    cursorConversationMissing(new JsonRpcError(-32602, 'Invalid params', { message: 'bad cwd' }))
+  ).toBe(false);
 });
 
 it('shows raw tool results and marks native errors as failures', async () => {

@@ -13,6 +13,7 @@ import {
   signInWith,
   type ProviderReadiness,
 } from '../readiness';
+import type { JsonRpcError } from '../transport/stdio-json-rpc';
 
 /**
  * Cursor became Grok Build on 2026-11-30. The provider keeps the id `cursor`,
@@ -304,6 +305,22 @@ export function cursorMcpServerOf(
 }
 
 /**
+ * Whether the answer to resuming a conversation says there is no such
+ * conversation: Cursor's CLI answers `Invalid params` with `Session "<id>" not
+ * found`, and Grok Build `Path not found.` (`FS_NOT_FOUND`), which is also what
+ * a conversation Cursor's CLI kept gets once Grok Build has replaced it.
+ */
+export function cursorConversationMissing(error: JsonRpcError): boolean {
+  const data = error.data as { code?: unknown; message?: unknown } | undefined;
+  if (error.code === -32603 && data?.code === 'FS_NOT_FOUND') return true;
+  return (
+    error.code === -32602 &&
+    typeof data?.message === 'string' &&
+    /^Session ".*" not found$/.test(data.message)
+  );
+}
+
+/**
  * Grok Build's `grok agent stdio`, or Cursor's `agent acp` (which Grok Build
  * answers too), with Cursor's questions, plans, todos and subagent tasks.
  */
@@ -313,6 +330,8 @@ export const cursorAcp: AcpProviderHooks = {
   // A session given no executable: `agent` is Cursor's CLI or Grok Build
   // (whose installer links it), so an agent made before the rename still runs.
   defaultBinary: 'agent',
+  // Where Grok Build keeps its login and config, when not in `~/.grok`.
+  inheritEnv: ['GROK_HOME'],
   capabilities: {
     modelSwitchInSession: true,
     steering: false,
@@ -375,6 +394,7 @@ export const cursorAcp: AcpProviderHooks = {
     (!offered.includes('cursor_login') && offered.some((id) => GROK_BUILD_AUTH_METHODS.has(id)))
       ? undefined
       : 'cursor_login',
+  conversationMissing: cursorConversationMissing,
   promptCapabilities: { image: true },
   // Cursor's own modes are workflows (agent, plan, ask), not permission
   // levels, so the runtime mode is enforced on its permission requests. Its

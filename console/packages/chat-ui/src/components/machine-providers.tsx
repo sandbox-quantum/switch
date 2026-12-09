@@ -267,10 +267,10 @@ function ProviderRow({
   return (
     <>
       <tr className="border-t-[0.5px] border-[var(--hair-soft)]">
-        <td className="py-1.5">
-          <span className="flex items-center gap-2 truncate text-foreground">
+        <td className="py-1.5" title={name}>
+          <span className="flex min-w-0 items-center gap-2 text-foreground">
             {row.icon}
-            {name}
+            <span className="truncate">{name}</span>
           </span>
         </td>
         <td
