@@ -145,7 +145,11 @@ export class ControllerStore {
   saveIdentity(identity: Identity): void {
     this.transaction(() => {
       if (this.meta('controller_id') !== identity.controllerId)
-        this.db.prepare("DELETE FROM meta WHERE key IN ('workspace_id', 'workspace_name')").run();
+        this.db
+          .prepare(
+            "DELETE FROM meta WHERE key IN ('workspace_id', 'workspace_name', 'agents_by_workspace')"
+          )
+          .run();
       this.setMeta('controller_id', identity.controllerId);
       this.setMeta('server', identity.server);
       this.setMeta('name', identity.name);
@@ -164,15 +168,30 @@ export class ControllerStore {
     return { id, name: this.meta('workspace_name') ?? id };
   }
 
-  /** Records the identity's workspace, or forgets an earlier identity's when null. */
-  saveWorkspace(workspace: Workspace | null): void {
+  /**
+   * The workspace whose folder agents with no directory of their own work in
+   * (`serverWorkspacesDir`): the identity's, unless it ran agents before it
+   * knew its workspace, which keep the server's folder.
+   */
+  agentsWorkspace(): string | null {
+    return this.meta('agents_by_workspace') === '1' ? (this.workspace()?.id ?? null) : null;
+  }
+
+  /**
+   * Records the identity's workspace, or forgets an earlier identity's when
+   * null, and whether its agents work in the workspace's folder.
+   */
+  saveWorkspace(workspace: Workspace | null, agentsByWorkspace: boolean): void {
     this.transaction(() => {
-      if (workspace === null) {
-        this.db.prepare("DELETE FROM meta WHERE key IN ('workspace_id', 'workspace_name')").run();
-        return;
-      }
+      this.db
+        .prepare(
+          "DELETE FROM meta WHERE key IN ('workspace_id', 'workspace_name', 'agents_by_workspace')"
+        )
+        .run();
+      if (workspace === null) return;
       this.setMeta('workspace_id', workspace.id);
       this.setMeta('workspace_name', workspace.name);
+      if (agentsByWorkspace) this.setMeta('agents_by_workspace', '1');
     });
   }
 

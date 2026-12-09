@@ -322,6 +322,14 @@ describe('main', () => {
       expect(dataLine()).toBe(base);
       vi.unstubAllGlobals();
       expect(new Set(deviceIds).size).toBe(1);
+      // It knows its workspace now, and its agents keep the folder they had.
+      const root = ControllerStore.open(dataLayout(base).database);
+      expect(root.workspace()).toEqual({ id: 'ws-a', name: 'Alpha' });
+      expect(root.agentsWorkspace()).toBeNull();
+      root.close();
+      const beside = ControllerStore.open(dataLayout(second).database);
+      expect(beside.agentsWorkspace()).toBe('ws-b');
+      beside.close();
 
       // Without --workspace, the controller from before, in the root; its service names the root too.
       expect(await main(['sealing-key'])).toBe(EXIT_OK);

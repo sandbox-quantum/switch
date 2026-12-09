@@ -180,7 +180,7 @@ describe('enrolledDataDirs', () => {
       name: 'box',
       enrolledAt: '2026-01-01T00:00:00.000Z',
     });
-    store.saveWorkspace(workspaceId ? { id: workspaceId, name: workspaceId } : null);
+    store.saveWorkspace(workspaceId ? { id: workspaceId, name: workspaceId } : null, true);
     store.close();
   }
 

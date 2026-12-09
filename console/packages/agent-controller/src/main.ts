@@ -420,13 +420,17 @@ async function enrollCommand(args: string[], box: boolean): Promise<number> {
     await secrets.set(CONTROLLER_CREDENTIAL, enrolled.credential);
     await secrets.set(SEALING_KEY, JSON.stringify(keys));
     store.saveSecretStoreKind(secretStore);
+    // A controller enrolled again where it ran before keeps its agents'
+    // folder: one from before it knew its workspace keeps the server's.
+    const sameController = store.identity()?.controllerId === enrolled.controller_id;
+    const agentsByWorkspace = !sameController || store.agentsWorkspace() !== null;
     store.saveIdentity({
       controllerId: enrolled.controller_id,
       server,
       name,
       enrolledAt: new Date().toISOString(),
     });
-    store.saveWorkspace(workspace);
+    store.saveWorkspace(workspace, agentsByWorkspace);
     // Printed commands name the controller beyond doubt: its data directory
     // and workspace, or its folder when it knows no workspace.
     const argument = workspaceArgument({ server, workspace });
@@ -986,7 +990,7 @@ async function runCommand(args: string[], box = false): Promise<number> {
         workspacesFor: separateUsers
           ? () => unitAgentRoot(separateUsers)
           : (boxParts?.workspacesFor ??
-            ((server) => serverWorkspacesDir(server, store.workspace()?.id ?? null))),
+            ((server) => serverWorkspacesDir(server, store.agentsWorkspace()))),
         devicePolicy,
         tellConsentNeeds: process.send
           ? (needs) => {
@@ -1140,7 +1144,7 @@ async function statusCommand(args: string[], box: boolean): Promise<number> {
       dataDir,
       workspaces: separateUsers
         ? unitAgentRoot(separateUsers)
-        : serverWorkspacesDir(identity.server, store.workspace()?.id ?? null),
+        : serverWorkspacesDir(identity.server, store.agentsWorkspace()),
       policy: separateUsers || box ? null : await readDevicePolicy(dataDir),
     };
     for (const entry of cached.assignment.agents) {
