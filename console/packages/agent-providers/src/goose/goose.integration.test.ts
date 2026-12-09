@@ -1,19 +1,23 @@
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { checkAcpSignIn } from '../acp/acp-adapter';
+import { AGENT_ENV_VARS } from '../host/agent-env';
 import { describeConformance, echoMcpServerSpec } from '../testing/index';
 import { createGooseAdapter, gooseAcp } from './goose-adapter';
 
-// The harness hands the CLI a minimal environment, so a provider and model set
-// in the shell (GOOSE_PROVIDER, GOOSE_MODEL) and that provider's key would not
-// reach it. Without them Goose reads its own config. A headless machine has no
-// keyring to read the provider's key from, so the keyring is off either way.
+/**
+ * The harness hands the CLI a minimal environment, so what a host would pass
+ * Goose is passed through from the shell: the model providers' keys and cloud
+ * credentials (AWS's for Bedrock, say) and Goose's own variables. A headless
+ * machine has no keyring to read the provider's key from, so the keyring is
+ * off either way.
+ */
+const INHERITED = new Set([...AGENT_ENV_VARS, ...(gooseAcp.inheritEnv ?? [])]);
 const env: Record<string, string> = {
   ...Object.fromEntries(
     Object.entries(process.env).filter(
       (entry): entry is [string, string] =>
-        entry[1] !== undefined &&
-        ((gooseAcp.inheritEnv ?? []).includes(entry[0]) || entry[0].endsWith('_API_KEY'))
+        entry[1] !== undefined && (INHERITED.has(entry[0]) || entry[0].endsWith('_API_KEY'))
     )
   ),
   GOOSE_DISABLE_KEYRING: '1',
