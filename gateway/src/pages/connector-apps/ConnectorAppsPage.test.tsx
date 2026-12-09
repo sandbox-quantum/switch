@@ -88,6 +88,23 @@ describe("ConnectorAppsPage", () => {
     expect(screen.getByText(/People are sent back to https:\/\/switch\.example\.test\./)).toBeTruthy();
   });
 
+  it("names the other connectors that sign in through an app on its panel", async () => {
+    window.history.pushState({}, "", "/settings/org/connector-apps?set_up=google-workspace");
+    serve(listOf(app({ serves: ["Google Calendar", "Google Docs", "Google Drive"] }), GITHUB));
+    render(<ConnectorAppsPage />);
+    const panel = await screen.findByRole("region", { name: "Google Workspace app" });
+    expect(within(panel).getByTestId("app-serves").textContent).toBe(
+      "Also used by Google Calendar, Google Docs and Google Drive. Saving, replacing or removing it changes all of them.",
+    );
+    cleanup();
+
+    window.history.pushState({}, "", "/settings/org/connector-apps?set_up=github");
+    render(<ConnectorAppsPage />);
+    const github = await screen.findByRole("region", { name: "GitHub app" });
+    expect(within(github).queryByTestId("app-serves")).toBeNull();
+    window.history.pushState({}, "", "/");
+  });
+
   it("opens the setup of the app a link named, and the panel of one already set up", async () => {
     window.history.pushState({}, "", "/settings/org/connector-apps?set_up=google-workspace");
     serve(listOf(GITHUB, NONE_GOOGLE));

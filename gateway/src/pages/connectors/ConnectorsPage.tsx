@@ -24,6 +24,7 @@ import {
 import { useAuth } from "../../data/AuthContext";
 import ConnectorIcon from "./ConnectorIcon";
 import { cardViewer, catalogueMeta, connectWay, connectorCardView, isConnected, setUpPath } from "./connectorProfile";
+import { connectLevels, listed } from "./levels";
 import KeyDialog from "./KeyDialog";
 import PasteDialog from "./PasteDialog";
 import ConnectWayDialog from "./ConnectWayDialog";
@@ -38,7 +39,10 @@ const CONNECTOR_REQUEST_URL = "https://github.com/sandbox-quantum/switch/issues/
  *  be connected lead the ones not built yet. */
 function inTab(connections: ServiceConnection[], tab: ConnectorsTab, query: string): ServiceConnection[] {
   return connections
-    .filter((connection) => (tab === "discover" || isConnected(connection)) && matchesQuery(connection, query))
+    .filter(
+      (connection) =>
+        listed(connection) && (tab === "discover" || isConnected(connection)) && matchesQuery(connection, query),
+    )
     .sort((a, b) => Number(b.enabled) - Number(a.enabled));
 }
 
@@ -57,7 +61,8 @@ function errorText(err: unknown): string {
  *
  * A card's plus connects where that can start here: a sign-in that returns
  * to this browser, a key, or a token pasted in place of a sign-in that only
- * Switch Console can finish. Everything else, and every connected card, opens
+ * Switch Console can finish. Everything else, a connector that asks which
+ * level to connect at included, and every connected card, opens
  * the connector's page, which explains.
  */
 export default function ConnectorsPage() {
@@ -116,6 +121,10 @@ export default function ConnectorsPage() {
   // Switch's app is unverified, so it goes on to the sign-in.
   const connect = (connection: ServiceConnection, reviewed: boolean): Promise<void> | undefined => {
     setConnectError(null);
+    if (connectLevels(connection, capabilities.features).length > 1) {
+      navigate(`/connectors/${connection.slug}`);
+      return;
+    }
     const way = connectWay(connection);
     if (way === "key") {
       setKeyFor(connection);
@@ -137,7 +146,7 @@ export default function ConnectorsPage() {
       setChoosingFor(connection);
       return;
     }
-    const going = leave(connection.slug, null, {});
+    const going = leave(connection.slug, null, {}, null);
     if (reviewed) return going;
     going.catch((err: unknown) => setConnectError(errorText(err)));
   };
@@ -190,7 +199,7 @@ export default function ConnectorsPage() {
   // From Yours, whether Discover lists anything for the search that Yours
   // does not.
   const more =
-    tab === "yours" && (connections ?? []).some((c) => !isConnected(c) && matchesQuery(c, query));
+    tab === "yours" && (connections ?? []).some((c) => listed(c) && !isConnected(c) && matchesQuery(c, query));
 
   const dismissable = (variant: "destructive" | "info", text: ReactNode, onClose: () => void) => (
     <Alert variant={variant}>
@@ -297,15 +306,16 @@ export default function ConnectorsPage() {
         <SignInChoicesDialog
           connection={choosingFor}
           onClose={() => setChoosingFor(null)}
-          onContinue={(choices) => leave(choosingFor.slug, null, choices)}
+          onContinue={(choices) => leave(choosingFor.slug, null, choices, null)}
         />
       )}
       {wayFor && (
         <ConnectWayDialog
           connection={wayFor}
           workspaceId={session?.tenant?.id ?? null}
+          level={null}
           onClose={() => setWayFor(null)}
-          onDirect={(choices) => leave(wayFor.slug, null, choices)}
+          onDirect={(choices) => leave(wayFor.slug, null, choices, null)}
           onUseToken={
             wayFor.paste.length > 0
               ? () => {

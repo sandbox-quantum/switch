@@ -4287,6 +4287,9 @@ export interface WebAllowList {
   callback_url: string;
 }
 
+/** The level a person connects a service at. */
+export type ConnectLevel = "read" | "write";
+
 export interface ServiceConnection {
   slug: string;
   name: string;
@@ -4376,6 +4379,13 @@ export interface ServiceConnection {
   reconnect_reason: string | null;
   /** The level the person allowed when connecting; null while not connected. */
   consent: "read" | "write" | null;
+  /** The levels it can be connected at, lowest first; a sign-in naming none
+   * asks for the highest. Absent from older servers. */
+  connect_levels?: ConnectLevel[];
+  /** The connectors that replace this one: it is no longer connected anew,
+   * and its connection keeps working until disconnected. Absent from older
+   * servers. */
+  replaced_by?: string[];
   /** The account connected, as the vendor names it. */
   external_identity: string | null;
   /** Whether the person may disconnect it: their own, while they have one. */
@@ -4683,8 +4693,12 @@ export interface ConnectorApp {
   redirect_uris: string[];
   /** Whether the vendor sends people back to the server, so it needs GATEWAY_PUBLIC_URL. */
   needs_public_url: boolean;
-  /** The scopes a sign-in asks for, where the vendor's app must list them. */
+  /** The scopes a sign-in asks for, where the vendor's app must list them:
+   * those of every connector that signs in through it. */
   scopes: string[];
+  /** The other connectors, by name, that sign in through this app. Absent
+   * from older servers. */
+  serves?: string[];
   /** Why it can't be set up here, before any vendor is asked; null when nothing stops it. */
   setup_blocked: string | null;
   /**
@@ -4958,13 +4972,21 @@ function signInFlows(service: string): string {
   return service === "github" ? "/provider-connections/github/flows" : `/service-connections/${service}/flows`;
 }
 
+/** What starts a sign-in: the choices, and the level where the person
+ * picked one. An older server takes no level, so none is sent unpicked. */
+function signInBody(choices: Record<string, string>, level: ConnectLevel | null): Record<string, unknown> {
+  return level === null ? { choices } : { choices, level };
+}
+
 /** Start a sign-in here with what the person picked for the service's
- * choices (a site), or none where it asks nothing. */
+ * choices (a site), or none where it asks nothing, at `level`, or the
+ * highest the service offers where null. */
 export async function startWebSignIn(
   service: string,
   choices: Record<string, string>,
+  level: ConnectLevel | null,
 ): Promise<{ id: string; url: string }> {
-  return jsonRequest(`${signInFlows(service)}/web`, "POST", { choices });
+  return jsonRequest(`${signInFlows(service)}/web`, "POST", signInBody(choices, level));
 }
 
 /** Begin a manual-step sign-in: the vendor's page to open, which comes back
@@ -4972,8 +4994,9 @@ export async function startWebSignIn(
 export async function startManualSignIn(
   service: string,
   choices: Record<string, string>,
+  level: ConnectLevel | null,
 ): Promise<{ id: string; url: string }> {
-  return jsonRequest(`${signInFlows(service)}/paste`, "POST", { choices });
+  return jsonRequest(`${signInFlows(service)}/paste`, "POST", signInBody(choices, level));
 }
 
 /** Finish a manual-step sign-in with the address the browser landed on. */

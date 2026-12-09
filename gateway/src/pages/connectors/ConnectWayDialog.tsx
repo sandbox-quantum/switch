@@ -22,7 +22,13 @@ import {
 } from "@mui/material";
 import { ArrowLeft, ArrowUpRight, Copy, ExternalLink, FileX, RotateCw, ShieldCheck } from "lucide-react";
 import { Fragment, type ReactNode, useState } from "react";
-import { ApiError, finishManualSignIn, type ServiceConnection, startManualSignIn } from "../../data/api";
+import {
+  ApiError,
+  type ConnectLevel,
+  finishManualSignIn,
+  type ServiceConnection,
+  startManualSignIn,
+} from "../../data/api";
 import { GET_SWITCH_CONSOLE_URL } from "../templates/OpenInConsoleDialog";
 import { AllowListSteps } from "./AllowListSteps";
 import ConnectorIcon from "./ConnectorIcon";
@@ -81,6 +87,7 @@ function keepPending(pending: Pending | null): void {
 export default function ConnectWayDialog({
   connection,
   workspaceId,
+  level,
   onClose,
   onDirect,
   onUseToken,
@@ -88,6 +95,8 @@ export default function ConnectWayDialog({
 }: {
   connection: ServiceConnection;
   workspaceId: string | null;
+  /** The level to connect at, or null for the highest the service offers. */
+  level: ConnectLevel | null;
   onClose: () => void;
   /** Leave for the vendor and come straight back to the connector's page. */
   onDirect: (choices: Record<string, string>) => Promise<void>;
@@ -120,7 +129,7 @@ export default function ConnectWayDialog({
         await onDirect(choices);
         return;
       }
-      const started = await startManualSignIn(connection.slug, choices);
+      const started = await startManualSignIn(connection.slug, choices, level);
       keepPending({ slug: connection.slug, ...started, startedAt: Date.now() });
       setAddress("");
       setStep({ at: "paste", ...started });

@@ -8,7 +8,13 @@ import ConnectorsPage from "./ConnectorsPage";
 
 vi.mock("../../data/AuthContext", () => ({ useAuth: vi.fn() }));
 
-function signedIn({ admin = false, setsUpApps = false, orgAdmin = false, inOrganization = false } = {}) {
+function signedIn({
+  admin = false,
+  setsUpApps = false,
+  orgAdmin = false,
+  inOrganization = false,
+  googleSplit = false,
+} = {}) {
   vi.mocked(useAuth).mockReturnValue({
     session: {
       user: { id: "me", name: "Ada", email: "ada@example.test", is_operator: false },
@@ -19,7 +25,7 @@ function signedIn({ admin = false, setsUpApps = false, orgAdmin = false, inOrgan
       administersOrganization: orgAdmin,
       inOrganization,
       canManageConnectorApps: setsUpApps,
-      features: {},
+      features: { google_split_connectors: googleSplit },
     },
     isOperator: false,
   } as unknown as ReturnType<typeof useAuth>);
@@ -197,6 +203,37 @@ describe("the Connectors catalogue", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Connect Google Workspace" }));
     await waitFor(() => expect(assign).toHaveBeenCalledWith("https://switch.example.test/authorize?state=flow-1"));
     expect(calls).toContainEqual({ method: "POST", path: "/service-connections/google-workspace/flows/web" });
+  });
+
+  it("opens the connector's page from the card's plus where a level is to be picked", async () => {
+    signedIn({ googleSplit: true });
+    const drive = serviceConnection({ slug: "drive", name: "Drive", web_sign_in: true, connect_levels: ["read", "write"] });
+    const calls = answer({ "GET /service-connections": { connections: [drive] } });
+    renderPage();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Connect Drive" }));
+    expect(screen.getByTestId("where").textContent).toBe("/connectors/drive");
+    expect(calls.filter((call) => call.method === "POST")).toEqual([]);
+  });
+
+  it("lists a replaced connector only while it is still connected", async () => {
+    signedIn({ googleSplit: true });
+    const replaced = { ...google, replaced_by: ["drive"] };
+    const drive = serviceConnection({ slug: "drive", name: "Drive", web_sign_in: true });
+    answer({ "GET /service-connections": { connections: [replaced, drive] } });
+    renderPage();
+
+    expect(await screen.findByText("Drive")).toBeTruthy();
+    expect(screen.queryByText("Google Workspace")).toBeNull();
+    cleanup();
+
+    answer({
+      "GET /service-connections": {
+        connections: [{ ...replaced, status: "active", can_revoke: true }, drive],
+      },
+    });
+    renderPage();
+    expect(await screen.findByText("Google Workspace")).toBeTruthy();
   });
 
   it("says Google will warn of an unverified app before leaving for it, from the card's plus", async () => {

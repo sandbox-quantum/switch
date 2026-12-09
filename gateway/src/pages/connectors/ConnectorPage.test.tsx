@@ -15,7 +15,14 @@ import { SWITCH_TO_TOKEN_NOTE } from "./PasteDialog";
 
 vi.mock("../../data/AuthContext", () => ({ useAuth: vi.fn() }));
 
-function signedIn({ admin = false, orgAdmin = false, operator = false, connectorApps = false, inOrganization = false } = {}) {
+function signedIn({
+  admin = false,
+  orgAdmin = false,
+  operator = false,
+  connectorApps = false,
+  inOrganization = false,
+  googleSplit = false,
+} = {}) {
   vi.mocked(useAuth).mockReturnValue({
     session: {
       user: { id: "me", name: "Ada", email: "ada@example.test", is_operator: false },
@@ -27,7 +34,7 @@ function signedIn({ admin = false, orgAdmin = false, operator = false, connector
       isOperator: operator,
       canManageConnectorApps: connectorApps,
       inOrganization,
-      features: {},
+      features: { google_split_connectors: googleSplit },
     },
     isOperator: operator,
   } as unknown as ReturnType<typeof useAuth>);
@@ -1161,6 +1168,39 @@ describe("a connector's page", () => {
     );
   });
 
+  it("points a replaced connector at the ones that replace it, and keeps its connection", async () => {
+    signedIn({ googleSplit: true });
+    const old = serviceConnection({
+      slug: "workspace",
+      name: "Workspace",
+      web_sign_in: true,
+      status: "active",
+      consent: "write",
+      can_revoke: true,
+      replaced_by: ["drive", "docs"],
+    });
+    answer({
+      "GET /service-connections": {
+        connections: [
+          old,
+          serviceConnection({ slug: "drive", name: "Drive" }),
+          serviceConnection({ slug: "docs", name: "Docs" }),
+        ],
+      },
+      "GET /agents": [],
+      "GET /agents/avatar-settings": { third_party_avatars_enabled: false },
+      "GET /service-connections/workspace/agents": [],
+    });
+    renderPage("workspace");
+
+    const notice = await screen.findByTestId("replaced-by-notice");
+    expect(within(notice).getByRole("link", { name: "Drive" }).getAttribute("href")).toBe("/connectors/drive");
+    expect(within(notice).getByRole("link", { name: "Docs" }).getAttribute("href")).toBe("/connectors/docs");
+    expect(notice.textContent).toContain("Your Workspace connection keeps working until you disconnect it.");
+    expect(screen.queryByRole("button", { name: /^(Connect Workspace|Reconnect)/ })).toBeNull();
+    expect(screen.getByRole("button", { name: "Disconnect" })).toBeTruthy();
+  });
+
   it("says when there is no such connector", async () => {
     signedIn();
     server(serviceConnection());
@@ -1196,6 +1236,57 @@ describe("connecting from a connector's page", () => {
     await waitFor(() => expect(assign).toHaveBeenCalledWith("https://switch.example.test/authorize?state=flow-1"));
     expect(calls.map((call) => `${call.method} ${call.path}`)).toContain("POST /service-connections/example/flows/web");
     expect(screen.queryByText("Connect from Switch Console")).toBeNull();
+  });
+
+  it("asks which level to connect at, and signs in for the one picked", async () => {
+    signedIn({ googleSplit: true });
+    const calls = server(serviceConnection({ web_sign_in: true, connect_levels: ["read", "write"] }), [], null, {
+      "POST /service-connections/example/flows/web": { id: "flow-1", url: "https://switch.example.test/authorize?state=flow-1" },
+    });
+    renderPage();
+
+    const choice = await screen.findByTestId("connect-level-choice");
+    expect(within(choice).getByRole("button", { name: "Read and write" }).getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(within(choice).getByRole("button", { name: "Read" }));
+    expect(choice.textContent).toContain("every change is refused");
+    fireEvent.click(screen.getByRole("button", { name: /^Connect / }));
+    await waitFor(() => expect(assign).toHaveBeenCalledWith("https://switch.example.test/authorize?state=flow-1"));
+    expect(calls.find((call) => call.method === "POST")?.body).toEqual({ choices: {}, level: "read" });
+  });
+
+  it("reconnects at the level connected at before", async () => {
+    signedIn({ googleSplit: true });
+    const calls = server(
+      serviceConnection({
+        web_sign_in: true,
+        connect_levels: ["read", "write"],
+        status: "needs_reauthorization",
+        consent: "read",
+      }),
+      [],
+      null,
+      { "POST /service-connections/example/flows/web": { id: "flow-1", url: "https://switch.example.test/authorize?state=flow-1" } },
+    );
+    renderPage();
+
+    const choice = await screen.findByTestId("connect-level-choice");
+    expect(within(choice).getByRole("button", { name: "Read" }).getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(screen.getByRole("button", { name: /^Reconnect/ }));
+    await waitFor(() => expect(assign).toHaveBeenCalled());
+    expect(calls.find((call) => call.method === "POST")?.body).toEqual({ choices: {}, level: "read" });
+  });
+
+  it("asks no level, and names none, while the deployment has the split off", async () => {
+    signedIn();
+    const calls = server(serviceConnection({ web_sign_in: true, connect_levels: ["read", "write"] }), [], null, {
+      "POST /service-connections/example/flows/web": { id: "flow-1", url: "https://switch.example.test/authorize?state=flow-1" },
+    });
+    renderPage();
+
+    fireEvent.click(await screen.findByRole("button", { name: /^Connect / }));
+    await waitFor(() => expect(assign).toHaveBeenCalled());
+    expect(screen.queryByTestId("connect-level-choice")).toBeNull();
+    expect(calls.find((call) => call.method === "POST")?.body).toEqual({ choices: {} });
   });
 
   it("asks for the site a sign-in needs, starting at the one connected with before", async () => {

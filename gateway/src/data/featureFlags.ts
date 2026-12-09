@@ -8,11 +8,15 @@ export const AGENT_MANAGEMENT = "agent_management";
 export const HOSTED_AGENTS = "hosted_agents";
 /** The server is Switch Cloud, rather than one someone hosts themselves. */
 export const SWITCH_CLOUD = "switch_cloud";
+/** Google Drive, Docs, Sheets, Slides and Calendar as separate connectors,
+ * each connected at the level the person picks. */
+export const GOOGLE_SPLIT_CONNECTORS = "google_split_connectors";
 
 const KNOWN = [
   AGENT_MANAGEMENT,
   HOSTED_AGENTS,
   SWITCH_CLOUD,
+  GOOGLE_SPLIT_CONNECTORS,
 ] as const;
 
 export type FeatureFlagKey = (typeof KNOWN)[number];
