@@ -49,6 +49,23 @@ MAX_THROTTLE_WAIT_SECONDS = 5.0
 # The most pages one listing follows, so a page token Google keeps handing
 # back cannot hold a listing forever.
 MAX_LIST_PAGES = 200
+# How many times an unfinished Workspace Events operation is asked about
+# again, and the wait before each, before the call that started it gives up.
+OPERATION_POLLS = 5
+OPERATION_POLL_SECONDS = 1.0
+# google.rpc.Code's names for the codes an operation's error is most likely
+# to carry; any other is shown as its number.
+_RPC_CODES = {
+    3: "INVALID_ARGUMENT",
+    5: "NOT_FOUND",
+    6: "ALREADY_EXISTS",
+    7: "PERMISSION_DENIED",
+    8: "RESOURCE_EXHAUSTED",
+    9: "FAILED_PRECONDITION",
+    13: "INTERNAL",
+    14: "UNAVAILABLE",
+    16: "UNAUTHENTICATED",
+}
 
 # What a space's Workspace Events subscription asks for: every message and
 # what later happens to it, people coming and going, and the space going away.
@@ -366,7 +383,7 @@ class GoogleChatClient:
             masks.append("text")
         if cards_v2 is not None:
             body["cardsV2"] = cards_v2
-            masks.append("cards_v2")
+            masks.append("cardsV2")
 
         if not update_mask:
             update_mask = ",".join(masks)
@@ -502,6 +519,56 @@ class GoogleChatClient:
 
     # ── Google Workspace Events API ──────────────────────────────────────────────
 
+    async def _finished_operation(
+        self, operation: dict[str, Any], what: str
+    ) -> dict[str, Any]:
+        """The Subscription a Workspace Events operation ended with.
+
+        Creating or changing a subscription answers with a long-running
+        Operation: the subscription is its `response` once it is `done`, and
+        an `error` in its place says it failed. One not done yet is asked
+        about again, a few times, and a call that is still unfinished after
+        that fails, since nothing yet says whether the change was made.
+        """
+        for _ in range(OPERATION_POLLS):
+            if operation.get("done"):
+                break
+            name = str(operation.get("name") or "")
+            if not name:
+                raise BridgeOperationError(
+                    f"{what}: Google answered with an unfinished operation and "
+                    "no name to ask about it by."
+                )
+            await asyncio.sleep(OPERATION_POLL_SECONDS)
+            resp = await self._request(
+                "GET", f"{self.workspace_events_api_base}/{name}", use_user_oauth=True
+            )
+            if resp.status_code != 200:
+                raise BridgeOperationError(
+                    f"{what}: could not read operation {name}: "
+                    f"{_format_google_error(resp)}"
+                )
+            operation = cast(dict[str, Any], resp.json())
+        if not operation.get("done"):
+            raise BridgeOperationError(
+                f"{what}: operation {operation.get('name')} had not finished "
+                f"after {OPERATION_POLLS} checks."
+            )
+        error = operation.get("error")
+        if error:
+            detail = error if isinstance(error, dict) else {"message": error}
+            code = detail.get("code")
+            status = _RPC_CODES.get(code) if isinstance(code, int) else None
+            raise BridgeOperationError(
+                f"{what}: {status or f'code {code}'}: {detail.get('message')}"
+            )
+        subscription = operation.get("response")
+        if not isinstance(subscription, dict) or not subscription.get("name"):
+            raise BridgeOperationError(
+                f"{what}: the finished operation carried no subscription."
+            )
+        return subscription
+
     async def create_workspace_events_subscription(
         self,
         space_id: str,
@@ -509,7 +576,8 @@ class GoogleChatClient:
         *,
         include_resource: bool = True,
     ) -> dict[str, Any]:
-        """Create a Google Workspace Events space subscription for chat events."""
+        """Create a Google Workspace Events space subscription for chat
+        events, and return it once Google has finished making it."""
         space_name = self._normalize_space_name(space_id)
         target_resource = f"//chat.googleapis.com/{space_name}"
         url = f"{self.workspace_events_api_base}/subscriptions"
@@ -529,7 +597,10 @@ class GoogleChatClient:
             raise BridgeOperationError(
                 f"Failed to create Workspace Events subscription for {space_name}: {err}"
             )
-        return cast(dict[str, Any], resp.json())
+        return await self._finished_operation(
+            cast(dict[str, Any], resp.json()),
+            f"Failed to create Workspace Events subscription for {space_name}",
+        )
 
     async def patch_workspace_events_subscription_ttl(
         self,
@@ -551,7 +622,10 @@ class GoogleChatClient:
             raise BridgeOperationError(
                 f"Failed to renew Workspace Events subscription {subscription_name}: {err}"
             )
-        return cast(dict[str, Any], resp.json())
+        return await self._finished_operation(
+            cast(dict[str, Any], resp.json()),
+            f"Failed to renew Workspace Events subscription {subscription_name}",
+        )
 
     async def patch_workspace_events_subscription_event_types(
         self, subscription_name: str
@@ -571,7 +645,11 @@ class GoogleChatClient:
             raise BridgeOperationError(
                 f"Failed to change the event types of Workspace Events subscription {subscription_name}: {err}"
             )
-        return cast(dict[str, Any], resp.json())
+        return await self._finished_operation(
+            cast(dict[str, Any], resp.json()),
+            "Failed to change the event types of Workspace Events "
+            f"subscription {subscription_name}",
+        )
 
     async def list_workspace_events_subscriptions(
         self,

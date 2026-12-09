@@ -4,16 +4,18 @@ import asyncio
 import base64
 import json
 import logging
+import re
 import time
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable
+from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 from switch_core.bridges.collaboration.google_chat.client import GoogleChatClient
 from switch_core.bridges.collaboration.google_chat.formatting import (
+    ThreadsSeen,
     bot_mention_annotations,
     is_app_user,
-    reply_root,
     slash_command_annotation,
     slash_command_args,
     space_of_message,
@@ -55,8 +57,55 @@ WORDS_REMEMBERED = 2000
 # How long a person a space would not name is not asked about again, so a
 # space that refuses the lookup costs one call and not one per message.
 NAME_RETRY_SECONDS = 300
+# How many times one event's handler may fail before the event is given up
+# on, so an event that can never be handled does not come back forever, and
+# how many failing events are counted at once.
+MAX_HANDLER_ATTEMPTS = 5
+FAILING_EVENTS_REMEMBERED = 1000
 
 _CHAT_EVENT_PREFIX = "google.workspace.chat."
+# An RFC 3339 time's fraction beyond microseconds, which `datetime` cannot read.
+_BEYOND_MICROSECONDS = re.compile(r"(\.\d{6})\d+")
+
+
+def cloud_event_of(
+    payload: dict[str, Any], attributes: dict[str, str]
+) -> tuple[str, str, dict[str, Any]] | None:
+    """The type, id and data of the CloudEvent a Pub/Sub message carries, or
+    None when it carries something else (a Chat app interaction event).
+
+    Workspace Events publishes in CloudEvents' binary mode: the event's
+    attributes are the Pub/Sub message's `ce-` attributes and its body is the
+    event data itself. The structured mode, with the attributes and `data`
+    together in the body, is read as well.
+    """
+    if "ce-type" in attributes:
+        return str(attributes["ce-type"]), str(attributes.get("ce-id") or ""), payload
+    kind = payload.get("type")
+    if isinstance(kind, str) and (
+        payload.get("specversion") or kind.startswith("google.workspace.")
+    ):
+        data = payload.get("data")
+        return (
+            kind,
+            str(payload.get("id") or ""),
+            data if isinstance(data, dict) else {},
+        )
+    return None
+
+
+def _update_time(message: dict[str, Any]) -> datetime | None:
+    """When a person last edited `message`, or None when nothing readable
+    says."""
+    raw = message.get("lastUpdateTime")
+    if not isinstance(raw, str):
+        return None
+    try:
+        return datetime.fromisoformat(
+            _BEYOND_MICROSECONDS.sub(r"\1", raw).replace("Z", "+00:00")
+        )
+    except ValueError:
+        return None
 
 
 def channel_type_of_space(space: dict[str, Any]) -> ChannelType | None:
@@ -85,6 +134,7 @@ class InboundConsumer:
         slash_command_map: dict[str, str] | None = None,
         max_attachment_bytes: int = 20 * 1024 * 1024,
         channel_types: dict[str, ChannelType],
+        threads: ThreadsSeen,
     ) -> None:
         self.project_id = project_id
         self.subscription_id = subscription_id
@@ -95,6 +145,9 @@ class InboundConsumer:
         # What kind of space each one is, kept by the adapter and filled in
         # here from the events that say and from Google when none does.
         self.channel_types = channel_types
+        # Which thread each message sits in and which message started each
+        # thread, shared with the adapter and filled in from every message.
+        self.threads = threads
         self._space_display_names: dict[str, str] = {}
         # The name Chat shows each person by, by their `users/…` name, and
         # when a person nobody could name may be asked about again.
@@ -103,6 +156,11 @@ class InboundConsumer:
         # The words each message was last relayed or reported with, which is
         # what tells an edit from an update that changed nothing a reader sees.
         self._words: OrderedDict[str, str] = OrderedDict()
+        # When each message was last edited, as far as has been reported.
+        # Pub/Sub promises no order, so an edit older than this one is stale.
+        self._edit_times: OrderedDict[str, datetime] = OrderedDict()
+        # How many times each event's handler has failed, by claim key.
+        self._failed_attempts: OrderedDict[str, int] = OrderedDict()
 
         # Callbacks registered by adapter
         self.on_message: Callable[[InboundMessage], Awaitable[None]] | None = None
@@ -220,8 +278,8 @@ class InboundConsumer:
         )
 
     @staticmethod
-    def _remember(
-        memory: OrderedDict[str, str], key: str, value: str, limit: int
+    def _remember[V](
+        memory: OrderedDict[str, V], key: str, value: V, limit: int
     ) -> None:
         memory[key] = value
         memory.move_to_end(key)
@@ -305,9 +363,11 @@ class InboundConsumer:
 
         The receipt key carries the bridge id: the receipts' unique index is per
         tenant and platform, and two Google Chat bridges in one tenant can both
-        see the same message. Without a database (unit tests) an in-memory set
-        stands in. A database error propagates, so the Pub/Sub message is left
-        unacked and redelivered.
+        see the same message. An event whose receipt was never marked handled
+        is claimed again under that receipt, as core does for a post: its
+        handler failed, or the pod running it stopped. Without a database
+        (unit tests) an in-memory set stands in. A database error propagates,
+        so the Pub/Sub message is left unacked and redelivered.
         """
         if self.session_factory is None or self.tenant_id is None:
             return not self._is_duplicate_and_mark(dedupe_key), None
@@ -315,17 +375,26 @@ class InboundConsumer:
             raise RuntimeError(
                 "Google Chat consumer has a database but no bridge id to scope its receipts."
             )
+        source = f"{self.bridge_id}:{dedupe_key}"
         async with tenant_session(self.session_factory, self.tenant_id) as session:
             receipt = await self.receipt_store.claim(
-                session,
-                platform="google_chat",
-                external_event_id=f"{self.bridge_id}:{dedupe_key}",
+                session, platform="google_chat", external_event_id=source
             )
-            if receipt is None:
-                return False, None
-            receipt_id = receipt.id
-            await session.commit()
-            return True, receipt_id
+            if receipt is not None:
+                receipt_id = receipt.id
+                await session.commit()
+                return True, receipt_id
+            taken = await self.receipt_store.find(
+                session, platform="google_chat", external_event_id=source
+            )
+        if taken is None:
+            raise RuntimeError(
+                f"The receipt for Google Chat event {dedupe_key} was taken and is "
+                "gone before it could be read."
+            )
+        if taken.handled_at is not None:
+            return False, None
+        return True, taken.id
 
     async def _mark_handled(self, receipt_id: str | None) -> None:
         """Mark claimed event handled in the database and prune expired receipts."""
@@ -345,14 +414,16 @@ class InboundConsumer:
     async def _handle_claimed(
         self, dedupe_key: str, work: Callable[[], Awaitable[None]]
     ) -> bool:
-        """Claim `dedupe_key`, then run `work` once.
+        """Claim `dedupe_key`, then run `work`. True when the Pub/Sub message
+        that carried the event is done with and can be acked.
 
-        A claim is final (receipts are at-most-once): a redelivery after a
-        failed handler would find the claim taken and be dropped anyway. So a
-        handler failure is logged as an error and the message acked, and its
+        Only an event handled all the way through is a duplicate the next time
+        it arrives. A handler that fails leaves the claim unfinished and the
+        message unacked, so Pub/Sub delivers it again and it is handled again;
+        so does a pod that stops part way. After `MAX_HANDLER_ATTEMPTS`
+        failures in this process the event is given up on and acked, and its
         receipt stays unhandled, which is how a lost event shows up in the
-        receipts table. Failures before the claim leave the message unacked
-        so Pub/Sub redelivers it.
+        receipts table.
         """
         claimed, receipt_id = await self._claim_event(dedupe_key)
         if not claimed:
@@ -361,13 +432,30 @@ class InboundConsumer:
         try:
             await work()
         except Exception:
-            logger.error(
-                "Google Chat event %s failed after it was claimed; it will not be "
-                "retried.",
+            attempts = self._failed_attempts.get(dedupe_key, 0) + 1
+            self._remember(
+                self._failed_attempts, dedupe_key, attempts, FAILING_EVENTS_REMEMBERED
+            )
+            if attempts >= MAX_HANDLER_ATTEMPTS:
+                logger.error(
+                    "Google Chat event %s failed %d times; giving up on it. It "
+                    "will not be retried.",
+                    dedupe_key,
+                    attempts,
+                    exc_info=True,
+                )
+                return True
+            self._seen_events.pop(dedupe_key, None)
+            logger.warning(
+                "Google Chat event %s failed (attempt %d of %d); leaving it for "
+                "redelivery.",
                 dedupe_key,
+                attempts,
+                MAX_HANDLER_ATTEMPTS,
                 exc_info=True,
             )
-            return True
+            return False
+        self._failed_attempts.pop(dedupe_key, None)
         await self._mark_handled(receipt_id)
         return True
 
@@ -461,6 +549,8 @@ class InboundConsumer:
         try:
             raw_bytes = base64.b64decode(raw_b64)
             payload = json.loads(raw_bytes.decode("utf-8"))
+            if not isinstance(payload, dict):
+                raise ValueError("the data is not a JSON object")
         except Exception as exc:
             logger.warning(
                 "Pub/Sub message data is not valid JSON (%s): %s", message_id, exc
@@ -471,18 +561,14 @@ class InboundConsumer:
             )
             return
 
-        # Determine if this is a CloudEvent or a Chat App Interaction Event
-        is_cloud_event = (
-            "ce-type" in attributes
-            or payload.get("specversion") == "1.0"
-            or str(payload.get("type", "")).startswith("google.workspace.")
-        )
+        cloud_event = cloud_event_of(payload, attributes)
 
         success = False
         try:
-            if is_cloud_event:
+            if cloud_event is not None:
+                ce_type, ce_id, data = cloud_event
                 success = await self._handle_cloud_event(
-                    payload, attributes, message_id
+                    ce_type, ce_id or message_id, data
                 )
             else:
                 success = await self._handle_interaction_event(payload, message_id)
@@ -688,7 +774,8 @@ class InboundConsumer:
         sender_name = await self._sender_name(sender, space_name)
         raw_text = message.get("text", "")
         annotations = message.get("annotations", [])
-        root_id = reply_root(message)
+        self.threads.note(message)
+        root_id = self.threads.reply_root(message)
 
         # A slash command is a message like any other on the wire, marked by
         # `slashCommand`. It runs the command; it is not something said to the
@@ -803,10 +890,7 @@ class InboundConsumer:
     # ── Google Workspace Events (CloudEvents) ────────────────────────────────────
 
     async def _handle_cloud_event(
-        self,
-        payload: dict[str, Any],
-        attributes: dict[str, str],
-        event_id: str,
+        self, ce_type: str, ce_id: str, data: dict[str, Any]
     ) -> bool:
         """Hand a Workspace Events CloudEvent to what handles its type.
 
@@ -817,13 +901,6 @@ class InboundConsumer:
         repeats none of them. False, leaving the Pub/Sub message unacked, when
         any change in it has to be delivered again.
         """
-        ce_type = attributes.get("ce-type") or payload.get("type", "")
-        ce_id = attributes.get("ce-id") or payload.get("id") or event_id
-
-        data = payload.get("data", {})
-        if not data and "message" in payload:
-            data = payload
-
         resource, _, action = ce_type.removeprefix(_CHAT_EVENT_PREFIX).partition(".v1.")
         batch = action.startswith("batch")
         if batch:
@@ -924,23 +1001,34 @@ class InboundConsumer:
         Chat updates a message when a link preview arrives or a card is
         redrawn too. Only an edit by a person sets `lastUpdateTime`, and the
         words are compared with the ones last relayed where those are still
-        remembered.
+        remembered. Pub/Sub may deliver two edits in either order, so one no
+        newer than the last reported is dropped. What was reported is kept in
+        memory only: it is forgotten on a restart.
         """
         if is_app_user(message.get("sender", {})) or message.get("slashCommand"):
             return
         if not message.get("lastUpdateTime") or "text" not in message:
             return
+        edited_at = _update_time(message)
+        newest = self._edit_times.get(message_name)
+        if edited_at is not None and newest is not None and edited_at <= newest:
+            logger.info(
+                "An edit of %s made at %s arrived after a newer one; dropped.",
+                message_name,
+                message["lastUpdateTime"],
+            )
+            return
         content = strip_bot_mention(
             message["text"], message.get("argumentText"), message.get("annotations", [])
         )
-        if self._words.get(message_name) == content:
-            return
         space_name = space_of_message(message_name)
         if space_name is None:
             return
-        self._remember(self._words, message_name, content, WORDS_REMEMBERED)
-        if self.on_message_edited:
+        if self._words.get(message_name) != content and self.on_message_edited:
             await self.on_message_edited(space_name, message_name, content)
+        self._remember(self._words, message_name, content, WORDS_REMEMBERED)
+        if edited_at is not None:
+            self._remember(self._edit_times, message_name, edited_at, WORDS_REMEMBERED)
 
     async def _handle_workspace_message_deleted(
         self, data: dict[str, Any], event_key: str
@@ -955,6 +1043,7 @@ class InboundConsumer:
 
     async def _report_deleted(self, space_name: str, message_name: str) -> None:
         self._words.pop(message_name, None)
+        self._edit_times.pop(message_name, None)
         if self.on_message_deleted:
             await self.on_message_deleted(space_name, message_name)
 

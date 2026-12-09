@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import html
 from typing import Any
 
 from switch_core.bridges.collaboration.adapter import RequestCard, TurnActivity
@@ -19,6 +20,13 @@ from switch_core.sessions.contract import (
 )
 
 
+def _shown_as_written(text: str) -> str:
+    """Text for a card field, which Chat reads as HTML: escaped, so what a
+    host or an agent wrote is shown as it wrote it and can draw no link, tag
+    or formatting of its own. The card's own emphasis is added around it."""
+    return html.escape(text, quote=False)
+
+
 def render_turn_activity_card(
     activity: TurnActivity,
     agent_label: str,
@@ -35,20 +43,20 @@ def render_turn_activity_card(
     summary_text = turn_summary(
         activity.items,
         activity.turn,
-        escape=lambda s: s,
+        escape=_shown_as_written,
         limit=500,
     )
 
     header: dict[str, Any] = {
-        "title": agent_label,
-        "subtitle": state_str,
+        "title": _shown_as_written(agent_label),
+        "subtitle": _shown_as_written(state_str),
     }
     if avatar_url:
         header["imageUrl"] = avatar_url
         header["imageType"] = "CIRCLE"
 
     widgets: list[dict[str, Any]] = [
-        {"textParagraph": {"text": summary_text or state_str}}
+        {"textParagraph": {"text": summary_text or _shown_as_written(state_str)}}
     ]
 
     # If turn is running, provide interrupt/stop button
@@ -105,8 +113,10 @@ def render_request_card(
     content = req.content
 
     header: dict[str, Any] = {
-        "title": agent_label,
-        "subtitle": getattr(content, "title", "Request for Decision"),
+        "title": _shown_as_written(agent_label),
+        "subtitle": _shown_as_written(
+            getattr(content, "title", "Request for Decision")
+        ),
     }
     if avatar_url:
         header["imageUrl"] = avatar_url
@@ -117,7 +127,7 @@ def render_request_card(
     # Detail / prompt text
     if isinstance(content, ApprovalContent):
         detail = content.detail or content.title
-        widgets.append({"textParagraph": {"text": detail}})
+        widgets.append({"textParagraph": {"text": _shown_as_written(detail)}})
 
         # If open, show interactive buttons
         if req.state == "open" and not req.result:
@@ -167,11 +177,22 @@ def render_request_card(
                 outcome_text = "Decision recorded"
             if card.responder_external_id:
                 outcome_text += f" by {card.responder_external_id}"
-            widgets.append({"textParagraph": {"text": f"*{outcome_text}*"}})
+            widgets.append(
+                {"textParagraph": {"text": f"<b>{_shown_as_written(outcome_text)}</b>"}}
+            )
 
     elif isinstance(content, QuestionsContent):
         for q in content.questions:
-            widgets.append({"textParagraph": {"text": f"*{q.title}*\n{q.prompt}"}})
+            widgets.append(
+                {
+                    "textParagraph": {
+                        "text": (
+                            f"<b>{_shown_as_written(q.title)}</b>\n"
+                            f"{_shown_as_written(q.prompt)}"
+                        )
+                    }
+                }
+            )
             if q.options and req.state == "open" and not req.result:
                 q_buttons: list[dict[str, Any]] = []
                 for idx, q_opt in enumerate(q.options):
@@ -201,15 +222,16 @@ def render_request_card(
                     {
                         "textParagraph": {
                             "text": (
-                                "_Free-text answer: Please reply in this thread with "
-                                f"`{card.reference.handle} <your answer>`_"
+                                "<i>Free-text answer: Please reply in this thread "
+                                f"with <b>{_shown_as_written(card.reference.handle)}"
+                                " &lt;your answer&gt;</b></i>"
                             )
                         }
                     }
                 )
 
         if req.state != "open" or req.result:
-            widgets.append({"textParagraph": {"text": "*Answers submitted.*"}})
+            widgets.append({"textParagraph": {"text": "<b>Answers submitted.</b>"}})
 
     card_body = {
         "header": header,

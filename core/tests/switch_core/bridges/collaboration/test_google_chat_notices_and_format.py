@@ -219,34 +219,17 @@ _PROMPT = DirectPrompt(
 
 class TestGoogleChatDirectMessages:
     @pytest.mark.asyncio
-    async def test_a_direct_room_uses_the_chat_the_person_already_has_with_the_app(
-        self,
-    ) -> None:
-        adapter = _adapter_answering([httpx.Response(200, json=_DM)])
+    async def test_a_direct_room_cannot_be_created_from_switch(self) -> None:
+        """An app can find a direct chat and never open one, and room creation
+        reaches no hook that could bind a chat that already exists."""
+        adapter = _adapter_answering([])
 
-        channel = await adapter.create_dm_channel(
-            agent_name="scout", user_name="alice", user_external_id="users/U1"
-        )
-
-        assert channel == "spaces/DM1"
-        request = adapter.client._http_client.request.call_args  # type: ignore[attr-defined]
-        assert request.args[1].endswith("/v1/spaces:findDirectMessage")
-        assert request.kwargs["params"] == {"name": "users/U1"}
-        # Known to be a direct chat without asking Google again.
-        assert await adapter.get_channel_type("spaces/DM1") == "direct"
-
-    @pytest.mark.asyncio
-    async def test_a_direct_room_with_someone_who_never_wrote_to_the_app_says_how(
-        self,
-    ) -> None:
-        adapter = _adapter_answering([_google_error(404, "NOT_FOUND")])
-
-        with pytest.raises(ChannelCreationUnsupported) as raised:
+        with pytest.raises(ChannelCreationUnsupported, match="initiated by the user"):
             await adapter.create_dm_channel(
                 agent_name="scout", user_name="alice", user_external_id="users/U1"
             )
 
-        assert "open a chat with the Switch app in Google Chat" in str(raised.value)
+        adapter.client._http_client.request.assert_not_called()  # type: ignore[attr-defined]
 
     @pytest.mark.asyncio
     async def test_a_direct_prompt_is_posted_with_a_button_per_label(self) -> None:
@@ -311,7 +294,7 @@ class TestGoogleChatDirectMessages:
 
         request = adapter.client._http_client.request.call_args  # type: ignore[attr-defined]
         assert request.args[0] == "PATCH"
-        assert request.kwargs["params"] == {"updateMask": "text,cards_v2"}
+        assert request.kwargs["params"] == {"updateMask": "text,cardsV2"}
         assert request.kwargs["json"] == {"text": "Linked to *alice*.", "cardsV2": []}
 
     @pytest.mark.asyncio

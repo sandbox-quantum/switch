@@ -4,6 +4,7 @@ message is posted: edits, deletions, people leaving, a space going away."""
 from __future__ import annotations
 
 import logging
+import sys
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -28,14 +29,35 @@ from switch_core.bridges.collaboration.models import (
     InboundUserLeave,
 )
 
-from .test_google_chat_adapter import _answering, _google_error, _make_config
+from .test_google_chat_adapter import (
+    _answering,
+    _deliver_pubsub,
+    _google_error,
+    _make_config,
+    _operation,
+    _pubsub_cloud_event,
+    _subscription,
+)
 
 MESSAGE_EVENT = "google.workspace.chat.message.v1"
 MEMBERSHIP_EVENT = "google.workspace.chat.membership.v1"
 
 
+# Which CloudEvents envelope `_cloud_event` builds; `each_envelope` runs a
+# test once under each.
+_ENVELOPE = "binary"
+
+
+@pytest.fixture(params=["binary", "structured"])
+def each_envelope(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sys.modules[__name__], "_ENVELOPE", request.param)
+
+
 def _cloud_event(ce_type: str, data: dict[str, Any], ce_id: str) -> dict[str, Any]:
-    return {"specversion": "1.0", "id": ce_id, "type": ce_type, "data": data}
+    """The Pub/Sub message carrying a Workspace Events CloudEvent."""
+    return _pubsub_cloud_event(ce_type, data, ce_id, envelope=_ENVELOPE)
 
 
 def _message(name: str, text: str, **more: Any) -> dict[str, Any]:
@@ -96,9 +118,11 @@ async def _started(**config: Any) -> tuple[GoogleChatAdapter, _Heard]:
 
 
 async def _deliver(adapter: GoogleChatAdapter, event: dict[str, Any]) -> bool:
-    return await adapter.consumer._handle_cloud_event(event, {}, "pubsub-1")
+    """Deliver a Pub/Sub message as the pull loop does; whether it was acked."""
+    return await _deliver_pubsub(adapter, event)
 
 
+@pytest.mark.usefixtures("each_envelope")
 class TestGoogleChatPeopleNames:
     @pytest.mark.asyncio
     async def test_a_sender_google_did_not_name_is_named_from_the_space_s_members(
@@ -201,12 +225,19 @@ class TestGoogleChatPeopleNames:
         assert not adapter.is_placeholder_username("users/123/extra")
 
 
+@pytest.mark.usefixtures("each_envelope")
 class TestGoogleChatEditsAndDeletes:
     @pytest.mark.asyncio
     async def test_a_space_subscription_asks_for_edits_deletes_and_leaves(
         self,
     ) -> None:
-        client = _answering([httpx.Response(200, json={"name": "subscriptions/1"})])
+        client = _answering(
+            [
+                httpx.Response(
+                    200, json=_operation(_subscription("subscriptions/1", "spaces/S1"))
+                )
+            ]
+        )
 
         await client.create_workspace_events_subscription("spaces/S1", "topic")
 
@@ -402,6 +433,7 @@ class TestGoogleChatEditsAndDeletes:
         ]
 
 
+@pytest.mark.usefixtures("each_envelope")
 class TestGoogleChatPeopleComingAndGoing:
     @pytest.mark.asyncio
     async def test_someone_leaving_a_space_is_reported(self) -> None:
@@ -634,21 +666,15 @@ class TestGoogleChatListings:
         )
         adapter.client.list_workspace_events_subscriptions = AsyncMock(
             return_value=[
-                {
-                    "name": "subscriptions/old",
-                    "targetResource": "//chat.googleapis.com/spaces/S1",
-                    "expireTime": "2099-01-01T00:00:00Z",
-                    "eventTypes": [
+                _subscription(
+                    "subscriptions/old",
+                    "spaces/S1",
+                    eventTypes=[
                         f"{MESSAGE_EVENT}.created",
                         f"{MEMBERSHIP_EVENT}.created",
                     ],
-                },
-                {
-                    "name": "subscriptions/current",
-                    "targetResource": "//chat.googleapis.com/spaces/S2",
-                    "expireTime": "2099-01-01T00:00:00Z",
-                    "eventTypes": list(WORKSPACE_EVENT_TYPES),
-                },
+                ),
+                _subscription("subscriptions/current", "spaces/S2"),
             ]
         )
         adapter.client.list_spaces = AsyncMock(return_value=[])

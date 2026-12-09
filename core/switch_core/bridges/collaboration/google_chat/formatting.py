@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from collections import OrderedDict
 from typing import Any
 
 # Google Chat text limit is 32,000 bytes. We use 30,000 to leave headroom for formatting/overhead.
@@ -31,6 +32,15 @@ _ASTERISK_ITALIC_PATTERN = re.compile(
 _HEADING_PATTERN = re.compile(r"^[ ]{0,3}#{1,6}[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$")
 # The rule under a table's header row: `|---|:--:|`.
 _TABLE_RULE = re.compile(r"^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$")
+# The most a table may hold and still be drawn with its columns lined up.
+# Lining up pads every row to the widest, so the drawing can be far larger
+# than the table as written; past any of these it is drawn row by row instead.
+MAX_ALIGNED_TABLE_COLUMNS = 20
+MAX_ALIGNED_TABLE_ROWS = 200
+MAX_ALIGNED_TABLE_CELL = 80
+MAX_ALIGNED_TABLE_CHARS = 12000
+# How many threads' first messages, and messages' threads, are remembered.
+THREADS_REMEMBERED = 5000
 
 
 def markdown_to_google_chat(text: str) -> str:
@@ -104,15 +114,31 @@ def _table_cells(row: str) -> list[str]:
 
 def _table_as_monospace(rows: list[str]) -> str:
     """A Markdown table, header row first, as a fenced block whose columns
-    line up in a monospace font."""
+    line up in a monospace font.
+
+    A table too wide, too long or too uneven to line up within
+    `MAX_ALIGNED_TABLE_CHARS` keeps its rows as written, cell after cell, so
+    what is sent is never much larger than what was written.
+    """
     table = [_table_cells(row) for row in rows]
     columns = max(len(cells) for cells in table)
-    table = [cells + [""] * (columns - len(cells)) for cells in table]
-    widths = [max(len(cells[col]) for cells in table) for col in range(columns)]
+    widths = [0] * min(columns, MAX_ALIGNED_TABLE_COLUMNS)
+    for cells in table:
+        for col, cell in enumerate(cells[: len(widths)]):
+            widths[col] = max(widths[col], len(cell))
+    drawn_row = sum(widths) + 3 * (columns - 1) + 1
+    if (
+        columns > MAX_ALIGNED_TABLE_COLUMNS
+        or len(table) > MAX_ALIGNED_TABLE_ROWS
+        or max(widths, default=0) > MAX_ALIGNED_TABLE_CELL
+        or drawn_row * (len(table) + 1) > MAX_ALIGNED_TABLE_CHARS
+    ):
+        return "\n".join(["```", *(" | ".join(cells) for cells in table), "```"])
 
     def draw(cells: list[str]) -> str:
+        padded = cells + [""] * (columns - len(cells))
         return " | ".join(
-            cell.ljust(width) for cell, width in zip(cells, widths, strict=True)
+            cell.ljust(width) for cell, width in zip(padded, widths, strict=True)
         ).rstrip()
 
     rule = "-+-".join("-" * width for width in widths)
@@ -328,8 +354,9 @@ def slash_command_args(
 # A message's resource name is `spaces/S/messages/THREAD.MESSAGE`, and the
 # message that started thread `spaces/S/threads/THREAD` is
 # `spaces/S/messages/THREAD.THREAD`. Google writes names this way but does not
-# promise to; the two functions below are the only places that rely on it, and
-# each answers None for a name of any other shape.
+# promise to; the two functions below are the only places that rely on it,
+# each answers None for a name of any other shape, and `ThreadsSeen` asks them
+# only about a message or thread it has not seen for itself.
 _THREAD_NAME = re.compile(r"^(spaces/[^/]+)/threads/([^/.]+)$")
 _MESSAGE_NAME = re.compile(r"^(spaces/[^/]+)/messages/([^/.]+)\.[^/.]+$")
 
@@ -360,13 +387,68 @@ def space_of_message(message_name: str | None) -> str | None:
     return None
 
 
-def reply_root(message: dict[str, Any]) -> str | None:
-    """The message a thread reply answers under, or None for a top-level
-    message.
+class ThreadsSeen:
+    """Which thread each message sits in, and which message started each
+    thread, as the messages themselves said.
 
-    Every Chat message names a thread, its own when it starts one, so
-    `threadReply` is what tells a reply from a top-level message.
+    Google does not promise the shape of its names, so what a message payload
+    says is believed first and the naming convention above only fills in for
+    a message or thread never seen. Kept in memory and bounded: after a
+    restart, or for an old thread, the convention answers.
     """
-    if not message.get("threadReply"):
-        return None
-    return thread_root_message(message.get("thread", {}).get("name"))
+
+    def __init__(self) -> None:
+        self._thread_of: OrderedDict[str, str] = OrderedDict()
+        self._root_of: OrderedDict[str, str] = OrderedDict()
+
+    @staticmethod
+    def _keep(memory: OrderedDict[str, str], key: str, value: str) -> None:
+        memory[key] = value
+        memory.move_to_end(key)
+        while len(memory) > THREADS_REMEMBERED:
+            memory.popitem(last=False)
+
+    def note(
+        self, message: dict[str, Any], *, started_thread: bool | None = None
+    ) -> None:
+        """Learn from a message payload, inbound or the answer to a post.
+
+        `started_thread` says whether the message is the first of its thread
+        where the caller knows, as it does for a post it made with no thread
+        to reply in. Otherwise `threadReply` says, where the payload carries
+        the message's words: a payload that only names a message says nothing
+        about where it sits. The first message seen to start a thread stays
+        its root.
+        """
+        name = message.get("name")
+        thread = (message.get("thread") or {}).get("name")
+        if not name or not thread:
+            return
+        self._keep(self._thread_of, str(name), str(thread))
+        if started_thread is None:
+            started_thread = "sender" in message and not message.get("threadReply")
+        if started_thread and str(thread) not in self._root_of:
+            self._keep(self._root_of, str(thread), str(name))
+
+    def thread_of(self, message_name: str | None) -> str | None:
+        """The thread `message_name` sits in, or None when nothing says."""
+        if not message_name:
+            return None
+        return self._thread_of.get(message_name) or thread_of_message(message_name)
+
+    def root_of(self, thread_name: str | None) -> str | None:
+        """The message that started `thread_name`, or None when nothing says."""
+        if not thread_name:
+            return None
+        return self._root_of.get(thread_name) or thread_root_message(thread_name)
+
+    def reply_root(self, message: dict[str, Any]) -> str | None:
+        """The message a thread reply answers under, or None for a top-level
+        message.
+
+        Every Chat message names a thread, its own when it starts one, so
+        `threadReply` is what tells a reply from a top-level message.
+        """
+        if not message.get("threadReply"):
+            return None
+        return self.root_of((message.get("thread") or {}).get("name"))

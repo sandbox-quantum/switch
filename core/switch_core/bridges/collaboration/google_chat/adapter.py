@@ -24,6 +24,8 @@ from switch_core.bridges.collaboration.adapter import (
     RequestCard,
     RichContent,
     RichContentFailed,
+    RichContentThrottled,
+    ThreadUnavailable,
     TurnActivity,
 )
 from switch_core.bridges.collaboration.google_chat.auth import (
@@ -44,10 +46,10 @@ from switch_core.bridges.collaboration.google_chat.consumer import (
     channel_type_of_space,
 )
 from switch_core.bridges.collaboration.google_chat.formatting import (
+    ThreadsSeen,
     markdown_to_google_chat,
     space_of_message,
     split_message_chunks,
-    thread_of_message,
 )
 from switch_core.bridges.collaboration.google_chat.subscriptions import (
     WorkspaceEventsManager,
@@ -75,6 +77,7 @@ from switch_core.bridges.collaboration.models import (
     error_kind_for_status,
     readable_size,
 )
+from switch_core.bridges.collaboration.session.renderers import Markup
 from switch_core.outbound import OutboundPolicy, guarded_async_client
 
 logger = logging.getLogger(__name__)
@@ -97,6 +100,32 @@ _PROMPT_NO_DIRECT_CHAT = (
     "Switch app. To get the message there, open a chat with the Switch app in "
     "Google Chat and send it anything, then ask again, or use the code instead."
 )
+
+
+# How long a throttled card waits when Google Chat names no wait of its own.
+_DEFAULT_THROTTLE_WAIT_SECONDS = 30.0
+
+
+class _GoogleChatMarkup(Markup):
+    """The neutral renderer's marks as Google Chat's text formatting reads
+    them: one asterisk each side for bold, and a code span that cannot hold a
+    backtick."""
+
+    def bold(self, text: str) -> str:
+        return f"*{text}*"
+
+    def code(self, text: str) -> str:
+        """A literal in a code span, or in a code block when it holds a
+        backtick, which would close a span. One holding a block's own fence
+        is left as plain text."""
+        if "`" not in text:
+            return f"`{text}`"
+        if "```" not in text:
+            return f"```{text}```"
+        return text
+
+
+_GOOGLE_CHAT_MARKUP = _GoogleChatMarkup()
 
 
 class GoogleChatConnectionConfig(BridgeConnectionConfig):
@@ -247,6 +276,8 @@ class GoogleChatAdapter(PlatformAdapter):
         # What kind of space each one is, as learned from Google and from the
         # events that say. Shared with the consumer, which learns most of them.
         self._channel_types: dict[str, ChannelType] = {}
+        # Which thread each message sits in, as messages in and out have said.
+        self._threads = ThreadsSeen()
         self.consumer = InboundConsumer(
             config.project_id,
             config.subscription_id,
@@ -255,6 +286,7 @@ class GoogleChatAdapter(PlatformAdapter):
             slash_command_map=config.slash_command_map,
             max_attachment_bytes=self._max_attachment_bytes,
             channel_types=self._channel_types,
+            threads=self._threads,
         )
         self._session_factory: async_sessionmaker[AsyncSession] | None = None
         self._tenant_id: str | None = None
@@ -441,7 +473,7 @@ class GoogleChatAdapter(PlatformAdapter):
 
         chunks = split_message_chunks(_defuse_raw_mentions(body_text))
         first_ref: str | None = None
-        thread_root_id = await self._thread_for(thread_root_id)
+        thread_root_id = await self._thread_or_top(thread_root_id)
 
         for index, chunk in enumerate(chunks):
             try:
@@ -462,6 +494,7 @@ class GoogleChatAdapter(PlatformAdapter):
                     delivered=index,
                     total=len(chunks),
                 ) from exc
+            self._threads.note(res, started_thread=thread_root_id is None)
             msg_name = res.get("name")
             if first_ref is None and msg_name:
                 first_ref = msg_name
@@ -617,7 +650,7 @@ class GoogleChatAdapter(PlatformAdapter):
             raise PrivateNoticeRefused(
                 f"{user_id!r} names no Google Chat user to show a message to"
             )
-        thread = await self._thread_for(thread_root_id)
+        thread = await self._thread_or_top(thread_root_id)
         for chunk in split_message_chunks(self.translate_outbound(content)):
             try:
                 try:
@@ -690,26 +723,6 @@ class GoogleChatAdapter(PlatformAdapter):
             return None
         self._channel_types[str(name)] = "direct"
         return str(name)
-
-    async def create_dm_channel(
-        self, *, agent_name: str, user_name: str, user_external_id: str
-    ) -> str:
-        """The person's direct chat with the Switch app, which is the only
-        direct chat an app has with anyone.
-
-        Google Chat lets an app find that chat and never open it: it exists
-        once the person has written to the app or added it. Until then there
-        is nothing to bind a room to, and the refusal says what to do.
-        """
-        space = await self._direct_chat_with(user_external_id)
-        if space is None:
-            raise ChannelCreationUnsupported(
-                "Google Chat lets an app write only to someone who already has "
-                f"a chat with it, and {user_name} has none with the Switch app. "
-                "Ask them to open a chat with the Switch app in Google Chat and "
-                "send it anything, then create the room again."
-            )
-        return space
 
     def direct_prompt_unavailable(self) -> str | None:
         if self._on_interaction is None:
@@ -784,7 +797,7 @@ class GoogleChatAdapter(PlatformAdapter):
                 message_name=message_ref,
                 text=self.translate_outbound(text),
                 cards_v2=[],
-                update_mask="text,cards_v2",
+                update_mask="text,cardsV2",
             )
         except Exception as error:
             logger.warning(
@@ -871,27 +884,38 @@ class GoogleChatAdapter(PlatformAdapter):
         """The Chat thread to post in for a reply under `thread_root_id`.
 
         Core names a thread by its root message, the ref that message was
-        relayed or sent under, and Chat wants the thread's own name. The name
-        is read off the message's; when it cannot be, the message is asked
-        which thread it is in. A thread name is passed through. None, which
-        posts at the top of the space, when neither says.
+        relayed or sent under, and Chat wants the thread's own name. What the
+        message itself said when it was seen is believed first, then the shape
+        of its name, and a message that neither covers is asked which thread
+        it is in. A thread name is passed through. None when the message
+        names no thread. A lookup Google refuses or does not answer raises.
         """
         if thread_root_id is None or "/threads/" in thread_root_id:
             return thread_root_id
-        thread = thread_of_message(thread_root_id)
+        thread = self._threads.thread_of(thread_root_id)
         if thread is not None:
             return thread
+        message = await self.client.get_message(thread_root_id)
+        self._threads.note(message)
+        return message.get("thread", {}).get("name") or None
+
+    async def _thread_or_top(self, thread_root_id: str | None) -> str | None:
+        """`_thread_for`, for words that may be said at the top of the space
+        when the message they answer is gone, which is logged. Any other
+        failure to find the thread raises, so nothing is moved because Google
+        was slow to answer."""
         try:
-            message = await self.client.get_message(thread_root_id)
-        except (BridgeOperationError, httpx.HTTPError) as exc:
+            return await self._thread_for(thread_root_id)
+        except GoogleChatRefused as refused:
+            if refused.status != 404:
+                raise
             logger.warning(
-                "Could not find the Google Chat thread of %s, so the reply to it "
-                "is posted at the top of the space: %s",
+                "Google Chat no longer has %s, so the reply to it is posted at "
+                "the top of the space: %s",
                 thread_root_id,
-                exc,
+                refused,
             )
             return None
-        return message.get("thread", {}).get("name") or None
 
     async def _note_truncation(
         self,
@@ -948,6 +972,44 @@ class GoogleChatAdapter(PlatformAdapter):
         # Google Chat REST API does not support bot typing indicators; no-op
         pass
 
+    def rich_markup(self) -> Markup:
+        return _GOOGLE_CHAT_MARKUP
+
+    async def _card_of(self, agent_name: str, content: RichContent) -> dict[str, Any]:
+        label = (await self.agent_rendering(agent_name)).field_label
+        if isinstance(content, TurnActivity):
+            return render_turn_activity_card(content, label)
+        if isinstance(content, RequestCard):
+            return render_request_card(content, label)
+        raise ValueError(f"Unknown RichContent type: {type(content)}")
+
+    def _rich_failure(
+        self, error: Exception, what: str, content: RichContent, *, thread: bool
+    ) -> Exception:
+        """What a failed card post or redraw is raised as.
+
+        `RichContentFailed` only where Google Chat answered no, so the caller
+        may let go of its reservation and say the card elsewhere:
+        `ThreadUnavailable` where what it could not find may be the thread,
+        `RichContentThrottled` where it is still answering 429. An answer
+        that never came, or a failure on Google's side, is returned as it is:
+        the card may be there, and calling it refused would have it posted
+        twice.
+        """
+        text = self.rich_fallback_text(content)
+        if isinstance(error, BridgeCredentialError):
+            return RichContentFailed(f"{what}: {error}", text=text)
+        if not isinstance(error, GoogleChatRefused) or error.status >= 500:
+            return error
+        if error.status == 429:
+            return RichContentThrottled(
+                retry_after=error.retry_after or _DEFAULT_THROTTLE_WAIT_SECONDS,
+                text=text,
+            )
+        if error.status == 404 and thread:
+            return ThreadUnavailable(f"{what}: {error}", text=text)
+        return RichContentFailed(f"{what}: {error}", text=text)
+
     async def post_rich(
         self,
         channel_id: str,
@@ -955,36 +1017,41 @@ class GoogleChatAdapter(PlatformAdapter):
         content: RichContent,
         thread_root_id: str | None = None,
     ) -> str:
-        card: dict[str, Any]
-        if isinstance(content, TurnActivity):
-            card = render_turn_activity_card(
-                content, (await self.agent_rendering(agent_name)).field_label
-            )
-        elif isinstance(content, RequestCard):
-            card = render_request_card(
-                content, (await self.agent_rendering(agent_name)).field_label
-            )
-        else:
-            raise ValueError(f"Unknown RichContent type: {type(content)}")
+        """Post a card, in the thread asked for or not at all.
 
+        A card is never moved to a new thread or to the top of the space
+        here: where the thread is gone this raises `ThreadUnavailable`, and
+        the caller, which knows where the request was asked, decides.
+        """
+        card = await self._card_of(agent_name, content)
+        what = f"Google Chat refused the card in space {channel_id}"
         try:
+            thread = await self._thread_for(thread_root_id)
+            if thread_root_id is not None and thread is None:
+                raise ThreadUnavailable(
+                    f"{thread_root_id} names no thread in space {channel_id}",
+                    text=self.rich_fallback_text(content),
+                )
             res = await self.client.create_message(
                 space_id=channel_id,
                 cards_v2=[card],
-                thread_name=await self._thread_for(thread_root_id),
+                thread_name=thread,
+                message_reply_option="REPLY_MESSAGE_OR_FAIL",
             )
-            msg_ref = res.get("name")
-            if not msg_ref:
-                raise RichContentFailed(
-                    f"Google Chat create_message returned no message name in space {channel_id}",
-                    text=self.rich_fallback_text(content),
-                )
-            return str(msg_ref)
-        except Exception as exc:
-            raise RichContentFailed(
-                f"Google Chat refused rich post in space {channel_id}: {exc}",
-                text=self.rich_fallback_text(content),
-            ) from exc
+        except (BridgeOperationError, BridgeCredentialError, httpx.HTTPError) as exc:
+            failure = self._rich_failure(
+                exc, what, content, thread=thread_root_id is not None
+            )
+            if failure is exc:
+                raise
+            raise failure from exc
+        self._threads.note(res, started_thread=thread_root_id is None)
+        msg_ref = res.get("name")
+        if not msg_ref:
+            raise BridgeOperationError(
+                f"Google Chat posted a card in space {channel_id} and gave it no name"
+            )
+        return str(msg_ref)
 
     async def update_rich(
         self,
@@ -994,29 +1061,23 @@ class GoogleChatAdapter(PlatformAdapter):
         content: RichContent,
         thread_root_id: str | None,
     ) -> None:
-        card: dict[str, Any]
-        if isinstance(content, TurnActivity):
-            card = render_turn_activity_card(
-                content, (await self.agent_rendering(agent_name)).field_label
-            )
-        elif isinstance(content, RequestCard):
-            card = render_request_card(
-                content, (await self.agent_rendering(agent_name)).field_label
-            )
-        else:
-            raise ValueError(f"Unknown RichContent type: {type(content)}")
-
+        card = await self._card_of(agent_name, content)
         try:
             await self.client.patch_message(
                 message_name=message_ref,
                 cards_v2=[card],
-                update_mask="cards_v2",
+                update_mask="cardsV2",
             )
-        except Exception as exc:
-            raise RichContentFailed(
-                f"Google Chat refused rich update for {message_ref}: {exc}",
-                text=self.rich_fallback_text(content),
-            ) from exc
+        except (BridgeOperationError, BridgeCredentialError, httpx.HTTPError) as exc:
+            failure = self._rich_failure(
+                exc,
+                f"Google Chat refused the redraw of {message_ref}",
+                content,
+                thread=False,
+            )
+            if failure is exc:
+                raise
+            raise failure from exc
 
     async def create_channel(
         self,

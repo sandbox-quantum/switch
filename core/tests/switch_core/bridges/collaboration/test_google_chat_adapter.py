@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import uuid
+from datetime import UTC, datetime
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -30,8 +32,12 @@ from switch_core.bridges.collaboration.google_chat.auth import (
 from switch_core.bridges.collaboration.google_chat.client import (
     CHAT_API_BASE,
     PUBSUB_API_BASE,
+    WORKSPACE_EVENT_TYPES,
     GoogleChatClient,
     GoogleChatRefused,
+)
+from switch_core.bridges.collaboration.google_chat.consumer import (
+    MAX_HANDLER_ATTEMPTS,
 )
 from switch_core.bridges.collaboration.google_chat.formatting import (
     markdown_to_google_chat,
@@ -95,6 +101,59 @@ def _make_config(**kwargs: Any) -> GoogleChatConnectionConfig:
     }
     data.update(kwargs)
     return GoogleChatConnectionConfig(**data)
+
+
+def _pubsub_cloud_event(
+    ce_type: str, data: dict[str, Any], ce_id: str, *, envelope: str = "binary"
+) -> dict[str, Any]:
+    """A Workspace Events CloudEvent as the Pub/Sub message that carries it.
+
+    `binary` is how Google publishes one: the event's attributes are the
+    message's `ce-` attributes and the body is the event data. `structured`
+    puts the attributes and the data together in the body.
+    """
+    if envelope == "binary":
+        attributes = {
+            "ce-datacontenttype": "application/json",
+            "ce-id": ce_id,
+            "ce-source": "//workspaceevents.googleapis.com/subscriptions/sub-1",
+            "ce-specversion": "1.0",
+            "ce-type": ce_type,
+        }
+        body = data
+    else:
+        attributes = {}
+        body = {"specversion": "1.0", "id": ce_id, "type": ce_type, "data": data}
+    return {
+        "attributes": attributes,
+        "data": base64.b64encode(json.dumps(body).encode()).decode(),
+        "messageId": f"pubsub-{ce_id}",
+    }
+
+
+async def _deliver_pubsub(adapter: GoogleChatAdapter, message: dict[str, Any]) -> bool:
+    """Hand one Pub/Sub message to the consumer; whether it was acked."""
+    adapter.client.acknowledge_pubsub_messages = AsyncMock()
+    await adapter.consumer._process_single_pubsub_message("ack-1", message)
+    return bool(adapter.client.acknowledge_pubsub_messages.await_count)
+
+
+def _subscription(name: str, space: str, **more: Any) -> dict[str, Any]:
+    """A Workspace Events subscription of this connection's, as Google lists it."""
+    return {
+        "name": name,
+        "targetResource": f"//chat.googleapis.com/{space}",
+        "eventTypes": list(WORKSPACE_EVENT_TYPES),
+        "notificationEndpoint": {"pubsubTopic": TEST_TOPIC_PATH},
+        "state": "ACTIVE",
+        "expireTime": "2028-11-02T22:00:00Z",
+        **more,
+    }
+
+
+def _operation(subscription: dict[str, Any]) -> dict[str, Any]:
+    """The finished long-running operation a subscription call answers with."""
+    return {"name": "operations/op-1", "done": True, "response": subscription}
 
 
 # ── 1. Configuration & verify_credentials ────────────────────────────────────
@@ -818,11 +877,9 @@ class TestGoogleChatDeduplication:
         assert message_count == 1
 
         # 2. Delivery of the SAME message via Google Workspace Events CloudEvent
-        cloud_event_payload = {
-            "specversion": "1.0",
-            "id": "ce-unique-999",
-            "type": "google.workspace.chat.message.v1.created",
-            "data": {
+        cloud_event = _pubsub_cloud_event(
+            "google.workspace.chat.message.v1.created",
+            {
                 "space": {"name": "spaces/S1"},
                 "message": {
                     "name": "spaces/S1/messages/SHARED_MSG_001",
@@ -834,10 +891,9 @@ class TestGoogleChatDeduplication:
                     },
                 },
             },
-        }
-        await adapter.consumer._handle_cloud_event(
-            cloud_event_payload, {}, "ce-unique-999"
+            "ce-unique-999",
         )
+        assert await _deliver_pubsub(adapter, cloud_event)
 
         # Second delivery should be deduplicated and dropped!
         assert message_count == 1
@@ -882,19 +938,20 @@ class TestGoogleChatPubSubAckAndLeaseSafety:
         )
 
     @pytest.mark.asyncio
-    async def test_handler_failure_after_claim_is_acked_and_logged(
-        self, caplog: pytest.LogCaptureFixture
+    async def test_a_handler_that_fails_leaves_the_event_to_be_delivered_again(
+        self,
     ) -> None:
         adapter = GoogleChatAdapter(_make_config())
         adapter.client.acknowledge_pubsub_messages = AsyncMock()
-        calls = 0
+        heard: list[str] = []
+        failures = [RuntimeError("Database transport down!")]
 
-        async def on_message_fail(msg: InboundMessage) -> None:
-            nonlocal calls
-            calls += 1
-            raise RuntimeError("Database transport down!")
+        async def on_message(msg: InboundMessage) -> None:
+            if failures:
+                raise failures.pop()
+            heard.append(msg.content)
 
-        adapter.consumer.set_callbacks(on_message=on_message_fail)
+        adapter.consumer.set_callbacks(on_message=on_message)
 
         body = {
             "type": "MESSAGE",
@@ -909,14 +966,121 @@ class TestGoogleChatPubSubAckAndLeaseSafety:
         msg_item = {"data": raw_b64, "messageId": "msg-id-2"}
 
         await adapter.consumer._process_single_pubsub_message("ack-456", msg_item)
+        adapter.client.acknowledge_pubsub_messages.assert_not_called()
 
-        # The claim is final, so a redelivery could never retry it: ack, and say so.
-        assert calls == 1
+        # Pub/Sub delivers what was not acked again, and this time it lands.
+        await adapter.consumer._process_single_pubsub_message("ack-457", msg_item)
+        assert heard == ["test"]
+        adapter.client.acknowledge_pubsub_messages.assert_called_once_with(
+            TEST_PROJECT_ID, TEST_SUBSCRIPTION_ID, ["ack-457"]
+        )
+
+    @pytest.mark.asyncio
+    async def test_an_event_that_keeps_failing_is_given_up_on_and_said_so(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        adapter = GoogleChatAdapter(_make_config())
+        adapter.client.acknowledge_pubsub_messages = AsyncMock()
+        on_message = AsyncMock(side_effect=RuntimeError("never works"))
+        adapter.consumer.set_callbacks(on_message=on_message)
+        body = {
+            "type": "MESSAGE",
+            "space": {"name": "spaces/S1"},
+            "message": {
+                "name": "spaces/S1/messages/POISON",
+                "text": "test",
+                "sender": {"name": "users/U1", "displayName": "Alice", "type": "HUMAN"},
+            },
+        }
+        msg_item = {
+            "data": base64.b64encode(json.dumps(body).encode()).decode(),
+            "messageId": "msg-poison",
+        }
+
+        for _ in range(MAX_HANDLER_ATTEMPTS - 1):
+            await adapter.consumer._process_single_pubsub_message("ack", msg_item)
+        adapter.client.acknowledge_pubsub_messages.assert_not_called()
+
+        await adapter.consumer._process_single_pubsub_message("ack-last", msg_item)
+
+        assert on_message.await_count == MAX_HANDLER_ATTEMPTS
         adapter.client.acknowledge_pubsub_messages.assert_called_once()
         assert any(
-            r.levelname == "ERROR" and "spaces/S1/messages/M2" in r.getMessage()
+            r.levelname == "ERROR"
+            and "spaces/S1/messages/POISON" in r.getMessage()
+            and "giving up" in r.getMessage()
             for r in caplog.records
         )
+
+    @pytest.mark.asyncio
+    async def test_a_claim_another_pod_never_finished_is_handled_again(self) -> None:
+        """A pod that stopped part way leaves a receipt that was never marked
+        handled. The next pod handles the event; one marked handled is a
+        duplicate."""
+        receipts: dict[str, MagicMock] = {}
+        store = MagicMock()
+
+        async def claim(session: Any, *, platform: str, external_event_id: str) -> Any:
+            if external_event_id in receipts:
+                return None
+            receipts[external_event_id] = MagicMock(
+                id=f"receipt-{len(receipts)}", handled_at=None
+            )
+            return receipts[external_event_id]
+
+        async def find(session: Any, *, platform: str, external_event_id: str) -> Any:
+            return receipts.get(external_event_id)
+
+        async def mark_handled(session: Any, *, receipt_id: str) -> None:
+            for receipt in receipts.values():
+                if receipt.id == receipt_id:
+                    receipt.handled_at = "now"
+
+        store.claim = AsyncMock(side_effect=claim)
+        store.find = AsyncMock(side_effect=find)
+        store.mark_handled = AsyncMock(side_effect=mark_handled)
+        store.prune = AsyncMock()
+        session_factory = MagicMock()
+        session_factory.return_value.__aenter__.return_value = AsyncMock()
+
+        def pod(on_message: Any) -> GoogleChatAdapter:
+            adapter = GoogleChatAdapter(_make_config())
+            adapter.consumer.receipt_store = store
+            adapter.set_tenant_id("tenant-1")
+            adapter.set_bridge_id("bridge-1")
+            adapter.set_session_factory(session_factory)
+            adapter.consumer.set_callbacks(on_message=on_message)
+            return adapter
+
+        message = _pubsub_cloud_event(
+            "google.workspace.chat.message.v1.created",
+            {
+                "message": {
+                    "name": "spaces/S1/messages/M1",
+                    "text": "hello",
+                    "space": {"name": "spaces/S1", "spaceType": "SPACE"},
+                    "sender": {"name": "users/U1", "displayName": "A", "type": "HUMAN"},
+                }
+            },
+            "ce-1",
+        )
+
+        async def stopped_part_way(msg: InboundMessage) -> None:
+            raise asyncio.CancelledError
+
+        pod_a = pod(stopped_part_way)
+        with pytest.raises(asyncio.CancelledError):
+            await pod_a.consumer._process_single_pubsub_message("ack-a", message)
+        assert [r.handled_at for r in receipts.values()] == [None]
+
+        heard = AsyncMock()
+        pod_b = pod(heard)
+        assert await _deliver_pubsub(pod_b, message)
+        heard.assert_awaited_once()
+        assert [r.handled_at for r in receipts.values()] == ["now"]
+
+        assert await _deliver_pubsub(pod_b, message)
+        heard.assert_awaited_once()
 
     @pytest.mark.asyncio
     async def test_failed_message_fetch_is_left_for_redelivery(self) -> None:
@@ -1508,8 +1672,8 @@ class TestGoogleChatCardsV2AndInteractions:
             w["textParagraph"]["text"] for w in widgets if "textParagraph" in w
         ]
         assert any(
-            "Free-text answer: Please reply in this thread with `qhandle <your answer>`"
-            in t
+            "Free-text answer: Please reply in this thread with "
+            "<b>qhandle &lt;your answer&gt;</b>" in t
             for t in text_paragraphs
         )
 
@@ -1526,36 +1690,54 @@ class TestGoogleChatWorkspaceEventsLifecycle:
             user_refresh_token="user-ref",
         )
         adapter = GoogleChatAdapter(cfg)
-        adapter.client.create_workspace_events_subscription = AsyncMock(
-            return_value={
-                "name": "subscriptions/sub-12345",
-                "expireTime": "2026-11-02T16:00:00Z",
-            }
-        )
-        adapter.client.patch_workspace_events_subscription_ttl = AsyncMock(
-            return_value={
-                "name": "subscriptions/sub-12345",
-                "expireTime": "2026-11-02T20:00:00Z",
-            }
-        )
+        answers = [
+            httpx.Response(
+                200,
+                json=_operation(
+                    _subscription(
+                        "subscriptions/sub-12345",
+                        "spaces/SPACE_XYZ",
+                        expireTime="2026-11-02T16:00:00Z",
+                    )
+                ),
+            ),
+            httpx.Response(
+                200,
+                json=_operation(
+                    _subscription(
+                        "subscriptions/sub-12345",
+                        "spaces/SPACE_XYZ",
+                        expireTime="2026-11-02T20:00:00Z",
+                    )
+                ),
+            ),
+        ]
+        adapter.client._request = AsyncMock(side_effect=answers)  # type: ignore[method-assign]
 
         # 1. Ensure space subscription
         await adapter.workspace_events_mgr.ensure_space_subscription("spaces/SPACE_XYZ")
-        assert "spaces/SPACE_XYZ" in adapter.workspace_events_mgr.active_subscriptions
-        adapter.client.create_workspace_events_subscription.assert_called_once_with(
-            "spaces/SPACE_XYZ",
-            TEST_TOPIC_PATH,
-            include_resource=True,
+        made = adapter.workspace_events_mgr.active_subscriptions["spaces/SPACE_XYZ"]
+        assert made.subscription_name == "subscriptions/sub-12345"
+        created = adapter.client._request.call_args_list[0]
+        assert created.args == (
+            "POST",
+            f"{adapter.client.workspace_events_api_base}/subscriptions",
         )
+        assert created.kwargs["json_data"]["notificationEndpoint"] == {
+            "pubsubTopic": TEST_TOPIC_PATH
+        }
 
         # 2. Proactive renewal: artificially set expires_at close to now
         sub = adapter.workspace_events_mgr.active_subscriptions["spaces/SPACE_XYZ"]
         sub.expires_at = 100.0  # Expiring soon relative to current time
         await adapter.workspace_events_mgr.renew_expiring_subscriptions()
-        adapter.client.patch_workspace_events_subscription_ttl.assert_called_once_with(
-            "subscriptions/sub-12345",
-            ttl_seconds=14400,
+        renewed = adapter.client._request.call_args_list[1]
+        assert renewed.args == (
+            "PATCH",
+            f"{adapter.client.workspace_events_api_base}/subscriptions/sub-12345",
         )
+        assert renewed.kwargs["json_data"] == {"ttl": "14400s"}
+        assert sub.expires_at == datetime(2026, 11, 2, 20, tzinfo=UTC).timestamp()
 
     @pytest.mark.asyncio
     async def test_subscription_adoption_and_reconciliation_on_startup_and_handoff(
@@ -1569,11 +1751,7 @@ class TestGoogleChatWorkspaceEventsLifecycle:
         pod_b = GoogleChatAdapter(cfg)
         pod_b.client.list_workspace_events_subscriptions = AsyncMock(
             return_value=[
-                {
-                    "name": "subscriptions/existing-sub-1",
-                    "targetResource": "//chat.googleapis.com/spaces/SPACE_1",
-                    "expireTime": "2028-11-02T22:00:00Z",
-                }
+                _subscription("subscriptions/existing-sub-1", "spaces/SPACE_1")
             ]
         )
         pod_b.client.list_spaces = AsyncMock(
@@ -1583,10 +1761,7 @@ class TestGoogleChatWorkspaceEventsLifecycle:
             ]
         )
         pod_b.client.create_workspace_events_subscription = AsyncMock(
-            return_value={
-                "name": "subscriptions/new-sub-2",
-                "expireTime": "2028-11-02T20:00:00Z",
-            }
+            return_value=_subscription("subscriptions/new-sub-2", "spaces/SPACE_2")
         )
 
         # 1. On startup / lease acquisition, reconcile existing subscriptions and joined spaces
@@ -1618,10 +1793,9 @@ class TestGoogleChatWorkspaceEventsLifecycle:
         # 2. Database channels passed via ensure_channel_subscriptions
         pod_b.set_listening(True)
         pod_b.client.create_workspace_events_subscription.reset_mock()
-        pod_b.client.create_workspace_events_subscription.return_value = {
-            "name": "subscriptions/new-sub-3",
-            "expireTime": "2028-11-02T20:00:00Z",
-        }
+        pod_b.client.create_workspace_events_subscription.return_value = _subscription(
+            "subscriptions/new-sub-3", "spaces/SPACE_3"
+        )
         await pod_b.ensure_channel_subscriptions([("spaces/SPACE_3", "channel_public")])
         assert "spaces/SPACE_3" in pod_b.workspace_events_mgr.active_subscriptions
         pod_b.client.create_workspace_events_subscription.assert_called_once_with(
@@ -1719,7 +1893,13 @@ class TestGoogleChatMultiPodLeaseHandoff:
             receipt.id = f"rcpt-{uuid.uuid4().hex[:8]}"
             return receipt
 
+        async def fake_find(
+            session: Any, *, platform: str, external_event_id: str
+        ) -> Any:
+            return MagicMock(id="rcpt-taken", handled_at="handled")
+
         mock_receipt_store.claim = AsyncMock(side_effect=fake_claim)
+        mock_receipt_store.find = AsyncMock(side_effect=fake_find)
         mock_receipt_store.mark_handled = AsyncMock()
         mock_receipt_store.prune = AsyncMock()
 
@@ -1776,11 +1956,9 @@ class TestGoogleChatMultiPodLeaseHandoff:
         assert dispatched_messages == ["spaces/S1/messages/M_HANDOFF_1"]
 
         # 4. Workspace Events CloudEvent for M1 arrives at Pod B
-        ce_payload = {
-            "specversion": "1.0",
-            "id": "ce-msg-1",
-            "type": "google.workspace.chat.message.v1.created",
-            "data": {
+        ce_message = _pubsub_cloud_event(
+            "google.workspace.chat.message.v1.created",
+            {
                 "space": {"name": "spaces/S1"},
                 "message": {
                     "name": "spaces/S1/messages/M_HANDOFF_1",
@@ -1792,8 +1970,9 @@ class TestGoogleChatMultiPodLeaseHandoff:
                     },
                 },
             },
-        }
-        await pod_b.consumer._handle_cloud_event(ce_payload, {}, "ce-msg-1")
+            "ce-msg-1",
+        )
+        assert await _deliver_pubsub(pod_b, ce_message)
         # Still not dispatched again!
         assert dispatched_messages == ["spaces/S1/messages/M_HANDOFF_1"]
 
@@ -1865,11 +2044,9 @@ class TestGoogleChatReviewFollowUps:
         adapter.consumer.set_callbacks(on_message=on_message, on_command=on_command)
 
         def event(name: str, text: str) -> dict[str, Any]:
-            return {
-                "specversion": "1.0",
-                "id": f"ce-{name}",
-                "type": "google.workspace.chat.message.v1.created",
-                "data": {
+            return _pubsub_cloud_event(
+                "google.workspace.chat.message.v1.created",
+                {
                     "message": {
                         "name": f"spaces/DM1/messages/{name}",
                         "text": text,
@@ -1886,20 +2063,17 @@ class TestGoogleChatReviewFollowUps:
                         },
                     }
                 },
-            }
+                f"ce-{name}",
+            )
 
-        await adapter.consumer._handle_cloud_event(
-            event("M1", "@SwitchBot hello there"), {}, "ce-M1"
-        )
+        await _deliver_pubsub(adapter, event("M1", "@SwitchBot hello there"))
         msg = received[0]
         assert msg.channel_type == "direct"
         assert msg.content == "hello there"
         assert msg.self_mention_token == "bot"
         assert msg.channel_name == "Alice"
 
-        await adapter.consumer._handle_cloud_event(
-            event("M2", "@SwitchBot !status now"), {}, "ce-M2"
-        )
+        await _deliver_pubsub(adapter, event("M2", "@SwitchBot !status now"))
         assert commands[0].command == "status"
         assert commands[0].args == "now"
         assert commands[0].channel_type == "direct"
