@@ -64,11 +64,12 @@ describe('the GA five, as before provider capabilities became data', () => {
     expect(takes('forget-login')).toEqual(['antigravity', 'cursor']);
   });
 
-  it('a machine signs the same providers in through a browser', () => {
+  it('a machine signs the same providers in through a browser, and Copilot by its device flow', () => {
     expect([...BROWSER_SIGN_IN_PROVIDERS].sort()).toEqual([
       'antigravity',
       'claude',
       'codex',
+      'copilot',
       'cursor',
       'opencode',
     ]);

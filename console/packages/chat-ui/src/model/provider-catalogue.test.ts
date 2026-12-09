@@ -123,7 +123,7 @@ describe('providerLoginKinds on a Switch Cloud box', () => {
 });
 
 describe('a flagged provider given only its own API key', () => {
-  it('is offered that key on a device and on a Switch Cloud box, by its own name, and no browser', () => {
+  it('is offered that key on a device and on a Switch Cloud box, by its own name, and no browser but Copilot on a device', () => {
     for (const cloud of [false, true]) {
       expect(providerLoginKinds(s('copilot'), true, cloud)).toEqual([
         { value: 'api-key', label: 'GitHub token' },
@@ -135,8 +135,10 @@ describe('a flagged provider given only its own API key', () => {
       expect(providerLoginKinds(s('junie'), false, cloud).map((kind) => kind.value)).toEqual(
         cloud ? ['api-key'] : ['api-key', 'model-key']
       );
-      for (const provider of ['copilot', 'droid', 'cline', 'junie'])
+      for (const provider of ['droid', 'cline', 'junie'])
         expect(browserSignInKind(s(provider), cloud), provider).toBeNull();
+      // Copilot signs in through GitHub's device flow on a machine of your own, not on a box.
+      expect(browserSignInKind(s('copilot'), cloud)?.value ?? null).toBe(cloud ? null : 'browser');
     }
   });
 
@@ -286,6 +288,7 @@ describe('browserSignInKind', () => {
     expect(loginHint('opencode', 'OpenCode', 'browser', 'key')).toContain('ChatGPT');
     expect(loginHint('cursor', 'Cursor', 'browser', 'key')).toContain('notices by itself');
     expect(loginHint('antigravity', 'Antigravity', 'browser', 'key')).toContain('Google');
+    expect(loginHint('copilot', 'GitHub Copilot', 'browser', 'key')).toContain('GitHub account');
     expect(browserCodePrompt('antigravity')).toContain('full address');
     expect(browserCodePrompt('claude')).not.toContain('address');
   });

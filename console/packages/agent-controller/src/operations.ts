@@ -127,7 +127,7 @@ export async function executeOperation(
         if (!isBrowserSignInProvider(provider))
           return failed(
             'operation_unsupported',
-            `This controller signs only Claude Code, Codex, Cursor, Antigravity and OpenCode in through a browser, not ${provider}.`
+            `This controller signs only Claude Code, Codex, Cursor, Antigravity, OpenCode and GitHub Copilot in through a browser, not ${provider}.`
           );
         return deps.signInWithBrowser(operation.id, provider);
       }

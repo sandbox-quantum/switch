@@ -476,12 +476,16 @@ export const DROID_SUPPORT: ProviderSupport = {
 /**
  * GitHub Copilot signs in with a fine-grained GitHub token with the Copilot
  * Requests permission (`COPILOT_GITHUB_TOKEN`), its documented headless
- * sign-in. On a box, the token is kept in its agents' environment.
+ * sign-in. A machine nobody sits at signs in through a browser with GitHub's
+ * device flow, which ends with the same: the OAuth token it kept, given as
+ * that variable (`browser-sign-in.ts`). On a box, the token is kept in its
+ * agents' environment, and only a pasted one is offered there.
  */
 export const COPILOT_SUPPORT: ProviderSupport = {
   ...NO_SUPPORT,
   loginKinds: ['api-key'],
   loginEnvironment: (_root, login) => ({ COPILOT_GITHUB_TOKEN: login.credential }),
+  browserSignIn: { account: 'GitHub' },
   box: KEPT_KEY_BOX,
 };
 

@@ -215,6 +215,8 @@ const BROWSER_HINTS: Record<string, string> = {
     'Sign in with your Cursor account on a page that opens in a new tab; the machine notices by itself. The sign-in stays on the machine, where its agents use it.',
   antigravity:
     'Sign in with your Google account on a page that opens in a new tab, then paste back the code the page shows. The sign-in stays on the machine, where its agents use it.',
+  copilot:
+    'Sign in with your GitHub account on a page that opens in a new tab, and type in the code shown here. Copilot then uses your own Copilot plan.',
 };
 
 /** What to paste back into a browser sign-in waiting for the code its page shows. */
