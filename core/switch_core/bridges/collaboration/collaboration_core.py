@@ -3354,16 +3354,11 @@ class CollaborationCore:
             await self._handle_account_command(cmd)
             return
         if cmd.channel_type == "lobby":
-            # A direct chat with the app is never a room: making one would put
-            # every agent in it. A command is answered every time, since it
-            # was run on purpose (Start is how a person first says hello).
-            await self._adapter.admin_message(
-                cmd.channel_id,
-                self._adapter.lobby_notice(cmd.command),
-                cmd.root_id or cmd.message_ref,
-            )
-            return
-        room_ids = self._channel_to_room.get(cmd.channel_id)
+            room_ids = await self._buddy_room_for_command(cmd)
+            if room_ids is None:
+                return
+        else:
+            room_ids = self._channel_to_room.get(cmd.channel_id)
         if room_ids is None:
             lock = self._channel_locks.setdefault(cmd.channel_id, asyncio.Lock())
             async with lock:
@@ -3479,6 +3474,56 @@ class CollaborationCore:
                 )
             finally:
                 self._pending_message_maps.pop(event_id, None)
+
+    async def _buddy_room_for_command(
+        self, cmd: InboundCommand
+    ) -> tuple[str, str] | None:
+        """The room a command typed in the app's direct chat runs in: the
+        room that chat already is, the sender's room with their switch-buddy.
+        None when it runs nowhere, having answered the sender with the lobby
+        notice.
+
+        Only a room the sender's linked Switch account owns (`_owns_room`),
+        and there each command's own rules apply as in any room. A direct
+        chat with no room yet gets none from a command, since only a message
+        makes the buddy room (`_buddy_dm_room`), and Start is only ever the
+        hello. A command is answered every time, since it was run on purpose.
+
+        A command on an agent change (`CONFIRM_COMMAND`, which a press on its
+        notice runs) is not held to owning the room: the notice was posted
+        there for the agent's owner, and the command lets only that owner act
+        on it."""
+        rooms = self._channel_to_room.get(cmd.channel_id)
+        if (
+            rooms is None
+            or cmd.command == "start"
+            or (
+                cmd.command != CONFIRM_COMMAND
+                and not await self._owns_room(cmd.sender_id, rooms[0])
+            )
+        ):
+            await self._adapter.admin_message(
+                cmd.channel_id,
+                self._adapter.lobby_notice(cmd.command),
+                cmd.root_id or cmd.message_ref,
+            )
+            return None
+        return rooms
+
+    async def _owns_room(self, sender_id: str, room_id: str) -> bool:
+        """Whether the Switch account the chat account `sender_id` is linked
+        to owns `room_id`. Never for a room nobody owns, or for a sender
+        linked to nobody, or to more than one person."""
+        person = await self._read_linked_person(sender_id)
+        if person is None:
+            return False
+        async with tenant_session(
+            self._session_factory, await self._room_tenant(room_id)
+        ) as session:
+            room = await self._room_store.get(session, room_id)
+        return (
+            room is not None and room.owner_id is not None and room.owner_id == person
+        )
 
     async def _owner_from_platform_account(
         self, external_user_id: str | None, channel_id: str

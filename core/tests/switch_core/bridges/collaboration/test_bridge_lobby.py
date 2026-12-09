@@ -62,10 +62,15 @@ def _adapter_fake(directory: bool = True) -> SimpleNamespace:
 
 
 def _lobby_bridge(adapter: SimpleNamespace) -> SimpleNamespace:
-    bridge = SimpleNamespace(_adapter=adapter, _lobby_notice_sent={})
+    bridge = SimpleNamespace(
+        _adapter=adapter, _lobby_notice_sent={}, _channel_to_room={}
+    )
     bridge._lobby_notice_due = lambda sender_id: CollaborationCore._lobby_notice_due(
         bridge,  # type: ignore[arg-type]
         sender_id,
+    )
+    bridge._buddy_room_for_command = CollaborationCore._buddy_room_for_command.__get__(
+        bridge
     )
     return bridge
 
@@ -181,6 +186,9 @@ async def _lobby_command(
         _create_room_for_channel=_create_room_for_channel,
         _channel_to_room={},
         _channel_locks={},
+    )
+    bridge._buddy_room_for_command = CollaborationCore._buddy_room_for_command.__get__(
+        bridge
     )
     await CollaborationCore._handle_inbound_command(
         bridge,
