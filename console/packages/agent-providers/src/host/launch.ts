@@ -336,7 +336,7 @@ async function stopOwnedProcess(
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
     throw error;
   }
-  if (!Number.isSafeInteger(pid) || pid <= 0) throw new Error('Invalid SDK process owner.');
+  if (!Number.isSafeInteger(pid) || pid <= 1) throw new Error('Invalid SDK process owner.');
   if (!isProcessAlive(pid, 'recorded')) return;
   if (box) {
     // Only an owner judged alive may be stopped (and then only if its command

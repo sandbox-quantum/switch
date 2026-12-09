@@ -146,11 +146,15 @@ export async function killProcessTree(pid: number): Promise<void> {
   const children = new Map<number, number[]>();
   for (const line of stdout.split('\n')) {
     const [child, parent] = line.trim().split(/\s+/).map(Number);
-    if (!child || parent === undefined || Number.isNaN(parent)) continue;
+    if (!child || child <= 1 || parent === undefined || Number.isNaN(parent) || child === parent)
+      continue;
     children.set(parent, [...(children.get(parent) ?? []), child]);
   }
   const doomed: number[] = [];
+  const seen = new Set<number>();
   const visit = (next: number) => {
+    if (seen.has(next)) return;
+    seen.add(next);
     doomed.push(next);
     for (const child of children.get(next) ?? []) visit(child);
   };
