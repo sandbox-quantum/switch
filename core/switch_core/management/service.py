@@ -135,6 +135,8 @@ from switch_core.management.signals import ControllerSignals
 from switch_core.process_lease import ProcessLeases, read_leases
 from switch_core.providers.registry import (
     ProviderNotOffered,
+    browser_sign_in_offered,
+    kept_on_box,
     provider_ids,
     require_offered_provider,
 )
@@ -184,20 +186,8 @@ CHECK_LOGIN_TTL = timedelta(minutes=15)
 # to try a list of keys through it.
 CHECK_LOGIN_LIMIT = 10
 CHECK_LOGIN_WINDOW = timedelta(hours=1)
-# The providers a machine's controller can sign in through a browser.
-BROWSER_SIGN_IN = frozenset({"claude", "codex", "cursor", "antigravity", "opencode"})
-# The providers whose browser sign-in a box keeps itself, as files in its
-# agents' home, never given to it through Switch: removing one signs the
-# provider out on the box (`provider.sign_out`).
-KEPT_ON_BOX = frozenset({"cursor", "antigravity"})
+# Signing out a provider whose login a box keeps itself (`kept_on_box`).
 SIGN_OUT_KIND = "provider.sign_out"
-# Those a cloud device can. The provider gateway holds Claude's setup token
-# and Codex's ChatGPT sign-in (`gatewayPlanFor` in the controller's box mode),
-# so its agents' CLIs never do. Cursor and Antigravity read a login only from
-# their own files, so the box keeps theirs where its agents read it: those two
-# agents hold the real login, accepted as a box is one person's. OpenCode signs
-# in there with an OpenCode Go API key instead, given like any other key.
-CLOUD_BROWSER_SIGN_IN = BROWSER_SIGN_IN - {"opencode"}
 
 # What a Switch Cloud machine's controller is called, whatever enrolled it.
 CLOUD_MACHINE_NAME = "Switch Cloud"
@@ -2082,8 +2072,7 @@ class ManagementService:
             session, tenant_id, owner_id, controller_id, provider
         )
         await _refuse_while_migrating(session, tenant_id, controller_id)
-        offered = CLOUD_BROWSER_SIGN_IN if controller.kind == "ec2" else BROWSER_SIGN_IN
-        if provider not in offered:
+        if not browser_sign_in_offered(provider, cloud=controller.kind == "ec2"):
             raise ManagementError(
                 422,
                 reason_codes.VALIDATION_ERROR,
@@ -2323,22 +2312,20 @@ class ManagementService:
         provider: str,
     ) -> None:
         """Take the provider login back, and have the controller check the
-        provider again, which stops using it. On a box, Cursor's and
-        Antigravity's sign-ins are kept by the box itself rather than given:
-        removing one has the box sign the provider out (`provider.sign_out`),
-        which checks it again too."""
+        provider again, which stops using it. On a box, a provider whose login
+        the box keeps itself rather than being given it (`kept_on_box`:
+        Cursor's and Antigravity's) has the box sign it out instead
+        (`provider.sign_out`), which checks it again too."""
         controller = await self._sealing_target(
             session, tenant_id, owner_id, controller_id, provider
         )
         removed = await self.controllers.delete_sealed_logins(
             session, tenant_id, controller_id, provider
         )
-        kept_on_box = provider in KEPT_ON_BOX and await on_box(
-            session, tenant_id, controller.id
-        )
-        if not removed and not kept_on_box:
+        kept = kept_on_box(provider) and await on_box(session, tenant_id, controller.id)
+        if not removed and not kept:
             raise not_found("Sealed login")
-        kind = SIGN_OUT_KIND if kept_on_box else "provider.recheck"
+        kind = SIGN_OUT_KIND if kept else "provider.recheck"
         operation = await self.operations.create(
             session,
             controller_id=controller_id,
@@ -2348,7 +2335,7 @@ class ManagementService:
             created_by=owner_id,
         )
         await session.commit()
-        if kept_on_box:
+        if kept:
             logger.info(
                 "Asked agent controller %s to sign %s out on its box",
                 controller_id,

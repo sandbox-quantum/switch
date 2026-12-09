@@ -17,6 +17,7 @@ const provider = (id: string, name: string) => ({
   knownAgentType: id,
   supportsAutoMode: true,
   newAgentAutoMode: true,
+  support: { id, loginKinds: [], localSignIn: false, browserSignIn: null, cloud: null },
 });
 
 describe('agent provider catalogue', () => {

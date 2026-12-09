@@ -36,6 +36,7 @@ vi.mock('@renderer/lib/ipc', () => ({
 import { providerLoginKinds } from '@switch-console/chat-ui/model/provider-catalogue';
 import { GiveMachineLogin } from '@renderer/features/locations/components/add-agent-modal/give-machine-login';
 import type { OwnedMachine } from '@shared/core/managed-agents/managed-agents';
+import { providerSupport } from '@shared/core/providers/agent-provider-registry';
 import '@renderer/index.css';
 
 const KEY = JSON.stringify({
@@ -141,19 +142,20 @@ async function chooseVertex(el: HTMLElement): Promise<void> {
 
 describe('giving a machine a Claude login through Vertex AI', () => {
   it('offers Vertex AI as a third Claude login', () => {
-    expect(providerLoginKinds('claude', true).map((kind) => kind.label)).toEqual([
+    expect(providerLoginKinds(providerSupport('claude'), true).map((kind) => kind.label)).toEqual([
       'Setup token',
       'API key',
       'Vertex AI',
     ]);
-    expect(providerLoginKinds('codex', true).map((kind) => kind.value)).not.toContain('vertex');
+    expect(
+      providerLoginKinds(providerSupport('codex'), true).map((kind) => kind.value)
+    ).not.toContain('vertex');
   });
 
   it('offers Vertex AI to Antigravity beside this computer’s sign-in', () => {
-    expect(providerLoginKinds('antigravity', true).map((kind) => kind.label)).toEqual([
-      "This computer's sign-in",
-      'Vertex AI',
-    ]);
+    expect(
+      providerLoginKinds(providerSupport('antigravity'), true).map((kind) => kind.label)
+    ).toEqual(["This computer's sign-in", 'Vertex AI']);
   });
 
   it('recommends a service account key, and sends a pasted one with the project and region', async () => {

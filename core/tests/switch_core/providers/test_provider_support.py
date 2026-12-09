@@ -1,0 +1,95 @@
+"""What Switch can do for each provider beyond running it, held equal to
+Switch Console's runtime registry and to the hosted egress lists."""
+
+from __future__ import annotations
+
+import ast
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from switch_core.providers.registry import agent_providers, provider_ids
+from switch_core.providers.schema import capabilities_wire
+
+_REPO = Path(__file__).resolve().parents[4]
+
+# Both registries' values, in the shape core serves them, with the box's
+# sign-in proxy host. Switch Console's `support.test.ts` holds its runtime
+# registry to the same file.
+_SUPPORT = _REPO / "console/packages/agent-providers/src/providers/support.json"
+
+_EGRESS_LISTS = (
+    _REPO / "deploy/hosted/controller/src/switch_hosted_controller/egress_lists.py"
+)
+
+
+def _console_support() -> dict[str, Any]:
+    support: dict[str, Any] = json.loads(_SUPPORT.read_text())
+    return support
+
+
+def _assigned(module: ast.Module, name: str) -> ast.expr:
+    for node in module.body:
+        if isinstance(node, ast.AnnAssign | ast.Assign):
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            if any(isinstance(t, ast.Name) and t.id == name for t in targets):
+                assert node.value is not None
+                return node.value
+    raise AssertionError(f"{name} is not assigned in {_EGRESS_LISTS}")
+
+
+def _every_box_egress_hosts() -> frozenset[str]:
+    """The hosts on the egress parts every box has: `PARTS` but the optional
+    ones a box switches on."""
+    module = ast.parse(_EGRESS_LISTS.read_text())
+    parts: dict[str, tuple[str, ...]] = ast.literal_eval(_assigned(module, "PARTS"))
+    optional = _assigned(module, "OPTIONAL_PARTS")
+    assert isinstance(optional, ast.BinOp) and isinstance(optional.op, ast.Sub)
+    not_optional: set[str] = ast.literal_eval(optional.right)
+    return frozenset(host for name in not_optional for host in parts[name])
+
+
+def test_switch_console_names_the_same_providers() -> None:
+    assert list(_console_support()) == provider_ids()
+
+
+@pytest.mark.parametrize("provider", agent_providers(), ids=lambda p: p.id)
+def test_each_providers_support_is_switch_consoles(provider: Any) -> None:
+    console = _console_support()[provider.id]
+    proxy_host = None
+    if console["cloud"] is not None:
+        proxy_host = console["cloud"].pop("sign_in_proxy_host")
+    assert capabilities_wire(provider) == console
+    if provider.cloud is not None:
+        # The box asks its proxy for this host before a browser sign-in.
+        assert proxy_host in provider.cloud.egress_hosts
+
+
+@pytest.mark.parametrize(
+    "provider",
+    [p for p in agent_providers() if p.cloud is not None],
+    ids=lambda p: p.id,
+)
+def test_each_cloud_providers_hosts_are_on_every_boxs_egress_list(
+    provider: Any,
+) -> None:
+    assert provider.cloud is not None
+    missing = set(provider.cloud.egress_hosts) - _every_box_egress_hosts()
+    assert not missing, (
+        f"{provider.id} reaches {sorted(missing)} from a box, which no egress part "
+        "every box has lets out"
+    )
+
+
+@pytest.mark.parametrize("provider", agent_providers(), ids=lambda p: p.id)
+def test_each_providers_support_agrees_with_itself(provider: Any) -> None:
+    if provider.local_sign_in:
+        # This computer's sign-in is given as its sign-in file.
+        assert "auth-json" in provider.login_kinds
+    if provider.cloud is not None:
+        if provider.cloud.browser_sign_in:
+            assert provider.browser_sign_in is not None
+        assert set(provider.cloud.login_kinds) <= set(provider.login_kinds)
+        assert provider.cloud.egress_hosts

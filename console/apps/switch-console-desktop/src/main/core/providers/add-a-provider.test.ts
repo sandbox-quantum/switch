@@ -72,6 +72,14 @@ describe('a provider added as a plugin and a runtime', () => {
       // Its plugin does not say it lacks the CLI's own auto mode.
       supportsAutoMode: true,
       newAgentAutoMode: true,
+      // It opts into none of the logins, sign-ins or Switch Cloud until it says so.
+      support: {
+        id: 'dummy',
+        loginKinds: [],
+        localSignIn: false,
+        browserSignIn: null,
+        cloud: null,
+      },
     });
     expect(knownAgentTypeForProvider('dummy')).toBe('dummy');
   });

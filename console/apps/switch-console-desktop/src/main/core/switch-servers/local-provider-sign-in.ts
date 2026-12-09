@@ -17,9 +17,12 @@ const subscriptionSchema = z.object({
   }),
 });
 
-export type LocalSignInProvider = 'codex' | 'opencode' | 'antigravity';
-
-export function localProviderAuthPath(provider: LocalSignInProvider): string {
+/**
+ * Where this computer keeps `provider`'s sign-in file, for a provider whose
+ * support says Console can send it (`localSignIn`), which a test holds to
+ * this. Throws for any other.
+ */
+export function localProviderAuthPath(provider: string): string {
   switch (provider) {
     case 'codex':
       return join(codexSourceHome(process.env), 'auth.json');
@@ -42,7 +45,7 @@ export function localProviderAuthPath(provider: LocalSignInProvider): string {
 
 class SignInWritePending extends Error {}
 
-export async function readLocalProviderSignIn(provider: LocalSignInProvider, path: string) {
+export async function readLocalProviderSignIn(provider: string, path: string) {
   try {
     return await readLocalProviderSignInOnce(provider, path);
   } catch (error) {
@@ -52,7 +55,7 @@ export async function readLocalProviderSignIn(provider: LocalSignInProvider, pat
   }
 }
 
-async function readLocalProviderSignInOnce(provider: LocalSignInProvider, path: string) {
+async function readLocalProviderSignInOnce(provider: string, path: string) {
   if (provider === 'opencode') {
     const account = readOpenCodeConsole(localOpenCodeDatabasePath());
     if (account) return account;

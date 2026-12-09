@@ -61,6 +61,7 @@ import {
   type ProviderInfo,
   cloudMachineLifecycle,
   fetchProviders,
+  providerSupport,
   sendSignInCode,
 } from "../../data/management";
 import {
@@ -72,7 +73,6 @@ import {
 } from "../ai-providers/DeviceProviders";
 import AddMachineDialog from "../machines/AddMachineDialog";
 import {
-  CLOUD_DEVICE_PROVIDERS,
   LOGIN_NOT_TAKEN_UP,
   buddyOf,
   createBuddy,
@@ -449,6 +449,10 @@ export default function GetStartedPage() {
           readError={error}
           provider={page.provider}
           name={providerName(providers, page.provider)}
+          account={browserSignInAccount(
+            providerSupport(providers ?? [], page.provider),
+            providerName(providers, page.provider),
+          )}
           login={page.login}
           person={person}
           path={path}
@@ -823,6 +827,8 @@ type ProviderCard = {
   browserNote: string | null;
   /** Codex on Switch Cloud: an OpenAI API key goes through the key panel, which has the box check it first. */
   apiKeyOnly: boolean;
+  /** Whose account its browser sign-in is with (`browserSignInAccount`). */
+  account: string;
 };
 
 /**
@@ -872,15 +878,16 @@ function providerCards(
     ),
   );
   return options.map(({ id, name, ready, problem }) => {
+    const support = providerSupport(providers, id);
     const { kind: browser, note: browserNote } = browserSignInOffer(
-      id,
+      support,
       cloud,
       signsInWithBrowser(controller, cloud),
     );
-    const pasted = providerLoginKinds(id, false, cloud);
+    const pasted = providerLoginKinds(support, false, cloud);
     const logins = browser ? [browser, ...pasted] : pasted;
     const apiKeyOnly = codexOnCloud(id, cloud);
-    const card = { id, name, logins, browserNote, apiKeyOnly };
+    const card = { id, name, logins, browserNote, apiKeyOnly, account: browserSignInAccount(support, name) };
     if (ready && apiKeyOnly && givenThroughSwitch(controller, id))
       return { ...card, tag: "Connected", tone: "ready", disabled: false };
     if (ready) return { ...card, tag: `Signed in on ${deviceName}`, tone: "ready", disabled: false };
@@ -890,7 +897,8 @@ function providerCards(
       return { ...card, tag: `Not installed on ${deviceName}`, tone: "plain", disabled: true };
     if (problem === "not available")
       return { ...card, tag: `Not available on ${deviceName}`, tone: "plain", disabled: true };
-    if (problem === "not checked yet" && !(cloud && CLOUD_DEVICE_PROVIDERS.includes(id)))
+    // Every Switch Cloud device installs the providers a box runs, so those can be picked before it reports.
+    if (problem === "not checked yet" && !(cloud && support.cloud !== null))
       return started
         ? { ...card, tag: `Checking ${deviceName}…`, tone: "checking", disabled: true }
         : { ...card, tag: `Available once ${deviceName} has started`, tone: "plain", disabled: true };
@@ -1147,6 +1155,7 @@ function ProviderPage({
                         machineName={deviceName}
                         provider={selected.id}
                         providerName={selected.name}
+                        account={selected.account}
                         kinds={selected.logins.filter((each) => each.value === "browser")}
                         thisComputer={false}
                         browser={browserSignInHost(controller, selected.id)}
@@ -1511,6 +1520,7 @@ function SettingUpPage({
   readError,
   provider,
   name,
+  account,
   login,
   person,
   path,
@@ -1528,6 +1538,8 @@ function SettingUpPage({
   provider: string;
   /** The provider's name as Switch lists it. */
   name: string;
+  /** Whose account its browser sign-in is with (`browserSignInAccount`). */
+  account: string;
   /** What was given; null to use the sign-in the device already has. */
   login: GivenLogin;
   person: { name: string | null; email: string | null };
@@ -1774,7 +1786,7 @@ function SettingUpPage({
     done,
     deviceName,
     providerName: name,
-    account: browserSignInAccount(provider, name),
+    account,
     signIn: signInTurn,
     waitingToStart,
     takingLong,
@@ -1854,6 +1866,7 @@ function SettingUpPage({
                   machineName={deviceName}
                   provider={provider}
                   providerName={name}
+                  account={account}
                   state={signInState}
                   sendCode={(code) => sendSignInCode(signInId, code)}
                   openPage={null}

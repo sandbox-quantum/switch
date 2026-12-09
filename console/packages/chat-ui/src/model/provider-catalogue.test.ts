@@ -8,12 +8,15 @@ import {
   machineProviderOptions,
   providerLoginKinds,
   providerReportSettled,
+  providerSupportFromServer,
+  supportOf,
 } from './provider-catalogue';
+import { registeredSupport as s } from './registered-provider-support.testing';
 
 describe('providerLoginKinds', () => {
   it('offers a browser what can be pasted or picked, a sign-in file among them', () => {
     const browser = (provider: string) =>
-      providerLoginKinds(provider, false).map((kind) => kind.value);
+      providerLoginKinds(s(provider), false).map((kind) => kind.value);
     expect(browser('claude')).toEqual(['setup-token', 'api-key', 'vertex']);
     expect(browser('codex')).toEqual(['api-key', 'auth-json']);
     expect(browser('cursor')).toEqual(['api-key']);
@@ -23,21 +26,67 @@ describe('providerLoginKinds', () => {
   });
 
   it("offers Console this computer's sign-in where a browser picks the file", () => {
-    expect(providerLoginKinds('codex', true)).toEqual([
+    expect(providerLoginKinds(s('codex'), true)).toEqual([
       { value: 'api-key', label: 'API key' },
       { value: 'this-computer', label: "This computer's sign-in" },
     ]);
-    expect(providerLoginKinds('opencode', true)).toEqual([
+    expect(providerLoginKinds(s('opencode'), true)).toEqual([
       { value: 'api-key', label: 'OpenCode Go API key' },
       { value: 'this-computer', label: "This computer's sign-in" },
     ]);
   });
 });
 
+describe('a provider whose support is its own', () => {
+  const NEWCLI = {
+    id: 'newcli',
+    loginKinds: ['api-key', 'auth-json'],
+    localSignIn: false,
+    browserSignIn: { account: 'New' },
+    cloud: { login: 'kept', browserSignIn: false, loginKinds: [] },
+  } as const;
+
+  it('is offered what its support says, by the same names', () => {
+    expect(providerLoginKinds(NEWCLI, false).map((kind) => kind.label)).toEqual([
+      'API key',
+      'Sign-in file',
+    ]);
+    expect(browserSignInKind(NEWCLI, false)?.value).toBe('browser');
+    expect(browserSignInKind(NEWCLI, true)).toBeNull();
+  });
+
+  it("is not offered this computer's sign-in in Console where it can't send it", () => {
+    expect(providerLoginKinds(NEWCLI, true).map((kind) => kind.value)).toEqual(['api-key']);
+  });
+
+  it('is read from the server as it serves it', () => {
+    expect(
+      providerSupportFromServer({
+        id: 'newcli',
+        login_kinds: ['api-key', 'auth-json'],
+        local_sign_in: false,
+        browser_sign_in: { account: 'New' },
+        cloud: { login: 'kept', browser_sign_in: false, login_kinds: [] },
+      })
+    ).toEqual(NEWCLI);
+  });
+
+  it('is none where the list does not name it', () => {
+    expect(supportOf([NEWCLI], 'other')).toEqual({
+      id: 'other',
+      loginKinds: [],
+      localSignIn: false,
+      browserSignIn: null,
+      cloud: null,
+    });
+    expect(supportOf([NEWCLI], 'newcli')).toBe(NEWCLI);
+  });
+});
+
 describe('providerLoginKinds on a Switch Cloud box', () => {
   it("never offers Codex's own sign-in, only an OpenAI API key", () => {
     for (const thisComputer of [true, false])
-      expect(providerLoginKinds('codex', thisComputer, true)).toEqual([
+      expect(providerLoginKinds(s('codex'), thisComputer, true)).toEqual([
         { value: 'api-key', label: 'API key' },
       ]);
   });
@@ -45,12 +94,12 @@ describe('providerLoginKinds on a Switch Cloud box', () => {
   it('offers Cursor and Antigravity only their browser sign-in, which the box keeps', () => {
     for (const provider of ['cursor', 'antigravity'])
       for (const thisComputer of [true, false])
-        expect(providerLoginKinds(provider, thisComputer, true)).toEqual([]);
+        expect(providerLoginKinds(s(provider), thisComputer, true)).toEqual([]);
   });
 
   it('offers OpenCode only an OpenCode Go API key', () => {
     for (const thisComputer of [true, false])
-      expect(providerLoginKinds('opencode', thisComputer, true)).toEqual([
+      expect(providerLoginKinds(s('opencode'), thisComputer, true)).toEqual([
         { value: 'api-key', label: 'OpenCode Go API key' },
       ]);
   });
@@ -58,8 +107,8 @@ describe('providerLoginKinds on a Switch Cloud box', () => {
   it("leaves every other provider's logins as they are", () => {
     for (const provider of ['claude', 'pi'])
       for (const thisComputer of [true, false])
-        expect(providerLoginKinds(provider, thisComputer, true)).toEqual(
-          providerLoginKinds(provider, thisComputer)
+        expect(providerLoginKinds(s(provider), thisComputer, true)).toEqual(
+          providerLoginKinds(s(provider), thisComputer)
         );
   });
 });
@@ -133,41 +182,41 @@ describe('providerReportSettled', () => {
 
 describe('browserSignInOffer', () => {
   it('offers a browser sign-in only where the machine says it can', () => {
-    expect(browserSignInOffer('claude', false, true)).toEqual({
+    expect(browserSignInOffer(s('claude'), false, true)).toEqual({
       kind: { value: 'browser', label: 'Sign in with browser' },
       note: null,
     });
-    expect(browserSignInOffer('codex', true, true).kind?.value).toBe('browser');
+    expect(browserSignInOffer(s('codex'), true, true).kind?.value).toBe('browser');
   });
 
   it('says to update a machine too old for it, in place of offering it', () => {
     for (const cloud of [false, true])
-      expect(browserSignInOffer('codex', cloud, false)).toEqual({
+      expect(browserSignInOffer(s('codex'), cloud, false)).toEqual({
         kind: null,
         note: BROWSER_SIGN_IN_UPDATE_NOTE,
       });
   });
 
   it('says nothing for a provider never signed in through a browser', () => {
-    expect(browserSignInOffer('pi', false, false)).toEqual({ kind: null, note: null });
-    expect(browserSignInOffer('pi', false, true)).toEqual({ kind: null, note: null });
+    expect(browserSignInOffer(s('pi'), false, false)).toEqual({ kind: null, note: null });
+    expect(browserSignInOffer(s('pi'), false, true)).toEqual({ kind: null, note: null });
   });
 });
 
 describe('browserSignInKind', () => {
   it('signs each of the five providers in on a machine of your own, and all but OpenCode on a cloud device', () => {
-    expect(browserSignInKind('claude', false)).toEqual({
+    expect(browserSignInKind(s('claude'), false)).toEqual({
       value: 'browser',
       label: 'Sign in with browser',
     });
     for (const provider of ['claude', 'codex', 'cursor', 'antigravity', 'opencode'])
-      expect(browserSignInKind(provider, false)?.value).toBe('browser');
+      expect(browserSignInKind(s(provider), false)?.value).toBe('browser');
     for (const provider of ['claude', 'codex', 'cursor', 'antigravity'])
-      expect(browserSignInKind(provider, true)?.value).toBe('browser');
+      expect(browserSignInKind(s(provider), true)?.value).toBe('browser');
     // OpenCode signs in with an OpenCode Go key there.
-    expect(browserSignInKind('opencode', true)).toBeNull();
-    expect(browserSignInKind('pi', false)).toBeNull();
-    expect(browserSignInKind('pi', true)).toBeNull();
+    expect(browserSignInKind(s('opencode'), true)).toBeNull();
+    expect(browserSignInKind(s('pi'), false)).toBeNull();
+    expect(browserSignInKind(s('pi'), true)).toBeNull();
   });
 
   it('says what each browser sign-in asks, and what to paste back', () => {

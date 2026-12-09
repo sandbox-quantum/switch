@@ -555,8 +555,11 @@ export class BoxController {
     return {
       env: signInProxyEnv(heldGatewayProxy()),
       proxy: {
-        answer: (provider) =>
-          tunnelAnswer(new URL(`https://${SIGN_IN_PROXY_HOSTS[provider]}/`), SIGN_IN_PROXY_ASK_MS),
+        answer: (provider) => {
+          const host = SIGN_IN_PROXY_HOSTS[provider];
+          if (!host) throw new Error(`Switch Cloud has no sign-in host for ${provider}.`);
+          return tunnelAnswer(new URL(`https://${host}/`), SIGN_IN_PROXY_ASK_MS);
+        },
         retryEveryMs: SIGN_IN_PROXY_RETRY_MS,
         waitAtMostMs: SIGN_IN_PROXY_WAIT_MS,
       },

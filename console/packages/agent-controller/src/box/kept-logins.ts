@@ -1,5 +1,6 @@
 import { mkdir, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
+import { PROVIDER_RUNTIMES } from '@switch-console/agent-providers';
 import { KEPT_LOGIN_FILES, type KeptLoginProvider } from '@switch-console/plugins/browser-sign-in';
 
 /**
@@ -17,8 +18,25 @@ import { KEPT_LOGIN_FILES, type KeptLoginProvider } from '@switch-console/plugin
  * data volume, so they outlive a restart.
  */
 
-export function isKeptLoginProvider(provider: string): provider is KeptLoginProvider {
+function hasKeptLoginFiles(provider: string): provider is KeptLoginProvider {
   return Object.hasOwn(KEPT_LOGIN_FILES, provider);
+}
+
+/**
+ * The providers whose login a box keeps itself (a runtime's `box.login` of
+ * `kept`). Each needs its login files in `KEPT_LOGIN_FILES`, where its
+ * browser sign-in reads them, or this build refuses to start.
+ */
+export const KEPT_LOGIN_PROVIDERS: readonly KeptLoginProvider[] = PROVIDER_RUNTIMES.filter(
+  (runtime) => runtime.box?.login === 'kept'
+).map(({ id }) => {
+  if (!hasKeptLoginFiles(id))
+    throw new Error(`A box keeps ${id}'s login, but KEPT_LOGIN_FILES names no files for it.`);
+  return id;
+});
+
+export function isKeptLoginProvider(provider: string): provider is KeptLoginProvider {
+  return (KEPT_LOGIN_PROVIDERS as readonly string[]).includes(provider);
 }
 
 /**

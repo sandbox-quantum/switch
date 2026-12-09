@@ -17,6 +17,7 @@ const CLAUDE: ProviderChoice = {
     { value: 'vertex', label: 'Vertex AI' },
   ],
   browserNote: null,
+  account: 'Claude',
 };
 const CODEX: ProviderChoice = {
   ...CLAUDE,
@@ -99,7 +100,7 @@ describe('BuddyProviderChoice', () => {
   ])(
     'names the account a browser sign-in to %s is with, on its button too',
     (id, name, account) => {
-      const { onStart } = renderChoice(null, null, [{ ...CLAUDE, id, name }]);
+      const { onStart } = renderChoice(null, null, [{ ...CLAUDE, id, name, account }]);
       fireEvent.click(card(name));
       expect(screen.getByText(`Sign in with your ${account} account`)).toBeTruthy();
       fireEvent.click(screen.getByRole('button', { name: `Sign in with ${account}` }));

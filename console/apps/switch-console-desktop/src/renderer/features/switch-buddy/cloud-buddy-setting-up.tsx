@@ -26,6 +26,7 @@ import { rpc } from '@renderer/lib/ipc';
 import {
   type AgentProviderId,
   providerDisplayName,
+  providerSupport,
 } from '@shared/core/providers/agent-provider-registry';
 import { buddyPerson } from './buddy-person';
 import { reportBuddyStep } from './buddy-telemetry';
@@ -195,7 +196,7 @@ export function CloudBuddySettingUp({
     done: setup.done,
     deviceName: place,
     providerName,
-    account: browserSignInAccount(provider, providerName),
+    account: browserSignInAccount(providerSupport(provider), providerName),
     signIn: signInTurn,
     waitingToStart,
     takingLong,
@@ -251,6 +252,7 @@ export function CloudBuddySettingUp({
             machineName={place}
             provider={provider}
             providerName={providerName}
+            account={browserSignInAccount(providerSupport(provider), providerName)}
             state={setup.signIn.state}
             sendCode={(code) =>
               rpc.managedAgents.sendMachineSignInCode({

@@ -1,11 +1,12 @@
 import type { ProviderRuntime } from '@switch-console/agent-providers';
+import type { ProviderSupport } from '@switch-console/chat-ui/model/provider-catalogue';
 import type { CLIAgentPluginMetadata } from '@switch-console/core/agents/plugins';
 import type { AgentProviderDefinition } from '@shared/core/providers/agent-provider-registry';
 
 /**
  * The provider catalogue: one entry per provider, in plugin registration order,
- * made from its plugin metadata and its runtime's login command and new-agent
- * auto mode.
+ * made from its plugin metadata and its runtime's login command, new-agent
+ * auto mode and support.
  *
  * A provider registers in two places — a plugin in `packages/plugins` and a
  * runtime in `packages/agent-providers`. One with only one half is a build that
@@ -13,7 +14,16 @@ import type { AgentProviderDefinition } from '@shared/core/providers/agent-provi
  */
 export function buildAgentProviderCatalogue(
   plugins: readonly { metadata: CLIAgentPluginMetadata }[],
-  runtimes: readonly Pick<ProviderRuntime, 'id' | 'loginCommand' | 'newAgentAutoMode'>[]
+  runtimes: readonly Pick<
+    ProviderRuntime,
+    | 'id'
+    | 'loginCommand'
+    | 'newAgentAutoMode'
+    | 'loginKinds'
+    | 'localSignIn'
+    | 'browserSignIn'
+    | 'box'
+  >[]
 ): AgentProviderDefinition[] {
   const pluginIds = plugins.map((plugin) => plugin.metadata.id);
   const runtimeById = new Map(runtimes.map((runtime) => [runtime.id, runtime]));
@@ -40,5 +50,25 @@ export function buildAgentProviderCatalogue(
     knownAgentType: metadata.knownAgentType ?? metadata.id,
     supportsAutoMode: metadata.supportsAutoMode !== false,
     newAgentAutoMode: runtimeById.get(metadata.id)!.newAgentAutoMode,
+    support: providerSupportOf(metadata.id, runtimeById.get(metadata.id)!),
   }));
+}
+
+/** What the interface reads of a runtime's support: plain data, as it crosses to the renderer. */
+function providerSupportOf(
+  id: string,
+  runtime: Pick<ProviderRuntime, 'loginKinds' | 'localSignIn' | 'browserSignIn' | 'box'>
+): ProviderSupport {
+  const { box } = runtime;
+  return {
+    id,
+    loginKinds: [...runtime.loginKinds],
+    localSignIn: runtime.localSignIn,
+    browserSignIn: runtime.browserSignIn && { account: runtime.browserSignIn.account },
+    cloud: box && {
+      login: box.login,
+      browserSignIn: box.browserSignIn,
+      loginKinds: [...box.loginKinds],
+    },
+  };
 }
