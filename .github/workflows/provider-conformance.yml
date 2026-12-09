@@ -24,7 +24,9 @@ name: Provider conformance
 #                                  COPILOT_PROVIDER_API_KEY for a model of
 #                                  your own
 #   PROVIDER_ENV_PI                a model provider's key (ANTHROPIC_API_KEY,
-#                                  say) and SWITCH_PI_MODEL (provider/model)
+#                                  say, or AWS_BEARER_TOKEN_BEDROCK with
+#                                  AWS_REGION) and SWITCH_PI_MODEL
+#                                  (provider/model)
 #   PROVIDER_ENV_DROID             FACTORY_API_KEY, and DROID_MODEL
 #   PROVIDER_ENV_QWEN              OPENAI_API_KEY, OPENAI_BASE_URL and
 #                                  OPENAI_MODEL for an OpenAI-compatible

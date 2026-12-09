@@ -35,9 +35,9 @@ describeConformance('pi', {
   timeoutMs: TIMEOUT_MS,
   skip: {
     'user-input':
-      'Pi 1.5.0 has no tool that asks the user: its question tool is an example extension (examples/extensions/question.ts), which returns an error outside the TUI (2026-11-05).',
+      'Pi has no tool that asks the user: its question tool is an example extension (examples/extensions/question.ts), which returns an error outside the TUI (1.5.0, 2026-11-05; still so in 1.8.0, 2026-12-09).',
     subagent:
-      'Pi 1.5.0 ships no subagent tool; delegation is an example extension (examples/extensions/subagent) (2026-11-05).',
+      'Pi ships no subagent tool; delegation is an example extension (examples/extensions/subagent) (1.5.0, 2026-11-05; still so in 1.8.0, 2026-12-09).',
   },
   mcpServers: { echo: echoMcpServerSpec() },
   env,
