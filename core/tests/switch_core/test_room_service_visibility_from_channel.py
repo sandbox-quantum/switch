@@ -49,6 +49,7 @@ class _Adapter(_RecordingAdapter):
     # What the adapter base declares, which main added after this fake.
     private_channel_needs_owner = False
     adds_creator_to_public_channel = True
+    checks_channel_membership = False
     platform_name = "Test"
 
     async def check_channel_usable(self, channel_id: str) -> None:
@@ -270,7 +271,7 @@ async def test_a_private_channel_room_cannot_be_updated_to_public(
         existing_type=channel_type,
         bridge_id=bridge,
         external_channel_id=f"chan-{channel_type}",
-        acting_is_admin=True,
+        acting_is_operator=True,
     )
     with tenant_scope(room.tenant_id):
         with pytest.raises(ValueError, match="cannot be public"):
