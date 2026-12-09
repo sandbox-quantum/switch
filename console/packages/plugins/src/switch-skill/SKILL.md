@@ -12,7 +12,8 @@ connection to Switch, so you never talk to the Switch server directly. If the
 Switch tools are missing entirely, say so rather than guessing.
 
 Hosts show the tools under the server's name rather than bare: Claude Code as
-`mcp__switch__<tool>` (as do DeepSeek Harness and Hermes), Codex and OpenCode under the
+`mcp__switch__<tool>` (as does DeepSeek Harness; Hermes as
+`mcp__editor_switch_<tag>__<tool>`), Codex and OpenCode under the
 `switch` server. Antigravity and Junie show them as `mcp_switch_<tool>`; call
 them directly. Antigravity is given only the opening summary of each tool's
 description, so this skill is where the rest is. The names in this skill are

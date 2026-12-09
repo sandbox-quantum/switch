@@ -66,8 +66,15 @@ export function hermesSessionMode(
   );
 }
 
-/** Hermes' name for a tool on MCP server `server`: `mcp__<server>__<tool>`, each part with characters outside [A-Za-z0-9_] as `_`. */
-const mcpPrefix = (server: string) => `mcp__${server.replace(/[^A-Za-z0-9_]/g, '_')}__`;
+/** A server name as Hermes puts it in a tool name: characters outside [A-Za-z0-9_] as `_`. */
+const sanitized = (server: string) => server.replace(/[^A-Za-z0-9_]/g, '_');
+
+/**
+ * The server in the name Hermes gives a tool on an MCP server sent in
+ * `session/new`: `mcp__editor_<server>_<tag>__<tool>`, the tag 8 hex digits
+ * of the session's own.
+ */
+const EDITOR_MCP_TOOL = /^mcp__editor_(\w+?)_[0-9a-f]{8}__/;
 
 /**
  * Hermes titles a tool call with the tool's name, then `: ` and a preview of
@@ -84,9 +91,9 @@ export function hermesMcpServer(
   toolCall: AcpToolCall,
   mcpServerNames: ReadonlySet<string>
 ): string | undefined {
-  const name = toolNameOf(toolCall);
-  if (!name?.startsWith('mcp__')) return undefined;
-  const servers = [...mcpServerNames].filter((server) => name.startsWith(mcpPrefix(server)));
+  const named = EDITOR_MCP_TOOL.exec(toolNameOf(toolCall) ?? '')?.[1];
+  if (!named) return undefined;
+  const servers = [...mcpServerNames].filter((server) => sanitized(server) === named);
   return servers.length === 1 ? servers[0] : undefined;
 }
 
@@ -100,7 +107,8 @@ export const hermesAcp: AcpProviderHooks = {
     steering: false,
     resume: true,
     approvals: true,
-    userInput: true,
+    // Hermes' ACP toolset (`hermes-acp`) leaves out its `clarify` tool.
+    userInput: false,
   },
   launch: ({ binaryPath, env }) => ({ command: binaryPath, args: ['acp'], env }),
   loginCommand: HERMES_LOGIN,
@@ -132,7 +140,7 @@ export const hermesAcp: AcpProviderHooks = {
   // passed on yet, and runs the turn to its end, if the viewer stops first.
   stopWaitsForCancelMs: 10_000,
   // Hermes asks its `clarify` questions as form elicitations when the client
-  // answers them, and as a permission card otherwise.
+  // answers them, for a person who adds `clarify` to `platform_toolsets.acp`.
   clientCapabilities: FORM_ELICITATION_CAPABILITIES,
   extensions: answerFormElicitations,
 };

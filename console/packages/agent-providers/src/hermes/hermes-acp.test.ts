@@ -132,19 +132,22 @@ it('registers HTTP MCP servers, which Hermes takes without declaring, and asks b
 it('places an MCP tool call on the one registered server its tool name names', () => {
   const names = new Set(['switch', 'google-workspace', 'a-b', 'a.b']);
   const serverOf = (title: string) => hermesMcpServer({ toolCallId: 'call', title }, names);
-  expect(serverOf('mcp__switch__list_rooms')).toBe('switch');
-  expect(serverOf('mcp__switch__post_message: hello')).toBe('switch');
-  expect(serverOf('mcp__google_workspace__search_drive')).toBe('google-workspace');
+  // As Hermes 1.0.0 names a tool on a server sent in `session/new`.
+  expect(serverOf('mcp__editor_switch_91b2f41f__list_rooms')).toBe('switch');
+  expect(serverOf('mcp__editor_switch_91b2f41f__post_message: hello')).toBe('switch');
+  expect(serverOf('mcp__editor_google_workspace_0a1b2c3d__search_drive')).toBe('google-workspace');
   // `a-b` and `a.b` both become `a_b`.
-  expect(serverOf('mcp__a_b__read')).toBeUndefined();
-  expect(serverOf('mcp__other__read')).toBeUndefined();
+  expect(serverOf('mcp__editor_a_b_0a1b2c3d__read')).toBeUndefined();
+  expect(serverOf('mcp__editor_other_0a1b2c3d__read')).toBeUndefined();
+  // A server from Hermes' own config.yaml.
+  expect(serverOf('mcp__switch__list_rooms')).toBeUndefined();
   expect(serverOf('terminal: echo hi')).toBeUndefined();
 });
 
 it('shows delegate_task as a subagent and MCP tools as MCP tool calls', async () => {
   const { events, toolCall } = await setup();
   toolCall('sub', { title: 'delegate_task: read README.md', kind: 'execute' });
-  toolCall('mcp', { title: 'mcp__switch__list_rooms', kind: 'other' });
+  toolCall('mcp', { title: 'mcp__editor_switch_91b2f41f__list_rooms', kind: 'other' });
   toolCall('cmd', { title: 'terminal: echo hi', kind: 'execute' });
   await flush();
   const started = events.flatMap((e) => (e.type === 'item.started' ? [e.item] : []));

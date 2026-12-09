@@ -424,7 +424,6 @@ _SESSION_DEPENDENT = CommandCapabilities(
                 "search_files",
                 "web_search",
                 "web_extract",
-                "clarify",
                 "delegate_task",
             ],
             [],

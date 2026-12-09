@@ -331,7 +331,6 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
             ToolSpec(name="search_files", description="Searches file contents"),
             ToolSpec(name="web_search", description="Searches the web"),
             ToolSpec(name="web_extract", description="Fetches web pages"),
-            ToolSpec(name="clarify", description="Asks the user a question"),
             ToolSpec(name="delegate_task", description="Delegates to a subagent"),
         ),
     ),

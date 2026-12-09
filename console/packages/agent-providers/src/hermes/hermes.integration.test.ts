@@ -37,6 +37,8 @@ describeConformance('hermes', {
       'Hermes asks only before the commands its own patterns flag, and `echo … > file` is not one: it runs unasked in every mode (Hermes 1.0.0, 2026-12-09). Edit approvals are covered by the unit tests.',
     'approval-declined':
       'Hermes asks only before the commands its own patterns flag, and `echo … > file` is not one: it runs unasked in every mode (Hermes 1.0.0, 2026-12-09). Edit approvals are covered by the unit tests.',
+    'user-input':
+      "Hermes' ACP toolset (`hermes-acp`) leaves out its `clarify` tool, so the model has no way to ask (Hermes 1.0.0, 2026-12-09).",
   },
   mcpServers: { echo: echoMcpServerSpec() },
   // `HERMES_TEST_MODEL=custom:qwen3-8b-64k`, say; the configured default otherwise.
