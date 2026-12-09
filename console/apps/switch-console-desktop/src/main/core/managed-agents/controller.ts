@@ -19,12 +19,14 @@ import {
   deleteAgent,
   fetchAdvancedConfigSchema,
   fetchMachineBrowserSignIn,
+  fetchMachineGivenLogins,
   fetchManagedAgents,
   fetchMachineOperation,
   fetchManagementControllers,
   GatewayError,
   giveMachineLogin,
   issueMachineEnrollment,
+  managementErrorCode,
   recheckMachineProvider,
   type ManagementController,
   managementErrorMessage,
@@ -34,6 +36,7 @@ import {
   startMachineBrowserSignIn,
   updateManagedAgent,
   updateManagementController,
+  withdrawMachineLogin,
 } from '@main/core/switch-servers/gateway-client';
 import {
   localClaudeSettingsPath,
@@ -154,6 +157,16 @@ function machinesOn(serverId: string): Promise<OwnedMachine[] | null> {
 }
 
 /** Runs a management call, giving a refusal Switch explains (a 4xx) in Switch's own words. */
+/** Why an agent can't start when its machine has no working login for its provider, and what to do. */
+export function notSignedInToStart(
+  code: 'provider_login_missing' | 'provider_login_expired',
+  names: { provider: string; machine: string }
+): string {
+  return code === 'provider_login_expired'
+    ? `${names.provider}'s sign-in on ${names.machine} has expired. Sign in again from ${names.machine}'s page, then start the agent.`
+    : `${names.provider} isn't signed in on ${names.machine}. Sign in from ${names.machine}'s page, then start the agent.`;
+}
+
 async function inSwitchsWords<T>(call: () => Promise<T>): Promise<T> {
   try {
     return await call();
@@ -429,6 +442,25 @@ export const managedAgentsController = createRPCController({
       recheckMachineProvider(server, params.machineId, params.provider)
     ),
 
+  /** The providers one of the owner's machines holds a login for that Switch gave it. */
+  machineGivenLogins: (params: { serverId: string; machineId: string }): Promise<string[]> =>
+    withReachableServerWorkspaceSession(params.serverId, (server) =>
+      inSwitchsWords(() => fetchMachineGivenLogins(server, params.machineId))
+    ),
+
+  /**
+   * Takes back the login Switch gave one of the owner's machines for a
+   * provider. The machine stops using it and checks the provider again.
+   */
+  removeMachineLogin: (params: {
+    serverId: string;
+    machineId: string;
+    provider: AgentProviderId;
+  }): Promise<void> =>
+    withReachableServerWorkspaceSession(params.serverId, (server) =>
+      inSwitchsWords(() => withdrawMachineLogin(server, params.machineId, params.provider))
+    ),
+
   /**
    * Renames one of the owner's machines and/or changes its description;
    * `description: null` clears it. Switch refuses a name it does not take,
@@ -490,10 +522,22 @@ export const managedAgentsController = createRPCController({
     serverId: string;
     agentId: string;
     desiredState: 'running' | 'stopped';
+    /** How to name its provider and machine when starting it is refused for want of a login. */
+    names?: { provider: string; machine: string };
   }): Promise<void> =>
-    withReachableServerWorkspaceSession(params.serverId, (server) =>
-      setManagedAgentDesiredState(server, params.agentId, params.desiredState)
-    ),
+    withReachableServerWorkspaceSession(params.serverId, async (server) => {
+      try {
+        await setManagedAgentDesiredState(server, params.agentId, params.desiredState);
+      } catch (error) {
+        const code = managementErrorCode(error);
+        if (
+          params.names &&
+          (code === 'provider_login_missing' || code === 'provider_login_expired')
+        )
+          throw new Error(notSignedInToStart(code, params.names));
+        throw error;
+      }
+    }),
 
   /** Deletes the agent: its machine stops it, and it is gone from Switch.
    * One call: Switch stops managing an agent it deletes, while stopping

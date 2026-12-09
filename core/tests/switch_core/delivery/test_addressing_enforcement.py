@@ -37,7 +37,7 @@ async def _session_factory():  # type: ignore[no-untyped-def]
 
 
 def _meta(room_id: str = "room-1") -> SimpleNamespace:
-    return SimpleNamespace(room_id=room_id)
+    return SimpleNamespace(room_id=room_id, bridge_id=None)
 
 
 def _event(sender: str = "@u:switch.local", auto_reply: bool = False) -> InboundMessage:
@@ -598,9 +598,14 @@ def _gate_client(  # type: ignore[no-untyped-def]
     allowed: bool,
     refusal: str = _ADDRESSING_DENIED_MESSAGE,
     budgets: list[BudgetStanding] | None = None,
+    owner: str | None = None,
 ):
-    """Fake client for _gate_addressed and the auto-reply it hands back."""
+    """Fake client for _gate_addressed and the auto-reply it hands back.
+    `owner` is how the agent's owner can be named in the room, if at all."""
     sent: list[dict] = []
+
+    async def _owner_to_ask(_session, _agent, _bridge_id):  # type: ignore[no-untyped-def]
+        return owner
 
     async def _addressing_allowed(
         _session, _agent, _sender_user_id, _room_id, _content=None
@@ -619,6 +624,7 @@ def _gate_client(  # type: ignore[no-untyped-def]
     client = SimpleNamespace(
         agent=SimpleNamespace(id="agent-1", name="fixer"),
         _hosted_block=_hosted_block,
+        _owner_to_ask=_owner_to_ask,
         tenant_id="tenant-1",
         _budget_guard=BudgetGuard(_FakeBudgetStore(budgets or [])),  # type: ignore[arg-type]
         _addressing_allowed=_addressing_allowed,
@@ -668,6 +674,34 @@ class TestGateAddressed:
         # Guarded so a denied auto-reply can't re-trigger another one.
         assert reply["extra_content"] == {AUTO_REPLY_FLAG: True}
         assert reply["thread_root_id"] == "$root"
+
+    async def test_an_owner_who_can_be_named_is_asked_in_the_same_reply(self) -> None:
+        client = _gate_client(allowed=False, owner="ada")
+        await _gate(client, _event())
+        assert client.sent[0]["body"] == (
+            "You can't talk to me in this room: my owner, @ada, has "
+            "limited who can talk to me here. @ada, do you want to let @human "
+            "talk to me in this room? Reply yes here and I'll ask you to "
+            "approve it."
+        )
+
+    async def test_an_owner_only_agent_asks_its_owner_too(self) -> None:
+        client = _gate_client(
+            allowed=False, refusal=_ADDRESSING_OWNER_ONLY_MESSAGE, owner="ada"
+        )
+        await _gate(client, _event())
+        body = client.sent[0]["body"]
+        assert body.startswith("I only talk to my owner, @ada. @ada, do you")
+        assert "let @human talk to me in this room" in body
+
+    async def test_a_sender_who_may_be_the_owner_is_not_asked_about(self) -> None:
+        """An unlinked account may be the owner's own: linking it settles
+        that, and asking the owner to let themselves in would not."""
+        client = _gate_client(
+            allowed=False, refusal=_ADDRESSING_UNCLAIMED_MESSAGE, owner="ada"
+        )
+        await _gate(client, _event())
+        assert _ADDRESSING_UNCLAIMED_MESSAGE in client.sent[0]["body"]
 
     async def test_denied_auto_reply_does_not_ping_pong(self) -> None:
         # If the tagging message was itself an auto-reply, do not reply again.

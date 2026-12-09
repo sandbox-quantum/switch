@@ -19,9 +19,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Literal
+
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession, async_sessionmaker
 
 from switch_core.addressing import AddressingRule, owner_only_policy
 from switch_core.agent_refusals import AgentRefused
@@ -42,9 +46,15 @@ from switch_core.db.audit import (
     record_audit_event,
     request_actor,
 )
-from switch_core.db.models import Agent
+from switch_core.db.models import (
+    Agent,
+    AgentDefinition,
+    TemplateInstall,
+    TemplateInstallResource,
+)
 from switch_core.db.session_scope import tenant_session
 from switch_core.room_service import FIXED_MEMBERSHIP
+from switch_core.telemetry.buddies import BUDDY_KEY, BUDDY_TEMPLATE_ID, PersonsBuddy
 from switch_core.working_directory import check_directory
 
 if TYPE_CHECKING:
@@ -58,6 +68,14 @@ AGENTS_DIR = "{$agents_dir}"
 # be taking events before it makes their rooms.
 LISTEN_TIMEOUT_SECONDS = 30.0
 _CLIENT_POLL_SECONDS = 0.1
+
+# How long a buddy run waits for another run for the same person to finish:
+# more than one run takes, agents' start included (`LISTEN_TIMEOUT_SECONDS`).
+BUDDY_LOCK_WAIT_SECONDS = 2 * LISTEN_TIMEOUT_SECONDS
+_BUDDY_LOCK_POLL_SECONDS = 0.25
+
+# Releases still running after the task that started them was cancelled.
+_releasing: set[asyncio.Task[None]] = set()
 
 # How a template says who may address an agent, and the addressing choice
 # each stands for.
@@ -249,6 +267,207 @@ def owner_confirmation_problems(plans: Sequence[NewAgentPlan]) -> list[Problem]:
                 )
             )
     return problems
+
+
+@asynccontextmanager
+async def one_buddy_per_person(
+    session_factory: async_sessionmaker[AsyncSession],
+    tenant_id: str,
+    owner_id: str,
+    template_id: str | None,
+    plans: Sequence[NewAgentPlan],
+) -> AsyncIterator[None]:
+    """Around a run of `template_id` that creates `plans` for `owner_id`:
+    a run of switch-buddy's template is refused (`buddy_exists`) when the
+    owner already has a switch-buddy in the workspace, since each person has
+    one. Any other run passes straight through.
+
+    The buddy counted is one the owner's clients can find again
+    (`_listed_buddy_of`), so a refusal always names an agent they list.
+
+    The block is the whole run, up to and including recording its install,
+    which is what marks the new agent as a buddy. The owner's buddy lock
+    (`_BuddyLock`) is held for all of it, so of two runs at once (the
+    dashboard and Switch Console both setting up the same person), the second
+    waits for the first to finish and then finds its buddy. One that cannot
+    take the lock within `BUDDY_LOCK_WAIT_SECONDS` is refused
+    (`buddy_being_created`) rather than left waiting."""
+    if template_id != BUDDY_TEMPLATE_ID or not plans:
+        yield
+        return
+    lock = _BuddyLock(session_factory, f"switch-buddy:{tenant_id}:{owner_id}")
+    try:
+        if not await lock.acquire(BUDDY_LOCK_WAIT_SECONDS):
+            raise AgentsNotCreated(
+                [
+                    Problem(
+                        plan.slot,
+                        "buddy_being_created",
+                        "A switch-buddy is being created for this person right "
+                        "now. Try again in a moment.",
+                    )
+                    for plan in plans
+                ]
+            )
+        async with tenant_session(session_factory, tenant_id) as session:
+            existing = await _listed_buddy_of(session, tenant_id, owner_id)
+        if existing is not None:
+            raise AgentsNotCreated(
+                [
+                    Problem(
+                        plan.slot,
+                        "buddy_exists",
+                        "A switch-buddy already exists for this person in "
+                        f"this workspace: '{existing.name}'. Each person has "
+                        "one; use it rather than creating another.",
+                    )
+                    for plan in plans
+                ]
+            )
+        yield
+    finally:
+        await lock.release()
+
+
+async def _listed_buddy_of(
+    session: AsyncSession, tenant_id: str, owner_id: str
+) -> PersonsBuddy | None:
+    """`owner_id`'s switch-buddy as their clients find it, the first one made
+    when they have several, or None. Clients look for it among the managed
+    agents listed for the owner (`ManagementService.list_managed_agents`:
+    those with a definition the owner owns) and take the one switch-buddy's
+    template created as its buddy. `telemetry.buddies.buddy_of` also counts
+    an agent with no definition, which no client would ever find."""
+    row = (
+        await session.execute(
+            select(Agent.id, Agent.name)
+            .join(
+                AgentDefinition,
+                (AgentDefinition.agent_id == Agent.id)
+                & (AgentDefinition.tenant_id == Agent.tenant_id),
+            )
+            .join(
+                TemplateInstallResource,
+                (TemplateInstallResource.agent_id == Agent.id)
+                & (TemplateInstallResource.tenant_id == Agent.tenant_id),
+            )
+            .join(
+                TemplateInstall,
+                (TemplateInstall.id == TemplateInstallResource.install_id)
+                & (TemplateInstall.tenant_id == TemplateInstallResource.tenant_id),
+            )
+            .where(
+                Agent.tenant_id == tenant_id,
+                AgentDefinition.owner_id == owner_id,
+                TemplateInstall.template_id == BUDDY_TEMPLATE_ID,
+                TemplateInstallResource.key == BUDDY_KEY,
+            )
+            .order_by(Agent.created_at, Agent.id)
+            .limit(1)
+        )
+    ).first()
+    return None if row is None else PersonsBuddy(agent_id=row.id, name=row.name)
+
+
+class _BuddyLock:
+    """A Postgres session-level advisory lock on `key`, on a pooled
+    connection of its own, that never goes back to the pool still held.
+
+    - The connection is in autocommit: the lock belongs to the session, not
+      to a transaction, so none is held open for the length of the run, and
+      `idle_in_transaction_session_timeout` cannot end the connection (and
+      with it the lock) part way through.
+    - It is taken with `pg_try_advisory_lock`, tried again until a deadline,
+      so a waiting run neither hangs nor holds its connection indefinitely.
+    - From the moment a try is sent the lock may be held, whether or not its
+      answer arrives (the task can be cancelled while it is on the wire).
+      Releasing then unlocks it, and the connection goes back to the pool
+      only when Postgres confirms the unlock; otherwise it is invalidated
+      (closed, never reused), which ends the backend and the lock with it.
+    - Releasing runs in a task of its own, shielded, so a cancelled run (a
+      client that disconnects) still releases fully, and it never raises: a
+      failure is logged and the connection invalidated, so the run's own
+      outcome stands.
+    """
+
+    def __init__(
+        self, session_factory: async_sessionmaker[AsyncSession], key: str
+    ) -> None:
+        self._session = session_factory()
+        self._key = func.hashtextextended(key, 0)
+        self._name = key
+        self._connection: AsyncConnection | None = None
+        self._maybe_held = False
+
+    async def acquire(self, wait_seconds: float) -> bool:
+        """Take the lock, waiting up to `wait_seconds` for it. Whether it was
+        taken."""
+        self._connection = await self._session.connection(
+            execution_options={"isolation_level": "AUTOCOMMIT"}
+        )
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + wait_seconds
+        while True:
+            self._maybe_held = True
+            got = (
+                await self._connection.execute(
+                    select(func.pg_try_advisory_lock(self._key))
+                )
+            ).scalar()
+            if got:
+                return True
+            self._maybe_held = False
+            if loop.time() >= deadline:
+                return False
+            await asyncio.sleep(_BUDDY_LOCK_POLL_SECONDS)
+
+    async def release(self) -> None:
+        task = asyncio.ensure_future(self._release())
+        _releasing.add(task)
+        task.add_done_callback(_releasing.discard)
+        await asyncio.shield(task)
+
+    async def _release(self) -> None:
+        try:
+            if self._maybe_held and self._connection is not None:
+                await self._unlock_or_invalidate(self._connection)
+        finally:
+            try:
+                await self._session.close()
+            except Exception:
+                logger.error(
+                    "Could not close the connection of lock %s",
+                    self._name,
+                    exc_info=True,
+                )
+
+    async def _unlock_or_invalidate(self, connection: AsyncConnection) -> None:
+        try:
+            unlocked = (
+                await connection.execute(select(func.pg_advisory_unlock(self._key)))
+            ).scalar()
+        except Exception:
+            logger.error(
+                "Could not release lock %s, whose connection may have been lost "
+                "(and the lock with it) before the run ended; closing the "
+                "connection",
+                self._name,
+                exc_info=True,
+            )
+        else:
+            if unlocked:
+                return
+            logger.warning(
+                "Lock %s was not held when released; closing its connection "
+                "in case it is",
+                self._name,
+            )
+        try:
+            await connection.invalidate()
+        except Exception:
+            logger.error(
+                "Could not close the connection of lock %s", self._name, exc_info=True
+            )
 
 
 def pending_addressing(
@@ -452,7 +671,7 @@ class TemplateAgents:
             return [], []
         async with tenant_session(self._protocol.session_factory, tenant_id) as session:
             readable = await self._protocol.room_store.list_readable(
-                session, owner_id, is_admin=False
+                session, Principal(owner_id, is_admin=False, is_operator=False)
             )
         ids: list[str] = []
         problems: list[Problem] = []
@@ -474,7 +693,11 @@ class TemplateAgents:
                         f"it joins {name}, and {len(matches)} rooms have that name.",
                     )
                 )
-            elif not can(Principal(owner_id, False), "write", matches[0]):
+            elif not can(
+                Principal(owner_id, is_admin=False, is_operator=False),
+                "write",
+                matches[0],
+            ):
                 problems.append(
                     Problem(
                         plan.slot,

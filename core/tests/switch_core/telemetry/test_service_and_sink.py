@@ -247,21 +247,29 @@ class TestFailuresDoNotReachTheCaller:
         service = _service(_RecordingSink())
         emit_safely(service, "deployment_started", {"tenant_count": "one"})
 
-    @pytest.mark.parametrize("prop", ["failure_reason", "bridge_platform"])
+    @pytest.mark.parametrize(
+        ("event", "prop"),
+        [
+            ("bridge_connected", "failure_reason"),
+            ("bridge_connected", "bridge_platform"),
+            ("template_run", "template"),
+            ("service_connected", "service"),
+        ],
+    )
     def test_emit_safely_logs_the_refused_property_but_not_its_value(
-        self, prop: str, caplog: pytest.LogCaptureFixture
+        self, event: str, prop: str, caplog: pytest.LogCaptureFixture
     ) -> None:
         """The refused value is the free text the catalogue keeps off the
         wire; logging it would put it in the log pipeline instead."""
         leaked = "SlackApiError: invalid_auth for team acme-corp"
-        payload = _valid_payload("bridge_connected")
+        payload = _valid_payload(event)
         payload[prop] = leaked
         service = _service(_RecordingSink())
 
         with caplog.at_level(logging.ERROR, logger="switch_core.telemetry.service"):
-            emit_safely(service, "bridge_connected", payload)  # type: ignore[arg-type]
+            emit_safely(service, event, payload)  # type: ignore[arg-type]
 
-        assert f"'bridge_connected'.{prop}: expected one of" in caplog.text
+        assert f"'{event}'.{prop}: expected one of" in caplog.text
         assert "got a str outside them" in caplog.text
         assert leaked not in caplog.text
 

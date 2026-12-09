@@ -40,14 +40,17 @@ from switch_core.gateway.auth import (
     initial_tenant_claim,
     set_session_cookie,
     signed_in_now,
+    signed_in_tenant_claim,
     signup_refused_by_edge,
     tenants_with_invitations_for,
 )
 from switch_core.gateway.authkit_sign_in import (
     authkit_identity,
     authkit_login,
+    authorize_provider,
     forwarded_from,
     take_authkit_sign_in,
+    with_invited_organization,
 )
 from switch_core.gateway.browser_handoff import checked_next
 from switch_core.gateway.dependencies import (
@@ -528,6 +531,7 @@ async def oidc_login(
     next: str | None = None,
     restart: str | None = None,
     referral: str | None = None,
+    authkit_provider: str | None = None,
 ):
     """Start a sign-in. `provider` picks one of the configured login options;
     `return_to`, `state` and `challenge` together hand the result back to an
@@ -535,12 +539,23 @@ async def oidc_login(
     is where on the dashboard to land; `referral`, where the link that brought
     the person here came from, for product telemetry if this makes an account.
 
+    `authkit_provider`, under WorkOS AuthKit only, sends the sign-in straight
+    to that identity provider (Google, GitHub, Microsoft, Apple) rather than
+    AuthKit's own page: Switch Console starts one so in the system browser when
+    someone picks it on AuthKit's page in its sign-in window, where those
+    providers refuse to sign anyone in.
+
     Under WorkOS AuthKit this is also the application's Initiate login URI:
     WorkOS sends a sign-in that did not start here (an invitation, a password
     reset, the organization's own sign-in) to it, with what it needs to
     continue, and it is passed on to AuthKit."""
     if not config.gateway_sso_enabled:
         raise HTTPException(status_code=404, detail="OIDC login is not configured")
+    if authkit_provider is not None and not config.gateway_workos_sign_in:
+        raise HTTPException(
+            status_code=400,
+            detail="authkit_provider is only for sign-in through WorkOS AuthKit",
+        )
     hop = _callback_host_hop(request, config.gateway_oidc_redirect_url)
     if hop is not None:
         return RedirectResponse(url=hop, status_code=302)
@@ -557,8 +572,9 @@ async def oidc_login(
             request,
             _redirect_uri(request, config),
             pending,
-            forwarded_from(request),
+            await with_invited_organization(request, forwarded_from(request)),
             config.keyring,
+            provider=authorize_provider(authkit_provider),
             restarted=restart is not None,
         )
     client = _client()
@@ -653,6 +669,7 @@ async def _oidc_identity(request: Request, config: SwitchConfig) -> Identity:
         name=claims.get("name") or email.split("@")[0],
         match_legacy=True,
         provider_session=None,
+        workos_organization_id=None,
     )
 
 
@@ -913,7 +930,9 @@ async def oidc_callback(
     response = RedirectResponse(
         url=_on_dashboard(config, pending.next or "/"), status_code=303
     )
-    tenant_id = await initial_tenant_claim(session_factory, user_store, user)
+    tenant_id = await signed_in_tenant_claim(
+        session_factory, user_store, user, identity.workos_organization_id
+    )
     set_session_cookie(
         response,
         user,

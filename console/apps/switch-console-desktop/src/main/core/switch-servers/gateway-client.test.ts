@@ -60,6 +60,8 @@ const {
   fetchConnectorAppImpact,
   removeConnectorApp,
   removeServiceGrant,
+  checkServiceGrant,
+  dropServiceGrantRepositories,
   setServiceGrant,
   getGitHubConnection,
   startGitHubConnection,
@@ -102,6 +104,8 @@ const {
   fetchTenants,
   fetchWorkspaceCreation,
   fetchInviteEmailEnabled,
+  fetchFreeBetaSeen,
+  markFreeBetaSeen,
   fetchConnectorAppManagement,
   createRoom,
   deleteBridge,
@@ -141,6 +145,7 @@ const {
   updateManagedAgent,
   fetchAvatarSettings,
   fetchAgentIconChoices,
+  fetchAddressingPolicy,
 } = await import('./gateway-client');
 
 const SERVER = {
@@ -232,6 +237,8 @@ const CONNECTOR_APP = {
   connected_members: 3,
   workspaces: 1,
   stale_connections: 0,
+  choice_fields: [],
+  choices: {},
 };
 
 describe('gatewayFetch proactive session renewal', () => {
@@ -1201,6 +1208,38 @@ describe('agent display name', () => {
   });
 });
 
+describe('fetchAddressingPolicy', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.stubGlobal('fetch', fetchMock);
+    getSessionCookie.mockResolvedValue(makeJwt(24 * 60 * 60));
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("reads the agent's policy, and whether the signed-in user may let more in", async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse({ addressing_policy: ownerOnlyPolicy(), can_widen_addressing: false }) as never
+    );
+
+    expect(await fetchAddressingPolicy(SERVER, 'a1')).toEqual({
+      policy: ownerOnlyPolicy(),
+      canWiden: false,
+    });
+    expect((fetchMock.mock.calls[0] as unknown as [string])[0]).toBe(
+      'https://switch.example.com/gateway/agents/a1'
+    );
+  });
+
+  it('lets anyone who may change it widen it on a server too old to say, as that server does', async () => {
+    fetchMock.mockResolvedValue(jsonResponse({ addressing_policy: null }) as never);
+
+    expect(await fetchAddressingPolicy(SERVER, 'a1')).toEqual({ policy: null, canWiden: true });
+  });
+});
+
 describe('renameAgent', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -1549,6 +1588,12 @@ describe('GitHub connection transport', () => {
               pass_through: true,
               token_lifetime: 7200,
               agent_access_note: 'Agents have it for the hour after each sign-in.',
+              publisher: 'Example Inc.',
+              links: {
+                documentation: 'https://docs.example.com',
+                support: 'https://example.com/support',
+                privacy: 'https://example.com/privacy',
+              },
             },
           ],
         })
@@ -1560,6 +1605,8 @@ describe('GitHub connection transport', () => {
         name: 'GitHub',
         category: 'Source control',
         description: 'Repositories.',
+        publisher: null,
+        links: null,
         enabled: true,
         auth_type: 'oauth',
         connectable: true,
@@ -1569,8 +1616,12 @@ describe('GitHub connection transport', () => {
         unavailable_code: null,
         sign_in_unavailable_reason: null,
         server_setup_needed: false,
+        app_source: null,
+        github_app_slug: null,
         read_only_reason: null,
         pass_through: false,
+        grant_levels: false,
+        levels_from_vendor: false,
         token_lifetime: null,
         agent_access_note: null,
         loopback_ports: null,
@@ -1587,6 +1638,8 @@ describe('GitHub connection transport', () => {
         // A server without the workspace switch: no workspace layer.
         workspace_enabled: null,
         organization_locked: false,
+        sign_in_app: null,
+        app_in_review: false,
       },
       expect.objectContaining({ slug: 'jira', status: 'coming_soon', unavailable_reason: null }),
       expect.objectContaining({
@@ -1595,6 +1648,12 @@ describe('GitHub connection transport', () => {
         pass_through: true,
         token_lifetime: 7200,
         agent_access_note: 'Agents have it for the hour after each sign-in.',
+        publisher: 'Example Inc.',
+        links: {
+          documentation: 'https://docs.example.com',
+          support: 'https://example.com/support',
+          privacy: 'https://example.com/privacy',
+        },
       }),
     ]);
     const [url] = fetchMock.mock.calls.at(-1) as unknown as [string];
@@ -1709,8 +1768,8 @@ describe('GitHub connection transport', () => {
         slug: 'datadog',
         status: 'needs_reauthorization',
         paste: [
-          { ...token, create_url: null },
-          { ...keys, create_url: null },
+          { ...token, create_url: null, tip: null },
+          { ...keys, create_url: null, tip: null },
         ],
         method: 'token',
         access_note: 'Reaches what your token allows.',
@@ -1764,13 +1823,19 @@ describe('GitHub connection transport', () => {
     expect(await getConnectionCatalog(SERVER)).toEqual([
       {
         ...github,
+        publisher: null,
+        links: null,
         connectable: true,
         unavailable_reason: null,
         unavailable_code: null,
         sign_in_unavailable_reason: null,
         server_setup_needed: false,
+        app_source: null,
+        github_app_slug: null,
         read_only_reason: null,
         pass_through: false,
+        grant_levels: false,
+        levels_from_vendor: false,
         token_lifetime: null,
         agent_access_note: null,
         loopback_ports: null,
@@ -1786,6 +1851,8 @@ describe('GitHub connection transport', () => {
         consent: null,
         workspace_enabled: null,
         organization_locked: false,
+        sign_in_app: null,
+        app_in_review: false,
       },
     ]);
     const [url] = fetchMock.mock.calls.at(-1) as unknown as [string];
@@ -1841,7 +1908,10 @@ describe('GitHub connection transport', () => {
       { agent_id: 'a2', name: 'Open one', granted: false, addressing_open: true },
     ];
     fetchMock.mockResolvedValueOnce(new Response(JSON.stringify(agents)));
-    expect(await fetchConnectionAgents(SERVER, 'google workspace')).toEqual(agents);
+    // An older server names no grant.
+    expect(await fetchConnectionAgents(SERVER, 'google workspace')).toEqual(
+      agents.map((agent) => ({ ...agent, grant: null }))
+    );
     expect((fetchMock.mock.calls.at(-1) as unknown as [string])[0]).toBe(
       'https://switch.example.com/gateway/service-connections/google%20workspace/agents'
     );
@@ -2038,12 +2108,12 @@ describe('GitHub connection transport', () => {
     fetchMock.mockResolvedValueOnce(
       new Response(JSON.stringify({ connected_members: 4, workspaces: 2 }))
     );
-    expect(await fetchConnectorAppImpact(SERVER, 'google-workspace', 'a b')).toEqual({
+    expect(await fetchConnectorAppImpact(SERVER, 'google-workspace', 'a b', false)).toEqual({
       connected_members: 4,
       workspaces: 2,
     });
     expect((fetchMock.mock.calls.at(-1) as unknown as [string])[0]).toBe(
-      'https://switch.example.com/gateway/connector-apps/google-workspace/impact?client_id=a+b'
+      'https://switch.example.com/gateway/connector-apps/google-workspace/impact?client_id=a+b&new_pins=false'
     );
 
     fetchMock.mockResolvedValueOnce(
@@ -2137,6 +2207,32 @@ describe('GitHub connection transport', () => {
     expect((fetchMock.mock.calls.at(-1) as unknown as [string, RequestInit])[1].method).toBe(
       'DELETE'
     );
+
+    // Checking a GitHub grant with GitHub again, and dropping what it no longer reaches.
+    const reach = {
+      state: 'ok',
+      checked_at: '2026-12-01T09:00:00Z',
+      repositories: [{ id: 70, name: 'example/app', state: 'ok', reason: null, fix_url: null }],
+    };
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ grant: { ...listed.grants[0], reach } }))
+    );
+    expect((await checkServiceGrant(SERVER, 'agent 1', 'github')).reach?.state).toBe('ok');
+    const [checkUrl, checkInit] = fetchMock.mock.calls.at(-1) as unknown as [string, RequestInit];
+    expect(checkUrl).toBe(
+      'https://switch.example.com/gateway/agents/agent%201/service-grants/github/check'
+    );
+    expect(checkInit.method).toBe('POST');
+
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ grant: { ...listed.grants[0], reach } }))
+    );
+    await dropServiceGrantRepositories(SERVER, 'agent 1', 'github', [72]);
+    const [dropUrl, dropInit] = fetchMock.mock.calls.at(-1) as unknown as [string, RequestInit];
+    expect(dropUrl).toBe(
+      'https://switch.example.com/gateway/agents/agent%201/service-grants/github/drop'
+    );
+    expect(JSON.parse(String(dropInit.body))).toEqual({ repository_ids: [72] });
   });
 });
 
@@ -2459,8 +2555,18 @@ describe('sign-up support', () => {
       testAccountResetEnabled: false,
       oidcLoginOptions: [],
       oidcBrowserHandoff: false,
+      signInProvider: null,
       deploymentKind: null,
     });
+  });
+
+  it('reads who signs people in, and nothing it does not know', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({ ...config, sign_in_provider: 'workos' }));
+    expect((await fetchAuthConfig(SERVER)).signInProvider).toBe('workos');
+    fetchMock.mockResolvedValueOnce(jsonResponse({ ...config, sign_in_provider: 'oidc' }));
+    expect((await fetchAuthConfig(SERVER)).signInProvider).toBe('oidc');
+    fetchMock.mockResolvedValueOnce(jsonResponse({ ...config, sign_in_provider: 'okta' }));
+    expect((await fetchAuthConfig(SERVER)).signInProvider).toBeNull();
   });
 
   it('reads which kind of server it says it is, and nothing it does not know', async () => {
@@ -2843,6 +2949,29 @@ describe('sign-up support', () => {
     await expect(listCloudMachines(SERVER)).resolves.toBeNull();
     fetchMock.mockResolvedValueOnce(jsonResponse({ available: true, machines: [] }));
     await expect(listCloudMachines(SERVER)).resolves.toEqual([]);
+  });
+
+  it('still reads the machine the person has where the server says no new one can be claimed', async () => {
+    const machine = {
+      machine_id: 'm-1',
+      state: 'ready',
+      desired_state: 'running',
+      stop_reason: null,
+      stopped_by_admin: false,
+      sleeping: false,
+      revision: 2,
+      instance_type: null,
+      error: null,
+      error_code: null,
+      retain_until: null,
+      heartbeat_at: null,
+      disk: null,
+      memory: null,
+      agents: [],
+      controller_id: null,
+    };
+    fetchMock.mockResolvedValueOnce(jsonResponse({ available: false, machines: [machine] }));
+    await expect(listCloudMachines(SERVER)).resolves.toEqual([machine]);
   });
 
   it('raises the server’s explanation when no machine can be had', async () => {
@@ -3872,8 +4001,11 @@ describe('joining a workspace by e-mail domain', () => {
           tenant_id: 't9',
           tenant_slug: 'skunk',
           tenant_name: 'Skunkworks',
+          organization_name: 'Acme',
           domain: 'acme.example',
         },
+        // A server from before it named the organization.
+        { tenant_id: 't10', tenant_slug: 'old', tenant_name: 'Old', domain: 'acme.example' },
       ]) as never
     );
 
@@ -3884,7 +4016,15 @@ describe('joining a workspace by e-mail domain', () => {
     );
     expect(listed).toEqual({
       kind: 'listed',
-      workspaces: [{ tenantId: 't9', workspaceName: 'Skunkworks', domain: 'acme.example' }],
+      workspaces: [
+        {
+          tenantId: 't9',
+          workspaceName: 'Skunkworks',
+          organizationName: 'Acme',
+          domain: 'acme.example',
+        },
+        { tenantId: 't10', workspaceName: 'Old', organizationName: null, domain: 'acme.example' },
+      ],
     });
   });
 
@@ -4073,6 +4213,37 @@ describe('workspace invitations', () => {
     await expect(fetchInviteEmailEnabled(SERVER)).resolves.toBeNull();
   });
 
+  it('reads whether the Free Beta notice has been shown', async () => {
+    fetchMock.mockResolvedValue(jsonResponse({ free_beta_seen: false }) as never);
+    await expect(fetchFreeBetaSeen(SERVER)).resolves.toBe(false);
+
+    fetchMock.mockResolvedValue(jsonResponse({ free_beta_seen: true }) as never);
+    await expect(fetchFreeBetaSeen(SERVER)).resolves.toBe(true);
+    const [url] = fetchMock.mock.calls.at(-1) as unknown as [string];
+    expect(String(url)).toMatch(/\/auth\/session$/);
+  });
+
+  it('reads a server older than the Free Beta marker as keeping no record', async () => {
+    fetchMock.mockResolvedValue(jsonResponse({ state: 'ready' }) as never);
+    await expect(fetchFreeBetaSeen(SERVER)).resolves.toBeNull();
+
+    fetchMock.mockResolvedValue(errorResponse(404, '{"detail":"Not Found"}') as never);
+    await expect(fetchFreeBetaSeen(SERVER)).resolves.toBeNull();
+  });
+
+  it('refuses a Free Beta marker it cannot read', async () => {
+    fetchMock.mockResolvedValue(jsonResponse({ free_beta_seen: 'yes' }) as never);
+    await expect(fetchFreeBetaSeen(SERVER)).rejects.toThrow('unreadable free_beta_seen');
+  });
+
+  it('records the Free Beta notice as shown', async () => {
+    fetchMock.mockResolvedValue(jsonResponse({ free_beta_seen: true }) as never);
+    await markFreeBetaSeen(SERVER);
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, { method: string }];
+    expect(String(url)).toMatch(/\/auth\/me\/free-beta-seen$/);
+    expect(init.method).toBe('PUT');
+  });
+
   it('reads what the server lets the account create', async () => {
     fetchMock.mockResolvedValue(
       jsonResponse({ can_create_workspace: false, can_add_workspace: true }) as never
@@ -4084,6 +4255,7 @@ describe('workspace invitations', () => {
       organizations: true,
       organizationsUnreadable: false,
       inUnfollowedOrganization: false,
+      organizationsInDirectory: false,
     });
     fetchMock.mockResolvedValue(
       jsonResponse({
@@ -4099,6 +4271,7 @@ describe('workspace invitations', () => {
       organizations: true,
       organizationsUnreadable: false,
       inUnfollowedOrganization: false,
+      organizationsInDirectory: false,
     });
 
     // Older servers refused nothing up front, so nothing is hidden on them, and
@@ -4111,6 +4284,7 @@ describe('workspace invitations', () => {
       organizations: false,
       organizationsUnreadable: false,
       inUnfollowedOrganization: false,
+      organizationsInDirectory: false,
     });
     fetchMock.mockResolvedValue(jsonResponse({ state: 'ready' }) as never);
     await expect(fetchWorkspaceCreation(SERVER)).resolves.toEqual({
@@ -4120,6 +4294,7 @@ describe('workspace invitations', () => {
       organizations: false,
       organizationsUnreadable: false,
       inUnfollowedOrganization: false,
+      organizationsInDirectory: false,
     });
     fetchMock.mockResolvedValue(errorResponse(404, '{"detail":"Not Found"}') as never);
     await expect(fetchWorkspaceCreation(SERVER)).resolves.toEqual({
@@ -4129,6 +4304,7 @@ describe('workspace invitations', () => {
       organizations: false,
       organizationsUnreadable: false,
       inUnfollowedOrganization: false,
+      organizationsInDirectory: false,
     });
   });
 
@@ -4145,6 +4321,7 @@ describe('workspace invitations', () => {
       canCreate: false,
       organizationsUnreadable: true,
       inUnfollowedOrganization: false,
+      organizationsInDirectory: false,
     });
     fetchMock.mockResolvedValue(
       jsonResponse({
@@ -4157,6 +4334,20 @@ describe('workspace invitations', () => {
     await expect(fetchWorkspaceCreation(SERVER)).resolves.toMatchObject({
       organizationsUnreadable: false,
       inUnfollowedOrganization: true,
+    });
+  });
+
+  it('says where organizations live in the shared directory, joined by its own invitations', async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse({
+        can_create_workspace: true,
+        can_add_workspace: false,
+        organizations_in_directory: true,
+      }) as never
+    );
+    await expect(fetchWorkspaceCreation(SERVER)).resolves.toMatchObject({
+      canCreate: true,
+      organizationsInDirectory: true,
     });
   });
 

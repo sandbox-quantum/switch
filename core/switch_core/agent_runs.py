@@ -28,6 +28,8 @@ from switch_core.bridges.agent.registration_bootstrap import acting_owner_id
 from switch_core.clients.actor import SystemActor
 from switch_core.clients.admin_messages import OnBehalfOf
 from switch_core.clients.mentions import mention_regex, mentionable_text
+from switch_core.db.models import require_tenant_id
+from switch_core.db.tenant_session import CrossTenantIdentityMapError
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -45,6 +47,13 @@ RunState = Literal["running", "paused", "stopped"]
 class RunRefused(AgentRefused):
     """A room an agent asked for that was not created, and why. The message
     is written for the agent: it says what happened and what to do next."""
+
+
+class CrossTenantRoomError(RuntimeError):
+    """An agent, a room it named or a room in its run belongs to another
+    tenant than the one this request is bound to. Row-level security should
+    make this impossible, so it is a binding bug: raised, never read as "no
+    such room", which would let a room escape its run's checks."""
 
 
 class RunControl(BaseModel):
@@ -173,13 +182,16 @@ class RunService:
         is checked against them too.
         """
         async with self._one_at_a_time(agent.id):
-            origin = await self._origin(agent, owner_name, from_room_id)
-            await self._check_open(origin)
+            tenant_id = self._agent_tenant_id(agent)
+            origin = await self._origin(agent, owner_name, from_room_id, tenant_id)
+            await self._check_open(origin, tenant_id=tenant_id)
             hashes = [kickoff_fingerprint(text) for text, _, _ in kickoffs or []]
-            await self._check_repeat(origin, hashes)
+            await self._check_repeat(origin, hashes, tenant_id=tenant_id)
             await self._check_audience(agent, kickoffs or [], pending or {})
             if kickoffs:
-                origin = replace(origin, trace=await self._trace(origin))
+                origin = replace(
+                    origin, trace=await self._trace(origin, tenant_id=tenant_id)
+                )
             yield origin
 
     @asynccontextmanager
@@ -204,13 +216,49 @@ class RunService:
             finally:
                 await session.execute(select(func.pg_advisory_unlock(key)))
 
+    def _agent_tenant_id(self, agent: Agent) -> str:
+        """The tenant this request is bound to, which must be the agent's."""
+        tenant_id = require_tenant_id()
+        if agent.tenant_id != tenant_id:
+            raise CrossTenantRoomError(
+                f"Agent {agent.id} belongs to another tenant than this request."
+            )
+        return tenant_id
+
+    async def _get_room(
+        self, session: AsyncSession, room_id: str, *, tenant_id: str
+    ) -> Room | None:
+        """The room, or None when there is none; a room of another tenant
+        raises."""
+        room = await self._room_store.get(session, room_id)
+        if room is not None and room.tenant_id != tenant_id:
+            raise CrossTenantRoomError(f"Room {room_id} belongs to another tenant.")
+        return room
+
+    async def _path_to_root(
+        self, session: AsyncSession, room_id: str, *, tenant_id: str
+    ) -> list[Room]:
+        path = await self._room_store.path_to_root(session, room_id)
+        for room in path:
+            if room.tenant_id != tenant_id:
+                raise CrossTenantRoomError(
+                    f"Room {room.id} on the path from {room_id} belongs to another tenant."
+                )
+        return path
+
     async def _origin(
-        self, agent: Agent, owner_name: str | None, from_room_id: str | None
+        self,
+        agent: Agent,
+        owner_name: str | None,
+        from_room_id: str | None,
+        tenant_id: str,
     ) -> AgentOrigin:
         parent = None
         if from_room_id is not None:
             async with self._session_factory() as session:
-                parent = await self._room_store.get(session, from_room_id)
+                parent = await self._get_room(
+                    session, from_room_id, tenant_id=tenant_id
+                )
         return AgentOrigin(
             agent_id=agent.id,
             agent_name=agent.name,
@@ -220,11 +268,11 @@ class RunService:
             run_id=_run_of(parent) if parent else None,
         )
 
-    async def _check_open(self, origin: AgentOrigin) -> None:
+    async def _check_open(self, origin: AgentOrigin, *, tenant_id: str) -> None:
         if origin.run_id is None:
             return
         async with self._session_factory() as session:
-            root = await self._room_store.get(session, origin.run_id)
+            root = await self._get_room(session, origin.run_id, tenant_id=tenant_id)
         control = run_control(root) if root is not None else None
         if control is None or control.state == "running":
             return
@@ -240,12 +288,20 @@ class RunService:
             f"{control.by_name or 'its owner'}. No more rooms can be created in it.",
         )
 
-    async def _check_repeat(self, origin: AgentOrigin, hashes: list[str]) -> None:
+    async def _check_repeat(
+        self,
+        origin: AgentOrigin,
+        hashes: list[str],
+        *,
+        tenant_id: str,
+    ) -> None:
         if origin.parent_room_id is None or origin.run_id is None or not hashes:
             return
         async with self._session_factory() as session:
-            path = await self._room_store.path_to_root(session, origin.parent_room_id)
-            root = await self._room_store.get(session, origin.run_id)
+            path = await self._path_to_root(
+                session, origin.parent_room_id, tenant_id=tenant_id
+            )
+            root = await self._get_room(session, origin.run_id, tenant_id=tenant_id)
             control = run_control(root) if root is not None else None
             resumed_at = control.resumed_at if control else None
             repeated = next(
@@ -283,7 +339,9 @@ class RunService:
                 ).model_dump(mode="json"),
             )
             await session.commit()
-            parent = await self._room_store.get(session, origin.parent_room_id)
+            parent = await self._get_room(
+                session, origin.parent_room_id, tenant_id=tenant_id
+            )
         if parent is not None:
             await self._notice(
                 parent,
@@ -371,21 +429,23 @@ class RunService:
             + ". Nobody would start work in the room (kickoff_ignored).",
         )
 
-    async def _trace(self, origin: AgentOrigin) -> str | None:
+    async def _trace(self, origin: AgentOrigin, *, tenant_id: str) -> str | None:
         """The run so far, top down, as the woken agents are shown it."""
         if origin.parent_room_id is None:
             return None
         async with self._session_factory() as session:
             path = list(
                 reversed(
-                    await self._room_store.path_to_root(session, origin.parent_room_id)
+                    await self._path_to_root(
+                        session, origin.parent_room_id, tenant_id=tenant_id
+                    )
                 )
             )
             agent_ids = {r.created_by_agent_id for r in path if r.created_by_agent_id}
             names = {
                 a.id: a.name
                 for a in [await self._agent_store.get(session, i) for i in agent_ids]
-                if a is not None
+                if a is not None and a.tenant_id == tenant_id
             }
         lines = []
         for i, room in enumerate(path, start=1):
@@ -407,16 +467,37 @@ class RunService:
     # ── A person controlling a run ────────────────────────────────────────
 
     async def may_control(
-        self, session: AsyncSession, root_id: str, *, user_id: str, is_admin: bool
+        self, session: AsyncSession, root_id: str, *, user_id: str, is_operator: bool
     ) -> bool:
-        """Admins, the owner of an agent that created rooms in the run, and
-        the person who ran the template that started it."""
-        if is_admin:
+        """The operator, the owner of an agent that created rooms in the run,
+        and the person who ran the template that started it. Administering
+        the workspace is not enough: a run is its people's."""
+        tenant_id = require_tenant_id()
+        rooms = (
+            await self._room_store.run_rooms(session, root_id)
+            if hasattr(self._room_store, "run_rooms")
+            else []
+        )
+        root = next((r for r in rooms if r.id == root_id), None)
+        if root is None and hasattr(self._room_store, "get"):
+            try:
+                candidate = await self._room_store.get(session, root_id)
+            except CrossTenantIdentityMapError:
+                return False
+            if candidate is not None and isinstance(
+                getattr(candidate, "tenant_id", None), str
+            ):
+                root = candidate
+                rooms = [root, *rooms]
+        if root is None or root.tenant_id != tenant_id:
+            return False
+        if is_operator:
             return True
         return any(
-            room.created_by == user_id
+            room.tenant_id == tenant_id
+            and room.created_by == user_id
             and (room.created_by_agent_id is not None or room.template_name is not None)
-            for room in await self._room_store.run_rooms(session, root_id)
+            for room in rooms
         )
 
     async def set_state(
@@ -428,9 +509,10 @@ class RunService:
         user_name: str,
     ) -> None:
         """Continue a paused run, or stop a run. Stopping keeps its rooms."""
+        tenant_id = require_tenant_id()
         async with self._session_factory() as session:
             root = await self._room_store.get(session, root_id)
-            if root is None:
+            if root is None or root.tenant_id != tenant_id:
                 raise LookupError(root_id)
             current = run_control(root)
             if current is not None and current.state == "stopped":
@@ -454,6 +536,8 @@ class RunService:
             )
             await session.commit()
             rooms = await self._room_store.run_rooms(session, root_id)
+            if all(r.id != root_id for r in rooms):
+                rooms = [root, *rooms]
         if state == "stopped":
             text = (
                 f"{user_name} stopped this run. Agents can no longer create rooms "

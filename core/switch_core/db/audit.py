@@ -92,6 +92,11 @@ class AuditAction(StrEnum):
     SERVICE_CONNECTION_REVOKED = "service.connection_revoked"
     SERVICE_GRANT_SET = "service_grant.set"
     SERVICE_GRANT_REMOVED = "service_grant.removed"
+    # A grant placed again on what its service reaches now: moved to another
+    # installation of a GitHub App, or repositories missing or back.
+    SERVICE_GRANT_PLACED = "service_grant.placed"
+    # Its owner dropped repositories a grant no longer reached.
+    SERVICE_GRANT_REPOSITORIES_DROPPED = "service_grant.repositories_dropped"
     AGENT_DELETION_REQUESTED = "agent.deletion_requested"
     # An agent changed another of its owner's agents, or created one, with
     # nobody confirming (`bridges/agent/agent_change_requests.py`).
@@ -225,6 +230,12 @@ class OrganizationAuditAction(StrEnum):
     DIRECTORY_INVITATION_SENT = "organization.directory_invitation_sent"
     DIRECTORY_INVITATION_RESENT = "organization.directory_invitation_resent"
     DIRECTORY_INVITATION_REVOKED = "organization.directory_invitation_revoked"
+    # One of its admins made or revoked an organization invite link, or
+    # someone joined with one, which added them to the directory
+    # (`gateway/organization_invite_links.py`).
+    INVITE_LINK_CREATED = "organization.invite_link_created"
+    INVITE_LINK_REVOKED = "organization.invite_link_revoked"
+    MEMBER_JOINED_BY_LINK = "organization.member_joined_by_link"
     # Someone finished a second sign-in to the organization's directory to
     # act as one of its admins. No longer recorded: kept so the events
     # recorded before can still be read.

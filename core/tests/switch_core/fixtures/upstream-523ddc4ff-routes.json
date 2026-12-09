@@ -87,6 +87,10 @@
   ],
   [
    "DELETE",
+   "/organizations/current/invitation-links/{invitation_id}"
+  ],
+  [
+   "DELETE",
    "/organizations/current/invitations/{invitation_id}"
   ],
   [
@@ -519,6 +523,10 @@
   ],
   [
    "GET",
+   "/organizations/current/invitation-links"
+  ],
+  [
+   "GET",
    "/organizations/current/invitations"
   ],
   [
@@ -544,6 +552,10 @@
   [
    "GET",
    "/organizations/without-workspace"
+  ],
+  [
+   "GET",
+   "/organizations/{organization_id}/leave"
   ],
   [
    "GET",
@@ -1047,6 +1059,14 @@
   ],
   [
    "POST",
+   "/connector-apps/{service}/manifest"
+  ],
+  [
+   "POST",
+   "/connector-apps/{service}/manifest/conversion"
+  ],
+  [
+   "POST",
    "/decision-settings/test"
   ],
   [
@@ -1124,6 +1144,18 @@
   [
    "POST",
    "/organizations/current/connector-apps/{service}/check"
+  ],
+  [
+   "POST",
+   "/organizations/current/connector-apps/{service}/manifest"
+  ],
+  [
+   "POST",
+   "/organizations/current/connector-apps/{service}/manifest/conversion"
+  ],
+  [
+   "POST",
+   "/organizations/current/invitation-links"
   ],
   [
    "POST",

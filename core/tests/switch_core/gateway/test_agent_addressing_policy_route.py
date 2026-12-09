@@ -1,6 +1,7 @@
 """`PUT /agents/{id}/addressing-policy`: only an agent's owner lets more
-people or agents address it. A workspace admin may narrow it, to stop an
-agent misbehaving, and that change is recorded in the audit log."""
+people or agents address it. The operator may narrow it, and that change is
+recorded in the audit log. A workspace admin changes nobody else's agent:
+stopping one that misbehaves is deleting it."""
 
 from __future__ import annotations
 
@@ -68,7 +69,7 @@ async def _audited(
             )
 
 
-async def test_an_admin_may_narrow_who_addresses_a_members_agent_but_not_widen_it(
+async def test_the_operator_may_narrow_who_addresses_a_members_agent_but_not_widen_it(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     gateway = build_gateway(session_factory)
@@ -95,20 +96,31 @@ async def test_an_admin_may_narrow_who_addresses_a_members_agent_but_not_widen_i
                     assert "Only the agent's owner" in response.json()["detail"]
         kept = await _policy(session_factory, agent_id)
 
+        refused = {
+            persona.value: (
+                await http.put(
+                    path,
+                    json={"policy": OWNER_ONLY},
+                    headers=people.headers(persona),
+                )
+            ).status_code
+            for persona in (Persona.WORKSPACE_ADMIN, Persona.ORG_ADMIN)
+        }
         narrowed = await http.put(
             path,
             json={"policy": OWNER_ONLY},
-            headers=people.headers(Persona.WORKSPACE_ADMIN),
+            headers=people.headers(Persona.OPERATOR),
         )
         detail = narrowed.json()
 
     assert set(widened.values()) == {403}, widened
+    assert set(refused.values()) == {403}, refused
     assert kept == default_agent_policy().model_dump()
     assert narrowed.status_code == 200, narrowed.text
     assert detail["addressing_policy"]["rules"][0]["owner_agents"] is False
     assert (detail["can_manage"], detail["can_widen_addressing"]) == (True, False)
     [event] = await _audited(session_factory)
-    assert event.actor_user_id == people.ids[Persona.WORKSPACE_ADMIN]
+    assert event.actor_user_id == people.ids[Persona.OPERATOR]
     assert event.target_id == agent_id
     assert event.details is not None
     assert event.details["owner_id"] == people.ids[Persona.OWNER]
@@ -137,12 +149,12 @@ async def test_its_owner_may_open_it_and_is_not_audited(
     assert await _audited(session_factory) == []
 
 
-async def test_an_admin_may_open_an_agent_the_registration_account_owns(
+async def test_the_operator_may_open_an_agent_the_registration_account_owns(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     """An agent added with the shared registration token is owned by a
     service account that signs in to nothing and holds no one's service
-    access: an admin opening it lends nobody's, and nobody else could."""
+    access: the operator opening it lends nobody's, and nobody else could."""
     gateway = build_gateway(session_factory)
     people = await seed_people(session_factory)
     async with session_factory() as session:
@@ -157,11 +169,11 @@ async def test_an_admin_may_open_an_agent_the_registration_account_owns(
         opened = await http.put(
             f"/gateway/agents/{agent_id}/addressing-policy",
             json={"policy": None},
-            headers=people.headers(Persona.WORKSPACE_ADMIN),
+            headers=people.headers(Persona.OPERATOR),
         )
 
     assert opened.status_code == 200, opened.text
     assert opened.json()["can_widen_addressing"] is True
     assert await _policy(session_factory, agent_id) is None
     [event] = await _audited(session_factory)
-    assert event.actor_user_id == people.ids[Persona.WORKSPACE_ADMIN]
+    assert event.actor_user_id == people.ids[Persona.OPERATOR]

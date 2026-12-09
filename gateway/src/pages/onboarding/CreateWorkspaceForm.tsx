@@ -65,9 +65,6 @@ export default function CreateWorkspaceForm({
           required
           autoFocus
         />
-        <p className="mt-1 text-xs text-muted-foreground">
-          It starts with one workspace of the same name.
-        </p>
       </Field>
       <div className="flex gap-2">
         <Button

@@ -22,6 +22,7 @@ import { roomGroupPaths } from "./room-groups.ts";
 import { roomSchedules } from "./room-schedules.ts";
 import { roomScheduleTools } from "./room-schedule-tools.ts";
 import type { FastScenario } from "./scenario.ts";
+import { workspaceInvites } from "./workspace-invites.ts";
 
 /** Every fast-lane scenario. A scenario not listed here does not run. */
 export const FAST_SCENARIOS: readonly FastScenario[] = [
@@ -47,4 +48,5 @@ export const FAST_SCENARIOS: readonly FastScenario[] = [
   roomSchedules,
   roomScheduleTools,
   privateChannelRooms,
+  workspaceInvites,
 ];

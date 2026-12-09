@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -14,6 +16,7 @@ from switch_core.delivery.media_limits import (
     WorkspaceMediaFull,
 )
 from switch_core.tenant_context import tenant_scope
+from switch_core.transport.types import DownloadResult
 
 
 @pytest.fixture(autouse=True)
@@ -267,3 +270,39 @@ async def test_a_post_the_file_limits_refuse_stores_nothing(
 
     assert client.uploads == []
     assert client.sends == []
+
+
+async def test_download_media_refuses_attachment_not_in_room() -> None:
+    """An agent in room A cannot download media attached only to room B."""
+
+    room_attachments = {("room-b", "mxc://s/secret")}
+
+    async def fake_scalar(stmt: Any) -> bool:
+        params = stmt.compile().params
+        return (params["room_id_1"], params["uri_1"]) in room_attachments
+
+    @asynccontextmanager
+    async def fake_session_factory():
+        yield SimpleNamespace(scalar=fake_scalar)
+
+    transport = SimpleNamespace(
+        download_media=AsyncMock(
+            return_value=DownloadResult(
+                body=b"secret", content_type="text/plain", filename="secret.txt"
+            )
+        )
+    )
+    fake_client = SimpleNamespace(tenant_id="tenant-a", transport=transport)
+    svc = _build_service(fake_client)  # type: ignore[arg-type]
+    svc.session_factory = fake_session_factory  # type: ignore[assignment]
+    svc.require_room_member = svc.require_room_poster  # type: ignore[assignment]
+
+    with pytest.raises(ValueError, match="not found in room"):
+        await svc.download_media("agent-1", "room-a", "mxc://s/secret")
+    transport.download_media.assert_not_awaited()
+
+    body, content_type, filename = await svc.download_media(
+        "agent-1", "room-b", "mxc://s/secret"
+    )
+    assert (body, content_type, filename) == (b"secret", "text/plain", "secret.txt")
+    transport.download_media.assert_awaited_once_with("mxc://s/secret")

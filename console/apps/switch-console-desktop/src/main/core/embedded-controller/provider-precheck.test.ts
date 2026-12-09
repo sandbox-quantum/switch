@@ -72,6 +72,46 @@ describe('ProviderPrecheck', () => {
     );
   });
 
+  it('checks again when asked, however fresh, and resolves once the checks are back', async () => {
+    let finish = () => {};
+    const execute = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          finish = resolve;
+        })
+    );
+    const { service } = precheck({ execute });
+    service.start();
+    finish();
+    await vi.waitFor(async () => {
+      service.start();
+      expect(execute).toHaveBeenCalledTimes(1);
+    });
+    const again = service.again();
+    expect(execute).toHaveBeenCalledTimes(2);
+    // Asked again while those run, it waits for them rather than starting more.
+    expect(service.again()).toBe(again);
+    let done = false;
+    void again.then(() => (done = true));
+    await Promise.resolve();
+    expect(done).toBe(false);
+    finish();
+    await again;
+    expect(done).toBe(true);
+  });
+
+  it('says why when the checks it was asked for could not run', async () => {
+    const { service, warn } = precheck({
+      execute: async () => {
+        throw new Error('spawn failed');
+      },
+    });
+    await expect(service.again()).rejects.toThrow('spawn failed');
+    expect(warn).toHaveBeenCalledWith('Could not check the providers ahead of the controller', {
+      error: 'spawn failed',
+    });
+  });
+
   it('offers what it has found so far, fresh and from this session', async () => {
     const at = (offset: number) => new Date(1_000_000 + offset).toISOString();
     const file = JSON.stringify({

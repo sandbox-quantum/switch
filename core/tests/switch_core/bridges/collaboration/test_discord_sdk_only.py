@@ -19,6 +19,7 @@ from typing import Any
 import discord
 import pytest
 
+import switch_core.session_activity.publisher as publisher_module
 from switch_core.bridges.collaboration.adapter import (
     ActivityMarkRefused,
     RequestCard,
@@ -619,6 +620,15 @@ async def test_a_long_finished_turn_writes_its_hours_out() -> None:
     )
 
     assert webhook.edits[0]["content"] == "-# Stopped (1h 31m)"
+
+
+def test_the_line_s_clock_moves_at_least_every_three_seconds() -> None:
+    """Still for longer than that, the status line reads as stuck. The
+    publisher looks at running turns often enough for the step to hold."""
+    adapter, _channel, _thread, _webhook = _guild_setup()
+    assert adapter.redraws_for_elapsed_time
+    assert adapter.clock_redraw_seconds <= 3
+    assert publisher_module._TICK_SECONDS <= 1
 
 
 async def test_past_an_hour_the_line_shows_when_the_turn_started() -> None:

@@ -83,7 +83,6 @@ def _apps(
             keyring=TEST_KEYRING,
             public_url=settings.gateway_public_url,
             server_name="switch.local",
-            redirects=settings.service_sign_in_redirect,
         ),
     )
 
@@ -152,6 +151,7 @@ class TestSpecs:
             "gitlab": "oauth_client",
             "salesforce": "oauth_client",
             "asana": "oauth_client",
+            "snowflake": "oauth_client",
         }
         assert specs["google-workspace"].variables == (GOOGLE_VARIABLE,)
         assert specs["airtable"].variables == ("AIRTABLE_CLIENT_CONFIG_PATH",)

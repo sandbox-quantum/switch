@@ -24,7 +24,7 @@ import { OwnAppGuide } from './own-app-guide';
 import { switchRoomsStore } from './switch-rooms-store';
 import { switchServersStore } from './switch-servers-store';
 import { WebhookAddressStep } from './webhook-address-step';
-import { administersWorkspaceInScope } from './workspace-admin';
+import { mayConnectMessagingApp } from './workspace-admin';
 
 type ConnectMessagingAppModalArgs = {
   /** Attach to this server instead of the active one. */
@@ -53,7 +53,7 @@ export const ConnectMessagingAppModal = observer(function ConnectMessagingAppMod
   const serverId = overrideServerId ?? switchServersStore.activeServerId ?? '';
   const workspaceId = workspacesStore.idOnServerInScope(serverId || null);
   const server = switchServersStore.servers.find((s) => s.id === serverId) ?? null;
-  const isAdmin = administersWorkspaceInScope(serverId);
+  const isAdmin = workspaceId !== null && mayConnectMessagingApp(workspaceId);
 
   const queryClient = useQueryClient();
   // Every way of adding an app ends here, whoever opened the dialog: the

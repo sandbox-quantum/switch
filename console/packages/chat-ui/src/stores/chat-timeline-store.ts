@@ -6,7 +6,7 @@ import {
   type ChatUpload,
   requestIdOfClientTxn,
 } from '../contracts/chats';
-import { chatFailure } from '../model/failures';
+import { type ChatFailure, chatFailure } from '../model/failures';
 
 /**
  * One chat's messages as the room holds them, by sequence, and the sends the
@@ -95,6 +95,12 @@ export type TimelineApi = {
   newId: () => string;
 };
 
+/** A send that fails this way was in a chat the person had open and can no
+ * longer reach: removed from it, or it is gone, which the server answers alike. */
+function lostAccess(failure: ChatFailure): boolean {
+  return failure.kind === 'not-a-member' || failure.kind === 'not-found';
+}
+
 export class ChatTimeline {
   messages: ChatMessage[] = [];
   pending: PendingSend[] = [];
@@ -110,6 +116,8 @@ export class ChatTimeline {
   private completeThrough: number | null = null;
   /** The person is not a member of the room. */
   notMember = false;
+  /** The room is gone, or the person may not see it at all. */
+  notFound = false;
   /** The person was a member and lost access while the chat was known. */
   accessLost = false;
   /** Thread reply counts by root message id, tracked from live events even if root not loaded. */
@@ -197,11 +205,13 @@ export class ChatTimeline {
         this.completeThrough = newest;
         this.loaded = true;
         this.notMember = false;
+        this.notFound = false;
       });
     } catch (error) {
       const failure = chatFailure(error);
       runInAction(() => {
         if (failure.kind === 'not-a-member') this.notMember = true;
+        else if (failure.kind === 'not-found') this.notFound = true;
         else this.loadError = failure.message;
       });
     } finally {
@@ -306,9 +316,10 @@ export class ChatTimeline {
 
   /** Access came back: read the room again from scratch. */
   restore(): void {
-    if (!this.accessLost && !this.notMember) return;
+    if (!this.accessLost && !this.notMember && !this.notFound) return;
     this.accessLost = false;
     this.notMember = false;
+    this.notFound = false;
     this.loaded = false;
     this.loadError = null;
   }
@@ -348,7 +359,7 @@ export class ChatTimeline {
               file.state = 'refused';
               file.error = failure.message;
             });
-            if (failure.kind === 'not-a-member') runInAction(() => this.revoke());
+            if (lostAccess(failure)) runInAction(() => this.revoke());
           }
         })
     );
@@ -382,7 +393,7 @@ export class ChatTimeline {
     } catch (error) {
       const failure = chatFailure(error);
       runInAction(() => {
-        if (failure.kind === 'not-a-member') {
+        if (lostAccess(failure)) {
           this.revoke();
           return;
         }

@@ -1,17 +1,20 @@
 import "@switch-console/chat-ui/theme.css";
 import {
+  FIRST_RUN_OUTLINE_BUTTON,
   FIRST_RUN_PRIMARY_BUTTON,
   OrDivider,
   SignUpSteps,
 } from "@switch-console/chat-ui/components/first-run";
 import { JoinWithInvite as SharedJoinWithInvite } from "@switch-console/chat-ui/components/join-with-invite";
 import type { LicenseAcceptance } from "@switch-console/chat-ui/contracts/onboarding";
-import { greeting, licenseLines } from "@switch-console/chat-ui/model/first-run";
+import { buddyIntro, greeting, licenseLines } from "@switch-console/chat-ui/model/first-run";
 import { Alert } from "@switch-console/chat-ui/primitives/alert";
 import { Button } from "@switch-console/chat-ui/primitives/button";
 import { SHARED_UI_CLASS } from "@switch-console/chat-ui/model/scope";
 import { pickSubtitle } from "@switch-console/chat-ui/model/workspace-offers";
-import { useCallback, useEffect, useState } from "react";
+import { ArrowLeft } from "lucide-react";
+import { AnimatePresence, motion, useReducedMotion } from "motion/react";
+import { type ReactNode, useCallback, useEffect, useState } from "react";
 import { useAuth } from "../../data/AuthContext";
 import { fetchLicenseAcceptance, oidcLoginUrl } from "../../data/api";
 import OrganizationsWithoutWorkspace from "../account/OrganizationsWithoutWorkspace";
@@ -42,6 +45,61 @@ function JoinWithInvite() {
 }
 
 const CREATE_OR_JOIN = "Create a new organization for your team, or join one you’ve been invited to.";
+/** Where organizations are kept in that shared account, people join one through its own invitation email. */
+const CREATE = "Create a new organization for your team.";
+
+/** How far the forms slide sideways as one takes over from the other. */
+const SLIDE_PX = 24;
+const SLIDE = {
+  enter: (direction: number) => ({ opacity: 0, x: direction * SLIDE_PX }),
+  center: { opacity: 1, x: 0 },
+  exit: (direction: number) => ({ opacity: 0, x: -direction * SLIDE_PX }),
+};
+
+/** Creating an organization (`create`) or joining one with an invite link,
+ * one form at a time, each sliding sideways into the other's place. */
+function CreateOrJoin({ create }: { create: ReactNode }) {
+  const [joining, setJoining] = useState(false);
+  const reduced = useReducedMotion() ?? false;
+  // Towards the invite link is forwards, back to creating is backwards.
+  const direction = joining ? 1 : -1;
+  return (
+    <AnimatePresence mode="wait" initial={false} custom={direction}>
+      <motion.div
+        key={joining ? "join" : "create"}
+        className="space-y-6 [&>*:empty]:hidden"
+        custom={direction}
+        variants={reduced ? undefined : SLIDE}
+        initial="enter"
+        animate="center"
+        exit="exit"
+        transition={{ type: "spring", stiffness: 260, damping: 30, opacity: { duration: 0.18 } }}
+      >
+        {joining ? (
+          <>
+            <JoinWithInvite />
+            <button
+              type="button"
+              className="flex cursor-pointer items-center gap-2 text-sm font-medium text-neutral-900 hover:text-neutral-700 emdark:text-white"
+              onClick={() => setJoining(false)}
+            >
+              <ArrowLeft aria-hidden className="size-4" />
+              Create organization
+            </button>
+          </>
+        ) : (
+          <>
+            {create}
+            <OrDivider />
+            <Button variant="outline" className={FIRST_RUN_OUTLINE_BUTTON} onClick={() => setJoining(true)}>
+              Join with invite link
+            </Button>
+          </>
+        )}
+      </motion.div>
+    </AnimatePresence>
+  );
+}
 
 /** The card's heading over the form that creates an organization. */
 function NewOrganizationHeading() {
@@ -109,7 +167,10 @@ function LicenseThenOrganization({
   if (needsLicense)
     return (
       <BuddyFrame carriedLineId={null} lastLineId={null} cardDelay={0} exit={null} actions={null} leaving={false}
+        // Someone who has never accepted a license has just signed up: buddy introduces itself first.
+        intro={steps && acceptance.accepted_version === null ? buddyIntro(user?.name) : null}
         step="license"
+        wide
         title="Review the license"
         lines={[greeting(user?.name), ...licenseLines("first")]}
       >
@@ -117,7 +178,7 @@ function LicenseThenOrganization({
       </BuddyFrame>
     );
   return (
-    <BuddyFrame carriedLineId={null} lastLineId={null} cardDelay={0} exit={null} actions={null} leaving={false} step="organization" title={title} lines={lines(askedForLicense)}>
+    <BuddyFrame carriedLineId={null} lastLineId={null} cardDelay={0} exit={null} actions={null} leaving={false} intro={null} step="organization" title={title} lines={lines(askedForLicense)}>
       {steps && <SignUpSteps active={2} />}
       {children}
     </BuddyFrame>
@@ -165,8 +226,6 @@ function DirectoryOnboarding({ landing, onboarding }: { landing: string; onboard
           >
             Sign in again
           </Button>
-          <OrDivider />
-          <JoinWithInvite />
         </div>
       </CenteredCard>
     );
@@ -178,15 +237,13 @@ function DirectoryOnboarding({ landing, onboarding }: { landing: string; onboard
       title="Welcome to Switch Rooms!"
       lines={(afterLicense) => [
         afterLicense ? "Thanks! Now let’s set up your organization." : greeting(user?.name),
-        CREATE_OR_JOIN,
+        CREATE,
       ]}
     >
       <div className="space-y-6 [&>*:empty]:hidden">
         <NewOrganizationHeading />
         <OrganizationsWithoutWorkspace />
         <OrganizationSetupForm landing={landing} />
-        <OrDivider />
-        <JoinWithInvite />
       </div>
     </LicenseThenOrganization>
   );
@@ -229,18 +286,28 @@ export default function OnboardingPage() {
         ask,
       ]}
     >
-      <div className="space-y-6 [&>*:empty]:hidden">
-        <OrganizationsWithoutWorkspace />
-        <WorkspaceOfferRows offers={offers} landing={landing} disabled={false} onBusy={setJoining} />
-        {canCreate && !joining && (
-          <>
-            <NewOrganizationHeading />
-            <CreateWorkspaceForm landing={landing} />
-          </>
-        )}
-        {canCreate && <OrDivider />}
-        <JoinWithInvite />
-      </div>
+      {canCreate ? (
+        <CreateOrJoin
+          create={
+            <>
+              <OrganizationsWithoutWorkspace />
+              <WorkspaceOfferRows offers={offers} landing={landing} disabled={false} onBusy={setJoining} />
+              {!joining && (
+                <>
+                  <NewOrganizationHeading />
+                  <CreateWorkspaceForm landing={landing} />
+                </>
+              )}
+            </>
+          }
+        />
+      ) : (
+        <div className="space-y-6 [&>*:empty]:hidden">
+          <OrganizationsWithoutWorkspace />
+          <WorkspaceOfferRows offers={offers} landing={landing} disabled={false} onBusy={setJoining} />
+          <JoinWithInvite />
+        </div>
+      )}
     </LicenseThenOrganization>
   );
 }

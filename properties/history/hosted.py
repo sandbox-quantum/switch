@@ -38,7 +38,7 @@ from typing import Any
 
 import asyncpg
 
-from switch_core.visibility.box_updates import CRITICAL_CUT_IN
+from switch_core.visibility.box_updates import CUT_IN
 from switch_core.visibility.keyed_id import KeyedIdKind, load_key
 
 HOME = "switch-hosted"
@@ -655,7 +655,7 @@ def rollout_spares_running(history: History) -> list[str]:
             if write.images is not None:
                 images = write.images
     for stop in sorted(history.update_stops, key=lambda s: s.at):
-        if stop.severity == "critical" and stop.at >= stop.deadline + CRITICAL_CUT_IN:
+        if stop.at >= stop.deadline + CUT_IN:
             continue
         for turn in history.turns:
             if turn.machine_id == stop.machine_id and turn.start <= stop.at <= turn.end:

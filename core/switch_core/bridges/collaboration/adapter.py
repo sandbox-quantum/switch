@@ -23,6 +23,7 @@ from switch_core.agent_icon import (
     generated_icon_url,
     initials_icon_url,
     is_third_party_avatar,
+    platform_icon_url,
 )
 from switch_core.bridges.collaboration.ingress import CallbackEndpoint
 from switch_core.bridges.collaboration.install import InboundWebhook, WebhookRequest
@@ -787,6 +788,12 @@ class PlatformAdapter(ABC):
     #: standard channel's members are the whole team's, so adding someone
     #: would add them to the team.
     adds_creator_to_public_channel: ClassVar[bool] = True
+
+    #: Whether `create_dm_channel` makes a private channel rather than a
+    #: direct message. Its room is then an ordinary private room: its one
+    #: agent hears the one person in it without being named, as in any room
+    #: of two, and it can take more agents and people like any other channel.
+    dm_channel_is_private_channel: ClassVar[bool] = False
 
     #: Whether `is_channel_member` can tell if a person is in a channel. Where
     #: it cannot, only a workspace admin may bind a room to an existing
@@ -3141,7 +3148,7 @@ class PlatformAdapter(ABC):
 
         Pure and synchronous so it composes with a single lookup: an override
         adjusts the URL, it does not go looking for one."""
-        return icon_url
+        return platform_icon_url(icon_url)
 
     def escape_label_for_body(self, label: str) -> str:
         """Neutralise a label's markup before it goes into message text.

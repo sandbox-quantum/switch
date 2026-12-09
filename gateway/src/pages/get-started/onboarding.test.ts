@@ -137,6 +137,70 @@ describe("createBuddy", () => {
     expect(calls.map((call) => call.path)).toEqual(["/management/agents"]);
   });
 
+  it("answers the buddy made meanwhile elsewhere when the server refuses a second one", async () => {
+    const calls = answerFetch({
+      "GET /management/agents": [
+        [200, []],
+        [
+          200,
+          [
+            {
+              agent_id: "a7",
+              name: "switch-buddy-ada-lovelace",
+              template: { id: "official:switch-buddy", key: "buddy" },
+            },
+          ],
+        ],
+      ],
+      "GET /templates/official%3Aswitch-buddy": [200, template],
+      "POST /rooms/from-template-document": [
+        409,
+        {
+          code: "agents_not_created",
+          detail: "exists",
+          problems: [{ code: "buddy_exists", message: "A switch-buddy already exists for this person." }],
+        },
+      ],
+    });
+    expect(await createBuddy({ controllerId: "c1", provider: "claude", person })).toEqual({
+      agentId: "a7",
+      name: "switch-buddy-ada-lovelace",
+    });
+    expect(calls.filter((call) => call.path === "/rooms/from-template-document")).toHaveLength(1);
+  });
+
+  it("answers the buddy another run was still making when the server says it is being created", async () => {
+    const calls = answerFetch({
+      "GET /management/agents": [
+        [200, []],
+        [
+          200,
+          [
+            {
+              agent_id: "a7",
+              name: "switch-buddy-ada-lovelace",
+              template: { id: "official:switch-buddy", key: "buddy" },
+            },
+          ],
+        ],
+      ],
+      "GET /templates/official%3Aswitch-buddy": [200, template],
+      "POST /rooms/from-template-document": [
+        409,
+        {
+          code: "agents_not_created",
+          detail: "busy",
+          problems: [{ code: "buddy_being_created", message: "A switch-buddy is being created for this person right now." }],
+        },
+      ],
+    });
+    expect(await createBuddy({ controllerId: "c1", provider: "claude", person })).toEqual({
+      agentId: "a7",
+      name: "switch-buddy-ada-lovelace",
+    });
+    expect(calls.filter((call) => call.path === "/rooms/from-template-document")).toHaveLength(1);
+  });
+
   it("says why the server refused the template", async () => {
     answerFetch({
       "GET /management/agents": [200, []],

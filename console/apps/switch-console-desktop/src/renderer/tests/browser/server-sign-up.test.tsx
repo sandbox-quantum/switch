@@ -17,13 +17,16 @@ const switchServers = vi.hoisted(() => ({
   signup: vi.fn(),
   passwordLogin: vi.fn(),
   ensureCloudMachine: vi.fn(),
+  cloudMachines: vi.fn(),
   switchCloud: vi.fn(),
 }));
 const featureFlags = vi.hoisted(() => ({ current: vi.fn() }));
+/** The account's workspace on the server, as the reconcile after signing in records it. */
+const MEMBER_WORKSPACE = { id: 'ws', serverId: 'server', tenantId: 't-1', role: 'org_admin' };
 const workspaces = vi.hoisted(() => ({
-  list: vi.fn(async () => []),
+  list: vi.fn(async (): Promise<unknown[]> => []),
   getActiveId: vi.fn(async () => null),
-  serversWithoutMembership: vi.fn(async () => []),
+  serversWithoutMembership: vi.fn(async (): Promise<string[]> => []),
 }));
 
 vi.mock('@renderer/lib/ipc', () => ({
@@ -71,6 +74,9 @@ beforeEach(() => {
     user: null,
   });
   switchServers.ensureCloudMachine.mockResolvedValue({});
+  switchServers.cloudMachines.mockResolvedValue([]);
+  workspaces.list.mockResolvedValue([MEMBER_WORKSPACE]);
+  workspaces.serversWithoutMembership.mockResolvedValue([]);
   featureFlags.current.mockResolvedValue(hostedAgents(true));
 });
 
@@ -94,6 +100,7 @@ const Harness = observer(function Harness({
   return (
     <ServerSignInFields
       signIn={signIn}
+      authKit="now"
       cloud={false}
       idPrefix="test"
       onSignedIn={onSignedIn}
@@ -250,6 +257,24 @@ it('warms the cloud machine after signing in to Switch Cloud', async () => {
 
   await vi.waitFor(() => expect(onSignedIn).toHaveBeenCalledWith({ machine: null }));
   await vi.waitFor(() => expect(switchServers.ensureCloudMachine).toHaveBeenCalledWith('server'));
+});
+
+it('leaves the cloud machine to first run for an account in no workspace yet', async () => {
+  workspaces.list.mockResolvedValue([{ ...MEMBER_WORKSPACE, tenantId: null, role: null }]);
+  workspaces.serversWithoutMembership.mockResolvedValue(['server']);
+  switchServers.passwordLogin.mockResolvedValue({ success: true, data: {} });
+  const onSignedIn = vi.fn();
+  const el = await render(onSignedIn);
+  await type(el, 'test-email', 'ada@example.com');
+  await type(el, 'test-password', 'correct-horse');
+
+  await submit(el);
+
+  await vi.waitFor(() => expect(onSignedIn).toHaveBeenCalledWith({ machine: null }));
+  // Long enough for a warm-up that was going to ask to have asked.
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(featureFlags.current).not.toHaveBeenCalled();
+  expect(switchServers.ensureCloudMachine).not.toHaveBeenCalled();
 });
 
 it('leaves the cloud machine alone when Switch Cloud turns cloud machines off', async () => {

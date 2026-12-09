@@ -215,11 +215,13 @@ if [ "$NEEDS_CONTROLLER" = 1 ]; then
     || { echo "console package build failed; see $OUT/console-build.log" >&2; exit 1; }
 
   JAR="$WORK/gateway.cookies"
-  curl -sf -c "$JAR" -o /dev/null -H 'Content-Type: application/json' \
+  # X-Switch-Client: the gateway's Origin check passes a request with no
+  # Origin (a script's) only when it names its client.
+  curl -sf -c "$JAR" -o /dev/null -H 'Content-Type: application/json' -H 'X-Switch-Client: e2e' \
     -d "$(jq -n --arg e "$GATEWAY_ADMIN_EMAIL" --arg p "$GATEWAY_ADMIN_PASSWORD" '{email: $e, password: $p}')" \
     http://localhost:8000/gateway/auth/login \
     || { echo "could not sign in to the gateway as $GATEWAY_ADMIN_EMAIL" >&2; exit 1; }
-  CONTROLLER="$(curl -sf -b "$JAR" -H 'Content-Type: application/json' \
+  CONTROLLER="$(curl -sf -b "$JAR" -H 'Content-Type: application/json' -H 'X-Switch-Client: e2e' \
     -d "$(jq -n --arg os "$(uname -s | tr '[:upper:]' '[:lower:]')" --arg arch "$(uname -m)" \
              --arg osv "$(uname -r)" \
              '{name: "e2e-controller", kind: "console", version: "e2e",

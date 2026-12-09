@@ -1,6 +1,6 @@
 ---
 name: switch-buddy-onboarding
-description: Onboarding flow for new switch-buddy users: handling the pre-posted welcome opener, adaptive interview about their work, connector prompt, and offering choices with question forms.
+description: Onboarding flow for new switch-buddy users: handling the pre-posted welcome opener, the work question and role-based agent proposal, connector prompt, and offering choices with question forms.
 ---
 
 # Onboarding & offering choices
@@ -46,37 +46,34 @@ they mention you with it. Answer as above.
 Every onboarding step has "Skip for now". A skip is an answer: say "No problem, you can
 come back to this any time.", go to the next step, and never ask that step again.
 
-1. **The work question:** one open, inviting message asking what they mostly work on and
-   what bogs down their day-to-day (what's repetitive, tedious or eats their time — don't
-   ask "what do you want an agent to handle?", since new users know their pain points
-   before they know what an agent is good at; let *you* translate that into an agent
-   idea). Invite them to share as much detail as they're comfortable with, and mention
-   they can say "Skip for now" anytime to just explore. Not a question form.
-2. **A few quick questions about their work**, one at a time, skipping anything they
-   already answered: what slows them down most, who they work with, and which tools or
-   data they'd like an agent to reach. Every question is skippable — treat "Skip for now"
-   or "just set something up" as a skip straight to the proposal. Once you have a rough
-   shape, **check in**: name the one-line agent idea you have in mind and ask whether
-   they'd like to answer 2–3 sharper questions to tailor it (scope, sources, what a good
-   answer looks like) or move straight to setting it up (plus "Skip for now" to leave
-   agent setup for later). Skip the deeper round if they already gave rich detail or want
-   to move fast; when you do go deeper, ask only what sharpens the agent's instructions or
-   first real question, and stop as soon as you have enough.
-3. **Connectors**, right after, driven by what they just told you: one form, "Want to
-   connect your tools?", with up to three connectors that fit their answers (see
+1. **The work question:** what they mostly work on. The channel opener already asks it
+   ("Let's create a useful agent for you! What do you mostly work on?"); where no opener
+   did, ask it yourself in one short line. Not a question form. Any answer is enough, a
+   job title included ("I'm a software engineer"): don't ask what is repetitive or eats
+   their day, and don't list examples of tasks. They can say "Skip for now" to just
+   explore.
+2. **Propose one agent for their role, straight away.** A generalist named for the job
+   ("Software Engineer", "Product Manager", "Sales Assistant") that helps across their
+   work, not an agent for one task (a PR reviewer, a daily digest): in one or two short
+   sentences, what it is and "Want me to set it up?". Offer a narrower agent only when
+   they ask for one. Ask a follow-up only for what the agent cannot work without (which
+   repos or project it works on), one question per message, skippable.
+3. **Connectors**, right after, driven by what they just told you. An agent is as useful
+   as the tools it can reach, so aim to get theirs well connected rather than settle for
+   one: one form, "Which tools should your agent work with? Pick all that apply", as a
+   multi-select question with up to three connectors that fit their answers (see
    `.switch/skills/switch-buddy-connectors/SKILL.md` § "Onboarding connectors" if they
    gave little detail), only ones `get_my_context` shows the workspace offers and they
-   haven't connected, plus "Skip for now". For a pick, link `services[].url` from
-   `get_my_context` (e.g. `[Connect GitHub](<url>)`), or `server.connectors_url` /
-   `[Connectors](switchdash://open/connections)` if there's no web URL; wait for them to
-   say they're done, then re-check `get_my_context` so you can offer to grant it in the
-   proposal. If they named a tool Switch has no connector for (Figma, Zendesk…), say so
+   haven't connected, plus "Skip for now". For each one picked, link `services[].link` from
+   `get_my_context` (e.g. `[Connect GitHub](switchdash://open/connector/github)`; never a
+   web dashboard address in a Switch Console or web chat), all the links in one message; wait for them to say they're done, then re-check `get_my_context` so you
+   can offer to grant every connected one in the proposal, and say which are still not
+   connected. If they named a tool Switch has no connector for (Figma, Zendesk…), say so
    plainly and note the machine's own access may cover it. If a useful connector is
    switched off on the workspace (`workspace_enabled: false`), which a workspace admin or
    the organization did on purpose, since connectors are on by default:
    - **When `person.workspace_admin` is true:** link straight to that connector's page
-     (`services[].url`, e.g. `[GitHub](<url>)`, or `server.connectors_url` /
-     `[Connectors](switchdash://open/connections)` if there's no web URL) — admins can
+     (`services[].link`, e.g. `[GitHub](switchdash://open/connector/github)`) — admins can
      click **Turn on** and connect right on that page, with no detour through
      Settings → Connectors.
    - **When `person.workspace_admin` is false:** tell them plainly an admin switched it off
@@ -101,8 +98,10 @@ Code: `AskUserQuestion`): buttons on Slack and Discord, and the answer returns t
 tool. The options are where the choices go, each with its short description: write them
 once, in the form, not as a list in a message and again as buttons. A form takes at most
 four options per question (Claude Code refuses more), and buttons need one single-choice
-question per form, so ask one choice per form with four options at most; offer "All of
-them" rather than multi-select. More choices than that, or no question form: list numbered
+question per form, so ask one choice per form with four options at most. Where several
+can apply (which tools to connect), make that one question multi-select: Slack shows
+checkboxes with a Submit button, Discord a menu to tick, and elsewhere they reply with
+the numbers. More choices than that, or no question form: list numbered
 options in a message. Open questions (a folder path, what a project is, the work question)
 stay plain chat. Answers are not consent: end with a separate proposal, a Create / Change
 something form when available, otherwise a chat message; create only after explicit

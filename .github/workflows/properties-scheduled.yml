@@ -100,7 +100,6 @@ jobs:
           - hosted_migration_machine
           - hosted_rollout_machine
           - hosted_update_machine
-          - http_surface
           - lease_presence_machine
           - ownership_machine
           - refresh

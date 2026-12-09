@@ -22,6 +22,7 @@ from switch_core.clients.client_lifecycle_service import ClientLifecycleService
 from switch_core.config import SwitchConfig
 from switch_core.connections.app_credentials import ConnectorApps, install_github_app
 from switch_core.connections.flows import ServiceFlows
+from switch_core.connections.loader import CATALOG, apps_in_review
 from switch_core.connections.sign_in_flows import SignInFlows
 from switch_core.db.stores.agent_store import AgentStore
 from switch_core.db.stores.api_key_store import ApiKeyStore
@@ -55,6 +56,7 @@ from switch_core.gateway.documents import router as documents_router
 from switch_core.gateway.ecosystem import router as ecosystem_router
 from switch_core.gateway.email_verification import router as email_verification_router
 from switch_core.gateway.feature_flags import router as feature_flags_router
+from switch_core.gateway.free_beta import router as free_beta_router
 from switch_core.gateway.github_connections import router as github_connections_router
 from switch_core.gateway.hosted_controller import router as hosted_controller_router
 from switch_core.gateway.hosted_machines import router as hosted_machines_router
@@ -74,6 +76,9 @@ from switch_core.gateway.organization_connector_apps import (
 from switch_core.gateway.organization_guardrails import (
     router as organization_guardrails_router,
 )
+from switch_core.gateway.organization_invite_links import (
+    router as organization_invite_links_router,
+)
 from switch_core.gateway.organization_services import (
     router as organization_services_router,
 )
@@ -84,7 +89,7 @@ from switch_core.gateway.organizations import router as organizations_router
 from switch_core.gateway.origin_check import (
     OriginCheckMiddleware,
     allowed_origins,
-    log_origin_setup,
+    check_origin_setup,
 )
 from switch_core.gateway.ownership import router as ownership_router
 from switch_core.gateway.packages import router as packages_router
@@ -281,6 +286,8 @@ def create_gateway_app(
         config.gateway_public_url,
         config.service_sign_in_redirect,
         app.state.sign_in_flows,
+        config.service_manual_sign_in,
+        apps_in_review(CATALOG, config.service_apps_in_review),
     )
     app.include_router(service_connections_router, tags=["service-connections"])
     app.include_router(service_flows_router, tags=["service-connections"])
@@ -307,7 +314,7 @@ def create_gateway_app(
     # One Origin check for every cookie-authenticated change, and
     # `X-Frame-Options: DENY` on every answer.
     origins = allowed_origins(config)
-    log_origin_setup(config, origins)
+    check_origin_setup(config, origins)
     app.add_middleware(OriginCheckMiddleware, allowed=origins)
     # Outside everything but admission, which lets streams through: a stream
     # refused here does no other work.
@@ -344,9 +351,11 @@ def create_gateway_app(
     app.include_router(team_survey_router, tags=["auth"])
     app.include_router(telemetry_events_router, tags=["telemetry"])
     app.include_router(license_router, tags=["auth"])
+    app.include_router(free_beta_router, tags=["auth"])
     app.include_router(tenants_router, tags=["tenants"])
     app.include_router(organizations_router, tags=["organizations"])
     app.include_router(organization_workspaces_router, tags=["organizations"])
+    app.include_router(organization_invite_links_router, tags=["organizations"])
     app.include_router(rooms_router, prefix="/rooms", tags=["rooms"])
     app.include_router(room_auto_route_router, prefix="/rooms", tags=["rooms"])
     app.include_router(routing_router, tags=["routing"])

@@ -34,6 +34,19 @@ export function greeting(name: string | null | undefined): string {
   return `Hi ${first ?? 'there'}! I’ll be your buddy assistant for anything Switch related.`;
 }
 
+/** How buddy introduces itself, centre stage, before it first speaks. */
+export type BuddyIntro = { eyebrow: string; heading: string; text: string };
+
+/** buddy's introduction to someone who has just signed up, by their first name when it has one. */
+export function buddyIntro(name: string | null | undefined): BuddyIntro {
+  const first = firstNameOf(name);
+  return {
+    eyebrow: first ? `Welcome to Switch, ${first}` : 'Welcome to Switch',
+    heading: 'Meet Switch Buddy',
+    text: 'Your personal assistant for everything Switch.',
+  };
+}
+
 /** What buddy says over the license: as the first thing after signing up, or
  * when the license has changed since it was accepted. */
 export function licenseLines(when: 'first' | 'changed'): string[] {

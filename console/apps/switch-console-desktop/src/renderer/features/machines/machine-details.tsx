@@ -1,6 +1,10 @@
 import { DeviceDetails } from '@switch-console/chat-ui/components/device-details';
 import { CloudMachineCard } from '@renderer/features/cloud-agents/cloud-machine-card';
 import { useCloudMachines } from '@renderer/features/cloud-agents/use-cloud-agents';
+import {
+  useDeviceRests,
+  useMachineRests,
+} from '@renderer/features/managed-agents/use-machine-rest';
 import { switchServersStore } from '@renderer/features/switch-servers/switch-servers-store';
 import { workspaceDisplayName } from '@renderer/features/workspaces/workspace-title';
 import { workspacesStore } from '@renderer/features/workspaces/workspaces-store';
@@ -28,12 +32,14 @@ export function MachineDetails({
   // Null until the list is read (or when it could not be): nothing can then be said about whose an agent is.
   const mine = managed.isError || managed.data === undefined ? null : (managed.data ?? []);
   const host = useDevicesHost(serverId, managed.data);
+  const restOf = useMachineRests(serverId, managed.data);
+  const rest = useDeviceRests(serverId, [machine])(machine);
   const owner = switchServersStore.statusFor(serverId)?.user?.name ?? null;
 
   return (
     <DeviceDetails
-      machine={machine}
-      managed={deviceAgents(managed)}
+      machine={{ ...machine, rest }}
+      managed={deviceAgents(managed, restOf)}
       owner={owner}
       host={host}
       cloudMachine={<CloudMachineSection serverId={serverId} machine={machine} />}
@@ -48,9 +54,9 @@ export function MachineDetails({
 }
 
 /**
- * The Switch Cloud machine's power and disk, and starting and stopping it, as
- * Your Agents shows them: the cloud machine as Switch runs it, beside the
- * controller on it that this page is about.
+ * The Switch Cloud machine's power and disk, and starting and stopping it:
+ * the cloud machine as Switch runs it, beside the controller on it that this
+ * page is about.
  */
 function CloudMachineSection({ serverId, machine }: { serverId: string; machine: MachineDetail }) {
   const cloud = useCloudMachines(serverId);

@@ -6,15 +6,18 @@ import { Spinner } from '@switch-console/chat-ui/primitives/spinner';
 import { TriangleAlert } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
 import { useEffect, useRef, useState } from 'react';
-import { cloudBoxesFull } from '@renderer/features/locations/components/add-agent-modal/cloud-boxes-full';
+import { createPortal } from 'react-dom';
 import { reportOnboardingAction } from '@renderer/features/onboarding/onboarding-telemetry';
-import { failureText } from '@renderer/lib/errors/describe-failure';
-import { toast } from '@renderer/lib/hooks/use-toast';
-import { rpc } from '@renderer/lib/ipc';
-import type { SignupMachine, SwitchAuthConfig } from '@shared/core/switch-servers/switch-servers';
+import { events } from '@renderer/lib/ipc';
+import type {
+  SignInViewBounds,
+  SignupMachine,
+  SwitchAuthConfig,
+} from '@shared/core/switch-servers/switch-servers';
+import { signInMovedToBrowserChannel } from '@shared/events/switchServerEvents';
 import { SignInProviderLogo } from './sign-in-provider-logo';
-import { loadSwitchCloudOrigin, managedCloudServerId } from './switch-cloud-origin';
 import { switchServersStore } from './switch-servers-store';
+import { warmCloudMachine } from './warm-cloud-machine';
 
 /**
  * Signing in to a Switch server, wherever that is asked for.
@@ -79,10 +82,19 @@ export type ServerSignIn = {
   canSubmitPassword: boolean;
   /** Both resolve true only when the session is live afterwards. */
   signInWithPassword: () => Promise<boolean>;
-  /** `provider`: one of the server's sign-in options, or null for its one SSO button. */
-  signInWithOidc: (provider: string | null) => Promise<boolean>;
-  /** The sign-in option waiting on the browser, or null; `undefined` for none. */
+  /**
+   * `provider`: one of the server's sign-in options, or null for its one SSO
+   * button. `view`: where on this page WorkOS AuthKit's page is shown, on a
+   * server signing in through it (`signsInWithAuthKit`); null for the system
+   * browser. A sign-in started while another is waited on takes its place.
+   */
+  signInWithOidc: (provider: string | null, view: SignInViewBounds | null) => Promise<boolean>;
+  /** The sign-in option waiting on the browser or on AuthKit's page, or null; `undefined` for none. */
   oidcWaiting: string | null | undefined;
+  /** Whether the sign-in waited on is on AuthKit's page here, rather than in the browser. */
+  oidcInView: boolean;
+  /** Moves AuthKit's page to where this page now keeps room for it. */
+  moveView: (bounds: SignInViewBounds) => void;
   /** Gives up the sign-in this form is waiting on in the browser, if it is
    * waiting on one. Leaving the form does it too. */
   cancelOidc: () => void;
@@ -92,30 +104,6 @@ export type ServerSignIn = {
   canSubmitForm: boolean;
   submitLabel: string;
 };
-
-/**
- * Warm the signed-in user's cloud machine on Switch Cloud, so it
- * is starting while they set up their first agent. Not awaited: sign-in is
- * done whether or not the machine starts, so a refusal is a notice rather than
- * a failed sign-in. Skipped when the server does not turn cloud machines on.
- */
-function warmCloudMachine(serverId: string): void {
-  void loadSwitchCloudOrigin().then(async () => {
-    if (serverId !== managedCloudServerId()) return;
-    const flags = await rpc.featureFlags.current(serverId);
-    if (!flags.success || !flags.data.flags['hosted_agents']) return;
-    rpc.switchServers.ensureCloudMachine(serverId).catch((cause: unknown) => {
-      // Not a failure: the person has as many cloud boxes as they may, and the
-      // new-agent form says so when Switch Cloud is picked here.
-      if (cloudBoxesFull(cause)) return;
-      toast({
-        title: 'Your cloud machine did not start',
-        description: failureText(cause, 'Switch could not start your cloud machine.'),
-        variant: 'destructive',
-      });
-    });
-  });
-}
 
 function validateSignUp(email: string, password: string, confirm: string): SignUpFieldErrors {
   const errors: SignUpFieldErrors = {};
@@ -135,8 +123,12 @@ export function useServerSignIn(serverId: string): ServerSignIn {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [oidcWaiting, setOidcWaiting] = useState<string | null | undefined>(undefined);
+  const [oidcInView, setOidcInView] = useState(false);
   // Read when the form goes, where state would be the first render's.
   const waitingOnBrowser = useRef(false);
+  // Counts browser sign-ins, so one that another took the place of leaves the
+  // form's state to the one still waited on.
+  const oidcAttempt = useRef(0);
 
   useEffect(() => {
     void switchServersStore.ensureAuthConfig(serverId);
@@ -155,13 +147,24 @@ export function useServerSignIn(serverId: string): ServerSignIn {
     [serverId]
   );
 
+  // The provider picked on AuthKit's page took the sign-in to the browser.
+  useEffect(
+    () =>
+      events.on(signInMovedToBrowserChannel, (moved) => {
+        if (moved.serverId === serverId) setOidcInView(false);
+      }),
+    [serverId]
+  );
+
   const attempt = async (run: () => Promise<boolean>): Promise<boolean> => {
     setSubmitting(true);
     setError(null);
     try {
       const ok = await run();
       if (!ok) setError(switchServersStore.signInError(serverId) ?? 'Could not sign in.');
-      if (ok) warmCloudMachine(serverId);
+      // A returning account's machine; a new one has no workspace to start it
+      // in yet, and first run asks once it has.
+      if (ok) void warmCloudMachine(serverId);
       return ok;
     } finally {
       setSubmitting(false);
@@ -213,17 +216,32 @@ export function useServerSignIn(serverId: string): ServerSignIn {
     error,
     canSubmitPassword,
     signInWithPassword,
-    signInWithOidc: async (provider) => {
+    signInWithOidc: async (provider, view) => {
+      const mine = ++oidcAttempt.current;
+      const waitedOn = () => oidcAttempt.current === mine;
       setOidcWaiting(provider);
+      setOidcInView(view !== null);
       waitingOnBrowser.current = true;
+      setSubmitting(true);
+      setError(null);
       try {
-        return await attempt(() => switchServersStore.oidcLogin(serverId, provider));
+        const ok = await switchServersStore.oidcLogin(serverId, provider, view);
+        if (ok) void warmCloudMachine(serverId);
+        // A sign-in the person gave up leaves no error behind, and says none.
+        else if (waitedOn()) setError(switchServersStore.signInError(serverId) ?? null);
+        return ok;
       } finally {
-        waitingOnBrowser.current = false;
-        setOidcWaiting(undefined);
+        if (waitedOn()) {
+          waitingOnBrowser.current = false;
+          setOidcWaiting(undefined);
+          setOidcInView(false);
+          setSubmitting(false);
+        }
       }
     },
     oidcWaiting,
+    oidcInView,
+    moveView: (bounds) => switchServersStore.moveSignInView(serverId, bounds),
     cancelOidc,
     submitForm: async () => {
       if (mode === 'signUp') {
@@ -242,6 +260,150 @@ export function useServerSignIn(serverId: string): ServerSignIn {
           ? 'Signing in…'
           : 'Sign in',
   };
+}
+
+/**
+ * Whether the server signs people in through WorkOS AuthKit's hosted page and
+ * can hand a sign-in back to this computer, so Console can show that page on
+ * its own. False for a server predating `signInProvider`.
+ */
+export function signsInWithAuthKit(config: SwitchAuthConfig): boolean {
+  return config.signInProvider === 'workos' && config.oidcBrowserHandoff;
+}
+
+/** How many frames pass before the page's place is said again though it has not moved. */
+const PLACE_REPEAT_FRAMES = 30;
+
+function boundsOf(element: HTMLElement): SignInViewBounds {
+  const box = element.getBoundingClientRect();
+  return { x: box.left, y: box.top, width: box.width, height: box.height };
+}
+
+/**
+ * The window with nothing on it but a spinner, as it is just before AuthKit's
+ * page is drawn over it: for the moment a page takes to learn that its server
+ * signs in that way, so no page of Console's own is drawn in between.
+ */
+export function SignInOpening() {
+  return createPortal(
+    <div className={SIGN_IN_LAYER}>
+      <Spinner className="size-4" />
+    </div>,
+    document.body
+  );
+}
+
+const SIGN_IN_LAYER = 'fixed inset-0 z-[1000] flex items-center justify-center bg-background';
+
+/** When AuthKit's page takes the window: as this one is drawn, or once the person asks. */
+export type AuthKitStart = 'now' | 'whenAsked';
+
+/**
+ * WorkOS AuthKit's sign-in page, which takes the whole window: an email and
+ * password, a new account and its emailed code are done there, and nothing of
+ * Console's own design shows beside it. The page itself is drawn by the main
+ * process over the place kept for it, which is followed as the window is
+ * resized. A provider picked there (Google, GitHub, Microsoft, a company's
+ * own) goes on in the browser, and Escape gives the page up; either way this
+ * page shows again, with a button that brings the form back.
+ */
+function AuthKitOnPage({
+  signIn,
+  start,
+  onSignedIn,
+}: {
+  signIn: ServerSignIn;
+  start: AuthKitStart;
+  onSignedIn: (signedIn: SignedIn) => void;
+}) {
+  const place = useRef<HTMLDivElement>(null);
+  // The callbacks as of the last render, for effects that outlive one.
+  const latest = useRef({ signIn, onSignedIn });
+  useEffect(() => {
+    latest.current = { signIn, onSignedIn };
+  });
+  // Counts the times the form was asked for: as the page is drawn where it
+  // starts there, and each time the person asks for it.
+  const [asked, setAsked] = useState(start === 'now' ? 1 : 0);
+  // No sign-in is on the form: none was asked for yet, or the last one failed,
+  // was given up, or was taken to the browser and not finished there.
+  const [ended, setEnded] = useState(start === 'whenAsked');
+
+  useEffect(() => {
+    const element = place.current;
+    if (asked === 0 || element === null) return;
+    let left = false;
+    void latest.current.signIn.signInWithOidc(null, boundsOf(element)).then((ok) => {
+      if (left) return;
+      if (ok) latest.current.onSignedIn({ machine: null });
+      else setEnded(true);
+    });
+    return () => {
+      left = true;
+    };
+  }, [asked]);
+
+  const inBrowser = signIn.oidcWaiting !== undefined && !signIn.oidcInView;
+  const shown = !ended && !inBrowser;
+
+  useEffect(() => {
+    if (!shown) return;
+    let frame = 0;
+    let said = '';
+    let since = 0;
+    const follow = () => {
+      const element = place.current;
+      if (element !== null) {
+        const bounds = boundsOf(element);
+        const now = `${bounds.x},${bounds.y},${bounds.width},${bounds.height}`;
+        // Said again now and then: a move said before the page was up reached nothing.
+        if (now !== said || ++since >= PLACE_REPEAT_FRAMES) {
+          said = now;
+          since = 0;
+          latest.current.signIn.moveView(bounds);
+        }
+      }
+      frame = requestAnimationFrame(follow);
+    };
+    frame = requestAnimationFrame(follow);
+    return () => cancelAnimationFrame(frame);
+  }, [shown]);
+
+  return (
+    <div className="flex flex-col gap-3">
+      {shown &&
+        createPortal(
+          <div ref={place} data-testid="authkit-sign-in" className={SIGN_IN_LAYER}>
+            <Spinner className="size-4" />
+          </div>,
+          document.body
+        )}
+      {inBrowser && (
+        <p className="flex items-center justify-between gap-3 text-xs text-foreground-muted">
+          <span>Finish signing in in your browser. This page moves on once you’re done.</span>
+          <button
+            type="button"
+            className="bg-transparent p-0 font-medium text-foreground underline-offset-2 hover:bg-transparent hover:underline"
+            onClick={signIn.cancelOidc}
+          >
+            Cancel
+          </button>
+        </p>
+      )}
+      {ended && !inBrowser && (
+        <Button
+          variant="outline"
+          className="w-full justify-center"
+          onClick={() => {
+            setEnded(false);
+            setAsked((count) => count + 1);
+          }}
+        >
+          Sign in
+        </Button>
+      )}
+    </div>
+  );
 }
 
 function FieldError({ id, message }: { id: string; message: string | undefined }) {
@@ -265,12 +427,15 @@ function FieldError({ id, message }: { id: string; message: string | undefined }
 export const ServerSignInFields = observer(function ServerSignInFields({
   signIn,
   cloud,
+  authKit,
   idPrefix,
   serverUrl,
   passwordSubmit,
   onSignedIn,
 }: {
   signIn: ServerSignIn;
+  /** When a server that signs in through AuthKit shows its page over the window. */
+  authKit: AuthKitStart;
   /**
    * Whether this is Switch Cloud, where a person new to Switch signs up as
    * well as signs in, in the browser. Its one button then says where it goes
@@ -297,7 +462,7 @@ export const ServerSignInFields = observer(function ServerSignInFields({
 
   const submitOidc = async (provider: string | null) => {
     if (signIn.submitting) return;
-    if (await signIn.signInWithOidc(provider)) onSignedIn({ machine: null });
+    if (await signIn.signInWithOidc(provider, null)) onSignedIn({ machine: null });
   };
   const oidcButtons = oidcSignInButtons(
     config?.oidcLoginOptions ?? [],
@@ -317,6 +482,10 @@ export const ServerSignInFields = observer(function ServerSignInFields({
 
   const showEmailForm = signingUp || config.passwordLoginEnabled;
   const showOidc = !signingUp && config.oidcEnabled;
+  // AuthKit's own page takes the buttons' place (`AuthKitOnPage`).
+  const onPage = signsInWithAuthKit(config);
+  const oidcLabel = (label: string) =>
+    cloudBrowserButton ? 'Continue in your browser' : `Continue with ${label}`;
 
   return (
     <div className="flex flex-col gap-4">
@@ -329,38 +498,46 @@ export const ServerSignInFields = observer(function ServerSignInFields({
 
       {showOidc && (
         <div className="flex flex-col gap-3">
-          {oidcButtons.map((option) => (
-            <Button
-              key={option.id ?? 'sso'}
-              variant="outline"
-              className="w-full justify-center gap-2"
-              disabled={signIn.submitting}
-              onClick={() => void submitOidc(option.id)}
-            >
-              {signIn.oidcWaiting === option.id ? (
-                <Spinner className="size-4" />
-              ) : (
-                <SignInProviderLogo id={option.id} label={option.label} />
+          {onPage ? (
+            <AuthKitOnPage signIn={signIn} start={authKit} onSignedIn={onSignedIn} />
+          ) : (
+            <>
+              {oidcButtons.map((option) => (
+                <Button
+                  key={option.id ?? 'sso'}
+                  variant="outline"
+                  className="w-full justify-center gap-2"
+                  disabled={signIn.submitting}
+                  onClick={() => void submitOidc(option.id)}
+                >
+                  {signIn.oidcWaiting === option.id ? (
+                    <Spinner className="size-4" />
+                  ) : (
+                    <SignInProviderLogo id={option.id} label={option.label} />
+                  )}
+                  {oidcLabel(option.label)}
+                </Button>
+              ))}
+              {cloudBrowserButton && signIn.oidcWaiting === undefined && (
+                <p className="text-xs text-foreground-muted">
+                  New to Switch Cloud? You create your account there too.
+                </p>
               )}
-              {cloudBrowserButton ? 'Continue in your browser' : `Continue with ${option.label}`}
-            </Button>
-          ))}
-          {cloudBrowserButton && signIn.oidcWaiting === undefined && (
-            <p className="text-xs text-foreground-muted">
-              New to Switch Cloud? You create your account there too.
-            </p>
-          )}
-          {signIn.oidcWaiting !== undefined && config.oidcBrowserHandoff && (
-            <p className="flex items-center justify-between gap-3 text-xs text-foreground-muted">
-              <span>Finish signing in in your browser. This page moves on once you're done.</span>
-              <button
-                type="button"
-                className="bg-transparent p-0 font-medium text-foreground underline-offset-2 hover:bg-transparent hover:underline"
-                onClick={signIn.cancelOidc}
-              >
-                Cancel
-              </button>
-            </p>
+              {signIn.oidcWaiting !== undefined && config.oidcBrowserHandoff && (
+                <p className="flex items-center justify-between gap-3 text-xs text-foreground-muted">
+                  <span>
+                    Finish signing in in your browser. This page moves on once you&apos;re done.
+                  </span>
+                  <button
+                    type="button"
+                    className="bg-transparent p-0 font-medium text-foreground underline-offset-2 hover:bg-transparent hover:underline"
+                    onClick={signIn.cancelOidc}
+                  >
+                    Cancel
+                  </button>
+                </p>
+              )}
+            </>
           )}
           {showEmailForm && (
             <div className="flex items-center gap-3">

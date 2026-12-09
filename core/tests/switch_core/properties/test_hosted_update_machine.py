@@ -48,10 +48,13 @@ def test_a_critical_stop_waits_for_a_turn_begun_since_the_last_report(
         assert machine.boxes[0].turn
         machine.the_update_sweep_runs()
         assert COVERAGE["a stop waits for a turn"] == 1
+        assert machine.run(machine._machine(machine.boxes[0])).desired_state == "running"
+        stopped_before = COVERAGE["a quiet box is stopped for an update"]
         machine.the_controller_reports(pick=0)
         machine.a_turn_ends(pick=0)
         machine.the_controller_reports(pick=0)
         machine.the_update_sweep_runs()
-        assert COVERAGE["a quiet box is stopped for an update"] == 1
+        assert COVERAGE["a quiet box is stopped for an update"] == stopped_before + 1
+        assert machine.run(machine._machine(machine.boxes[0])).desired_state == "stopped"
     finally:
         machine.teardown()

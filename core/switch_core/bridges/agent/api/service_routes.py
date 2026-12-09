@@ -13,7 +13,7 @@ from collections.abc import Callable, Coroutine
 from datetime import UTC, datetime
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Request, Response
+from fastapi import APIRouter, Depends, Query, Request, Response
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -91,6 +91,7 @@ async def service_token(
     agent: Annotated[Agent, Depends(get_agent_from_scope)],
     session: Annotated[AsyncSession, Depends(get_session)],
     broker: Annotated[ServiceBroker, Depends(get_service_broker)],
+    tool_levels: Annotated[bool, Query()] = False,
 ) -> dict[str, Any]:
     """A token for `service`, to use until `use_until`, at most an hour away.
     Each call issues one.
@@ -100,9 +101,17 @@ async def service_token(
     compare `expires_at` with a clock of its own. Both are null for a
     credential the owner pasted, which its vendor ends on a date Switch is
     not told: it is used until `use_until`, and asked for again.
+
+    A host that does not send `tool_levels=true` is refused a token for a
+    service whose levels follow the vendor's own tool labels (Stripe's).
+
+    `missing_repositories` names, with why, each repository the grant chose
+    that the token does not reach now (GitHub's, where the App doesn't).
     """
     response.headers.update(NO_STORE)
     _require_path_agent(agent, agent_id)
+    # `tool_levels`: the host offers a grant only its level's vendor tools.
+    broker.require_level_enforcement(service, enforces=tool_levels)
     token = await broker.issue(session, agent_id, _principal(request), service)
     now = datetime.now(UTC)
     return {
@@ -116,4 +125,5 @@ async def service_token(
         "use_until": token.use_until.isoformat(),
         "resources": token.resources,
         "grant_revision": token.grant_revision,
+        "missing_repositories": token.missing_repositories,
     }

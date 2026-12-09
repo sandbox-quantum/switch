@@ -70,6 +70,22 @@ export function fetchHostedMachines(): Promise<{
 }
 
 /**
+ * Tells the server the person is back (the page opened, or its tab came back
+ * into view): their sleeping cloud device in this workspace wakes, and an
+ * awake one is kept from sleeping. A server from before it took this answers
+ * 405 (the path reads as a machine's id there, and only a GET is known) or
+ * 404, which leaves things as they were.
+ */
+export async function wakeOnReturn(): Promise<void> {
+  await call<{ machine: CloudMachine | null }>("/hosted-machines/wake", { method: "POST" }).catch(
+    (caught: unknown) => {
+      if (!(caught instanceof ManagementApiError && (caught.status === 404 || caught.status === 405)))
+        throw caught;
+    },
+  );
+}
+
+/**
  * Claims and starts the person's cloud device in the workspace they are in,
  * so it warms before an agent needs it. The server makes this safe to ask
  * again; it refuses, in its own words, when the workspace may have none.
@@ -190,6 +206,10 @@ export async function createBuddy(input: {
         res.status === 409
           ? ((await res.json().catch(() => null)) as TemplateRunRefusal | null)
           : null;
+      if (refused?.problems?.some((problem) => problem.code === "buddy_exists"))
+        return { kind: "buddy_exists" };
+      if (refused?.problems?.some((problem) => problem.code === "buddy_being_created"))
+        return { kind: "being_created" };
       if (refused?.problems?.some((problem) => problem.code === "name_taken"))
         return { kind: "name_taken" };
       if (refused?.problems?.some((problem) => problem.code === "machine_starting"))

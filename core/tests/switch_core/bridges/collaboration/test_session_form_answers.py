@@ -15,6 +15,7 @@ from typing import Any
 from switch_core.bridges.collaboration.session.form import (
     Unanswerable,
     posted_form,
+    resolve_picked_positions,
     resolve_pressed_option,
     resolve_text_answer,
 )
@@ -318,3 +319,51 @@ def test_a_press_against_any_record_refuses_rather_than_raises() -> None:
             assert isinstance(
                 resolved, ApprovalResult | QuestionsResult | Unanswerable
             ), f"{option_id!r} against {form}"
+
+
+# ── Several options ticked and sent at once ──────────────────────────────────
+
+
+def test_ticked_options_answer_a_question_asking_for_several() -> None:
+    """In the card's order, whichever order they were ticked in."""
+    form = _questions_form(("q-checks", ["unit", "types", "lint"], True, False))
+
+    resolved = resolve_picked_positions(form, [3, 1])
+
+    assert isinstance(resolved, QuestionsResult)
+    assert resolved.answers[0].question_id == "q-checks"
+    assert resolved.answers[0].selected_option_ids == ["unit", "lint"]
+    assert resolved.answers[0].custom_text is None
+
+
+def test_ticked_options_do_not_answer_a_question_taking_one() -> None:
+    """The same payload against a single choice would send two answers."""
+    form = _questions_form(("q-target", ["staging", "production"], False, False))
+
+    assert isinstance(resolve_picked_positions(form, [1, 2]), Unanswerable)
+
+
+def test_nothing_ticked_answers_nothing() -> None:
+    form = _questions_form(("q-checks", ["unit", "types"], True, False))
+
+    assert isinstance(resolve_picked_positions(form, []), Unanswerable)
+
+
+def test_a_tick_the_card_never_offered_answers_nothing() -> None:
+    form = _questions_form(("q-checks", ["unit", "types"], True, False))
+
+    assert isinstance(resolve_picked_positions(form, [1, 3]), Unanswerable)
+    assert isinstance(resolve_picked_positions(form, [0]), Unanswerable)
+
+
+def test_ticked_options_answer_only_a_card_asking_one_question() -> None:
+    form = _questions_form(
+        ("q-checks", ["unit", "types"], True, False),
+        ("q-target", ["staging"], False, False),
+    )
+
+    assert isinstance(resolve_picked_positions(form, [1]), Unanswerable)
+    assert isinstance(
+        resolve_picked_positions(_approval_form(("allow-once", "accept")), [1]),
+        Unanswerable,
+    )

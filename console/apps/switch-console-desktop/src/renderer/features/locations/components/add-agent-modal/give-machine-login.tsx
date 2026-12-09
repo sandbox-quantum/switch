@@ -28,7 +28,7 @@ function Fingerprint({ value }: { value: string }) {
  * Console takes that key for the machine's. A key Switch changed since the
  * first login is shown beside the old one, and sealed to only once trusted.
  */
-function SealingKeyNote({
+export function SealingKeyNote({
   machineName,
   cloud,
   sealingKey,
@@ -167,7 +167,7 @@ export function machineLoginKinds(
  * computer runs on Vertex: their company has them on Claude through Google
  * Cloud, so Anthropic's own sign-in page would turn them away.
  */
-function vertexFirst(kinds: LoginKindOption[]): LoginKindOption[] {
+export function vertexFirst(kinds: LoginKindOption[]): LoginKindOption[] {
   const vertex = kinds.find((kind) => kind.value === 'vertex');
   return vertex ? [vertex, ...kinds.filter((kind) => kind !== vertex)] : kinds;
 }
@@ -178,7 +178,7 @@ function vertexFirst(kinds: LoginKindOption[]): LoginKindOption[] {
  * in the system browser. Console's window opens no tabs, and a link it
  * follows goes through a confirmation that would close the dialog this runs in.
  */
-function browserSignInHost(
+export function browserSignInHost(
   serverId: string,
   machine: OwnedMachine,
   provider: AgentProviderId
@@ -200,6 +200,17 @@ function browserSignInHost(
   };
 }
 
+/** `host`, starting its browser sign-in only once `ready` lets it. */
+function readyFirst(host: BrowserSignInHost, ready: () => Promise<void>): BrowserSignInHost {
+  return {
+    ...host,
+    start: async () => {
+      await ready();
+      return host.start();
+    },
+  };
+}
+
 /**
  * Gives a machine a provider login, on demand: sealed in Console to the
  * machine's own key (read from it, or the one Console pinned the first time),
@@ -212,11 +223,14 @@ export function GiveMachineLogin({
   machine,
   provider,
   onClose,
+  ready,
 }: {
   serverId: string;
   machine: OwnedMachine;
   provider: AgentProviderId;
   onClose: () => void;
+  /** Awaited before anything is sent to the machine: Switch Cloud stopped is started first, after asking. */
+  ready: () => Promise<void>;
 }) {
   const queryClient = useQueryClient();
   const sealingKeyQueryKey = [MANAGED_AGENTS_KEY, serverId, 'sealing-key', machine.id];
@@ -259,13 +273,14 @@ export function GiveMachineLogin({
       thisComputer
       browser={
         kinds.some((kind) => kind.value === 'browser')
-          ? browserSignInHost(serverId, machine, provider)
+          ? readyFirst(browserSignInHost(serverId, machine, provider), ready)
           : null
       }
       browserNote={browserNote}
       queryKey={[MANAGED_AGENTS_KEY, serverId]}
       give={async (login) => {
         if (sealTo === null) throw new Error(`There is no key to seal ${machine.name}’s login to.`);
+        await ready();
         try {
           return (
             await rpc.managedAgents.giveMachineLogin({

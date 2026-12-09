@@ -490,6 +490,12 @@ class User(Base):
     license_accepted_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    # When the person was first shown the "Free Beta for Switch Cloud" dialog
+    # (`gateway/free_beta.py`), which the dashboard and Switch Console show
+    # once per person, whichever of them shows it first.
+    free_beta_seen_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     # When the person last proved they receive mail at `email`: a sign-in
     # whose identity provider asserted the address verified, the
     # confirmation link mailed to it, or an operator's word
@@ -794,6 +800,11 @@ class HostedOperatorReport(Base):
     # RolloutSummary`), for the `switch.hosted.rollout_*` gauges. None from an
     # operator that doesn't send it.
     rollout: Mapped[dict | None] = mapped_column(JSONB)
+    # When it first reported its current target image: a box image update's
+    # deadline counts from then (`visibility.box_updates`).
+    rollout_target_since: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
 
 
 class CloudMachine(Base):
@@ -964,14 +975,15 @@ class HostedMigration(Base):
 
 class BoxUpdateRecord(Base):
     """What Core has done about one box's pending image update: when the
-    owner was told (a `critical` update only) and when the box was stopped
-    for it, with the update's severity and the time the stop was set for.
+    owner was told and the stop it was told of (an update with a deadline
+    only), when the box was last stopped for it, and when it was woken again
+    on the new image, with the update's severity.
 
     Global, as `cloud_machines` is: a box's update is about its machine row,
     and the sweep that writes this reads every box at once, naming no
     workspace. One row per box and target image (`image`, the digest), so
     the owner is told once per update however many Core processes run the
-    sweep: the first insert wins. It goes with its machine.
+    sweep: the first to record the notice wins. It goes with its machine.
     """
 
     __tablename__ = "box_update_records"
@@ -987,11 +999,10 @@ class BoxUpdateRecord(Base):
     )
     image: Mapped[str] = mapped_column(Text, primary_key=True)
     severity: Mapped[str] = mapped_column(Text, nullable=False)
-    notified_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False
-    )
-    stop_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    notified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    stop_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     stopped_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    woken_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class MachineWorkspace(TenantScoped, Base):
@@ -1070,6 +1081,15 @@ class Invitation(TenantScoped, Base):
     (`db/stores/invitation_store.py`) is the decrement that cannot lose that
     race; the constraint is what makes any other decrement fail loudly instead
     of over-granting membership.
+
+    `organization_link` marks a link made for an organization whose members
+    its directory keeps (WorkOS): redeeming it adds the person to the
+    directory's organization as a Member, the one way into such an
+    organization other than its own e-mailed invitation. It is always a link
+    for a Member, which a check holds. `allowed_domains`, when set, are the
+    email domains (lowercase) it is good for; null is any verified address.
+    A link without the mark is a workspace's, which a linked organization
+    refuses, including one made before the organization was linked.
     """
 
     __tablename__ = "invitations"
@@ -1078,6 +1098,10 @@ class Invitation(TenantScoped, Base):
         CheckConstraint("role IN ('admin', 'member')", name="ck_invitations_role"),
         CheckConstraint(
             "uses_remaining >= 0", name="ck_invitations_uses_remaining_not_negative"
+        ),
+        CheckConstraint(
+            "NOT organization_link OR (email IS NULL AND role = 'member')",
+            name="ck_invitations_organization_link_is_member_link",
         ),
     )
 
@@ -1100,6 +1124,12 @@ class Invitation(TenantScoped, Base):
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    organization_link: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default="false", default=False
+    )
+    allowed_domains: Mapped[list[str] | None] = mapped_column(
+        ARRAY(Text), nullable=True
     )
 
 
@@ -2168,7 +2198,7 @@ class Template(TenantScoped, Base):
     kind: Mapped[str] = mapped_column(Text, nullable=False)
     # Who may see and who may change it, as for references and packages
     # (see ``authz.can``). The defaults are a template shared with the
-    # workspace and changed by its owner or an admin.
+    # workspace and changed by its owner.
     read_visibility: Mapped[str] = mapped_column(
         Text, nullable=False, server_default="public"
     )
@@ -4587,10 +4617,10 @@ class ChatOwnerGrant(TenantScoped, Base):
 
 
 class RoomAdmin(TenantScoped, Base):
-    """A person the room's owner, or a workspace admin, made a room admin.
+    """A person the room's owner made a room admin.
 
     A room admin changes the room as its owner does, apart from what stays
-    with the owner and workspace admins: deleting it, handing it to someone
+    with the owner: deleting it, handing it to someone
     else, changing who can see it, and choosing its room admins
     (`room_policy`). Only a person can be one, and only while they take part
     in the room: leaving it, or being handed the room, takes them off.
@@ -6209,6 +6239,17 @@ class ServiceGrant(TenantScoped, Base):
     tool_mode: Mapped[str] = mapped_column(Text, nullable=False)
     tools: Mapped[list] = mapped_column(JSONB, nullable=False)
     resources: Mapped[dict] = mapped_column(JSONB, nullable=False)
+    # What the owner chose, which `resources` (what a token reaches now) may
+    # fall short of: for GitHub, every repository chosen, and why each one
+    # not reached now is not. Empty for a grant that names nothing, and for
+    # one made before Switch kept it.
+    chosen_resources: Mapped[dict] = mapped_column(
+        JSONB, nullable=False, server_default=text("'{}'::jsonb")
+    )
+    # When `chosen_resources` was last checked in full with the service.
+    reach_checked_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     account_id: Mapped[str] = mapped_column(Text, nullable=False)
     revision: Mapped[int] = mapped_column(
         Integer,

@@ -82,16 +82,19 @@ from switch_core.db.models import (
     CloudMachine,
     MachineWorkspace,
     TenantMember,
+    User,
 )
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.standing import organization_admin_of
 from switch_core.db.stores.hosted_machine_store import admin_stopped, owner_stopped
 from switch_core.delivery.addressing import (
     ADDRESSING_DENIED_MESSAGE,
+    ADDRESSING_OWNER_ONLY_MESSAGE,
     ADDRESSING_UNCLAIMED_MESSAGE,
     AddressingDecision,
     AddressingResolver,
     IncomingMessage,
+    ask_owner_to_let_in,
 )
 from switch_core.delivery.conversation import ConversationRoute
 from switch_core.events import (
@@ -500,12 +503,14 @@ class CloudMachineState:
         )
 
 
-def _cloud_machine_waking_message(machine: str) -> str:
+def _cloud_machine_waking_message(machine: str, *, box: bool) -> str:
     """A managed agent whose Switch Cloud machine was asleep, and is starting
-    for this message: Switch keeps the message until the machine is back."""
+    for this message: Switch keeps the message until the machine is back. A
+    box wakes in seconds; a cloud machine of the first kind takes minutes."""
+    soon = "within a few seconds" if box else "usually within a few minutes"
     return (
         f"My device, **{machine}**, was asleep and is starting now. I'll pick "
-        "this up as soon as it's back, usually within a few minutes."
+        f"this up as soon as it's back, {soon}."
     )
 
 
@@ -521,7 +526,7 @@ def _waking_notice_once(
     if notice in notices:
         return None
     notices.add(notice)
-    return _cloud_machine_waking_message(controller_name)
+    return _cloud_machine_waking_message(controller_name, box=machine.box)
 
 
 #: An operator's pause and an admin's turn-off: the agreed room
@@ -2096,7 +2101,26 @@ class AgentRecipient:
             refusal = decision.refusal
         if self._triggered_by_auto_reply(event):
             return _GateOutcome(addressed=False, refusal=None)
+        if refusal in (ADDRESSING_DENIED_MESSAGE, ADDRESSING_OWNER_ONLY_MESSAGE):
+            owner = await self._owner_to_ask(session, agent, meta.bridge_id)
+            if owner is not None:
+                refusal = ask_owner_to_let_in(
+                    refusal, owner, self._sender_handle(event)
+                )
         return _GateOutcome(addressed=False, refusal=refusal)
+
+    async def _owner_to_ask(
+        self, session: AsyncSession, agent: Agent, bridge_id: str | None
+    ) -> str | None:
+        """The handle that names the agent's owner in this room: their account
+        on the room's messaging app (`owner_handle_in`), or their Switch name
+        in a room no messaging app carries. None where they have neither."""
+        if bridge_id is not None:
+            return await self.owner_handle_in(session, agent, bridge_id)
+        if agent.owner_id is None:
+            return None
+        owner = await session.get(User, agent.owner_id)
+        return None if owner is None else owner.name
 
     async def _hosted_block(self, session: AsyncSession, agent: Agent) -> str | None:
         """The pause or turn-off code blocking this agent, for an agent run on a Switch cloud

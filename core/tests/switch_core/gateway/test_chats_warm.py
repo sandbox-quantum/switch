@@ -163,8 +163,8 @@ async def test_a_warm_refuses_non_members_and_absent_agents(
     controller.warms.clear()
 
     outsider = await _warm(chats, chats.bob, room_id, agent)
-    assert outsider.status_code == 403
-    assert _code(outsider) == "NOT_A_MEMBER"
+    assert outsider.status_code == 404
+    assert _code(outsider) == "ROOM_NOT_FOUND"
 
     elsewhere = await chats.agent("elsewhere", owner=chats.alice)
     absent = await _warm(chats, chats.alice, room_id, elsewhere)

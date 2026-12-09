@@ -2936,7 +2936,10 @@ class MessageRouter:
         async with tenant_session(self.services.session_factory, tenant_id) as session:
             due = await session.scalar(
                 select(PendingAttachmentGroup)
-                .where(PendingAttachmentGroup.deadline <= func.now())
+                .where(
+                    PendingAttachmentGroup.tenant_id == tenant_id,
+                    PendingAttachmentGroup.deadline <= func.now(),
+                )
                 .order_by(PendingAttachmentGroup.deadline)
                 .limit(1)
                 .with_for_update(skip_locked=True)
@@ -2960,6 +2963,7 @@ class MessageRouter:
                 await session.execute(
                     update(PendingAttachmentGroup)
                     .where(
+                        PendingAttachmentGroup.tenant_id == tenant_id,
                         PendingAttachmentGroup.room_id == room_id,
                         PendingAttachmentGroup.group_id == group_id,
                     )

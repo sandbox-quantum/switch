@@ -1,116 +1,58 @@
-import { X } from "lucide-react";
-import {
-  Alert,
-  Box,
-  Button,
-  ButtonBase,
-  Chip,
-  Drawer,
-  IconButton,
-  Stack,
-  Typography,
-} from "@mui/material";
-import { useEffect, useState } from "react";
-import BrandTile from "../../../components/connectors/BrandTile";
-import type { ConnectorApp, ConnectorApps } from "../../../data/api";
+import { Alert, Stack, Typography } from "@mui/material";
+import { useCallback, useEffect, useState } from "react";
+import type { ConnectorApp, ConnectorAppCheck, ConnectorApps } from "../../../data/api";
 import { formatDate } from "../../../theme/format";
-import ConnectorAppCard from "../../connector-apps/ConnectorAppCard";
+import { AppGroupList, AppPanel, type RowAction } from "../../connector-apps/AppList";
+import {
+  type GitHubReturn,
+  GitHubReturnNotice,
+  useGitHubManifestReturn,
+} from "../../connector-apps/GitHubManifest";
 import {
   PUBLIC_URL_BANNER,
   attention,
   cardState,
   changeBlocked,
   missingPublicUrl,
-  notSetUpSentence,
   sentBackTo,
   setUpLine,
 } from "../../connector-apps/connectorApps";
 import { ConnectorAppScopeContext } from "../../connector-apps/scope";
 import SetupDialog from "../../connector-apps/SetupDialog";
-import { appRowStatus } from "./orgConnectors";
 
-const CHIP_COLOR = {
-  ready: "success",
-  not_set_up: "default",
-  configured: "success",
-  attention: "warning",
-} as const;
+type Group = "attention" | "own" | "switchs" | "none";
 
-/** The one line under an app's name: who set it up and when, or why it
- * needs someone, or what not having one means. */
-function rowLine(app: ConnectorApp, checkFailure: string | null): string {
-  const needs = attention(app, checkFailure);
-  if (needs !== null) return needs.sentence;
-  if (app.source === "none") return notSetUpSentence(app);
-  return setUpLine(app, formatDate) ?? "";
+const GROUPS: { group: Group; title: string; hint: string | null }[] = [
+  { group: "attention", title: "Needs attention", hint: null },
+  { group: "own", title: "Your organization's apps", hint: null },
+  { group: "switchs", title: "Using Switch's app", hint: "works now, set up your own any time" },
+  { group: "none", title: "Not set up", hint: "people can't connect these yet" },
+];
+
+function groupOf(app: ConnectorApp, checkFailure: string | null): Group {
+  const state = cardState(app, checkFailure);
+  if (state === "attention") return "attention";
+  if (state !== "not_set_up") return "own";
+  return app.server_app === true ? "switchs" : "none";
 }
 
-function AppRow({
-  app,
-  checkFailure,
-  selected,
-  publicUrl,
-  onOpen,
-  onSetUp,
-}: {
-  app: ConnectorApp;
-  checkFailure: string | null;
-  selected: boolean;
-  publicUrl: string | null;
-  onOpen: () => void;
-  onSetUp: () => void;
-}) {
-  const state = cardState(app, checkFailure);
+/** The line under an app's name where the heading doesn't already say it:
+ * what needs someone, or who set it up and when. */
+function rowLine(app: ConnectorApp, checkFailure: string | null): string | null {
+  const needs = attention(app, checkFailure);
+  if (needs !== null) return needs.sentence;
+  if (app.source === "none") return null;
+  return setUpLine(app, formatDate);
+}
+
+function rowAction(app: ConnectorApp, group: Group, publicUrl: string | null): RowAction | null {
+  if (group === "attention" || group === "own")
+    return { label: "Manage", ariaLabel: `Manage ${app.name}`, opens: "panel" };
   // Held back for the same reasons as the panel's own button.
-  const offerSetUp = state === "not_set_up" && !changeBlocked(app, publicUrl);
-  return (
-    <Stack
-      direction="row"
-      spacing={1.5}
-      sx={{
-        alignItems: "center",
-        pr: offerSetUp ? 2 : 0,
-        border: "1px solid var(--sw-border)",
-        borderRadius: "10px",
-        backgroundColor: "var(--sw-card)",
-        ...(selected && { outline: "2px solid var(--mui-palette-primary-main)" }),
-      }}
-      data-testid={`org-app-${app.slug}`}
-    >
-      <ButtonBase
-        onClick={onOpen}
-        sx={{
-          flex: 1,
-          minWidth: 0,
-          justifyContent: "flex-start",
-          textAlign: "left",
-          gap: 1.5,
-          p: 1.5,
-          borderRadius: "10px",
-          "&:hover": { backgroundColor: "var(--sw-muted)" },
-        }}
-      >
-        <BrandTile slug={app.slug} name={app.name} size={40} />
-        <Box sx={{ minWidth: 0 }}>
-          <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
-            <Typography variant="body2" sx={{ fontWeight: 600 }} noWrap>
-              {app.name}
-            </Typography>
-            <Chip size="small" color={CHIP_COLOR[state]} label={appRowStatus(app, state)} />
-          </Stack>
-          <Typography variant="body2" color="text.secondary" noWrap sx={{ mt: 0.25 }}>
-            {rowLine(app, checkFailure)}
-          </Typography>
-        </Box>
-      </ButtonBase>
-      {/* Outside the row's hit area, so setting up doesn't also open the panel. */}
-      {offerSetUp && (
-        <Button variant="outlined" size="small" onClick={onSetUp} sx={{ flexShrink: 0 }}>
-          {app.server_app === true ? "Set up your own" : "Set up"}
-        </Button>
-      )}
-    </Stack>
-  );
+  if (changeBlocked(app, publicUrl)) return null;
+  return group === "switchs"
+    ? { label: "Use your own app", ariaLabel: `Use your own app for ${app.name}`, opens: "setup" }
+    : { label: "Set up", ariaLabel: `Set up ${app.name}`, opens: "setup" };
 }
 
 /**
@@ -139,6 +81,7 @@ export default function AppsTab({
 }) {
   const [checkFailures, setCheckFailures] = useState<Record<string, string>>({});
   const [settingUp, setSettingUp] = useState<ConnectorApp | null>(null);
+  const [savedChecks, setSavedChecks] = useState<ConnectorAppCheck[] | null>(null);
   const opened = apps.apps.find((app) => app.slug === openApp) ?? null;
   const missingUrl = missingPublicUrl(apps.apps, apps.public_url);
 
@@ -151,6 +94,26 @@ export default function AppsTab({
     onSetupDone();
   }, [setupFor, apps.apps, apps.public_url, onOpenApp, onSetupDone]);
 
+  const reread = useCallback(() => onChanged(null), [onChanged]);
+  const [github, dismissGitHub] = useGitHubManifestReturn("organization", reread);
+  const [routed, setRouted] = useState<GitHubReturn | null>(null);
+
+  // Coming back from GitHub opens the app's panel, or its setup again when saving failed.
+  useEffect(() => {
+    if (github === null || github === routed) return;
+    setRouted(github);
+    const app = apps.apps.find((candidate) => candidate.slug === github.service);
+    if (app === undefined) return;
+    setSavedChecks(null);
+    if (github.kind === "failed" && app.source === "none" && !changeBlocked(app, apps.public_url)) {
+      onOpenApp(null);
+      setSettingUp(app);
+    } else {
+      setSettingUp(null);
+      onOpenApp(app.slug);
+    }
+  }, [github, routed, apps.apps, apps.public_url, onOpenApp]);
+
   return (
     <ConnectorAppScopeContext.Provider value="organization">
       <Stack spacing={1.5}>
@@ -160,81 +123,68 @@ export default function AppsTab({
           {apps.public_url !== null && ` ${sentBackTo(apps.public_url)}`}
         </Typography>
         {missingUrl && <Alert severity="warning">{PUBLIC_URL_BANNER}</Alert>}
-        {apps.apps.map((app) => (
-          <AppRow
-            key={app.slug}
-            app={app}
-            checkFailure={checkFailures[app.slug] ?? null}
-            selected={app.slug === openApp}
-            publicUrl={apps.public_url}
-            onOpen={() => onOpenApp(app.slug === openApp ? null : app.slug)}
-            onSetUp={() => setSettingUp(app)}
-          />
-        ))}
+        <AppGroupList
+          groups={GROUPS.map(({ group, title, hint }) => ({
+            key: group,
+            title,
+            hint,
+            apps: apps.apps.filter((app) => groupOf(app, checkFailures[app.slug] ?? null) === group),
+          }))}
+          openApp={openApp}
+          lineOf={(app) => rowLine(app, checkFailures[app.slug] ?? null)}
+          actionOf={(app) =>
+            rowAction(app, groupOf(app, checkFailures[app.slug] ?? null), apps.public_url)
+          }
+          onOpen={(app) => {
+            setSavedChecks(null);
+            onOpenApp(app.slug === openApp ? null : app.slug);
+          }}
+          onSetUp={(app) => {
+            onOpenApp(null);
+            setSavedChecks(null);
+            setSettingUp(app);
+          }}
+        />
       </Stack>
-      <Drawer
-        anchor="right"
-        open={opened !== null}
-        onClose={() => onOpenApp(null)}
-        slotProps={{ paper: { sx: { width: { xs: "100%", sm: 440 } } } }}
-      >
-        {opened && (
-          <Stack spacing={2} sx={{ p: 3 }} role="region" aria-label={`${opened.name} app`}>
-            <Stack direction="row" spacing={1.5} sx={{ alignItems: "center" }}>
-              <BrandTile slug={opened.slug} name={opened.name} size={40} />
-              <Box sx={{ flex: 1, minWidth: 0 }}>
-                <Typography variant="body2" color="text.secondary">
-                  Connector app
-                </Typography>
-                <Typography variant="h6" noWrap>
-                  {opened.name}
-                </Typography>
-              </Box>
-              <IconButton aria-label={`Close ${opened.name}`} onClick={() => onOpenApp(null)}>
-                <X size={18} />
-              </IconButton>
-            </Stack>
-            <ConnectorAppCard
-              app={opened}
-              publicUrl={apps.public_url}
-              openSetup={false}
-              checkFailure={checkFailures[opened.slug] ?? null}
-              onCheckFailure={(message) =>
-                setCheckFailures((current) => {
-                  const next = { ...current };
-                  if (message === null) delete next[opened.slug];
-                  else next[opened.slug] = message;
-                  return next;
-                })
-              }
-              onChecked={() => onChanged(null)}
-              onChanged={onChanged}
-            />
-            {opened.scopes.length > 0 && (
-              <Box>
-                <Typography variant="overline" color="text.secondary">
-                  Permissions it asks for
-                </Typography>
-                <Stack direction="row" useFlexGap spacing={0.75} sx={{ flexWrap: "wrap", mt: 0.5 }}>
-                  {opened.scopes.map((scope) => (
-                    <Chip key={scope} size="small" variant="outlined" label={scope} />
-                  ))}
-                </Stack>
-              </Box>
-            )}
-          </Stack>
-        )}
-      </Drawer>
+      <AppPanel
+        app={opened}
+        publicUrl={apps.public_url}
+        checkFailure={opened === null ? null : (checkFailures[opened.slug] ?? null)}
+        savedChecks={savedChecks}
+        onCheckFailure={(message) =>
+          setCheckFailures((current) => {
+            if (opened === null) return current;
+            const next = { ...current };
+            if (message === null) delete next[opened.slug];
+            else next[opened.slug] = message;
+            return next;
+          })
+        }
+        onChecked={() => onChanged(null)}
+        onChanged={onChanged}
+        onClose={() => {
+          onOpenApp(null);
+          dismissGitHub();
+        }}
+        notice={github && opened?.slug === github.service ? <GitHubReturnNotice shown={github} /> : null}
+      />
       {settingUp && (
         <SetupDialog
           app={settingUp}
           publicUrl={apps.public_url}
           mode={settingUp.saved_client_id !== null ? "enter_again" : "set_up"}
           open
-          onClose={() => setSettingUp(null)}
-          onSaved={() => {
+          onClose={() => {
+            setSettingUp(null);
+            dismissGitHub();
+          }}
+          notice={github && settingUp.slug === github.service ? <GitHubReturnNotice shown={github} /> : null}
+          onSaved={(result) => {
+            dismissGitHub();
             const name = settingUp.name;
             setSettingUp(null);
+            setSavedChecks(result.checks.length > 0 ? result.checks : null);
+            onOpenApp(result.app.slug);
             onChanged(`${name} is set up for your organization.`);
           }}
         />

@@ -1,7 +1,7 @@
 """A room's schedules: the messages Switch posts to its agents on a timer.
 
 Seeing them takes the right to read the room. Changing them takes the right
-to change its settings (its owner, a room admin or a workspace admin), the
+to change its settings (its owner, a room admin or the operator), the
 gate `can_write` reports for the room, as the agent tools ask it: anyone in
 the room could otherwise pause or delete everyone's schedules. Whoever last
 sets what a schedule says, or to whom, becomes its author: it is posted on

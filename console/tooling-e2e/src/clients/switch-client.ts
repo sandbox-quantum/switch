@@ -1,9 +1,9 @@
-import { randomBytes } from "node:crypto";
-import { request as httpRequest } from "node:http";
-import { request as httpsRequest } from "node:https";
-import type { Environment, SwitchEnv } from "../core/env.ts";
-import { assertAllowed } from "../core/guard.ts";
-import type { IssuedSecrets } from "../core/secrets.ts";
+import { randomBytes } from 'node:crypto';
+import { request as httpRequest } from 'node:http';
+import { request as httpsRequest } from 'node:https';
+import type { Environment, SwitchEnv } from '../core/env.ts';
+import { assertAllowed } from '../core/guard.ts';
+import type { IssuedSecrets } from '../core/secrets.ts';
 
 /**
  * Thin client for the two Switch HTTP surfaces the harness talks to, both served
@@ -95,9 +95,7 @@ interface RawAgentRoomMembership {
   room_role: string | null;
 }
 
-function toAgentRoomMembership(
-  row: RawAgentRoomMembership,
-): AgentRoomMembership {
+function toAgentRoomMembership(row: RawAgentRoomMembership): AgentRoomMembership {
   return {
     roomId: row.room_id,
     roomName: row.room_name,
@@ -154,7 +152,7 @@ export interface AgentEvent {
 /** The human-readable text of an event, or `''` when it carries none. */
 export function eventText(event: AgentEvent): string {
   const body = event.payload?.body;
-  return typeof body === "string" ? body : "";
+  return typeof body === 'string' ? body : '';
 }
 
 /** What a route answered to a probe: its status, and what it said its body was. */
@@ -185,7 +183,7 @@ export class SwitchHttpError extends Error {
   readonly path: string;
   constructor(method: string, path: string, status: number, body: string) {
     super(`${method} ${path} -> ${status}: ${truncate(body, 400)}`);
-    this.name = "SwitchHttpError";
+    this.name = 'SwitchHttpError';
     this.status = status;
     this.body = body;
     this.method = method;
@@ -196,10 +194,10 @@ export class SwitchHttpError extends Error {
 /** An agent's addressing policy: anyone no rule matches is refused. */
 export interface AddressingPolicy {
   rules: {
-    rooms: "*" | string[];
-    room_groups: "*" | string[];
-    users: "*" | string[];
-    agents: "*" | string[];
+    rooms: '*' | string[];
+    room_groups: '*' | string[];
+    users: '*' | string[];
+    agents: '*' | string[];
     owner: boolean;
     owner_agents: boolean;
     platform: boolean;
@@ -210,8 +208,8 @@ export interface AddressingPolicy {
 export const OWNER_ONLY: AddressingPolicy = {
   rules: [
     {
-      rooms: "*",
-      room_groups: "*",
+      rooms: '*',
+      room_groups: '*',
       users: [],
       agents: [],
       owner: true,
@@ -236,12 +234,9 @@ export interface TemplateRun {
 /** A template run the server refused, having created nothing. */
 export class TemplateRefusal extends Error {
   readonly problems: { slot: string; code: string; message: string }[];
-  constructor(
-    cause: SwitchHttpError,
-    problems: { slot: string; code: string; message: string }[],
-  ) {
+  constructor(cause: SwitchHttpError, problems: { slot: string; code: string; message: string }[]) {
     super(cause.message, { cause });
-    this.name = "TemplateRefusal";
+    this.name = 'TemplateRefusal';
     this.problems = problems;
   }
 }
@@ -254,7 +249,7 @@ export function managementErrorCode(error: unknown): string | null {
   if (!(error instanceof SwitchHttpError)) return null;
   try {
     const parsed = JSON.parse(error.body) as { error?: { code?: unknown } };
-    return typeof parsed.error?.code === "string" ? parsed.error.code : null;
+    return typeof parsed.error?.code === 'string' ? parsed.error.code : null;
   } catch {
     return null;
   }
@@ -264,7 +259,7 @@ export function managementErrorCode(error: unknown): string | null {
 export function errorDetail(body: string): string {
   try {
     const parsed = JSON.parse(body) as { detail?: unknown };
-    return typeof parsed.detail === "string" ? parsed.detail : body;
+    return typeof parsed.detail === 'string' ? parsed.detail : body;
   } catch {
     return body;
   }
@@ -332,7 +327,7 @@ export interface PrivateChannelRoom {
 /** One row of `GET /gateway/tenants/{tenant_id}/people`. `kind: 'member'` is someone taking part from Switch Console. */
 export interface Person {
   id: string;
-  kind: "identity" | "former" | "member";
+  kind: 'identity' | 'former' | 'member';
   username: string;
   platform: string;
   message_count: number;
@@ -340,9 +335,21 @@ export interface Person {
 
 export interface Erasure {
   id: string;
-  state: "queued" | "running" | "done" | "failed";
+  state: 'queued' | 'running' | 'done' | 'failed';
   messages_deleted: number;
   error: string | null;
+}
+
+/** What the `invite_to_workspace` agent operation returns. */
+export interface WorkspaceInvite {
+  id: string;
+  link: string;
+  email: string | null;
+  email_delivery: 'sent' | 'not_configured' | 'failed' | 'not_requested';
+  role: string;
+  expires_at: string;
+  uses_remaining: number;
+  workspace: string;
 }
 
 export class SwitchClient {
@@ -381,53 +388,51 @@ export class SwitchClient {
     this.tagging.count = 0;
   }
 
+  /**
+   * Every request names this client (`X-Switch-Client`), as Switch Console
+   * does: the gateway's Origin check passes a cookie request without an
+   * `Origin` only when it does, and Node sends no `Origin`. Then, while
+   * tagging, `X-Request-Id: <tag>-<n>`.
+   */
   private requestId(): Record<string, string> {
-    if (this.tagging.tag === null) return {};
+    const client = { 'X-Switch-Client': 'e2e' };
+    if (this.tagging.tag === null) return client;
     this.tagging.count += 1;
-    return { "X-Request-Id": `${this.tagging.tag}-${this.tagging.count}` };
+    return { ...client, 'X-Request-Id': `${this.tagging.tag}-${this.tagging.count}` };
   }
 
-  private async request<T>(
-    method: string,
-    path: string,
-    init: SwitchRequest = {},
-  ): Promise<T> {
+  private async request<T>(method: string, path: string, init: SwitchRequest = {}): Promise<T> {
     return (await this.rawRequest(method, path, init)).parsed as T;
   }
 
   private async rawRequest(
     method: string,
     path: string,
-    init: SwitchRequest,
+    init: SwitchRequest
   ): Promise<{ parsed: unknown; response: Response }> {
     assertAllowed(this.environment, method, path);
     const headers: Record<string, string> = {
-      Accept: "application/json",
+      Accept: 'application/json',
       ...this.requestId(),
     };
     if (init.token) headers.Authorization = `Bearer ${init.token}`;
     if (init.cookie) headers.Cookie = init.cookie;
-    if (init.body !== undefined) headers["Content-Type"] = "application/json";
+    if (init.body !== undefined) headers['Content-Type'] = 'application/json';
 
     const response = await fetch(`${this.apiUrl}${path}`, {
       method,
       headers,
       body: init.body === undefined ? undefined : JSON.stringify(init.body),
-      redirect: "manual",
+      redirect: 'manual',
       signal: AbortSignal.timeout(init.timeoutMs ?? 30_000),
     });
 
     if (!response.ok) {
-      throw new SwitchHttpError(
-        method,
-        path,
-        response.status,
-        await response.text(),
-      );
+      throw new SwitchHttpError(method, path, response.status, await response.text());
     }
     if (response.status === 204) return { parsed: undefined, response };
     const text = await response.text();
-    return { parsed: text === "" ? undefined : JSON.parse(text), response };
+    return { parsed: text === '' ? undefined : JSON.parse(text), response };
   }
 
   /**
@@ -435,10 +440,7 @@ export class SwitchClient {
    * key, no body. For the check that every route which takes a session refuses
    * a request without one.
    */
-  async statusWithoutCredentials(
-    method: string,
-    path: string,
-  ): Promise<RouteProbe> {
+  async statusWithoutCredentials(method: string, path: string): Promise<RouteProbe> {
     return this.probe(method, path, null);
   }
 
@@ -457,22 +459,22 @@ export class SwitchClient {
    * once the stream says `ready`, so it is known to be serving.
    */
   async openEventStream(path: string): Promise<OpenStream> {
-    assertAllowed(this.environment, "GET", path);
+    assertAllowed(this.environment, 'GET', path);
     const abort = new AbortController();
     const response = await fetch(`${this.apiUrl}${path}`, {
       headers: {
-        Accept: "text/event-stream",
+        Accept: 'text/event-stream',
         Cookie: await this.gatewayLogin(),
         ...this.requestId(),
       },
-      redirect: "manual",
+      redirect: 'manual',
       signal: abort.signal,
     });
     if (!response.ok || response.body === null) {
-      throw new SwitchHttpError("GET", path, response.status, await response.text());
+      throw new SwitchHttpError('GET', path, response.status, await response.text());
     }
     const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
-    let read = "";
+    let read = '';
     while (!/^event: ready$/m.test(read)) {
       const { value, done } = await reader.read();
       if (done) throw new Error(`${path} ended before it said it was ready`);
@@ -483,9 +485,9 @@ export class SwitchClient {
         while (!(await reader.read()).done) {
           // Frames after `ready` are not read: only the end matters here.
         }
-        return { by: "server" };
+        return { by: 'server' };
       } catch (error) {
-        if (abort.signal.aborted) return { by: "client" };
+        if (abort.signal.aborted) return { by: 'client' };
         throw error;
       }
     })();
@@ -498,10 +500,10 @@ export class SwitchClient {
    * once the socket says `hello`.
    */
   async openChangeSocket(): Promise<OpenStream> {
-    const path = "/gateway/changes/ws";
-    assertAllowed(this.environment, "GET", path);
+    const path = '/gateway/changes/ws';
+    assertAllowed(this.environment, 'GET', path);
     const url = new URL(`${this.apiUrl}${path}`);
-    url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+    url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
     // Node's WebSocket (undici) takes request headers, which the DOM type
     // does not declare: a cookie is how the gateway authenticates a socket.
     const Socket = WebSocket as unknown as new (
@@ -513,17 +515,17 @@ export class SwitchClient {
     });
     let closedByClient = false;
     const ended = new Promise<StreamEnd>((resolve) => {
-      socket.addEventListener("close", (event) =>
-        resolve({ by: closedByClient ? "client" : "server", code: event.code }),
+      socket.addEventListener('close', (event) =>
+        resolve({ by: closedByClient ? 'client' : 'server', code: event.code }),
       );
     });
     await new Promise<void>((resolve, reject) => {
-      socket.addEventListener("message", (event) => {
+      socket.addEventListener('message', (event) => {
         const frame = JSON.parse(String(event.data)) as { event: string };
-        if (frame.event === "hello") resolve();
-        if (frame.event === "ping") socket.send(JSON.stringify({ type: "pong" }));
+        if (frame.event === 'hello') resolve();
+        if (frame.event === 'ping') socket.send(JSON.stringify({ type: 'pong' }));
       });
-      socket.addEventListener("error", () => reject(new Error(`${path} would not open`)));
+      socket.addEventListener('error', () => reject(new Error(`${path} would not open`)));
       void ended.then((end) => reject(new Error(`${path} closed (${end.code}) before hello`)));
     });
     return {
@@ -535,29 +537,25 @@ export class SwitchClient {
     };
   }
 
-  private async probe(
-    method: string,
-    path: string,
-    cookie: string | null,
-  ): Promise<RouteProbe> {
-    if (method === "WS") return this.upgradeProbe(path, cookie);
+  private async probe(method: string, path: string, cookie: string | null): Promise<RouteProbe> {
+    if (method === 'WS') return this.upgradeProbe(path, cookie);
     assertAllowed(this.environment, method, path);
     const tag = this.requestId();
     const response = await fetch(`${this.apiUrl}${path}`, {
       method,
       headers: {
-        Accept: "application/json",
+        Accept: 'application/json',
         ...(cookie === null ? {} : { Cookie: cookie }),
         ...tag,
       },
-      redirect: "manual",
+      redirect: 'manual',
       signal: AbortSignal.timeout(30_000),
     });
     await response.body?.cancel();
     return {
       status: response.status,
-      contentType: response.headers.get("content-type") ?? "",
-      requestId: tag["X-Request-Id"] ?? null,
+      contentType: response.headers.get('content-type') ?? '',
+      requestId: tag['X-Request-Id'] ?? null,
     };
   }
 
@@ -569,37 +567,39 @@ export class SwitchClient {
    */
   private upgradeProbe(path: string, cookie: string | null): Promise<RouteProbe> {
     // The handshake is a GET, and a refused one changes nothing.
-    assertAllowed(this.environment, "GET", path);
+    assertAllowed(this.environment, 'GET', path);
     const tag = this.requestId();
     const url = new URL(`${this.apiUrl}${path}`);
-    const send = url.protocol === "https:" ? httpsRequest : httpRequest;
+    const send = url.protocol === 'https:' ? httpsRequest : httpRequest;
     return new Promise((resolve, reject) => {
       const request = send(url, {
         headers: {
-          Connection: "Upgrade",
-          Upgrade: "websocket",
-          "Sec-WebSocket-Version": "13",
-          "Sec-WebSocket-Key": randomBytes(16).toString("base64"),
+          Connection: 'Upgrade',
+          Upgrade: 'websocket',
+          'Sec-WebSocket-Version': '13',
+          'Sec-WebSocket-Key': randomBytes(16).toString('base64'),
           ...(cookie === null ? {} : { Cookie: cookie }),
           ...tag,
         },
         timeout: 30_000,
       });
-      const requestId = tag["X-Request-Id"] ?? null;
-      request.on("response", (response) => {
+      const requestId = tag['X-Request-Id'] ?? null;
+      request.on('response', (response) => {
         response.resume();
         resolve({
           status: response.statusCode ?? 0,
-          contentType: response.headers["content-type"] ?? "",
+          contentType: response.headers['content-type'] ?? '',
           requestId,
         });
       });
-      request.on("upgrade", (response, socket) => {
+      request.on('upgrade', (response, socket) => {
         socket.destroy();
-        resolve({ status: response.statusCode ?? 101, contentType: "", requestId });
+        resolve({ status: response.statusCode ?? 101, contentType: '', requestId });
       });
-      request.on("timeout", () => request.destroy(new Error(`No answer to the handshake on ${path}`)));
-      request.on("error", reject);
+      request.on('timeout', () =>
+        request.destroy(new Error(`No answer to the handshake on ${path}`))
+      );
+      request.on('error', reject);
       request.end();
     });
   }
@@ -619,7 +619,7 @@ export class SwitchClient {
         gatewayAdminPassword: password,
       },
       this.environment,
-      this.issued,
+      this.issued
     );
     other.tagging = this.tagging;
     return other;
@@ -642,7 +642,7 @@ export class SwitchClient {
     this.issued.record(params.password);
     let signedUp: { parsed: unknown; response: Response };
     try {
-      signedUp = await this.rawRequest("POST", "/gateway/auth/signup", {
+      signedUp = await this.rawRequest('POST', '/gateway/auth/signup', {
         body: {
           email: params.email,
           password: params.password,
@@ -653,19 +653,19 @@ export class SwitchClient {
       if (error instanceof SwitchHttpError && (error.status === 403 || error.status === 429)) {
         throw new Error(
           `The server refused to sign up ${params.email} (${error.status}: ${errorDetail(error.body)}). ` +
-            "The harness makes its own accounts by signing up, as a person does, so the server " +
-            "must allow it: GATEWAY_SIGNUP_ENABLED=true, with password sign-in on, no gateway " +
-            "OIDC sign-in and GATEWAY_SIGNUP_MODE=default_tenant, and GATEWAY_SIGNUP_MAX_PER_HOUR " +
-            "above what a run signs up. The ephemeral stack (scripts/ephemeral-stack.sh) starts " +
-            "its server that way.",
-          { cause: error },
+            'The harness makes its own accounts by signing up, as a person does, so the server ' +
+            'must allow it: GATEWAY_SIGNUP_ENABLED=true, with password sign-in on, no gateway ' +
+            'OIDC sign-in and GATEWAY_SIGNUP_MODE=default_tenant, and GATEWAY_SIGNUP_MAX_PER_HOUR ' +
+            'above what a run signs up. The ephemeral stack (scripts/ephemeral-stack.sh) starts ' +
+            'its server that way.',
+          { cause: error }
         );
       }
       throw error;
     }
     const cookie = sessionCookieFrom(signedUp.response);
-    if (!cookie) throw new Error("Signing up returned no switch_auth cookie.");
-    this.issued.record(cookie.slice("switch_auth=".length));
+    if (!cookie) throw new Error('Signing up returned no switch_auth cookie.');
+    this.issued.record(cookie.slice('switch_auth='.length));
     const client = this.as(params.email, params.password);
     client.gatewayCookie = cookie;
     return { id: (signedUp.parsed as { id: string }).id, client };
@@ -677,20 +677,13 @@ export class SwitchClient {
    * acts in the new workspace.
    */
   async createTenant(name: string): Promise<string> {
-    const { parsed, response } = await this.rawRequest(
-      "POST",
-      "/gateway/tenants",
-      {
-        cookie: await this.gatewayLogin(),
-        body: { name },
-      },
-    );
+    const { parsed, response } = await this.rawRequest('POST', '/gateway/tenants', {
+      cookie: await this.gatewayLogin(),
+      body: { name },
+    });
     const cookie = sessionCookieFrom(response);
-    if (!cookie)
-      throw new Error(
-        "Creating a workspace returned no switch_auth cookie for it.",
-      );
-    this.issued.record(cookie.slice("switch_auth=".length));
+    if (!cookie) throw new Error('Creating a workspace returned no switch_auth cookie for it.');
+    this.issued.record(cookie.slice('switch_auth='.length));
     this.gatewayCookie = cookie;
     return (parsed as { id: string }).id;
   }
@@ -705,20 +698,14 @@ export class SwitchClient {
     organization: OrganizationSummary;
     workspace: WorkspaceMembership;
   }> {
-    const { parsed, response } = await this.rawRequest(
-      "POST",
-      "/gateway/organizations",
-      {
-        cookie: await this.gatewayLogin(),
-        body: { name },
-      },
-    );
+    const { parsed, response } = await this.rawRequest('POST', '/gateway/organizations', {
+      cookie: await this.gatewayLogin(),
+      body: { name },
+    });
     const cookie = sessionCookieFrom(response);
     if (!cookie)
-      throw new Error(
-        "Creating an organization returned no switch_auth cookie for its workspace.",
-      );
-    this.issued.record(cookie.slice("switch_auth=".length));
+      throw new Error('Creating an organization returned no switch_auth cookie for its workspace.');
+    this.issued.record(cookie.slice('switch_auth='.length));
     this.gatewayCookie = cookie;
     return parsed as {
       organization: OrganizationSummary;
@@ -735,14 +722,14 @@ export class SwitchClient {
       details: Record<string, unknown> | null;
     }[]
   > {
-    return this.gateway("GET", "/organizations/current/audit-events");
+    return this.gateway('GET', '/organizations/current/audit-events');
   }
 
   /** `GET /gateway/organizations/current/issues` — what the organization's admins have left to fix; organization admin only. */
   async organizationIssues(): Promise<
     { kind: string; workspace_id: string | null; workspace_name: string | null; agents: string[] }[]
   > {
-    return this.gateway("GET", "/organizations/current/issues");
+    return this.gateway('GET', '/organizations/current/issues');
   }
 
   /** `GET /gateway/organizations/current/guardrails` — the Switch Trust policy the organization connected; organization admin only. */
@@ -751,12 +738,12 @@ export class SwitchClient {
     policy_id: string | null;
     policy_name: string | null;
   }> {
-    return this.gateway("GET", "/organizations/current/guardrails");
+    return this.gateway('GET', '/organizations/current/guardrails');
   }
 
   /** `DELETE /gateway/organizations/current/guardrails` — disconnect the organization's Switch Trust policy. */
   async disconnectOrganizationGuardrails(): Promise<{ connected: boolean }> {
-    return this.gateway("DELETE", "/organizations/current/guardrails");
+    return this.gateway('DELETE', '/organizations/current/guardrails');
   }
 
   /** `GET /gateway/organizations/current` — the current workspace's organization and the caller's role there. */
@@ -765,34 +752,31 @@ export class SwitchClient {
     name: string;
     role: string | null;
   }> {
-    return this.gateway("GET", "/organizations/current");
+    return this.gateway('GET', '/organizations/current');
   }
 
   /** `GET /gateway/organizations` — the caller's organizations and their role in each. */
   async organizations(): Promise<OrganizationSummary[]> {
-    return this.gateway<OrganizationSummary[]>("GET", "/organizations");
+    return this.gateway<OrganizationSummary[]>('GET', '/organizations');
   }
 
   /** `GET /gateway/tenants/counts` — how many users and agents each workspace the caller may enter has. */
   async workspaceCounts(): Promise<{ id: string; users: number; agents: number }[]> {
-    return this.gateway("GET", "/tenants/counts");
+    return this.gateway('GET', '/tenants/counts');
   }
 
   /** `GET /gateway/organizations/current/workspaces` — the current organization's workspaces the caller may enter, as its Workspaces page lists them. */
   async organizationWorkspaces(): Promise<OrganizationWorkspace[]> {
-    return this.gateway<OrganizationWorkspace[]>(
-      "GET",
-      "/organizations/current/workspaces",
-    );
+    return this.gateway<OrganizationWorkspace[]>('GET', '/organizations/current/workspaces');
   }
 
   /** `POST /gateway/organizations/current/workspaces/{id}/archive` — close one of the organization's workspaces; organization admin only. */
   async archiveOrganizationWorkspace(
-    workspaceId: string,
+    workspaceId: string
   ): Promise<{ id: string; name: string; archived_at: string | null }> {
     return this.gateway(
-      "POST",
-      `/organizations/current/workspaces/${encodeURIComponent(workspaceId)}/archive`,
+      'POST',
+      `/organizations/current/workspaces/${encodeURIComponent(workspaceId)}/archive`
     );
   }
 
@@ -800,41 +784,41 @@ export class SwitchClient {
   async addToOrganizationWorkspace(
     workspaceId: string,
     userId: string,
-    role: "admin" | "member",
+    role: 'admin' | 'member'
   ): Promise<{ id: string; name: string; role: string; archived: boolean }> {
     return this.gateway(
-      "POST",
+      'POST',
       `/organizations/current/workspaces/${encodeURIComponent(workspaceId)}/members`,
-      { user_id: userId, role },
+      { user_id: userId, role }
     );
   }
 
   /** `PATCH /gateway/organizations/current` — rename the organization; its admins only. */
   async renameOrganization(name: string): Promise<{ id: string; name: string }> {
-    return this.gateway("PATCH", "/organizations/current", { name });
+    return this.gateway('PATCH', '/organizations/current', { name });
   }
 
   /** `PATCH /gateway/organizations/current/workspaces/{id}` — rename one of the organization's workspaces. */
   async renameOrganizationWorkspace(
     workspaceId: string,
-    name: string,
+    name: string
   ): Promise<{ id: string; name: string }> {
     return this.gateway(
-      "PATCH",
+      'PATCH',
       `/organizations/current/workspaces/${encodeURIComponent(workspaceId)}`,
-      { name },
+      { name }
     );
   }
 
   /** `PUT /gateway/organizations/current/workspaces/{id}/admins` — choose a workspace's admins among its members who are not organization admins. */
   async setOrganizationWorkspaceAdmins(
     workspaceId: string,
-    userIds: string[],
+    userIds: string[]
   ): Promise<{ id: string; name: string; admins: string[] }> {
     return this.gateway(
-      "PUT",
+      'PUT',
       `/organizations/current/workspaces/${encodeURIComponent(workspaceId)}/admins`,
-      { user_ids: userIds },
+      { user_ids: userIds }
     );
   }
 
@@ -842,34 +826,34 @@ export class SwitchClient {
   async changeOrganizationWorkspaceRole(
     workspaceId: string,
     userId: string,
-    role: "admin" | "member",
+    role: 'admin' | 'member'
   ): Promise<{ id: string; name: string; role: string; archived: boolean }> {
     return this.gateway(
-      "PATCH",
+      'PATCH',
       `/organizations/current/workspaces/${encodeURIComponent(workspaceId)}/members/${encodeURIComponent(userId)}`,
-      { role },
+      { role }
     );
   }
 
   /** `GET /gateway/organizations/current/workspaces/{id}/members/{user_id}/removal` — who would receive what they own there. */
   async previewOrganizationWorkspaceRemoval(
     workspaceId: string,
-    userId: string,
+    userId: string
   ): Promise<{ handed_over_to: { user_id: string } | null }> {
     return this.gateway(
-      "GET",
-      `/organizations/current/workspaces/${encodeURIComponent(workspaceId)}/members/${encodeURIComponent(userId)}/removal`,
+      'GET',
+      `/organizations/current/workspaces/${encodeURIComponent(workspaceId)}/members/${encodeURIComponent(userId)}/removal`
     );
   }
 
   /** `DELETE /gateway/organizations/current/workspaces/{id}/members/{user_id}` — remove someone from one of the organization's workspaces. */
   async removeFromOrganizationWorkspace(
     workspaceId: string,
-    userId: string,
+    userId: string
   ): Promise<{ ok: boolean }> {
     return this.gateway(
-      "DELETE",
-      `/organizations/current/workspaces/${encodeURIComponent(workspaceId)}/members/${encodeURIComponent(userId)}`,
+      'DELETE',
+      `/organizations/current/workspaces/${encodeURIComponent(workspaceId)}/members/${encodeURIComponent(userId)}`
     );
   }
 
@@ -880,12 +864,12 @@ export class SwitchClient {
    */
   async inviteToOrganizationWorkspace(
     workspaceId: string,
-    role: "admin" | "member",
+    role: 'admin' | 'member'
   ): Promise<string> {
     const { token } = await this.gateway<{ token: string }>(
-      "POST",
+      'POST',
       `/organizations/current/workspaces/${encodeURIComponent(workspaceId)}/invitations`,
-      { role },
+      { role }
     );
     this.issued.record(token);
     return token;
@@ -893,21 +877,17 @@ export class SwitchClient {
 
   /** `POST /gateway/organizations/current/workspaces/{id}/restore` — open an archived workspace again. */
   async restoreOrganizationWorkspace(
-    workspaceId: string,
+    workspaceId: string
   ): Promise<{ id: string; name: string; archived_at: string | null }> {
     return this.gateway(
-      "POST",
-      `/organizations/current/workspaces/${encodeURIComponent(workspaceId)}/restore`,
+      'POST',
+      `/organizations/current/workspaces/${encodeURIComponent(workspaceId)}/restore`
     );
   }
 
   /** `POST /gateway/organizations/current/workspaces` — add a workspace to the current organization; the session stays put. */
   async createOrganizationWorkspace(name: string): Promise<WorkspaceMembership> {
-    return this.gateway<WorkspaceMembership>(
-      "POST",
-      "/organizations/current/workspaces",
-      { name },
-    );
+    return this.gateway<WorkspaceMembership>('POST', '/organizations/current/workspaces', { name });
   }
 
   /**
@@ -915,14 +895,47 @@ export class SwitchClient {
    * link to the bound workspace, granting `role`; its admins only. The token
    * is a bearer credential, so it goes to the run's issued secrets.
    */
-  async createInvitation(tenantId: string, role: "admin" | "member"): Promise<string> {
+  async createInvitation(tenantId: string, role: 'admin' | 'member'): Promise<string> {
     const { token } = await this.gateway<{ token: string }>(
-      "POST",
+      'POST',
       `/tenants/${encodeURIComponent(tenantId)}/invitations`,
-      { role },
+      { role }
     );
     this.issued.record(token);
     return token;
+  }
+
+  /**
+   * `GET /gateway/tenants/{tenant_id}/invitations` — the workspace's
+   * invitations, as Invite people lists them; its admins only.
+   */
+  async workspaceInvitations(
+    tenantId: string
+  ): Promise<{ id: string; role: string; email: string | null; uses_remaining: number; revoked_at: string | null }[]> {
+    return this.gateway('GET', `/tenants/${encodeURIComponent(tenantId)}/invitations`);
+  }
+
+  /** `DELETE /gateway/tenants/{tenant_id}/invitations/{invitation_id}` — revoke one; its admins only. */
+  async revokeInvitation(tenantId: string, invitationId: string): Promise<void> {
+    await this.gateway(
+      'DELETE',
+      `/tenants/${encodeURIComponent(tenantId)}/invitations/${encodeURIComponent(invitationId)}`
+    );
+  }
+
+  /**
+   * The `invite_to_workspace` agent operation. The link it returns carries
+   * the invitation's token, a bearer credential, so it goes to the run's
+   * issued secrets.
+   */
+  async inviteToWorkspace(
+    agent: RegisteredAgent,
+    args: { email?: string; expires_in_days?: number; uses?: number }
+  ): Promise<WorkspaceInvite> {
+    const invite = await this.callOperation<WorkspaceInvite>(agent, 'invite_to_workspace', args);
+    const token = new URL(invite.link).hash.replace(/^#token=/, '');
+    if (token) this.issued.record(token);
+    return invite;
   }
 
   /**
@@ -931,7 +944,7 @@ export class SwitchClient {
    * there, and signing in again selects it.
    */
   async acceptInvitation(token: string): Promise<void> {
-    await this.rebinding("POST", "/gateway/invitations/accept", { token });
+    await this.rebinding('POST', '/gateway/invitations/accept', { token });
   }
 
   /**
@@ -940,7 +953,7 @@ export class SwitchClient {
    * there from here on, and signing in again selects it.
    */
   async switchTenant(tenantId: string): Promise<void> {
-    await this.rebinding("POST", `/gateway/tenants/${encodeURIComponent(tenantId)}/switch`);
+    await this.rebinding('POST', `/gateway/tenants/${encodeURIComponent(tenantId)}/switch`);
   }
 
   /** A request the server answers by re-minting the session; the new cookie replaces this client's. */
@@ -951,7 +964,7 @@ export class SwitchClient {
     });
     const cookie = sessionCookieFrom(response);
     if (!cookie) throw new Error(`${method} ${path} returned no switch_auth cookie.`);
-    this.issued.record(cookie.slice("switch_auth=".length));
+    this.issued.record(cookie.slice('switch_auth='.length));
     this.gatewayCookie = cookie;
   }
 
@@ -960,16 +973,12 @@ export class SwitchClient {
     name: string;
     description: string;
   }): Promise<RegisteredAgent> {
-    const body = await this.gateway<{ id: string; api_key: string }>(
-      "POST",
-      "/agents/register",
-      {
-        agent_type: "opencode",
-        name: params.name,
-        description: params.description,
-        options: { auto_session: false },
-      },
-    );
+    const body = await this.gateway<{ id: string; api_key: string }>('POST', '/agents/register', {
+      agent_type: 'opencode',
+      name: params.name,
+      description: params.description,
+      options: { auto_session: false },
+    });
     this.issued.record(body.api_key);
     return { id: body.id, name: params.name, apiKey: body.api_key };
   }
@@ -978,10 +987,8 @@ export class SwitchClient {
   async enabledFeatureFlags(): Promise<Set<string>> {
     const body = await this.gateway<{
       flags: { key: string; enabled: boolean }[];
-    }>("GET", "/feature-flags");
-    return new Set(
-      body.flags.filter((flag) => flag.enabled).map((flag) => flag.key),
-    );
+    }>('GET', '/feature-flags');
+    return new Set(body.flags.filter((flag) => flag.enabled).map((flag) => flag.key));
   }
 
   /**
@@ -990,15 +997,15 @@ export class SwitchClient {
    * {@link SwitchHttpError} carrying them.
    */
   async ready(): Promise<void> {
-    await this.request("GET", "/health/ready", { timeoutMs: 10_000 });
+    await this.request('GET', '/health/ready', { timeoutMs: 10_000 });
   }
 
   /** `GET /health` — the reachability probe the suite skips on. */
   async health(): Promise<void> {
-    const body = await this.request<{ status?: string }>("GET", "/health", {
+    const body = await this.request<{ status?: string }>('GET', '/health', {
       timeoutMs: 5_000,
     });
-    if (body?.status !== "ok") {
+    if (body?.status !== 'ok') {
       throw new Error(`Switch /health returned ${JSON.stringify(body)}`);
     }
   }
@@ -1016,26 +1023,22 @@ export class SwitchClient {
    */
   async gatewayLogin(): Promise<string> {
     if (this.gatewayCookie) return this.gatewayCookie;
-    const { response } = await this.rawRequest("POST", "/gateway/auth/login", {
+    const { response } = await this.rawRequest('POST', '/gateway/auth/login', {
       body: { email: this.adminEmail, password: this.adminPassword },
     });
     const cookie = sessionCookieFrom(response);
     if (!cookie) {
       throw new Error(
-        "Gateway login succeeded but returned no switch_auth cookie — the gateway " +
-          "authenticates with a session cookie, not a bearer token.",
+        'Gateway login succeeded but returned no switch_auth cookie — the gateway ' +
+          'authenticates with a session cookie, not a bearer token.'
       );
     }
-    this.issued.record(cookie.slice("switch_auth=".length));
+    this.issued.record(cookie.slice('switch_auth='.length));
     this.gatewayCookie = cookie;
     return cookie;
   }
 
-  private async gateway<T>(
-    method: string,
-    path: string,
-    body?: unknown,
-  ): Promise<T> {
+  private async gateway<T>(method: string, path: string, body?: unknown): Promise<T> {
     return this.request<T>(method, `/gateway${path}`, {
       cookie: await this.gatewayLogin(),
       body,
@@ -1043,12 +1046,12 @@ export class SwitchClient {
   }
 
   async listRooms(): Promise<RoomSummary[]> {
-    const rows = await this.gateway<RawRoom[]>("GET", "/rooms");
+    const rows = await this.gateway<RawRoom[]>('GET', '/rooms');
     return rows.map(toRoomSummary);
   }
 
   async getRoom(roomId: string): Promise<RoomDetail> {
-    return toRoomDetail(await this.gateway<RawRoom>("GET", `/rooms/${roomId}`));
+    return toRoomDetail(await this.gateway<RawRoom>('GET', `/rooms/${roomId}`));
   }
 
   /**
@@ -1078,9 +1081,9 @@ export class SwitchClient {
     /** The new channel's type; a public channel unless given. */
     channelType?: string;
     /** Overrides the visibility the room would take from its channel. */
-    readVisibility?: "public" | "private";
+    readVisibility?: 'public' | 'private';
   }): Promise<RoomDetail> {
-    const row = await this.gateway<RawRoom>("POST", "/rooms", {
+    const row = await this.gateway<RawRoom>('POST', '/rooms', {
       name: params.name,
       description: params.description,
       ...(params.bridgeId === null
@@ -1088,7 +1091,7 @@ export class SwitchClient {
         : {
             bridge_id: params.bridgeId,
             internal_only: false,
-            channel_type: params.channelType ?? "channel_public",
+            channel_type: params.channelType ?? 'channel_public',
           }),
       ...(params.readVisibility ? { read_visibility: params.readVisibility } : {}),
       agent_names: params.agentNames,
@@ -1101,54 +1104,50 @@ export class SwitchClient {
 
   /** `GET /gateway/decision-settings`: the signed-in workspace's decision settings. */
   async decisionSettings(): Promise<Record<string, unknown>> {
-    return this.gateway("GET", "/decision-settings");
+    return this.gateway('GET', '/decision-settings');
   }
 
   /** `PUT /gateway/decision-settings`: save the workspace's decision backend. */
-  async saveDecisionSettings(
-    body: Record<string, unknown>,
-  ): Promise<Record<string, unknown>> {
-    return this.gateway("PUT", "/decision-settings", body);
+  async saveDecisionSettings(body: Record<string, unknown>): Promise<Record<string, unknown>> {
+    return this.gateway('PUT', '/decision-settings', body);
   }
 
   /** `DELETE /gateway/decision-settings`: back to the server default. */
   async resetDecisionSettings(): Promise<void> {
-    await this.gateway("DELETE", "/decision-settings");
+    await this.gateway('DELETE', '/decision-settings');
   }
 
   /** `POST /gateway/decision-settings/test`: one sample decision, nothing saved. */
-  async testDecisionSettings(
-    body: Record<string, unknown>,
-  ): Promise<Record<string, unknown>> {
-    return this.gateway("POST", "/decision-settings/test", body);
+  async testDecisionSettings(body: Record<string, unknown>): Promise<Record<string, unknown>> {
+    return this.gateway('POST', '/decision-settings/test', body);
   }
 
   /** `PUT /gateway/rooms/{room_id}/auto-route`: the room's auto-route switch. */
   async setRoomAutoRoute(
     roomId: string,
-    body: { on?: boolean; fallback_agent?: string | null },
+    body: { on?: boolean; fallback_agent?: string | null }
   ): Promise<Record<string, unknown>> {
-    return this.gateway("PUT", `/rooms/${roomId}/auto-route`, body);
+    return this.gateway('PUT', `/rooms/${roomId}/auto-route`, body);
   }
 
   /** `PATCH /gateway/rooms/{room_id}`: change who can read the room. */
   async setRoomReadVisibility(
     roomId: string,
-    readVisibility: "public" | "private",
+    readVisibility: 'public' | 'private'
   ): Promise<RoomDetail> {
-    const row = await this.gateway<RawRoom>("PATCH", `/rooms/${roomId}`, {
+    const row = await this.gateway<RawRoom>('PATCH', `/rooms/${roomId}`, {
       read_visibility: readVisibility,
     });
     return toRoomDetail(row);
   }
 
   async deleteRoom(roomId: string): Promise<void> {
-    await this.gateway("DELETE", `/rooms/${roomId}`);
+    await this.gateway('DELETE', `/rooms/${roomId}`);
   }
 
   /** `DELETE /gateway/room-groups/{id}` — a group's rooms and subgroups move up a level, so delete those first. */
   async deleteRoomGroup(groupId: string): Promise<void> {
-    await this.gateway("DELETE", `/room-groups/${groupId}`);
+    await this.gateway('DELETE', `/room-groups/${groupId}`);
   }
 
   /** `POST /gateway/packages` — a private package owned by the signed-in admin, with nothing in it. */
@@ -1157,11 +1156,11 @@ export class SwitchClient {
     description: string;
     instructions: string;
   }): Promise<{ id: string; name: string }> {
-    return this.gateway<{ id: string; name: string }>("POST", "/packages", params);
+    return this.gateway<{ id: string; name: string }>('POST', '/packages', params);
   }
 
   async deletePackage(packageId: string): Promise<void> {
-    await this.gateway("DELETE", `/packages/${packageId}`);
+    await this.gateway('DELETE', `/packages/${packageId}`);
   }
 
   /** `POST /gateway/references` — a private GitHub reference owned by the signed-in user. */
@@ -1170,17 +1169,17 @@ export class SwitchClient {
     description: string;
     url: string;
   }): Promise<{ id: string }> {
-    return this.gateway<{ id: string }>("POST", "/references", {
-      type: "github",
+    return this.gateway<{ id: string }>('POST', '/references', {
+      type: 'github',
       name: params.name,
       description: params.description,
-      instructions: "",
+      instructions: '',
       value: { urls: [params.url] },
     });
   }
 
   async deleteReference(referenceId: string): Promise<void> {
-    await this.gateway("DELETE", `/references/${referenceId}`);
+    await this.gateway('DELETE', `/references/${referenceId}`);
   }
 
   /** `POST /gateway/documents` — a private document in the library, owned by the signed-in user. */
@@ -1189,21 +1188,21 @@ export class SwitchClient {
     description: string;
     content: string;
   }): Promise<{ id: string }> {
-    return this.gateway<{ id: string }>("POST", "/documents", {
+    return this.gateway<{ id: string }>('POST', '/documents', {
       name: params.name,
       description: params.description,
-      instructions: "",
+      instructions: '',
       content: params.content,
     });
   }
 
   async deleteDocument(documentId: string): Promise<void> {
-    await this.gateway("DELETE", `/documents/${documentId}`);
+    await this.gateway('DELETE', `/documents/${documentId}`);
   }
 
   /** `POST /gateway/rooms/{room_id}/documents/{document_id}` — attach a library document to a room. */
   async attachDocumentToRoom(roomId: string, documentId: string): Promise<void> {
-    await this.gateway("POST", `/rooms/${roomId}/documents/${documentId}`);
+    await this.gateway('POST', `/rooms/${roomId}/documents/${documentId}`);
   }
 
   /** `POST /gateway/templates` — a room template, owned by the signed-in user. */
@@ -1212,19 +1211,16 @@ export class SwitchClient {
     description: string;
     content: string;
   }): Promise<{ id: string }> {
-    return this.gateway<{ id: string }>("POST", "/templates", params);
+    return this.gateway<{ id: string }>('POST', '/templates', params);
   }
 
   async deleteTemplate(templateId: string): Promise<void> {
-    await this.gateway("DELETE", `/templates/${templateId}`);
+    await this.gateway('DELETE', `/templates/${templateId}`);
   }
 
   /** `GET /gateway/rooms/{id}/packages` — the packages attached to a room. */
   async roomPackages(roomId: string): Promise<{ id: string; name: string }[]> {
-    return this.gateway<{ id: string; name: string }[]>(
-      "GET",
-      `/rooms/${roomId}/packages`,
-    );
+    return this.gateway<{ id: string; name: string }[]>('GET', `/rooms/${roomId}/packages`);
   }
 
   /**
@@ -1232,19 +1228,19 @@ export class SwitchClient {
    * `/rooms/from-yaml` takes, so the room can be built again from it.
    */
   async exportRoomYaml(roomId: string): Promise<string> {
-    assertAllowed(this.environment, "GET", `/gateway/rooms/${roomId}/yaml`);
+    assertAllowed(this.environment, 'GET', `/gateway/rooms/${roomId}/yaml`);
     const response = await fetch(`${this.apiUrl}/gateway/rooms/${roomId}/yaml`, {
       headers: {
-        Accept: "application/x-yaml",
+        Accept: 'application/x-yaml',
         Cookie: await this.gatewayLogin(),
         ...this.requestId(),
       },
-      redirect: "manual",
+      redirect: 'manual',
       signal: AbortSignal.timeout(30_000),
     });
     const text = await response.text();
     if (!response.ok) {
-      throw new SwitchHttpError("GET", `/gateway/rooms/${roomId}/yaml`, response.status, text);
+      throw new SwitchHttpError('GET', `/gateway/rooms/${roomId}/yaml`, response.status, text);
     }
     return text;
   }
@@ -1255,7 +1251,7 @@ export class SwitchClient {
    * the cleanup script for agents left behind by an interrupted run.
    */
   async deleteAgentByName(name: string): Promise<void> {
-    await this.gateway("DELETE", `/agents/by-name/${encodeURIComponent(name)}`);
+    await this.gateway('DELETE', `/agents/by-name/${encodeURIComponent(name)}`);
   }
 
   /**
@@ -1274,15 +1270,15 @@ export class SwitchClient {
     definition: ManagedAgentDefinition;
   }): Promise<AgentRef> {
     const view = await this.gateway<{ agent_id: string; name: string }>(
-      "POST",
-      "/management/agents",
+      'POST',
+      '/management/agents',
       {
         name: params.name,
         description: params.description,
         controller_id: params.controllerId,
-        desired_state: "running",
+        desired_state: 'running',
         definition: params.definition,
-      },
+      }
     );
     return { id: view.agent_id, name: view.name };
   }
@@ -1301,11 +1297,8 @@ export class SwitchClient {
   }
 
   /** `PUT /gateway/agents/{id}/addressing-policy` — who may address the agent; null lets anyone. */
-  async setAddressingPolicy(
-    agentId: string,
-    policy: AddressingPolicy | null,
-  ): Promise<void> {
-    await this.gateway("PUT", `/agents/${agentId}/addressing-policy`, {
+  async setAddressingPolicy(agentId: string, policy: AddressingPolicy | null): Promise<void> {
+    await this.gateway('PUT', `/agents/${agentId}/addressing-policy`, {
       policy,
     });
   }
@@ -1321,18 +1314,17 @@ export class SwitchClient {
     templateName: string;
   }): Promise<TemplateRun> {
     try {
-      return await this.gateway<TemplateRun>(
-        "POST",
-        "/rooms/from-template-document",
-        { template: params.template, template_name: params.templateName },
-      );
+      return await this.gateway<TemplateRun>('POST', '/rooms/from-template-document', {
+        template: params.template,
+        template_name: params.templateName,
+      });
     } catch (error) {
       if (error instanceof SwitchHttpError && error.status === 409) {
         const body = JSON.parse(error.body) as {
           code?: string;
           problems?: { slot: string; code: string; message: string }[];
         };
-        if (body.code === "agents_not_created") {
+        if (body.code === 'agents_not_created') {
           throw new TemplateRefusal(error, body.problems ?? []);
         }
       }
@@ -1345,15 +1337,12 @@ export class SwitchClient {
    * is attending the room; `dormant` means an auto-session connector is watching
    * and would spawn one; `no_session` / `disconnected` mean nothing is there.
    */
-  async agentStatusInRoom(
-    roomId: string,
-    agentId: string,
-  ): Promise<string | null> {
-    const row = await this.gateway<RawRoom>("GET", `/rooms/${roomId}`);
+  async agentStatusInRoom(roomId: string, agentId: string): Promise<string | null> {
+    const row = await this.gateway<RawRoom>('GET', `/rooms/${roomId}`);
     const statuses = row.agent_statuses;
-    if (!statuses || typeof statuses !== "object") return null;
+    if (!statuses || typeof statuses !== 'object') return null;
     const status = (statuses as Record<string, unknown>)[agentId];
-    return typeof status === "string" ? status : null;
+    return typeof status === 'string' ? status : null;
   }
 
   /**
@@ -1363,7 +1352,7 @@ export class SwitchClient {
   async renameAgent(
     agentId: string,
     name: string,
-    displayName: string | null,
+    displayName: string | null
   ): Promise<{
     name: string;
     displayName: string | null;
@@ -1372,7 +1361,7 @@ export class SwitchClient {
     const body = await this.gateway<{
       agent: { name: string; display_name: string | null };
       bridge_failures: string[];
-    }>("PUT", `/agents/${agentId}/name`, { name, display_name: displayName });
+    }>('PUT', `/agents/${agentId}/name`, { name, display_name: displayName });
     return {
       name: body.agent.name,
       displayName: body.agent.display_name,
@@ -1385,21 +1374,21 @@ export class SwitchClient {
     roomId: string,
     agentIds: string[],
     text: string,
-    runAt: Date,
+    runAt: Date
   ): Promise<RoomSchedule> {
     return toRoomSchedule(
-      await this.gateway<RawRoomSchedule>("POST", `/rooms/${roomId}/schedules`, {
+      await this.gateway<RawRoomSchedule>('POST', `/rooms/${roomId}/schedules`, {
         agent_ids: agentIds,
         text,
         cron: null,
         run_at: runAt.toISOString(),
-        timezone: "UTC",
-      }),
+        timezone: 'UTC',
+      })
     );
   }
 
   async listSchedules(roomId: string): Promise<RoomSchedule[]> {
-    const rows = await this.gateway<RawRoomSchedule[]>("GET", `/rooms/${roomId}/schedules`);
+    const rows = await this.gateway<RawRoomSchedule[]>('GET', `/rooms/${roomId}/schedules`);
     return rows.map(toRoomSchedule);
   }
 
@@ -1409,31 +1398,31 @@ export class SwitchClient {
     scheduleId: string,
     agentIds: string[],
     text: string,
-    cron: string,
+    cron: string
   ): Promise<RoomSchedule> {
     return toRoomSchedule(
-      await this.gateway<RawRoomSchedule>("PUT", `/rooms/${roomId}/schedules/${scheduleId}`, {
+      await this.gateway<RawRoomSchedule>('PUT', `/rooms/${roomId}/schedules/${scheduleId}`, {
         agent_ids: agentIds,
         text,
         cron,
         run_at: null,
-        timezone: "UTC",
-      }),
+        timezone: 'UTC',
+      })
     );
   }
 
   async pauseSchedule(roomId: string, scheduleId: string, paused: boolean): Promise<RoomSchedule> {
     return toRoomSchedule(
       await this.gateway<RawRoomSchedule>(
-        "PUT",
+        'PUT',
         `/rooms/${roomId}/schedules/${scheduleId}/paused`,
-        { paused },
-      ),
+        { paused }
+      )
     );
   }
 
   async deleteSchedule(roomId: string, scheduleId: string): Promise<void> {
-    await this.gateway<void>("DELETE", `/rooms/${roomId}/schedules/${scheduleId}`);
+    await this.gateway<void>('DELETE', `/rooms/${roomId}/schedules/${scheduleId}`);
   }
 
   /**
@@ -1449,28 +1438,25 @@ export class SwitchClient {
   async claimIdentity(
     bridgeType: string,
     externalUserId: string,
-    username: string,
+    username: string
   ): Promise<{ bridgeId: string; identityId: string; code: string | null }> {
     const bridges = await this.gateway<
       { bridge_id: string; bridge_type: string; is_default?: boolean }[]
-    >("GET", "/collaborations");
+    >('GET', '/collaborations');
     const ofType = bridges.filter((row) => row.bridge_type === bridgeType);
     const bridge = ofType.find((row) => row.is_default) ?? ofType[0];
-    if (!bridge)
-      throw new Error(
-        `No ${bridgeType} collaboration bridge on this Switch server`,
-      );
+    if (!bridge) throw new Error(`No ${bridgeType} collaboration bridge on this Switch server`);
     const body = await this.gateway<{
       id: string;
       link_request: { code: { code: string } | null } | null;
-    }>("POST", `/collaborations/${bridge.bridge_id}/identities`, {
+    }>('POST', `/collaborations/${bridge.bridge_id}/identities`, {
       external_user_id: externalUserId,
       username,
       user_id: null,
       expects_confirmation: true,
     });
     if (body.link_request && !body.link_request.code)
-      throw new Error("A link for yourself came back without a code");
+      throw new Error('A link for yourself came back without a code');
     return {
       bridgeId: bridge.bridge_id,
       identityId: body.id,
@@ -1484,10 +1470,7 @@ export class SwitchClient {
    * for its code.
    */
   async releaseIdentity(bridgeId: string, identityId: string): Promise<void> {
-    await this.gateway(
-      "DELETE",
-      `/collaborations/${bridgeId}/identities/${identityId}`,
-    );
+    await this.gateway('DELETE', `/collaborations/${bridgeId}/identities/${identityId}`);
   }
 
   /**
@@ -1496,10 +1479,7 @@ export class SwitchClient {
    * leaving any link it already has.
    */
   async cancelLinkRequest(bridgeId: string, identityId: string): Promise<void> {
-    await this.gateway(
-      "DELETE",
-      `/collaborations/${bridgeId}/identities/${identityId}/request`,
-    );
+    await this.gateway('DELETE', `/collaborations/${bridgeId}/identities/${identityId}/request`);
   }
 
   /**
@@ -1509,8 +1489,8 @@ export class SwitchClient {
    */
   async unconfirmedLinkIds(bridgeId: string): Promise<string[]> {
     const rows = await this.gateway<{ id: string }[]>(
-      "GET",
-      `/collaborations/${bridgeId}/identities/unconfirmed`,
+      'GET',
+      `/collaborations/${bridgeId}/identities/unconfirmed`
     );
     return rows.map((row) => row.id);
   }
@@ -1520,10 +1500,7 @@ export class SwitchClient {
    * confirm a link to the signed-in user, by identity id.
    */
   async pendingIdentityIds(): Promise<string[]> {
-    const rows = await this.gateway<{ id: string }[]>(
-      "GET",
-      "/auth/me/identities/pending",
-    );
+    const rows = await this.gateway<{ id: string }[]>('GET', '/auth/me/identities/pending');
     return rows.map((row) => row.id);
   }
 
@@ -1533,8 +1510,8 @@ export class SwitchClient {
    */
   async issueLinkCode(bridgeId: string, identityId: string): Promise<string> {
     const body = await this.gateway<{ code: string }>(
-      "POST",
-      `/collaborations/${bridgeId}/identities/${identityId}/code`,
+      'POST',
+      `/collaborations/${bridgeId}/identities/${identityId}/code`
     );
     return body.code;
   }
@@ -1542,20 +1519,21 @@ export class SwitchClient {
   /** `GET /gateway/agents/{agent_id}`: the rooms the agent's detail lists. */
   async agentDetailRooms(agentId: string): Promise<AgentRoomMembership[]> {
     const detail = await this.gateway<{ rooms: RawAgentRoomMembership[] }>(
-      "GET",
-      `/agents/${encodeURIComponent(agentId)}`,
+      'GET',
+      `/agents/${encodeURIComponent(agentId)}`
     );
     return detail.rooms.map(toAgentRoomMembership);
   }
 
   /** `GET /gateway/agents/rooms`: several agents' rooms in one request, keyed by agent id. */
   async roomsOfAgents(
-    agentIds: string[],
+    agentIds: string[]
   ): Promise<{ agentId: string; rooms: AgentRoomMembership[] }[]> {
-    const query = new URLSearchParams(agentIds.map((id) => ["agent_id", id]));
-    const rows = await this.gateway<
-      { agent_id: string; rooms: RawAgentRoomMembership[] }[]
-    >("GET", `/agents/rooms?${query}`);
+    const query = new URLSearchParams(agentIds.map((id) => ['agent_id', id]));
+    const rows = await this.gateway<{ agent_id: string; rooms: RawAgentRoomMembership[] }[]>(
+      'GET',
+      `/agents/rooms?${query}`
+    );
     return rows.map((row) => ({
       agentId: row.agent_id,
       rooms: row.rooms.map(toAgentRoomMembership),
@@ -1563,9 +1541,10 @@ export class SwitchClient {
   }
 
   async listAgents(): Promise<AgentSummary[]> {
-    const rows = await this.gateway<
-      { id: string; name: string; created_at: string }[]
-    >("GET", "/agents");
+    const rows = await this.gateway<{ id: string; name: string; created_at: string }[]>(
+      'GET',
+      '/agents'
+    );
     return rows.map((row) => ({
       id: row.id,
       name: row.name,
@@ -1576,28 +1555,28 @@ export class SwitchClient {
   /** `GET /gateway/organizations/current/members` — the organization of the bound workspace, `org_admin` only. */
   async organizationMembers(): Promise<{ user_id: string; role: string }[]> {
     return this.gateway<{ user_id: string; role: string }[]>(
-      "GET",
-      "/organizations/current/members",
+      'GET',
+      '/organizations/current/members'
     );
   }
 
   /** `PATCH /gateway/organizations/current/members/{user_id}` — grant or take back `org_admin`. */
   async setOrganizationRole(
     userId: string,
-    role: "org_admin" | "member",
+    role: 'org_admin' | 'member'
   ): Promise<{ user_id: string; role: string }> {
     return this.gateway<{ user_id: string; role: string }>(
-      "PATCH",
+      'PATCH',
       `/organizations/current/members/${encodeURIComponent(userId)}`,
-      { role },
+      { role }
     );
   }
 
   /** `DELETE /gateway/organizations/current/members/{user_id}` — remove someone from the organization. */
   async removeOrganizationMember(userId: string): Promise<void> {
     await this.gateway<unknown>(
-      "DELETE",
-      `/organizations/current/members/${encodeURIComponent(userId)}`,
+      'DELETE',
+      `/organizations/current/members/${encodeURIComponent(userId)}`
     );
   }
 
@@ -1610,7 +1589,7 @@ export class SwitchClient {
       via_organization: boolean;
     }[]
   > {
-    return this.gateway("GET", `/tenants/${encodeURIComponent(tenantId)}/members`);
+    return this.gateway('GET', `/tenants/${encodeURIComponent(tenantId)}/members`);
   }
 
   /**
@@ -1619,11 +1598,11 @@ export class SwitchClient {
    */
   async previewWorkspaceMemberRemoval(
     tenantId: string,
-    userId: string,
+    userId: string
   ): Promise<{ handed_over_to: WorkspaceMemberHeir | null }> {
     return this.gateway(
-      "GET",
-      `/tenants/${encodeURIComponent(tenantId)}/members/${encodeURIComponent(userId)}/removal`,
+      'GET',
+      `/tenants/${encodeURIComponent(tenantId)}/members/${encodeURIComponent(userId)}/removal`
     );
   }
 
@@ -1634,15 +1613,15 @@ export class SwitchClient {
    */
   async removeWorkspaceMember(
     tenantId: string,
-    userId: string,
+    userId: string
   ): Promise<{
     warning: string | null;
     handed_over_to: WorkspaceMemberHeir | null;
     handed_over: Record<string, number>;
   }> {
     return this.gateway(
-      "DELETE",
-      `/tenants/${encodeURIComponent(tenantId)}/members/${encodeURIComponent(userId)}`,
+      'DELETE',
+      `/tenants/${encodeURIComponent(tenantId)}/members/${encodeURIComponent(userId)}`
     );
   }
 
@@ -1651,7 +1630,7 @@ export class SwitchClient {
    * administers it: its admins, its organization's admin and the operator.
    */
   async renameTenant(tenantId: string, name: string): Promise<{ id: string; name: string }> {
-    return this.gateway("PATCH", `/tenants/${encodeURIComponent(tenantId)}`, { name });
+    return this.gateway('PATCH', `/tenants/${encodeURIComponent(tenantId)}`, { name });
   }
 
   /**
@@ -1662,24 +1641,24 @@ export class SwitchClient {
    */
   async deleteTenant(tenantId: string, name: string): Promise<void> {
     const { response } = await this.rawRequest(
-      "DELETE",
+      'DELETE',
       `/gateway/tenants/${encodeURIComponent(tenantId)}`,
-      { cookie: await this.gatewayLogin(), body: { name } },
+      { cookie: await this.gatewayLogin(), body: { name } }
     );
     const cookie = sessionCookieFrom(response);
     if (cookie) {
-      this.issued.record(cookie.slice("switch_auth=".length));
+      this.issued.record(cookie.slice('switch_auth='.length));
       this.gatewayCookie = cookie;
     }
   }
 
   /** `POST /gateway/ownership/transfer` — make another member of this workspace the owner of something. */
   async transferOwnership(params: {
-    kind: "agent" | "room" | "package" | "reference" | "reference_type" | "document" | "template";
+    kind: 'agent' | 'room' | 'package' | 'reference' | 'reference_type' | 'document' | 'template';
     id: string;
     newOwnerId: string;
   }): Promise<{ kind: string; id: string; owner_id: string; agent_key_reissued: boolean }> {
-    return this.gateway("POST", "/ownership/transfer", {
+    return this.gateway('POST', '/ownership/transfer', {
       kind: params.kind,
       id: params.id,
       new_owner_id: params.newOwnerId,
@@ -1691,7 +1670,7 @@ export class SwitchClient {
    * would be refused with now, or null when it would go ahead.
    */
   async accountDeletionRefusal(): Promise<string | null> {
-    const check = await this.gateway<{ refusal: string | null }>("GET", "/auth/me/deletion");
+    const check = await this.gateway<{ refusal: string | null }>('GET', '/auth/me/deletion');
     return check.refusal;
   }
 
@@ -1701,7 +1680,7 @@ export class SwitchClient {
    * Its sessions stop working, this client's included.
    */
   async deleteMyAccount(email: string): Promise<void> {
-    await this.gateway<unknown>("DELETE", "/auth/me", { email });
+    await this.gateway<unknown>('DELETE', '/auth/me', { email });
   }
 
   /**
@@ -1709,28 +1688,28 @@ export class SwitchClient {
    * device, this client included: its cookie stops working too.
    */
   async endMySessions(): Promise<void> {
-    await this.gateway<unknown>("POST", "/auth/sessions/revoke");
+    await this.gateway<unknown>('POST', '/auth/sessions/revoke');
   }
 
   /** `GET /gateway/tenants/{tenant_id}/retention` — how long the workspace keeps messages; null days is forever. */
   async retentionPolicy(tenantId: string): Promise<RetentionPolicy> {
-    return this.gateway("GET", `/tenants/${encodeURIComponent(tenantId)}/retention`);
+    return this.gateway('GET', `/tenants/${encodeURIComponent(tenantId)}/retention`);
   }
 
   /** `GET /gateway/tenants/{tenant_id}/retention/preview` — how many messages a window of `days` would delete now. */
   async previewRetention(
     tenantId: string,
-    days: number,
+    days: number
   ): Promise<{ message_retention_days: number; messages_to_delete: number }> {
     return this.gateway(
-      "GET",
-      `/tenants/${encodeURIComponent(tenantId)}/retention/preview?days=${days}`,
+      'GET',
+      `/tenants/${encodeURIComponent(tenantId)}/retention/preview?days=${days}`
     );
   }
 
   /** `PUT /gateway/tenants/{tenant_id}/retention` — delete messages once they are older than `days`. */
   async setRetention(tenantId: string, days: number): Promise<RetentionPolicy> {
-    return this.gateway("PUT", `/tenants/${encodeURIComponent(tenantId)}/retention`, {
+    return this.gateway('PUT', `/tenants/${encodeURIComponent(tenantId)}/retention`, {
       message_retention_days: days,
     });
   }
@@ -1738,8 +1717,8 @@ export class SwitchClient {
   /** `GET /gateway/tenants/{tenant_id}/private-channel-rooms/count` — how many Public rooms sit on private channels. */
   async countPrivateChannelRooms(tenantId: string): Promise<number> {
     const result = await this.gateway<{ count: number }>(
-      "GET",
-      `/tenants/${encodeURIComponent(tenantId)}/private-channel-rooms/count`,
+      'GET',
+      `/tenants/${encodeURIComponent(tenantId)}/private-channel-rooms/count`
     );
     return result.count;
   }
@@ -1747,8 +1726,8 @@ export class SwitchClient {
   /** `GET /gateway/tenants/{tenant_id}/private-channel-rooms` — those rooms, to review; changes nothing. */
   async previewPrivateChannelRooms(tenantId: string): Promise<PrivateChannelRoom[]> {
     const result = await this.gateway<{ rooms: PrivateChannelRoom[] }>(
-      "GET",
-      `/tenants/${encodeURIComponent(tenantId)}/private-channel-rooms`,
+      'GET',
+      `/tenants/${encodeURIComponent(tenantId)}/private-channel-rooms`
     );
     return result.rooms;
   }
@@ -1756,7 +1735,7 @@ export class SwitchClient {
   /** `POST /gateway/tenants/{tenant_id}/private-channel-rooms/ask-platform` — ask the apps about rooms of unrecorded channel type. */
   async askPlatformAboutRooms(
     tenantId: string,
-    roomIds?: string[],
+    roomIds?: string[]
   ): Promise<{
     answered: { room_id: string; channel_type: string }[];
     unanswered: { room_id: string; reason: string }[];
@@ -1764,52 +1743,49 @@ export class SwitchClient {
     remaining: number;
   }> {
     return this.gateway(
-      "POST",
+      'POST',
       `/tenants/${encodeURIComponent(tenantId)}/private-channel-rooms/ask-platform`,
-      roomIds === undefined ? {} : { room_ids: roomIds },
+      roomIds === undefined ? {} : { room_ids: roomIds }
     );
   }
 
   /** `POST /gateway/tenants/{tenant_id}/private-channel-rooms/make-private` — make the confirmed rooms Private. */
   async makeRoomsPrivate(
     tenantId: string,
-    roomIds: string[],
+    roomIds: string[]
   ): Promise<{ changed: string[]; skipped: { room_id: string; reason: string }[] }> {
     return this.gateway(
-      "POST",
+      'POST',
       `/tenants/${encodeURIComponent(tenantId)}/private-channel-rooms/make-private`,
-      { room_ids: roomIds },
+      { room_ids: roomIds }
     );
   }
 
   /** `DELETE /gateway/tenants/{tenant_id}/retention` — keep messages forever again. */
   async clearRetention(tenantId: string): Promise<RetentionPolicy> {
-    return this.gateway("DELETE", `/tenants/${encodeURIComponent(tenantId)}/retention`);
+    return this.gateway('DELETE', `/tenants/${encodeURIComponent(tenantId)}/retention`);
   }
 
   /** `GET /gateway/tenants/{tenant_id}/people` — everyone seen in the workspace's rooms, the list a person is erased from. */
   async people(tenantId: string): Promise<Person[]> {
-    return this.gateway("GET", `/tenants/${encodeURIComponent(tenantId)}/people`);
+    return this.gateway('GET', `/tenants/${encodeURIComponent(tenantId)}/people`);
   }
 
   /** `POST /gateway/tenants/{tenant_id}/erasures` — queue erasing what the named people sent. */
-  async requestErasure(
-    tenantId: string,
-    params: { memberClientIds: string[] },
-  ): Promise<Erasure> {
-    return this.gateway("POST", `/tenants/${encodeURIComponent(tenantId)}/erasures`, {
+  async requestErasure(tenantId: string, params: { memberClientIds: string[] }): Promise<Erasure> {
+    return this.gateway('POST', `/tenants/${encodeURIComponent(tenantId)}/erasures`, {
       member_client_ids: params.memberClientIds,
     });
   }
 
   /** `GET /gateway/tenants/{tenant_id}/erasures` — the workspace's erasure requests, newest first. */
   async erasures(tenantId: string): Promise<Erasure[]> {
-    return this.gateway("GET", `/tenants/${encodeURIComponent(tenantId)}/erasures`);
+    return this.gateway('GET', `/tenants/${encodeURIComponent(tenantId)}/erasures`);
   }
 
   /** `POST /gateway/chats` — a direct chat between the signed-in person and one agent. Returns its room id. */
   async createDirectChat(agentId: string): Promise<string> {
-    const envelope = await this.gateway<{ chat: { roomId: string } }>("POST", "/chats", {
+    const envelope = await this.gateway<{ chat: { roomId: string } }>('POST', '/chats', {
       agentId,
       requestId: crypto.randomUUID(),
     });
@@ -1818,7 +1794,7 @@ export class SwitchClient {
 
   /** `POST /gateway/chats/{room_id}/messages` — post into a chat as the signed-in person. */
   async sendChatMessage(roomId: string, body: string): Promise<void> {
-    await this.gateway<unknown>("POST", `/chats/${encodeURIComponent(roomId)}/messages`, {
+    await this.gateway<unknown>('POST', `/chats/${encodeURIComponent(roomId)}/messages`, {
       requestId: crypto.randomUUID(),
       body,
     });
@@ -1826,12 +1802,12 @@ export class SwitchClient {
 
   /** `GET /gateway/tenants` — the workspaces the signed-in account belongs to, and its role in each. */
   async workspaces(): Promise<WorkspaceMembership[]> {
-    return this.gateway<WorkspaceMembership[]>("GET", "/tenants");
+    return this.gateway<WorkspaceMembership[]>('GET', '/tenants');
   }
 
   /** `GET /gateway/auth/session` — the signed-in account's own id. */
   async userId(): Promise<string> {
-    const state = await this.gateway<{ user: { id: string } }>("GET", "/auth/session");
+    const state = await this.gateway<{ user: { id: string } }>('GET', '/auth/session');
     return state.user.id;
   }
 
@@ -1840,10 +1816,10 @@ export class SwitchClient {
     const state = await this.gateway<{
       state: string;
       tenant: { id: string } | null;
-    }>("GET", "/auth/session");
+    }>('GET', '/auth/session');
     if (state.tenant === null) {
       throw new Error(
-        `The gateway admin's session is bound to no workspace (state '${state.state}').`,
+        `The gateway admin's session is bound to no workspace (state '${state.state}').`
       );
     }
     return state.tenant.id;
@@ -1853,11 +1829,7 @@ export class SwitchClient {
    * `GET /gateway/tenants/{tenant_id}/usage` — what each client spent, per
    * metric and model, over `[since, until)`. Counted in whole UTC hours.
    */
-  async usage(
-    tenantId: string,
-    since: Date,
-    until: Date,
-  ): Promise<UsageTotal[]> {
+  async usage(tenantId: string, since: Date, until: Date): Promise<UsageTotal[]> {
     const query = `since=${encodeURIComponent(since.toISOString())}&until=${encodeURIComponent(until.toISOString())}`;
     const rows = await this.gateway<
       {
@@ -1867,7 +1839,7 @@ export class SwitchClient {
         model: string;
         amount: number;
       }[]
-    >("GET", `/tenants/${tenantId}/usage?${query}`);
+    >('GET', `/tenants/${tenantId}/usage?${query}`);
     return rows.map((row) => ({
       metric: row.metric,
       clientId: row.client_id,
@@ -1883,9 +1855,7 @@ export class SwitchClient {
   }
 
   /** The default collaboration bridge of `type`: its id, and the display name a room document names it by. */
-  async defaultBridge(
-    type: string,
-  ): Promise<{ id: string; displayName: string }> {
+  async defaultBridge(type: string): Promise<{ id: string; displayName: string }> {
     const rows = await this.gateway<
       {
         // `GET /gateway/collaborations` names it `bridge_id`; `id` is kept
@@ -1896,12 +1866,10 @@ export class SwitchClient {
         display_name: string;
         is_default?: boolean;
       }[]
-    >("GET", "/collaborations");
+    >('GET', '/collaborations');
     const ofType = rows.filter((row) => row.bridge_type === type);
     if (ofType.length === 0) {
-      throw new Error(
-        `No ${type} collaboration bridge registered on this Switch server`,
-      );
+      throw new Error(`No ${type} collaboration bridge registered on this Switch server`);
     }
     const row = ofType.find((candidate) => candidate.is_default) ?? ofType[0]!;
     const id = row.bridge_id ?? row.id;
@@ -1919,23 +1887,18 @@ export class SwitchClient {
     const result = await this.gateway<{
       room_id?: string;
       failed_attachments?: unknown[];
-    }>("POST", "/rooms/from-yaml", { yaml });
+    }>('POST', '/rooms/from-yaml', { yaml });
     if (result.room_id === undefined) {
-      throw new Error(
-        `from-yaml did not make one room: ${JSON.stringify(result)}`,
-      );
+      throw new Error(`from-yaml did not make one room: ${JSON.stringify(result)}`);
     }
     const roomId = result.room_id;
-    if (
-      result.failed_attachments !== undefined &&
-      result.failed_attachments.length > 0
-    ) {
+    if (result.failed_attachments !== undefined && result.failed_attachments.length > 0) {
       throw await this.withRoomDeleted(
         roomId,
         new Error(
           `from-yaml made room ${roomId} without part of what it was given: ` +
-            JSON.stringify(result.failed_attachments),
-        ),
+            JSON.stringify(result.failed_attachments)
+        )
       );
     }
     try {
@@ -1946,10 +1909,7 @@ export class SwitchClient {
   }
 
   /** Delete a room a call made before failing, and return the failure, saying whether the room went too. */
-  private async withRoomDeleted(
-    roomId: string,
-    failure: unknown,
-  ): Promise<Error> {
+  private async withRoomDeleted(roomId: string, failure: unknown): Promise<Error> {
     const reason = failure instanceof Error ? failure.message : String(failure);
     try {
       await this.deleteRoom(roomId);
@@ -1962,7 +1922,7 @@ export class SwitchClient {
         `${reason} (and room ${roomId} could not be deleted, delete it by hand: ${why})`,
         {
           cause: failure,
-        },
+        }
       );
     }
   }
@@ -1975,7 +1935,7 @@ export class SwitchClient {
    */
   async findRoomByExternalChannel(
     bridgeId: string,
-    externalChannelId: string,
+    externalChannelId: string
   ): Promise<RoomDetail | null> {
     const rooms = await this.listRooms();
     for (const room of rooms) {
@@ -1990,7 +1950,7 @@ export class SwitchClient {
   async waitForRoomByExternalChannel(
     bridgeId: string,
     externalChannelId: string,
-    deadlineMs: number,
+    deadlineMs: number
   ): Promise<RoomDetail> {
     const until = Date.now() + deadlineMs;
     let last: RoomDetail | null = null;
@@ -2001,7 +1961,7 @@ export class SwitchClient {
     }
     throw new Error(
       `No Switch room appeared for Mattermost channel ${externalChannelId} within ${deadlineMs}ms. ` +
-        `Is the Mattermost bridge running and is the agent's bot a member of the channel?`,
+        `Is the Mattermost bridge running and is the agent's bot a member of the channel?`
     );
   }
 
@@ -2020,20 +1980,14 @@ export class SwitchClient {
    * be added to a channel.
    */
   async registerKnownAgent(params: {
-    agentType:
-      | "opencode"
-      | "codex"
-      | "claude-code"
-      | "antigravity"
-      | "cursor"
-      | "deepseek-harness";
+    agentType: 'opencode' | 'codex' | 'claude-code' | 'antigravity' | 'cursor' | 'deepseek-harness';
     name: string;
     description: string;
     options?: Record<string, unknown>;
   }): Promise<RegisteredAgent> {
     const body = await this.request<{ id: string; api_key: string }>(
-      "POST",
-      "/agents/register-known",
+      'POST',
+      '/agents/register-known',
       {
         token: this.registrationToken,
         body: {
@@ -2042,7 +1996,7 @@ export class SwitchClient {
           description: params.description,
           options: params.options ?? {},
         },
-      },
+      }
     );
     this.issued.record(body.api_key);
     return { id: body.id, name: params.name, apiKey: body.api_key };
@@ -2054,7 +2008,7 @@ export class SwitchClient {
    * the path id.
    */
   async deleteAgent(agent: RegisteredAgent): Promise<void> {
-    await this.request("DELETE", `/agents/${agent.id}`, {
+    await this.request('DELETE', `/agents/${agent.id}`, {
       token: agent.apiKey,
     });
   }
@@ -2070,14 +2024,11 @@ export class SwitchClient {
    *
    * Returns `[]` on the server's 204 (nothing within the timeout).
    */
-  async pollNotifications(
-    agent: RegisteredAgent,
-    timeoutSeconds = 10,
-  ): Promise<AgentEvent[]> {
+  async pollNotifications(agent: RegisteredAgent, timeoutSeconds = 10): Promise<AgentEvent[]> {
     const body = await this.request<{ events?: AgentEvent[] } | undefined>(
-      "GET",
+      'GET',
       `/agents/${agent.id}/notifications?timeout=${timeoutSeconds}`,
-      { token: agent.apiKey, timeoutMs: (timeoutSeconds + 15) * 1000 },
+      { token: agent.apiKey, timeoutMs: (timeoutSeconds + 15) * 1000 }
     );
     return body?.events ?? [];
   }
@@ -2086,12 +2037,12 @@ export class SwitchClient {
   async pollRoomEvents(
     agent: RegisteredAgent,
     roomId: string,
-    timeoutSeconds = 10,
+    timeoutSeconds = 10
   ): Promise<AgentEvent[]> {
     const body = await this.request<{ events?: AgentEvent[] } | undefined>(
-      "GET",
+      'GET',
       `/agents/${agent.id}/rooms/${roomId}/events?timeout=${timeoutSeconds}`,
-      { token: agent.apiKey, timeoutMs: (timeoutSeconds + 15) * 1000 },
+      { token: agent.apiKey, timeoutMs: (timeoutSeconds + 15) * 1000 }
     );
     return body?.events ?? [];
   }
@@ -2104,15 +2055,12 @@ export class SwitchClient {
   async waitForNotification(
     agent: RegisteredAgent,
     predicate: (event: AgentEvent) => boolean,
-    deadlineMs: number,
+    deadlineMs: number
   ): Promise<{ match: AgentEvent | null; seen: AgentEvent[] }> {
     const until = Date.now() + deadlineMs;
     const seen: AgentEvent[] = [];
     while (Date.now() < until) {
-      const remaining = Math.max(
-        1,
-        Math.min(10, Math.ceil((until - Date.now()) / 1000)),
-      );
+      const remaining = Math.max(1, Math.min(10, Math.ceil((until - Date.now()) / 1000)));
       const events = await this.pollNotifications(agent, remaining);
       for (const event of events) {
         seen.push(event);
@@ -2131,7 +2079,7 @@ export class SwitchClient {
   async roomHistory(
     agent: RegisteredAgent,
     roomId: string,
-    limit = 20,
+    limit = 20
   ): Promise<
     {
       sender: string;
@@ -2147,7 +2095,7 @@ export class SwitchClient {
         body: string;
         timestamp: number | null;
       }[];
-    }>("GET", `/agents/${agent.id}/rooms/${roomId}/history?limit=${limit}`, {
+    }>('GET', `/agents/${agent.id}/rooms/${roomId}/history?limit=${limit}`, {
       token: agent.apiKey,
     });
     return body.events;
@@ -2158,15 +2106,11 @@ export class SwitchClient {
    * the agent. The bridge relays it to Mattermost as the agent's bot. Returns
    * the Matrix event id.
    */
-  async sendMessage(
-    agent: RegisteredAgent,
-    roomId: string,
-    content: string,
-  ): Promise<string> {
+  async sendMessage(agent: RegisteredAgent, roomId: string, content: string): Promise<string> {
     const body = await this.request<{ ok: boolean; event_id: string }>(
-      "POST",
+      'POST',
       `/agents/${agent.id}/message`,
-      { token: agent.apiKey, body: { room_id: roomId, content } },
+      { token: agent.apiKey, body: { room_id: roomId, content } }
     );
     return body.event_id;
   }
@@ -2178,29 +2122,25 @@ export class SwitchClient {
   async uploadMedia(
     agent: RegisteredAgent,
     roomId: string,
-    file: { name: string; bytes: Uint8Array<ArrayBuffer>; contentType: string },
+    file: { name: string; bytes: Uint8Array<ArrayBuffer>; contentType: string }
   ): Promise<{ eventId: string; mxc: string }> {
     const path = `/agents/${agent.id}/rooms/${roomId}/media`;
-    assertAllowed(this.environment, "POST", path);
+    assertAllowed(this.environment, 'POST', path);
     const form = new FormData();
-    form.append(
-      "file",
-      new Blob([file.bytes], { type: file.contentType }),
-      file.name,
-    );
+    form.append('file', new Blob([file.bytes], { type: file.contentType }), file.name);
     const response = await fetch(`${this.apiUrl}${path}`, {
-      method: "POST",
+      method: 'POST',
       headers: {
-        Accept: "application/json",
+        Accept: 'application/json',
         Authorization: `Bearer ${agent.apiKey}`,
         ...this.requestId(),
       },
       body: form,
-      redirect: "manual",
+      redirect: 'manual',
       signal: AbortSignal.timeout(30_000),
     });
     const text = await response.text();
-    if (!response.ok) throw new SwitchHttpError("POST", path, response.status, text);
+    if (!response.ok) throw new SwitchHttpError('POST', path, response.status, text);
     const body = JSON.parse(text) as { event_id: string; mxc: string };
     return { eventId: body.event_id, mxc: body.mxc };
   }
@@ -2212,22 +2152,22 @@ export class SwitchClient {
   async downloadMedia(
     agent: RegisteredAgent,
     roomId: string,
-    mxc: string,
+    mxc: string
   ): Promise<{ bytes: Uint8Array; contentType: string; contentDisposition: string }> {
     const path = `/agents/${agent.id}/rooms/${roomId}/media?mxc=${encodeURIComponent(mxc)}`;
-    assertAllowed(this.environment, "GET", path);
+    assertAllowed(this.environment, 'GET', path);
     const response = await fetch(`${this.apiUrl}${path}`, {
       headers: { Authorization: `Bearer ${agent.apiKey}`, ...this.requestId() },
-      redirect: "manual",
+      redirect: 'manual',
       signal: AbortSignal.timeout(30_000),
     });
     if (!response.ok) {
-      throw new SwitchHttpError("GET", path, response.status, await response.text());
+      throw new SwitchHttpError('GET', path, response.status, await response.text());
     }
     return {
       bytes: new Uint8Array(await response.arrayBuffer()),
-      contentType: response.headers.get("content-type") ?? "",
-      contentDisposition: response.headers.get("content-disposition") ?? "",
+      contentType: response.headers.get('content-type') ?? '',
+      contentDisposition: response.headers.get('content-disposition') ?? '',
     };
   }
 
@@ -2238,13 +2178,13 @@ export class SwitchClient {
    */
   async agentAttempt(
     agent: RegisteredAgent,
-    method: "GET" | "POST",
+    method: 'GET' | 'POST',
     path: string,
-    body: unknown,
+    body: unknown
   ): Promise<{ status: number; detail: string }> {
     try {
       await this.request(method, path, { token: agent.apiKey, body: body ?? undefined });
-      return { status: 200, detail: "" };
+      return { status: 200, detail: '' };
     } catch (error) {
       if (!(error instanceof SwitchHttpError)) throw error;
       return { status: error.status, detail: errorDetail(error.body) };
@@ -2260,9 +2200,9 @@ export class SwitchClient {
    */
   async listOperations(agent: RegisteredAgent): Promise<string[]> {
     const body = await this.request<{ operations: Record<string, unknown> }>(
-      "GET",
+      'GET',
       `/agents/${agent.id}/ops`,
-      { token: agent.apiKey },
+      { token: agent.apiKey }
     );
     return Object.keys(body.operations);
   }
@@ -2276,16 +2216,12 @@ export class SwitchClient {
   async callOperation<T>(
     agent: RegisteredAgent,
     operation: string,
-    args: Record<string, unknown>,
+    args: Record<string, unknown>
   ): Promise<T> {
-    const body = await this.request<{ result: T }>(
-      "POST",
-      `/agents/${agent.id}/ops/${operation}`,
-      {
-        token: agent.apiKey,
-        body: args,
-      },
-    );
+    const body = await this.request<{ result: T }>('POST', `/agents/${agent.id}/ops/${operation}`, {
+      token: agent.apiKey,
+      body: args,
+    });
     return body.result;
   }
 
@@ -2296,7 +2232,7 @@ export class SwitchClient {
    * rather than DISCONNECTED in rooms with no live session.
    */
   async watchHeartbeat(agent: RegisteredAgent): Promise<void> {
-    await this.request("POST", `/agents/${agent.id}/watch/heartbeat`, {
+    await this.request('POST', `/agents/${agent.id}/watch/heartbeat`, {
       token: agent.apiKey,
       body: {},
     });
@@ -2363,12 +2299,12 @@ function toRoomSummary(row: RawRoom): RoomSummary {
  */
 export function sessionCookieFrom(response: Response): string | null {
   const raw =
-    typeof response.headers.getSetCookie === "function"
+    typeof response.headers.getSetCookie === 'function'
       ? response.headers.getSetCookie()
-      : [response.headers.get("set-cookie") ?? ""];
+      : [response.headers.get('set-cookie') ?? ''];
   for (const header of raw) {
-    const pair = header.split(";", 1)[0]?.trim();
-    if (pair?.startsWith("switch_auth=")) return pair;
+    const pair = header.split(';', 1)[0]?.trim();
+    if (pair?.startsWith('switch_auth=')) return pair;
   }
   return null;
 }

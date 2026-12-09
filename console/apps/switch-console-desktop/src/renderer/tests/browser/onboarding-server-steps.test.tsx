@@ -26,6 +26,7 @@ const createWorkspace = vi.hoisted(() => vi.fn());
 const setActiveWorkspace = vi.hoisted(() => vi.fn());
 const oidcLogin = vi.hoisted(() => vi.fn());
 const report = vi.hoisted(() => vi.fn());
+const authConfig = vi.hoisted(() => ({ testServer: false }));
 
 vi.hoisted(() => {
   window.electronAPI ??= {
@@ -76,6 +77,7 @@ vi.mock('@renderer/features/workspaces/workspaces-store', () => ({
     setActive: setActiveWorkspace,
     create: createWorkspace,
     idOnServerInScope: () => active.workspaceId,
+    onServer: () => [],
   },
 }));
 
@@ -97,13 +99,27 @@ vi.mock('@renderer/features/switch-servers/switch-servers-store', () => ({
     }),
     isConnected: () => true,
     signInError: () => null,
+    authConfigFor: () => ({ testAccountResetEnabled: authConfig.testServer }),
+    ensureAuthConfig: async () => {},
     oidcLogin,
   },
 }));
 
-vi.mock('@renderer/features/switch-buddy/buddy-step', () => ({
-  BuddyStep: () => <div>Meet switch-buddy</div>,
-}));
+// With the way out the flow offers on getting started, as its frame draws it.
+vi.mock('@renderer/features/switch-buddy/buddy-step', async () => {
+  const { useWizardExit } = await import('@renderer/lib/ui/wizard-frame');
+  return {
+    BuddyStep: () => {
+      const exit = useWizardExit();
+      return (
+        <div>
+          Meet switch-buddy
+          {exit && <button type="button">{exit.label}</button>}
+        </div>
+      );
+    },
+  };
+});
 
 vi.mock('@renderer/lib/layout/navigation-provider', () => ({
   useNavigate: () => ({ navigate: vi.fn() }),
@@ -138,6 +154,8 @@ function workspace(id: string, name: string) {
     tenantId: `tenant-${id}`,
     slug: name.toLowerCase(),
     role: 'owner' as const,
+    organizationId: null,
+    organizationName: null,
     createdAt: '2026-01-01T00:00:00Z',
     updatedAt: '2026-01-01T00:00:00Z',
   };
@@ -350,9 +368,15 @@ async function answerTheTeamQuestions(el: HTMLElement): Promise<void> {
     )!;
   await act(async () => radio('11-50').click());
   await act(async () => radio('Founder').click());
-  const useCase = [...el.querySelectorAll('label')].find((l) =>
-    l.textContent?.includes('Coding agents')
-  );
+  await click(el, 'Next');
+  // The use cases slide in once the first half of the questions has slid out.
+  const useCase = await vi.waitFor(() => {
+    const found = [...el.querySelectorAll('label')].find((l) =>
+      l.textContent?.includes('Coding agents')
+    );
+    expect(found, 'no use case to pick').toBeDefined();
+    return found;
+  });
   await act(async () => useCase!.querySelector('input')!.click());
   await click(el, 'Continue');
 }
@@ -469,7 +493,7 @@ describe('a server whose organizations live in the shared directory (production)
     expect(onboardingStore.page).toBe('createWorkspace');
     await click(el, 'Sign in again');
 
-    expect(oidcLogin).toHaveBeenCalledWith('srv-1', null);
+    expect(oidcLogin).toHaveBeenCalledWith('srv-1', null, null);
     expect(createWorkspace).toHaveBeenCalledTimes(2);
     expect(createWorkspace).toHaveBeenLastCalledWith('srv-1', 'Acme');
     // It does not onboard people, so there are no team questions.
@@ -504,6 +528,29 @@ describe('a self-hosted server that does not onboard people', () => {
     expect(el.textContent).toContain('Meet switch-buddy');
     expect(acceptLicense).not.toHaveBeenCalled();
     expect(answerTeamSurvey).not.toHaveBeenCalled();
+  });
+
+  it('offers no Finish later on getting started outside a test server, as the dashboard does', async () => {
+    const el = await renderSignedIn();
+    const labels = () => [...el.querySelectorAll('button')].map((b) => b.textContent ?? '');
+    expect(labels()).toContain('Finish later');
+    await createOrganization(el, 'Acme');
+    expect(el.textContent).toContain('Meet switch-buddy');
+    expect(labels()).not.toContain('Finish later');
+  });
+
+  it('offers Finish later on getting started on a test server', async () => {
+    authConfig.testServer = true;
+    try {
+      const el = await renderSignedIn();
+      await createOrganization(el, 'Acme');
+      expect(el.textContent).toContain('Meet switch-buddy');
+      expect([...el.querySelectorAll('button')].map((b) => b.textContent)).toContain(
+        'Finish later'
+      );
+    } finally {
+      authConfig.testServer = false;
+    }
   });
 });
 
@@ -611,5 +658,105 @@ describe('arriving part-way', () => {
 
     expect(el.textContent).toContain('Meet switch-buddy');
     expect(createWorkspace).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * Every piece of text put on the page from now on, whether or not it is still
+ * there: a page drawn for a moment and replaced before anyone could read it
+ * is still caught.
+ */
+function watchPainted(): { painted: () => string; stop: () => void } {
+  const texts: string[] = [];
+  const keep = (records: MutationRecord[]) => {
+    for (const record of records)
+      for (const node of record.addedNodes) texts.push(node.textContent ?? '');
+  };
+  const observer = new MutationObserver(keep);
+  observer.observe(document.body, { childList: true, subtree: true });
+  return {
+    painted: () => {
+      keep(observer.takeRecords());
+      return texts.join('\n');
+    },
+    stop: () => observer.disconnect(),
+  };
+}
+
+const PICKER_TEXT = [
+  'Choose your workspace',
+  'Choose your organization',
+  'Checking which workspaces you’re in',
+];
+
+describe('between the license and the organization', () => {
+  beforeEach(() => serverKind({ onboarding: true }));
+
+  it('keeps the license up while the workspaces are asked, and never draws the picker', async () => {
+    // The first ask is held; any after it (the picker reading again) answers at once.
+    let answerWorkspaces!: () => void;
+    resolveWorkspaces.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          answerWorkspaces = () => resolve(server.workspaces);
+        })
+    );
+    const el = await renderSignedIn();
+    const watch = watchPainted();
+
+    await acceptTheLicense(el);
+    // Accepted, and the workspaces still being asked: the license stays.
+    expect(acceptLicense).toHaveBeenCalledOnce();
+    expect(el.textContent).toContain('TERMS AND CONDITIONS FOR USE');
+    expect(onboardingState).toHaveBeenCalledOnce();
+
+    await act(async () => answerWorkspaces());
+    await settle();
+
+    expect(onboardingStore.page).toBe('createWorkspace');
+    expect(el.textContent).toContain('Thanks! Now let’s set up your organization.');
+    const painted = watch.painted();
+    watch.stop();
+    for (const text of PICKER_TEXT) expect(painted).not.toContain(text);
+  });
+});
+
+describe('a first run picked up at the picker', () => {
+  beforeEach(() => serverKind({ onboarding: true, acceptedVersion: 'v2' }));
+
+  it('goes on to the organization without drawing the picker first', async () => {
+    const watch = watchPainted();
+
+    const el = await renderResumedAt('pickWorkspace');
+
+    expect(onboardingStore.page).toBe('createWorkspace');
+    expect(el.querySelector('#org-name')).not.toBeNull();
+    const painted = watch.painted();
+    watch.stop();
+    for (const text of PICKER_TEXT) expect(painted).not.toContain(text);
+  });
+
+  it('goes into the one workspace there is without drawing the picker first', async () => {
+    server.workspaces = [workspace('ws-1', 'Acme')];
+    server.createdOrganization = true;
+    server.surveyAnswered = true;
+    const watch = watchPainted();
+
+    const el = await renderResumedAt('pickWorkspace');
+
+    expect(setActiveWorkspace).toHaveBeenCalledWith('ws-1');
+    expect(el.textContent).toContain('Meet switch-buddy');
+    const painted = watch.painted();
+    watch.stop();
+    for (const text of PICKER_TEXT) expect(painted).not.toContain(text);
+  });
+
+  it('still shows the choice when there is one to make', async () => {
+    server.workspaces = [workspace('ws-1', 'Acme'), workspace('ws-2', 'Skunkworks')];
+
+    const el = await renderResumedAt('pickWorkspace');
+
+    expect(el.textContent).toContain('Choose your workspace');
+    expect(el.textContent).toContain('Skunkworks');
   });
 });

@@ -12,7 +12,7 @@ from __future__ import annotations
 import json
 import secrets
 import time
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import httpx
@@ -25,13 +25,17 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from switch_core.db.audit import OrganizationAuditAction
 from switch_core.db.models import (
     IdentitySession,
+    Invitation,
     OidcIdentity,
     Organization,
     OrganizationAuditEvent,
     OrganizationMember,
+    TenantMember,
     User,
 )
+from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.identity_session_store import IdentitySessionStore
+from switch_core.db.stores.invitation_store import InvitationStore
 from switch_core.gateway import dependencies as gw_deps
 from switch_core.gateway import organizations
 from switch_core.gateway.admin_tokens import (
@@ -78,7 +82,8 @@ def _access_token(organization_id: str | None, expires_in: int = 300) -> str:
 
 class _WorkOS:
     """WorkOS, listing `members` (WorkOS user -> (membership id, role)) to
-    the API key, renewing refresh tokens (`refresh_refuses` answers a renewal
+    the API key, one person's or everyone's, and deleting a membership with
+    it (recorded in `deleted`), renewing refresh tokens (`refresh_refuses` answers a renewal
     with (status, code) instead), listing `active` sessions, and the members
     service, recording each change with the token it came with, or answering
     it with `refuses_with` and `refusal`. It stores a rename as
@@ -95,25 +100,41 @@ class _WorkOS:
         self.stores_name_as: str | None = None
         self.changes: list[tuple[str, str, str]] = []
         self.renames: list[str] = []
+        self.deleted: list[str] = []
 
     def api(self, request: httpx.Request) -> httpx.Response:
-        assert request.url.path == "/user_management/organization_memberships"
-        subject = request.url.params["user_id"]
-        listed = self.members.get(subject)
+        memberships = "/user_management/organization_memberships"
+        if request.method == "DELETE":
+            membership_id = request.url.path.removeprefix(f"{memberships}/")
+            self.deleted.append(membership_id)
+            self.members = {
+                subject: listed
+                for subject, listed in self.members.items()
+                if listed[0] != membership_id
+            }
+            return httpx.Response(202)
+        assert request.url.path == memberships
+        subject = request.url.params.get("user_id")
+        listed = (
+            self.members
+            if subject is None
+            else {subject: self.members[subject]}
+            if subject in self.members
+            else {}
+        )
         return httpx.Response(
             200,
             json={
-                "data": []
-                if listed is None
-                else [
+                "data": [
                     {
-                        "id": listed[0],
-                        "user_id": subject,
+                        "id": membership_id,
+                        "user_id": user_id,
                         "organization_id": request.url.params.get(
                             "organization_id", WORKOS_ORGANIZATION
                         ),
-                        "role": {"slug": listed[1]},
+                        "role": {"slug": role},
                     }
+                    for user_id, (membership_id, role) in listed.items()
                 ],
                 "list_metadata": {"after": None},
             },
@@ -476,9 +497,7 @@ class TestChangingMembers:
             refused = await client.delete(f"/organizations/current/members/{bob}")
 
         assert refused.status_code == 409
-        assert refused.json()["detail"] == (
-            "Unable to remove user with active workspace agents"
-        )
+        assert refused.json()["detail"]["error"] == "owns_agents"
         assert workos.refreshes == []
 
     async def test_a_token_not_accepted_after_access_was_ended_says_so(
@@ -507,11 +526,73 @@ class TestChangingMembers:
         assert await _role(session_factory, organization_id, cy) == "org_admin"
 
 
-class TestNoSelfRemoval:
-    """Switch Trust refuses self-removal. In a linked organization an Org
-    Admin is not offered it, and Switch refuses it without asking."""
+class TestDemotingAnOrgAdminWhoAdministersTheWorkspace:
+    async def test_their_organization_invite_links_are_revoked(
+        self, session_factory
+    ) -> None:
+        """A link adds people to the organization, so it ends with its
+        maker's `org_admin` role, though they stay the workspace's admin and
+        keep what they made as one."""
+        ada, bob = _name("ada"), _name("bob")
+        tenant_id, organization_id = await _linked(
+            session_factory, {ada: ("admin", "org_admin"), bob: ("admin", "org_admin")}
+        )
+        async with tenant_session(session_factory, tenant_id) as session:
+            store = InvitationStore()
+            link, _ = await store.create(
+                session,
+                role="member",
+                email=None,
+                expires_at=datetime.now(UTC) + timedelta(days=7),
+                uses_remaining=10,
+                created_by=bob,
+                organization_link=True,
+            )
+            own, _ = await store.create(
+                session,
+                role="member",
+                email=None,
+                expires_at=datetime.now(UTC) + timedelta(days=7),
+                uses_remaining=10,
+                created_by=bob,
+            )
+            await session.commit()
+        isid = await _signed_in_through_workos(session_factory, ada)
+        workos = _WorkOS({f"user_{bob}": ("om_bob", "org_admin")})
 
-    async def test_an_org_admin_removing_themselves_is_refused_and_nothing_is_asked(
+        async with _client_on(
+            _with(session_factory, workos), ada, tenant_id, isid
+        ) as client:
+            demoted = await client.patch(
+                f"/organizations/current/members/{bob}", json={"role": "member"}
+            )
+
+        assert demoted.status_code == 200, demoted.text
+        async with tenant_session(session_factory, tenant_id) as session:
+            revoked = await session.get(Invitation, link.id)
+            kept = await session.get(Invitation, own.id)
+            membership = await session.get(TenantMember, (tenant_id, bob))
+        assert revoked is not None and revoked.revoked_at is not None
+        assert kept is not None and kept.revoked_at is None
+        assert membership is not None and membership.role == "admin"
+        async with session_factory() as session:
+            actions = (
+                await session.scalars(
+                    select(OrganizationAuditEvent.action).where(
+                        OrganizationAuditEvent.organization_id == organization_id
+                    )
+                )
+            ).all()
+        assert "organization.invite_link_revoked" in actions
+
+
+class TestRemovingThemselves:
+    """Switch Trust refuses a person removing themselves. An Org Admin of a
+    linked organization removing themselves from its Users page leaves it
+    instead: their WorkOS membership is deleted with the server's own key,
+    and the members service is never asked."""
+
+    async def test_an_org_admin_leaves_with_the_api_key_and_the_service_unasked(
         self, session_factory
     ) -> None:
         ada, cy = _name("ada"), _name("cy")
@@ -519,25 +600,76 @@ class TestNoSelfRemoval:
             session_factory, {ada: ("member", "org_admin"), cy: ("member", "org_admin")}
         )
         isid = await _signed_in_through_workos(session_factory, ada)
+        workos = _WorkOS(
+            {
+                f"user_{ada}": ("om_ada", "org_admin"),
+                f"user_{cy}": ("om_cy", "org_admin"),
+            }
+        )
+
+        async with _client_on(
+            _with(session_factory, workos), ada, tenant_id, isid
+        ) as client:
+            listed = await client.get("/organizations/current/members")
+            removed = await client.delete(f"/organizations/current/members/{ada}")
+
+        assert listed.status_code == 200, listed.text
+        rows = {row["user_id"]: row for row in listed.json()}
+        assert (rows[ada]["can_remove"], rows[ada]["remove_blocked_reason"]) == (
+            True,
+            None,
+        )
+        assert removed.status_code == 200, removed.text
+        assert removed.json() == {"ok": True, "warning": None, "deleted": None}
+        assert workos.deleted == ["om_ada"]
+        assert workos.changes == []
+        assert workos.refreshes == []
+        assert await _role(session_factory, organization_id, ada) is None
+        assert await _role(session_factory, organization_id, cy) == "org_admin"
+        async with session_factory() as session:
+            [event] = (
+                await session.scalars(
+                    select(OrganizationAuditEvent).where(
+                        OrganizationAuditEvent.organization_id == organization_id,
+                        OrganizationAuditEvent.action
+                        == OrganizationAuditAction.MEMBER_LEFT,
+                    )
+                )
+            ).all()
+        assert (event.actor_user_id, event.target_id) == (ada, ada)
+        # The session moves off the workspace they left, to none.
+        token = removed.cookies.get("switch_auth")
+        assert token is not None
+        assert (
+            jwt.decode(token, options={"verify_signature": False}).get("tenant_id")
+            is None
+        )
+
+    async def test_the_last_org_admin_is_offered_no_removal_and_refused(
+        self, session_factory
+    ) -> None:
+        ada, bob = _name("ada"), _name("bob")
+        tenant_id, organization_id = await _linked(
+            session_factory, {ada: ("member", "org_admin"), bob: ("member", "member")}
+        )
+        isid = await _signed_in_through_workos(session_factory, ada)
         workos = _WorkOS({f"user_{ada}": ("om_ada", "org_admin")})
 
         async with _client_on(
             _with(session_factory, workos), ada, tenant_id, isid
         ) as client:
-            removed = await client.delete(f"/organizations/current/members/{ada}")
             listed = await client.get("/organizations/current/members")
+            removed = await client.delete(f"/organizations/current/members/{ada}")
 
-        assert removed.status_code == 409, removed.text
-        assert removed.json()["detail"] == organizations.SELF_REMOVAL_REFUSAL
-        assert workos.changes == []
-        assert await _role(session_factory, organization_id, ada) == "org_admin"
-        assert listed.status_code == 200, listed.text
         rows = {row["user_id"]: row for row in listed.json()}
         assert (rows[ada]["can_remove"], rows[ada]["remove_blocked_reason"]) == (
             False,
-            None,
+            organizations.LAST_ORGANIZATION_ADMIN_REFUSAL,
         )
-        assert rows[cy]["can_remove"] is True
+        assert removed.status_code == 409, removed.text
+        assert removed.json()["detail"] == organizations.LAST_ORGANIZATION_ADMIN_LEAVING
+        assert workos.deleted == []
+        assert await _role(session_factory, organization_id, ada) == "org_admin"
 
     async def test_another_org_admin_still_removes_them(self, session_factory) -> None:
         ada, cy = _name("ada"), _name("cy")
@@ -554,6 +686,7 @@ class TestNoSelfRemoval:
 
         assert removed.status_code == 200, removed.text
         assert [(m, om) for m, om, _ in workos.changes] == [("DELETE", "om_ada")]
+        assert workos.deleted == []
         assert await _role(session_factory, organization_id, ada) is None
 
 

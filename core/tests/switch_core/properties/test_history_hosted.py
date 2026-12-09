@@ -376,10 +376,9 @@ def _stopped_mid_turn(h: Any) -> None:
 
 
 def _high_stopped_mid_turn(h: Any) -> None:
-    deadline = DEADLINE - timedelta(hours=1)
     h.update_stops.append(
         history_hosted.UpdateStop(
-            "m-bob", DEADLINE + timedelta(minutes=7), "high", deadline
+            "m-bob", DEADLINE + timedelta(minutes=7), "high", DEADLINE
         )
     )
 

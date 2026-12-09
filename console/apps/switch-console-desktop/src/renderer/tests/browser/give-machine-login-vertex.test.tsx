@@ -91,6 +91,7 @@ async function render(): Promise<HTMLElement> {
           machine={MACHINE}
           provider="claude"
           onClose={() => {}}
+          ready={async () => {}}
         />
       </QueryClientProvider>
     )

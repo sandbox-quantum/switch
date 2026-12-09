@@ -960,13 +960,17 @@ nothing on an AuthKit sign-in's button: shown as the dashboard's own default. */
 - name: SERVICE_ACCESS_PROFILES
   value: {{ toJson . | quote }}
 {{- end }}
+{{- with .Values.switchCore.serviceAppsInReview }}
+- name: SERVICE_APPS_IN_REVIEW
+  value: {{ toJson . | quote }}
+{{- end }}
 {{- with .Values.switchCore.serviceSignInRedirect }}
 - name: SERVICE_SIGN_IN_REDIRECT
   value: {{ toJson . | quote }}
 {{- end }}
-{{- if .Values.switchCore.allowNonExpiringKeys }}
+{{- with .Values.switchCore.allowNonExpiringKeys }}
 - name: ALLOW_NON_EXPIRING_KEYS
-  value: "true"
+  value: {{ if kindIs "slice" . }}{{ join "," . | quote }}{{ else }}"true"{{ end }}
 {{- end }}
 - name: FOLLOW_THE_CONVERSATION_WINDOW_SECONDS
   value: {{ .Values.switchCore.followTheConversation.windowSeconds | quote }}
@@ -1092,6 +1096,10 @@ nothing on an AuthKit sign-in's button: shown as the dashboard's own default. */
 {{- end }}
 - name: TELEMETRY_INTERNAL
   value: {{ .Values.switchCore.telemetry.internal | quote }}
+{{- with .Values.switchCore.telemetry.excludedWorkspaces }}
+- name: TELEMETRY_EXCLUDED_WORKSPACES
+  value: {{ . | toJson | quote }}
+{{- end }}
 {{- end }}
 - name: THIRD_PARTY_AVATARS_ENABLED
   value: {{ .Values.switchCore.thirdPartyAvatars.enabled | quote }}

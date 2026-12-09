@@ -6,6 +6,7 @@
 import type { BrowserSignInState } from "@switch-console/chat-ui/contracts/machine-logins";
 import type { CloudMachine as CloudMachineContract } from "@switch-console/chat-ui/contracts/switch-servers";
 import { browserSignInState } from "@switch-console/chat-ui/model/browser-sign-in";
+import type { MachineAtRest } from "@switch-console/chat-ui/model/cloud-machine-state";
 import { gatewayFetch } from "./gatewayFetch";
 
 const BASE = "/gateway/management";
@@ -397,6 +398,22 @@ export async function operationOutcome(
   };
 }
 
+/** The providers Switch holds a login for on the device: which ones only, never what the logins hold. */
+export async function fetchGivenLogins(controllerId: string): Promise<string[]> {
+  const listed = await request<{ provider: string }[]>(
+    `/controllers/${encodeURIComponent(controllerId)}/provider-logins`,
+  );
+  return listed.map((login) => login.provider);
+}
+
+/** Takes back the login Switch gave the device for `provider`; the device then checks the provider again. */
+export async function removeGivenLogin(controllerId: string, provider: string): Promise<void> {
+  await request<{ ok: boolean }>(
+    `/controllers/${encodeURIComponent(controllerId)}/provider-logins/${encodeURIComponent(provider)}`,
+    { method: "DELETE" },
+  );
+}
+
 /** Starts signing `provider` in on the device through a browser; answers the operation it runs as. */
 export async function startBrowserSignIn(controllerId: string, provider: string): Promise<string> {
   const answer = await request<{ operation: Operation }>(
@@ -465,6 +482,10 @@ export interface WorkspaceDevice {
   can_edit: boolean;
   can_recheck: boolean;
   can_remove: boolean;
+  /** For a Switch Cloud device, what of its machine says whether it rests
+   *  (`cloudMachineRest`), whoever's it is. Null for any other device, and
+   *  for a cloud device on no machine serving the workspace. */
+  cloud_rest: MachineAtRest | null;
 }
 
 /** A managed agent in the workspace's list, as the caller may see it. */

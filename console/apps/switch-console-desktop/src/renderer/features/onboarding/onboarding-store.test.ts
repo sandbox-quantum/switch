@@ -339,3 +339,62 @@ describe('a workspace created but not entered', () => {
     expect(onboardingStore.createdWorkspace).toBeNull();
   });
 });
+
+describe('the account a first run is on, deleted', () => {
+  it('forgets the first run on that server, and the launch that would pick it up', () => {
+    onboardingStore.reset();
+    onboardingStore.connected(SERVER, 'external', true);
+    expect(localStorage.getItem('onboarding.resume')).not.toBeNull();
+
+    onboardingStore.forgetServer('srv-1');
+
+    expect(onboardingStore.serverId).toBeNull();
+    expect(onboardingStore.page).toBe('welcome');
+    expect(onboardingStore.resumePoint).toBeNull();
+    expect(localStorage.getItem('onboarding.resume')).toBeNull();
+  });
+
+  it('leaves a first run on another server alone', () => {
+    onboardingStore.reset();
+    onboardingStore.connected(SERVER, 'external', false);
+
+    onboardingStore.forgetServer('srv-2');
+
+    expect(onboardingStore.serverId).toBe('srv-1');
+    expect(onboardingStore.page).toBe('signIn');
+  });
+});
+
+describe("Switch Cloud's onboarding, opened from the app", () => {
+  it('starts at signing in, in progress, and offers no page behind it but the app', () => {
+    onboardingStore.startCloudFromApp(SERVER, false, 'ws-1');
+
+    expect(onboardingStore.page).toBe('signIn');
+    expect(onboardingStore.via).toBe('cloud');
+    expect(onboardingStore.inProgress).toBe(true);
+    expect(onboardingStore.fromApp).toEqual({ workspaceId: 'ws-1' });
+    expect(onboardingStore.previousPage).toBeNull();
+
+    onboardingStore.goTo('pickWorkspace');
+    expect(onboardingStore.previousPage).toBe('signIn');
+    onboardingStore.reset();
+    expect(onboardingStore.fromApp).toBeNull();
+  });
+
+  it('starts at the workspace when this Console is signed in to the Cloud already', () => {
+    onboardingStore.startCloudFromApp(SERVER, true, null);
+
+    expect(onboardingStore.page).toBe('pickWorkspace');
+    expect(onboardingStore.previousPage).toBeNull();
+    onboardingStore.reset();
+  });
+
+  it('is not picked up at the next launch: the switcher offers it again', () => {
+    localStorage.removeItem(RESUME_KEY);
+    onboardingStore.startCloudFromApp(SERVER, false, 'ws-1');
+    onboardingStore.goTo('pickWorkspace');
+
+    expect(localStorage.getItem(RESUME_KEY)).toBeNull();
+    onboardingStore.reset();
+  });
+});

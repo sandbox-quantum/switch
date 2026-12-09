@@ -84,6 +84,9 @@ describe.skipIf(process.platform === 'win32')('separate users', () => {
     expect(unit).toContain(
       'LoadCredential=relay:/home/builder/.local/state/switch/agent-controller/units/%i/relay.json'
     );
+    expect(unit).toContain(
+      'LoadCredential=environment.json:/home/builder/.local/state/switch/agent-controller/units/%i/environment.json'
+    );
     expect(unit).toContain('TemporaryFileSystem=/var/lib/switch-agents/1001:ro');
     // Every agent sees its own directory at the same path, whichever user it runs as.
     expect(unit).toContain(
@@ -99,6 +102,9 @@ describe.skipIf(process.platform === 'win32')('separate users', () => {
     expect(unit).toContain(
       `ExecStartPre=+/bin/sh -c 'dir=/var/lib/switch-agents/1001/agent; [ -d "$$dir" ] || dir=/var/lib/switch-agents/1001/%i; exec /usr/bin/find "$$dir" -xdev -mindepth 1 -group switch-agents-1001 ! -user sa1001-%i ! -user 1001 -exec /usr/bin/chown --no-dereference sa1001-%i {} +'`
     );
+    // A unit with a root ExecStartPre=+ must never load an EnvironmentFile
+    // the controller's unprivileged user can write.
+    expect(unit.some((line) => line.startsWith('EnvironmentFile='))).toBe(false);
   });
 
   it('limits what one agent may take of the machine, and which system calls it may make', () => {

@@ -61,6 +61,7 @@ from tests.switch_core.accounts.test_account_deletion import (
     _agent,
     _deletion,
     _SignInFlows,
+    outside_switch,
 )
 from tests.switch_core.accounts.test_organization_purge import (
     _Installer,
@@ -85,6 +86,7 @@ def _app(
     app.include_router(router)
     app.state.sign_in_flows = _SignInFlows()
     app.state.organization_purge = purge
+    app.state.outside_switch = outside_switch(session_factory)
     overrides = app.dependency_overrides
     overrides[gw_deps.get_system_session] = _session_dep
     overrides[gw_deps.get_session_factory] = lambda: session_factory
@@ -773,6 +775,7 @@ async def test_starting_over_asks_about_the_team_and_the_license_again_and_allow
         user.team_survey_answered_at = datetime.now(UTC)
         user.license_accepted_version = "v1"
         user.license_accepted_at = datetime.now(UTC)
+        user.free_beta_seen_at = datetime.now(UTC)
         user.organizations_created = 1
         await session.commit()
 
@@ -792,6 +795,7 @@ async def test_starting_over_asks_about_the_team_and_the_license_again_and_allow
         assert user.team_survey_answered_at is None
         assert user.license_accepted_version is None
         assert user.license_accepted_at is None
+        assert user.free_beta_seen_at is None
         assert user.organizations_created == 0
 
 

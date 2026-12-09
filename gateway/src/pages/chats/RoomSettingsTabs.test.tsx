@@ -204,7 +204,7 @@ describe("the room's Configuration tab", () => {
     expect(name.disabled).toBe(true);
     expect(
       screen.getByText(
-        "Only Owner Person, a room admin or a workspace admin can change this room’s settings.",
+        "Only Owner Person or a room admin can change this room’s settings.",
       ),
     ).toBeTruthy();
     expect(screen.getByRole("button", { name: "Save" }).parentElement?.className).toContain(
@@ -255,7 +255,7 @@ describe("the room's Configuration tab", () => {
     fireEvent.click(screen.getByRole("button", { name: "Delete room" }));
 
     await waitFor(() =>
-      expect(screen.getByTestId("location").textContent).toBe("/chats?tab=rooms"),
+      expect(screen.getByTestId("location").textContent).toBe("/rooms"),
     );
     const deleted = vi.mocked(fetch).mock.calls.find(([, init]) => init?.method === "DELETE");
     expect(String(deleted?.[0])).toBe("/gateway/rooms/r1?retire_channel=false");

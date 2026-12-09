@@ -213,7 +213,7 @@ properties:
     statement: >
       A box's image changes only while the box is scaled to zero, and Core
       stops a box for an update without cutting into a turn, unless the
-      update is critical and its deadline has passed.
+      update's deadline and cut-in grace have passed.
     kind: safety
     formality: semi-formal
     levels: [code, system]

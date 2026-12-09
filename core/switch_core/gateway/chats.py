@@ -156,6 +156,10 @@ class CreateChatRequest(CamelModel):
     # Only finishes the create this request id already started: 404 when it
     # started none; older clients send none.
     resume_only: bool = False
+    # The caller's direct chat with the agent where it posts a link to the
+    # bridged chat once made (switch-buddy's Welcome chat); older clients
+    # send none.
+    announce_room_id: str | None = None
     # The room's own settings, as a room made on a messaging app takes them;
     # older clients send none. The visibilities go together.
     description: str | None = None
@@ -315,16 +319,11 @@ async def _summaries(
     """The rooms' summaries, read in a fixed number of queries."""
     if not rooms:
         return []
-    administers = await service.administers(session, tenant_id, user)
     return await chat_summaries(
         session,
         rooms,
         viewer_id=user.id,
-        can_manage={
-            room.id: administers
-            or (room.owner_id is not None and room.owner_id == user.id)
-            for room in rooms
-        },
+        can_manage={room.id: service.can_manage(user, room) for room in rooms},
     )
 
 
@@ -407,6 +406,7 @@ async def create_chat(
         kind=req.kind,
         bridge_id=req.bridge_id,
         resume_only=req.resume_only,
+        announce_room_id=req.announce_room_id,
         description=req.description,
         instructions=req.instructions,
         group_id=req.group_id,

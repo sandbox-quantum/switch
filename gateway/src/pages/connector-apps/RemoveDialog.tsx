@@ -8,6 +8,7 @@ import {
   DialogContent,
   DialogContentText,
   DialogTitle,
+  Link,
   Typography,
 } from "@mui/material";
 import { useState } from "react";
@@ -46,7 +47,7 @@ export default function RemoveDialog({
 
   return (
     <Dialog open={open} onClose={busy ? undefined : onClose}>
-      <DialogTitle>Remove {app.name}&apos;s app?</DialogTitle>
+      <DialogTitle>Remove the {app.name} app?</DialogTitle>
       <DialogContent>
         <DialogContentText>{impact.lead}</DialogContentText>
         <Typography variant="overline" component="p" color="text.secondary" sx={{ mt: 2 }}>
@@ -59,6 +60,15 @@ export default function RemoveDialog({
             </Typography>
           ))}
         </Box>
+        {impact.onGitHub && (
+          <Alert severity="info" sx={{ mt: 2 }}>
+            The App stays on GitHub, still installed where it was, and its name stays taken. To delete it, open{" "}
+            <Link href={impact.onGitHub} target="_blank" rel="noopener noreferrer">
+              the App on GitHub
+            </Link>
+            , then its settings, Advanced, Delete GitHub App.
+          </Alert>
+        )}
         {error && (
           <Alert severity="error" sx={{ mt: 2 }}>
             {error}

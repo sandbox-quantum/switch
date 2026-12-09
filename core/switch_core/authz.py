@@ -18,6 +18,13 @@ Model:
     belongs to (`organization_members.role`), which administers every
     workspace in it. `administers_tenant` below computes it; a
     caller with a database session should use that rather than re-deriving it.
+    It is for administrative actions only (members, settings, room groups,
+    keys for adding agents, suspensions, devices): it never lets anyone see
+    or change what someone else owns.
+  - `Principal.is_operator` is the deployment operator's own bit
+    (`User.role == "admin"`): the one standing that reaches what other people
+    own, so the person running the server can support it. An operator is an
+    admin of every tenant too.
   - Owned entities carry a nullable owner plus independent `read_visibility`
     and `write_visibility` ("public" | "private").
 
@@ -32,7 +39,7 @@ any call site.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import KW_ONLY, dataclass
 from typing import Literal, Protocol, runtime_checkable
 
 Action = Literal["read", "write", "delete"]
@@ -48,10 +55,14 @@ class Principal:
     nothing and is limited to public access.
 
     `is_admin` is tenant-scoped, not global — see `administers_tenant`.
+    `is_operator` is the deployment operator's global bit
+    (`users.role == "admin"`); an operator is also an admin of every tenant.
     """
 
     id: str | None
+    _: KW_ONLY
     is_admin: bool
+    is_operator: bool
 
 
 # `tenant_members.role` is a checked string, not an enum type (`db/models.py`).
@@ -121,11 +132,14 @@ class Authorizable(Protocol):
 def can(principal: Principal, action: Action, resource: Authorizable) -> bool:
     """Return whether `principal` may perform `action` on `resource`.
 
-    read   = owner OR admin OR read_visibility  == "public"
-    write  = owner OR admin OR write_visibility == "public"
-    delete = owner OR admin
+    read   = owner OR operator OR read_visibility  == "public"
+    write  = owner OR operator OR write_visibility == "public"
+    delete = owner OR operator
+
+    Administering the workspace adds nothing: an admin reads and changes
+    someone else's resource as any member does.
     """
-    if principal.is_admin:
+    if principal.is_operator:
         return True
     # Owner. The None-guard is load-bearing: a null-owner resource must not be
     # treated as "owned" by a principal whose id is also None.
@@ -135,7 +149,7 @@ def can(principal: Principal, action: Action, resource: Authorizable) -> bool:
         return resource.read_visibility == "public"
     if action == "write":
         return resource.write_visibility == "public"
-    return False  # delete — owner/admin only, never via visibility
+    return False  # delete — owner/operator only, never via visibility
 
 
 def require(principal: Principal, action: Action, resource: Authorizable) -> None:
@@ -175,20 +189,29 @@ def can_read_in_package(
 
 
 def can_manage(principal: Principal, owner_id: str | None) -> bool:
-    """Owner-or-admin check for entities that have no visibility model.
+    """Owner-or-operator check for entities that have no visibility model.
 
     Some owned entities (e.g. Agents) are listable by everyone but have no
-    public read/write dimension — only the owner or an admin may modify or
-    delete them. This is equivalent to write/delete on an always-private
-    resource.
+    public read/write dimension — only the owner or the operator may modify
+    them. This is equivalent to write/delete on an always-private resource.
     """
-    return principal.is_admin or owns(principal, owner_id)
+    return principal.is_operator or owns(principal, owner_id)
 
 
 def require_manage(principal: Principal, owner_id: str | None) -> None:
-    """Raise ``PermissionError`` unless `principal` owns the entity or is admin."""
+    """Raise ``PermissionError`` unless `principal` owns the entity or is the
+    operator."""
     if not can_manage(principal, owner_id):
         raise PermissionError("Not authorized to manage this resource")
+
+
+def can_oversee(principal: Principal, owner_id: str | None) -> bool:
+    """Whether `principal` may see or take away someone's device or agent:
+    its owner, or an admin of the workspace, who answers for what it costs
+    and for stopping it when it misbehaves. Seeing a device, removing a
+    device, a managed agent or an agent, and nothing that changes how one
+    works or what it says."""
+    return principal.is_admin or owns(principal, owner_id)
 
 
 def require_visibility_change(
@@ -199,7 +222,7 @@ def require_visibility_change(
     label: str,
 ) -> None:
     """Raise ``PermissionError`` if this changes who may see or edit
-    `resource` and `principal` is neither its owner nor an admin.
+    `resource` and `principal` is neither its owner nor the operator.
 
     Write access is not enough, the same as for a room: with write visibility
     public, anyone could otherwise make the resource private and lock everyone
@@ -214,30 +237,29 @@ def require_visibility_change(
     )
     if changes and not can_manage(principal, resource.owner_id):
         raise PermissionError(
-            f"Only the {label}'s owner or a workspace admin can change who may "
-            "see or edit it."
+            f"Only the {label}'s owner can change who may see or edit it."
         )
 
 
 def can_unlink_from_room(principal: Principal, *, takes_part: bool) -> bool:
     """Whether `principal` may unlink a reference, document or package from a
-    room: those taking part in it and tenant admins. `takes_part` is the room
+    room: those taking part in it and the operator. `takes_part` is the room
     store's `involves`, which needs the database, so the caller works it out.
     Write access is not enough: on a publicly writable room it is everyone's.
     Linking still takes write access to the room. Note that whoever may write
     to a room may also add their own agent to it, and so take part in it.
     """
-    return principal.is_admin or takes_part
+    return principal.is_operator or takes_part
 
 
 def can_delete_room_document(
     principal: Principal, *, room_owner_id: str | None, document_owner_id: str | None
 ) -> bool:
     """Whether `principal` may delete a room-scoped document: its creator, the
-    room's owner, or a tenant admin. An agent's document is recorded under the
+    room's owner, or the operator. An agent's document is recorded under the
     agent's owner, so that person counts as its creator.
     """
-    if principal.is_admin:
+    if principal.is_operator:
         return True
     return principal.id is not None and principal.id in (
         room_owner_id,

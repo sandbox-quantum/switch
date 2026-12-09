@@ -113,8 +113,28 @@ class _WorkOS:
         self.status = 200
         self.body: dict[str, object] | None = None
         self.exchanged: list[dict[str, object]] = []
+        # The organization the sign-in is for, as WorkOS answers it.
+        self.organization_id: str | None = None
+        # Each invitation token WorkOS knows, and the organization it is to.
+        self.invitations: dict[str, str | None] = {}
+        self.invitation_status = 200
 
     def handler(self, request: httpx.Request) -> httpx.Response:
+        invitation = request.url.path.removeprefix(
+            "/user_management/invitations/by_token/"
+        )
+        if invitation != request.url.path:
+            if self.invitation_status != 200:
+                return httpx.Response(self.invitation_status, json={})
+            if invitation not in self.invitations:
+                return httpx.Response(404, json={"message": "Invitation not found"})
+            return httpx.Response(
+                200,
+                json={
+                    "id": "invitation_ONE",
+                    "organization_id": self.invitations[invitation],
+                },
+            )
         assert request.url.path == "/user_management/authenticate"
         body = json.loads(request.content)
         self.exchanged.append(body)
@@ -122,7 +142,7 @@ class _WorkOS:
             return httpx.Response(self.status, json=self.body or {})
         answer: dict[str, object] = {
             "user": self.user,
-            "organization_id": None,
+            "organization_id": self.organization_id,
             "access_token": _access_token(self.session_id),
             "refresh_token": "refresh-placeholder",
         }
@@ -233,10 +253,53 @@ class TestStartingASignIn:
         app = _app(session_factory, _WorkOS(), _config())
         async with _client(app) as client:
             authorize = await _start(
-                client, "?invitation_token=Inv1te_Token&login_hint=ada%40example.test"
+                client,
+                "?invitation_token=Inv1te_Token&organization_id=org_INVITED"
+                "&login_hint=ada%40example.test",
             )
         assert authorize["invitation_token"] == "Inv1te_Token"
+        assert authorize["organization_id"] == "org_INVITED"
         assert authorize["login_hint"] == "ada@example.test"
+
+    async def test_an_invitation_alone_is_sent_on_with_its_organization(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        """AuthKit signs the person in to the organization they were invited
+        to, rather than asking which of theirs to continue with."""
+        workos = _WorkOS()
+        workos.invitations["Inv1te_Token"] = "org_INVITED"
+        app = _app(session_factory, workos, _config())
+        async with _client(app) as client:
+            authorize = await _start(client, "?invitation_token=Inv1te_Token")
+        assert authorize["invitation_token"] == "Inv1te_Token"
+        assert authorize["organization_id"] == "org_INVITED"
+
+    async def test_an_invitation_to_no_organization_is_sent_on_as_it_came(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        workos = _WorkOS()
+        workos.invitations["Inv1te_Token"] = None
+        app = _app(session_factory, workos, _config())
+        async with _client(app) as client:
+            authorize = await _start(client, "?invitation_token=Inv1te_Token")
+        assert authorize["invitation_token"] == "Inv1te_Token"
+        assert "organization_id" not in authorize
+
+    async def test_an_invitation_workos_cannot_read_is_sent_on_as_it_came(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """AuthKit still takes the invitation, and asks which organization."""
+        workos = _WorkOS()
+        workos.invitation_status = 500
+        app = _app(session_factory, workos, _config())
+        async with _client(app) as client:
+            authorize = await _start(client, "?invitation_token=Inv1te_Token")
+        assert authorize["invitation_token"] == "Inv1te_Token"
+        assert "organization_id" not in authorize
+        [record] = [r for r in caplog.records if "which organization" in r.message]
+        assert record.levelname == "WARNING"
 
     async def test_a_login_hint_any_address_can_be_is_passed_on(
         self, session_factory: async_sessionmaker[AsyncSession]
@@ -271,6 +334,32 @@ class TestStartingASignIn:
         assert sign_up["screen_hint"] == "sign-up"
         assert sign_in["screen_hint"] == "sign-in"
         assert bad.status_code == 400
+
+    @pytest.mark.parametrize(
+        "provider", ["GoogleOAuth", "GitHubOAuth", "MicrosoftOAuth", "AppleOAuth"]
+    )
+    async def test_an_authkit_provider_goes_straight_to_that_identity_provider(
+        self, session_factory: async_sessionmaker[AsyncSession], provider: str
+    ) -> None:
+        app = _app(session_factory, _WorkOS(), _config())
+        async with _client(app) as client:
+            authorize = await _start(client, f"?authkit_provider={provider}")
+        assert authorize["provider"] == provider
+        assert authorize["redirect_uri"] == CALLBACK
+        assert authorize["code_challenge_method"] == "S256"
+
+    @pytest.mark.parametrize(
+        "provider", ["authkit", "google", "GoogleOAuth ", "OktaSAML", "x" * 200]
+    )
+    async def test_an_authkit_provider_off_the_list_is_refused(
+        self, session_factory: async_sessionmaker[AsyncSession], provider: str
+    ) -> None:
+        app = _app(session_factory, _WorkOS(), _config())
+        async with _client(app) as client:
+            response = await client.get(
+                "/gateway/auth/oidc/login", params={"authkit_provider": provider}
+            )
+        assert response.status_code == 400
 
     async def test_there_are_no_login_options(
         self, session_factory: async_sessionmaker[AsyncSession]
@@ -465,6 +554,23 @@ class TestCompletingASignIn:
         async with _client(app) as client:
             response = await _come_back(client, await _start(client))
         assert _sign_in_error(response) == "unavailable"
+
+    async def test_one_sent_straight_to_an_identity_provider_is_handed_back_too(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        app = _app(session_factory, _WorkOS(), _config())
+        async with _client(app) as client:
+            authorize = await _start(
+                client, f"{_FROM_CONSOLE}&authkit_provider=GitHubOAuth"
+            )
+            handed = _back_at_console(await _come_back(client, authorize))
+            exchanged = await client.post(
+                "/gateway/auth/oidc/exchange",
+                json={"code": handed["code"], "verifier": _CONSOLE_VERIFIER},
+            )
+        assert authorize["provider"] == "GitHubOAuth"
+        assert handed["state"] == _CONSOLE_STATE
+        assert exchanged.status_code == 200
 
     @pytest.mark.parametrize(
         ("error", "code"), [("access_denied", "cancelled"), ("server_error", "refused")]
@@ -737,6 +843,44 @@ class TestBringingInOrganizations:
         assert membership is not None and membership.role == "member"
         claims = decode_jwt(response.cookies["switch_auth"], _config().keyring)
         assert claims["tenant_id"] == workspace.id
+
+    async def test_lands_in_the_organization_the_sign_in_was_for(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        """Invited to a second organization, or picking it on AuthKit's page,
+        the person lands in its workspace, not in the one they were in last
+        nor on the workspace picker, which would ask them to choose again."""
+        first, _, first_tenant = await self._linked(session_factory, workspace=True)
+        second, _, second_tenant = await self._linked(session_factory, workspace=True)
+        directory = _Directory(
+            [
+                DirectoryMembership(first, "member"),
+                DirectoryMembership(second, "member"),
+            ]
+        )
+        workos = _WorkOS()
+        app = _app(session_factory, workos, self._config(), directory)
+        async with _client(app) as client:
+            response = await _come_back(client, await _start(client))
+        user, _ = await _signed_in_as(session_factory, response)
+        async with session_factory() as session:
+            row = await session.get(User, user.id)
+            assert row is not None
+            assert first_tenant is not None
+            await UserStore().record_last_tenant(session, row, first_tenant)
+            await session.commit()
+
+        workos.organization_id = second
+        async with _client(app) as client:
+            response = await _come_back(client, await _start(client))
+        claims = decode_jwt(response.cookies["switch_auth"], _config().keyring)
+        assert claims["tenant_id"] == second_tenant
+
+        workos.organization_id = None
+        async with _client(app) as client:
+            response = await _come_back(client, await _start(client))
+        claims = decode_jwt(response.cookies["switch_auth"], _config().keyring)
+        assert claims["tenant_id"] == first_tenant
 
     async def test_a_member_with_no_workspace_row_gets_one(
         self, session_factory: async_sessionmaker[AsyncSession]

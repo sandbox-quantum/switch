@@ -80,6 +80,7 @@ vi.mock('@main/core/switch-servers/gateway-client', () => ({
   fetchAdvancedConfigSchema: vi.fn(),
   fetchManagedAgents: vi.fn(),
   managementErrorMessage: mocks.managementErrorMessage,
+  managementErrorCode: vi.fn(() => null),
   setManagedAgentDesiredState: vi.fn(),
   updateManagedAgent: vi.fn(),
   fetchManagementControllers: mocks.fetchManagementControllers,

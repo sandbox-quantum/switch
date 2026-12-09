@@ -73,7 +73,10 @@ from switch_core.bridges.collaboration.models import (
     RetireOutcome,
     error_kind_for_status,
 )
-from switch_core.bridges.collaboration.session.renderers import position_action
+from switch_core.bridges.collaboration.session.renderers import (
+    PICKS_ACTION,
+    position_action,
+)
 from switch_core.bridges.collaboration.session.renderers.slack import (
     STREAM_SLOTS,
     SlackMessage,
@@ -83,10 +86,15 @@ from switch_core.bridges.collaboration.session.renderers.slack import (
     render_attention,
     render_request,
     render_turn_with_request,
+    ticked_positions,
     with_mention,
 )
 from switch_core.bridges.collaboration.slack.agent_groups import (
     SlackAgentGroupDirectory,
+)
+from switch_core.bridges.collaboration.slack.app_home import (
+    HOME_VIEW_VERSION,
+    home_view,
 )
 from switch_core.bridges.collaboration.slack.avatar import (
     on_slack_background,
@@ -427,6 +435,9 @@ class SlackConnectionConfig(BridgeConnectionConfig):
 
 # Where Slack serves private files from, commercial and GovSlack.
 _SLACK_FILE_DOMAINS = ("slack.com", "slack-gov.com")
+_SLACK_FILE_HOST_RE = re.compile(
+    r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$"
+)
 
 # A turn whose end never arrives — the agent died, the session was dropped —
 # leaves its stream open with nothing to close it. Far more than this many at
@@ -3381,6 +3392,8 @@ class SlackAdapter(PlatformAdapter):
             )
         return RetireOutcome(outcome="archived")
 
+    dm_channel_is_private_channel: ClassVar[bool] = True
+
     async def create_dm_channel(
         self,
         *,
@@ -4693,6 +4706,8 @@ class SlackAdapter(PlatformAdapter):
             await self._handle_subteam_updated(event.get("subteam") or {})
         elif event_type in ("reaction_added", "reaction_removed"):
             await self._handle_reaction(event, added=event_type == "reaction_added")
+        elif event_type == "app_home_opened":
+            await self._handle_app_home_opened(event)
 
     async def _handle_interactive(self, payload: dict[str, Any]) -> None:
         """Someone operated a Block Kit control on one of our messages.
@@ -4713,6 +4728,9 @@ class SlackAdapter(PlatformAdapter):
         list, and a press this bridge did not put there is somebody else's.
         """
         if payload.get("type") != "block_actions":
+            return
+        if (payload.get("view") or {}).get("type") == "home":
+            # The Home tab holds only link buttons, which Slack opens itself.
             return
         if self._on_interaction is None:
             return
@@ -4758,6 +4776,11 @@ class SlackAdapter(PlatformAdapter):
                         sender_display_name=user.display_name,
                         action_id=action_id,
                         value=value,
+                        picked=ticked_positions(
+                            payload, str(action.get("block_id", ""))
+                        )
+                        if action_id == PICKS_ACTION
+                        else [],
                         message_ref=message_ref,
                         thread_ref=thread_ref,
                         interaction_id=str(
@@ -4919,6 +4942,40 @@ class SlackAdapter(PlatformAdapter):
             custom=False,
             added=added,
         )
+
+    async def _handle_app_home_opened(self, event: dict[str, object]) -> None:
+        """Someone opened the app in Slack. Publish the Home tab for them
+        unless the view they already have is the current one; Slack sends that
+        view with the event, and none until one has been published."""
+        if event.get("tab") != "home":
+            return
+        user_id = str(event.get("user") or "")
+        if not user_id:
+            return
+        shown = event.get("view")
+        if (
+            isinstance(shown, dict)
+            and shown.get("private_metadata") == HOME_VIEW_VERSION
+        ):
+            return
+        if self._web_client is None or not self._bot_user_id:
+            logger.error(
+                "Cannot publish the Slack Home tab for %s: the Slack client is "
+                "not connected",
+                user_id,
+            )
+            return
+        try:
+            await self._web_client.views_publish(
+                user_id=user_id, view=home_view(self._bot_user_id)
+            )
+        except SlackApiError as exc:
+            logger.error(
+                "Could not publish the Slack Home tab for %s in workspace %s: %s",
+                user_id,
+                self._config.workspace_id,
+                _slack_response_field(exc, "error") or exc,
+            )
 
     def _is_own_post(self, message: dict[str, object]) -> bool:
         """Whether the bridge's own bot wrote `message` (loop prevention).
@@ -5422,21 +5479,29 @@ class SlackAdapter(PlatformAdapter):
         and the URL is read out of an event rather than built here.
         """
         url = file.source
-        parts = urlsplit(url)
+        try:
+            parts = urlsplit(url)
+            port = parts.port
+        except ValueError as exc:
+            raise ValueError(f"{url!r} is not a Slack file URL") from exc
         host = (parts.hostname or "").lower().rstrip(".")
         if (
-            parts.scheme != "https"
-            or parts.port not in (None, 443)
+            "\\" in url
+            or any(ch.isspace() or ord(ch) < 0x20 for ch in url)
+            or parts.scheme != "https"
+            or port not in (None, 443)
+            or "@" in parts.netloc
             or parts.username
             or parts.password
+            or not _SLACK_FILE_HOST_RE.fullmatch(host)
             or not any(
-                host == domain.lstrip(".") or host.endswith(f".{domain.lstrip('.')}")
+                host == domain or host.endswith(f".{domain}")
                 for domain in _SLACK_FILE_DOMAINS
             )
         ):
             raise ValueError(f"{url!r} is not a Slack file URL")
         async with (
-            httpx.AsyncClient() as client,
+            httpx.AsyncClient(follow_redirects=False) as client,
             client.stream(
                 "GET",
                 url,

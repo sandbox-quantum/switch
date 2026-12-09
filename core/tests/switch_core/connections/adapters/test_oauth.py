@@ -77,7 +77,10 @@ def _adapter(
     http = vendor.client()
     client = StaticClient(
         OAuthClientCredentials(
-            STATIC_CLIENT_ID, STATIC_CLIENT_SECRET, authentication=None
+            STATIC_CLIENT_ID,
+            STATIC_CLIENT_SECRET,
+            authentication=None,
+            pinned_choices={},
         )
     )
     return OAuthAdapter(_definition(text), client, http), http
@@ -286,7 +289,9 @@ class TestIntrospection:
         adapter = OAuthAdapter(
             _definition(INTROSPECTED),
             StaticClient(
-                OAuthClientCredentials("public-client", None, authentication=None)
+                OAuthClientCredentials(
+                    "public-client", None, authentication=None, pinned_choices={}
+                )
             ),
             http,
         )
@@ -337,7 +342,10 @@ class TestIntrospection:
         http = httpx.AsyncClient(transport=httpx.MockTransport(record))
         client = StaticClient(
             OAuthClientCredentials(
-                STATIC_CLIENT_ID, STATIC_CLIENT_SECRET, authentication=None
+                STATIC_CLIENT_ID,
+                STATIC_CLIENT_SECRET,
+                authentication=None,
+                pinned_choices={},
             )
         )
         adapter = OAuthAdapter(_definition(INTROSPECTED), client, http)
@@ -644,7 +652,9 @@ class TestRefresh:
             "client_secret_basic"
         ]
         client = StaticClient(
-            OAuthClientCredentials(STATIC_CLIENT_ID, unusual, authentication=None)
+            OAuthClientCredentials(
+                STATIC_CLIENT_ID, unusual, authentication=None, pinned_choices={}
+            )
         )
         adapter = OAuthAdapter(_definition(), client, vendor.client())
         secret = await _sign_in(adapter, vendor)
@@ -760,7 +770,10 @@ class TestChoices:
         sites = FakeSites("example.test", "eu.example.test")
         client = StaticClient(
             OAuthClientCredentials(
-                STATIC_CLIENT_ID, STATIC_CLIENT_SECRET, authentication=None
+                STATIC_CLIENT_ID,
+                STATIC_CLIENT_SECRET,
+                authentication=None,
+                pinned_choices={},
             )
         )
         definition = _definition(
@@ -1171,6 +1184,7 @@ class TestThroughTheBroker:
                     tool_mode="deny",
                     tools=[],
                     resources={},
+                    chosen_resources={},
                     account_id="acct-1",
                     created_by=owner.id,
                 )
@@ -1283,7 +1297,10 @@ class TestTheShippedGitLabEntry:
             definition,
             StaticClient(
                 OAuthClientCredentials(
-                    STATIC_CLIENT_ID, STATIC_CLIENT_SECRET, authentication=None
+                    STATIC_CLIENT_ID,
+                    STATIC_CLIENT_SECRET,
+                    authentication=None,
+                    pinned_choices={},
                 )
             ),
             httpx.AsyncClient(transport=httpx.MockTransport(gitlab)),

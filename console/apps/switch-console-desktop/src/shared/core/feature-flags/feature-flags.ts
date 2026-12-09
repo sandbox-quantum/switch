@@ -1,5 +1,3 @@
-import { IS_CANARY, IS_DEV } from '@shared/app-identity';
-
 /**
  * Feature flags Console knows about. Each Switch server sets its own at deploy
  * time and serves them at `GET /gateway/feature-flags`; Console reads every
@@ -80,5 +78,5 @@ export type BuildFeatureFlags = {
 
 export const BUILD_FEATURE_FLAGS: BuildFeatureFlags = {
   onboarding: true,
-  switch_cloud: IS_DEV || IS_CANARY,
+  switch_cloud: true,
 };

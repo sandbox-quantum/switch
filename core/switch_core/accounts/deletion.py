@@ -66,7 +66,7 @@ from switch_core.accounts.workspace_deletion import (
     delete_workspace,
 )
 from switch_core.accounts.workspace_deletion import refusal as workspace_refusal
-from switch_core.authz import ORGANIZATION_ADMIN_ROLE
+from switch_core.authz import ORGANIZATION_ADMIN_ROLE, Principal
 from switch_core.bridges.resource.service import ReferenceTypeInUseError
 from switch_core.connections.broker import ServiceError
 from switch_core.db.audit import (
@@ -826,7 +826,8 @@ class AccountDeletion:
             return None
         return (
             f"You're the only organization admin of {organization.name}, which "
-            "has other users. Make one of them an organization admin first."
+            "has other users. Make one of them an organization admin, or remove "
+            "them from it, first."
         )
 
     async def delete(
@@ -921,9 +922,9 @@ class AccountDeletion:
         write that could leave an organization without an `org_admin` takes
         (`OrganizationStore.lock_admins`), so `refusal` holds against another
         admin stepping down at the same moment. Every check runs before any
-        row goes. Only Switch's rows go: a membership in a directory kept
-        outside Switch (`organization_directory.py`) is the person's beyond
-        Switch, and stays there. Returns the organizations, by id.
+        row goes. Only Switch's rows go here; the person's memberships at
+        WorkOS are removed once the account is gone
+        (`own_organizations.py`). Returns the organizations, by id.
 
         The audit log is written later, by `delete`: what it says depends on
         whether the rest of the deletion succeeds."""
@@ -1391,19 +1392,25 @@ class AccountDeletion:
             select(Package.id).where(Package.owner_id == user_id)
         ):
             await self.resources.delete_package(
-                session, package_id, user_id=user_id, is_admin=False
+                session,
+                package_id,
+                principal=Principal(user_id, is_admin=False, is_operator=False),
             )
         for document_id in await session.scalars(
             select(Document.id).where(Document.owner_id == user_id)
         ):
             await self.resources.delete_document(
-                session, document_id, user_id=user_id, is_admin=False
+                session,
+                document_id,
+                principal=Principal(user_id, is_admin=False, is_operator=False),
             )
         for reference_id in await session.scalars(
             select(Reference.id).where(Reference.owner_id == user_id)
         ):
             await self.resources.delete_reference(
-                session, reference_id, user_id=user_id, is_admin=False
+                session,
+                reference_id,
+                principal=Principal(user_id, is_admin=False, is_operator=False),
             )
         for slug in list(
             await session.scalars(
@@ -1412,7 +1419,9 @@ class AccountDeletion:
         ):
             try:
                 await self.resources.delete_reference_type(
-                    session, slug, user_id=user_id, is_admin=False
+                    session,
+                    slug,
+                    principal=Principal(user_id, is_admin=False, is_operator=False),
                 )
             except ReferenceTypeInUseError:
                 # Other people's references are of this type: it passes to one

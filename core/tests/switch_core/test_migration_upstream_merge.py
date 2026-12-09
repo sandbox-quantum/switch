@@ -130,6 +130,10 @@ _AFTER_SEVENTEENTH = (
     "b8d3f1a6c2e4",  # pending_agent_requests.lapsed_at and its lookup
     "038de743f2c5",  # tenants_with_login_checks_to_sweep
     "c35549201790",  # tenants.services_on_by_default on
+    "182e110d454d",  # users.free_beta_seen_at
+    "a7d3e91c4b62",  # invitations.organization_link and allowed_domains
+    "b4e8c2d7f915",  # service_grants.chosen_resources and reach_checked_at
+    "e6b3d9a2c418",  # box_update_records idle stops, rollout_target_since
     "b61ac7cab64b",  # agent_events.created_at is when the event was inserted
 )
 _HEAD = _AFTER_SEVENTEENTH[-1]

@@ -12,9 +12,9 @@ describe('the name a server row is shown under', () => {
     expect(shownServerName(row({ url: 'https://CLOUD.example.com/' }), CLOUD)).toBe('Switch Cloud');
   });
 
-  it('carries its address once the Cloud is somewhere else', () => {
+  it('is its address once the Cloud is somewhere else', () => {
     expect(shownServerName(row({ url: 'https://old.example.com:8443' }), CLOUD)).toBe(
-      'Switch Cloud (old.example.com:8443)'
+      'old.example.com:8443'
     );
   });
 

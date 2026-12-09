@@ -38,6 +38,8 @@ const state = vi.hoisted(() => ({
   noAdd: new Set<string>(),
   /** Servers that give each organization one workspace. */
   oneWorkspace: new Set<string>(),
+  /** Servers that keep organizations in the account every Switch product shares. */
+  inDirectory: new Set<string>(),
   showModal: vi.fn(),
   listPendingInvitations: vi.fn(),
   acceptPendingInvitation: vi.fn(),
@@ -45,6 +47,9 @@ const state = vi.hoisted(() => ({
   joinByDomain: vi.fn(),
   requestEmailConfirmation: vi.fn(),
   cloud: 'open' as 'reading' | 'closed' | 'open' | 'failed',
+  /** Servers whose own flags say they are Switch Cloud. */
+  cloudFlag: new Set<string>(),
+  startCloudOnboarding: vi.fn(),
 }));
 
 vi.mock('@renderer/lib/ipc', () => ({
@@ -59,6 +64,7 @@ vi.mock('@renderer/lib/ipc', () => ({
           canAddWorkspace: !state.noAdd.has(serverId),
           oneWorkspacePerOrganization: state.oneWorkspace.has(serverId),
           organizations: state.organizations.has(serverId),
+          organizationsInDirectory: state.inDirectory.has(serverId),
           workspaceId: state.activeId,
         }),
     },
@@ -77,15 +83,28 @@ vi.mock('@renderer/features/switch-servers/switch-cloud-store', () => {
             detail: 'SWITCH_CLOUD_URL is not a URL: cloud',
           }
         : { kind: state.cloud };
+  const origin = () => (state.cloud === 'open' ? 'https://cloud.example.invalid' : null);
   return {
     switchCloudStore: {
       get availability() {
         return availability();
       },
+      get origin() {
+        return origin();
+      },
       load: () => Promise.resolve(availability()),
     },
+    isSwitchCloudServer: (server: { url: string }) => new URL(server.url).origin === origin(),
   };
 });
+
+vi.mock('@renderer/lib/hooks/useFeatureFlags', () => ({
+  useFeatureFlags: (serverId: string) => ({ switch_cloud: state.cloudFlag.has(serverId) }),
+}));
+
+vi.mock('@renderer/features/onboarding/start-cloud-onboarding', () => ({
+  startCloudOnboarding: state.startCloudOnboarding,
+}));
 
 vi.mock('@renderer/features/switch-servers/server-availability', () => ({
   serverAvailability: (serverId: string) =>
@@ -162,10 +181,6 @@ vi.mock('@renderer/features/switch-servers/server-presentation', () => ({
 
 vi.mock('@renderer/features/chats/components/chats-offline-note', () => ({
   ChatsOfflineNote: () => null,
-}));
-
-vi.mock('@renderer/features/switch-servers/server-icon', () => ({
-  serverIcon: () => () => null,
 }));
 
 vi.mock('@renderer/lib/layout/navigation-provider', () => ({
@@ -267,6 +282,8 @@ function row(name: string): HTMLElement {
 
 beforeEach(() => {
   state.cloud = 'open';
+  state.cloudFlag.clear();
+  state.startCloudOnboarding.mockReset().mockResolvedValue(undefined);
   state.setActive.mockReset().mockResolvedValue(undefined);
   state.navigate.mockReset();
   state.toast.mockReset();
@@ -276,6 +293,7 @@ beforeEach(() => {
   state.organizations.clear();
   state.noAdd.clear();
   state.oneWorkspace.clear();
+  state.inDirectory.clear();
   state.showModal.mockReset();
   state.listPendingInvitations.mockReset().mockResolvedValue({ kind: 'listed', invitations: [] });
   state.acceptPendingInvitation.mockReset();
@@ -295,6 +313,8 @@ describe('the workspaces the switcher offers', () => {
   // A workspace only means anything on its server — two servers can each have a
   // "Default" — so a flat list would offer two rows that read identically.
   it('lists the workspaces on a server under that server', async () => {
+    // Without the Switch Cloud heading offered to a build that reaches it.
+    state.cloud = 'closed';
     await openSwitcher(
       [server('srv-1', 'Acme'), server('srv-2', 'Local dev')],
       [workspace('ws-a', 'srv-1'), workspace('ws-b', 'srv-1'), workspace('ws-c', 'srv-2')],
@@ -387,6 +407,8 @@ describe('a workspace that cannot be opened', () => {
     expect(gone.getAttribute('aria-disabled')).toBe('true');
     expect(gone.textContent).toContain('No longer a member');
     expect(gone.title).toContain('no longer a member');
+    // Said so it reads right whether an admin removed the account or it left.
+    expect(gone.title).toContain('an admin can invite you back');
   });
 
   /**
@@ -472,15 +494,66 @@ describe('inviting people from the switcher', () => {
     expect(document.body.textContent).not.toContain('Invite people to');
   });
 
-  it('is not offered to a member, whom the server would refuse', async () => {
+  it('is greyed out for a member, whom the server would refuse, and opens nothing', async () => {
     await openSwitcher([server('srv-1', 'Acme')], [workspace('ws-a', 'srv-1')], 'ws-a');
 
+    const invite = inviteButton('ws-a');
+    expect(invite?.getAttribute('aria-disabled')).toBe('true');
+    await act(async () => invite!.click());
+    expect(state.showModal).not.toHaveBeenCalled();
+    expect(state.setActive).not.toHaveBeenCalled();
+  });
+
+  it('opens the invitation dialog for the row it is on', async () => {
+    await openSwitcher(
+      [server('srv-1', 'Acme')],
+      [workspace('ws-a', 'srv-1', { role: 'admin' })],
+      'ws-a'
+    );
+
+    await act(async () => inviteButton('ws-a')!.click());
+    expect(state.showModal).toHaveBeenCalledWith({ workspaceId: 'ws-a' });
+  });
+
+  it('is not offered on a server it is signed out of', async () => {
+    state.unavailable.add('srv-1');
+    await openSwitcher(
+      [server('srv-1', 'Acme')],
+      [workspace('ws-a', 'srv-1', { role: 'admin' })],
+      'ws-a'
+    );
+
     expect(inviteButton('ws-a')).toBeUndefined();
+  });
+
+  it('is offered only to Org Admins where organizations live in the shared account', async () => {
+    // As on the dashboard there: only an Org Admin invites, to the organization.
+    state.inDirectory.add('srv-1');
+    await openSwitcher(
+      [server('srv-1', 'Acme')],
+      [
+        workspace('ws-a', 'srv-1', {
+          role: 'admin',
+          organization: { id: 'org-a', name: 'A', role: 'member' },
+        }),
+        workspace('ws-b', 'srv-1', {
+          role: 'member',
+          organization: { id: 'org-b', name: 'B', role: 'org_admin' },
+        }),
+      ],
+      'ws-a'
+    );
+
+    // Each is the only workspace in its organization, so its row goes by the organization's name.
+    expect(inviteButton('A')?.getAttribute('aria-disabled')).toBe('true');
+    expect(inviteButton('B')?.getAttribute('aria-disabled')).toBeNull();
   });
 });
 
 describe('new workspaces from the switcher', () => {
   it('is not offered on a server that says you cannot create one there', async () => {
+    // Without the Switch Cloud heading offered to a build that reaches it.
+    state.cloud = 'closed';
     state.noCreate.add('srv-2');
     await openSwitcher(
       [server('srv-1', 'Acme'), server('srv-2', 'Local dev')],
@@ -497,6 +570,8 @@ describe('new workspaces from the switcher', () => {
   });
 
   it('ends each server you can use with its own New workspace', async () => {
+    // Without the Switch Cloud heading offered to a build that reaches it.
+    state.cloud = 'closed';
     state.unavailable.add('srv-3');
     await openSwitcher(
       [server('srv-1', 'Acme'), server('srv-2', 'Local dev'), server('srv-3', 'Pi')],
@@ -539,9 +614,42 @@ describe('organizations in the switcher', () => {
     await settle();
 
     const text = menuRows().join(' | ');
-    expect(text.indexOf('Acme')).toBeLessThan(text.indexOf('ws-c'));
+    expect(text.indexOf('Acme')).toBeLessThan(text.indexOf('ws-a'));
+    expect(text.indexOf('ws-a')).toBeLessThan(text.indexOf('ws-c'));
     expect(text.indexOf('ws-c')).toBeLessThan(text.indexOf('Globex'));
-    expect(text.indexOf('Globex')).toBeLessThan(text.indexOf('ws-b'));
+    // Globex has one workspace: one row named after it, with no heading over it.
+    expect(text).not.toContain('ws-b');
+    expect([...document.querySelectorAll('[data-org-heading]')].map((h) => h.textContent)).toEqual([
+      'Acme',
+    ]);
+  });
+
+  it('lists an organization with one workspace as one row named after it', async () => {
+    state.organizations.add('srv-1');
+    const inOrganization = (id: string, organization: { id: string; name: string }) => ({
+      ...workspace(id, 'srv-1', { organization: { ...organization, role: 'member' } }),
+      name: 'Default',
+    });
+    await openSwitcher(
+      [server('srv-1', 'Switch Cloud')],
+      [
+        inOrganization('ws-a', { id: 'o-1', name: 'sxaq org' }),
+        inOrganization('ws-b', { id: 'o-2', name: 'Globex' }),
+      ],
+      'ws-a'
+    );
+    await settle();
+
+    expect(document.querySelectorAll('[data-org-heading]')).toHaveLength(0);
+    const names = [...document.querySelectorAll('[role="menuitem"] [data-row-name]')].map(
+      (el) => el.textContent
+    );
+    expect(names).toEqual(['sxaq org', 'Globex']);
+    expect(row('sxaq org').getAttribute('aria-current')).toBe('true');
+    const trigger = container!.querySelector<HTMLElement>('[aria-label="Switch workspace"]')!;
+    expect(trigger.textContent).toContain('sxaq org');
+    expect(trigger.textContent).toContain('Switch Cloud');
+    expect(trigger.textContent).not.toContain('Default');
   });
 
   it('lists everything unheaded where an organization could not be named', async () => {
@@ -573,9 +681,9 @@ describe('organizations in the switcher', () => {
     await settle();
 
     const adds = menuRows().filter((text) => text.startsWith('Add workspace'));
-    expect(adds).toEqual(['Add workspace']);
+    expect(adds).toEqual(['Add workspace to Acme']);
     const add = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
-      (item) => item.textContent === 'Add workspace'
+      (item) => item.textContent === 'Add workspace to Acme'
     )!;
     await act(async () => add.click());
 
@@ -700,37 +808,21 @@ describe('invitations to your address in the switcher', () => {
     expect(document.body.textContent).toContain('Could not check for invitations to your address.');
   });
 
-  it('asks an unconfirmed address to confirm itself instead of showing none', async () => {
+  it('says nothing about an unconfirmed address in the switcher', async () => {
     const unconfirmed = {
       kind: 'email_unverified',
       message: 'Confirm your email address first.',
     };
     state.listPendingInvitations.mockResolvedValue(unconfirmed);
     state.listJoinableWorkspaces.mockResolvedValue(unconfirmed);
-    state.requestEmailConfirmation.mockResolvedValue({
-      status: 'already_sent',
-      email: 'ada@example.invalid',
-      retryAfterSeconds: 240,
-    });
 
     await openSwitcher([server('srv-1', 'Acme')], [workspace('ws-a', 'srv-1')], 'ws-a');
 
     expect(
       container!.querySelector('[aria-label="Confirm your email address to see invitations"]')
-    ).not.toBeNull();
-    const notices = document.querySelectorAll('[data-testid="confirm-email-notice"]');
-    expect(notices).toHaveLength(1);
-    expect(notices[0]!.textContent).toContain('Confirm your email address first.');
-    const send = [...notices[0]!.querySelectorAll('button')].find(
-      (b) => b.textContent === 'Send confirmation link'
-    );
-    await act(async () => send!.click());
-    await settle();
-
-    expect(state.requestEmailConfirmation).toHaveBeenCalledWith('srv-1');
-    expect(document.querySelector('[data-testid="confirm-email-sent"]')?.textContent).toContain(
-      'We sent a link to ada@example.invalid; you can send another in 4 minutes.'
-    );
+    ).toBeNull();
+    expect(document.querySelector('[data-testid="confirm-email-notice"]')).toBeNull();
+    expect(document.body.textContent).not.toContain('Confirm your email address first.');
   });
 
   it('does not ask a server you are not signed in to', async () => {
@@ -914,6 +1006,21 @@ describe('finding a workspace in the menu', () => {
     expect(names()).toEqual(['platform', 'docs']);
   });
 
+  it('finds a workspace by its organization’s name', async () => {
+    await openSwitcher(
+      [server('srv-1', 'Cloud')],
+      [
+        workspace('ws-a', 'srv-1', { organization: { id: 'o-1', name: 'Acme', role: 'member' } }),
+        workspace('ws-b', 'srv-1', { organization: { id: 'o-2', name: 'Globex', role: 'member' } }),
+      ],
+      'ws-a'
+    );
+
+    await type('glob');
+
+    expect(names()).toEqual(['Globex']);
+  });
+
   it('says so when nothing matches', async () => {
     await openSwitcher([server('srv-1', 'Acme')], [workspace('platform', 'srv-1')], 'platform');
 
@@ -946,22 +1053,19 @@ describe('a server with no workspace to show yet', () => {
   }
 
   it('collapses a server you are signed out of to one row with Sign in', async () => {
-    state.unavailable.add('cloud');
+    state.unavailable.add('srv-2');
     await openSwitcher(
-      [server('srv-1', 'Acme'), server('cloud', 'Switch Cloud')],
-      [workspace('ws-a', 'srv-1'), { ...workspace('Switch Cloud', 'cloud', { tenantId: null }) }],
+      [server('srv-1', 'Acme'), server('srv-2', 'Globex')],
+      [workspace('ws-a', 'srv-1'), { ...workspace('Globex', 'srv-2', { tenantId: null }) }],
       'ws-a'
     );
 
-    expect(document.body.textContent).toContain('Switch Cloud status');
-    expect(names()).not.toContain('Switch Cloud');
+    expect(document.body.textContent).toContain('Globex status');
+    expect(names()).not.toContain('Globex');
 
-    const signIn = [...document.querySelectorAll<HTMLElement>('button')].find(
-      (el) => el.textContent === 'Sign in'
-    );
-    await act(async () => signIn!.click());
-    expect(state.setActive).toHaveBeenCalledWith('Switch Cloud');
-    expect(state.navigate).toHaveBeenCalledWith('server', { serverId: 'cloud' });
+    await act(async () => button('Sign in').click());
+    expect(state.setActive).toHaveBeenCalledWith('Globex');
+    expect(state.navigate).toHaveBeenCalledWith('server', { serverId: 'srv-2' });
   });
 
   it('says there is no workspace yet when the account belongs to none', async () => {
@@ -975,6 +1079,22 @@ describe('a server with no workspace to show yet', () => {
     expect(document.body.textContent).toContain('No workspace yet');
     expect(menuText()).toContain('New workspace');
     expect(names()).not.toContain('Switch Cloud');
+  });
+
+  it('points at an organization admin, not an invitation here, where organizations live in the shared account', async () => {
+    state.noMembership.add('cloud');
+    state.inDirectory.add('cloud');
+    state.noCreate.add('cloud');
+    await openSwitcher(
+      [server('srv-1', 'Acme'), server('cloud', 'Switch Cloud')],
+      [workspace('ws-a', 'srv-1'), workspace('Switch Cloud', 'cloud', { tenantId: null })],
+      'ws-a'
+    );
+
+    expect(document.body.textContent).toContain(
+      'No workspace yet — ask an admin of your organization to invite you.'
+    );
+    expect(document.body.textContent).not.toContain('accept an invitation below');
   });
 
   it('names the button after the missing workspace while the placeholder is open', async () => {
@@ -1004,3 +1124,116 @@ function names(): (string | null | undefined)[] {
     (el) => el.textContent
   );
 }
+
+function button(label: string): HTMLElement {
+  const found = [...document.querySelectorAll<HTMLElement>('button')].find(
+    (el) => el.textContent === label
+  );
+  expect(found, `no ${label} button`).toBeDefined();
+  return found!;
+}
+
+function hasButton(label: string): boolean {
+  return [...document.querySelectorAll('button')].some((el) => el.textContent === label);
+}
+
+/** The server heading named `name`, and the group under it. */
+function group(name: string): HTMLElement {
+  const found = [
+    ...document.querySelectorAll<HTMLElement>('[data-slot="dropdown-menu-group"]'),
+  ].find((el) => el.querySelector('[data-slot="dropdown-menu-label"]')?.textContent === name);
+  expect(found, `no ${name} heading`).toBeDefined();
+  return found!;
+}
+
+describe('Switch Cloud in the switcher', () => {
+  it('is offered, with its cloud and Get started, where this build reaches it and it is not here', async () => {
+    await openSwitcher([server('srv-1', 'Acme')], [workspace('ws-a', 'srv-1')], 'ws-a');
+
+    const cloud = group('Switch Cloud');
+    expect(
+      cloud.querySelector('[data-slot="dropdown-menu-label"] svg.lucide-cloud')
+    ).not.toBeNull();
+    expect(cloud.textContent).toContain('Not set up yet');
+    expect(hasButton('Sign in')).toBe(false);
+
+    await act(async () => button('Get started').click());
+    expect(state.startCloudOnboarding).toHaveBeenCalledTimes(1);
+  });
+
+  it('is not offered where this build cannot reach it', async () => {
+    state.cloud = 'closed';
+    await openSwitcher([server('srv-1', 'Acme')], [workspace('ws-a', 'srv-1')], 'ws-a');
+
+    expect(document.body.textContent).not.toContain('Switch Cloud');
+    expect(hasButton('Get started')).toBe(false);
+  });
+
+  it('says so when Get started cannot reach the Cloud', async () => {
+    state.startCloudOnboarding.mockRejectedValue(new Error('offline'));
+    await openSwitcher([server('srv-1', 'Acme')], [workspace('ws-a', 'srv-1')], 'ws-a');
+
+    await act(async () => button('Get started').click());
+    await settle();
+    expect(state.toast).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: 'Could not connect to Switch Cloud',
+        variant: 'destructive',
+      })
+    );
+  });
+
+  it('heads its own entry with its cloud', async () => {
+    await openSwitcher(
+      [server('cloud', 'Switch Cloud'), server('srv-2', 'Acme')],
+      [workspace('ws-a', 'cloud'), workspace('ws-b', 'srv-2')],
+      'ws-a'
+    );
+
+    const headings = document.querySelectorAll('[data-slot="dropdown-menu-label"]');
+    expect(headings).toHaveLength(2);
+    expect(group('Switch Cloud').querySelector('svg.lucide-cloud')).not.toBeNull();
+    expect(group('Acme').querySelector('svg.lucide-cloud')).toBeNull();
+  });
+
+  it('heads with its cloud a server that says it is Switch Cloud at another address', async () => {
+    state.cloudFlag.add('srv-2');
+    await openSwitcher(
+      [server('srv-1', 'Acme'), server('srv-2', 'Staging Cloud')],
+      [workspace('ws-a', 'srv-1'), workspace('ws-b', 'srv-2')],
+      'ws-a'
+    );
+
+    expect(group('Staging Cloud').querySelector('svg.lucide-cloud')).not.toBeNull();
+  });
+
+  it('offers Get started, not Sign in, on its entry never onboarded on', async () => {
+    state.unavailable.add('cloud');
+    await openSwitcher(
+      [server('srv-1', 'Acme'), server('cloud', 'Switch Cloud')],
+      [workspace('ws-a', 'srv-1'), workspace('Switch Cloud', 'cloud', { tenantId: null })],
+      'ws-a'
+    );
+
+    expect(group('Switch Cloud').textContent).toContain('Not set up yet');
+    expect(hasButton('Sign in')).toBe(false);
+    await act(async () => button('Get started').click());
+    expect(state.startCloudOnboarding).toHaveBeenCalledTimes(1);
+    expect(state.setActive).not.toHaveBeenCalled();
+  });
+
+  it('offers Sign in on its entry onboarded on before and signed out of since', async () => {
+    state.unavailable.add('cloud');
+    await openSwitcher(
+      [server('srv-1', 'Acme'), server('cloud', 'Switch Cloud')],
+      [workspace('ws-a', 'srv-1'), workspace('Acme Cloud', 'cloud')],
+      'ws-a'
+    );
+
+    expect(group('Switch Cloud').textContent).toContain('Switch Cloud status');
+    expect(hasButton('Get started')).toBe(false);
+    await act(async () => button('Sign in').click());
+    expect(state.setActive).toHaveBeenCalledWith('Acme Cloud');
+    expect(state.startCloudOnboarding).not.toHaveBeenCalled();
+  });
+});

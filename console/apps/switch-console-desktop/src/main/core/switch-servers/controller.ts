@@ -17,7 +17,10 @@ import type {
 } from '@main/core/telemetry/events';
 import { keepServerUserId } from '@main/core/telemetry/server-user-ids';
 import { trackEvent, trackEventAt } from '@main/core/telemetry/telemetry-service';
-import { reconcileServerWorkspaces } from '@main/core/workspaces/reconcile-workspaces';
+import {
+  listServersWithoutMembership,
+  reconcileServerWorkspaces,
+} from '@main/core/workspaces/reconcile-workspaces';
 import {
   withReachableServerWorkspaceSession,
   withReachableWorkspaceSession,
@@ -28,8 +31,10 @@ import {
 import {
   getActiveWorkspaceId,
   listWorkspacesForServer,
+  moveOffWorkspaceLeft,
   requireWorkspaceForServer,
 } from '@main/core/workspaces/workspaces-store';
+import { events } from '@main/lib/events';
 import { log } from '@main/lib/logger';
 import { HostUnreachableError } from '@shared/core/remote-hosts/reachability';
 import type {
@@ -38,6 +43,9 @@ import type {
   SaveConnectorAppResult,
 } from '@shared/core/switch-servers/connector-apps';
 import type {
+  LeaveOrganizationPreviewResult,
+  LeftOrganization,
+  MyOrganizations,
   OnboardingState,
   OrganizationsWithoutWorkspace,
   TeamSurveyAnswers,
@@ -63,8 +71,9 @@ import {
   type ServerConnectionStatus,
   type SignupParams,
   type SignupResult,
-  type StoppedForDeletedAccount,
+  type DeleteAccountProgress,
   type SwitchApiKey,
+  type SignInViewBounds,
   type SwitchAuthConfig,
   type SwitchServer,
   type SwitchUser,
@@ -86,15 +95,18 @@ import type {
   PendingInvitations,
 } from '@shared/core/workspaces/invitations';
 import { isWithdrawnWorkspace, type Workspace } from '@shared/core/workspaces/workspaces';
+import { signInMovedToBrowserChannel } from '@shared/events/switchServerEvents';
 import { createRPCController } from '@shared/lib/ipc/rpc';
 import {
   cancelOidcLogin,
   type LoginError,
   oidcLogin,
+  type OidcSignInPlace,
   passwordLogin,
   type SignupError,
   signup,
 } from './auth';
+import { moveAuthKitView } from './authkit-view';
 import { openDashboardPage } from './dashboard-page';
 import {
   fetchDecisionSettingsFromServer,
@@ -112,6 +124,7 @@ import {
   cloudMachineLifecycle,
   ensureCloudMachine,
   listCloudMachines,
+  wakeCloudMachine,
   disconnectGitHub,
   connectServiceWithKey,
   connectServiceWithPaste,
@@ -144,22 +157,30 @@ import {
   importConnectorApp,
   removeConnectorApp,
   saveConnectorApp,
+  startGitHubAppManifest,
+  convertGitHubAppManifest,
   fetchWorkspaceCreation,
   type WorkspaceCreation,
   acceptLicense,
   answerTeamSurvey,
+  fetchFreeBetaSeen,
+  markFreeBetaSeen,
   fetchLicenseStep,
   fetchOnboardingSteps,
   fetchTeamSurveyStep,
+  fetchLeavePreview,
+  fetchMyOrganizations,
   fetchOrganizationsWithoutWorkspace,
   leaveOrganization,
 } from './gateway-client';
+import { runManifestFlow } from './github-app-manifest-flow';
 import {
   startGitHubBrowserFlow,
   getGitHubBrowserFlow,
   cancelGitHubBrowserFlow,
 } from './github-browser-flow';
 import { deleteManagedClaudeCredential } from './managed-claude-credential';
+import { recentAuthConfig, rememberAuthConfig } from './recent-auth-config';
 import { hostUnreachable, requireReachableServer, requireServer } from './require-server';
 import {
   assertEncryptedOrConfirmed,
@@ -205,6 +226,33 @@ const SIGN_IN_FAILURE: Record<LoginError['kind'], TelemetrySignInFailure> = {
   failed: 'failed',
 };
 
+/**
+ * Where a browser sign-in to `server` is done: in Console's own window on a
+ * server that cannot hand one back to this computer; WorkOS AuthKit's page on
+ * the app's own sign-in page, at `view`, when that was asked for and the
+ * server signs in through AuthKit; the system browser otherwise. A server that
+ * stopped signing in through AuthKit since the screen asked gets the browser,
+ * and the log says so.
+ */
+function oidcSignInPlace(
+  server: SwitchServer,
+  config: SwitchAuthConfig,
+  view: SignInViewBounds | null
+): OidcSignInPlace {
+  if (!config.oidcBrowserHandoff) return 'window';
+  if (view === null) return 'browser';
+  if (config.signInProvider === 'workos')
+    return {
+      authKitView: view,
+      movedToBrowser: () => events.emit(signInMovedToBrowserChannel, { serverId: server.id }),
+    };
+  log.warn('switch-servers: the server no longer signs in through AuthKit; using the browser', {
+    server: server.id,
+    signInProvider: config.signInProvider,
+  });
+  return 'browser';
+}
+
 function signInFailureReason(result: Result<unknown, LoginError>): TelemetrySignInFailure {
   return result.success ? 'none' : SIGN_IN_FAILURE[result.error.kind];
 }
@@ -235,6 +283,25 @@ async function adoptWorkspaces(server: SwitchServer): Promise<void> {
     await reconcileServerWorkspaces(server.id);
   } catch (error) {
     log.warn('workspaces: signed in, but could not read the account’s workspaces', {
+      server: server.id,
+      error: String(error),
+    });
+  }
+}
+
+/**
+ * Match the server's workspaces again after the account left an organization,
+ * so the rows it no longer holds read as left and the window moves off them.
+ * Logged rather than raised: the leave itself succeeded, and reporting it as a
+ * failure would offer to leave again an organization already left. The next
+ * reconcile, at sign-in or launch, catches up.
+ */
+async function followMembershipChange(server: SwitchServer): Promise<void> {
+  try {
+    await reconcileServerWorkspaces(server.id);
+    await moveOffWorkspaceLeft();
+  } catch (error) {
+    log.warn('workspaces: left an organization, but could not read the account’s workspaces', {
       server: server.id,
       error: String(error),
     });
@@ -437,6 +504,20 @@ class CloudMachinesOffError extends Error {
   }
 }
 
+/**
+ * A cloud machine is started in a workspace, and the server, asked again just
+ * now, says the account is in none. Refused before the claim is sent: the
+ * server could only answer that it cannot tell which workspace to start it in.
+ */
+class CloudMachineNeedsWorkspaceError extends Error {
+  constructor(server: SwitchServer) {
+    super(
+      `A cloud machine is started in a workspace, and this account is in none on ${server.name} yet.`
+    );
+    this.name = 'CloudMachineNeedsWorkspaceError';
+  }
+}
+
 /** Why a cloud machine call failed, as a reportable code. */
 function cloudMachineFailureOf(error: unknown): TelemetryCloudMachineFailure {
   if (error instanceof CloudMachinesOffError) return 'not_offered';
@@ -510,7 +591,17 @@ async function reportingCloudMachine<T>(
 async function readAuthConfig(server: SwitchServer): Promise<SwitchAuthConfig> {
   const config = await fetchAuthConfig(server);
   recordServerDeploymentKind(server.url, config.deploymentKind);
+  rememberAuthConfig(server.url, config);
   return config;
+}
+
+/**
+ * The server's sign-in settings as read a moment ago, else read now. A
+ * sign-in starts right after the page that offers it read them, and reading
+ * them twice makes the person wait for the same answer.
+ */
+async function authConfigForSignIn(server: SwitchServer): Promise<SwitchAuthConfig> {
+  return recentAuthConfig(server.url) ?? readAuthConfig(server);
 }
 
 /** The servers asked this run, so one predating the answer is not asked on every status check. */
@@ -535,6 +626,9 @@ function learnDeploymentKind(server: SwitchServer): void {
     });
   });
 }
+
+/** The GitHub App being created from a manifest, while one is. */
+let manifestFlow: AbortController | null = null;
 
 export const switchServersController = createRPCController({
   /** The icons the server generates for an agent called `name`, one page at a time. */
@@ -564,6 +658,11 @@ export const switchServersController = createRPCController({
   cloudMachines: (serverId: string) =>
     withServerWorkspaceSession(serverId, async (server) =>
       (await hostedAgentsOn(server)) ? listCloudMachines(server) : null
+    ),
+  /** Wake the caller's sleeping cloud machine: they came back to the app. */
+  wakeCloudMachine: (serverId: string) =>
+    withServerWorkspaceSession(serverId, async (server) =>
+      (await hostedAgentsOn(server)) ? wakeCloudMachine(server) : null
     ),
   cloudMachineLifecycle: (
     serverId: string,
@@ -761,6 +860,18 @@ export const switchServersController = createRPCController({
     acceptLicense(await requireReachableServer(params.serverId), params.version),
 
   /**
+   * Whether the signed-in person has been shown Switch Cloud's Free Beta
+   * notice, here or in the dashboard; null on a server too old to keep a
+   * record of it, where the window remembers it on this computer instead.
+   */
+  freeBetaSeen: async (serverId: string): Promise<boolean | null> =>
+    fetchFreeBetaSeen(await requireReachableServer(serverId)),
+
+  /** Record that the signed-in person has been shown the Free Beta notice. */
+  markFreeBetaSeen: async (serverId: string): Promise<void> =>
+    markFreeBetaSeen(await requireReachableServer(serverId)),
+
+  /**
    * The first-run steps a server still asks of the signed-in account, as its
    * web dashboard asks them: see {@link OnboardingState}. Ask again after
    * each step, and after creating or joining a workspace, since the team
@@ -871,12 +982,42 @@ export const switchServersController = createRPCController({
     fetchOrganizationsWithoutWorkspace(await requireReachableServer(serverId)),
 
   /**
-   * Leave one of the organizations `listOrganizationsWithoutWorkspace`
-   * answered. Only ever on the person's own press: its admins have to invite
-   * them back.
+   * The organizations the signed-in account belongs to on a server, as
+   * Settings → Account lists them, each with Leave.
    */
-  leaveOrganization: async (params: { serverId: string; organizationId: string }): Promise<void> =>
-    leaveOrganization(await requireReachableServer(params.serverId), params.organizationId),
+  listMyOrganizations: async (serverId: string): Promise<MyOrganizations> =>
+    fetchMyOrganizations(await requireReachableServer(serverId)),
+
+  /**
+   * What leaving an organization would do, as the server answers it, for the
+   * Leave dialog to show before anything changes.
+   */
+  leavePreview: async (params: {
+    serverId: string;
+    organizationId: string;
+  }): Promise<LeaveOrganizationPreviewResult> =>
+    fetchLeavePreview(await requireReachableServer(params.serverId), params.organizationId),
+
+  /**
+   * Leave an organization, from Settings → Account or from the first-run list
+   * of organizations without a workspace. Only ever on the person's own press:
+   * its admins have to invite them back. `deleteOwned` is the person's
+   * confirmation that what the preview listed for deletion goes.
+   *
+   * The server's workspaces are matched again afterwards, so the rows of the
+   * organization's workspaces read as left and the window moves to a
+   * workspace still open to the account, as after any membership change.
+   */
+  leaveOrganization: async (params: {
+    serverId: string;
+    organizationId: string;
+    deleteOwned: boolean;
+  }): Promise<LeftOrganization> => {
+    const server = await requireReachableServer(params.serverId);
+    const left = await leaveOrganization(server, params.organizationId, params.deleteOwned);
+    await followMembershipChange(server);
+    return left;
+  },
 
   /**
    * Accept an invitation addressed to the signed-in account, and return the
@@ -1008,6 +1149,45 @@ export const switchServersController = createRPCController({
   }): Promise<SaveConnectorAppResult> =>
     saveConnectorApp(await requireReachableServer(params.serverId), params.service, params.input),
 
+  /**
+   * Create the server's GitHub App on GitHub from Switch's manifest, in the
+   * person's browser, and save it once GitHub sends them back. Resolves with
+   * the App as GitHub names it; one at a time, and `cancelGitHubAppManifest`
+   * gives up on it.
+   */
+  createGitHubAppFromManifest: async (params: {
+    serverId: string;
+    service: string;
+    organization: string | null;
+    /** A private App, which only the account that owns it may install. */
+    onlyOwner: boolean;
+  }) => {
+    const server = await requireReachableServer(params.serverId);
+    manifestFlow?.abort();
+    const flow = new AbortController();
+    manifestFlow = flow;
+    try {
+      return await runManifestFlow({
+        start: (redirectUrl) =>
+          startGitHubAppManifest(server, params.service, {
+            redirect_url: redirectUrl,
+            organization: params.organization,
+            only_owner: params.onlyOwner,
+          }),
+        open: (url) => appService.openExternal(url),
+        convert: (code) => convertGitHubAppManifest(server, params.service, code),
+        signal: flow.signal,
+      });
+    } finally {
+      if (manifestFlow === flow) manifestFlow = null;
+    }
+  },
+
+  /** Give up on the GitHub App being created, if one is. */
+  cancelGitHubAppManifest: async () => {
+    manifestFlow?.abort();
+  },
+
   /** Copy a connector's app from the server's configuration into Switch. */
   importConnectorApp: async (params: { serverId: string; service: string }) =>
     importConnectorApp(await requireReachableServer(params.serverId), params.service),
@@ -1017,11 +1197,17 @@ export const switchServersController = createRPCController({
     checkConnectorApp(await requireReachableServer(params.serverId), params.service),
 
   /** Who would have to reconnect if the app `clientId` names replaced the one in use. */
-  getConnectorAppImpact: async (params: { serverId: string; service: string; clientId: string }) =>
+  getConnectorAppImpact: async (params: {
+    serverId: string;
+    service: string;
+    clientId: string;
+    newPins: boolean;
+  }) =>
     fetchConnectorAppImpact(
       await requireReachableServer(params.serverId),
       params.service,
-      params.clientId
+      params.clientId,
+      params.newPins
     ),
 
   /** Remove a connector's saved app; the connections made through it are kept. */
@@ -1044,10 +1230,15 @@ export const switchServersController = createRPCController({
     return result;
   },
 
-  /** `provider`: one of the server's sign-in options, or null for its one SSO button. */
+  /**
+   * `provider`: one of the server's sign-in options, or null for its one SSO
+   * button. `view`: where on the app's page to show WorkOS AuthKit's page, on
+   * a server signing in through AuthKit; null for the system browser.
+   */
   oidcLogin: async (
     serverId: string,
-    provider: string | null
+    provider: string | null,
+    view: SignInViewBounds | null
   ): Promise<Result<true, LoginError>> => {
     const server = await requireServer(serverId);
     const unreachable = hostUnreachable(server);
@@ -1057,8 +1248,8 @@ export const switchServersController = createRPCController({
     }
     let result: Result<true, LoginError>;
     try {
-      const config = await readAuthConfig(server);
-      result = await oidcLogin(server, provider, config.oidcBrowserHandoff);
+      const config = await authConfigForSignIn(server);
+      result = await oidcLogin(server, provider, oidcSignInPlace(server, config, view));
     } catch (error) {
       // The server's sign-in settings could not be read, or the sign-in threw.
       reportSignIn('oidc', server, 'failed');
@@ -1069,8 +1260,12 @@ export const switchServersController = createRPCController({
     return result;
   },
 
-  /** Gives up a sign-in waiting on the system browser. */
+  /** Gives up a sign-in waiting on the system browser or on AuthKit's page. */
   cancelOidcLogin: (serverId: string): void => cancelOidcLogin(serverId),
+
+  /** Moves AuthKit's page, shown for a sign-in under way, to where the app's page now keeps room for it. */
+  moveSignInView: (serverId: string, bounds: SignInViewBounds): void =>
+    moveAuthKitView(serverId, bounds),
 
   signup: async (params: SignupParams): Promise<Result<SignupResult, SignupError>> => {
     const server = await requireServer(params.serverId);
@@ -1099,13 +1294,22 @@ export const switchServersController = createRPCController({
     return result;
   },
 
-  ensureCloudMachine: (serverId: string) =>
-    reportingCloudMachine(serverId, 'warm', () =>
+  ensureCloudMachine: async (serverId: string) => {
+    // The set is what the last reconcile found, so a membership gained since
+    // is asked for before refusing. Not counted as a warm-up either way:
+    // nothing is asked of the cloud machines.
+    if (listServersWithoutMembership().includes(serverId)) {
+      await reconcileServerWorkspaces(serverId);
+      if (listServersWithoutMembership().includes(serverId))
+        throw new CloudMachineNeedsWorkspaceError(await requireServer(serverId));
+    }
+    return reportingCloudMachine(serverId, 'warm', () =>
       withReachableServerWorkspaceSession(serverId, async (server) => {
         if (!(await hostedAgentsOn(server))) throw new CloudMachinesOffError(server);
         return ensureCloudMachine(server);
       })
-    ),
+    );
+  },
 
   logout: async (serverId: string): Promise<void> => {
     // Read before the cookie goes, so the kind of server is still knowable — and
@@ -1165,17 +1369,21 @@ export const switchServersController = createRPCController({
   /**
    * Delete the signed-in account on the server, forget its session here, and
    * stop what this computer ran for it, answering with what was stopped so
-   * the person is told.
+   * the person is told. While the server still waits on its cloud box, say
+   * what on and keep the session: nothing of the account is gone yet, and
+   * asking again carries on.
    */
   deleteAccount: async (params: {
     serverId: string;
     email: string;
-  }): Promise<StoppedForDeletedAccount> => {
+  }): Promise<DeleteAccountProgress> => {
     const server = await requireReachableServer(params.serverId);
+    // Asked on every try: a deletion still waiting has deleted none of them yet.
     const owned = await ownedBySignedInAccount(server);
-    await deleteMyAccount(server, params.email);
+    const progress = await deleteMyAccount(server, params.email);
+    if (!progress.finished) return { finished: false, waiting: progress.waiting };
     await forgetSession(params.serverId);
-    return stopForDeletedAccount(params.serverId, owned);
+    return { finished: true, stopped: await stopForDeletedAccount(params.serverId, owned) };
   },
 
   /** Wipe the signed-in test account on the server, then forget its session

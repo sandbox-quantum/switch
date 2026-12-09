@@ -595,7 +595,7 @@ def _read_only_notice(refused: RoomReadOnly) -> str:
         )
     return (
         "Your message was not delivered: this room is archived in Switch, so "
-        "nothing new can be posted in it. Its owner or a workspace admin can "
+        "nothing new can be posted in it. Its owner or a room admin can "
         "unarchive it. Agents can't see your message."
     )
 
@@ -3222,6 +3222,8 @@ class CollaborationCore:
             "lobby",
         )
         reply: str | None
+        # The link the command confirmed is in this app: the way back says so.
+        linked_here = False
         async with tenant_session(
             self._session_factory, self._bridge_tenant_id
         ) as session:
@@ -3269,6 +3271,7 @@ class CollaborationCore:
                         only_here=only_here,
                         telemetry=getattr(self, "_telemetry", None),
                     )
+                    linked_here = reply not in (None, CODE_REFUSED)
             elif account is None:
                 reply = NOT_LINKED if only_here else None
             else:
@@ -3298,7 +3301,13 @@ class CollaborationCore:
         # request it was checked against.
         await self._adapter.answer_command(
             cmd,
-            with_way_back(reply, way_back_to_switch(self._adapter.dashboard_base_url)),
+            with_way_back(
+                reply,
+                way_back_to_switch(
+                    self._adapter.dashboard_base_url,
+                    self._bridge_id if linked_here else None,
+                ),
+            ),
         )
 
     async def _handle_inbound_command(self, cmd: InboundCommand) -> None:
@@ -3480,7 +3489,7 @@ class CollaborationCore:
         if len(claimants) == 1:
             return claimants[0]
         logger.warning(
-            "Channel %s gets a room with no owner, so only workspace admins can "
+            "Channel %s gets a room with no owner, so only the operator can "
             "change it: %s",
             channel_id,
             "the account that added Switch is not linked to a Switch user in "
@@ -4065,7 +4074,7 @@ class CollaborationCore:
             created_by_kind="system",
             # Whoever added Switch to the channel owns its room, when the
             # platform says who and they have linked their account; otherwise
-            # nobody does, and only workspace admins change it.
+            # nobody does, and only the operator changes it.
             owner_id=owner_id,
             named_after_channel=(
                 channel_name if channel_type != "direct" and channel_name else None

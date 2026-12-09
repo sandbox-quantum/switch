@@ -41,7 +41,8 @@ import logging
 import secrets
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
-from urllib.parse import urlencode
+from typing import Literal
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 from fastapi import Request
 
@@ -75,6 +76,7 @@ from switch_core.connections.sign_in_flows import (
     digest,
     vendor_refusal,
 )
+from switch_core.loopback import http_on_loopback
 
 logger = logging.getLogger(__name__)
 
@@ -87,7 +89,26 @@ WEB_INTERRUPTED = "Sign-in was interrupted. Connect again."
 # Marks a flow started from the gateway, in its details: it returns to the
 # browser, not to a listener, so it has no port.
 RETURNS_TO_WEB = {"returns_to": "web"}
+# Marks a flow the gateway started that comes back to the loopback address
+# with nothing listening there: the person pastes that address back.
+RETURNS_BY_PASTE = {"returns_to": "paste"}
 NO_LISTENER = 0
+# Where the dashboard offers a manual-step sign-in: `auto`, except on a
+# loopback server; `always`, there too, to try it in local development.
+ManualSignIn = Literal["auto", "always"]
+# The port a pasted sign-in names, for a vendor that takes any loopback port:
+# away from the ports Switch Console listens on first, so a Console sign-in
+# in progress doesn't answer the browser in place of the page that won't load.
+PASTE_PORT = 39299
+# A manual sign-in that can no longer finish: the person starts another.
+PASTE_ENDED = (
+    "This sign-in has ended. It expired, was declined, or a newer one "
+    "replaced it. Start again."
+)
+NOT_THIS_SIGN_IN = (
+    "This address is from a sign-in you didn't start here. Paste the one "
+    "from the sign-in you just opened."
+)
 
 
 def client_changed(name: str) -> str:
@@ -96,6 +117,11 @@ def client_changed(name: str) -> str:
 
 class FlowError(Exception):
     """The flow cannot go on; the message is for the person."""
+
+
+class PasteEndedError(FlowError):
+    """A manual sign-in that can no longer finish: it failed, was used, or
+    is gone. Unlike other `FlowError`s, pasting again cannot help."""
 
 
 class SignInRefusedError(FlowError):
@@ -141,6 +167,12 @@ class ServiceFlow:
     def on_web(self) -> bool:
         """Started from the gateway: it finishes at Core's callback."""
         return self.stored.details.get("returns_to") == "web"
+
+    @property
+    def by_paste(self) -> bool:
+        """Started from the gateway to come back to the loopback address,
+        which the person pastes back."""
+        return self.stored.details.get("returns_to") == "paste"
 
     @property
     def interrupted(self) -> str:
@@ -204,8 +236,16 @@ class ServiceFlows:
         public_url: str | None,
         redirects: Mapping[str, RedirectMode],
         flows: SignInFlows,
+        manual_sign_in: ManualSignIn,
+        apps_in_review: frozenset[str],
     ) -> None:
         self._public_url = public_url
+        # Services whose server-registered app awaits the vendor's review
+        # (`SERVICE_APPS_IN_REVIEW`).
+        self._apps_in_review = apps_in_review
+        # Where the dashboard offers a manual-step sign-in
+        # (`SERVICE_MANUAL_SIGN_IN`).
+        self._manual_sign_in = manual_sign_in
         # The way back each service's sign-ins take where the server names
         # one (`SERVICE_SIGN_IN_REDIRECT`).
         self._redirects = redirects
@@ -221,24 +261,47 @@ class ServiceFlows:
             self._public_url,
         )
 
+    def app_in_review(self, slug: str) -> bool:
+        """Whether the server's own app for the service awaits the vendor's
+        review, so the vendor's consent page warns it is unverified."""
+        return slug in self._apps_in_review
+
     @property
     def public_url(self) -> str | None:
         """Where Core's callback is, when this server knows its address."""
         return self._public_url
 
+    @property
+    def on_loopback(self) -> bool:
+        """This server is at this computer's own address, as in local
+        development: a web sign-in comes back to a loopback address, which a
+        vendor takes without its admin's approval, as it does Console's."""
+        return self._public_url is not None and http_on_loopback(self._public_url)
+
+    def offers_manual(self, definition: ConnectionDefinition) -> bool:
+        """Whether the dashboard offers a manual-step sign-in to the entry:
+        where the entry has one, except on a loopback server, whose direct
+        sign-in needs no admin either, unless the server always offers it."""
+        oauth = definition.auth.oauth
+        if oauth is None or not oauth.manual_sign_in:
+            return False
+        return self._manual_sign_in == "always" or not self.on_loopback
+
     def web_ready(self, definition: ConnectionDefinition) -> bool:
         """Whether a sign-in to `definition` can start and finish in the
         browser: GitHub's always returns to Core, and an OAuth entry's does
-        where this server sends its sign-ins back to Core's callback. Not one
-        whose sign-ins come back to Switch Console: its vendor may accept
-        Core's callback only once its admin allow-lists it, and Switch
-        registers its client for one way back. Not one that asks what to pick
-        before signing in (a site), which the dashboard does not ask yet."""
+        where the entry lists Core's callback and this server has a public
+        URL. That holds whichever way Console's sign-ins come back: the
+        client is registered with Core's callback beside Console's listener,
+        and a vendor that admits Core's callback only once its admin
+        allow-lists it refuses the web sign-in at its own page until then."""
         if definition.adapter == "github":
             return True
         oauth = definition.auth.oauth
         return (
-            oauth is not None and not oauth.choices and self.mode(definition) == "core"
+            oauth is not None
+            and "core" in oauth.redirect
+            and self._public_url is not None
         )
 
     def authorize_url(self, service: str, state: str) -> str:
@@ -297,9 +360,11 @@ class ServiceFlows:
         tenant_id: str,
         user_id: str,
         owner_label: str,
+        choices: dict[str, str],
     ) -> ServiceFlow:
-        """A flow the gateway starts, which finishes at Core's callback. It
-        picks nothing: an entry that asks is not `web_ready`."""
+        """A flow the gateway starts, which finishes at Core's callback, with
+        `choices` already checked against the entry's
+        (`OAuthClient.checked_choices`)."""
         if not self.web_ready(definition):
             raise FlowError(
                 f"{definition.name} can't be connected from the web here. "
@@ -314,9 +379,119 @@ class ServiceFlows:
             port=NO_LISTENER,
             completion_secret=secrets.token_urlsafe(32),
             owner_label=owner_label,
-            choices={},
+            choices=choices,
             marks=RETURNS_TO_WEB,
         )
+
+    async def start_paste(
+        self,
+        *,
+        definition: ConnectionDefinition,
+        tenant_id: str,
+        user_id: str,
+        owner_label: str,
+        choices: dict[str, str],
+    ) -> ServiceFlow:
+        """A flow the gateway starts that comes back to the loopback address,
+        which a vendor takes without its admin's approval. Nothing listens
+        there: the person copies the address the browser lands on and pastes
+        it back (`finish_paste`). Only for an entry that offers it
+        (`OAuthClient.manual_sign_in`), with `choices` already checked."""
+        oauth = definition.auth.oauth
+        if oauth is None or not self.offers_manual(definition):
+            raise FlowError(
+                f"{definition.name} has no manual sign-in step on this server. "
+                "Connect it directly or from Switch Console."
+            )
+        # Console listens on the first free port of the list, so this takes
+        # the last.
+        port = PASTE_PORT if oauth.loopback_ports is None else oauth.loopback_ports[-1]
+        return await self._start(
+            definition=definition,
+            tenant_id=tenant_id,
+            user_id=user_id,
+            state=secrets.token_urlsafe(32),
+            mode="loopback",
+            port=port,
+            completion_secret=secrets.token_urlsafe(32),
+            owner_label=owner_label,
+            choices=choices,
+            marks=RETURNS_BY_PASTE,
+        )
+
+    def pasted_again(self, flow: ServiceFlow, address: str) -> bool:
+        """The address of a manual sign-in that has already connected,
+        pasted a second time (a double click, or a reload before the answer
+        arrived): nothing more to do."""
+        if not flow.by_paste or flow.status != "connected":
+            return False
+        params = pasted_params(address)
+        return params is not None and params.get("state") == flow.state
+
+    async def finish_paste(
+        self,
+        flow: ServiceFlow,
+        *,
+        address: str,
+        adapter: OAuthAdapter,
+        discard: Callable[[SignIn], Awaitable[str | None]],
+    ) -> Exchange:
+        """The person pasted the address the vendor sent their browser to:
+        Core takes the code from it and exchanges it, as for Console's. The
+        caller has checked the flow is theirs. The address must name this
+        flow's state, so one from another sign-in is refused; a vendor's
+        refusal in it fails the flow with what it said. An address that isn't
+        right leaves the flow for another paste; anything else ends it
+        (`PasteEndedError`), and the person starts again.
+
+        Nothing ties the address to the browser that approved at the vendor:
+        whoever pastes it finishes the sign-in, for the account that approved.
+        Someone could start one, send its vendor page to another person, and
+        talk them into sending the address back. The dialog says never to
+        send it to anyone; Switch Console's loopback sign-in shares the same
+        exposure."""
+        if not flow.by_paste or flow.status != "authorizing":
+            raise PasteEndedError(PASTE_ENDED)
+        params = pasted_params(address)
+        if params is None:
+            raise FlowError(
+                f"That isn't the address {flow.name} sent you to. Copy the one "
+                "starting 127.0.0.1 from the tab that wouldn't load."
+            )
+        state = params.get("state")
+        if state is not None and state != flow.state:
+            raise FlowError(NOT_THIS_SIGN_IN)
+        code = params.get("code", "")
+        if not code:
+            if not params.get("error"):
+                raise FlowError(NOT_THIS_SIGN_IN)
+            # A vendor may send its refusal without the state.
+            refusal = vendor_refusal(
+                flow.name, params["error"], params.get("error_description")
+            )
+            await self._flows.advance(
+                flow.stored,
+                expect=("authorizing",),
+                to="failed",
+                changes={"error": refusal},
+            )
+            raise PasteEndedError(refusal)
+        if state is None:
+            raise FlowError(NOT_THIS_SIGN_IN)
+        if len(code) > MAX_CODE_LENGTH:
+            raise FlowError(WEB_INTERRUPTED)
+        checking = await self._flows.advance(
+            flow.stored, expect=("authorizing",), to="checking", changes={}
+        )
+        if checking is None:
+            raise PasteEndedError(PASTE_ENDED)
+        try:
+            return await self._exchange(flow, checking, code, adapter, discard)
+        except ServiceUnavailableError:
+            raise
+        except FlowError as error:
+            # The exchange failed the flow with why.
+            raise PasteEndedError(str(error)) from None
 
     async def _start(
         self,
@@ -362,15 +537,20 @@ class ServiceFlows:
                     # None where the entry offers no read level: a sign-in
                     # short of the write scopes is then refused.
                     "read_scopes": (
-                        None if access.read is None else list(access.read.scopes or [])
+                        None if access.read is None else access.read.answered_scopes
                     ),
-                    "write_scopes": list(level.scopes) if consent == "write" else [],
+                    "write_scopes": level.answered_scopes if consent == "write" else [],
                     "consent_markers": (
                         None
                         if access.consent is None
                         else access.consent.model_dump(mode="json")
                     ),
                     "choices": choices,
+                    "short_grant": (
+                        None
+                        if definition.auth.oauth is None
+                        else definition.auth.oauth.short_grant
+                    ),
                     **marks,
                 },
                 completion_secret=completion_secret,
@@ -631,9 +811,7 @@ class ServiceFlows:
             await self.failed(checking, flow.interrupted)
             raise
         try:
-            account = await adapter.identify(
-                signed_in.secret.access_token or "", flow.choices
-            )
+            account = await adapter.identify_sign_in(signed_in, flow.choices)
         except ServiceAdapterError as error:
             try:
                 note = await discard(signed_in)
@@ -694,9 +872,10 @@ class ServiceFlows:
             if read_scopes is not None and set(read_scopes) <= granted:
                 return "read"
         need = "read" if details["read_scopes"] is not None else "connect"
+        what = details.get("short_grant") or "allow what it asks for."
         raise FlowError(
             f"{details['name']} granted less than Switch needs to {need}. Connect "
-            "again and allow what it asks for."
+            f"again and {what}"
         )
 
     async def connected(self, exchange: Exchange, warning: str | None) -> None:
@@ -727,3 +906,19 @@ class ServiceFlows:
 
     async def discard(self, flow: ServiceFlow) -> None:
         await self._flows.discard(flow.stored)
+
+
+def pasted_params(address: str) -> dict[str, str] | None:
+    """The query of an address pasted back from a loopback sign-in, or None
+    where it is not one: copied with or without its scheme, and with any
+    spaces or line breaks a copy picked up."""
+    compact = "".join(address.split())
+    if "://" not in compact:
+        compact = "http://" + compact
+    try:
+        parts = urlsplit(compact)
+    except ValueError:
+        return None
+    if parts.hostname not in ("127.0.0.1", "localhost") or not parts.query:
+        return None
+    return {key: values[-1] for key, values in parse_qs(parts.query).items()}

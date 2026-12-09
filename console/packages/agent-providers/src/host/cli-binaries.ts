@@ -81,6 +81,21 @@ export async function readCliToolStatuses(
 }
 
 /** The archive at `url`, saved to `path` only if its SHA-256 is `sha256`. */
+/**
+ * A failed fetch's message with its cause, which undici keeps apart (`fetch
+ * failed` alone says nothing). It reaches the agent and can be posted to a
+ * room, so any `user:password@` in a URL it names (a proxy's login) is cut.
+ */
+export function fetchFailure(error: unknown): string {
+  let text: string;
+  if (!(error instanceof Error)) text = String(error);
+  else if (error.cause instanceof Error) {
+    const code = (error.cause as NodeJS.ErrnoException).code;
+    text = `${error.message} (${code ? `${code}: ` : ''}${error.cause.message})`;
+  } else text = error.message;
+  return text.replace(/\/\/[^\s/@]+@/g, '//');
+}
+
 async function download(
   url: string,
   path: string,
@@ -88,10 +103,17 @@ async function download(
   binary: string,
   fetchImpl: typeof fetch
 ): Promise<void> {
-  const response = await fetchImpl(url, {
-    redirect: 'follow',
-    signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS),
-  });
+  let response: Response;
+  try {
+    response = await fetchImpl(url, {
+      redirect: 'follow',
+      signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS),
+    });
+  } catch (error) {
+    throw new Error(
+      `The download of \`${binary}\` from ${new URL(url).host} failed: ${fetchFailure(error)}`
+    );
+  }
   if (response.url && !response.url.startsWith('https://')) {
     await response.body?.cancel();
     throw new Error(`The download of \`${binary}\` was sent somewhere other than HTTPS.`);

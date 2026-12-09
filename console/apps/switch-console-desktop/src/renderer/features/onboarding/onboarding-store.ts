@@ -154,6 +154,14 @@ export class OnboardingStore {
    */
   rehearsal = false;
   /**
+   * The flow was opened from the app to onboard on Switch Cloud — the invite,
+   * or the switcher's Get started — by someone who has servers already, and
+   * the workspace they were in then (null for none). Every page then offers a
+   * way back to that workspace, and the flow is not picked up on the next
+   * launch: they came from the app, and the switcher offers it again.
+   */
+  fromApp: { workspaceId: string | null } | null = null;
+  /**
    * Whether this install has ever played the intro, here or over the app. Unlike
    * `introPending`, a rehearsal does not take it back: an install onboarded
    * before the intro existed is offered it once over the app on this alone.
@@ -197,7 +205,13 @@ export class OnboardingStore {
    * runs on an install that has its app already.
    */
   get resumePoint(): ResumePoint | null {
-    if (this.rehearsal || this.serverId === null || !isResumable(this.page)) return null;
+    if (
+      this.rehearsal ||
+      this.fromApp !== null ||
+      this.serverId === null ||
+      !isResumable(this.page)
+    )
+      return null;
     return {
       serverId: this.serverId,
       via: this.via,
@@ -246,8 +260,13 @@ export class OnboardingStore {
     }
   }
 
-  /** The page that reached the server signed in to: the question for Switch Cloud, the address form otherwise. */
-  private get pageBeforeSignIn(): OnboardingPage {
+  /**
+   * The page that reached the server signed in to: the question for Switch
+   * Cloud, the address form otherwise. None for an onboarding opened from the
+   * app, which reached it from there.
+   */
+  private get pageBeforeSignIn(): OnboardingPage | null {
+    if (this.fromApp !== null) return null;
     return this.via === 'cloud' ? 'howToRun' : 'connect';
   }
 
@@ -325,6 +344,32 @@ export class OnboardingStore {
   }
 
   /**
+   * Onboard on Switch Cloud from the app: from signing in to `server`, or
+   * from the workspace where this Console is signed in to it already.
+   * `returnTo` is the workspace the window was in, for the way back.
+   */
+  startCloudFromApp(server: SwitchServer, signedIn: boolean, returnTo: string | null): void {
+    this.startFromApp(server, 'cloud', signedIn, returnTo);
+  }
+
+  /**
+   * Open the first-run pages on `server` from the app, as
+   * {@link startCloudFromApp} does for Switch Cloud: after leaving the last
+   * organization the account had a workspace in there, the picker is where it
+   * joins or sets up another.
+   */
+  startFromApp(
+    server: SwitchServer,
+    via: 'external' | 'cloud',
+    signedIn: boolean,
+    returnTo: string | null
+  ): void {
+    this.reset();
+    this.fromApp = { workspaceId: returnTo };
+    this.connected(server, via, signedIn);
+  }
+
+  /**
    * The stack on this computer is up, and Console signed in to it as its
    * admin: there is no sign-in page, so the workspace is next.
    */
@@ -365,6 +410,15 @@ export class OnboardingStore {
     return (this.serverWorkspaces?.length ?? 0) > 0 || this.joinOfferCount > 0;
   }
 
+  /**
+   * The account on `serverId` is gone, so a first run on it — the one on
+   * screen, or the one saved for the next launch — has nothing to carry on
+   * with. A flow on another server is left as it is.
+   */
+  forgetServer(serverId: string): void {
+    if (this.serverId === serverId || this.registeredOn?.serverId === serverId) this.reset();
+  }
+
   reset(): void {
     this.page = 'welcome';
     this.serverId = null;
@@ -377,6 +431,7 @@ export class OnboardingStore {
     this.signInSkipped = false;
     this.begun = false;
     this.rehearsal = false;
+    this.fromApp = null;
   }
 }
 

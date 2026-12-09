@@ -87,6 +87,7 @@ function launcher(over: Partial<LauncherDeps> = {}): Launcher {
     probe: async (provider) => ({ status: 'authenticated', message: provider, models: [] }),
     warm: async (agentId, roomId) => void warmed.push([agentId, roomId]),
     keepLogin: async () => {},
+    forgetLogin: async () => {},
     workspacesRoot: join(dir, 'workspaces'),
     dataRoot: join(dir, 'agents'),
     onClosed: () => void closed++,
@@ -618,6 +619,15 @@ describe('a login kept in the agents’ home', () => {
     );
     await answered(3);
     expect(sent).toEqual([{ kind: 'reply', id: 3, ok: false, code: 'failed' }]);
+  });
+
+  it('signs Cursor out by removing its files from the agents’ home, and answers ok', async () => {
+    const forgot: string[] = [];
+    const l = launcher({ forgetLogin: async (provider) => void forgot.push(provider) });
+    l.feed(Buffer.from(encodeLine({ kind: 'forget-login', id: 4, provider: 'cursor' })));
+    await answered(4);
+    expect(forgot).toEqual(['cursor']);
+    expect(sent).toEqual([{ kind: 'reply', id: 4, ok: true }]);
   });
 });
 

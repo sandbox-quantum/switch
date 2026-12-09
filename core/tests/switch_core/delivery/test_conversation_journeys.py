@@ -420,8 +420,7 @@ class TestJourneys:
         assert await room.reached(from_alice) == {"helper"}
         refusals = await room.auto_replies("helper")
         assert not any(
-            "can't give me instructions" in body or "only take" in body
-            for body in refusals
+            "can't talk to me" in body or "only talk" in body for body in refusals
         )
 
     async def test_11_after_assign_agent_every_message_reaches_it(
@@ -476,9 +475,7 @@ class TestJourneys:
         )
         assert await room.reached(question) == set()
         # Assigning is a room setting, and bob is not the room's owner.
-        assert refused.startswith(
-            "Only the room's owner, a room admin or a workspace admin"
-        )
+        assert refused.startswith("Only the room's owner or a room admin")
         assert await room.reached(after) == set()
 
 
@@ -716,8 +713,7 @@ class TestAttachments:
         assert await room.reached(told) == set()
         refusals = await room.auto_replies("helper")
         assert not any(
-            "can't give me instructions" in body or "only take" in body
-            for body in refusals
+            "can't talk to me" in body or "only talk" in body for body in refusals
         )
 
     async def test_a_file_to_the_room_reaches_nobody(self, room: Journey) -> None:

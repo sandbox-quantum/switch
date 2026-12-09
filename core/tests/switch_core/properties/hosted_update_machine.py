@@ -46,8 +46,10 @@ from switch_core.gateway.cloud_controllers import (
 )
 from switch_core.visibility.box_facts import BOX_KEY
 from switch_core.visibility.box_updates import (
-    CRITICAL_CUT_IN,
+    CUT_IN,
+    TURN_QUIET,
     StoredPendingUpdates,
+    TurnActivity,
     UpdateTarget,
     digest_of,
     sweep_box_updates,
@@ -91,7 +93,9 @@ class Box:
     person: User
     machine_id: str
     controller_id: str
+    started_at: datetime
     turn: bool = False
+    last_turn_at: datetime | None = None
 
 
 class HostedUpdate(HostedMachine):
@@ -119,7 +123,7 @@ class HostedUpdate(HostedMachine):
             machine.heartbeat = {BOX_KEY: {"image": digest_of(OLD)}}
             controller = await link_controller(session, machine)
             await session.commit()
-            return Box(person, machine.id, controller.id)
+            return Box(person, machine.id, controller.id, datetime.now(UTC))
 
     async def _machine(self, box: Box) -> CloudMachine:
         (machine,) = await scalars(
@@ -131,7 +135,7 @@ class HostedUpdate(HostedMachine):
     # ── The update ────────────────────────────────────────────────────────
 
     @precondition(lambda self: self.target is None or self.target.image == IMAGES[0])
-    @rule(severity=st.sampled_from(["critical", "critical", "high", "medium", "low"]))
+    @rule(severity=st.sampled_from(["critical", "critical", "high", "low"]))
     def an_update_is_published(self, severity: str) -> None:
         image = IMAGES[0] if self.target is None else IMAGES[1]
         self.target = UpdateTarget(image, severity, datetime.now(UTC))  # type: ignore[arg-type]
@@ -154,12 +158,16 @@ class HostedUpdate(HostedMachine):
             machine = await self._machine(box)
             if machine.state == "ready" and machine.desired_state == "running":
                 box.turn = True
+                box.last_turn_at = datetime.now(UTC)
 
         self.run(go())
 
     @rule(pick=st.integers(min_value=0, max_value=len(PEOPLE) - 1))
     def a_turn_ends(self, pick: int) -> None:
-        self.boxes[pick].turn = False
+        box = self.boxes[pick]
+        if box.turn:
+            box.turn = False
+            box.last_turn_at = datetime.now(UTC)
 
     @rule(pick=st.integers(min_value=0, max_value=len(PEOPLE) - 1))
     def the_controller_reports(self, pick: int) -> None:
@@ -174,7 +182,10 @@ class HostedUpdate(HostedMachine):
                 await record_controller_status(
                     session,
                     box.controller_id,
-                    {"sessions_running": 1 if box.turn else 0},
+                    {
+                        "sessions_running": 1 if box.turn else 0,
+                        "started_at": box.started_at.isoformat(),
+                    },
                 )
                 await session.commit()
 
@@ -194,9 +205,12 @@ class HostedUpdate(HostedMachine):
                     assert machine is not None
                     if machine.desired_state != "running":
                         machine.state = "stopped"
-                        box.turn = False
+                        if box.turn:
+                            box.turn = False
+                            box.last_turn_at = datetime.now(UTC)
                     elif machine.state == "stopped":
                         machine.state = "ready"
+                        box.started_at = datetime.now(UTC)
                         if self.target is not None:
                             machine.heartbeat = {
                                 **(machine.heartbeat or {}),
@@ -209,6 +223,10 @@ class HostedUpdate(HostedMachine):
 
     # ── The sweep ─────────────────────────────────────────────────────────
 
+    async def _turns_of(self, machine_id: str, _now: datetime) -> TurnActivity:
+        (box,) = [b for b in self.boxes if b.machine_id == machine_id]
+        return TurnActivity(running=box.turn, last_at=box.last_turn_at)
+
     async def _notify(self, **told: Any) -> None:
         assert self.target is not None
         (box,) = [b for b in self.boxes if b.person.id == told["owner_id"]]
@@ -218,11 +236,13 @@ class HostedUpdate(HostedMachine):
     @rule()
     def the_update_sweep_runs(self) -> None:
         turns = {box.machine_id: box.turn for box in self.boxes}
+        by_id = {box.machine_id: box for box in self.boxes}
         now = datetime.now(UTC)
         result = self.run(
             sweep_box_updates(
                 self.factory,
                 StoredPendingUpdates(self.factory, self.target),
+                self._turns_of,
                 self._notify,
                 now,
             )
@@ -235,17 +255,25 @@ class HostedUpdate(HostedMachine):
         for machine_id in result.stopped:
             assert self.target is not None
             deadline = self.target.deadline()
-            assert deadline is not None, "a low update stopped a box"
-            assert now >= deadline, "a box was stopped before its update's deadline"
-            assert self.told[(machine_id, self.target.image)] == 1, (
-                f"{machine_id} was stopped before its owner was told"
-            )
             if not turns[machine_id]:
+                box = by_id[machine_id]
+                is_quiet = (
+                    now - box.started_at >= TURN_QUIET
+                    and (
+                        box.last_turn_at is None
+                        or now - box.last_turn_at >= TURN_QUIET
+                    )
+                )
+                assert is_quiet or now >= deadline, (
+                    f"{machine_id} was stopped before its deadline without being quiet"
+                )
+                if now >= deadline and not is_quiet and self.target.tells_owners():
+                    assert self.told[(machine_id, self.target.image)] == 1, (
+                        f"{machine_id} was stopped at its deadline before its owner was told"
+                    )
                 note("a quiet box is stopped for an update")
                 continue
-            grace_over = (
-                self.target.severity == "critical" and now >= deadline + CRITICAL_CUT_IN
-            )
+            grace_over = now >= deadline + CUT_IN
             assert grace_over, (
                 f"a {self.target.severity} update stopped {machine_id} mid-turn, "
                 f"{now - deadline} past its deadline"
@@ -260,22 +288,23 @@ class HostedUpdate(HostedMachine):
     def time_passes(self, seconds: int) -> None:
         self.time_passes_by(timedelta(seconds=seconds))
 
-    @precondition(
-        lambda self: self.target is not None and self.target.deadline() is not None
-    )
+    @precondition(lambda self: self.target is not None)
     @rule(minutes=st.sampled_from([-2, 1, 5, 14, 20]))
     def time_reaches_the_deadline(self, minutes: int) -> None:
         """Time moves to just around the update's deadline, where the stops
-        and the critical grace are decided, which plain steps rarely land in."""
+        and the cut-in grace are decided, which plain steps rarely land in."""
         assert self.target is not None
         deadline = self.target.deadline()
-        assert deadline is not None
         by = deadline + timedelta(minutes=minutes) - datetime.now(UTC)
         if by > timedelta(0):
             self.time_passes_by(by)
 
     def time_passes_by(self, by: timedelta) -> None:
         self.run(self.core.age(by))
+        for box in self.boxes:
+            box.started_at -= by
+            if box.last_turn_at is not None:
+                box.last_turn_at -= by
         if self.target is not None:
             self.target = UpdateTarget(
                 self.target.image, self.target.severity, self.target.published_at - by

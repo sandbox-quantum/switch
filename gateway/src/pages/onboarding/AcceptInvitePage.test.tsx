@@ -46,9 +46,9 @@ afterEach(() => {
 describe("joinSentence", () => {
   it("names the workspace, its organization and the role", () => {
     expect(
-      joinSentence({ workspace_name: "Acme", organization_name: "Acme Inc", role: "member" }),
+      joinSentence({ workspace_name: "Acme", organization_name: "Acme Inc", role: "member", joins_organization: false }),
     ).toBe("Join Acme in Acme Inc as Member");
-    expect(joinSentence({ workspace_name: "Old", organization_name: null, role: "admin" })).toBe(
+    expect(joinSentence({ workspace_name: "Old", organization_name: null, role: "admin", joins_organization: false })).toBe(
       "Join Old as Workspace admin",
     );
   });
@@ -59,17 +59,65 @@ describe("joinSentence", () => {
         workspace_name: "Simon's Switch",
         organization_name: "Simon's Switch",
         role: "member",
+        joins_organization: false,
       }),
     ).toBe("Join Simon's Switch as Member");
+  });
+
+  it("names only the organization an organization invite link joins", () => {
+    expect(
+      joinSentence({
+        workspace_name: "Default",
+        organization_name: "Acme Inc",
+        role: "member",
+        joins_organization: true,
+      }),
+    ).toBe("Join Acme Inc as Member");
   });
 });
 
 describe("AcceptInvitePage", () => {
+  it("says why an invite link refuses this account's address", async () => {
+    answer({
+      "POST /invitations/preview": [
+        403,
+        {
+          detail:
+            "This invite link is only for certain email addresses. Sign in with your work email address, or ask an admin of the organization to invite you.",
+        },
+      ],
+    });
+    render(<AcceptInvitePage token="tok" />);
+
+    expect(await screen.findByText(/only for certain email addresses/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Continue" })).toBeTruthy();
+  });
+
+  it("says when an organization removed you, as accepting a link is refused", async () => {
+    answer({
+      "POST /invitations/preview": [
+        200,
+        { workspace_name: "Acme", organization_name: "Acme", role: "member", joins_organization: false },
+      ],
+      "POST /invitations/accept": [
+        409,
+        {
+          detail:
+            "You were removed from this organization. Ask an admin to invite you again. Nothing was changed.",
+        },
+      ],
+    });
+    render(<AcceptInvitePage token="tok" />);
+    fireEvent.click(await screen.findByRole("button", { name: "Accept invitation" }));
+
+    expect(await screen.findByText(/You were removed from this organization/)).toBeTruthy();
+  });
+
   it("says what the invitation is to before accepting", async () => {
     answer({
       "POST /invitations/preview": [
         200,
-        { workspace_name: "Acme", organization_name: "Acme Inc", role: "admin" },
+        { workspace_name: "Acme", organization_name: "Acme Inc", role: "admin", joins_organization: false },
       ],
     });
     render(<AcceptInvitePage token="tok" />);
@@ -276,7 +324,7 @@ describe("AcceptInvitePage", () => {
     answer({
       "POST /invitations/preview": [
         200,
-        { workspace_name: "Acme", organization_name: "Acme Inc", role: "member" },
+        { workspace_name: "Acme", organization_name: "Acme Inc", role: "member", joins_organization: false },
       ],
       "POST /invitations/accept": [200, { ...MEMBERSHIP, already_member: true }],
     });

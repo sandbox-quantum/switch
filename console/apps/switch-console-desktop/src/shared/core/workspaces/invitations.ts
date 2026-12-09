@@ -1,4 +1,41 @@
-import type { WorkspaceRole } from './workspaces';
+import type { OrganizationRole, WorkspaceRole } from './workspaces';
+
+/**
+ * How people are invited to a workspace, as its server's dashboard decides it.
+ *
+ * `links`: the workspace's own invitations, by e-mail or a shareable link.
+ * `directory`: its organization's members come from the account every Switch
+ * product shares (WorkOS), so nobody joins one workspace with a link: an
+ * Org Admin invites people to the organization by e-mail, sent from that
+ * account, and the invitation e-mail is their way in.
+ */
+export type InviteWay =
+  | { kind: 'links' }
+  | { kind: 'directory'; organization: InvitingOrganization };
+
+/** The organization a `directory` workspace invites people to, as its server answers for the signed-in account. */
+export type InvitingOrganization = {
+  id: string;
+  name: string;
+  /** Whether the signed-in account is one of its Org Admins, the only ones who invite. */
+  administers: boolean;
+  /** Whether changes made in Switch to its members are made in that account too;
+   * when not, people are added there rather than invited from Switch. */
+  directoryTakesChanges: boolean;
+};
+
+/** An invitation to a `directory` organization, as that account has it: it sent the e-mail. */
+export type OrganizationInvitation = {
+  id: string;
+  email: string;
+  role: OrganizationRole;
+  /** That account's own: pending, accepted, revoked or expired. */
+  state: string;
+  /** ISO 8601. */
+  createdAt: string;
+  /** ISO 8601. */
+  expiresAt: string;
+};
 
 /** An invitation to a workspace, as the gateway lists it to the workspace's admins. */
 export type Invitation = {
@@ -140,6 +177,8 @@ export type JoinableWorkspace = {
   /** The gateway's id for the workspace. */
   tenantId: string;
   workspaceName: string;
+  /** The name of the workspace's organization. Null on a server that does not say it. */
+  organizationName: string | null;
   /** The domain it is open to — the account's own. */
   domain: string;
 };

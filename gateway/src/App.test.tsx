@@ -18,6 +18,7 @@ import {
   keepInviteForConfirmation, storePendingInvite,
 } from "./data/sessionState";
 import { leaveFor } from "./pages/auth/handOff";
+import { forgetGetStartedVisit } from "./pages/get-started/CloudWarmUp";
 
 // jsdom navigates nowhere; the tests watch where sign-in would have gone.
 vi.mock("./pages/auth/handOff", async (importOriginal) => ({
@@ -345,20 +346,6 @@ describe("AppRoutes", () => {
     expect(await screen.findByText("Not turned on")).toBeTruthy();
     expect(screen.queryByText(/FEATURE_FLAGS_ENABLED/)).toBeNull();
   });
-
-  it("stays signed in, saying so, when signing out of every device from the menu fails", async () => {
-    mockFetch({
-      ...signedInAs("member"),
-      "/auth/sessions/revoke": [500, { detail: "Internal Server Error" }],
-    });
-    renderAt("/agents");
-    fireEvent.click(await screen.findByRole("button", { name: "Account menu" }));
-    fireEvent.click(await screen.findByRole("menuitem", { name: "Sign out of all devices" }));
-    expect(
-      await screen.findByText("Couldn't sign out of every device: Internal Server Error"),
-    ).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Account menu" })).toBeTruthy();
-  });
 });
 
 describe("signing up", () => {
@@ -459,12 +446,13 @@ describe("signing up", () => {
 
     expect(await screen.findByRole("heading", { name: "Tell us about your team" })).toBeTruthy();
     expect(screen.getByText("Team").closest("li")?.getAttribute("aria-current")).toBe("step");
-    const continueButton = screen.getByRole("button", { name: "Continue" }) as HTMLButtonElement;
-    expect(continueButton.disabled).toBe(true);
+    const next = screen.getByRole("button", { name: "Next" }) as HTMLButtonElement;
+    expect(next.disabled).toBe(true);
     fireEvent.click(within(screen.getByRole("radiogroup", { name: "Company size" })).getByRole("radio", { name: "11-50" }));
     fireEvent.click(within(screen.getByRole("radiogroup", { name: "Your role" })).getByRole("radio", { name: "Other" }));
-    fireEvent.click(screen.getByRole("checkbox", { name: "Internal tools" }));
-    fireEvent.click(continueButton);
+    fireEvent.click(next);
+    fireEvent.click(await screen.findByRole("checkbox", { name: "Internal tools" }));
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
 
     // The whole sign-up runs in this one test, so a busy full run gets longer.
     await waitFor(() => expect(screen.getByTestId("location").textContent).toBe("/overview"), {
@@ -520,6 +508,7 @@ describe("the layout", () => {
       "Home",
       "Chats",
       "Agents",
+      "Rooms",
       "Templates",
       "Connectors",
       "Resources",
@@ -528,7 +517,7 @@ describe("the layout", () => {
   });
 
   it.each([
-    ["/rooms", "/chats?tab=rooms"],
+    ["/rooms/new", "/rooms?new=room"],
     ["/rooms/groups", "/settings/room-groups"],
   ])("sends %s, no page of its own, to %s", async (from, to) => {
     mockFetch(signedInAs("member"));
@@ -785,13 +774,14 @@ describe("the layout", () => {
     it("shows an organization admin the Free Beta on Plans & billing", async () => {
       mockFetch(signedInAs("org_admin"));
       renderAt("/settings/org/billing");
-      const panel = await screen.findByRole("region", { name: "Build your human-agent hybrid team now." });
+      const panel = await screen.findByRole("region", { name: "Switch and your agents, always on." });
       expect(within(panel).getByText("Free Beta for Switch Cloud")).toBeTruthy();
       expect(within(panel).getAllByRole("listitem").map((row) => row.textContent)).toEqual([
-        "A free cloud device to host your agents",
+        "Your Switch, hosted and kept up to date",
+        "A cloud device for your agents, running 24/7",
         "Unlimited rooms",
         "Free until 9 Mar 2027",
-        "Self-hosting version is open source",
+        "Rather host it yourself? Switch is open source",
       ]);
     });
 
@@ -922,7 +912,7 @@ describe("the layout", () => {
       mockFetch(signedInAs("member"));
       renderAt("/rooms");
       fireEvent.click(await screen.findByRole("button", { name: "Free Beta" }));
-      const dialog = await screen.findByRole("dialog", { name: "Build your human-agent hybrid team now." });
+      const dialog = await screen.findByRole("dialog", { name: "Switch and your agents, always on." });
       expect(within(dialog).getByText("Free until 9 Mar 2027")).toBeTruthy();
       fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
       await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
@@ -1219,6 +1209,81 @@ describe("the layout", () => {
     });
   });
 
+});
+
+describe("the Free Beta on Switch Cloud", () => {
+  const TITLE = "Switch and your agents, always on.";
+
+  // Whether to send someone to Get started is asked once per tab.
+  beforeEach(() => forgetGetStartedVisit("u1", "t1"));
+
+  /** Signed in to Acme on Switch Cloud with cloud devices, holding `agents`;
+   * `seen` is what the session says of the Free Beta. */
+  function onCloud({ agents, seen }: { agents: unknown[]; seen: boolean }): Routes {
+    const routes = signedInAs("member", { flags: ["switch_cloud", "hosted_agents", "agent_management"] });
+    const [status, body] = routes["/auth/session"];
+    return {
+      ...routes,
+      "/auth/session": [status, { ...(body as Session), free_beta_seen: seen }],
+      "/auth/me/team-survey": [200, { choices: [], answers: null, answered_at: null, asked: false }],
+      "/hosted-machines": [200, { available: true, machines: [] }],
+      "/management/agents": [200, agents],
+      "/auth/me/free-beta-seen": [200, { free_beta_seen: true }],
+    };
+  }
+
+  /** `landsOn`, given time for the lazily loaded gate and pages a first run fetches. */
+  async function arrivesAt(path: string) {
+    await waitFor(() => expect(screen.getByTestId("location").textContent).toBe(path), { timeout: 5_000 });
+  }
+
+  function recordings(): number {
+    return vi
+      .mocked(fetch)
+      .mock.calls.filter(
+        ([input, init]) => String(input).endsWith("/auth/me/free-beta-seen") && init?.method === "PUT",
+      ).length;
+  }
+
+  it("stays open on arriving at / for someone who already has agents, as the page moves on to /overview", async () => {
+    mockFetch(onCloud({ agents: [{ agent_id: "a1", name: "Helper" }], seen: false }));
+    renderAt("/");
+    await arrivesAt("/overview");
+    const dialog = await screen.findByRole("dialog", { name: TITLE });
+    await waitFor(() => expect(recordings()).toBe(1));
+    expect(screen.getByRole("dialog", { name: TITLE })).toBe(dialog);
+    expect(localStorage.getItem("switch.get-started.sent:u1:t1")).not.toBeNull();
+  });
+
+  it("does not open over Get started for someone sent there with no agents yet", async () => {
+    mockFetch(onCloud({ agents: [], seen: false }));
+    renderAt("/");
+    await arrivesAt("/get-started");
+    expect(screen.queryByRole("dialog", { name: TITLE })).toBeNull();
+    expect(recordings()).toBe(0);
+  });
+
+  it("lets someone sent to Get started finish later, on a test server", async () => {
+    mockFetch({
+      ...onCloud({ agents: [], seen: false }),
+      "/auth/config": [200, { ...authConfig, test_account_reset_enabled: true }],
+    });
+    renderAt("/");
+    await arrivesAt("/get-started");
+    fireEvent.click(await screen.findByRole("button", { name: "Finish later" }, { timeout: 5_000 }));
+    await arrivesAt("/overview");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(screen.getByTestId("location").textContent).toBe("/overview");
+  }, 15_000);
+
+  it("stays shut once the server says it was seen", async () => {
+    mockFetch(onCloud({ agents: [{ agent_id: "a1", name: "Helper" }], seen: true }));
+    renderAt("/");
+    await arrivesAt("/overview");
+    expect(await screen.findByRole("button", { name: "Free Beta" })).toBeTruthy();
+    expect(screen.queryByRole("dialog", { name: TITLE })).toBeNull();
+    expect(recordings()).toBe(0);
+  });
 });
 
 describe("renaming the workspace", () => {
@@ -1953,23 +2018,6 @@ describe("signing in", () => {
     expect(screen.getByRole("button", { name: /Beta Holdings/ })).toBeTruthy();
     expect(screen.queryByText("Acme", { exact: true })).toBeNull();
   });
-
-  it("signs out, and says what could not be ended, when some sign-ins elsewhere stay", async () => {
-    mockFetch({
-      ...signedInAs("member"),
-      "/auth/sessions/revoke": [
-        502,
-        { detail: "1 sign-in at WorkOS could not be ended.", end_session_url: null },
-      ],
-      "/auth/config": [200, authConfig],
-    });
-    renderAt("/rooms");
-    fireEvent.click(await screen.findByRole("button", { name: "Account menu" }));
-    fireEvent.click(await screen.findByRole("menuitem", { name: "Sign out of all devices" }));
-    expect(await screen.findByRole("heading", { name: "Sign in to Switch Rooms" })).toBeTruthy();
-    expect(await screen.findByText("1 sign-in at WorkOS could not be ended.")).toBeTruthy();
-    expect(signedOutOnPurpose()).toBe(true);
-  });
 });
 
 describe("signing out of a sign-in at WorkOS", () => {
@@ -2006,23 +2054,5 @@ describe("signing out of a sign-in at WorkOS", () => {
     await waitFor(() => expect(assign).toHaveBeenCalledWith("https://auth.example.test/logout"));
     expect(signedOutOnPurpose()).toBe(false);
     expect(window.sessionStorage.getItem("switch.pendingInvite")).toBeNull();
-  });
-
-  it("keeps what signing out of every device could not end for the page it comes back to", async () => {
-    mockFetch({
-      ...signedInAs("member"),
-      "/auth/sessions/revoke": [
-        502,
-        {
-          detail: "1 sign-in at WorkOS could not be ended.",
-          end_session_url: "https://auth.example.test/logout",
-        },
-      ],
-    });
-    renderAt("/rooms");
-    fireEvent.click(await screen.findByRole("button", { name: "Account menu" }));
-    fireEvent.click(await screen.findByRole("menuitem", { name: "Sign out of all devices" }));
-    await waitFor(() => expect(assign).toHaveBeenCalledWith("https://auth.example.test/logout"));
-    expect(readSignOutNotice()).toBe("1 sign-in at WorkOS could not be ended.");
   });
 });

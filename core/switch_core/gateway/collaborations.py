@@ -61,6 +61,7 @@ from switch_core.db.stores.messaging_install_store import MessagingInstallStore
 from switch_core.db.stores.room_store import RoomStore
 from switch_core.db.stores.user_store import UserStore
 from switch_core.gateway.auth import (
+    caller_principal,
     get_current_user,
     get_tenant_is_admin,
     require_tenant_admin,
@@ -467,10 +468,9 @@ async def set_default_bridge(
     )
     await session.commit()
 
-    rooms = await room_store.get_by_bridge(session, bridge_id)
     return await _detail(
         bridge,
-        room_count=len(rooms),
+        room_count=await room_store.count_by_bridge(session, bridge_id),
         collab_lifecycle=collab_lifecycle,
         administers=True,
     )
@@ -491,11 +491,10 @@ async def list_bridges(
 
     details = []
     for bridge in bridges:
-        rooms = await room_store.get_by_bridge(session, bridge.id)
         details.append(
             await _detail(
                 bridge,
-                room_count=len(rooms),
+                room_count=await room_store.count_by_bridge(session, bridge.id),
                 collab_lifecycle=collab_lifecycle,
                 administers=is_admin,
             )
@@ -641,10 +640,9 @@ async def update_bridge(
         await collab_lifecycle.restart(bridge_id)
     if payload.preconfigured is not None:
         collab_lifecycle.note_preconfigured(bridge_id, payload.preconfigured)
-    rooms = await room_store.get_by_bridge(session, bridge_id)
     return await _detail(
         bridge,
-        room_count=len(rooms),
+        room_count=await room_store.count_by_bridge(session, bridge_id),
         collab_lifecycle=collab_lifecycle,
         administers=True,
     )
@@ -689,7 +687,7 @@ async def list_bridge_users(
             display_name=labels[u.id].display_name,
             has_handle=labels[u.id].has_handle,
             claimed_by=_claimants(
-                claims.get(u.id, []), names, Principal(user.id, is_admin)
+                claims.get(u.id, []), names, caller_principal(user, is_admin)
             ),
         )
         for u in users
@@ -764,7 +762,7 @@ async def search_bridge_directory(
     outright would leave owner-only addressing unusable on those platforms even
     for someone Switch knows perfectly well.
     """
-    viewer = Principal(user.id, is_admin)
+    viewer = caller_principal(user, is_admin)
     bridge = await bridge_store.get(session, bridge_id)
     if bridge is None:
         raise HTTPException(status_code=404, detail="Bridge not found")
@@ -964,13 +962,10 @@ async def claim_bridge_identity(
     # session holds, the caller included, and an expired row cannot be
     # reloaded from synchronous attribute access.
     caller_id = user.id
+    caller = caller_principal(user, is_admin)
     # A prompt only for a client that can show its number: one from before
     # confirmation is answered with the code in a 409 and nothing else.
-    requester = (
-        _Requester(user.name, user.email)
-        if payload.wants_prompt and payload.expects_confirmation
-        else None
-    )
+    wants_prompt = payload.wants_prompt and payload.expects_confirmation
     bridge = await bridge_store.get(session, bridge_id)
     if bridge is None:
         raise HTTPException(status_code=404, detail="Bridge not found")
@@ -1059,7 +1054,7 @@ async def claim_bridge_identity(
             user_store,
             external_user,
             None,
-            Principal(caller_id, is_admin),
+            caller,
         )
 
     if older_client_for_someone_else:
@@ -1084,7 +1079,7 @@ async def claim_bridge_identity(
             user_store,
             external_user,
             None,
-            Principal(caller_id, is_admin),
+            caller,
         )
     issued = (
         await _issue_code(
@@ -1096,7 +1091,7 @@ async def claim_bridge_identity(
             bridge_type=bridge_type,
             platform=platform,
             connection_config=connection_config,
-            requester=requester,
+            wants_prompt=wants_prompt,
         )
         if target_user_id == caller_id
         else None
@@ -1127,7 +1122,7 @@ async def claim_bridge_identity(
         user_store,
         external_user,
         LinkRequestSummary(user_id=target_user_id, code=code),
-        Principal(caller_id, is_admin),
+        caller,
     )
 
 
@@ -1162,14 +1157,6 @@ def _code_as_refusal_text(code: LinkCode) -> str:
 
 
 @dataclass(frozen=True)
-class _Requester:
-    """Who is asking for a prompt, read before anything can expire the row."""
-
-    name: str
-    email: str
-
-
-@dataclass(frozen=True)
 class _IssuedCode:
     """A code issued in the caller's transaction, and the prompt to send with
     it once that transaction has committed."""
@@ -1188,10 +1175,10 @@ async def _issue_code(
     bridge_type: str,
     platform: str,
     connection_config: dict[str, object],
-    requester: _Requester | None,
+    wants_prompt: bool,
 ) -> _IssuedCode:
     """A fresh code for `request`, and a prompt recorded beside it when
-    `requester` asked for one (CHOO-4121)."""
+    the caller asked for one (CHOO-4121)."""
     code, expires_at = await external_user_store.issue_link_code(session, request)
     link_code = LinkCode(
         code=code,
@@ -1201,15 +1188,13 @@ async def _issue_code(
             bridge_type, connection_config, code
         ),
     )
-    if requester is None:
+    if not wants_prompt:
         return _IssuedCode(code=link_code, prompt=None)
     prompt = await prepare_prompt(
         session,
         external_user_store=external_user_store,
         request=request,
         account=account,
-        requester_name=requester.name,
-        requester_email=requester.email,
         platform=platform,
         adapter=collab_lifecycle.get_adapter(account.bridge_id),
     )
@@ -1272,7 +1257,11 @@ async def _identity_on_bridge(
     external_user_row_id: str,
 ) -> ExternalUser:
     external_user = await external_user_store.get(session, external_user_row_id)
-    if external_user is None or external_user.bridge_id != bridge_id:
+    if (
+        external_user is None
+        or external_user.bridge_id != bridge_id
+        or external_user.tenant_id != require_tenant_id()
+    ):
         raise HTTPException(status_code=404, detail="Identity not found")
     return external_user
 
@@ -1323,7 +1312,7 @@ def _require_self_or_admin(
     """The Switch user a request acts for: the caller, or anyone for an
     admin."""
     target_user_id = user_id or caller.id
-    if not _may_act_for(Principal(caller.id, is_admin), target_user_id):
+    if not _may_act_for(caller_principal(caller, is_admin), target_user_id):
         raise HTTPException(
             status_code=403,
             detail=f"Only an admin may {doing} for another user",
@@ -1353,11 +1342,7 @@ async def issue_identity_link_code(
     for the caller: the code is the Switch half of the proof.
     """
     caller_id = user.id
-    requester = (
-        _Requester(user.name, user.email)
-        if payload is not None and payload.wants_prompt
-        else None
-    )
+    wants_prompt = payload is not None and payload.wants_prompt
     bridge = await bridge_store.get(session, bridge_id)
     if bridge is None:
         raise HTTPException(status_code=404, detail="Bridge not found")
@@ -1422,7 +1407,7 @@ async def issue_identity_link_code(
         bridge_type=bridge_type,
         platform=platform,
         connection_config=connection_config,
-        requester=requester,
+        wants_prompt=wants_prompt,
     )
     await session.commit()
     return await _send_prompt(issued, collab_lifecycle, bridge_id, external_account_id)
@@ -1471,6 +1456,7 @@ async def verify_identity_with_session(
     ],
     user: Annotated[User, Depends(get_current_user)],
     is_admin: Annotated[bool, Depends(get_tenant_is_admin)],
+    bridge_store: Annotated[CollaborationBridgeStore, Depends(get_bridge_store)],
 ) -> ExternalUserSummary:
     """Confirm the caller's pending link with the account's own session token.
 
@@ -1480,6 +1466,9 @@ async def verify_identity_with_session(
     post, since the platform says whose it is. Mattermost only.
     """
     caller_id = user.id
+    caller = caller_principal(user, is_admin)
+    if await bridge_store.get(session, bridge_id) is None:
+        raise HTTPException(status_code=404, detail="Bridge not found")
     external_user = await _identity_on_bridge(
         session, external_user_store, bridge_id, external_user_row_id
     )
@@ -1549,7 +1538,7 @@ async def verify_identity_with_session(
         target_id=external_user.id,
         details={"bridge_id": bridge_id, "user_id": caller_id, "by": "session"},
     )
-    bridge = await session.get(CollaborationBridge, bridge_id)
+    bridge = await bridge_store.get(session, bridge_id)
     # Both ids together, so Amplitude merges what the chat account did before
     # it was linked into the person's account.
     with as_person(
@@ -1575,7 +1564,7 @@ async def verify_identity_with_session(
         user_store,
         external_user,
         None,
-        Principal(caller_id, is_admin),
+        caller,
     )
 
 
@@ -1664,6 +1653,7 @@ async def cancel_identity_link_request(
     user_store: Annotated[UserStore, Depends(get_user_store)],
     user: Annotated[User, Depends(get_current_user)],
     is_admin: Annotated[bool, Depends(get_tenant_is_admin)],
+    bridge_store: Annotated[CollaborationBridgeStore, Depends(get_bridge_store)],
     user_id: str | None = None,
 ) -> ExternalUserSummary:
     """Stop waiting for the account to confirm a link (CHOO-3881) — your own,
@@ -1673,13 +1663,23 @@ async def cancel_identity_link_request(
     links needed confirming leaves that link working. Unlinking is
     `release_bridge_identity`.
     """
-    viewer = Principal(user.id, is_admin)
+    viewer = caller_principal(user, is_admin)
+    if await bridge_store.get(session, bridge_id) is None:
+        raise HTTPException(status_code=404, detail="Bridge not found")
     external_user = await _identity_on_bridge(
         session, external_user_store, bridge_id, external_user_row_id
     )
     target_user_id = _require_self_or_admin(
         user, is_admin, user_id, "cancel a link to a messaging identity"
     )
+    if (
+        target_user_id != user.id
+        and await user_store.effective_tenant_role(
+            session, require_tenant_id(), target_user_id
+        )
+        is None
+    ):
+        raise HTTPException(status_code=404, detail="Switch user not found")
     try:
         await external_user_store.cancel_link_request(
             session, external_user, target_user_id
@@ -1718,18 +1718,29 @@ async def release_bridge_identity(
     user_store: Annotated[UserStore, Depends(get_user_store)],
     user: Annotated[User, Depends(get_current_user)],
     is_admin: Annotated[bool, Depends(get_tenant_is_admin)],
+    bridge_store: Annotated[CollaborationBridgeStore, Depends(get_bridge_store)],
     user_id: str | None = None,
 ) -> ExternalUserSummary:
     """Drop a claim on a platform account, and any link to it still waiting to
     be confirmed — your own, or someone else's if you are an admin. Anyone
     else's claim on the same account is left standing."""
-    viewer = Principal(user.id, is_admin)
+    viewer = caller_principal(user, is_admin)
+    if await bridge_store.get(session, bridge_id) is None:
+        raise HTTPException(status_code=404, detail="Bridge not found")
     external_user = await _identity_on_bridge(
         session, external_user_store, bridge_id, external_user_row_id
     )
     target_user_id = _require_self_or_admin(
         user, is_admin, user_id, "release a messaging identity"
     )
+    if (
+        target_user_id != user.id
+        and await user_store.effective_tenant_role(
+            session, require_tenant_id(), target_user_id
+        )
+        is None
+    ):
+        raise HTTPException(status_code=404, detail="Switch user not found")
 
     try:
         released = await external_user_store.release(

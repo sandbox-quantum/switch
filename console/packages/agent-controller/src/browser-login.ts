@@ -28,6 +28,21 @@ export type BrowserLoginDeps = {
     provider: BrowserSignInProvider,
     options: { verify: boolean }
   ) => Promise<{ status: ProviderStatus; problem: { code: string; message: string } | null }>;
+  /**
+   * Records the provider as signed in on its own login, as its CLI just said,
+   * and reports it at once; null when it can't (the provider was never
+   * located here), and the sign-in then waits for `takeUpLogin` instead.
+   */
+  signedInByItsCli: (provider: BrowserSignInProvider) => Promise<ProviderStatus | null>;
+  /**
+   * The check that runs behind a sign-in `signedInByItsCli` let succeed: as
+   * `takeUpLogin` without a test prompt, but never in the controller's queue,
+   * where its most-of-a-minute on a box would hold up starting the agent
+   * made on that login.
+   */
+  checkBehind: (
+    provider: BrowserSignInProvider
+  ) => Promise<{ status: ProviderStatus; problem: { code: string; message: string } | null }>;
   signal: AbortSignal;
   timeoutMs: number;
   progressEveryMs: number;
@@ -276,6 +291,33 @@ export async function signInWithBrowser(
     );
     deps.log.info('Kept the login a browser sign-in ended with', { operationId, provider });
   }
+  // A login the CLI keeps itself (Cursor, Antigravity) is in place the moment
+  // the CLI says it signed in. Its check (`agent about` in the agents'
+  // sandbox) takes most of a minute on a box, so the sign-in succeeds now and
+  // the check runs behind it; if it disagrees, the provider's status says so.
+  const kept = login.kind === 'login-files' || login.kind === 'kept-on-machine';
+  if (kept) {
+    const status = await deps.signedInByItsCli(provider);
+    if (status) {
+      void deps.checkBehind(provider).then(
+        ({ status: checked, problem }) => {
+          if (checked.auth !== 'ok')
+            deps.log.warn('A browser sign-in’s login did not pass its check afterwards', {
+              operationId,
+              provider,
+              code: problem?.code ?? checked.reason ?? null,
+            });
+        },
+        (error: unknown) =>
+          deps.log.warn('Could not check a browser sign-in’s login afterwards', {
+            operationId,
+            provider,
+            error: errorMessage(error),
+          })
+      );
+      return { outcome: 'succeeded', output: { provider: status } };
+    }
+  }
   try {
     await deps.client.operationProgress(operationId, { message: CHECKING_MESSAGE });
   } catch (error) {
@@ -284,10 +326,8 @@ export async function signInWithBrowser(
       error: errorMessage(error),
     });
   }
-  // A login the CLI keeps itself (Cursor, Antigravity) is proven by its own
-  // sign-in check, which names the account: a test prompt on top only adds
-  // its round trips to Cursor's or Google's servers to the wait.
-  const kept = login.kind === 'login-files' || login.kind === 'kept-on-machine';
+  // A login the CLI keeps itself is proven by its own sign-in check, which
+  // names the account: a test prompt on top only adds round trips.
   const { status, problem } = await deps.takeUpLogin(provider, { verify: !kept });
   if (status.auth === 'ok') return { outcome: 'succeeded', output: { provider: status } };
   return failed(

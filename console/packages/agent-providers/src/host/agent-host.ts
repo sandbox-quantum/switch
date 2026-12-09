@@ -1332,6 +1332,10 @@ export async function runAgentHost(
       busy: busySessions(),
       ...(bx ? { sessions: sessionStates() } : {}),
     });
+    // The controller checks the provider's login again when a turn says it was refused.
+    unbind.push(
+      links.onSignInRefused(() => control.report({ signInRefusedAt: new Date().toISOString() }))
+    );
     if (!bx)
       unbind.push(
         placements.onChange((map) => control.report({ placements: map, busy: busySessions() })),
@@ -1946,7 +1950,7 @@ export async function runAgentHost(
           root: sharedSessionRoot(sessionId),
           cwd: config.start.input.cwd,
           threadId: threadOf(event.event),
-          line: (owner) => bx!.keptLine(kind, owner),
+          line: (owner) => bx!.keptLine(kind, owner, config.start.provider),
         });
         return true;
       })().catch((error: unknown) => {

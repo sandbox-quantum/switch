@@ -79,8 +79,10 @@ async def set_agent_service(
     Args:
         agent_name: The agent to give access to, by its name.
         service: The service's slug, as `get_my_context` lists it ("github").
-        access: "read" or "write"; omit for read. Leave it out for a service
-            that is on or off and reaches what your owner's connection does.
+        access: "read" or "write"; omit for read. Only a level that
+            `get_my_context` lists in the service's `access_levels`: where
+            that is empty the grant is on or off, reaches what your owner's
+            connection does (`on_or_off_gives`), and takes no `access`.
         resources: What the service needs to know about the grant's reach
             (e.g. `{"repositories": ["owner/name"]}` from
             `list_service_resources`); omit for account-wide connectors.

@@ -539,7 +539,8 @@ class TestTheAnswerPointsBackToSwitch:
         linked, unlinked = (text for _command_, text in adapter.answers)
         back = "\n\nBack to Switch: https://switch.example/settings/messaging-apps"
         assert linked.startswith("✅ Linked this Acme Slack account (ada)")
-        assert linked.endswith(back)
+        # Back to the page saying it is linked, for the app it was linked in.
+        assert linked.endswith(f"{back}?linked={world.bridge_id}")
         assert unlinked == f"Unlinked this account from Switch user **Ada**.{back}"
 
 
