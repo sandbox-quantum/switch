@@ -6,15 +6,10 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { RuntimeMode } from '../adapter';
 import { FakeAppServer } from '../codex/fake-app-server';
 import type { ProviderRuntimeEvent } from '../events';
-import type * as providerProcess from '../provider-process';
 
 vi.mock('node:fs/promises', async (original) => ({
   ...(await original<typeof fs>()),
   realpath: async (path: string) => path,
-}));
-vi.mock('../provider-process', async (original) => ({
-  ...(await original<typeof providerProcess>()),
-  execProvider: vi.fn(async () => ({ stdout: '{"stopped":true}', stderr: '' })),
 }));
 const spawned: Array<{ server: FakeAppServer; args: string[]; env: Record<string, string> }> = [];
 /** Whether the fake agent has a saved sign-in. */
@@ -53,13 +48,11 @@ const {
   createClineAdapter,
   parseClineSignIn,
 } = await import('./cline-adapter');
-const { execProvider } = await import('../provider-process');
 
 const dirs: string[] = [];
 beforeEach(() => {
   spawned.length = 0;
   agent.signedIn = true;
-  vi.mocked(execProvider).mockClear();
 });
 afterEach(async () => {
   await Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
@@ -121,42 +114,12 @@ it('starts `cline --acp` and hands it the session MCP servers through its own se
     },
   });
   if (process.platform !== 'win32') expect((await stat(path)).mode & 0o777).toBe(0o600);
-  // A hub daemon of its own, found through a file in the same folder.
-  expect(dirname(env.CLINE_HUB_DISCOVERY_PATH!)).toBe(dirname(path));
+  // Its sessions run in this process, so no hub daemon outlives it.
+  expect(env.CLINE_SESSION_BACKEND_MODE).toBe('local');
+  expect(env.CLINE_HUB_DISCOVERY_PATH).toBeUndefined();
   await adapter.stopSession('s');
   await flush();
-  await expect(stat(path)).rejects.toMatchObject({ code: 'ENOENT' });
-  // A daemon killed before it wrote its discovery file would still be running,
-  // so the stop is asked for whether or not that file exists.
-  expect(execProvider).toHaveBeenCalledWith(
-    expect.any(String),
-    ['hub', 'stop'],
-    expect.objectContaining({
-      env: expect.objectContaining({ CLINE_HUB_DISCOVERY_PATH: expect.any(String) }),
-    })
-  );
-});
-
-it("stops the session's own Cline hub daemon when the session ends", async () => {
-  const { adapter, env } = await setup();
-  const hub = env.CLINE_HUB_DISCOVERY_PATH!;
-  // The daemon `cline --acp` starts records itself here.
-  await writeFile(hub, '{"pid":1}');
-  await adapter.stopSession('s');
-  expect(execProvider).toHaveBeenCalledWith(
-    expect.any(String),
-    ['hub', 'stop'],
-    expect.objectContaining({ env: expect.objectContaining({ CLINE_HUB_DISCOVERY_PATH: hub }) })
-  );
-  await expect(stat(dirname(hub))).rejects.toMatchObject({ code: 'ENOENT' });
-});
-
-it('still removes its files when `hub stop` fails', async () => {
-  vi.mocked(execProvider).mockRejectedValueOnce(new Error('no hub'));
-  const { adapter, env } = await setup();
-  const dir = dirname(env.CLINE_MCP_SETTINGS_PATH!);
-  await adapter.stopSession('s');
-  await expect(stat(dir)).rejects.toMatchObject({ code: 'ENOENT' });
+  await expect(stat(dirname(path))).rejects.toMatchObject({ code: 'ENOENT' });
 });
 
 it('fails a signed-out start without opening a sign-in, and removes the settings file', async () => {
@@ -337,7 +300,8 @@ it('counts only the sign-ins Cline uses over ACP', () => {
   const path = '/x/providers.json';
   expect(parseClineSignIn(undefined, path)).toMatchObject({
     status: 'unauthenticated',
-    message: 'Run cline auth on this device to sign in.',
+    message:
+      "Run cline auth on this device to sign in with a Cline account, or give Cline a key: a Cline API key, or a model provider's key.",
   });
   for (const [id, settings] of [
     ['cline', { auth: { accessToken: 'workos:synthetic' } }],
@@ -395,7 +359,7 @@ it('checks the sign-in from the saved file or an API key, without starting Cline
   ).resolves.toMatchObject({
     status: 'authenticated',
     message:
-      "Runs on bedrock (CLINE_PROVIDER), with that provider's own key or credentials; Recheck tries them with one request.",
+      'Runs on bedrock (CLINE_PROVIDER) with the key in CLINE_API_KEY, or the cloud credentials its saved settings name; Recheck tries them with one request.',
   });
   expect(handshake).not.toHaveBeenCalled();
   expect(spawned).toHaveLength(0);

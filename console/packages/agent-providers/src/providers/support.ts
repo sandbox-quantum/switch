@@ -508,16 +508,46 @@ export const COPILOT_SUPPORT: ProviderSupport = {
   box: KEPT_KEY_BOX,
 };
 
+/** Cline's ids for the model providers a `model-key` login can be for. */
+const CLINE_PROVIDERS: Readonly<Record<ModelProvider, string>> = {
+  anthropic: 'anthropic',
+  openai: 'openai-native',
+  google: 'gemini',
+  openrouter: 'openrouter',
+  'amazon-bedrock': 'bedrock',
+};
+
 /**
- * Cline signs in with a Cline API key (`CLINE_API_KEY`). Its account sign-in
- * has no headless flow, and its terms limit automation, so it is not offered.
- * On a box, the key is kept in its agents' environment.
+ * Cline signs in with a Cline API key (`CLINE_API_KEY`), or runs on a model
+ * provider's key of one's own: Cline's ACP mode then takes `CLINE_API_KEY` as
+ * the key of the provider `CLINE_PROVIDER` names, with `CLINE_MODEL` as its
+ * model, and Bedrock's region from `AWS_REGION` (checked with Cline 3.0.76
+ * and no saved settings). Over ACP it ignores a key saved with `cline auth`
+ * for another provider, and an endpoint in the environment: it takes one only
+ * from its saved settings, so a login names none. Its account sign-in has no
+ * headless flow, and its terms limit automation, so it is not offered. On a
+ * box, only a Cline API key, kept in its agents' environment.
  */
 export const CLINE_SUPPORT: ProviderSupport = {
   ...NO_SUPPORT,
-  loginKinds: ['api-key'],
-  loginEnvironment: (_root, login) => ({ CLINE_API_KEY: login.credential }),
+  loginKinds: ['api-key', 'model-key'],
+  modelKey: {
+    providers: ['anthropic', 'openai', 'google', 'openrouter', 'amazon-bedrock'],
+    model: 'optional',
+    baseUrl: false,
+  },
   box: KEPT_KEY_BOX,
+  loginEnvironment: (_root, given) => {
+    if (given.kind === 'api-key')
+      return { CLINE_API_KEY: given.credential, CLINE_PROVIDER: 'cline', CLINE_MODEL: '' };
+    const login = modelKeyOf(given);
+    return {
+      CLINE_API_KEY: login.key,
+      CLINE_PROVIDER: CLINE_PROVIDERS[login.provider],
+      CLINE_MODEL: login.model ?? '',
+      ...(login.provider === 'amazon-bedrock' ? { AWS_REGION: login.region ?? '' } : {}),
+    };
+  },
 };
 
 /** Mistral Vibe signs in with a Mistral API key. */
@@ -590,6 +620,8 @@ export const GIVEN_LOGIN_VARIABLES: readonly string[] = [
   'CURSOR_API_KEY',
   'CLINE_API_KEY',
   'DEEPSEEK_API_KEY',
+  'CLINE_MODEL',
+  'CLINE_PROVIDER',
   'COPILOT_GITHUB_TOKEN',
   'ANTHROPIC_BASE_URL',
   'ANTHROPIC_HOST',

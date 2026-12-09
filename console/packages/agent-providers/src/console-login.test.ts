@@ -35,8 +35,8 @@ describe('the sign-in Console runs with no terminal', () => {
     expect(terminalOnly.sort()).toEqual(
       ['cline', 'deepseek-harness', 'droid', 'goose', 'junie', 'mistral-vibe', 'pi', 'qwen'].sort()
     );
-    // Each but Cline (its own group's) can be given a key from the form.
-    for (const id of terminalOnly.filter((each) => each !== 'cline'))
+    // Each can be given a key from the form.
+    for (const id of terminalOnly)
       expect(providerRuntime(id).loginKinds.length, id).toBeGreaterThan(0);
   });
 });

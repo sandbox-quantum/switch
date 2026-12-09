@@ -101,7 +101,11 @@ describe('a key kept in the agents’ environment on a box', () => {
       COPILOT_GITHUB_TOKEN: 'the-key',
     });
     expect(keptLoginEnvironment('/root', login('droid'))).toEqual({ FACTORY_API_KEY: 'the-key' });
-    expect(keptLoginEnvironment('/root', login('cline'))).toEqual({ CLINE_API_KEY: 'the-key' });
+    expect(keptLoginEnvironment('/root', login('cline'))).toEqual({
+      CLINE_API_KEY: 'the-key',
+      CLINE_PROVIDER: 'cline',
+      CLINE_MODEL: '',
+    });
     expect(keptLoginEnvironment('/root', login('junie'))).toEqual({ JUNIE_API_KEY: 'the-key' });
   });
 

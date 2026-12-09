@@ -4,7 +4,7 @@ import { z } from 'zod';
  * A login to a model provider rather than to an account of the CLI's own: the
  * model provider, its key, and the model to use (`model-key`). It serves the
  * CLIs that sign in to whichever model provider they are pointed at: Goose,
- * and the bring-your-own-key paths of Pi, Qwen Code and Junie. It is the
+ * and the bring-your-own-key paths of Pi, Qwen Code, Junie and Cline. It is the
  * `credential` of a provider login of kind `model-key`, as JSON:
  *
  *     {"v":1,"provider":"anthropic","key":"…","model":"…","baseUrl":"…","region":"…"}

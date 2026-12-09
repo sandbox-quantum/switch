@@ -29,8 +29,9 @@ describe('providerLoginKinds', () => {
     expect(browser('droid')).toEqual(['api-key']);
     expect(browser('kiro')).toEqual(['api-key']);
     expect(browser('hermes')).toEqual([]);
-    for (const provider of ['copilot', 'cline'])
-      expect(browser(provider), provider).toEqual(['api-key']);
+    expect(browser('copilot')).toEqual(['api-key']);
+    // A Cline API key, or a model provider's key.
+    expect(browser('cline')).toEqual(['api-key', 'model-key']);
   });
 
   it("offers Console this computer's sign-in where a browser picks the file", () => {
@@ -142,6 +143,10 @@ describe('a flagged provider given only its own API key', () => {
       expect(providerLoginKinds(s('junie'), false, cloud).map((kind) => kind.value)).toEqual(
         cloud ? ['api-key'] : ['api-key', 'model-key']
       );
+      // So is Cline's: on a box the gateway can't point it at itself.
+      expect(providerLoginKinds(s('cline'), false, cloud).map((kind) => kind.value)).toEqual(
+        cloud ? ['api-key'] : ['api-key', 'model-key']
+      );
       for (const provider of ['droid', 'cline', 'junie'])
         expect(browserSignInKind(s(provider), cloud), provider).toBeNull();
       // Copilot signs in through GitHub's device flow on a machine of your own, not on a box.
@@ -155,6 +160,9 @@ describe('a flagged provider given only its own API key', () => {
     );
     expect(loginHint('droid', 'Factory Droid', 'api-key', 'key')).toContain('Factory API key');
     expect(loginHint('cline', 'Cline CLI', 'api-key', 'key')).toContain('Cline API key');
+    expect(loginHint('cline', 'Cline CLI', 'model-key', 'key')).toContain(
+      'Cline runs a model it does not list on its default instead'
+    );
     expect(loginHint('junie', 'Junie', 'api-key', 'key')).toContain('junie.jetbrains.com/cli');
   });
 

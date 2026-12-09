@@ -220,7 +220,7 @@
     "model_key": null
   },
   "cline": {
-    "login_kinds": ["api-key"],
+    "login_kinds": ["api-key", "model-key"],
     "browser_sign_in": null,
     "cloud": {
       "login": "kept",
@@ -233,7 +233,11 @@
     "supports_auto_mode": false,
     "new_agent_auto_mode": true,
     "new_agent_auto_approve": false,
-    "model_key": null
+    "model_key": {
+      "providers": ["anthropic", "openai", "google", "openrouter", "amazon-bedrock"],
+      "model": "optional",
+      "base_url": false
+    }
   },
   "junie": {
     "login_kinds": ["api-key", "model-key"],

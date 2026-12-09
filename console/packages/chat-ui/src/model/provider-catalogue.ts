@@ -172,6 +172,8 @@ const MODEL_KEY_HINTS: Record<string, string> = {
   qwen: 'Qwen Code runs on the model provider you pick, with that provider’s own API key. Qwen OAuth cannot be used: its free tier has ended.',
   'deepseek-harness':
     'DeepSeek Harness runs on the model provider and model you pick instead of DeepSeek’s own, with that provider’s own API key.',
+  cline:
+    'Cline runs on the model provider you pick, with that provider’s own API key. Name a model as Cline lists it for that provider, or leave it blank for Cline’s default: Cline runs a model it does not list on its default instead, and the sign-in check says so.',
 };
 
 /**

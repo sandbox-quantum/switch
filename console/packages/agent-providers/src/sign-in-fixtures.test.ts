@@ -19,7 +19,7 @@
  * | Factory Droid | 1.30.0 | `droid doctor --checks auth --json`, and `--checks connectivity,auth` |
  * | Goose | 1.62.0 | `goose info -v`; `goose run --no-session --no-profile --max-turns 1 --output-format json -t …` |
  * | Qwen Code | 0.29.7 | ACP `initialize` then `session/new` |
- * | Cline CLI | 3.0.76 | `~/.cline/data/settings/providers.json`; `cline --json --auto-approve false …` |
+ * | Cline CLI | 3.0.76 | `~/.cline/data/settings/providers.json`; ACP `session/new` and `session/prompt` (each capture's `session/new` answer cut to a few models) |
  * | Junie | 26.12.1 (4289.3), and 26.9.7 (3110.7) | ACP `session/new` and its notifications; `junie --output-format json --task …` |
  * | Mistral Vibe | 3.2.2 | ACP `_auth/status`; `vibe -p … --max-turns 1 --output json` (as `verifyVibeSignIn`; the answered prompt went to Devstral 2 on a Bedrock endpoint named in Vibe's config, the refused key to Mistral's API) |
  * | DeepSeek Harness | 0.2.2-rc.5 and 0.2.1-rc.5 | `dsh --profile headless [--patch …] --json …` |
@@ -31,7 +31,13 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { AcpConnection } from './acp/hooks';
-import { clineAcpSignIn, parseClineSignIn, parseClineTestReply } from './cline/cline-adapter';
+import type { AcpSessionResult } from './acp/protocol';
+import {
+  clineAcpSignIn,
+  clineTestReadiness,
+  parseClineSignIn,
+  type ClineTestExchange,
+} from './cline/cline-adapter';
 import { parseCopilotConfig, parseCopilotTestReply } from './copilot/sign-in';
 import { parseDshTestReply } from './deepseek-harness/deepseek-harness-acp';
 import { parseDroidDoctor } from './droid/droid-adapter';
@@ -267,6 +273,36 @@ describe('Qwen Code 0.29.7', () => {
   });
 });
 
+/**
+ * A capture of Cline's ACP answers (`session/new`, then `session/prompt`) as
+ * `verifyClineSignIn` collects them; text that is no such capture gives an
+ * empty exchange.
+ */
+function clineExchange(text: string): ClineTestExchange {
+  const exchange: ClineTestExchange = {};
+  for (const line of text.split('\n')) {
+    let message: {
+      result?: AcpSessionResult & { stopReason?: unknown };
+      error?: { code: number; message: string; data?: unknown };
+    };
+    try {
+      message = JSON.parse(line) as typeof message;
+    } catch {
+      continue;
+    }
+    if (message?.error)
+      exchange.error = new JsonRpcError(
+        message.error.code,
+        message.error.message,
+        message.error.data
+      );
+    else if (typeof message?.result !== 'object' || message.result === null) continue;
+    else if (typeof message.result.sessionId === 'string') exchange.session = message.result;
+    else if ('stopReason' in message.result) exchange.prompt = message.result;
+  }
+  return exchange;
+}
+
 describe('Cline CLI 3.0.76', () => {
   it('reads providers.json with no sign-in, and a key for a provider ACP does not use', () => {
     for (const name of ['providers-signed-out', 'providers-openai-compatible']) {
@@ -276,23 +312,53 @@ describe('Cline CLI 3.0.76', () => {
     }
   });
 
-  it('reads a test prompt answered, refused for a Cline key or a model key, and unreachable', () => {
-    expect(parseClineTestReply(fixture('cline/3.0.76/prompt-ok.stdout'), '')).toMatchObject({
+  it('reads a test prompt answered, and refused for a Cline key or a model key', () => {
+    expect(
+      clineTestReadiness(clineExchange(fixture('cline/3.0.76/acp-bedrock-key-ok.jsonl')))
+    ).toMatchObject({
       status: 'authenticated',
+      message: 'Signed in, and answered a test prompt.',
     });
-    const cline = parseClineTestReply(fixture('cline/3.0.76/prompt-cline-key-rejected.stdout'), '');
+    const cline = clineTestReadiness(
+      clineExchange(fixture('cline/3.0.76/acp-cline-key-rejected.jsonl'))
+    );
     expect(cline.status).toBe('unauthenticated');
     expect(cline.message).toContain('Unauthorized');
     expect(cline.message).not.toContain('Request ID');
+    // Bedrock's refusal comes as "Authentication required", Anthropic's as an internal error.
     expect(
-      parseClineTestReply(fixture('cline/3.0.76/prompt-model-key-rejected.stdout'), '')
+      clineTestReadiness(clineExchange(fixture('cline/3.0.76/acp-bedrock-key-rejected.jsonl')))
     ).toMatchObject({
       status: 'unauthenticated',
-      message: 'Cline could not answer a test prompt: Incorrect API key provided',
+      message: 'Cline could not answer a test prompt: Authentication required: Forbidden',
     });
     expect(
-      parseClineTestReply(fixture('cline/3.0.76/prompt-unreachable.stdout'), '')
-    ).toMatchObject({ status: 'unknown' });
+      clineTestReadiness(clineExchange(fixture('cline/3.0.76/acp-anthropic-key-rejected.jsonl')))
+    ).toMatchObject({
+      status: 'unauthenticated',
+      message: 'Cline could not answer a test prompt: Internal error: invalid x-api-key',
+    });
+    expect(
+      clineTestReadiness(clineExchange(fixture('cline/3.0.76/acp-signed-out.jsonl')))
+    ).toMatchObject({ status: 'unauthenticated' });
+  });
+
+  it('says when Cline would run on another model than the one the login names', () => {
+    const exchange = clineExchange(fixture('cline/3.0.76/acp-bedrock-unknown-model.jsonl'));
+    expect(clineTestReadiness(exchange, 'eu.anthropic.claude-made-up-9', 'bedrock')).toMatchObject({
+      status: 'unconfigured',
+      loginHelps: false,
+      message:
+        'Cline lists no model eu.anthropic.claude-made-up-9 for bedrock, so its agents would run on minimax.minimax-m2.5 instead. Give it a model Cline lists for bedrock.',
+    });
+    // The model Cline lists is the one it runs on.
+    expect(
+      clineTestReadiness(
+        clineExchange(fixture('cline/3.0.76/acp-bedrock-key-ok.jsonl')),
+        'eu.anthropic.claude-sonnet-5',
+        'bedrock'
+      ).status
+    ).toBe('authenticated');
   });
 });
 
@@ -458,7 +524,7 @@ describe('a capture a reader does not know', () => {
       'goose/1.62.0/run-ok.stdout',
       'goose/1.62.0/info-openai-keyring-off.stdout',
       'qwen/0.29.7/session-new-openai-key.jsonl',
-      'cline/3.0.76/prompt-ok.stdout',
+      'cline/3.0.76/acp-bedrock-key-ok.jsonl',
       'cline/3.0.76/providers-openai-compatible.txt',
       'junie/26.12.1/acp-signed-out.jsonl',
       'junie/26.12.1/task-ok.stdout',
@@ -504,8 +570,8 @@ describe('a capture a reader does not know', () => {
     },
     {
       name: 'Cline test prompt',
-      own: 'cline/3.0.76/prompt',
-      read: (text) => parseClineTestReply(text, ''),
+      own: 'cline/3.0.76/acp',
+      read: (text) => clineTestReadiness(clineExchange(text)),
     },
     {
       name: 'Cline providers.json',

@@ -126,11 +126,12 @@ it("writes an OpenCode Go key as OpenCode's own login, in no variable", async ()
 });
 
 it("puts another provider's given key in the variable its runtime names, and writes no file", async () => {
-  for (const [provider, variable] of [
-    ['copilot', 'COPILOT_GITHUB_TOKEN'],
-    ['droid', 'FACTORY_API_KEY'],
-    ['cline', 'CLINE_API_KEY'],
-    ['junie', 'JUNIE_API_KEY'],
+  for (const [provider, expected] of [
+    ['copilot', { COPILOT_GITHUB_TOKEN: 'fixture-key' }],
+    ['droid', { FACTORY_API_KEY: 'fixture-key' }],
+    // On Cline's own provider, whatever provider the machine names for Cline.
+    ['cline', { CLINE_API_KEY: 'fixture-key', CLINE_PROVIDER: 'cline', CLINE_MODEL: '' }],
+    ['junie', { JUNIE_API_KEY: 'fixture-key' }],
   ] as const) {
     const env: Record<string, string> = {};
     await materializeHostedProvider(
@@ -139,7 +140,7 @@ it("puts another provider's given key in the variable its runtime names, and wri
       { ...credential('fixture-key'), provider, kind: 'api-key' },
       'fixture-cli'
     );
-    expect(env, provider).toEqual({ [variable]: 'fixture-key' });
+    expect(env, provider).toEqual(expected);
   }
   expect(await readdir(root)).toEqual([]);
 });

@@ -623,9 +623,15 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
         label="Cline CLI",
         sign_in_command="cline auth",
         flag=ADDITIONAL_AGENT_PROVIDERS,
-        # A Cline API key (`CLINE_API_KEY`). Cline's own account sign-in has
+        # A Cline API key (`CLINE_API_KEY`), or a model provider's key with
+        # `CLINE_PROVIDER` and `CLINE_MODEL`. Cline's own account sign-in has
         # no headless flow, and its terms limit automation: not offered.
-        login_kinds=("api-key",),
+        login_kinds=("api-key", "model-key"),
+        model_key=ModelKeySupport(
+            providers=("anthropic", "openai", "google", "openrouter", "amazon-bedrock"),
+            model="optional",
+            base_url=False,
+        ),
         cloud=CloudSupport(
             login="kept",
             browser_sign_in=False,

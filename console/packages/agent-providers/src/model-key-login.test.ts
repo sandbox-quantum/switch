@@ -329,6 +329,53 @@ describe("each CLI's variables for a model provider key", () => {
     ).toBe('DeepSeek Harness cannot use a Google Gemini key.');
   });
 
+  it('Cline: its own key on its own provider, or a provider’s key with that provider named', () => {
+    expect(
+      providerLoginEnvironment(
+        '/root',
+        given('cline', {
+          provider: 'amazon-bedrock',
+          key: KEY,
+          model: 'eu.anthropic.claude-sonnet-5',
+          region: 'eu-central-1',
+        })
+      )
+    ).toEqual({
+      CLINE_API_KEY: KEY,
+      CLINE_PROVIDER: 'bedrock',
+      CLINE_MODEL: 'eu.anthropic.claude-sonnet-5',
+      AWS_REGION: 'eu-central-1',
+    });
+    // Cline's own names for the others; with no model, Cline picks the provider's default.
+    for (const [provider, id] of [
+      ['anthropic', 'anthropic'],
+      ['openai', 'openai-native'],
+      ['google', 'gemini'],
+      ['openrouter', 'openrouter'],
+    ] as const)
+      expect(providerLoginEnvironment('/root', given('cline', { provider, key: KEY }))).toEqual({
+        CLINE_API_KEY: KEY,
+        CLINE_PROVIDER: id,
+        CLINE_MODEL: '',
+      });
+    // A Cline API key runs on Cline's own provider, whatever the machine names.
+    expect(
+      providerLoginEnvironment('/root', {
+        status: 'connected',
+        revision: '1',
+        provider: 'cline',
+        kind: 'api-key',
+        credential: KEY,
+      })
+    ).toEqual({ CLINE_API_KEY: KEY, CLINE_PROVIDER: 'cline', CLINE_MODEL: '' });
+    // Cline takes an endpoint only from its own saved settings, never from a login.
+    expect(
+      hostedCredentialSchema.safeParse(
+        given('cline', { provider: 'openai', key: KEY, baseUrl: 'https://x.test/v1' })
+      ).success
+    ).toBe(false);
+  });
+
   it('Factory Droid and Mistral Vibe: their API key', () => {
     const key = (provider: string) =>
       providerLoginEnvironment('/root', {

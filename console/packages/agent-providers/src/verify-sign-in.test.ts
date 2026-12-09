@@ -100,51 +100,116 @@ describe('a login its check cannot read', () => {
 });
 
 describe('Cline’s test prompt', () => {
-  it('signs in as ACP would, in this process rather than its background hub, with no update', async () => {
-    const binaryPath = await cli(
-      'cline',
-      { stdout: await captured('cline/3.0.76/prompt-cline-key-rejected.stdout'), exitCode: 1 },
-      ['CLINE_SESSION_BACKEND_MODE', 'CLINE_NO_AUTO_UPDATE']
+  /**
+   * A `cline --acp` that answers `initialize`, then `session/new` and
+   * `session/prompt` as the captured exchange at `capture` did, recording its
+   * arguments, `envNames` and the methods it was asked.
+   */
+  async function acpCli(capture: string, envNames: string[] = []): Promise<string> {
+    const answers = Object.fromEntries(
+      (await captured(capture))
+        .split('\n')
+        .filter(Boolean)
+        .map((line) => JSON.parse(line) as { id: number })
+        .map((message) => [message.id === 2 ? 'session/new' : 'session/prompt', message])
     );
+    return await writeNodeCli(
+      dir,
+      'cline',
+      `const fs = require('node:fs');
+const answers = ${JSON.stringify(answers)};
+const asked = [];
+const record = () => fs.writeFileSync(${JSON.stringify(join(dir, 'ran.json'))}, JSON.stringify({
+  args: process.argv.slice(2),
+  cwd: process.cwd(),
+  env: Object.fromEntries(${JSON.stringify(envNames)}.map((n) => [n, process.env[n] ?? null])),
+  asked,
+}));
+record();
+require('node:readline').createInterface({ input: process.stdin }).on('line', (line) => {
+  const message = JSON.parse(line);
+  if (!message.method || message.id === undefined) return;
+  asked.push(message.method);
+  record();
+  const answer = message.method === 'initialize'
+    ? { result: { protocolVersion: 1, authMethods: [] } }
+    : answers[message.method] ?? { error: { code: -32601, message: 'not captured' } };
+  process.stdout.write(JSON.stringify({ ...answer, jsonrpc: '2.0', id: message.id }) + '\\n');
+});`
+    );
+  }
+
+  it('signs in as an agent’s session would, in this process, with no update, keeping nothing', async () => {
+    const binaryPath = await acpCli('cline/3.0.76/acp-cline-key-rejected.jsonl', [
+      'CLINE_API_KEY',
+      'CLINE_SESSION_BACKEND_MODE',
+      'CLINE_NO_AUTO_UPDATE',
+      'CLINE_SESSION_DATA_DIR',
+      'CLINE_DB_DATA_DIR',
+    ]);
     const result = await verifyClineSignIn({
       binaryPath,
       cwd: dir,
       env: { PATH, CLINE_API_KEY: 'placeholder' },
     });
-    expect(result?.status).toBe('unauthenticated');
-    const run = await ran();
-    expect(run.env).toEqual({ CLINE_SESSION_BACKEND_MODE: 'local', CLINE_NO_AUTO_UPDATE: '1' });
-    expect(run.args.slice(0, 8)).toEqual([
-      '--json',
-      '--auto-approve',
-      'false',
-      '--timeout',
-      '40',
-      '--provider',
-      'cline',
-      '--cwd',
-    ]);
+    expect(result).toMatchObject({ status: 'unauthenticated' });
+    expect(result?.message).toContain('Unauthorized');
+    const run = (await ran()) as Awaited<ReturnType<typeof ran>> & { asked: string[] };
+    expect(run.args).toEqual(['--acp']);
+    expect(run.asked).toEqual(['initialize', 'session/new', 'session/prompt']);
+    expect(run.env).toMatchObject({
+      CLINE_API_KEY: 'placeholder',
+      CLINE_SESSION_BACKEND_MODE: 'local',
+      CLINE_NO_AUTO_UPDATE: '1',
+    });
+    // Its session is kept in a folder of its own, gone once it answered.
+    for (const folder of [run.env.CLINE_SESSION_DATA_DIR, run.env.CLINE_DB_DATA_DIR]) {
+      expect(folder).toBeTruthy();
+      expect(existsSync(folder!)).toBe(false);
+    }
   });
 
-  it('tries the provider and model CLINE_PROVIDER and CLINE_MODEL pick, as ACP runs on', async () => {
-    const binaryPath = await cli('cline', {
-      stdout: await captured('cline/3.0.76/prompt-ok.stdout'),
-      exitCode: 0,
+  it('runs on the provider and model a model key names, as an agent would', async () => {
+    const binaryPath = await acpCli('cline/3.0.76/acp-bedrock-key-ok.jsonl', [
+      'CLINE_PROVIDER',
+      'CLINE_MODEL',
+      'AWS_REGION',
+    ]);
+    const env = {
+      PATH,
+      CLINE_API_KEY: 'a-bedrock-api-key',
+      CLINE_PROVIDER: 'bedrock',
+      CLINE_MODEL: 'eu.anthropic.claude-sonnet-5',
+      AWS_REGION: 'eu-central-1',
+    };
+    expect(await verifyClineSignIn({ binaryPath, cwd: dir, env })).toMatchObject({
+      status: 'authenticated',
     });
+    expect((await ran()).env).toEqual({
+      CLINE_PROVIDER: 'bedrock',
+      CLINE_MODEL: 'eu.anthropic.claude-sonnet-5',
+      AWS_REGION: 'eu-central-1',
+    });
+  });
+
+  it('sends no prompt when Cline would run on another model than the login names', async () => {
+    const binaryPath = await acpCli('cline/3.0.76/acp-bedrock-unknown-model.jsonl');
     const result = await verifyClineSignIn({
       binaryPath,
       cwd: dir,
       env: {
         PATH,
-        CLINE_API_KEY: 'placeholder',
+        CLINE_API_KEY: 'a-bedrock-api-key',
         CLINE_PROVIDER: 'bedrock',
-        CLINE_MODEL: 'anthropic.claude-sonnet-5',
+        CLINE_MODEL: 'eu.anthropic.claude-made-up-9',
       },
     });
-    expect(result?.status).toBe('authenticated');
-    const { args } = await ran();
-    expect(args[args.indexOf('--provider') + 1]).toBe('bedrock');
-    expect(args[args.indexOf('--model') + 1]).toBe('anthropic.claude-sonnet-5');
+    expect(result).toMatchObject({ status: 'unconfigured', loginHelps: false });
+    expect(result?.message).toContain('minimax.minimax-m2.5');
+    expect(((await ran()) as unknown as { asked: string[] }).asked).toEqual([
+      'initialize',
+      'session/new',
+    ]);
   });
 
   it('has nothing to try when ACP has no sign-in to use', async () => {
