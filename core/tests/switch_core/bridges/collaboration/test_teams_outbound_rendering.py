@@ -8,7 +8,10 @@ and a heading running into the line beneath it.
 from __future__ import annotations
 
 import asyncio
+import logging
 from typing import Any
+
+import pytest
 
 from switch_core.bridges.collaboration.adapter import AgentRendering
 from switch_core.bridges.collaboration.teams.adapter import (
@@ -19,6 +22,7 @@ from switch_core.bridges.collaboration.teams.adapter import (
 from switch_core.bridges.collaboration.teams.cards import (
     agent_message_card,
     card_attachment,
+    preview,
 )
 from switch_core.bridges.collaboration.teams.connector import checked_payload
 
@@ -278,6 +282,240 @@ def test_the_plain_text_seam_still_doubles_because_it_has_no_blocks() -> None:
     assert _hard_wrap("one\n\ntwo") == "one\n\ntwo"
 
 
+# ── code and tables ──────────────────────────────────────────────────────────
+
+
+def _body(body: str) -> list[dict[str, Any]]:
+    """The card's elements under the agent's header."""
+    return list(agent_message_card(_RENDERING, body, [], [])["body"][1:])
+
+
+def _texts(body: list[dict[str, Any]]) -> list[str]:
+    return [str(element["text"]) for element in body if element["type"] == "TextBlock"]
+
+
+def _cell_texts(table: dict[str, Any]) -> list[list[str]]:
+    return [
+        [cell["items"][0]["text"] for cell in row["cells"]] for row in table["rows"]
+    ]
+
+
+def test_a_fenced_block_is_one_code_block_in_its_language() -> None:
+    """A TextBlock has no code: each line of the fence used to be a block of
+    its own, backticks and all. Mobile draws no `CodeBlock`, so it gets the
+    same code in a fixed-width font, which reads no markdown either."""
+    card = agent_message_card(
+        _RENDERING, "Run:\n```py\nprint(*args)\n  x = 1\n```\nthen", [], []
+    )
+
+    assert [e["type"] for e in card["body"][1:]] == [
+        "TextBlock",
+        "CodeBlock",
+        "TextBlock",
+    ]
+    code = card["body"][2]
+    assert code["codeSnippet"] == "print(*args)\n  x = 1"
+    assert code["language"] == "Python"
+    assert code["fallback"] == {
+        "type": "RichTextBlock",
+        "inlines": [
+            {
+                "type": "TextRun",
+                "text": "print(*args)\n  x = 1",
+                "fontType": "Monospace",
+            }
+        ],
+    }
+    assert card["version"] == "1.5"
+    assert _texts(card["body"][1:]) == ["Run:", "then"]
+
+
+def test_a_language_teams_does_not_highlight_is_plain_text() -> None:
+    for fence in ("```", "```brainfuck", "~~~ text with words"):
+        [code] = _body(f"{fence}\n+++\n{fence[:3]}")
+        assert code["language"] == "PlainText", fence
+
+
+def test_the_info_strings_first_word_names_the_language() -> None:
+    [code] = _body("```TypeScript title=a.ts\nconst a = 1\n```")
+    assert code["language"] == "TypeScript"
+
+
+def test_a_fence_left_open_runs_to_the_end_as_code() -> None:
+    body = _body("look:\n```bash\nls -la\n\necho done")
+
+    assert [e["type"] for e in body] == ["TextBlock", "CodeBlock"]
+    assert body[1]["codeSnippet"] == "ls -la\n\necho done"
+
+
+def test_an_empty_fence_draws_nothing() -> None:
+    assert _body("before\n```\n\n```\nafter") == [
+        {"type": "TextBlock", "text": "before", "wrap": True, "spacing": "Small"},
+        {"type": "TextBlock", "text": "after", "wrap": True, "spacing": "Small"},
+    ]
+
+
+def test_a_known_name_inside_a_fence_is_not_a_mention() -> None:
+    adapter = _adapter(alice="aad-alice")
+    body = adapter.translate_outbound("hi @alice\n```\nssh @alice\n```")
+
+    assert body == "hi <at>alice</at>\n```\nssh @alice\n```"
+    activity = _run(adapter._message_activity("james", body, []))
+    card = activity["attachments"][0]["content"]
+    assert card["body"][2]["codeSnippet"] == "ssh @alice"
+    assert [e["text"] for e in card["msteams"]["entities"]] == ["<at>alice</at>"]
+
+
+def test_a_markdown_table_is_a_table() -> None:
+    """Padded to the header's width where a row is short and cut where it is
+    long, as GitHub draws it, and aligned as the row of hyphens says."""
+    card = agent_message_card(
+        _RENDERING,
+        "Status:\n| Service | p95 | Note |\n|:--|--:|:-:|\n| api | 120 |\n"
+        "| web | 80 | ok | extra |\nafter",
+        [],
+        [],
+    )
+
+    assert card["version"] == "1.5"
+    text, table, after = card["body"][1:]
+    assert (text["text"], after["text"]) == ("Status:", "after")
+    assert table["type"] == "Table"
+    assert [c["horizontalCellContentAlignment"] for c in table["columns"]] == [
+        "Left",
+        "Right",
+        "Center",
+    ]
+    assert _cell_texts(table) == [
+        ["Service", "p95", "Note"],
+        ["api", "120", ""],
+        ["web", "80", "ok"],
+    ]
+    # Part of the version the card declares, so a client that draws the card
+    # draws the table.
+    assert "fallback" not in table
+
+
+def test_a_table_without_outer_pipes_or_with_an_escaped_one_is_still_a_table() -> None:
+    [table] = _body("a | b\n--- | ---\n`x \\| y` | 2")
+
+    assert _cell_texts(table) == [["a", "b"], ["`x | y`", "2"]]
+
+
+def test_a_mention_in_a_table_cell_still_pairs_with_its_entity() -> None:
+    adapter = _adapter(alice="aad-alice")
+    body = adapter.translate_outbound("| who |\n| --- |\n| @alice |")
+    activity = _run(adapter._message_activity("james", body, []))
+    card = activity["attachments"][0]["content"]
+
+    assert _cell_texts(card["body"][1]) == [["who"], ["<at>alice</at>"]]
+    assert card["msteams"]["entities"][0]["mentioned"]["id"] == "aad-alice"
+
+
+def test_pipes_without_the_row_of_hyphens_stay_prose() -> None:
+    body = _body("a | b\nc | d\n\nTitle | x\n---")
+
+    assert all(e["type"] == "TextBlock" for e in body)
+    assert _texts(body) == ["a | b", "c | d", "Title | x", "---"]
+
+
+def test_a_header_and_hyphens_that_disagree_on_columns_stay_prose() -> None:
+    assert _texts(_body("| a | b |\n| --- |")) == ["| a | b |", "| --- |"]
+
+
+def test_a_table_inside_a_fence_is_code() -> None:
+    [code] = _body("```\n| a | b |\n|---|---|\n| 1 | 2 |\n```")
+
+    assert code["type"] == "CodeBlock"
+    assert code["codeSnippet"] == "| a | b |\n|---|---|\n| 1 | 2 |"
+
+
+def test_a_table_too_big_for_the_card_is_monospace_text(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Drawn as a table it would push the card over what the connector
+    accepts, and the whole message would be refused. As text every row is
+    still there, in columns, and the card stays a card. A message that is
+    posted has a table this long cut across several first
+    (`test_teams_message_parts`), so this is the last resort."""
+    rows = "\n".join(f"| row {n} | {n} |" for n in range(200))
+    body = f"| name | n |\n| --- | --- |\n{rows}"
+
+    with caplog.at_level(logging.WARNING):
+        card = agent_message_card(_RENDERING, body, [], [])
+
+    [plain] = card["body"][1:]
+    assert plain["type"] == "RichTextBlock"
+    assert plain["inlines"][0] == {
+        "type": "TextRun",
+        "text": body,
+        "fontType": "Monospace",
+    }
+    assert "table in a Teams card is set as monospace text" in caplog.text
+    checked_payload("send", {"type": "message", "attachments": [card_attachment(card)]})
+
+
+def test_a_table_of_an_ordinary_size_is_drawn_as_one() -> None:
+    rows = "\n".join(f"| svc-{n} | ok | {n * 10} ms | team-{n} |" for n in range(20))
+
+    [table] = _body(f"| svc | state | p95 | owner |\n|---|---|---|---|\n{rows}")
+
+    assert table["type"] == "Table"
+    assert len(table["rows"]) == 21
+
+
+@pytest.mark.parametrize(("rows", "columns"), [(20, 5), (40, 4)])
+def test_a_medium_table_is_drawn_as_one(rows: int, columns: int) -> None:
+    """The card's room is what is left of the activity once its body and
+    the two previews beside it are counted, not a fixed share of it: a
+    table this size makes a card well under half the limit."""
+    header = "| " + " | ".join(f"column {c}" for c in range(columns)) + " |"
+    lines = "\n".join(
+        "| " + " | ".join(f"r{r} c{c}" for c in range(columns)) + " |"
+        for r in range(rows)
+    )
+    body = f"{header}\n|{'---|' * columns}\n{lines}"
+
+    card = agent_message_card(_RENDERING, body, [], [])
+
+    [table] = card["body"][1:]
+    assert table["type"] == "Table"
+    assert len(table["rows"]) == rows + 1
+    checked_payload(
+        "send",
+        {
+            "type": "message",
+            "summary": preview(body),
+            "attachments": [card_attachment(card)],
+        },
+    )
+
+
+def test_code_too_long_to_carry_twice_is_monospace_text_once() -> None:
+    """The code goes once more as mobile's fallback, so past what the card
+    can afford a `CodeBlock` would get the whole message refused."""
+    code = "\n".join(f"line_{n} = {n}" for n in range(1500))
+    body = f"```python\n{code}\n```"
+
+    card = agent_message_card(_RENDERING, body, [], [])
+
+    [plain] = card["body"][1:]
+    assert plain["type"] == "RichTextBlock"
+    assert plain["inlines"][0]["text"] == code
+    checked_payload(
+        "send",
+        {
+            "type": "message",
+            "summary": preview(body),
+            "attachments": [card_attachment(card)],
+        },
+    )
+
+
+def test_a_card_with_only_prose_stays_at_the_base_version() -> None:
+    assert agent_message_card(_RENDERING, "a | b", [], [])["version"] == "1.4"
+
+
 # ── translated once, not twice ───────────────────────────────────────────────
 
 
@@ -300,9 +538,8 @@ def test_send_message_does_not_translate_again() -> None:
 
 
 def test_both_command_prefixes_name_the_same_command() -> None:
-    # Teams has no server-registered slash commands: a manifest command list
-    # types the text into the compose box, so `/help` arrives as an ordinary
-    # message. By the time we see it the two prefixes are the same thing.
+    # `/help` after an @mention of the app arrives as text, which is what the
+    # app's mention menu inserts, so the two prefixes are the same thing.
     assert TeamsAdapter._command_name("!list-agents") == "list-agents"
     assert TeamsAdapter._command_name("/list-agents") == "list-agents"
 
@@ -311,12 +548,23 @@ def test_a_bare_word_is_not_mistaken_for_a_command_name() -> None:
     assert TeamsAdapter._command_name("list-agents") == "list-agents"
 
 
-def test_the_invite_hint_offers_the_slash_form_unconditionally() -> None:
-    hint = _adapter().slash_invite_hint()
+def test_the_invite_hint_offers_teams_menu_in_a_channel_or_group_chat() -> None:
+    # Picked from Teams' `/` menu, never typed: a `/` typed at the start of a
+    # message opens Teams' own menu rather than reaching Switch.
+    adapter = _adapter()
+    adapter._channel_type["19:grp@thread.v2"] = "group"
 
-    assert hint is not None
-    assert "/invite-agent" in hint
-    # Teams has no server-registered slash commands, so `/` is just a message
-    # prefix the bot parses. It works whether or not the operator has declared
-    # a command list, and the hint must not imply otherwise.
-    assert "manifest" not in hint
+    for channel in ("19:c@thread.tacv2", "19:grp@thread.v2"):
+        hint = adapter.slash_invite_hint(channel)
+        assert hint is not None
+        assert hint.startswith("`invite-agent` from Teams' `/` menu")
+        assert "/invite-agent" not in hint
+
+
+def test_the_invite_hint_offers_nothing_in_a_one_to_one_chat() -> None:
+    # Teams' `/` menu has no app commands in a 1:1 chat.
+    adapter = _adapter()
+    adapter._channel_type["a:1personal"] = "direct"
+
+    assert adapter.slash_invite_hint("a:1personal") is None
+    assert _adapter().slash_invite_hint("a:1unknown") is None

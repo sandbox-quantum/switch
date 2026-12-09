@@ -468,5 +468,78 @@ class TestRewriteConsoleLinks:
         body = "switchdash://open/home " + "[unclosed " * 20_000
 
         started = time.monotonic()
-        assert rewrite_console_links(body, "https://gw") == body
+        assert rewrite_console_links(body, "https://gw") == (
+            "[the server's home](https://gw/deeplink/open/home) "
+            + "[unclosed " * 20_000
+        )
         assert time.monotonic() - started < 1.0
+
+    @pytest.mark.parametrize(
+        ("body", "rewritten"),
+        [
+            (
+                "Open switchdash://open/settings?tab=messaging-apps now",
+                "Open [your messaging app accounts]"
+                "(https://gw/deeplink/open/settings?tab=messaging-apps) now",
+            ),
+            (
+                "See <switchdash://open/rooms>",
+                "See [the list of rooms](https://gw/deeplink/open/rooms)",
+            ),
+            (
+                "Done (see switchdash://open/rooms).",
+                "Done (see [the list of rooms](https://gw/deeplink/open/rooms)).",
+            ),
+            (
+                'Open "switchdash://open/invite", then',
+                'Open "[the page to invite people to the workspace]'
+                '(https://gw/deeplink/open/invite)", then',
+            ),
+        ],
+    )
+    def test_a_bare_link_becomes_a_link_named_for_its_page(
+        self, body: str, rewritten: str
+    ) -> None:
+        """Agents are told to link `switchdash://open/connections`, and do so
+        bare as often as not; Teams strips any link that is not http(s)."""
+        assert rewrite_console_links(body, "https://gw") == rewritten
+
+    def test_without_a_public_address_a_bare_link_names_its_page(self) -> None:
+        assert rewrite_console_links(
+            "Open switchdash://open/connections, then <switchdash://open/rooms>.",
+            None,
+        ) == (
+            "Open your connectors in Switch Console, then the list of rooms in Switch Console."
+        )
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            "Run `switchdash://open/connections` to see it",
+            "```\nswitchdash://open/home\n```",
+            "~~~\n<switchdash://open/home>\n~~~",
+        ],
+    )
+    def test_a_link_in_code_is_left_as_written(self, body: str) -> None:
+        assert rewrite_console_links(body, "https://gw") == body
+
+    def test_a_link_inside_another_url_is_left_alone(self) -> None:
+        body = "https://example.invalid/?next=switchdash://open/rooms"
+        assert rewrite_console_links(body, "https://gw") == body
+
+    @pytest.mark.parametrize("gateway", ["https://gw", None])
+    def test_an_unknown_page_is_never_posted_raw(
+        self, gateway: str | None, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """A link to a page the server's Console catalogue lacks would be a
+        dead link: it is named, said to be unavailable, and logged."""
+        body = "[Your page](switchdash://open/nowhere) and switchdash://open/agent/a-1?tab=logs."
+        with caplog.at_level("WARNING"):
+            rewritten = rewrite_console_links(body, gateway)
+
+        assert rewritten == (
+            "Your page (link not available here) and a Switch Console page "
+            "(link not available here)."
+        )
+        assert "switchdash://" not in rewritten
+        assert "switchdash://open/nowhere" in caplog.text

@@ -148,6 +148,7 @@ class GoogleChatAdapter(PlatformAdapter):
     supports_channel_creation: ClassVar[bool] = False
     supports_directory_search: ClassVar[bool] = False
     renders_custom_url_schemes: ClassVar[bool] = False
+    relays_files: ClassVar[bool] = False
     supports_activity_reactions: ClassVar[bool] = False
     channel_on_delete: ClassVar[ChannelRetirement] = "left"
 

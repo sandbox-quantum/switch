@@ -92,7 +92,7 @@ def test_what_the_platform_can_and_cannot_do_is_declared() -> None:
     assert not RocketChatAdapter.renders_custom_url_schemes
     assert not RocketChatAdapter.receives_webhooks
     assert RocketChatAdapter.channel_on_delete == "archived"
-    assert RocketChatAdapter(config=config()).slash_invite_hint() is None
+    assert RocketChatAdapter(config=config()).slash_invite_hint("room-1") is None
 
 
 def test_the_server_is_checked_against_the_outbound_policy() -> None:

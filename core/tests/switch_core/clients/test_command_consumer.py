@@ -405,7 +405,7 @@ def _command_host() -> tuple[SimpleNamespace, list[dict[str, object]]]:
     sent: list[dict[str, object]] = []
 
     async def _reply_command(  # type: ignore[no-untyped-def]
-        room_id, body, *, format="markdown", thread_root_id=None
+        room_id, body, *, format="markdown", thread_root_id=None, extra_content=None
     ):
         sent.append({"body": body, "thread_root_id": thread_root_id})
 
