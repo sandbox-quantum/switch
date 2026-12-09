@@ -11,6 +11,7 @@ drives, how refusals and evictions are told, and how calls share the socket.
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import AsyncGenerator, Iterator
 from typing import Any
 
@@ -18,7 +19,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from starlette.types import ASGIApp, Receive, Scope, Send
-from starlette.websockets import WebSocketDisconnect
+from starlette.websockets import WebSocket, WebSocketDisconnect
 
 from switch_core.bridges.agent.auth import ControllerPrincipal
 from switch_core.bridges.agent.dependencies import get_protocol
@@ -45,7 +46,10 @@ class _AuthenticatedAs:
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         scope["controller"] = ControllerPrincipal(
-            controller_id=CONTROLLER, owner_id="owner-1", tenant_id="tenant-1"
+            controller_id=CONTROLLER,
+            owner_id="owner-1",
+            tenant_id="tenant-1",
+            key_id=None,
         )
         await self.app(scope, receive, send)
 
@@ -67,6 +71,12 @@ class _Calls:
 @pytest.fixture
 def calls() -> _Calls:
     return _Calls()
+
+
+@pytest.fixture(autouse=True)
+def _no_calls_left_running() -> Iterator[None]:
+    yield
+    controller_routes._running_calls.clear()
 
 
 @pytest.fixture
@@ -154,8 +164,22 @@ def test_a_pong_is_the_beat_with_every_agents_cursor(
 
     assert calls.beats[0]["connection_id"] == "c1"
     assert calls.beats[0]["generation"] == 7
+    assert calls.beats[0]["cursors"] == {"a1": 9, "a2": -1, "a3": "x"}
+
+
+def test_a_pongs_cursors_are_read_for_the_controllers_own_agents_only() -> None:
+    raw = {
+        "a1": 9,
+        "a2": -1,
+        "a3": "x",
+        "a4": True,
+        **{f"stranger-{n}": n for n in range(10_000)},
+    }
+
     # A cursor that is not a non-negative integer is left out, not trusted.
-    assert calls.beats[0]["cursors"] == {"a1": 9}
+    assert controller_routes._bound_cursors(raw, {"a1", "a2", "a3", "a4"}) == {"a1": 9}
+    assert controller_routes._bound_cursors(raw, set()) == {}
+    assert controller_routes._bound_cursors(["a1"], {"a1"}) == {}
 
 
 def test_a_refused_beat_is_told_as_evicted_then_the_socket_closes(
@@ -188,6 +212,67 @@ def test_a_refused_attach_is_a_refused_frame_then_4000_plus_the_status(
     assert refused["data"]["status"] == 404
     assert refused["data"]["detail"]["code"] == "unknown_connection"
     assert closed.value.code == 4404
+
+
+class _GoneBeforeAnySend:
+    """A controller that hung up as soon as the socket was accepted: every
+    send fails the way uvicorn's does once the peer has closed."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        async def failing_send(message: dict[str, Any]) -> None:
+            if message["type"] in ("websocket.send", "websocket.close"):
+                raise OSError("client disconnected")
+            await send(message)
+
+        await self.app(scope, receive, failing_send)
+
+
+async def test_a_refusal_to_a_controller_already_gone_is_not_an_error(
+    calls: _Calls, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def attach_stream(**kwargs: Any) -> AsyncGenerator[dict[str, Any]]:
+        raise controller_routes._connection_refusal(
+            UnknownControllerConnectionError("c1")
+        )
+
+    monkeypatch.setattr(controller_routes, "attach_stream", attach_stream)
+    app = FastAPI()
+    app.include_router(controller_routes.router)
+    app.dependency_overrides[get_protocol] = lambda: None
+    app.dependency_overrides[get_authenticator] = lambda: None
+    app.dependency_overrides[get_management] = lambda: None
+    app.dependency_overrides[get_management_session_factory] = lambda: None
+    asgi = _AuthenticatedAs(_GoneBeforeAnySend(app))
+
+    sent: list[dict[str, Any]] = []
+    incoming = iter([{"type": "websocket.connect"}])
+
+    async def receive() -> dict[str, Any]:
+        return next(incoming, {"type": "websocket.disconnect", "code": 1000})
+
+    async def send(message: dict[str, Any]) -> None:
+        sent.append(message)
+
+    scope: dict[str, Any] = {
+        "type": "websocket",
+        "asgi": {"version": "3.0"},
+        "path": f"/v1/controllers/{CONTROLLER}/connection/ws",
+        "raw_path": f"/v1/controllers/{CONTROLLER}/connection/ws".encode(),
+        "query_string": b"connection_id=c1&generation=7",
+        "headers": [],
+        "scheme": "ws",
+        "server": ("test", 80),
+        "client": ("test", 1234),
+        "root_path": "",
+        "subprotocols": [],
+    }
+
+    await asgi(scope, receive, send)  # returns rather than raising
+
+    assert [message["type"] for message in sent] == ["websocket.accept"]
 
 
 def test_a_controller_speaking_protocol_1_is_refused(client: TestClient) -> None:
@@ -291,7 +376,7 @@ def test_a_call_with_no_id_to_answer_by_is_dropped(
 
 
 async def test_an_answer_goes_out_before_the_frames_waiting() -> None:
-    outbox = controller_routes._Outbox(2)
+    outbox = controller_routes._Outbox(2, 8)
     await outbox.put_frame({"event": "agent.event", "data": {"n": 1}})
     await outbox.put_frame({"event": "agent.event", "data": {"n": 2}})
     third = asyncio.create_task(
@@ -311,3 +396,146 @@ async def test_an_answer_goes_out_before_the_frames_waiting() -> None:
         "agent.event",
     ]
     assert await outbox.get(timeout=0.01) is None
+
+
+# What a controller may send, and what it must read.
+
+
+def _closed(socket: Any) -> WebSocketDisconnect:
+    with pytest.raises(WebSocketDisconnect) as closed:
+        for _ in range(200):
+            socket.receive_json()
+    return closed.value
+
+
+def test_a_frame_over_the_size_limit_closes_the_socket(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(controller_routes, "MAX_INBOUND_FRAME_BYTES", 1024)
+    with client.websocket_connect(PATH) as socket:
+        socket.send_text(json.dumps({"type": "pong", "cursors": {"a1": 1}}))
+        _until(socket, "ping")
+        socket.send_text(json.dumps(_call(1) | {"arguments": {"body": "x" * 2048}}))
+        closed = _closed(socket)
+
+    assert closed.code == 1009
+    assert "over 1024 bytes" in closed.reason
+
+
+def test_a_burst_of_frames_closes_the_socket(
+    client: TestClient, calls: _Calls, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(controller_routes, "MAX_INBOUND_FRAMES_PER_WINDOW", 5)
+    with client.websocket_connect(PATH) as socket:
+        for _ in range(6):
+            socket.send_json({"type": "pong", "cursors": {}})
+        closed = _closed(socket)
+
+    assert closed.code == 1008
+    assert "more than 5 frames in 60 seconds" in closed.reason
+    assert len(calls.beats) == 5
+
+
+@pytest.mark.parametrize(
+    ("frame", "reason"),
+    [("not json", "not JSON"), (b"\x00\x01", "a binary frame")],
+    ids=["text", "binary"],
+)
+def test_a_frame_that_is_not_json_text_closes_the_socket(
+    client: TestClient, frame: str | bytes, reason: str
+) -> None:
+    with client.websocket_connect(PATH) as socket:
+        if isinstance(frame, bytes):
+            socket.send_bytes(frame)
+        else:
+            socket.send_text(frame)
+        closed = _closed(socket)
+
+    assert closed.code == 1003
+    assert reason in closed.reason
+
+
+def test_answers_left_unread_past_the_bound_close_the_socket(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(controller_routes, "MAX_WAITING_ANSWERS", 0)
+    with client.websocket_connect(PATH) as socket:
+        socket.send_json(_call(1))
+        closed = _closed(socket)
+
+    assert closed.code == 1008
+    assert "left more than 0 call answers unread" in closed.reason
+
+
+async def test_the_outbox_holds_no_more_answers_than_its_bound() -> None:
+    outbox = controller_routes._Outbox(2, 2)
+    for n in range(3):
+        outbox.put_answer({"event": "call.result", "data": {"id": n}})
+
+    assert outbox.overflowed
+    sent = [await outbox.get(timeout=0.01) for _ in range(3)]
+    assert [frame["data"]["id"] if frame else None for frame in sent] == [0, 1, None]
+
+
+def test_a_reader_that_stops_reading_is_closed_after_the_send_timeout(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(controller_routes, "SEND_TIMEOUT_SECONDS", 0.1)
+    send_json = WebSocket.send_json
+
+    async def stalls_on_attached(
+        self: WebSocket, data: Any, mode: str = "text"
+    ) -> None:
+        if data.get("event") == "agent.attached":
+            await asyncio.Event().wait()
+        await send_json(self, data, mode)
+
+    monkeypatch.setattr(WebSocket, "send_json", stalls_on_attached)
+    with client.websocket_connect(PATH) as socket:
+        first = socket.receive_json()
+        closed = _closed(socket)
+
+    assert first["event"] == "connection_state"
+    assert closed.code == 1008
+    assert "did not read a frame within 0.1 seconds" in closed.reason
+
+
+async def test_a_send_that_stalls_raises_rather_than_waiting_for_ever(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(controller_routes, "SEND_TIMEOUT_SECONDS", 0.05)
+
+    class _Stuck:
+        async def send_json(self, frame: Any) -> None:
+            await asyncio.Event().wait()
+
+    with pytest.raises(controller_routes._SendStalled):
+        await controller_routes._send(_Stuck(), {"event": "ping"})  # type: ignore[arg-type]
+
+
+def test_calls_still_running_count_against_the_socket_opened_next(
+    client: TestClient, calls: _Calls, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(socket_calls, "MAX_CALLS_IN_FLIGHT", 2)
+    with client.websocket_connect(PATH) as socket:
+        socket.send_json(_call(1, "slow"))
+        socket.send_json(_call(2, "slow"))
+        _until(socket, "ping")
+    with client.websocket_connect(PATH) as socket:
+        socket.send_json(_call(3))
+        refused = _until(socket, "call.result")
+        calls.slow.set()
+        for _ in range(200):
+            if not controller_routes._running_calls:
+                break
+            _until(socket, "ping")
+        socket.send_json(_call(4))
+        answered = _until(socket, "call.result")
+
+    assert refused["data"]["id"] == 3
+    assert refused["data"]["body"]["error"]["code"] == "capacity_exceeded"
+    assert answered["data"] == {
+        "id": 4,
+        "status": 200,
+        "body": {"result": "post_message"},
+    }

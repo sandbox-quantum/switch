@@ -11,11 +11,13 @@ import {
 import {
   addBridgeTeam,
   addRoomAgents,
+  fetchRoomAgentCandidates,
   addRoomUsers,
   createRoomRole,
   deleteRoomRole,
   fetchArchivedRooms,
   fetchBridgePeople,
+  setRoomAdmin,
   setRoomAgentJoinEvents,
   setRoomArchived,
   setRoomGroup,
@@ -56,12 +58,14 @@ import {
   fetchRoomRoles,
   fetchRoomSchedules,
   fetchRooms,
+  fetchRoomsOfAgents,
   fetchTemplateDetail,
   fetchTemplateRuns,
   fetchTemplates,
   fetchTemplateSchema,
   GatewayError,
   ownsOwnerAddressedAgent,
+  recordTemplateRun,
   releaseBridgeIdentity,
   removeBridgeTeam,
   removeRoomAgent,
@@ -77,14 +81,20 @@ import {
   getConnectionCatalog,
   getGitHubConnection,
   connectServiceWithKey,
+  connectServiceWithPaste,
   disconnectGitHub,
   disconnectService,
-  setRoomAutoRoute,
+  setRoomRouting,
+  setRoomTriageAgent,
   setServiceGrant,
   setWorkspaceService,
   removeServiceGrant,
+  checkServiceGrant,
+  dropServiceGrantRepositories,
+  getToolLevels,
   updateCanManageAgents,
   updateAgentDescription,
+  updateMidTurnDelivery,
   updateAgentDisplayName,
   renameAgent,
   updateAgentIcon,
@@ -142,6 +152,7 @@ import type {
   TelemetryBridgePlatform,
   TelemetryIdentityClaimOutcome,
   TelemetryOutcome,
+  TelemetryRoomAgentsAddFailure,
   TelemetryRoomAgentsDirection,
   TelemetryRoomCreateFailure,
   TelemetryRoomCreateSource,
@@ -154,6 +165,7 @@ import {
 } from '@main/core/telemetry/narrow';
 import { telemetryService, trackEvent, trackEventAt } from '@main/core/telemetry/telemetry-service';
 import { log } from '@main/lib/logger';
+import { HostUnreachableError } from '@shared/core/remote-hosts/reachability';
 import type {
   LibraryDeleteResult,
   LibraryDocument,
@@ -173,10 +185,12 @@ import type {
   SlackOwnAppSetup,
   SlackTokensChecked,
 } from '@shared/core/switch-servers/own-app-setup';
-import type { ServiceGrants } from '@shared/core/switch-servers/service-grants';
+import type { ServicePaste } from '@shared/core/switch-servers/service-connection';
+import type { ServiceGrant, ServiceGrants } from '@shared/core/switch-servers/service-grants';
 import type {
   BridgeInstallState,
   AddressingPolicy,
+  AgentAddressing,
   AgentRenameOutcome,
   AddTeamsTeamResult,
   AgentIconBackfill,
@@ -206,8 +220,8 @@ import type {
   RemoteBridgeType,
   RemoteExternalUser,
   RemoteRoomDetail,
-  RoomAutoRoute,
-  SetRoomAutoRouteParams,
+  SetRoomRoutingParams,
+  SetRoomTriageAgentParams,
   RemoteRoomGroup,
   RemoteRoomRole,
   RemoteRoomSchedule,
@@ -233,10 +247,12 @@ import { createRPCController } from '@shared/lib/ipc/rpc';
 import {
   addWorkspaceJoinDomain,
   createWorkspaceInvitation,
+  inviteToWorkspaceOrganization,
   listWorkspaceInvitations,
   listWorkspaceJoinDomains,
   removeWorkspaceJoinDomain,
   revokeWorkspaceInvitation,
+  workspaceInviteWay,
 } from './invitations';
 import { listServersWithoutMembership } from './reconcile-workspaces';
 import {
@@ -248,6 +264,14 @@ import {
 import { getActiveWorkspaceId, listWorkspaces, setActiveWorkspaceId } from './workspaces-store';
 
 /** A bridge result's discriminant as a code. Never the message beside it. */
+/** Connecting a messaging app that threw: a host known to be down, or anything else. */
+function bridgeErrorReason(error: unknown): TelemetryBridgeFailure {
+  return error instanceof HostUnreachableError ? 'unreachable' : 'error';
+}
+
+/** App installs already reported as connected, by workspace and connection. */
+const reportedInstalls = new Set<string>();
+
 function bridgeFailureReason(kind: string): TelemetryBridgeFailure {
   switch (kind) {
     case 'created':
@@ -289,6 +313,20 @@ function roomCreateErrorReason(error: unknown): TelemetryRoomCreateFailure {
   if (error.status === 403) return 'forbidden';
   if (error.status === 404) return 'not_found';
   if (error.status === 409) return 'conflict';
+  if (error.status !== undefined && error.status >= 500) return 'server_error';
+  return 'error';
+}
+
+/** Adding agents to a room that threw, by the error's own type or the server's answer. */
+function roomAgentsAddFailureReason(error: unknown): TelemetryRoomAgentsAddFailure {
+  if (error instanceof HostUnreachableError) return 'unreachable';
+  if (!(error instanceof GatewayError)) return 'error';
+  if (error.kind === 'unauthorized') return 'unauthenticated';
+  if (error.kind === 'network') return 'network';
+  if (error.status === 403) return 'forbidden';
+  if (error.status === 404) return 'not_found';
+  if (error.status === 409) return 'conflict';
+  if (error.status === 400 || error.status === 422) return 'invalid';
   if (error.status !== undefined && error.status >= 500) return 'server_error';
   return 'error';
 }
@@ -351,6 +389,7 @@ function reportWithBridge(
 function reportRoomCreated(
   workspaceId: string,
   bridgeId: string | null | undefined,
+  serverId: string,
   rest: {
     server_kind: TelemetryServerKind;
     agent_count: number;
@@ -367,7 +406,8 @@ function reportRoomCreated(
         bridge_platform,
         outcome: rest.failure_reason === 'none' ? 'success' : 'failure',
       },
-      at
+      at,
+      { serverId }
     )
   );
 }
@@ -460,7 +500,8 @@ async function reportTemplateMade(
         failure_reason: 'none',
         source: 'template',
       },
-      at
+      at,
+      { serverId: server.id }
     );
   }
 
@@ -479,8 +520,10 @@ async function reportTemplateMade(
         outcome: 'success',
         failure_reason: 'none',
         entry_point: entryPointOf(agents.entryPoint),
+        server_kind: serverKind,
       },
-      at
+      at,
+      { serverId: server.id }
     );
   }
 }
@@ -545,6 +588,12 @@ export const workspacesController = createRPCController({
   listRooms: (workspaceId: string): Promise<RemoteRoomSummary[]> =>
     withWorkspaceSession(workspaceId, fetchRooms),
 
+  /** Whether the workspace invites with its own links, or through its organization's directory. */
+  inviteWay: workspaceInviteWay,
+
+  /** Org Admins of a `directory` organization only. */
+  inviteToOrganization: inviteToWorkspaceOrganization,
+
   /** Admins only; the gateway refuses anyone else with a 403. */
   listInvitations: listWorkspaceInvitations,
 
@@ -564,7 +613,7 @@ export const workspacesController = createRPCController({
 
   listBridges: (workspaceId: string): Promise<RemoteBridge[]> =>
     withReachableWorkspaceSession(workspaceId, async (server) =>
-      withResolvedHomeUrls(server, await fetchBridges(server))
+      withResolvedHomeUrls(await fetchBridges(server))
     ),
 
   listBridgeTypes: (workspaceId: string): Promise<RemoteBridgeType[]> =>
@@ -588,10 +637,54 @@ export const workspacesController = createRPCController({
     ),
 
   /** Returns the platform's consent URL for the renderer to open in the browser. */
-  beginMessagingAppInstall: (params: { workspaceId: string; platform: string }): Promise<string> =>
-    withReachableWorkspaceSession(params.workspaceId, (server) =>
-      beginMessagingAppInstall(server, params.platform)
-    ),
+  beginMessagingAppInstall: async (params: {
+    workspaceId: string;
+    platform: string;
+  }): Promise<string> => {
+    try {
+      return await withReachableWorkspaceSession(params.workspaceId, (server) =>
+        beginMessagingAppInstall(server, params.platform)
+      );
+    } catch (error) {
+      trackEvent('bridge_connected', {
+        bridge_platform: bridgePlatformOfType(params.platform),
+        method: 'app_install',
+        outcome: 'failure',
+        failure_reason: bridgeErrorReason(error),
+      });
+      throw error;
+    }
+  },
+
+  /**
+   * The connection an app install made has shown up (the install finishes in
+   * the browser, so this is the first Switch Console sees of it). Reported
+   * once per connection, and only for one the server lists.
+   */
+  messagingAppInstalled: (params: { workspaceId: string; bridgeId: string }): Promise<void> =>
+    withReachableWorkspaceSession(params.workspaceId, async (server) => {
+      const key = `${params.workspaceId}\u0000${params.bridgeId}`;
+      if (reportedInstalls.has(key)) return;
+      // Claimed before the read, so a second call while it is under way stops here.
+      reportedInstalls.add(key);
+      let bridge: { type: string } | undefined;
+      try {
+        bridge = (await fetchBridges(server)).find((b) => b.id === params.bridgeId);
+      } catch (error) {
+        reportedInstalls.delete(key);
+        throw error;
+      }
+      if (!bridge) {
+        reportedInstalls.delete(key);
+        return;
+      }
+      trackEvent('bridge_connected', {
+        bridge_platform: bridgePlatformOfType(bridge.type),
+        method: 'app_install',
+        outcome: 'success',
+        failure_reason: 'none',
+      });
+    }),
 
   /** A one-time link and code that connect a chat; the chat itself is where it lands. */
   beginChatClaim: (params: { workspaceId: string; platform: string }): Promise<ChatClaim> =>
@@ -621,33 +714,38 @@ export const workspacesController = createRPCController({
    * or returned to the renderer — the server stores them. Keep it that way: do
    * not log `params` here.
    */
-  createBridge: (params: CreateBridgeParams): Promise<CreateBridgeResult> =>
-    withReachableWorkspaceSession(params.workspaceId, async (server) => {
-      const platform = bridgePlatformOfType(params.bridgeType);
-      let result: CreateBridgeResult;
-      try {
-        result = await createBridgeOnServer(server, {
+  createBridge: async (params: CreateBridgeParams): Promise<CreateBridgeResult> => {
+    const platform = bridgePlatformOfType(params.bridgeType);
+    let result: CreateBridgeResult;
+    try {
+      // An unreachable host throws before the session's work starts, and is a
+      // failed connect too.
+      result = await withReachableWorkspaceSession(params.workspaceId, (server) =>
+        createBridgeOnServer(server, {
           bridgeType: params.bridgeType,
           displayName: params.displayName,
           connectionConfig: params.connectionConfig,
           setAsDefault: params.setAsDefault,
           channelCreationEnabled: params.channelCreationEnabled,
-        });
-      } catch (error) {
-        trackEvent('bridge_connected', {
-          bridge_platform: platform,
-          outcome: 'failure',
-          failure_reason: 'error',
-        });
-        throw error;
-      }
+        })
+      );
+    } catch (error) {
       trackEvent('bridge_connected', {
         bridge_platform: platform,
-        outcome: result.kind === 'created' ? 'success' : 'failure',
-        failure_reason: bridgeFailureReason(result.kind),
+        method: 'credentials',
+        outcome: 'failure',
+        failure_reason: bridgeErrorReason(error),
       });
-      return result;
-    }),
+      throw error;
+    }
+    trackEvent('bridge_connected', {
+      bridge_platform: platform,
+      method: 'credentials',
+      outcome: result.kind === 'created' ? 'success' : 'failure',
+      failure_reason: bridgeFailureReason(result.kind),
+    });
+    return result;
+  },
 
   /**
    * Edit a bridge's operator-controlled switches — today, only whether the
@@ -797,7 +895,7 @@ export const workspacesController = createRPCController({
     // within this call's would be left addressing whichever workspace the
     // session had moved on to by the time it ran.
     const report = (failure_reason: TelemetryRoomCreateFailure) =>
-      reportRoomCreated(params.workspaceId, params.bridgeId, {
+      reportRoomCreated(params.workspaceId, params.bridgeId, known.id, {
         server_kind: serverKindOf(known),
         agent_count: params.agentIds.length,
         has_instructions: (params.instructions?.trim().length ?? 0) > 0,
@@ -933,6 +1031,34 @@ export const workspacesController = createRPCController({
       fetchTemplateDetail(server, params.templateId)
     ),
 
+  /**
+   * Count a stored or official template's run, once the whole run has
+   * succeeded. Never fails: the run is done either way, so a server that does
+   * not count runs, or one that cannot be reached, is logged and the run goes
+   * uncounted.
+   */
+  recordTemplateRun: async (params: { workspaceId: string; templateId: string }): Promise<void> => {
+    try {
+      const counted = await withWorkspaceSession(params.workspaceId, (server) =>
+        recordTemplateRun(server, params.templateId)
+      );
+      if (!counted) {
+        log.warn('A template run was not counted: the server does not count it', {
+          event: 'template_run_count',
+          errorCode: 'not_counted',
+          templateId: params.templateId,
+        });
+      }
+    } catch (error) {
+      log.warn('A template run was not counted', {
+        event: 'template_run_count',
+        errorCode: error instanceof GatewayError ? error.kind : 'error',
+        templateId: params.templateId,
+        error: String(error),
+      });
+    }
+  },
+
   deleteTemplate: (params: { workspaceId: string; templateId: string }): Promise<void> =>
     withWorkspaceSession(params.workspaceId, (server) => deleteTemplate(server, params.templateId)),
 
@@ -971,6 +1097,15 @@ export const workspacesController = createRPCController({
   listAgentRooms: (params: { workspaceId: string; agentId: string }): Promise<RemoteAgentRoom[]> =>
     withWorkspaceSession(params.workspaceId, (server) => fetchAgentRooms(server, params.agentId)),
 
+  /** Several agents' rooms in one read; null from a server that answers one agent at a time. */
+  listRoomsOfAgents: (params: {
+    workspaceId: string;
+    agentIds: string[];
+  }): Promise<Record<string, RemoteAgentRoom[]> | null> =>
+    withWorkspaceSession(params.workspaceId, (server) =>
+      fetchRoomsOfAgents(server, params.agentIds)
+    ),
+
   listRoomRoles: (params: { workspaceId: string; roomId: string }): Promise<RemoteRoomRole[]> =>
     withWorkspaceSession(params.workspaceId, (server) => fetchRoomRoles(server, params.roomId)),
 
@@ -999,7 +1134,6 @@ export const workspacesController = createRPCController({
         description: params.description,
         instructions: params.instructions,
         readVisibility: params.readVisibility,
-        writeVisibility: params.writeVisibility,
       })
     ),
 
@@ -1076,6 +1210,18 @@ export const workspacesController = createRPCController({
   }): Promise<RemoteRoomDetail> =>
     withReachableWorkspaceSession(params.workspaceId, (server) =>
       setRoomArchived(server, params.roomId, params.archived)
+    ),
+
+  /** Make a person in the room a room admin, or take them off (`admin: false`).
+   * Refusals propagate in the gateway's own words. */
+  setRoomAdmin: (params: {
+    workspaceId: string;
+    roomId: string;
+    userId: string;
+    admin: boolean;
+  }): Promise<RemoteRoomDetail> =>
+    withReachableWorkspaceSession(params.workspaceId, (server) =>
+      setRoomAdmin(server, params.roomId, params.userId, params.admin)
     ),
 
   /** The archived rooms the signed-in user can see. */
@@ -1323,25 +1469,39 @@ export const workspacesController = createRPCController({
     ),
 
   /**
-   * Turn auto-route on or off in a room, or name its triage agent, through the
-   * same store `!auto-route` writes. Answers with the setting as it now stands;
-   * a refusal propagates, so the toggle never shows a state the server didn't take.
+   * Set a room's routing mode, or return it to the workspace default, through
+   * the same store `!routing` writes. Answers with the routing as it now
+   * stands; a refusal propagates, so the control never shows a mode the
+   * server didn't take.
    */
-  setRoomAutoRoute: ({
-    workspaceId,
-    roomId,
-    ...changes
-  }: SetRoomAutoRouteParams): Promise<RoomAutoRoute> =>
+  setRoomRouting: ({ workspaceId, roomId, change }: SetRoomRoutingParams) =>
+    withReachableWorkspaceSession(workspaceId, (server) => setRoomRouting(server, roomId, change)),
+
+  /** Name a room's triage agent for Auto-route, or nobody. */
+  setRoomTriageAgent: ({ workspaceId, roomId, agentId }: SetRoomTriageAgentParams) =>
     withReachableWorkspaceSession(workspaceId, (server) =>
-      setRoomAutoRoute(server, roomId, changes)
+      setRoomTriageAgent(server, roomId, agentId)
+    ),
+
+  /**
+   * The agents the signed-in person may bring into `roomId`, or into a new
+   * room when it is null; null from a server that cannot say.
+   */
+  roomAgentCandidates: (params: {
+    workspaceId: string;
+    roomId: string | null;
+  }): Promise<string[] | null> =>
+    withWorkspaceSession(params.workspaceId, (server) =>
+      fetchRoomAgentCandidates(server, params.roomId)
     ),
 
   /**
    * Add agents to a room. Failures propagate as-is: the caller shows the
    * gateway's own words (e.g. an agent whose server-side client is not running,
-   * which the gateway rejects) rather than a generic message.
+   * which the gateway rejects) rather than a generic message. Reported either
+   * way, with the reason a failure can be told by.
    */
-  addRoomAgents: (params: {
+  addRoomAgents: async (params: {
     workspaceId: string;
     roomId: string;
     agentIds: string[];
@@ -1352,14 +1512,24 @@ export const workspacesController = createRPCController({
      * adding one agent.
      */
     direction: TelemetryRoomAgentsDirection;
-  }): Promise<void> =>
-    withReachableWorkspaceSession(params.workspaceId, async (server) => {
-      await addRoomAgents(server, params.roomId, params.agentIds);
+  }): Promise<void> => {
+    const report = (failure_reason: TelemetryRoomAgentsAddFailure) =>
       trackEvent('room_agents_added', {
         agent_count: params.agentIds.length,
         direction: roomAgentsDirectionOf(params.direction),
+        outcome: failure_reason === 'none' ? 'success' : 'failure',
+        failure_reason,
       });
-    }),
+    try {
+      await withReachableWorkspaceSession(params.workspaceId, (server) =>
+        addRoomAgents(server, params.roomId, params.agentIds)
+      );
+    } catch (error) {
+      report(roomAgentsAddFailureReason(error));
+      throw error;
+    }
+    report('none');
+  },
 
   /** Remove one agent from a room. Membership only — the agent is not deleted. */
   removeRoomAgent: (params: {
@@ -1381,7 +1551,11 @@ export const workspacesController = createRPCController({
   }): Promise<RetireOutcome | null> => {
     const known = await workspaceServer(params.workspaceId);
     const report = (outcome: TelemetryOutcome) =>
-      trackEvent('room_deleted', { server_kind: serverKindOf(known), outcome });
+      trackEvent(
+        'room_deleted',
+        { server_kind: serverKindOf(known), outcome },
+        { serverId: known.id }
+      );
 
     // A host that has gone down refuses the deletion as surely as the gateway
     // can, and the event has an outcome precisely so a refusal is counted.
@@ -1429,19 +1603,30 @@ export const workspacesController = createRPCController({
    * current server holds the link pending until a code is posted from the
    * account, and the result carries that code. */
   claimBridgeIdentity: async (params: ClaimIdentityParams): Promise<ClaimIdentityResult> => {
-    const result = await withReachableWorkspaceSession(params.workspaceId, (server) =>
-      claimIdentityOnServer(server, {
-        bridgeId: params.bridgeId,
-        externalUserId: params.externalUserId,
-        username: params.username,
-      })
-    );
-    const outcome: TelemetryIdentityClaimOutcome =
-      result.kind === 'claimed' ? 'success' : result.kind === 'pending' ? 'pending' : 'failure';
     // Reported after the lease, not inside it: the platform lookup takes a lease
     // of its own, and the bridge is still there to read afterwards.
-    reportWithBridge(bridgePlatformOf(params.workspaceId, params.bridgeId), (bridge_platform, at) =>
-      trackEventAt('bridge_identity_claimed', { bridge_platform, outcome }, at)
+    const report = (outcome: TelemetryIdentityClaimOutcome) =>
+      reportWithBridge(
+        bridgePlatformOf(params.workspaceId, params.bridgeId),
+        (bridge_platform, at) =>
+          trackEventAt('bridge_identity_claimed', { bridge_platform, outcome }, at)
+      );
+    let result: ClaimIdentityResult;
+    try {
+      result = await withReachableWorkspaceSession(params.workspaceId, (server) =>
+        claimIdentityOnServer(server, {
+          bridgeId: params.bridgeId,
+          externalUserId: params.externalUserId,
+          username: params.username,
+        })
+      );
+    } catch (error) {
+      // A refusal or a server error the claim throws, or a host known to be down.
+      report('failure');
+      throw error;
+    }
+    report(
+      result.kind === 'claimed' ? 'success' : result.kind === 'pending' ? 'pending' : 'failure'
     );
     return result;
   },
@@ -1586,12 +1771,19 @@ export const workspacesController = createRPCController({
 
   /**
    * Start signing in to `service` for this workspace: the browser opens at the
-   * vendor, and this Console's listener takes the result back. Resolves to the
-   * flow's id.
+   * vendor, and this Console's listener takes the result back. `choices` are
+   * what the person picked first (a vendor's site). Resolves to the flow's id,
+   * and the server's callback where the browser returns through it.
    */
-  startServiceConnection: (params: { workspaceId: string; service: string }) =>
+  startServiceConnection: (params: {
+    workspaceId: string;
+    service: string;
+    choices: Record<string, string>;
+  }) =>
     withWorkspaceSession(params.workspaceId, (server) =>
-      startServiceBrowserFlow(server, params.service, (url) => appService.openExternal(url))
+      startServiceBrowserFlow(server, params.service, params.choices, (url) =>
+        appService.openExternal(url)
+      )
     ),
 
   getServiceFlow: (params: { workspaceId: string; service: string; flowId: string }) =>
@@ -1612,6 +1804,19 @@ export const workspacesController = createRPCController({
   }) =>
     withWorkspaceSession(params.workspaceId, (server) =>
       connectServiceWithKey(server, params.service, params.fields)
+    ),
+
+  /**
+   * Connect `service` with a token or keys pasted in place of its sign-in, at
+   * what was picked for its choices (a site); Switch checks them at the service.
+   */
+  connectServiceWithPaste: (params: { workspaceId: string; service: string } & ServicePaste) =>
+    withWorkspaceSession(params.workspaceId, (server) =>
+      connectServiceWithPaste(server, params.service, {
+        method: params.method,
+        fields: params.fields,
+        choices: params.choices,
+      })
     ),
 
   /** Disconnect `service` in this workspace: its grants go with it. */
@@ -1659,6 +1864,10 @@ export const workspacesController = createRPCController({
       })
     ),
 
+  /** What each level of a service offers, by its vendor's own tool labels. */
+  getToolLevels: (params: { workspaceId: string; service: string }) =>
+    withWorkspaceSession(params.workspaceId, (server) => getToolLevels(server, params.service)),
+
   /** Remove the agent's grant on a service; owner only. Resolves to a warning or null. */
   removeServiceGrant: (params: {
     workspaceId: string;
@@ -1669,10 +1878,31 @@ export const workspacesController = createRPCController({
       removeServiceGrant(server, params.agentId, params.service)
     ),
 
+  /** Check the agent's GitHub grant with GitHub again; owner only. Resolves to the grant as checked. */
+  checkServiceGrant: (params: {
+    workspaceId: string;
+    agentId: string;
+    service: string;
+  }): Promise<ServiceGrant> =>
+    withWorkspaceSession(params.workspaceId, (server) =>
+      checkServiceGrant(server, params.agentId, params.service)
+    ),
+
+  /** Drop repositories the agent's GitHub grant no longer reaches; owner only. Resolves to the grant after. */
+  dropServiceGrantRepositories: (params: {
+    workspaceId: string;
+    agentId: string;
+    service: string;
+    repositoryIds: number[];
+  }): Promise<ServiceGrant> =>
+    withWorkspaceSession(params.workspaceId, (server) =>
+      dropServiceGrantRepositories(server, params.agentId, params.service, params.repositoryIds)
+    ),
+
   getAddressingPolicy: (params: {
     workspaceId: string;
     agentId: string;
-  }): Promise<AddressingPolicy | null> =>
+  }): Promise<AgentAddressing> =>
     withWorkspaceSession(params.workspaceId, (server) =>
       fetchAddressingPolicy(server, params.agentId)
     ),
@@ -1722,6 +1952,15 @@ export const workspacesController = createRPCController({
   }): Promise<RemoteAgentSummary> =>
     withWorkspaceSession(params.workspaceId, (server) =>
       updateAgentIcon(server, params.agentId, params.iconUrl)
+    ),
+
+  updateMidTurnDelivery: (params: {
+    workspaceId: string;
+    agentId: string;
+    mode: 'steer' | 'queue';
+  }): Promise<RemoteAgentSummary> =>
+    withWorkspaceSession(params.workspaceId, (server) =>
+      updateMidTurnDelivery(server, params.agentId, params.mode)
     ),
 
   /** Change an agent's description. Returns the agent as the server now holds it. */

@@ -149,6 +149,7 @@ class RefreshMachine(RuleBasedStateMachine):
                 workspace_services=WorkspaceServiceStore(),
                 workspace_gate=False,
                 public_url=None,
+                allow_non_expiring_keys=False,
             )
             for _ in range(PROCESSES)
         ]
@@ -181,6 +182,7 @@ class RefreshMachine(RuleBasedStateMachine):
                     tool_mode="deny",
                     tools=[],
                     resources=RESOURCES,
+                    chosen_resources={},
                     account_id="1001",
                     created_by=self.owner_id,
                 )
@@ -201,6 +203,8 @@ class RefreshMachine(RuleBasedStateMachine):
                 external_identity="ada-gh",
                 secret=ConnectionSecret(values),
                 oauth_client_id=None,
+                method="oauth",
+                choices={},
             )
 
     def run(self, coroutine: Any) -> Any:

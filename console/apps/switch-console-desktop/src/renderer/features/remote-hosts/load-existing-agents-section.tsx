@@ -9,6 +9,24 @@
  * Discovery runs on demand when the user clicks "Discover agents".
  */
 
+import { Button } from '@switch-console/chat-ui/primitives/button';
+import { Checkbox } from '@switch-console/chat-ui/primitives/checkbox';
+import { Input } from '@switch-console/chat-ui/primitives/input';
+import { Label } from '@switch-console/chat-ui/primitives/label';
+import { Progress } from '@switch-console/chat-ui/primitives/progress';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@switch-console/chat-ui/primitives/select';
+import { Spinner } from '@switch-console/chat-ui/primitives/spinner';
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '@switch-console/chat-ui/primitives/tooltip';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ChevronDown,
@@ -24,24 +42,11 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { failureText } from '@renderer/lib/errors/describe-failure';
 import { toast } from '@renderer/lib/hooks/use-toast';
+import { useFeatureFlags } from '@renderer/lib/hooks/useFeatureFlags';
 import { rpc } from '@renderer/lib/ipc';
 import { useShowModal } from '@renderer/lib/modal/modal-provider';
-import { Button } from '@renderer/lib/ui/button';
-import { Checkbox } from '@renderer/lib/ui/checkbox';
-import { Input } from '@renderer/lib/ui/input';
-import { Label } from '@renderer/lib/ui/label';
-import { Progress } from '@renderer/lib/ui/progress';
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@renderer/lib/ui/select';
-import { Spinner } from '@renderer/lib/ui/spinner';
-import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/lib/ui/tooltip';
 import type { AgentProviderId } from '@shared/core/providers/agent-provider-registry';
-import { agentProviders, getProvider } from '@shared/core/providers/agent-provider-registry';
+import { getProvider, offeredAgentProviders } from '@shared/core/providers/agent-provider-registry';
 
 type LoadableAgentRow = {
   name: string;
@@ -318,7 +323,8 @@ export function LoadExistingAgentsSection({
     return () => clearInterval(id);
   }, [deepScan.isPending]);
 
-  const providerOptions = agentProviders();
+  const flags = useFeatureFlags(serverId);
+  const providerOptions = offeredAgentProviders(flags);
 
   return (
     <section className="pt-2">
@@ -372,11 +378,13 @@ export function LoadExistingAgentsSection({
                 directory below.
               </p>
               <Tooltip>
-                <TooltipTrigger>
-                  <Button size="sm" variant="outline" onClick={() => deepScan.mutate()}>
-                    <ScanSearch className="size-4" /> Deep scan
-                  </Button>
-                </TooltipTrigger>
+                <TooltipTrigger
+                  render={
+                    <Button size="sm" variant="outline" onClick={() => deepScan.mutate()}>
+                      <ScanSearch className="size-4" /> Deep scan
+                    </Button>
+                  }
+                />
                 <TooltipContent>
                   Scans the full filesystem on this host. May take a while on large VMs.
                 </TooltipContent>
@@ -398,11 +406,13 @@ export function LoadExistingAgentsSection({
                 )}
                 <div className="flex items-center gap-1">
                   <Tooltip>
-                    <TooltipTrigger>
-                      <Button size="sm" variant="outline" onClick={() => deepScan.mutate()}>
-                        <ScanSearch className="size-3" /> Deep scan
-                      </Button>
-                    </TooltipTrigger>
+                    <TooltipTrigger
+                      render={
+                        <Button size="sm" variant="outline" onClick={() => deepScan.mutate()}>
+                          <ScanSearch className="size-3" /> Deep scan
+                        </Button>
+                      }
+                    />
                     <TooltipContent>
                       Scans the full filesystem on this host. May take a while on large VMs.
                     </TooltipContent>

@@ -1,3 +1,4 @@
+import type * as BuddyWelcomeMessage from '@switch-console/chat-ui/model/buddy-welcome-message';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const listChats = vi.hoisted(() => vi.fn());
@@ -8,15 +9,17 @@ const focusComposerWhenOpened = vi.hoisted(() => vi.fn());
 const addChat = vi.hoisted(() => vi.fn());
 const titled = vi.hoisted(() => vi.fn());
 const skipped = vi.hoisted(() => vi.fn());
+const introduceChat = vi.hoisted(() => vi.fn());
 
 vi.mock('@renderer/lib/ipc', () => ({
   rpc: { chats: { list: listChats, create: createChat } },
 }));
 vi.mock('@renderer/lib/stores/app-state', () => ({ appState: { navigation: { navigate } } }));
 vi.mock('@renderer/lib/hooks/use-toast', () => ({ toast }));
-vi.mock('@renderer/features/chats/components/chat-composer', () => ({
+vi.mock('@switch-console/chat-ui/components/chat-composer', () => ({
   focusComposerWhenOpened,
 }));
+vi.mock('@switch-console/chat-ui/components/chat-entrance', () => ({ introduceChat }));
 vi.mock('@renderer/features/chats/stores/chats', () => ({
   chatsStore: { add: addChat },
   chatTitler: { created: titled },
@@ -25,11 +28,15 @@ vi.mock('@renderer/features/switch-servers/switch-servers-store', () => ({
   switchServersStore: { statusFor: () => ({ user: { name: 'Max Tam' } }) },
 }));
 vi.mock('./buddy-intro-store', () => ({ buddyIntroStore: { skipped } }));
-vi.mock('./buddy-welcome-message', () => ({
-  buddyChannelOpener: () => 'opener',
-  buddyWelcomeMessage: ({ firstName, agentName }: { firstName: string; agentName: string }) =>
-    `welcome ${firstName} from ${agentName}`,
-}));
+vi.mock('@switch-console/chat-ui/model/buddy-welcome-message', async (importOriginal) => {
+  const actual = await importOriginal<typeof BuddyWelcomeMessage>();
+  return {
+    ...actual,
+    buddyChannelOpener: () => 'opener',
+    buddyWelcomeMessage: ({ firstName, agentName }: { firstName: string; agentName: string }) =>
+      `welcome ${firstName} from ${agentName}`,
+  };
+});
 
 const {
   BUDDY_CHAT_NAME,
@@ -71,7 +78,7 @@ describe('openBuddyChat', () => {
   it("opens the buddy's Welcome chat when it has one", async () => {
     listChats.mockResolvedValue([chat('r-other', 'Later'), chat('r-welcome', BUDDY_CHAT_NAME)]);
 
-    await openBuddyChat('srv-1', buddy);
+    await openBuddyChat('srv-1', buddy, 'in-place');
 
     expect(createChat).not.toHaveBeenCalled();
     expect(focusComposerWhenOpened).toHaveBeenCalledWith('r-welcome');
@@ -92,7 +99,7 @@ describe('openBuddyChat', () => {
       chat('r-older', 'Notes'),
     ]);
 
-    await openBuddyChat('srv-1', buddy);
+    await openBuddyChat('srv-1', buddy, 'in-place');
 
     expect(createChat).not.toHaveBeenCalled();
     expect(navigate).toHaveBeenCalledWith(
@@ -101,58 +108,122 @@ describe('openBuddyChat', () => {
     );
   });
 
-  it('makes a Welcome chat, with its welcome as the greeting, when the buddy has none', async () => {
+  it('also recognizes a legacy Welcome chat without re-seeding presets', async () => {
+    listChats.mockResolvedValue([chat('r-legacy', 'Welcome')]);
+
+    await openBuddyChat('srv-1', buddy, 'in-place');
+
+    expect(createChat).not.toHaveBeenCalled();
+    expect(navigate).toHaveBeenCalledWith(
+      'managedAgent',
+      expect.objectContaining({ roomId: 'r-legacy' })
+    );
+  });
+
+  it('seeds the four preset chats in reverse order and then creates Welcome! when the buddy has none', async () => {
     listChats.mockResolvedValue([]);
-    const made = chat('r-new', BUDDY_CHAT_NAME);
-    createChat.mockResolvedValue(made);
+    createChat.mockImplementation((params: { name: string }) =>
+      Promise.resolve(chat(`r-${params.name}`, params.name))
+    );
 
-    await openBuddyChat('srv-1', buddy);
+    await openBuddyChat('srv-1', buddy, 'in-place');
 
-    expect(createChat).toHaveBeenCalledWith({
+    expect(createChat.mock.calls.map(([params]) => params.name)).toEqual([
+      'Pro-tips!',
+      'Set up rooms',
+      'Onboarding agents',
+      'How to use Switch Buddy',
+      BUDDY_CHAT_NAME,
+    ]);
+    for (const [params] of createChat.mock.calls.slice(0, 4)) {
+      expect(params).toMatchObject({
+        serverId: 'srv-1',
+        agentIds: ['a-1'],
+        preset: true,
+        requestId: expect.stringMatching(/^buddy-preset:a-1:/),
+      });
+    }
+    expect(createChat).toHaveBeenLastCalledWith({
       serverId: 'srv-1',
       agentIds: ['a-1'],
       name: BUDDY_CHAT_NAME,
       requestId: expect.any(String),
       greeting: 'welcome Max from switch-buddy-max',
     });
-    expect(addChat).toHaveBeenCalledWith('srv-1', made);
-    // Named here, so its first message does not rename it.
-    expect(titled).toHaveBeenCalledWith(made, true);
+    expect(addChat).toHaveBeenCalledTimes(5);
+    // Named here, so first messages do not rename Welcome! or any preset chat.
+    expect(titled).toHaveBeenCalledTimes(5);
     expect(navigate).toHaveBeenCalledWith(
       'managedAgent',
-      expect.objectContaining({ roomId: 'r-new' })
+      expect.objectContaining({ roomId: `r-${BUDDY_CHAT_NAME}` })
     );
   });
 
-  it('makes one Welcome chat when the chat is opened twice at once', async () => {
+  it('still creates and opens Welcome! if seeding a preset chat fails', async () => {
+    listChats.mockResolvedValue([]);
+    createChat.mockImplementation((params: { name: string; preset?: boolean }) => {
+      if (params.preset) return Promise.reject(new Error('transient'));
+      return Promise.resolve(chat('r-welcome', params.name));
+    });
+
+    await openBuddyChat('srv-1', buddy, 'in-place');
+
+    expect(navigate).toHaveBeenCalledWith(
+      'managedAgent',
+      expect.objectContaining({ roomId: 'r-welcome' })
+    );
+  });
+
+  it('makes one set of chats when the chat is opened twice at once', async () => {
     // The setup dialog's success and the buddy page noticing the new buddy
     // both open its chat in the same moment.
     listChats.mockResolvedValue([]);
-    createChat.mockResolvedValue(chat('r-new', BUDDY_CHAT_NAME));
+    createChat.mockImplementation((params: { name: string }) =>
+      Promise.resolve(chat(`r-${params.name}`, params.name))
+    );
 
-    await Promise.all([openBuddyChat('srv-1', buddy), openBuddyChat('srv-1', buddy)]);
+    await Promise.all([
+      openBuddyChat('srv-1', buddy, 'in-place'),
+      openBuddyChat('srv-1', buddy, 'in-place'),
+    ]);
 
-    expect(createChat).toHaveBeenCalledTimes(1);
+    expect(createChat).toHaveBeenCalledTimes(5);
     expect(navigate).toHaveBeenCalledTimes(2);
-    for (const call of navigate.mock.calls) expect(call[1]).toMatchObject({ roomId: 'r-new' });
+    for (const call of navigate.mock.calls)
+      expect(call[1]).toMatchObject({ roomId: `r-${BUDDY_CHAT_NAME}` });
   });
 
   it('looks again for a later open, once the first has finished', async () => {
     listChats.mockResolvedValue([]);
-    createChat.mockResolvedValue(chat('r-new', BUDDY_CHAT_NAME));
-    await openBuddyChat('srv-1', buddy);
+    createChat.mockImplementation((params: { name: string }) =>
+      Promise.resolve(chat(`r-${params.name}`, params.name))
+    );
+    await openBuddyChat('srv-1', buddy, 'in-place');
 
     listChats.mockResolvedValue([chat('r-new', BUDDY_CHAT_NAME)]);
-    await openBuddyChat('srv-1', buddy);
+    await openBuddyChat('srv-1', buddy, 'in-place');
 
     expect(listChats).toHaveBeenCalledTimes(2);
-    expect(createChat).toHaveBeenCalledTimes(1);
+    expect(createChat).toHaveBeenCalledTimes(5);
+  });
+
+  it('slides in the first message only of a chat it makes', async () => {
+    listChats.mockResolvedValue([chat('r-welcome', BUDDY_CHAT_NAME)]);
+    await openBuddyChat('srv-1', buddy, 'slide-in');
+    expect(introduceChat).not.toHaveBeenCalled();
+
+    listChats.mockResolvedValue([]);
+    createChat.mockImplementation((params: { name: string }) =>
+      Promise.resolve(chat(`r-${params.name}`, params.name))
+    );
+    await openBuddyChat('srv-1', buddy, 'slide-in');
+    expect(introduceChat).toHaveBeenCalledWith(`r-${BUDDY_CHAT_NAME}`, 'agent');
   });
 
   it("still opens the buddy's page, and says why, when its chat cannot be had", async () => {
     listChats.mockRejectedValue(new Error('Switch is down.'));
 
-    await openBuddyChat('srv-1', buddy);
+    await openBuddyChat('srv-1', buddy, 'in-place');
 
     expect(toast).toHaveBeenCalledWith(
       expect.objectContaining({ title: 'Could not open the chat with switch-buddy' })
@@ -176,6 +247,32 @@ describe('openBuddyAfterOnboarding', () => {
       expect.objectContaining({ roomId: 'r-welcome' })
     );
     expect(skipped).not.toHaveBeenCalled();
+  });
+
+  it('brings the welcome of a chat it makes in a paragraph at a time, as the dashboard does', async () => {
+    listChats.mockResolvedValue([]);
+    createChat.mockImplementation((params: { name: string }) =>
+      Promise.resolve(chat(`r-${params.name}`, params.name))
+    );
+
+    await openBuddyAfterOnboarding('srv-1', buddy);
+
+    expect(introduceChat).toHaveBeenCalledTimes(1);
+    expect(introduceChat).toHaveBeenCalledWith(`r-${BUDDY_CHAT_NAME}`, 'agent-typed');
+  });
+
+  it('draws the welcome of a chat it finds at once, rather than saying it again', async () => {
+    // Made by the dashboard's getting started, its welcome already there.
+    listChats.mockResolvedValue([chat('r-welcome', BUDDY_CHAT_NAME)]);
+
+    await openBuddyAfterOnboarding('srv-1', buddy);
+
+    expect(createChat).not.toHaveBeenCalled();
+    expect(introduceChat).not.toHaveBeenCalled();
+    expect(navigate).toHaveBeenCalledWith(
+      'managedAgent',
+      expect.objectContaining({ roomId: 'r-welcome' })
+    );
   });
 
   it('else on its page, keeping its pop-up away for this launch', async () => {

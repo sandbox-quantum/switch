@@ -1,9 +1,13 @@
+import { formatBytes } from '@switch-console/chat-ui/model/format-bytes';
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '@switch-console/chat-ui/primitives/tooltip';
 import { Activity, ArrowLeft, Check, Copy } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { appState } from '@renderer/lib/stores/app-state';
-import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/lib/ui/tooltip';
-import { formatBytes } from '@renderer/utils/formatBytes';
 import type { ResourceAppProcess, ResourceSnapshot } from '@shared/resource-monitor';
 import { appProcessLabel, formatReport, sortAppProcesses } from './resource-monitor-utils';
 
@@ -123,16 +127,19 @@ function CopyReportButton({ snapshot }: { snapshot: ResourceSnapshot | null }) {
 
   return (
     <Tooltip>
-      <TooltipTrigger>
-        <button
-          disabled={!snapshot}
-          onClick={handleCopy}
-          className="flex size-6 shrink-0 items-center justify-center rounded-md text-foreground/50 transition-colors hover:bg-background-2 hover:text-foreground disabled:cursor-not-allowed disabled:opacity-30"
-          aria-label="Copy report"
-        >
-          {copied ? <Check size={12} /> : <Copy size={12} />}
-        </button>
-      </TooltipTrigger>
+      <TooltipTrigger
+        render={
+          <button
+            type="button"
+            disabled={!snapshot}
+            onClick={handleCopy}
+            className="flex size-6 shrink-0 items-center justify-center rounded-md text-foreground/50 transition-colors hover:bg-background-2 hover:text-foreground disabled:cursor-not-allowed disabled:opacity-30"
+            aria-label="Copy report"
+          >
+            {copied ? <Check size={12} /> : <Copy size={12} />}
+          </button>
+        }
+      />
       <TooltipContent>{copied ? 'Copied' : 'Copy report'}</TooltipContent>
     </Tooltip>
   );

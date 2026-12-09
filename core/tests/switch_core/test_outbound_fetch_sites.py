@@ -9,8 +9,9 @@ import threading
 from collections.abc import AsyncIterator, Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
+import httpx
 import pytest
 import pytest_asyncio
 from aiohttp import web
@@ -29,10 +30,14 @@ from switch_core.bridges.collaboration.mattermost.http_client import (
     MattermostRedirectRefused,
     NoRedirectClient,
 )
-from switch_core.bridges.collaboration.models import BridgeStartRefused
+from switch_core.bridges.collaboration.models import BridgeStartRefused, PendingFile
 from switch_core.bridges.collaboration.slack.adapter import (
     SlackAdapter,
     SlackConnectionConfig,
+)
+from switch_core.bridges.collaboration.teams.adapter import (
+    TeamsAdapter,
+    TeamsConnectionConfig,
 )
 from switch_core.db.stores.client_store import ClientStore
 from switch_core.db.stores.collaboration_bridge_store import CollaborationBridgeStore
@@ -75,6 +80,7 @@ def _bridge_lifecycle(policy: OutboundPolicy) -> CollaborationBridgeLifecycleSer
     service.register_adapter(
         "mattermost", MattermostAdapter, MattermostConnectionConfig
     )
+    service.register_adapter("teams", TeamsAdapter, TeamsConnectionConfig)
     return service
 
 
@@ -99,6 +105,46 @@ class TestBridgeConfigs:
                 bridge_type="mattermost",
                 connection_config=_mattermost_config("http://10.1.2.3:8065"),
             )
+
+    async def test_teams_bridge_with_private_service_url_is_refused_at_start(
+        self,
+    ) -> None:
+        service = _bridge_lifecycle(OutboundPolicy.parse(""))
+        with pytest.raises(BridgeStartRefused, match="10.1.2.3"):
+            await service.check_start_guards(
+                bridge_id="bridge-1",
+                tenant_id="tenant-1",
+                bridge_type="teams",
+                connection_config={
+                    "event_delivery": "shared",
+                    "tenant_id": "org-1",
+                    "service_url": "http://10.1.2.3:8065/",
+                },
+            )
+
+    async def test_persisting_a_private_service_url_is_refused(self) -> None:
+        service = _bridge_lifecycle(OutboundPolicy.parse(""))
+        with pytest.raises(OutboundURLRefused):
+            await service._persist_service_url(
+                bridge_id="bridge-1",
+                tenant_id="tenant-1",
+                service_url="http://169.254.169.254/latest/meta-data/",
+            )
+
+    async def test_persisting_an_allowed_private_service_url_is_saved(self) -> None:
+        service = _bridge_lifecycle(OutboundPolicy.parse("127.0.0.1/32"))
+        service._bridge_store = MagicMock()
+        service._bridge_store.set_service_url = AsyncMock()
+        await service._persist_service_url(
+            bridge_id="bridge-1",
+            tenant_id="tenant-1",
+            service_url="http://127.0.0.1:8080/v3",
+        )
+        service._bridge_store.set_service_url.assert_awaited_once_with(
+            service._session_factory.return_value.__aenter__.return_value,
+            "bridge-1",
+            "http://127.0.0.1:8080/v3",
+        )
 
     async def test_an_allowed_private_host_passes(self) -> None:
         service = _bridge_lifecycle(OutboundPolicy.parse("localhost"))
@@ -259,6 +305,33 @@ class TestSlackFileDownloads:
             "https://files.slack.com.evil.example/x",
             "http://files.slack.com/files-pri/T1/x",
             "https://notslack.com/x",
+            "https://attacker-slack.com/steal-token",
+            "https://evil-slack.com/file",
+            "https://evilslack.com/file",
+            "https://evil-slack-gov.com/file.png",
+            "https://evilslack-gov.com/file.png",
+            "https://attacker-slack.com/file.png",
+            "https://malicious-slack-gov.com/file",
+            "https://slack.com.evil.com/x",
+            "https://files.slack.com@attacker.com/file",
+            "https://user:pass@files.slack.com/file",
+            "https://user@files.slack.com/file",
+            "https://@files.slack.com/file",
+            "https://.slack.com/file",
+            "https://.slack-gov.com/file",
+            "https://files..slack.com/file",
+            "https://files.slack.com:8443/file",
+            "https://files.slack.com:80/file",
+            "https://files.slack.com:badport/file",
+            "https://.slack.com/file",
+            "https://..slack.com/file",
+            "https://attacker.com\\.slack.com/file",
+            "https://attacker.com%40.slack.com/file",
+            "https://evil\u3002slack.com/file",
+            "http://slack.com/file",
+            "ftp://files.slack.com/file",
+            "https:///file",
+            "",
         ],
     )
     async def test_only_slack_is_sent_the_bot_token(self, url: str) -> None:
@@ -268,4 +341,44 @@ class TestSlackFileDownloads:
             )
         )
         with pytest.raises(ValueError, match="not a Slack file URL"):
-            await adapter._download_file(url)
+            await adapter.download_inbound_file(
+                PendingFile(filename="f", mimetype="text/plain", size=None, source=url)
+            )
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "https://files.slack.com/files-pri/T1/x",
+            "https://slack.com/files-pri/T1/x",
+            "https://files.slack-gov.com/files-pri/T1/x",
+            "https://slack-gov.com/files-pri/T1/x",
+            "https://custom.subdomain.slack.com/files-pri/T1/x",
+        ],
+    )
+    async def test_valid_slack_urls_are_accepted(
+        self, url: str, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        captured_headers: dict[str, str] = {}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            captured_headers.update({k.lower(): v for k, v in request.headers.items()})
+            return httpx.Response(200, content=b"slack-file-content")
+
+        real_async_client = httpx.AsyncClient
+        monkeypatch.setattr(
+            "switch_core.bridges.collaboration.slack.adapter.httpx.AsyncClient",
+            lambda **kwargs: real_async_client(
+                transport=httpx.MockTransport(handler),
+                **{k: v for k, v in kwargs.items() if k != "transport"},
+            ),
+        )
+        adapter = SlackAdapter(
+            config=SlackConnectionConfig(
+                bot_token="xoxb-test-token", app_token="xapp-test", workspace_id="T1"
+            )
+        )
+        downloaded = await adapter.download_inbound_file(
+            PendingFile(filename="f", mimetype="text/plain", size=None, source=url)
+        )
+        assert downloaded.data == b"slack-file-content"
+        assert captured_headers.get("authorization") == "Bearer xoxb-test-token"

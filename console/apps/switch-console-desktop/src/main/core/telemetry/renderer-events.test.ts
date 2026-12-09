@@ -9,66 +9,36 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
  * against the set the catalogue allows rather than taken on the caller's word.
  */
 
-const { store, canSend, UNREADABLE, UNWRITABLE } = vi.hoisted(() => ({
-  store: new Map<string, boolean>(),
-  canSend: vi.fn(async () => true),
-  /**
-   * Set this key and reads of the record fail. Reading it is a database read in
-   * the real thing, and a database read can fail — the only way into the branch
-   * that decides what to do when the record cannot be read.
-   */
-  UNREADABLE: '__unreadable__',
-  /**
-   * The same for writes. The claim is written with `setOrThrow` rather than
-   * `set`, precisely so a failed write is not silently treated as a claim, so
-   * this branch is reachable too.
-   */
-  UNWRITABLE: '__unwritable__',
-}));
-
-vi.mock('./telemetry-service', () => ({
-  trackEvent: vi.fn(),
-  telemetryService: { canSend },
-}));
-// The once-per-install record. Backed by the database in the real thing, which
-// this project has no Electron app to open.
-vi.mock('@main/db/kv', () => ({
-  KV: class {
-    get(key: string) {
-      if (store.get(UNREADABLE) === true) return Promise.reject(new Error('kv: read failed'));
-      return Promise.resolve(store.get(key) ?? null);
-    }
-    set(key: string, value: boolean) {
-      store.set(key, value);
-      return Promise.resolve();
-    }
-    setOrThrow(key: string, value: boolean) {
-      if (store.get(UNWRITABLE) === true) return Promise.reject(new Error('kv: write failed'));
-      store.set(key, value);
-      return Promise.resolve();
-    }
-  },
+vi.mock('./telemetry-service', () => ({ trackEvent: vi.fn(), trackEventAt: vi.fn() }));
+vi.mock('@main/core/switch-servers/server-kind', () => ({
+  serverKindById: vi.fn(async (id: string | null) => (id === null ? 'unknown' : 'cloud')),
 }));
 vi.mock('@main/lib/logger', () => ({
   log: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
 }));
 
 const { trackFromRenderer } = await import('./renderer-events');
-const { trackEvent } = await import('./telemetry-service');
+const { trackEvent, trackEventAt } = await import('./telemetry-service');
 const { log } = await import('@main/lib/logger');
 
 beforeEach(() => {
   vi.clearAllMocks();
-  store.clear();
-  canSend.mockResolvedValue(true);
 });
-
-/** The once-only path settles on a promise, so let it. */
-const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 describe('what the interface is allowed to report', () => {
   it('passes a catalogued event with permitted values through to the emitter', () => {
     trackFromRenderer({ name: 'view_opened', properties: { view_id: 'settings' } });
+
+    expect(trackEvent).toHaveBeenCalledWith('view_opened', { view_id: 'settings' });
+  });
+
+  it('sends an event that is not about one server under no server, whatever the interface names', () => {
+    // Only an event about one server may be sent under a person's id.
+    trackFromRenderer({
+      name: 'view_opened',
+      properties: { view_id: 'settings' },
+      serverId: 'srv-1',
+    });
 
     expect(trackEvent).toHaveBeenCalledWith('view_opened', { view_id: 'settings' });
   });
@@ -116,10 +86,10 @@ describe('what the interface is allowed to report', () => {
   it('drops a property the event does not declare', () => {
     trackFromRenderer({
       name: 'view_opened',
-      properties: { view_id: 'home', working_dir: '/Users/someone/secret-project' },
+      properties: { view_id: 'noServer', working_dir: '/Users/someone/secret-project' },
     });
 
-    expect(trackEvent).toHaveBeenCalledWith('view_opened', { view_id: 'home' });
+    expect(trackEvent).toHaveBeenCalledWith('view_opened', { view_id: 'noServer' });
   });
 
   it('accepts an event that carries nothing of its own', () => {
@@ -146,137 +116,74 @@ describe('what the interface is allowed to report', () => {
     });
   });
 
-  it('still reports an ordinary event every time it happens', async () => {
-    trackFromRenderer({ name: 'view_opened', properties: { view_id: 'home' } });
+  it('reports an event every time it happens', () => {
+    trackFromRenderer({ name: 'view_opened', properties: { view_id: 'noServer' } });
     trackFromRenderer({ name: 'view_opened', properties: { view_id: 'settings' } });
-    await settle();
 
     expect(trackEvent).toHaveBeenCalledTimes(2);
   });
 
-  it('does not ask the gate in advance for an ordinary event', async () => {
-    // Only an event that spends a record has anything to lose by being refused.
-    // Everywhere else, asking first and sending second reads a gate that can
-    // change in between, and the emitter already reads it at the one moment that
-    // matters.
-    trackFromRenderer({ name: 'view_opened', properties: { view_id: 'home' } });
-    await settle();
+  it.each(['onboarding_step_started', 'onboarding_checklist_dismissed', 'onboarding_completed'])(
+    'refuses %s, which belonged to a checklist that is no longer shown',
+    (name) => {
+      trackFromRenderer({ name: name as never, properties: {} });
 
-    expect(canSend).not.toHaveBeenCalled();
-    expect(trackEvent).toHaveBeenCalledTimes(1);
-  });
+      expect(trackEvent).not.toHaveBeenCalled();
+    }
+  );
 });
 
-/**
- * Finishing onboarding is a condition, not a moment — true from the instant it
- * becomes true and true again on every launch. Each test takes a fresh copy of
- * the module, because "already reported in this run" is deliberately process
- * state: one run of the app is one chance to report.
- *
- * The record is never given back, so as much of what follows is about when it is
- * *not* spent as about when it is.
- */
-describe('an event reported once per install', () => {
-  async function freshGate() {
-    vi.resetModules();
-    const mod = await import('./renderer-events');
-    return mod.trackFromRenderer;
-  }
+describe('a moment about one server', () => {
+  it('carries the kind of the server it named, read here, and its id only to find the person', async () => {
+    trackFromRenderer({
+      name: 'buddy_step',
+      properties: { action: 'computer_turned_on', provider: 'codex', rehearsal: false },
+      serverId: 'srv-1',
+    });
 
-  beforeEach(() => {
-    vi.clearAllMocks();
-    store.clear();
-    canSend.mockResolvedValue(true);
+    await vi.waitFor(() => expect(trackEventAt).toHaveBeenCalled());
+    expect(trackEventAt).toHaveBeenCalledWith(
+      'buddy_step',
+      { action: 'computer_turned_on', provider: 'codex', rehearsal: false, server_kind: 'cloud' },
+      expect.any(Number),
+      { serverId: 'srv-1' }
+    );
   });
 
-  it('reports once however many times the interface asks', async () => {
-    const gate = await freshGate();
+  it('does not let the interface choose the kind of server', async () => {
+    trackFromRenderer({
+      name: 'home_action',
+      properties: { action: 'connect_ai', chip: 'none', server_kind: 'local' },
+      serverId: null,
+    });
 
-    gate({ name: 'onboarding_completed', properties: {} });
-    gate({ name: 'onboarding_completed', properties: {} });
-    gate({ name: 'onboarding_completed', properties: {} });
-    await settle();
-
-    expect(trackEvent).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(trackEventAt).toHaveBeenCalled());
+    expect(vi.mocked(trackEventAt).mock.calls[0]![1]).toEqual({
+      action: 'connect_ai',
+      chip: 'none',
+      server_kind: 'unknown',
+    });
   });
 
-  it('writes down that it reported, so a later run stays quiet', async () => {
-    const first = await freshGate();
-    first({ name: 'onboarding_completed', properties: {} });
-    await settle();
-    expect(trackEvent).toHaveBeenCalledTimes(1);
-    vi.mocked(trackEvent).mockClear();
+  it('reads a server id that is not a string as no server', async () => {
+    trackFromRenderer({
+      name: 'onboarding_action',
+      properties: { action: 'intro_skipped', outcome: 'success', rehearsal: true },
+      serverId: { id: 'srv-1' },
+    });
 
-    // A new run of the app: fresh process state, same stored record.
-    const later = await freshGate();
-    later({ name: 'onboarding_completed', properties: {} });
-    await settle();
+    await vi.waitFor(() => expect(trackEventAt).toHaveBeenCalled());
+    expect(vi.mocked(trackEventAt).mock.calls[0]![3]).toEqual({ serverId: null });
+  });
 
+  it('refuses a new buddy step value nobody catalogued', () => {
+    trackFromRenderer({
+      name: 'buddy_step',
+      properties: { action: 'made_up', provider: 'codex', rehearsal: false },
+      serverId: 'srv-1',
+    });
+
+    expect(trackEventAt).not.toHaveBeenCalled();
     expect(trackEvent).not.toHaveBeenCalled();
-  });
-
-  it('stays quiet rather than reporting twice when the record cannot be read', async () => {
-    // A duplicate is the failure this exists to prevent, so a record we cannot
-    // read is treated as one that might already say yes.
-    store.set(UNREADABLE, true);
-    const gate = await freshGate();
-
-    gate({ name: 'onboarding_completed', properties: {} });
-    await settle();
-    gate({ name: 'onboarding_completed', properties: {} });
-    await settle();
-
-    expect(trackEvent).not.toHaveBeenCalled();
-  });
-
-  it('has not spent the record on a read that failed', async () => {
-    store.set(UNREADABLE, true);
-    const failed = await freshGate();
-    failed({ name: 'onboarding_completed', properties: {} });
-    await settle();
-    expect(trackEvent).not.toHaveBeenCalled();
-
-    // Nothing was written, so the next run of the app is a fresh chance rather
-    // than a run that inherits a record nobody managed to make.
-    store.delete(UNREADABLE);
-    const later = await freshGate();
-    later({ name: 'onboarding_completed', properties: {} });
-    await settle();
-
-    expect(trackEvent).toHaveBeenCalledTimes(1);
-  });
-
-  it('stays quiet rather than reporting without a record it could keep', async () => {
-    // A write that failed leaves nothing to stop the next run reporting again,
-    // so sending anyway buys one report at the price of a duplicate. The same
-    // trade as the unreadable record above, made the same way.
-    store.set(UNWRITABLE, true);
-    const gate = await freshGate();
-
-    gate({ name: 'onboarding_completed', properties: {} });
-    await settle();
-
-    expect(trackEvent).not.toHaveBeenCalled();
-  });
-
-  it('claims nothing while a send would be refused, so it can still be reported', async () => {
-    // The app renders behind the first-run consent prompt, so an install that
-    // already has a server, an agent and a room reports a finished checklist
-    // while the answer is still unset. Spending the record there would retire the
-    // event for the life of the install.
-    canSend.mockResolvedValue(false);
-    const gate = await freshGate();
-
-    gate({ name: 'onboarding_completed', properties: {} });
-    await settle();
-
-    expect(trackEvent).not.toHaveBeenCalled();
-    expect(store.size).toBe(0);
-
-    canSend.mockResolvedValue(true);
-    gate({ name: 'onboarding_completed', properties: {} });
-    await settle();
-
-    expect(trackEvent).toHaveBeenCalledTimes(1);
   });
 });

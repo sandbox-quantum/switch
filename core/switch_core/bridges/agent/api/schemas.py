@@ -2,9 +2,10 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from switch_core.bridges.agent.protocol.types import (
+    SUBAGENTS_MAX,
     AgentEvent,
     AgentStatus,
     IntegrationProfile,
@@ -28,6 +29,9 @@ class RegisterAgentRequest(BaseModel):
     models: list[ModelSpec] = []
     metadata: dict[str, Any] = {}
     overwrite: bool = False
+    # The agent's own key, which overwriting one added with the shared
+    # registration token needs (`AgentCore.register_agent`).
+    current_api_key: str | None = None
 
 
 class RegisterAgentResponse(BaseModel):
@@ -46,6 +50,10 @@ class RegisterKnownAgentRequest(BaseModel):
     # Claude Code subagent under the user's main agent). None = top-level.
     parent_agent_id: str | None = None
     overwrite: bool = False
+    current_api_key: str | None = None
+    # The parent's own key, which registering under a parent added with the
+    # shared registration token needs (`_require_own_parent`).
+    parent_api_key: str | None = None
 
 
 class BulkSubagentSpec(BaseModel):
@@ -72,8 +80,9 @@ class RegisterKnownAgentBulkRequest(BaseModel):
     agent_type: str
     parent_agent_id: str
     options: dict[str, Any] = {}
-    subagents: list[BulkSubagentSpec]
+    subagents: list[BulkSubagentSpec] = Field(max_length=SUBAGENTS_MAX)
     overwrite: bool = False
+    parent_api_key: str | None = None
 
 
 class BulkRegisterResult(BaseModel):
@@ -234,62 +243,6 @@ class ParticipantInfo(BaseModel):
 
 class ParticipantsResponse(BaseModel):
     participants: list[ParticipantInfo]
-
-
-# ── Mediation ────────────────────────────────────────────────────────────────
-
-
-class PreToolCallRequest(BaseModel):
-    room_id: str
-    tool_name: str
-    arguments: dict[str, Any]
-    request_id: str
-
-
-class PreToolCallResponse(BaseModel):
-    verdict: Literal["proceed", "blocked", "modified"]
-    reason: str | None = None
-    modified_arguments: dict[str, Any] | None = None
-
-
-class PreLlmRequestRequest(BaseModel):
-    room_id: str
-    model: str
-    messages: list[dict[str, Any]]
-    request_id: str
-
-
-class PreLlmRequestResponse(BaseModel):
-    verdict: Literal["proceed", "blocked", "modified"]
-    reason: str | None = None
-    modified_messages: list[dict[str, Any]] | None = None
-
-
-class PostToolResultRequest(BaseModel):
-    room_id: str
-    tool_name: str
-    result: Any
-    request_id: str
-
-
-class PostToolResultResponse(BaseModel):
-    verdict: Literal["ok", "blocked", "redacted"]
-    reason: str | None = None
-    result: Any | None = None
-
-
-class PostLlmResponseRequest(BaseModel):
-    room_id: str
-    model: str
-    response: Any
-    usage: dict[str, Any] | None = None
-    request_id: str
-
-
-class PostLlmResponseResponse(BaseModel):
-    verdict: Literal["ok", "blocked", "redacted"]
-    reason: str | None = None
-    result: Any | None = None
 
 
 # ── Reporting ────────────────────────────────────────────────────────────────

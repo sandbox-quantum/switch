@@ -125,7 +125,9 @@ class _SentryMcp:
 def _adapter(http: httpx.AsyncClient) -> OAuthAdapter:
     return OAuthAdapter(
         SENTRY,
-        StaticClient(OAuthClientCredentials("synthetic-client", None, None)),
+        StaticClient(
+            OAuthClientCredentials("synthetic-client", None, None, pinned_choices={})
+        ),
         http,
     )
 
@@ -144,7 +146,7 @@ async def _identify(monkeypatch, vendor: _SentryMcp) -> oauth.Identity:
         oauth, "guarded_transport", lambda policy, **kw: httpx.MockTransport(vendor)
     )
     async with guarded_async_client(OutboundPolicy.parse("")) as http:
-        return await _adapter(http).identify("example-bearer-value")
+        return await _adapter(http).identify("example-bearer-value", {})
 
 
 async def test_sentry_whoami_names_the_account(monkeypatch):
@@ -218,6 +220,7 @@ async def _signed_in(session_factory, *, expires_in: float):
         workspace_services=WorkspaceServiceStore(),
         workspace_gate=False,
         public_url=None,
+        allow_non_expiring_keys=False,
     )
     async with session_factory() as session:
         owner = await _user(session, "ada")
@@ -240,6 +243,8 @@ async def _signed_in(session_factory, *, expires_in: float):
                 )
             ),
             oauth_client_id=None,
+            method="oauth",
+            choices={},
         )
         await STORE.save_grant(
             session,
@@ -250,6 +255,7 @@ async def _signed_in(session_factory, *, expires_in: float):
             tool_mode="deny",
             tools=[],
             resources={},
+            chosen_resources={},
             account_id="123",
             created_by=owner.id,
         )
@@ -297,7 +303,9 @@ async def test_a_sentry_flow_cannot_fall_back_to_read_consent(session_factory):
     async with session_factory() as session:
         owner = await _user(session, "sentry-owner")
         await session.commit()
-    flows = ServiceFlows(None, SignInFlows(session_factory, TEST_KEYRING))
+    flows = ServiceFlows(
+        None, {}, SignInFlows(session_factory, TEST_KEYRING), "auto", frozenset()
+    )
     flow = await flows.start(
         definition=SENTRY,
         tenant_id=TENANT_ZERO_ID,
@@ -306,6 +314,7 @@ async def test_a_sentry_flow_cannot_fall_back_to_read_consent(session_factory):
         port=39231,
         completion_secret="synthetic-completion",
         owner_label="sentry-owner",
+        choices={},
     )
     details = flow.stored.details
     assert (details["consent"], details["scopes"]) == ("write", SCOPES)
@@ -314,8 +323,9 @@ async def test_a_sentry_flow_cannot_fall_back_to_read_consent(session_factory):
         return flows.consent(
             Exchange(
                 flow.stored,
-                SignIn(ConnectionSecret({}), scopes, "synthetic-client"),
+                SignIn(ConnectionSecret({}), scopes, "synthetic-client", {}),
                 Identity("123", "ada@example.test"),
+                {},
             )
         )
 
@@ -408,6 +418,7 @@ async def test_sentry_discovery_sign_in_identity_refresh_and_revocation(
             state="synthetic-state",
             code_challenge=challenge,
             scopes=SCOPES,
+            choices={},
         )
         query = parse_qs(urlsplit(authorization).query)
         assert query["scope"] == [" ".join(SCOPES)]
@@ -418,9 +429,10 @@ async def test_sentry_discovery_sign_in_identity_refresh_and_revocation(
             verifier="synthetic-verifier",
             redirect_uri=redirect,
             scopes=SCOPES,
+            choices={},
         )
         assert signed_in.granted_scopes == SCOPES
-        identity = await adapter.identify(signed_in.secret.access_token or "")
+        identity = await adapter.identify(signed_in.secret.access_token or "", {})
         assert (identity.account_id, identity.label) == ("123", "ada@example.test")
         renewed = await adapter.refresh(signed_in.secret)
         assert renewed.access_token == "SYNTHETIC-RENEWED"
@@ -430,7 +442,7 @@ async def test_sentry_discovery_sign_in_identity_refresh_and_revocation(
             renewed.values["expires_at"] - time.time()
             > timedelta(days=29).total_seconds()
         )
-        await adapter.revoke_connection(renewed)
+        await adapter.revoke_connection(renewed, "oauth")
     assert bearers == {"Bearer SYNTHETIC"}
     assert [form.get("grant_type") for form in token_requests] == [
         "authorization_code",

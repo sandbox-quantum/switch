@@ -5,9 +5,8 @@ A workspace whose organization saved an app for a service
 that app; one whose organization saved none goes through the server's, as
 `connections/app_credentials.py` resolves it. That covers GitHub's App,
 whose sign-in routes ask here too (`gateway/github_connections.py`), and
-every static OAuth client. All of this is behind the
-`organization_connector_apps` flag: with it off the broker holds no
-`OrganizationApps`, and no workspace looks past the server's apps.
+every static OAuth client. A broker built with no `OrganizationApps` (a
+test's) has no workspace look past the server's apps.
 
 An organization's adapter is built the first time one of its workspaces
 needs it, and kept. The process that changes an organization's app forgets
@@ -68,7 +67,7 @@ def unusable(name: str, error: str) -> str:
     cannot be used, for a reason its organization admins can fix."""
     return (
         f"Your organization's {name} app can't be used: {error} An organization "
-        "admin can fix it under Organization, Connectors."
+        "admin can fix it in your organization's connector settings."
     )
 
 
@@ -186,6 +185,7 @@ class OrganizationApps:
         try:
             loaded = load_saved_app(
                 spec,
+                definition=self._apps.definition(spec.service),
                 client_id=row.client_id,
                 settings=row.settings,
                 secrets=lambda: self._store.secrets(row),

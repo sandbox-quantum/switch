@@ -3,12 +3,26 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, cast
 
-from sqlalchemy import CursorResult, delete, func, literal, select, tuple_
+from sqlalchemy import (
+    CursorResult,
+    and_,
+    case,
+    delete,
+    exists,
+    func,
+    literal,
+    or_,
+    select,
+    tuple_,
+    update,
+)
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from switch_core.account_links import (
     LINK_CODE_TTL,
+    PROMPT_LIMIT,
+    PROMPT_WINDOW,
     hash_link_code,
     new_link_code,
     normalise_link_code,
@@ -19,6 +33,7 @@ from switch_core.db.models import (
     ExternalUser,
     ExternalUserClaim,
     ExternalUserLinkRequest,
+    require_tenant_id,
 )
 from switch_core.db.stores.user_store import UserStore
 
@@ -64,7 +79,14 @@ class ExternalUserStore:
         return result.scalar_one_or_none() is not None
 
     async def get(self, session: AsyncSession, user_id: str) -> ExternalUser | None:
-        return await session.get(ExternalUser, user_id)
+        tenant_id = require_tenant_id()
+        result = await session.execute(
+            select(ExternalUser).where(
+                ExternalUser.id == user_id,
+                ExternalUser.tenant_id == tenant_id,
+            )
+        )
+        return result.scalar_one_or_none()
 
     async def rename(
         self, session: AsyncSession, user_id: str, external_username: str
@@ -75,7 +97,7 @@ class ExternalUserStore:
         so claims and room membership are untouched; this is only the label —
         which matters because it is what agents address them by.
         """
-        user = await session.get(ExternalUser, user_id)
+        user = await self.get(session, user_id)
         if user is not None:
             user.external_username = external_username
 
@@ -97,6 +119,14 @@ class ExternalUserStore:
             select(ExternalUser).where(ExternalUser.bridge_id == bridge_id)
         )
         return list(result.scalars().all())
+
+    async def count_by_bridge(self, session: AsyncSession, bridge_id: str) -> int:
+        result = await session.execute(
+            select(func.count())
+            .select_from(ExternalUser)
+            .where(ExternalUser.bridge_id == bridge_id)
+        )
+        return int(result.scalar_one())
 
     async def get_by_bridges(
         self, session: AsyncSession, bridge_ids: Collection[str]
@@ -121,6 +151,22 @@ class ExternalUserStore:
             )
         )
         return list(result.scalars().all())
+
+    async def get_by_transport_user_id(
+        self, session: AsyncSession, bridge_id: str, transport_user_id: str
+    ) -> ExternalUser | None:
+        """The person on this bridge whose human actor is
+        `transport_user_id`, or None."""
+        result = await session.execute(
+            select(ExternalUser)
+            .join(Client, Client.id == ExternalUser.client_id)
+            .where(
+                ExternalUser.bridge_id == bridge_id,
+                Client.transport_user_id == transport_user_id,
+            )
+            .limit(1)
+        )
+        return result.scalar_one_or_none()
 
     async def get_by_client_id(
         self, session: AsyncSession, client_id: str
@@ -192,7 +238,8 @@ class ExternalUserStore:
             return {}
         result = await session.execute(
             select(ExternalUserClaim).where(
-                ExternalUserClaim.external_user_id.in_(external_user_ids)
+                ExternalUserClaim.external_user_id.in_(external_user_ids),
+                ExternalUserClaim.tenant_id == require_tenant_id(),
             )
         )
         claims: dict[str, list[ExternalUserClaim]] = {}
@@ -205,11 +252,17 @@ class ExternalUserStore:
     ) -> ExternalUserClaim | None:
         """The claim as the database has it now, not as this session last saw
         it: a confirmation committed elsewhere a moment ago has to show."""
-        return await session.get(
-            ExternalUserClaim,
-            (external_user_id, switch_user_id),
-            populate_existing=True,
+        tenant_id = require_tenant_id()
+        result = await session.execute(
+            select(ExternalUserClaim)
+            .where(
+                ExternalUserClaim.external_user_id == external_user_id,
+                ExternalUserClaim.user_id == switch_user_id,
+                ExternalUserClaim.tenant_id == tenant_id,
+            )
+            .execution_options(populate_existing=True)
         )
+        return result.scalar_one_or_none()
 
     async def release(
         self, session: AsyncSession, external_user: ExternalUser, switch_user_id: str
@@ -224,16 +277,19 @@ class ExternalUserStore:
         writes the claim, and taking the two in the other order here could
         deadlock against it.
         """
+        tenant_id = require_tenant_id()
         requests = await session.execute(
             delete(ExternalUserLinkRequest).where(
                 ExternalUserLinkRequest.external_user_id == external_user.id,
                 ExternalUserLinkRequest.user_id == switch_user_id,
+                ExternalUserLinkRequest.tenant_id == tenant_id,
             )
         )
         claims = await session.execute(
             delete(ExternalUserClaim).where(
                 ExternalUserClaim.external_user_id == external_user.id,
                 ExternalUserClaim.user_id == switch_user_id,
+                ExternalUserClaim.tenant_id == tenant_id,
             )
         )
         await session.flush()
@@ -343,9 +399,11 @@ class ExternalUserStore:
         started it and all: the person shown as having started a link is the
         one who did.
         """
+        tenant_id = require_tenant_id()
         await session.execute(
             pg_insert(ExternalUserLinkRequest)
             .values(
+                tenant_id=tenant_id,
                 external_user_id=external_user.id,
                 user_id=switch_user_id,
                 requested_by_user_id=requested_by_user_id,
@@ -353,21 +411,46 @@ class ExternalUserStore:
             .on_conflict_do_nothing(index_elements=["external_user_id", "user_id"])
         )
         await session.flush()
-        request = await session.get(
-            ExternalUserLinkRequest,
-            (external_user.id, switch_user_id),
-            populate_existing=True,
+        result = await session.execute(
+            select(ExternalUserLinkRequest)
+            .where(
+                ExternalUserLinkRequest.external_user_id == external_user.id,
+                ExternalUserLinkRequest.user_id == switch_user_id,
+                ExternalUserLinkRequest.tenant_id == tenant_id,
+            )
+            .execution_options(populate_existing=True)
         )
+        request = result.scalar_one_or_none()
         if request is None:
             raise RuntimeError("A link request was written but could not be read back")
         return request
 
+    async def has_link_request(
+        self, session: AsyncSession, external_user: ExternalUser
+    ) -> bool:
+        """Whether a link is waiting for this account, expired or not."""
+        return bool(
+            await session.scalar(
+                select(
+                    exists().where(
+                        ExternalUserLinkRequest.external_user_id == external_user.id
+                    )
+                )
+            )
+        )
+
     async def get_link_request(
         self, session: AsyncSession, external_user_id: str, switch_user_id: str
     ) -> ExternalUserLinkRequest | None:
-        return await session.get(
-            ExternalUserLinkRequest, (external_user_id, switch_user_id)
+        tenant_id = require_tenant_id()
+        result = await session.execute(
+            select(ExternalUserLinkRequest).where(
+                ExternalUserLinkRequest.external_user_id == external_user_id,
+                ExternalUserLinkRequest.user_id == switch_user_id,
+                ExternalUserLinkRequest.tenant_id == tenant_id,
+            )
         )
+        return result.scalar_one_or_none()
 
     async def lock_link_request(
         self, session: AsyncSession, external_user_id: str, switch_user_id: str
@@ -379,11 +462,13 @@ class ExternalUserStore:
         redeemed, or the request cancelled, at the same moment. Read past the
         session's identity map, which may hold a copy from before either.
         """
+        tenant_id = require_tenant_id()
         result = await session.execute(
             select(ExternalUserLinkRequest)
             .where(
                 ExternalUserLinkRequest.external_user_id == external_user_id,
                 ExternalUserLinkRequest.user_id == switch_user_id,
+                ExternalUserLinkRequest.tenant_id == tenant_id,
             )
             .with_for_update()
             .execution_options(populate_existing=True)
@@ -400,6 +485,7 @@ class ExternalUserStore:
             delete(ExternalUserLinkRequest).where(
                 ExternalUserLinkRequest.external_user_id == external_user.id,
                 ExternalUserLinkRequest.user_id == switch_user_id,
+                ExternalUserLinkRequest.tenant_id == require_tenant_id(),
             )
         )
         await session.flush()
@@ -449,6 +535,11 @@ class ExternalUserStore:
         if normalised is None:
             raise RuntimeError(f"Generated a link code that does not parse: {code!r}")
         request.code_hash = hash_link_code(normalised)
+        # A prompt belongs to the code it was sent with: a newer code retires
+        # the older prompt's buttons, whether or not a new prompt goes out.
+        request.prompt_token = None
+        request.prompt_choices = None
+        request.prompt_number = None
         # The database's clock, since the database's clock is what a redeem
         # compares it to.
         request.code_expires_at = func.now() + LINK_CODE_TTL  # type: ignore[assignment]
@@ -510,6 +601,82 @@ class ExternalUserStore:
         await self.confirm_link_request(session, request)
         return request
 
+    async def attach_link_prompt(
+        self,
+        session: AsyncSession,
+        request: ExternalUserLinkRequest,
+        *,
+        token: str,
+        number: int,
+        choices: list[int],
+    ) -> None:
+        """Record the prompt about to be sent for this request's current code
+        (CHOO-4121), replacing any sent before."""
+        request.prompt_token = token
+        request.prompt_number = number
+        request.prompt_choices = choices
+        await session.flush()
+
+    async def take_link_prompt_allowance(
+        self, session: AsyncSession, external_user: ExternalUser
+    ) -> bool:
+        """Count one prompt against this account's allowance, or say there is
+        none left in the current window.
+
+        One statement, so two requests at the same moment cannot both read a
+        count under the limit and both send.
+        """
+        window_open = and_(
+            ExternalUser.link_prompt_window_started_at.is_not(None),
+            ExternalUser.link_prompt_window_started_at > func.now() - PROMPT_WINDOW,
+        )
+        result = await session.execute(
+            update(ExternalUser)
+            .where(
+                ExternalUser.id == external_user.id,
+                or_(~window_open, ExternalUser.link_prompts_sent < PROMPT_LIMIT),
+            )
+            .values(
+                link_prompts_sent=case(
+                    (window_open, ExternalUser.link_prompts_sent + 1), else_=1
+                ),
+                link_prompt_window_started_at=case(
+                    (window_open, ExternalUser.link_prompt_window_started_at),
+                    else_=func.now(),
+                ),
+            )
+            .returning(ExternalUser.id)
+            .execution_options(synchronize_session=False)
+        )
+        return result.scalar_one_or_none() is not None
+
+    async def lock_link_request_by_prompt(
+        self, session: AsyncSession, token: str
+    ) -> tuple[ExternalUserLinkRequest, ExternalUser, bool] | None:
+        """The request a prompt's button names, locked until the transaction
+        ends, with its account and whether its code is still live. None when no
+        request carries the token: it was answered, cancelled, or replaced by a
+        newer code."""
+        result = await session.execute(
+            select(
+                ExternalUserLinkRequest,
+                ExternalUser,
+                ExternalUserLinkRequest.code_expires_at > func.now(),
+            )
+            .join(
+                ExternalUser,
+                ExternalUser.id == ExternalUserLinkRequest.external_user_id,
+            )
+            .where(ExternalUserLinkRequest.prompt_token == token)
+            .with_for_update(of=ExternalUserLinkRequest)
+            .execution_options(populate_existing=True)
+        )
+        row = result.first()
+        if row is None:
+            return None
+        request, account, live = row
+        return request, account, bool(live)
+
     async def confirm_link_request(
         self, session: AsyncSession, request: ExternalUserLinkRequest
     ) -> None:
@@ -537,13 +704,16 @@ class ExternalUserStore:
         await session.flush()
 
     async def delete(self, session: AsyncSession, user_id: str) -> None:
-        user = await session.get(ExternalUser, user_id)
-        if user:
+        user = await self.get(session, user_id)
+        if user is not None:
             await session.delete(user)
             await session.flush()
 
     async def delete_by_bridge(self, session: AsyncSession, bridge_id: str) -> None:
         await session.execute(
-            delete(ExternalUser).where(ExternalUser.bridge_id == bridge_id)
+            delete(ExternalUser).where(
+                ExternalUser.bridge_id == bridge_id,
+                ExternalUser.tenant_id == require_tenant_id(),
+            )
         )
         await session.flush()

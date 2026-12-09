@@ -1,9 +1,9 @@
 """A room's schedules: the messages Switch posts to its agents on a timer.
 
 Seeing them takes the right to read the room. Changing them takes the right
-to manage it (its owner or a workspace admin), the gate `can_manage` reports
-for the room, not the right to write in it: on a room open for writing that
-would let anyone pause or delete everyone's schedules. Whoever last
+to change its settings (its owner, a room admin or the operator), the
+gate `can_write` reports for the room, as the agent tools ask it: anyone in
+the room could otherwise pause or delete everyone's schedules. Whoever last
 sets what a schedule says, or to whom, becomes its author: it is posted on
 their behalf, so nobody can make a schedule speak for someone else.
 """
@@ -17,6 +17,7 @@ from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from switch_core.config import SwitchConfig
 from switch_core.db.models import RoomSchedule, User
 from switch_core.db.stores.room_schedule_store import RoomScheduleStore
 from switch_core.db.stores.room_store import RoomStore
@@ -25,12 +26,20 @@ from switch_core.gateway.auth import (
     get_tenant_is_admin,
     require_room_access,
 )
-from switch_core.gateway.dependencies import get_room_store, get_session
+from switch_core.gateway.dependencies import (
+    current_telemetry,
+    get_config,
+    get_room_store,
+    get_session,
+)
 from switch_core.room_schedules import (
     TEXT_LIMIT,
     ScheduleError,
+    ScheduleLimits,
     addressed_first_run,
     first_run,
+    report_schedule_created,
+    report_schedule_removed,
 )
 
 router = APIRouter()
@@ -67,6 +76,10 @@ class RoomScheduleDetail(BaseModel):
     # None once a one-off has been sent.
     next_run_at: datetime | None
     last_run_at: datetime | None
+    # The last run skipped because the room's scheduled posts were coming
+    # too fast, and why.
+    last_skipped_at: datetime | None
+    last_skip_reason: str | None
 
 
 def _detail(schedule: RoomSchedule) -> RoomScheduleDetail:
@@ -83,13 +96,22 @@ def _detail(schedule: RoomSchedule) -> RoomScheduleDetail:
         paused=schedule.paused,
         next_run_at=schedule.next_run_at,
         last_run_at=schedule.last_run_at,
+        last_skipped_at=schedule.last_skipped_at,
+        last_skip_reason=schedule.last_skip_reason,
     )
 
 
 async def _checked_first_run(
-    session: AsyncSession, room_store: RoomStore, room_id: str, body: RoomScheduleWrite
+    session: AsyncSession,
+    room_store: RoomStore,
+    room_id: str,
+    body: RoomScheduleWrite,
+    config: SwitchConfig,
+    *,
+    adding: bool,
 ) -> datetime:
-    """When `body` first fires, once its agents are known to be in the room."""
+    """When `body` first fires, once its agents are known to be in the room
+    and it keeps to the limits on schedules."""
     try:
         return await addressed_first_run(
             session,
@@ -100,6 +122,8 @@ async def _checked_first_run(
             run_at=body.run_at,
             timezone=body.timezone,
             now=datetime.now(UTC),
+            limits=ScheduleLimits.from_config(config),
+            adding=adding,
         )
     except ScheduleError as e:
         raise HTTPException(status_code=422, detail=str(e)) from e
@@ -134,15 +158,18 @@ async def create_room_schedule(
     room_store: Annotated[RoomStore, Depends(get_room_store)],
     user: Annotated[User, Depends(get_current_user)],
     is_admin: Annotated[bool, Depends(get_tenant_is_admin)],
+    config: Annotated[SwitchConfig, Depends(get_config)],
 ) -> RoomScheduleDetail:
-    await require_room_access(session, room_store, room_id, user, "delete", is_admin)
-    next_run_at = await _checked_first_run(session, room_store, room_id, body)
+    await require_room_access(session, room_store, room_id, user, "configure", is_admin)
+    next_run_at = await _checked_first_run(
+        session, room_store, room_id, body, config, adding=True
+    )
     schedule = await STORE.create(
         session,
         RoomSchedule(
             room_id=room_id,
             author_id=user.id,
-            agent_ids=body.agent_ids,
+            agent_ids=list(dict.fromkeys(body.agent_ids)),
             text=body.text,
             cron=body.cron,
             run_at=body.run_at,
@@ -152,6 +179,7 @@ async def create_room_schedule(
         ),
     )
     detail = _detail(schedule)
+    await report_schedule_created(session, current_telemetry(), schedule)
     await session.commit()
     return detail
 
@@ -165,13 +193,16 @@ async def update_room_schedule(
     room_store: Annotated[RoomStore, Depends(get_room_store)],
     user: Annotated[User, Depends(get_current_user)],
     is_admin: Annotated[bool, Depends(get_tenant_is_admin)],
+    config: Annotated[SwitchConfig, Depends(get_config)],
 ) -> RoomScheduleDetail:
-    await require_room_access(session, room_store, room_id, user, "delete", is_admin)
+    await require_room_access(session, room_store, room_id, user, "configure", is_admin)
     schedule = await _schedule_in(session, room_id, schedule_id)
-    schedule.next_run_at = await _checked_first_run(session, room_store, room_id, body)
+    schedule.next_run_at = await _checked_first_run(
+        session, room_store, room_id, body, config, adding=False
+    )
     schedule.author_id = user.id
     schedule.author_agent_id = None
-    schedule.agent_ids = body.agent_ids
+    schedule.agent_ids = list(dict.fromkeys(body.agent_ids))
     schedule.text = body.text
     schedule.cron = body.cron
     schedule.run_at = body.run_at
@@ -193,7 +224,7 @@ async def pause_room_schedule(
     is_admin: Annotated[bool, Depends(get_tenant_is_admin)],
 ) -> RoomScheduleDetail:
     """Pause a schedule, or resume it from now: runs missed while paused are not sent."""
-    await require_room_access(session, room_store, room_id, user, "delete", is_admin)
+    await require_room_access(session, room_store, room_id, user, "configure", is_admin)
     schedule = await _schedule_in(session, room_id, schedule_id)
     if not body.paused and schedule.paused:
         try:
@@ -205,6 +236,10 @@ async def pause_room_schedule(
             )
         except ScheduleError as e:
             raise HTTPException(status_code=422, detail=str(e)) from e
+    if body.paused and not schedule.paused:
+        await report_schedule_removed(
+            session, current_telemetry(), schedule, change="paused", removed_by="user"
+        )
     schedule.paused = body.paused
     await session.flush()
     detail = _detail(schedule)
@@ -221,7 +256,11 @@ async def delete_room_schedule(
     user: Annotated[User, Depends(get_current_user)],
     is_admin: Annotated[bool, Depends(get_tenant_is_admin)],
 ) -> Response:
-    await require_room_access(session, room_store, room_id, user, "delete", is_admin)
-    await STORE.delete(session, await _schedule_in(session, room_id, schedule_id))
+    await require_room_access(session, room_store, room_id, user, "configure", is_admin)
+    schedule = await _schedule_in(session, room_id, schedule_id)
+    await report_schedule_removed(
+        session, current_telemetry(), schedule, change="deleted", removed_by="user"
+    )
+    await STORE.delete(session, schedule)
     await session.commit()
     return Response(status_code=204)

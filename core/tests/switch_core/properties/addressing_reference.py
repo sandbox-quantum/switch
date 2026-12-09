@@ -14,6 +14,8 @@ when it names the agent and the agent's policy lets the sender address it:
   the letters match regardless of case, and the name characters after it
   (`.`, `_`, `-`) reach no letter or digit; four non-ASCII letters count as
   the ASCII ones they fold to (`FOLDS_TO`);
+- an inline code span (text between two single backticks on one line, with
+  no backtick right outside either) is an example, not a mention;
 - `*` and `~` are emphasis and ignored, and each `@name` a Switch Console send
   says names a person is not a mention of anyone;
 - a Switch notice (`com.switch.admin`) names nobody, and nobody's own message
@@ -706,8 +708,25 @@ def _without(text: str, name: str) -> str:
     return "".join(out)
 
 
+def _without_inline_code(text: str) -> str:
+    out, at = [], 0
+    while at < len(text):
+        if text[at] == "`" and (at == 0 or text[at - 1] != "`"):
+            end = at + 1
+            while end < len(text) and text[end] not in "`\n":
+                end += 1
+            closed = end < len(text) and text[end] == "`"
+            if closed and end > at + 1 and text[end + 1 : end + 2] != "`":
+                out.append(" ")
+                at = end + 1
+                continue
+        out.append(text[at])
+        at += 1
+    return "".join(out)
+
+
 def addressable(case: Case) -> str:
-    text = case.body.replace("*", "").replace("~", "")
+    text = _without_inline_code(case.body).replace("*", "").replace("~", "")
     for name in case.person_names or ():
         if name:
             text = _without(text, name)

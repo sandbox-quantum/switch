@@ -29,8 +29,10 @@ fetch happens, so a caller that actually retrieves the URL must guard there too
 rather than treating storage validation as sufficient.
 """
 
+import hashlib
 import ipaddress
 import re
+import socket
 from typing import NoReturn
 from urllib.parse import quote, unquote_plus, urlencode, urlsplit
 
@@ -47,6 +49,10 @@ _BLOCKED_HOSTNAMES = frozenset(
     }
 )
 
+# A host made only of what an IPv4 address can be written with, in any of the
+# forms `inet_aton` reads: decimal, octal or hex parts, one to four of them.
+_NUMERIC_HOST = re.compile(r"^[0-9a-fx.]+$", re.IGNORECASE)
+
 
 # A host part that clients and `urlsplit` read differently.
 _AMBIGUOUS_HOST = re.compile(r"[\\%]|[^\x00-\x7f]")
@@ -61,16 +67,28 @@ def _reject(reason: str) -> NoReturn:
 
 
 def _check_host(hostname: str) -> None:
-    if hostname.lower() in _BLOCKED_HOSTNAMES:
+    normalized = hostname.lower().rstrip(".")
+    if normalized in _BLOCKED_HOSTNAMES or normalized.endswith(".localhost"):
         _reject("must not point at the local machine")
 
     try:
-        address = ipaddress.ip_address(hostname)
+        address: ipaddress.IPv4Address | ipaddress.IPv6Address = ipaddress.ip_address(
+            normalized
+        )
     except ValueError:
-        return
+        if not _NUMERIC_HOST.fullmatch(normalized):
+            return
+        try:
+            address = ipaddress.IPv4Address(socket.inet_aton(normalized))
+        except (OSError, ValueError):
+            return
+
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
+        address = address.ipv4_mapped
 
     if (
-        address.is_private
+        not address.is_global
+        or address.is_private
         or address.is_loopback
         or address.is_link_local
         or address.is_reserved
@@ -153,13 +171,39 @@ GENERATED_ICON_CHOICES = 10
 
 
 def generated_icon_url(seed: str) -> str:
-    """The generated icon for `seed`: the same seed always draws the same face."""
+    """The generated icon for `seed`: the same seed always draws the same face.
+
+    For an icon generated from now on, use `new_icon_url`, which keeps the name
+    out of the URL. Seeding with a name directly is kept only for agents that
+    already wear the face their name draws, so their icon does not change.
+    """
     query = [
         ("seed", seed),
         ("size", str(_GENERATED_ICON_PIXELS)),
         ("scale", _GENERATED_ICON_SCALE),
     ]
     return f"{_GENERATED_ICON_BASE}?{urlencode(query, quote_via=quote)}"
+
+
+# Hex digits of a name's SHA-256 used as a new icon's seed: enough that two
+# names never share a face in practice, short enough for Slack's URL limit.
+_NAME_SEED_LENGTH = 32
+
+
+def name_seed(name: str) -> str:
+    """The seed a new icon for `name` is drawn from: a digest, not the name.
+
+    DiceBear receives the seed in the URL, as does every platform and client
+    that loads it, so the name itself never goes there. Switch Console builds
+    the same digest (`agentNameSeed` in `agent-avatar.ts`).
+    """
+    return hashlib.sha256(name.encode("utf-8")).hexdigest()[:_NAME_SEED_LENGTH]
+
+
+def new_icon_url(name: str) -> str:
+    """The icon generated for an agent called `name` from now on, drawn from a
+    digest of the name (`name_seed`) so the name is not in the URL."""
+    return generated_icon_url(name_seed(name))
 
 
 # The robot every client generated before gaze, in exactly the shape they built
@@ -285,14 +329,15 @@ def drop_third_party_avatar(
 def generated_icon_choices(agent_name: str, page: int) -> list[str]:
     """One page of icons to choose from for an agent called `agent_name`.
 
-    Page 0 leads with the icon its name generates, which is what a new agent
-    gets when nobody picks one; every page is the same each time it is asked
+    Page 0 leads with the icon a new agent called `agent_name` gets when nobody
+    picks one (`new_icon_url`); each choice is drawn from a digest, so none
+    carries the name; every page is the same each time it is asked
     for, so a picker does not reshuffle under the person choosing.
     """
     seeds = [f"{agent_name}-{page}-{index}" for index in range(GENERATED_ICON_CHOICES)]
     if page == 0:
         seeds = [agent_name, *seeds[: GENERATED_ICON_CHOICES - 1]]
-    return [generated_icon_url(seed) for seed in seeds]
+    return [new_icon_url(seed) for seed in seeds]
 
 
 def normalise_icon_url(url: str | None) -> str | None:
@@ -311,3 +356,24 @@ def normalise_icon_url(url: str | None) -> str | None:
         return None
 
     return prepare_icon_url(url)
+
+
+# switch-buddy's picture, as its official template stores it.
+BUDDY_ICON_URL = "https://raw.githubusercontent.com/sandbox-quantum/switch/main/assets/switch-buddy.png"
+# The first characters of the SHA-256 of `assets/switch-buddy.png`. The picture
+# is redrawn at the same address, and chat platforms cache an icon by its URL,
+# so each drawing is handed to them under its own address. A test holds this to
+# the file, so redrawing it means changing this too.
+BUDDY_ICON_VERSION = "7c12a94a9d71"
+
+
+def platform_icon_url(url: str) -> str:
+    """`url` as a chat platform should be handed it.
+
+    switch-buddy's picture gains its version, so a platform that fetched an
+    earlier drawing fetches this one rather than showing the one it cached.
+    Any other URL is returned as it is.
+    """
+    if url != BUDDY_ICON_URL:
+        return url
+    return f"{url}?v={BUDDY_ICON_VERSION}"

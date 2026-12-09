@@ -23,6 +23,11 @@ import yaml
 from pydantic import ValidationError
 
 from switch_core.agent_icon import InvalidIconUrl, validate_icon_url
+from switch_core.providers.registry import (
+    agent_provider,
+    new_agent_auto_mode,
+    provider_ids,
+)
 from switch_core.rooms_yaml import (
     CONSOLE_PARAM_TYPES,
     ENTITY_PARAM_TYPES,
@@ -39,14 +44,15 @@ from switch_core.template_runs import (
     NewAgentPlan,
     Problem,
 )
-from switch_core.template_v2 import compile_v2, is_v2
+from switch_core.template_v2 import compile_v2, is_v2, resource_types
+from switch_core.template_yaml import load_template_yaml
 
 TemplateKind = Literal["room", "group", "agent"]
 
 
 def _load(text: str) -> dict[str, Any]:
     try:
-        data = yaml.safe_load(text)
+        data = load_template_yaml(text)
     except yaml.YAMLError as e:
         raise ValueError(f"Invalid YAML: {e}") from e
     if not isinstance(data, dict):
@@ -81,6 +87,39 @@ def template_kind(text: str) -> TemplateKind:
     if agents:
         return "agent" if len(agents) == 1 else "group"
     return "room"
+
+
+@dataclass(frozen=True)
+class TemplateCounts:
+    """How many agents and rooms a document describes: what the catalogue
+    says a template creates."""
+
+    agents: int
+    rooms: int
+
+
+def template_counts(text: str) -> TemplateCounts:
+    """The agents and rooms a document describes, counting the ones a
+    condition may leave out, since which are created depends on the inputs.
+    An agent a room merely invites is not one it creates. Raises ValueError
+    for a document that does not parse.
+
+    Version 2 counts its resources by type; a group's rooms are resources of
+    their own. Version 1 counts its ``agent:`` or ``agents:``, and its
+    ``room:`` or the ``rooms:`` of a ``group:``."""
+    data = _load(text)
+    if is_v2(data):
+        types = resource_types(data)
+        return TemplateCounts(agents=types.count("agent"), rooms=types.count("room"))
+    rooms = data.get("rooms")
+    return TemplateCounts(
+        agents=len(_agents(data)),
+        rooms=(
+            sum(isinstance(r, dict) for r in rooms)
+            if isinstance(rooms, list)
+            else int(isinstance(data.get("room"), dict))
+        ),
+    )
 
 
 # Past this a display name is not slugged, as in the Console's agent-slug.
@@ -196,7 +235,7 @@ def agent_slots(text: str) -> list[AgentSlot]:
     data = _load(text)
     if is_v2(data):
         return _v2_slots(data)
-    planner = _Planner(data, {}, None)
+    planner = _Planner(data, {}, None, frozenset(provider_ids()))
 
     def said(entry: dict[str, Any], key: str) -> str | None:
         if entry.get(key) is not None:
@@ -469,10 +508,12 @@ class _Planner:
         data: dict[str, Any],
         values: dict[str, Any],
         machines: list[dict[str, Any]] | None,
+        providers: frozenset[str],
     ) -> None:
         self.data = data
         self.values = values
         self.machines = machines
+        self.providers = providers
         raw = data.get("params")
         self.params: dict[str, dict[str, Any]] = {
             k: v
@@ -592,11 +633,13 @@ class _Planner:
             if self.machines is not None and machine_ref is not None
             else None
         )
-        ready = _ready_providers(machine)
+        ready = [p for p in _ready_providers(machine) if p in self.providers]
         for candidate in self.chain(name):
             if candidate == FIRST:
                 if ready:
                     return ready[0]
+                continue
+            if candidate not in self.providers:
                 continue
             if machine is None or candidate in ready:
                 return candidate
@@ -714,6 +757,13 @@ class _Planner:
                 "none of the coding agents its provider input offers is ready "
                 "on its machine; give a provider in inputs.",
             )
+        if provider is not None and provider not in self.providers:
+            self.problem(
+                slot,
+                "provider_not_offered",
+                f"{provider} is not a coding agent this server offers; one of "
+                f"{', '.join(sorted(self.providers))}.",
+            )
 
         directory: str | None = None
         directory_field = entry.get("directory")
@@ -776,10 +826,31 @@ class _Planner:
                 "invalid_isolation",
                 f"isolation '{isolation}' is not shared or isolated.",
             )
-        auto_mode = interpolate(entry.get("auto_mode", True), values)
+        # Absent, it is the provider's default for a new agent; one whose
+        # provider is not one Switch runs is refused below anyway.
+        provider_entry = (
+            agent_provider(provider)
+            if provider is not None and provider in provider_ids()
+            else None
+        )
+        supports_auto_mode = provider_entry is None or provider_entry.supports_auto_mode
+        auto_mode = interpolate(
+            entry.get(
+                "auto_mode",
+                provider_entry is not None and new_agent_auto_mode(provider_entry.id),
+            ),
+            values,
+        )
         if not isinstance(auto_mode, bool):
             self.problem(slot, "invalid_auto_mode", "auto_mode is not true or false.")
-        auto_approve = interpolate(entry.get("auto_approve", False), values)
+        auto_approve = interpolate(
+            entry.get(
+                "auto_approve",
+                not supports_auto_mode
+                and not ("auto_mode" in entry and auto_mode is False),
+            ),
+            values,
+        )
         if not isinstance(auto_approve, bool):
             self.problem(
                 slot, "invalid_auto_approve", "auto_approve is not true or false."
@@ -813,6 +884,28 @@ class _Planner:
         )
         display_name = entry.get("display_name")
 
+        skills_raw = entry.get("skills") or []
+        skills: list[dict[str, str]] = []
+        if not isinstance(skills_raw, list):
+            self.problem(slot, "invalid_skills", "skills is not a list.")
+        else:
+            for item in skills_raw:
+                if (
+                    not isinstance(item, dict)
+                    or not isinstance(item.get("name"), str)
+                    or not item["name"].strip()
+                    or not isinstance(item.get("content"), str)
+                ):
+                    self.problem(
+                        slot,
+                        "invalid_skills",
+                        "each skill must be a mapping with string name and content.",
+                    )
+                    break
+                skills.append(
+                    {"name": item["name"].strip(), "content": item["content"]}
+                )
+
         if len(self.problems) > before:
             return None
         assert machine is not None and provider is not None
@@ -834,11 +927,13 @@ class _Planner:
             isolation=isolation,
             auto_mode=bool(auto_mode),
             auto_approve=bool(auto_approve),
+            bypass_by_default=bool(auto_approve) and "auto_approve" not in entry,
             directory=directory,
             addressing=addressing,
             can_manage_agents=bool(can_manage_agents),
             connections=connections,
             joins=join,
+            skills=tuple(skills),
         )
 
     def connections(
@@ -887,6 +982,7 @@ def plan_template(
     *,
     builtins: dict[str, str],
     machines: list[dict[str, Any]] | None,
+    providers: frozenset[str],
 ) -> TemplatePlan:
     """What running ``text`` on the server creates.
 
@@ -895,8 +991,10 @@ def plan_template(
     ``allow_existing: true`` takes one. Every other entry is created as a
     managed agent. ``machines`` is the owner's machines as ``list_machines``
     reports them (None without agent management), for a ``machine`` or
-    ``provider`` param's candidates. Refused with every problem found, before
-    anything is created.
+    ``provider`` param's candidates. ``providers`` is the providers an agent
+    may be created on (`offered_provider_ids`): a candidate outside it is
+    passed over, and an agent that names one is refused. Refused with every
+    problem found, before anything is created.
     """
     data = _load(text)
     room_addressing: dict[str, list[str]] = {}
@@ -912,7 +1010,7 @@ def plan_template(
         data = _load(text)
     values = {**builtins, **_known_values(data, inputs)}
     values.pop(AGENTS_DIR[1:-1], None)
-    planner = _Planner(data, values, machines)
+    planner = _Planner(data, values, machines, providers)
     planner.room_inputs = {
         name: str(value)
         for name, value in inputs.items()

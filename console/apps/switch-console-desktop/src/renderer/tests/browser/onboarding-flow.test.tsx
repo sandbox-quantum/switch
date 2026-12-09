@@ -10,6 +10,7 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { SwitchServer } from '@shared/core/switch-servers/switch-servers';
 
 const addServer = vi.hoisted(() => vi.fn());
 const updateServer = vi.hoisted(() => vi.fn());
@@ -19,7 +20,16 @@ const navigate = vi.hoisted(() => vi.fn());
 const listHosts = vi.hoisted(() => vi.fn());
 const switchCloud = vi.hoisted(() => vi.fn());
 const connectToSwitchCloud = vi.hoisted(() => vi.fn());
-const servers = vi.hoisted(() => [] as { id: string; name: string }[]);
+// What the build says about Switch Cloud, as the page reads it. The app reads
+// it once per run, so each test sets the answer here rather than through the
+// one shared read.
+const cloud = vi.hoisted(() => ({
+  current: { kind: 'closed' } as
+    | { kind: 'closed' }
+    | { kind: 'open'; url: string }
+    | { kind: 'failed'; headline: string; detail: string | null },
+}));
+const servers = vi.hoisted(() => [] as { id: string; name: string; url?: string }[]);
 
 vi.hoisted(() => {
   window.electronAPI ??= {
@@ -30,6 +40,10 @@ vi.hoisted(() => {
 });
 
 const precheckProviders = vi.hoisted(() => vi.fn());
+
+vi.mock('@renderer/features/switch-servers/use-switch-cloud', () => ({
+  useSwitchCloud: () => cloud.current,
+}));
 
 vi.mock('@renderer/lib/ipc', () => ({
   events: { on: () => () => {} },
@@ -58,8 +72,10 @@ vi.mock('@renderer/features/switch-servers/switch-servers-store', () => ({
       oidcProviderLabel: null,
       oidcLoginOptions: [],
       oidcBrowserHandoff: false,
+      testAccountResetEnabled: false,
     }),
     authConfigCheckFailed: () => false,
+    authConfigFailure: () => null,
     authConfigChecking: () => false,
     passwordLogin: () => Promise.resolve(true),
     oidcLogin: () => Promise.resolve(true),
@@ -81,13 +97,15 @@ const localServer = vi.hoisted(() => ({
   isRunning: false,
   isTransitioning: false,
   phase: 'stopped',
+  runtime: 'native' as 'native' | 'docker' | null,
   message: null as string | null,
   error: null as string | null,
   errorDetail: null as string | null,
   logs: [] as string[],
   init: vi.fn(() => Promise.resolve()),
   checkDocker: vi.fn(() => Promise.resolve()),
-  start: vi.fn(),
+  start: vi.fn(() => Promise.resolve()),
+  reset: vi.fn(() => Promise.resolve()),
 }));
 
 vi.mock('@renderer/features/switch-servers/local-server-store', () => ({
@@ -109,9 +127,10 @@ vi.mock('@renderer/lib/hooks/useTheme', () => ({
   useTheme: () => ({ effectiveTheme: 'emlight' }),
 }));
 
+import { Dialog, DialogContent } from '@switch-console/chat-ui/primitives/dialog';
+import { LocalSetupProgress } from '@renderer/features/onboarding/local-setup-progress';
 import { onboardingStore } from '@renderer/features/onboarding/onboarding-store';
 import { ExternalServerStep } from '@renderer/features/switch-servers/AddServerModal';
-import { Dialog, DialogContent } from '@renderer/lib/ui/dialog';
 
 let container: HTMLDivElement | null = null;
 let root: Root | null = null;
@@ -126,6 +145,7 @@ beforeEach(() => {
   listHosts.mockResolvedValue([]);
   switchCloud.mockReset();
   switchCloud.mockResolvedValue(null);
+  cloud.current = { kind: 'closed' };
   connectToSwitchCloud.mockReset();
   servers.length = 0;
   onboardingStore.reset();
@@ -137,6 +157,7 @@ beforeEach(() => {
     isRunning: false,
     isTransitioning: false,
     phase: 'stopped',
+    runtime: 'native',
     message: null,
     error: null,
     errorDetail: null,
@@ -171,6 +192,9 @@ afterEach(async () => {
   container?.remove();
   container = null;
   root = null;
+  // A flow left with a server is saved for the next launch, and the next test
+  // file in this browser would start as that launch.
+  onboardingStore.reset();
 });
 
 async function renderFlow(): Promise<HTMLDivElement> {
@@ -242,23 +266,30 @@ describe('the first-run flow', () => {
 
     await act(async () => button(el, 'Get started').click());
 
-    expect(el.textContent).toContain('How do you want to run Switch?');
+    expect(el.textContent).toContain('How do you want to run Switch Rooms?');
     expect(el.textContent).toContain('On this computer');
     expect(el.textContent).toContain('Join an existing server');
     expect(el.textContent).not.toContain('remote host');
     expect(listHosts).not.toHaveBeenCalled();
   });
 
-  it('shows Switch Cloud as coming soon, and not choosable, when the build names none', async () => {
+  it('lists Switch Cloud last, as coming soon, and not choosable', async () => {
     const el = await renderFlow();
     await act(async () => button(el, 'Get started').click());
 
-    expect(el.textContent).toContain('Switch Cloud');
-    expect(el.textContent).toContain('Coming soon');
-    const card = [...el.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
-      b.textContent?.includes('Switch Cloud')
-    );
-    expect(card?.disabled).toBe(true);
+    const options = [...el.querySelectorAll<HTMLButtonElement>('[role="radio"]')];
+    expect(options.map((o) => o.textContent)).toEqual([
+      expect.stringContaining('On this computer'),
+      expect.stringContaining('Join an existing server'),
+      expect.stringContaining('Switch Cloud'),
+    ]);
+    const card = options[2]!;
+    expect(card.textContent).toContain('Coming soon');
+    // Beta is said only of a Cloud that can be chosen.
+    expect(card.textContent).not.toContain('Beta');
+    expect(card.disabled).toBe(true);
+    expect(card.getAttribute('aria-disabled')).toBe('true');
+    expect(card.getAttribute('aria-checked')).toBe('false');
   });
 
   it('goes back from the question to the welcome', async () => {
@@ -270,13 +301,101 @@ describe('the first-run flow', () => {
     expect(onboardingStore.page).toBe('welcome');
   });
 
-  it('starts the stack on this computer by default when there is no Cloud', async () => {
+  it('picks the stack on this computer by default when there is no Cloud', async () => {
     const el = await renderFlow();
     await act(async () => button(el, 'Get started').click());
 
     await act(async () => button(el, 'Continue').click());
 
     expect(onboardingStore.page).toBe('local');
+  });
+
+  it('sets the server up on this computer without a page asking to start it', async () => {
+    localServer.start.mockClear();
+    localServer.start.mockImplementationOnce(() => {
+      localServer.isTransitioning = true;
+      return Promise.resolve();
+    });
+    const el = await renderFlow();
+    await act(async () => button(el, 'Get started').click());
+
+    await act(async () => button(el, 'Continue').click());
+
+    expect(localServer.start).toHaveBeenCalledTimes(1);
+    expect(el.textContent).toContain('Setting things up…');
+    expect(el.textContent).not.toContain('Set up a server on this computer');
+  });
+
+  it('tells the setup as plain stages, not the steps it reports', async () => {
+    Object.assign(localServer, { isTransitioning: true, message: 'Starting PostgreSQL…' });
+    const el = await renderFlow();
+    await act(async () => button(el, 'Get started').click());
+
+    await act(async () => button(el, 'Continue').click());
+
+    const states = [...el.querySelectorAll('li[data-state]')].map(
+      (li) => `${li.textContent} ${li.getAttribute('data-state')}`
+    );
+    expect(states).toEqual([
+      'Getting what’s needed done',
+      'Preparing the database current',
+      'Starting Switch next',
+      'Signing you in next',
+    ]);
+    expect(el.textContent).not.toContain('PostgreSQL');
+  });
+
+  it('moves on by itself, with the server, once the server on this computer is up', async () => {
+    Object.assign(localServer, {
+      status: { serverId: 'local-1', version: '1.0.0' },
+      isRunning: true,
+      phase: 'running',
+    });
+    const onDone = vi.fn();
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    await act(async () =>
+      root!.render(<LocalSetupProgress onBack={() => {}} onDone={onDone} onRegistered={() => {}} />)
+    );
+
+    expect(onDone).toHaveBeenCalledTimes(1);
+    expect(onDone).toHaveBeenCalledWith('local-1');
+  });
+
+  it('waits for the start to finish, not just for the server to report running', async () => {
+    Object.assign(localServer, {
+      status: { serverId: 'local-1', version: '1.0.0' },
+      isRunning: true,
+      isTransitioning: true,
+      phase: 'running',
+    });
+    const onDone = vi.fn();
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    await act(async () =>
+      root!.render(<LocalSetupProgress onBack={() => {}} onDone={onDone} onRegistered={() => {}} />)
+    );
+
+    expect(onDone).not.toHaveBeenCalled();
+  });
+
+  it('opens the full setup page, with the error and Retry, when the server could not start', async () => {
+    localServer.start.mockImplementationOnce(() => {
+      Object.assign(localServer, { phase: 'error', error: 'PostgreSQL did not start.' });
+      return Promise.resolve();
+    });
+    const el = await renderFlow();
+    await act(async () => button(el, 'Get started').click());
+
+    await act(async () => button(el, 'Continue').click());
+
+    expect(el.textContent).toContain('Set up a server on this computer');
+    expect(el.textContent).toContain('PostgreSQL did not start.');
+    expect(labels(el).some((l) => l?.startsWith('Retry'))).toBe(true);
   });
 
   it('asks for the one address, and not for a name, on the connect page', async () => {
@@ -299,7 +418,11 @@ describe('the first-run flow', () => {
 
     await addFromConnectPage(el);
 
-    expect(addServer).toHaveBeenCalledWith('switch.example.com', 'https://switch.example.com');
+    expect(addServer).toHaveBeenCalledWith(
+      'switch.example.com',
+      'https://switch.example.com',
+      false
+    );
   });
 
   it('keeps the flow on screen after the server is added, for the sign-in still to come', async () => {
@@ -339,8 +462,18 @@ describe('the first-run flow with Switch Cloud named', () => {
     dashboardUrl: null,
   };
 
+  const CLOUD_SERVER: SwitchServer = {
+    ...CLOUD,
+    managed: false,
+    managementKind: null,
+    sshHost: null,
+    createdAt: '2026-01-01T00:00:00Z',
+    updatedAt: '2026-01-01T00:00:00Z',
+  };
+
   beforeEach(() => {
     switchCloud.mockResolvedValue({ url: 'https://cloud.example.com' });
+    cloud.current = { kind: 'open', url: 'https://cloud.example.com' };
     servers.push(CLOUD);
     connectToSwitchCloud.mockResolvedValue(CLOUD);
   });
@@ -348,18 +481,39 @@ describe('the first-run flow with Switch Cloud named', () => {
   async function atHowToRun(): Promise<HTMLDivElement> {
     const el = await renderFlow();
     await act(async () => button(el, 'Get started').click());
+    // The Cloud's configuration arrives after the page first draws.
+    await act(async () => {});
     return el;
   }
 
-  it('recommends the Cloud and goes straight to signing in to it', async () => {
+  function cloudCard(el: HTMLElement): HTMLButtonElement {
+    const card = [...el.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find((b) =>
+      b.textContent?.includes('Switch Cloud')
+    );
+    expect(card, 'no Switch Cloud card').toBeDefined();
+    return card!;
+  }
+
+  it('lists the Cloud first, in beta, recommended, choosable and preselected', async () => {
     const el = await atHowToRun();
-    expect(el.textContent).toContain('Recommended');
+
+    const options = [...el.querySelectorAll('[role="radio"]')];
+    expect(options[0]).toBe(cloudCard(el));
+    expect(cloudCard(el).disabled).toBe(false);
+    expect(cloudCard(el).textContent).toContain('Recommended');
+    expect(cloudCard(el).textContent).toContain('Beta');
+    expect(el.textContent).not.toContain('Coming soon');
+    expect(cloudCard(el).getAttribute('aria-checked')).toBe('true');
+  });
+
+  it('goes straight to signing in to the Cloud', async () => {
+    const el = await atHowToRun();
 
     await act(async () => button(el, 'Continue').click());
 
-    expect(connectToSwitchCloud).toHaveBeenCalled();
+    expect(connectToSwitchCloud).toHaveBeenCalledOnce();
     expect(onboardingStore.page).toBe('signIn');
-    expect(onboardingStore.server?.id).toBe('cloud-1');
+    expect(onboardingStore.serverId).toBe('cloud-1');
   });
 
   it('goes back from signing in to the question, not to a connect page it never showed', async () => {
@@ -371,6 +525,28 @@ describe('the first-run flow with Switch Cloud named', () => {
     expect(onboardingStore.page).toBe('howToRun');
   });
 
+  it('opened from the app, offers the way back to it, not Finish later, from signing in', async () => {
+    onboardingStore.startCloudFromApp(CLOUD_SERVER, false, null);
+    const el = await renderFlow();
+
+    expect(onboardingStore.page).toBe('signIn');
+    expect(labels(el)).not.toContain('Finish later');
+    await act(async () => button(el, 'Back to the app').click());
+
+    expect(onboardingStore.inProgress).toBe(false);
+    expect(onboardingStore.fromApp).toBeNull();
+  });
+
+  it('opened from the app, goes back to it from signing in rather than to the question', async () => {
+    onboardingStore.startCloudFromApp(CLOUD_SERVER, false, null);
+    const el = await renderFlow();
+
+    await act(async () => button(el, 'Back').click());
+
+    expect(onboardingStore.inProgress).toBe(false);
+    expect(el.textContent).not.toContain('How do you want to run Switch');
+  });
+
   it('stays on the question and says why when the Cloud cannot be registered', async () => {
     connectToSwitchCloud.mockRejectedValue(new Error('disk full'));
     const el = await atHowToRun();
@@ -379,6 +555,39 @@ describe('the first-run flow with Switch Cloud named', () => {
 
     expect(onboardingStore.page).toBe('howToRun');
     expect(el.querySelector('[role="alert"]')?.textContent).toContain('disk full');
+  });
+
+  it('still lets the person run their own server instead', async () => {
+    const el = await atHowToRun();
+    await choose(el, 'Join an existing server');
+
+    await act(async () => button(el, 'Continue').click());
+
+    expect(onboardingStore.page).toBe('connect');
+    expect(connectToSwitchCloud).not.toHaveBeenCalled();
+  });
+});
+
+describe('the first-run flow when the Cloud configuration cannot be read', () => {
+  it('shows the Cloud as unavailable, says why, and preselects this computer', async () => {
+    cloud.current = {
+      kind: 'failed',
+      headline: 'Could not read the Switch Cloud configuration.',
+      detail: 'SWITCH_CLOUD_URL is not a URL: nope',
+    };
+    const el = await renderFlow();
+    await act(async () => button(el, 'Get started').click());
+    await act(async () => {});
+
+    const card = [...el.querySelectorAll<HTMLButtonElement>('[role="radio"]')].at(-1)!;
+    expect(card.textContent).toContain('Switch Cloud');
+    expect(card.textContent).toContain('Unavailable');
+    expect(card.textContent).not.toContain('Beta');
+    expect(card.textContent).toContain('SWITCH_CLOUD_URL is not a URL: nope');
+    expect(card.disabled).toBe(true);
+    expect(el.querySelector('[role="radio"][aria-checked="true"]')?.textContent).toContain(
+      'On this computer'
+    );
   });
 });
 
@@ -454,7 +663,7 @@ describe('the server address form', () => {
     await type(field(el, 'Server address')!, 'https://new.example.com');
     await choose(el, 'Save changes');
 
-    expect(updateServer).toHaveBeenCalledWith('srv-1', 'Team', 'https://new.example.com');
+    expect(updateServer).toHaveBeenCalledWith('srv-1', 'Team', 'https://new.example.com', false);
     expect(onSuccess).toHaveBeenCalledOnce();
   });
 });

@@ -57,8 +57,8 @@ properties:
         streams (Switch Console's main process does), and it cannot sign out
     notes: >
       "Sessions end" means every session minted before the account's session
-      version was bumped: signing out of every device, the operator ending
-      someone's sessions, a password change, or deleting the account. Signing
+      version was bumped: signing out of every device, a password change, or
+      deleting the account. Signing
       out of one browser (`/auth/logout`) only drops that browser's cookie and
       is outside this. The streams re-check their session on a timer: the
       change socket (`gateway/changes.py`) at each 25-second ping, closing with
@@ -66,6 +66,6 @@ properties:
       30 seconds, ending the response. So "close" is bounded, not immediate.
       An ended session reopening any of them gets a 401, at the handshake for
       the socket. The fast-lane scenario `streams-close-on-sign-out` holds all
-      three open on two devices, ends the sessions both ways, waits for each
+      three open on two devices, ends the sessions from one, waits for each
       to be ended by the server, checks the reopen is refused, and checks
       someone else's socket stays open.

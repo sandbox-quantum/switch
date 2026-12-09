@@ -47,6 +47,7 @@ from tests.switch_core.gateway.conftest import (
     _FakeActivityListener,
     _FakeLifecycle,
     _FakeListener,
+    _RecordingObserver,
 )
 
 # carol owns no agent, so she can leave the workspace whenever the steps say.
@@ -103,6 +104,8 @@ class ChatsMachine(RuleBasedStateMachine):
             listener=_FakeListener(),
             activity=_FakeActivityListener(),
             connections=AgentConnectionRegistry(),
+            message_observer=_RecordingObserver(),
+            telemetry=None,
         )
         self.users: dict[str, User] = {}
         self.agent_ids: dict[str, str] = {}
@@ -181,7 +184,7 @@ class ChatsMachine(RuleBasedStateMachine):
         )
 
     def _manages(self, person: str, chat: Chat) -> bool:
-        return person == ADMIN or chat.creator == person
+        return chat.creator == person
 
     def _sync(self, person: str) -> None:
         if not self.member[person]:
@@ -223,12 +226,19 @@ class ChatsMachine(RuleBasedStateMachine):
         chat.members[person] = "lasting"
 
     def _expect_refusal(self, call: Any, code: str | None, what: str) -> None:
-        """Run `call`, which the model refuses with `code` (None: allows)."""
+        """Run `call`, which the model refuses with `code` (None: allows).
+        For a private chat the caller cannot see, `ChatService._visible_room`
+        answers `ROOM_NOT_FOUND` rather than confirming the room exists."""
         try:
             self.run(call)
         except ChatError as error:
             assert code is not None, f"{what} was refused: {error.code} {error.message}"
-            assert error.code == code, (
+            acceptable = (
+                {code, "ROOM_NOT_FOUND"}
+                if code in ("NOT_A_MEMBER", "NOT_A_MANAGER")
+                else {code}
+            )
+            assert error.code in acceptable, (
                 f"{what} was refused with {error.code}, the model says {code}"
             )
             return
@@ -254,6 +264,7 @@ class ChatsMachine(RuleBasedStateMachine):
                 kind=None,
                 bridge_id=None,
                 resume_only=False,
+                announce_room_id=None,
             )
         )
         chat = Chat(room.id, creator, {agent}, members={creator: "lasting"})
@@ -382,7 +393,7 @@ class ChatsMachine(RuleBasedStateMachine):
             return
         agent = data.draw(st.sampled_from(theirs))
 
-        async def failing(tenant_id: str, room_id: str) -> None:
+        async def failing(tenant_id: str, room_ids: list[str]) -> None:
             raise ConnectionError("the database went away")
 
         listeners = self.room_service._room_agents_listeners
@@ -454,9 +465,10 @@ class ChatsMachine(RuleBasedStateMachine):
                     .values(owner_id=self.users[to].id)
                 )
                 await session.commit()
-            for chat in self.chats:
-                if agent in chat.agents:
-                    await self.service.sync_room(TENANT_ZERO_ID, chat.room_id)
+            await self.service.sync_rooms(
+                TENANT_ZERO_ID,
+                [chat.room_id for chat in self.chats if agent in chat.agents],
+            )
 
         self.run(go())
         self.owner[agent] = to

@@ -1,8 +1,9 @@
 # Property testing: v1, a catalog of what Switch promises
 
-Status: in progress. The catalog and its gate are built (first slice, step 1).
-The explore lane (`console/tooling-e2e/src/explore/`) predates this plan and is
-adopted as one of its checkers; nothing else here is built yet.
+Status: implemented through phases 1–3 and hosted agents v2 (catalog & gate,
+Quint models with mutants, Hypothesis state machines, history checkers, HTTP
+fuzzing, Antithesis assertions, and UI explore lane). See `properties/README.md`
+for current usage and `just properties table` for live coverage.
 
 The end-to-end harness (`console/tooling-e2e/`) checks scenarios: a fixed
 sequence of steps and the result each should have. That finds the bugs

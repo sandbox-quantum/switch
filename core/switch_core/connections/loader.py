@@ -18,7 +18,9 @@ how its tools reach a session: the vendor's MCP servers (``mcp``), or the
 vendor's command-line tool, run by the session host (``cli``). An ``api_key``
 entry names the fields a person pastes and the call that checks them
 (``auth.api_key``), and how the session host puts them into each MCP request's
-headers or each CLI run's environment, by template. Placeholder entries may
+headers or each CLI run's environment, by template. An ``oauth`` entry may also
+take a credential the person pastes in place of signing in (``auth.paste``): a
+token, or keys, each with the MCP headers it goes in. Placeholder entries may
 leave all of those out.
 
 An ``oauth`` entry may also name other levels a server can choose in place of
@@ -26,13 +28,19 @@ its own (``access_profiles``, chosen in ``SERVICE_ACCESS_PROFILES``), each with
 the skill file sessions are then given.
 """
 
+import json
+import logging
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
+from urllib.parse import urlsplit
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+
+logger = logging.getLogger(__name__)
 
 CATALOG_ROOT = Path(__file__).parent / "catalog"
 MAX_SKILL_BYTES = 32 * 1024
@@ -57,6 +65,35 @@ class CatalogError(RuntimeError):
 
 
 AccessLevel = Literal["read", "write"]
+# How a person connected a service: signed in (`oauth`), or pasted a token
+# (`token`) or keys (`keys`).
+ConnectionMethod = Literal["oauth", "token", "keys"]
+PasteMethodName = Literal["token", "keys"]
+# Who ends a pasted credential: its vendor, on the date it was made to end
+# (`vendor`), or nobody until it is revoked at the vendor (`never`).
+PasteExpiry = Literal["vendor", "never"]
+
+
+# The catalog's categories, one list so no entry can coin a near-duplicate
+# ("Monitoring" beside "Observability").
+Category = Literal[
+    "Source control",
+    "Project management",
+    "Knowledge base",
+    "Productivity",
+    "File storage",
+    "Observability",
+    "Deployment",
+    "Data",
+    "CRM",
+    "Customer support",
+    "Design",
+    "Payments",
+    "Meetings",
+    "Marketing",
+    "Analytics",
+    "E-commerce",
+]
 
 
 AdapterName = Literal["github", "oauth", "api_key"]
@@ -66,6 +103,114 @@ RedirectMode = Literal["loopback", "core"]
 AuthorizationParam = Literal["access_type", "include_granted_scopes"]
 
 
+FIELD_NAME_PATTERN = r"^[a-z][a-z0-9_]{0,31}$"
+HEADER_NAME_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$"
+# A choice ends up in a URL's host or path, so it is a plain DNS-ish word.
+CHOICE_PATTERN = r"^[a-z0-9][a-z0-9.-]{0,62}$"
+TEMPLATE_FIELD_RE = re.compile(r"\{([^{}]*)\}")
+# What a session host puts in a template for a token that is not made of
+# fields: the whole token, as an OAuth entry's servers take it.
+TOKEN_PLACEHOLDER = "token"
+
+
+def template_fields(template: str) -> list[str]:
+    """The fields a template names, as `{name}`; a stray brace is refused."""
+    names = TEMPLATE_FIELD_RE.findall(template)
+    if TEMPLATE_FIELD_RE.sub("", template).count("{") or TEMPLATE_FIELD_RE.sub(
+        "", template
+    ).count("}"):
+        raise ValueError(f"{template!r} has a brace that names no field")
+    for name in names:
+        if not re.fullmatch(FIELD_NAME_PATTERN, name):
+            raise ValueError(f"{template!r} names a field that cannot be one: {name!r}")
+    return names
+
+
+def render(template: str, values: Mapping[str, str]) -> str:
+    """`template` with each `{field}` replaced by its value."""
+    return TEMPLATE_FIELD_RE.sub(lambda match: values[match.group(1)], template)
+
+
+def choice_key(choices: Mapping[str, str]) -> str:
+    """Choices as one stable string, which keys what is kept per choice (a
+    client Core registered): empty for none, a lone choice's value, or
+    several as compact JSON in the order of their names."""
+    if not choices:
+        return ""
+    if len(choices) == 1:
+        return next(iter(choices.values()))
+    return json.dumps(dict(sorted(choices.items())), separators=(",", ":"))
+
+
+class ChoicesError(ValueError):
+    """Choices that are not an entry's own; the message is for the person."""
+
+
+class ApiKeyField(BaseModel):
+    """One value a person pastes, or picks, to connect.
+
+    A `secret` field is the key itself, typed freely and never shown again.
+    Any other field is either a choice among `choices` (a site, a region),
+    which templates may put anywhere in a URL, or a value typed to match
+    `pattern` (an account, a subdomain), which a URL may hold only as a whole
+    host label of a domain the template fixes, or a whole path segment
+    (`url_placements`): so it can pick an account, never another host.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+    name: str = Field(pattern=FIELD_NAME_PATTERN)
+    label: str = Field(min_length=1, max_length=64)
+    secret: bool
+    help: str | None = Field(
+        default=None, min_length=1, max_length=200, pattern=r"^[^\n]+$"
+    )
+    choices: list[Annotated[str, Field(pattern=CHOICE_PATTERN)]] | None = Field(
+        default=None, min_length=1, max_length=20
+    )
+    # Matched against the whole value (`re.fullmatch`).
+    pattern: str | None = Field(default=None, min_length=1, max_length=200)
+
+    @model_validator(mode="after")
+    def _secret_choice_or_pattern(self) -> "ApiKeyField":
+        if self.name == TOKEN_PLACEHOLDER:
+            raise ValueError(f"a field may not be named {TOKEN_PLACEHOLDER}")
+        if [self.secret, self.choices is not None, self.pattern is not None].count(
+            True
+        ) != 1:
+            raise ValueError(
+                f"field {self.name} is a secret typed freely, a choice among "
+                "choices, or a value matching a pattern: exactly one of those"
+            )
+        if self.choices is not None and len(set(self.choices)) != len(self.choices):
+            raise ValueError(f"field {self.name} lists a choice twice")
+        if self.pattern is not None:
+            try:
+                compiled = re.compile(self.pattern)
+            except re.error as error:
+                raise ValueError(
+                    f"field {self.name}'s pattern is not a regular expression: {error}"
+                ) from None
+            if compiled.fullmatch(""):
+                raise ValueError(f"field {self.name}'s pattern matches an empty value")
+        return self
+
+
+class AllowList(BaseModel):
+    """What a vendor's admin does before it accepts Core's callback, for a
+    vendor that refuses a web sign-in to an address its admin has not
+    allowed. The dashboard shows it, with this server's callback, before the
+    browser leaves for the vendor and again if the sign-in fails.
+
+    `admin`: who allows it ("An Atlassian organization admin"). `steps`:
+    where they do it, as one or two sentences. `docs`: the vendor's page on
+    it."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+    admin: str = Field(min_length=1, max_length=120, pattern=r"^[^\n]+$")
+    steps: str = Field(min_length=1, max_length=400, pattern=r"^[^\n]+$")
+    docs: str = Field(pattern=HTTPS_URL_PATTERN)
+
+
 class OAuthClient(BaseModel):
     """How Core has its OAuth client at the vendor, and where a sign-in returns.
 
@@ -73,7 +218,10 @@ class OAuthClient(BaseModel):
     the dashboard or names in `<client_settings>_CLIENT_CONFIG_PATH`; or `dynamic`, one Core registers
     itself on first connect and stores. `redirect`: where the browser may come
     back with the code, `core` (Core's own callback) or `loopback` (Switch
-    Console's listener on 127.0.0.1), in the order offered. Without
+    Console's listener on 127.0.0.1). Console's sign-ins come back the first
+    way listed unless the server names another; sign-ins started on the web
+    always come back to `core`, so only an entry that lists it signs in on
+    the web. Without
     `authorization_url` and `token_url`, both are discovered from the MCP
     server's metadata. `revocation_url` is where a disconnect revokes the
     sign-in, where the vendor has one; `revocation_discovered` revokes at the
@@ -86,6 +234,31 @@ class OAuthClient(BaseModel):
     the client ends all of them, as Google's does. A reconnect to the same
     account through the same client then does not revoke the sign-in it
     replaces, as that would end the new one too.
+
+    `revocation_ends_tokens`: revoking a sign-in also ends every access token
+    of it that is still valid, so a disconnect that revokes it also ends the
+    tokens passed through to agents, and does not say they may keep working.
+    Only for an entry that passes its token through.
+
+    `revocation_domain`: for a vendor that revokes a sign-in only at each
+    customer's own host (Salesforce's My Domain). The token response's
+    `instance_url`, which must be an https host under this domain, is kept with
+    the sign-in and replaces the origin of `revocation_url` when it is revoked.
+    The domain check means a token response cannot send the refresh token to
+    any other host.
+
+    `introspection_url`: where checking a static client asks about it, for a
+    vendor whose token endpoint answers a made-up code the same whatever the
+    client. The check asks the vendor to introspect a made-up token with the
+    client's id and secret: an answer that the token is not active, or that
+    its type is not supported, means the vendor took the client; `invalid_client`
+    means it did not.
+
+    `omit_resource`: authorization and token requests name no `resource`
+    (RFC 8707), for a vendor that narrows a token to the named resource's
+    own scopes and so drops a scope the identity call needs (Pendo drops
+    `read:me`). The token is then bound to no one resource. Only for
+    endpoints discovered from an MCP server; named ones send none anyway.
 
     `unchecked`: what a static client's operator must see to themselves,
     because asking the vendor about the client cannot show it; said with every
@@ -100,6 +273,36 @@ class OAuthClient(BaseModel):
     So are `authorization_params`, which only a vendor-specific key may name
     (`access_type: offline`, for a vendor that hands out a refresh token only
     when asked), never one Core sets itself.
+
+    `choices`: what the person picks from a fixed list before signing in (a
+    vendor's site or region), each a field that is never secret. The entry's
+    URLs (its MCP servers', which endpoints are discovered from, its
+    identity's, and its authorization, token and revocation URLs) may name
+    them as `{name}`, and are rendered with the choices each sign-in and each
+    connection was made with. A client Core registers is registered once per
+    choice, since each may be another authorization server.
+
+    A choice may instead be typed to a `pattern` (an account): it is then
+    pinned by whoever saves the entry's static client, the operator or an
+    organization admin, since that client was made in the one account, and
+    is kept in the app's settings (`settings["choices"]`). Its people never
+    type or pick it. A URL may hold it only as a whole host label of a domain
+    the template fixes, or a whole path segment (`url_placements`), and
+    every value is checked against both again each time it is used.
+
+    `short_grant`: what a person must do on the vendor's consent page when it
+    granted less than Switch asks for (a box the vendor does not always
+    tick), said after "Connect again and" in place of "allow what it asks
+    for.".
+
+    `allow_list`: what the vendor's admin does before a sign-in started on
+    the web can come back to Core's callback (`AllowList`); only for an entry
+    that lists `core`.
+
+    `manual_sign_in`: the dashboard may also start a sign-in that comes back
+    to the loopback address, which the vendor takes without its admin, and
+    the person pastes that address back; only for an entry that lists
+    `loopback`.
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
@@ -119,13 +322,42 @@ class OAuthClient(BaseModel):
     authorization_url: str | None = Field(default=None, pattern=HTTPS_URL_PATTERN)
     token_url: str | None = Field(default=None, pattern=HTTPS_URL_PATTERN)
     revocation_url: str | None = Field(default=None, pattern=HTTPS_URL_PATTERN)
+    introspection_url: str | None = Field(default=None, pattern=HTTPS_URL_PATTERN)
+    revocation_domain: str | None = Field(
+        default=None, pattern=r"^[a-z0-9-]+(\.[a-z0-9-]+)+$"
+    )
     revocation_discovered: bool = False
     remove_access: str | None = Field(default=None, min_length=1, max_length=400)
     revocation_ends_grant: bool = False
+    revocation_ends_tokens: bool = False
+    omit_resource: bool = False
     unchecked: str | None = Field(default=None, min_length=1, max_length=400)
+    short_grant: str | None = Field(
+        default=None, min_length=1, max_length=400, pattern=r"^[^\n]+$"
+    )
+    choices: list[ApiKeyField] = Field(default_factory=list, max_length=4)
+    allow_list: AllowList | None = None
+    manual_sign_in: bool = False
 
     @model_validator(mode="after")
     def _consistent(self) -> "OAuthClient":
+        if self.allow_list is not None and "core" not in self.redirect:
+            raise ValueError("allow_list is for an entry that lists core")
+        if self.manual_sign_in and "loopback" not in self.redirect:
+            raise ValueError("manual_sign_in is for an entry that lists loopback")
+        names = [field.name for field in self.choices]
+        if len(set(names)) != len(names):
+            raise ValueError("two choices share a name")
+        if any(field.secret for field in self.choices):
+            raise ValueError(
+                "a choice before a sign-in is picked from a list or pinned by "
+                "the app, never a secret"
+            )
+        if self.pinned_names() and self.registration != "static":
+            raise ValueError(
+                "a choice typed to a pattern is pinned by the static client "
+                "made in that account, so only a static client takes one"
+            )
         if self.prompt is not None:
             prompts = self.prompt.split(" ")
             if len(set(prompts)) != len(prompts):
@@ -158,14 +390,32 @@ class OAuthClient(BaseModel):
                 "revocation_discovered takes the revocation endpoint from the "
                 "discovered metadata, so neither it nor the others are named"
             )
-        if self.revocation_ends_grant and (
+        if (self.revocation_ends_grant or self.revocation_ends_tokens) and (
             self.revocation_url is None and not self.revocation_discovered
         ):
             raise ValueError(
-                "revocation_ends_grant is for a vendor Switch revokes sign-ins at"
+                "revocation_ends_grant and revocation_ends_tokens are for a "
+                "vendor Switch revokes sign-ins at"
+            )
+        if self.revocation_domain is not None and self.revocation_url is None:
+            raise ValueError("revocation_domain needs a revocation_url to adjust")
+        if self.omit_resource and self.authorization_url is not None:
+            raise ValueError(
+                "omit_resource is for endpoints discovered from an MCP server; "
+                "named ones are sent no resource"
             )
         if self.unchecked is not None and self.registration != "static":
             raise ValueError("unchecked is for a static client, which is checked")
+        if self.introspection_url is not None:
+            if self.registration != "static":
+                raise ValueError(
+                    "introspection_url checks a static client, which this is not"
+                )
+            if self.choices:
+                raise ValueError(
+                    "introspection_url is one URL: an entry with choices is "
+                    "checked at its token endpoint"
+                )
         if (
             self.revocation_url is None
             and not self.revocation_discovered
@@ -177,15 +427,84 @@ class OAuthClient(BaseModel):
             )
         return self
 
+    def pinned_names(self) -> set[str]:
+        """The choices the entry's app pins, rather than people pick."""
+        return {field.name for field in self.choices if field.pattern is not None}
+
+    def checked_choices(
+        self, submitted: Mapping[str, str], pinned: Mapping[str, str]
+    ) -> dict[str, str]:
+        """`submitted` as this entry's choices: each listed one picked from
+        its list, each pinned one the app's own (`pinned`, already held to
+        its pattern by `ConnectionDefinition.checked_pins`), which may be
+        left out, and nothing else. `ChoicesError` says what does not fit."""
+        expected = {field.name: field for field in self.choices}
+        unknown = sorted(set(submitted) - set(expected))
+        if unknown:
+            raise ChoicesError(f"There is no choice named {', '.join(unknown)}.")
+        values: dict[str, str] = {}
+        for name, field in expected.items():
+            value = submitted.get(name)
+            if field.pattern is not None:
+                own = pinned.get(name)
+                if own is None:
+                    raise ChoicesError(
+                        f"The app that signs people in sets no {field.label}."
+                    )
+                if value is not None and value != own:
+                    raise ChoicesError(
+                        f"{field.label} is set by the app that signs people in, "
+                        f"to {own}."
+                    )
+                values[name] = own
+                continue
+            listed = field.choices or []
+            if value is None:
+                raise ChoicesError(f"{field.label} is required.")
+            if value not in listed:
+                raise ChoicesError(f"{field.label} must be one of {', '.join(listed)}.")
+            values[name] = value
+        return values
+
+    def first_choices(self, pinned: Mapping[str, str]) -> dict[str, str]:
+        """The first of each listed choice's list, and the pinned ones."""
+        return self.checked_choices(
+            {
+                field.name: (field.choices or [])[0]
+                for field in self.choices
+                if field.pattern is None
+            },
+            pinned,
+        )
+
 
 class ConnectionIdentity(BaseModel):
     """Read account identity from an authenticated GET, an MCP tool result,
-    or the vendor's RFC 7662 introspection answer for the token."""
+    the vendor's RFC 7662 introspection answer for the token, or the token
+    response the sign-in's code was exchanged for (`token_response`), for a
+    vendor that names its user there and has no call that does.
+
+    `arguments` go to the MCP tool in place of `{}`. They are fixed catalog
+    text, such as a self-reference that the vendor documents as the caller
+    ("me"). A value never comes from a person or from the vendor, so it has
+    no template braces and no control characters.
+
+    A `0` in a path indexes a list, for a vendor that answers with the one
+    account a sign-in reaches inside a list (Supabase's organizations). The
+    list must hold exactly that one entry, or the sign-in fails."""
 
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
     url: str | None = Field(default=None, pattern=HTTPS_URL_PATTERN)
     mcp_tool: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_.-]{1,128}$")
+    arguments: (
+        dict[
+            Annotated[str, Field(pattern=r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")],
+            Annotated[str, Field(pattern=r"^[^{}\x00-\x1f\x7f-\x9f]{1,64}$")],
+        ]
+        | None
+    ) = Field(default=None, min_length=1, max_length=4)
     introspection: bool = False
+    token_response: bool = False
     account_id: (
         Annotated[str, Field(pattern=JSON_PATH_PATTERN)]
         | Annotated[
@@ -197,106 +516,88 @@ class ConnectionIdentity(BaseModel):
 
     @model_validator(mode="after")
     def _one_source(self) -> "ConnectionIdentity":
-        sources = (self.url is not None, self.mcp_tool is not None, self.introspection)
+        sources = (
+            self.url is not None,
+            self.mcp_tool is not None,
+            self.introspection,
+            self.token_response,
+        )
         if sum(sources) != 1:
             raise ValueError(
-                "identity needs exactly one of url, mcp_tool or introspection"
+                "identity needs exactly one of url, mcp_tool, introspection or "
+                "token_response"
             )
+        if self.arguments is not None and self.mcp_tool is None:
+            raise ValueError("arguments are for an mcp_tool identity")
         if isinstance(self.account_id, list) and len(set(self.account_id)) != len(
             self.account_id
         ):
             raise ValueError("account_id lists a path twice")
-        return self
-
-
-FIELD_NAME_PATTERN = r"^[a-z][a-z0-9_]{0,31}$"
-HEADER_NAME_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$"
-# A choice ends up in a URL's host or path, so it is a plain DNS-ish word.
-CHOICE_PATTERN = r"^[a-z0-9][a-z0-9.-]{0,62}$"
-TEMPLATE_FIELD_RE = re.compile(r"\{([^{}]*)\}")
-# What a session host puts in a template for a token that is not made of
-# fields: the whole token, as an OAuth entry's servers take it.
-TOKEN_PLACEHOLDER = "token"
-
-
-def template_fields(template: str) -> list[str]:
-    """The fields a template names, as `{name}`; a stray brace is refused."""
-    names = TEMPLATE_FIELD_RE.findall(template)
-    if TEMPLATE_FIELD_RE.sub("", template).count("{") or TEMPLATE_FIELD_RE.sub(
-        "", template
-    ).count("}"):
-        raise ValueError(f"{template!r} has a brace that names no field")
-    for name in names:
-        if not re.fullmatch(FIELD_NAME_PATTERN, name):
-            raise ValueError(f"{template!r} names a field that cannot be one: {name!r}")
-    return names
-
-
-class ApiKeyField(BaseModel):
-    """One value a person pastes, or picks, to connect.
-
-    A `secret` field is the key itself, typed freely and never shown again.
-    Any other field is a choice among `choices` (a site, a region), which
-    templates may put in a URL: never free text.
-    """
-
-    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
-    name: str = Field(pattern=FIELD_NAME_PATTERN)
-    label: str = Field(min_length=1, max_length=64)
-    secret: bool
-    help: str | None = Field(
-        default=None, min_length=1, max_length=200, pattern=r"^[^\n]+$"
-    )
-    choices: list[Annotated[str, Field(pattern=CHOICE_PATTERN)]] | None = Field(
-        default=None, min_length=1, max_length=20
-    )
-
-    @model_validator(mode="after")
-    def _secret_or_choice(self) -> "ApiKeyField":
-        if self.name == TOKEN_PLACEHOLDER:
-            raise ValueError(f"a field may not be named {TOKEN_PLACEHOLDER}")
-        if self.secret == (self.choices is not None):
-            raise ValueError(
-                f"field {self.name} is a secret typed freely, or a choice among "
-                "choices: one of the two"
-            )
-        if self.choices is not None and len(set(self.choices)) != len(self.choices):
-            raise ValueError(f"field {self.name} lists a choice twice")
+        paths = (
+            self.account_id if isinstance(self.account_id, list) else [self.account_id]
+        )
+        for path in [*paths, self.label]:
+            if any(part.isdigit() and part != "0" for part in path.split(".")):
+                raise ValueError(
+                    f"identity path {path} indexes a list, which must hold "
+                    "exactly one entry, so it indexes it with 0"
+                )
         return self
 
 
 class ApiKeyIdentity(BaseModel):
     """The call that checks a pasted key and says whose it is: `method` to
-    `url`, with `headers` (and a JSON `body`, for a POST), each a template of
-    the fields. `account_id` and `label` are dotted paths in its JSON answer;
-    without `account_id` the account is the key itself (its SHA-256), and
-    without `label` the connection is named by the service and its choices."""
+    `url`, with `headers`, each a template of the fields, and for a POST a
+    JSON `body` or a `form`, whose values are templates of the fields too (a
+    client credential exchanged for a token, which the check then drops).
+    The key goes in the headers or the form, never the URL. `account_id` and
+    `label` are dotted paths in its JSON answer; without `account_id` the
+    account is the key itself (its SHA-256), and without `label` the
+    connection is named by the service and its choices."""
 
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
     method: Literal["GET", "POST"]
     url: str = Field(pattern=HTTPS_URL_PATTERN)
     headers: dict[Annotated[str, Field(pattern=HEADER_NAME_PATTERN)], str] = Field(
-        min_length=1
+        default_factory=dict
     )
     body: dict[str, object] | None = None
+    form: (
+        dict[Annotated[str, Field(pattern=r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")], str]
+        | None
+    ) = Field(default=None, min_length=1, max_length=8)
     account_id: str | None = Field(default=None, pattern=JSON_PATH_PATTERN)
     label: str | None = Field(default=None, pattern=JSON_PATH_PATTERN)
 
     @model_validator(mode="after")
     def _body_for_post(self) -> "ApiKeyIdentity":
-        if (self.body is not None) != (self.method == "POST"):
+        if self.body is not None and self.form is not None:
+            raise ValueError("an identity call sends a JSON body or a form, not both")
+        sends = self.body is not None or self.form is not None
+        if sends != (self.method == "POST"):
             raise ValueError("a POST identity call sends a body, and only one does")
+        if not self.headers and self.form is None:
+            raise ValueError("an identity call sends the key in headers or a form")
         return self
+
+    def templates(self) -> list[str]:
+        """The header and form values, which name the fields."""
+        return [*self.headers.values(), *(self.form or {}).values()]
 
 
 class ApiKeySignIn(BaseModel):
     """How a person connects with a key: the fields they paste or pick, the
-    call that checks them, and where they make the key (`help_url`)."""
+    call that checks them, and where they make the key (`help_url`).
+    `revoke` is the sentence a disconnect ends with, on how to end the key at
+    the vendor, where the vendor's way is more than revoking a key."""
 
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
     fields: list[ApiKeyField] = Field(min_length=1, max_length=4)
     identity: ApiKeyIdentity
     help_url: str | None = Field(default=None, pattern=HTTPS_URL_PATTERN)
+    revoke: str | None = Field(
+        default=None, min_length=1, max_length=200, pattern=r"^[^\n]+$"
+    )
 
     @model_validator(mode="after")
     def _fields_used_well(self) -> "ApiKeySignIn":
@@ -306,9 +607,11 @@ class ApiKeySignIn(BaseModel):
         if not any(field.secret for field in self.fields):
             raise ValueError("an api_key sign-in has at least one secret field")
         check_templates(
-            self,
+            fields=self.field_names(),
+            choices=self.choice_names(),
+            patterns=self.pattern_names(),
             urls=[self.identity.url],
-            values=list(self.identity.headers.values()),
+            values=self.identity.templates(),
             where="the identity call",
         )
         return self
@@ -317,25 +620,174 @@ class ApiKeySignIn(BaseModel):
         return {field.name for field in self.fields}
 
     def choice_names(self) -> set[str]:
-        return {field.name for field in self.fields if not field.secret}
+        return {field.name for field in self.fields if field.choices is not None}
+
+    def pattern_names(self) -> set[str]:
+        return {field.name for field in self.fields if field.pattern is not None}
+
+
+def url_placements(url: str) -> dict[str, set[str]]:
+    """Where a URL template puts each field it names: `host` for a whole host
+    label followed only by labels the template fixes (at least a domain and
+    its suffix), `path` for a whole path segment, `other` for anywhere else.
+    Nothing in an authority with user info or a port is `host`: the host may
+    then be another name than the labels suggest."""
+    template_fields(url)
+    rest = url.removeprefix("https://")
+    host = re.split(r"[/?#]", rest, maxsplit=1)[0]
+    tail = rest[len(host) :]
+    path = re.split(r"[?#]", tail, maxsplit=1)[0].removeprefix("/")
+    tail = tail.removeprefix("/")
+    placed: dict[str, set[str]] = {}
+    plain = "@" not in host and ":" not in host
+    labels = host.split(".")
+    for index, label in enumerate(labels):
+        after = labels[index + 1 :]
+        fixed = plain and len(after) >= 2 and not any("{" in part for part in after)
+        for name in TEMPLATE_FIELD_RE.findall(label):
+            whole = label == "{" + name + "}"
+            placed.setdefault(name, set()).add("host" if whole and fixed else "other")
+    for segment in path.split("/"):
+        for name in TEMPLATE_FIELD_RE.findall(segment):
+            whole = segment == "{" + name + "}"
+            placed.setdefault(name, set()).add("path" if whole else "other")
+    for name in TEMPLATE_FIELD_RE.findall(tail[len(path) :]):
+        placed.setdefault(name, set()).add("other")
+    return placed
+
+
+# What a pattern field may hold where a URL puts it, whatever its pattern
+# allows: one DNS label in a host, never an internationalized one (`xn--`),
+# which can spell a look-alike of another name; one unreserved segment in a
+# path.
+HOST_LABEL_RE = re.compile(
+    r"^(?![Xx][Nn]--)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$"
+)
+PATH_SEGMENT_RE = re.compile(r"^(?!\.{1,2}$)[A-Za-z0-9._~-]{1,255}$")
+
+
+def fits_placement(value: str, places: set[str]) -> bool:
+    """Whether `value` stays where `places` (`url_placements`) put it."""
+    return ("host" not in places or bool(HOST_LABEL_RE.fullmatch(value))) and (
+        "path" not in places or bool(PATH_SEGMENT_RE.fullmatch(value))
+    )
 
 
 def check_templates(
-    sign_in: "ApiKeySignIn", *, urls: list[str], values: list[str], where: str
+    *,
+    fields: set[str],
+    choices: set[str],
+    patterns: set[str],
+    urls: list[str],
+    values: list[str],
+    where: str,
 ) -> None:
-    """Templates name only the sign-in's fields, and a URL only its choices."""
-    known = sign_in.field_names()
-    choices = sign_in.choice_names()
+    """Templates name only the entry's `fields`; a URL names only its `choices`,
+    the fields picked from a list, never a secret, and its pattern fields where
+    they cannot change the host."""
     for url in urls:
-        for name in template_fields(url):
-            if name not in choices:
-                raise ValueError(
-                    f"{where}'s URL may name only a choice field, not {name!r}"
+        for name, places in url_placements(url).items():
+            if name in patterns:
+                if "other" in places:
+                    raise ValueError(
+                        f"{where}'s URL may hold field {name!r} only as a whole "
+                        "host label of a fixed domain or a whole path segment"
+                    )
+            elif name not in choices:
+                kinds = (
+                    "a choice field, or a pattern field"
+                    if patterns
+                    else "a choice field"
                 )
+                raise ValueError(f"{where}'s URL may name only {kinds}, not {name!r}")
     for value in values:
         for name in template_fields(value):
-            if name not in known:
+            if name not in fields:
                 raise ValueError(f"{where} names an unknown field {name!r}")
+
+
+class PasteMethod(BaseModel):
+    """A way to connect an OAuth entry's service by pasting a credential the
+    person made at the vendor, in place of signing in (`auth.paste`).
+
+    `name` is how the connection records it was made: `token` or `keys`.
+    `fields` are what the person pastes, each secret and typed freely; what
+    they pick (a site) is the entry's own `auth.oauth.choices`, shared with
+    its sign-in. `headers` are the MCP request headers the credential goes in,
+    templates of the fields and the choices; the entry's identity call is made
+    with them too. GitHub's single method, a personal access token, has no
+    MCP server: its headers are those its check at GitHub's API is made with.
+    `expires`: `vendor` for a credential its vendor ends on the date it was
+    made to end, which Switch neither asks for nor stores;
+    `never` for one that works until someone revokes it at the vendor, which
+    a server offers only where it allows such keys (`ALLOW_NON_EXPIRING_KEYS`).
+
+    `alias`, for a one-field method, is a pattern anchored at the start of the
+    pasted value whose one group, itself starting there, is the part the
+    vendor shows people (a token's public portion): it names the connection
+    where the vendor will not say whose the credential is. `help_url` is where
+    the person reads how to make one; `create_url`, where the vendor offers
+    it, opens the vendor's form for a new one already filled in for Switch;
+    `manage_url` is the vendor's page listing the ones a person has made,
+    where one is deleted. `tip` is one short line shown beside the form, for
+    what the vendor's form gets wrong most often.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+    name: PasteMethodName
+    label: str = Field(min_length=1, max_length=64)
+    fields: list[ApiKeyField] = Field(min_length=1, max_length=4)
+    headers: dict[Annotated[str, Field(pattern=HEADER_NAME_PATTERN)], str] = Field(
+        min_length=1, max_length=8
+    )
+    expires: PasteExpiry
+    alias: str | None = Field(default=None, min_length=3, max_length=200)
+    create_url: str | None = Field(default=None, pattern=HTTPS_URL_PATTERN)
+    manage_url: str | None = Field(default=None, pattern=HTTPS_URL_PATTERN)
+    help_url: str | None = Field(default=None, pattern=HTTPS_URL_PATTERN)
+    tip: str | None = Field(default=None, min_length=1, max_length=160)
+
+    @model_validator(mode="after")
+    def _consistent(self) -> "PasteMethod":
+        names = [field.name for field in self.fields]
+        if len(set(names)) != len(names):
+            raise ValueError(f"paste method {self.name}: two fields share a name")
+        if not all(field.secret for field in self.fields):
+            raise ValueError(
+                f"paste method {self.name}'s fields are what is pasted, each a "
+                "secret; what is picked is the entry's auth.oauth.choices"
+            )
+        if self.alias is not None:
+            if len(self.fields) != 1:
+                raise ValueError(
+                    f"paste method {self.name}'s alias names a one-field credential"
+                )
+            try:
+                pattern = re.compile(self.alias)
+            except re.error as error:
+                raise ValueError(
+                    f"paste method {self.name}'s alias is not a pattern: {error}"
+                ) from None
+            if not self.alias.startswith("^(") or pattern.groups != 1:
+                raise ValueError(
+                    f"paste method {self.name}'s alias starts ^( and has one group: "
+                    "the public part, at the start of the value"
+                )
+        return self
+
+    def field_names(self) -> set[str]:
+        return {field.name for field in self.fields}
+
+    def alias_of(self, values: Mapping[str, str]) -> str | None:
+        """The public part of a pasted one-field credential, where `alias`
+        finds one shorter than the value; None otherwise."""
+        if self.alias is None:
+            return None
+        value = values[self.fields[0].name]
+        match = re.match(self.alias, value)
+        if match is None or match.start(1) != 0 or not match.group(1):
+            return None
+        return match.group(1) if match.end(1) < len(value) else None
 
 
 class ConnectionAuth(BaseModel):
@@ -348,6 +800,11 @@ class ConnectionAuth(BaseModel):
     oauth: OAuthClient | None = None
     identity: ConnectionIdentity | None = None
     api_key: ApiKeySignIn | None = None
+    # Credentials an oauth or github entry takes pasted, in place of a sign-in.
+    paste: list[PasteMethod] = Field(default_factory=list, max_length=2)
+
+    def paste_method(self, name: str) -> PasteMethod | None:
+        return next((method for method in self.paste if method.name == name), None)
 
 
 class TokenPolicy(BaseModel):
@@ -360,7 +817,10 @@ class TokenPolicy(BaseModel):
     out may stay valid at the vendor; one valid for longer is refused. It is
     null for a credential that never expires (a pasted key): Switch could
     neither take such a credential back nor wait for it to lapse, so it is
-    never handed to an agent.
+    never handed to an agent. For an OAuth entry it bounds the sign-in's
+    access token only: a credential pasted in place of the sign-in
+    (`auth.paste`) ends when its vendor ends it, and is handed out for an
+    hour at a time.
 
     `note` is shown to people beside how long agent access lasts, for a
     vendor that limits it further (Sentry's renewed tokens outlive the cap,
@@ -391,14 +851,44 @@ class TokenPolicy(BaseModel):
 
 class McpServer(BaseModel):
     """One vendor MCP server. `headers` are an api_key entry's, templates of
-    its fields; an OAuth entry's server takes the token as a bearer."""
+    its fields; an OAuth entry's server takes the token as a bearer.
+
+    `read_url` is the same server in the vendor's own read-only mode, which a
+    read grant is given in place of `url`: for a vendor whose tools both read
+    and write (a SQL tool), where listing tools by level cannot hold a grant
+    to reading. It differs from `url` only in its query.
+    """
 
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
     name: str = Field(pattern=SLUG_PATTERN)
     url: str = Field(pattern=HTTPS_URL_PATTERN)
+    read_url: str | None = Field(default=None, pattern=HTTPS_URL_PATTERN)
     headers: dict[Annotated[str, Field(pattern=HEADER_NAME_PATTERN)], str] | None = (
         Field(default=None, min_length=1)
     )
+
+    @model_validator(mode="after")
+    def _read_url_is_the_same_server(self) -> "McpServer":
+        if self.read_url is None:
+            return self
+        url, read = urlsplit(self.url), urlsplit(self.read_url)
+        if (read.scheme, read.netloc, read.path) != (url.scheme, url.netloc, url.path):
+            raise ValueError(
+                f"MCP server {self.name}'s read_url is the same server as its url, "
+                "differing only in the query"
+            )
+        if not read.query or read.query == url.query:
+            raise ValueError(
+                f"MCP server {self.name}'s read_url names the read-only mode in "
+                "its query"
+            )
+        return self
+
+    def url_for(self, access: str) -> str:
+        """Where a grant at `access` calls the server."""
+        if access == "read" and self.read_url is not None:
+            return self.read_url
+        return self.url
 
 
 class ConnectionMcp(BaseModel):
@@ -541,6 +1031,10 @@ class LevelAccess(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
     scopes: list[str] | None = None
     permissions: dict[str, AccessLevel] | None = None
+    # The scopes a token answer must name for the sign-in to reach this
+    # level, where the vendor answers a scope in its own words: Snowflake
+    # answers session:role:all with the role it signed in under.
+    granted_scopes: list[str] | None = None
 
     @model_validator(mode="after")
     def _one_kind(self) -> "LevelAccess":
@@ -548,21 +1042,69 @@ class LevelAccess(BaseModel):
             raise ValueError("an access level holds scopes or permissions, not both")
         if self.permissions == {}:
             raise ValueError("an access level needs at least one scope or permission")
+        if self.granted_scopes is not None:
+            if self.scopes is None:
+                raise ValueError("granted_scopes needs scopes")
+            if not self.granted_scopes:
+                raise ValueError("granted_scopes needs at least one scope")
+            if not set(self.granted_scopes) <= set(self.scopes):
+                raise ValueError("granted_scopes must be among the level's scopes")
+        return self
+
+    @property
+    def answered_scopes(self) -> list[str]:
+        """The scopes a token answer must name to reach this level."""
+        if self.granted_scopes is not None:
+            return list(self.granted_scopes)
+        return list(self.scopes or [])
+
+
+# A scope as a token answer lists it: one printable word.
+SCOPE_PATTERN = r"^[\x21-\x7e]{1,256}$"
+
+
+class ConsentMarkers(BaseModel):
+    """How a sign-in's level is read where the scopes asked for cannot tell
+    it: a vendor whose consent page offers levels of its own, and whose
+    token answers with its own list of permissions. The level is `write`
+    where the token's scope holds the `write` marker, `read` where it holds
+    only the `read` one; with neither, the sign-in is refused."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+    read: str = Field(pattern=SCOPE_PATTERN)
+    write: str = Field(pattern=SCOPE_PATTERN)
+
+    @model_validator(mode="after")
+    def _distinct(self) -> "ConsentMarkers":
+        if self.read == self.write:
+            raise ValueError("the read and write consent markers are one scope")
         return self
 
 
 class ConnectionAccess(BaseModel):
+    """What each level reaches, and, where the scopes cannot say which one a
+    sign-in was given, the markers that do (`consent`).
+
+    An entry offers a read level, a write level, or both. A write level alone
+    is for an OAuth vendor whose scopes cannot make a sign-in read-only: every
+    connection to it is then write, and nothing calls it read."""
+
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
-    read: LevelAccess
+    read: LevelAccess | None = None
     write: LevelAccess | None = None
     unscoped: bool = False
+    consent: ConsentMarkers | None = None
 
     @model_validator(mode="after")
     def _scopes_match_consent(self) -> "ConnectionAccess":
-        levels = [self.read, *([self.write] if self.write is not None else [])]
+        levels = [level for level in (self.read, self.write) if level is not None]
+        if not levels:
+            raise ValueError("access names a read level, a write level or both")
         if self.unscoped:
             if self.write is None or any(level.scopes != [] for level in levels):
                 raise ValueError("unscoped access needs empty read and write scopes")
+            if self.consent is not None:
+                raise ValueError("unscoped access is always write: it has no markers")
         elif any(level.scopes == [] for level in levels):
             raise ValueError("an access level needs at least one scope or permission")
         return self
@@ -583,20 +1125,30 @@ class ConnectionTools(BaseModel):
     """The service's tools by level.
 
     `listed`: each level's tools are named, and a write grant gets both lists.
+    A vendor tool on neither list is offered to no grant.
+    `vendor_labels`: the vendor's own MCP tool annotations decide the levels,
+    read off its tool list in each session: a read grant is offered only the
+    tools annotated `readOnlyHint: true`, and a write grant every tool. A tool
+    without the annotation counts as write. Nothing is named here, so a tool
+    the vendor adds needs no change to the entry, except a tool no grant may
+    have whatever its label: `never` names those.
     `pass_through`: the vendor's own tool list is offered as it is, until its
     tools are classified by level.
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
-    mode: Literal["listed", "pass_through"]
+    mode: Literal["listed", "vendor_labels", "pass_through"]
     read: list[str] | None = None
     write: list[str] | None = None
+    never: list[str] | None = None
 
     @model_validator(mode="after")
     def _disjoint(self) -> "ConnectionTools":
-        if self.mode == "pass_through":
+        if self.never is not None and self.mode != "vendor_labels":
+            raise ValueError("only vendor_labels tools name tools never offered")
+        if self.mode in ("pass_through", "vendor_labels"):
             if self.read is not None or self.write is not None:
-                raise ValueError("pass_through tools are not listed by level")
+                raise ValueError(f"{self.mode} tools are not listed by level")
             return self
         if self.read is None or self.write is None:
             raise ValueError("listed tools name a read and a write list")
@@ -606,13 +1158,26 @@ class ConnectionTools(BaseModel):
         return self
 
 
+class ConnectionLinks(BaseModel):
+    """The vendor's own pages a connector's profile points people to."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+    documentation: str = Field(pattern=HTTPS_URL_PATTERN)
+    support: str = Field(pattern=HTTPS_URL_PATTERN)
+    privacy: str = Field(pattern=HTTPS_URL_PATTERN)
+
+
 class ConnectionDefinition(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
     slug: str = Field(pattern=SLUG_PATTERN)
     name: str = Field(min_length=1, max_length=64)
-    category: str = Field(min_length=1, max_length=64)
+    category: Category
     description: str = Field(min_length=1, max_length=200, pattern=r"^[^\n]+$")
     enabled: bool
+    # Who makes the service, and its own pages, as its profile shows them.
+    # Every shipped entry that can be connected names both.
+    publisher: str | None = Field(default=None, min_length=1, max_length=64)
+    links: ConnectionLinks | None = None
     adapter: AdapterName | None = None
     auth: ConnectionAuth
     token: TokenPolicy | None = None
@@ -643,6 +1208,19 @@ class ConnectionDefinition(BaseModel):
                 raise ValueError(f"an enabled entry needs {', '.join(missing)}")
         if self.access is not None and self.access.unscoped and self.adapter != "oauth":
             raise ValueError("only an oauth entry can have unscoped access")
+        if self.access is not None and self.access.consent is not None:
+            if self.adapter != "oauth":
+                raise ValueError("only an oauth entry reads its consent from markers")
+            if self.access.read is None or self.access.write is None:
+                raise ValueError(
+                    "consent markers tell read from write: the entry names both levels"
+                )
+        if (
+            self.access is not None
+            and self.access.read is None
+            and self.adapter != "oauth"
+        ):
+            raise ValueError("only an oauth entry offers a write level alone")
         if self.adapter == "github":
             self._check_github()
         elif self.adapter == "oauth":
@@ -658,6 +1236,20 @@ class ConnectionDefinition(BaseModel):
                 raise ValueError("only an api_key entry's MCP servers name headers")
             if self.cli is not None and self.cli.env is not None:
                 raise ValueError("only an api_key entry's tool takes env templates")
+        if self.adapter not in ("oauth", "github") and self.auth.paste:
+            raise ValueError(
+                "only an oauth or github entry takes a pasted credential in place "
+                "of its sign-in"
+            )
+        if (
+            self.auth.paste
+            and self.auth.identity is not None
+            and self.auth.identity.url is None
+        ):
+            raise ValueError(
+                "a pasted credential is checked with a GET of the identity url: "
+                "an entry with paste methods reads its identity from a url"
+            )
         return self
 
     def _check_access_profiles(self) -> None:
@@ -672,11 +1264,19 @@ class ConnectionDefinition(BaseModel):
         # looks changed, and every grant would ask to reconnect.
         if self.access.unscoped:
             raise ValueError("an unscoped entry has no access profiles")
+        if self.auth.paste:
+            raise ValueError(
+                "an entry with access profiles takes no pasted credential: a "
+                "pasted connection holds no granted scopes, so a profile would "
+                "mark it for reconnecting for good"
+            )
         for name, profile in self.access_profiles.items():
             if profile.access.unscoped:
                 raise ValueError(f"access profile {name} cannot be unscoped")
             # A grant keeps its level when the server changes profile.
-            if (profile.access.write is None) != (self.access.write is None):
+            if (profile.access.read is None) != (self.access.read is None) or (
+                profile.access.write is None
+            ) != (self.access.write is None):
                 raise ValueError(
                     f"access profile {name} must name the levels the entry does"
                 )
@@ -700,15 +1300,27 @@ class ConnectionDefinition(BaseModel):
             )
         if self.enabled and (self.auth.api_key is None or not (self.mcp or self.cli)):
             raise ValueError("an api_key entry needs auth.api_key, and mcp or cli")
+        # A key does not expire. With no lifetime it is never handed to an
+        # agent; with one, it is handed out only where the server allows keys
+        # that never expire (ALLOW_NON_EXPIRING_KEYS), and the session host
+        # asks again within that lifetime.
         if self.token is not None and (
-            self.token.kind != "pass_through" or self.token.max_lifetime is not None
+            self.token.kind != "pass_through"
+            or (
+                self.token.max_lifetime is not None
+                and self.token.max_lifetime > MINTED_MAX_LIFETIME
+            )
         ):
             raise ValueError(
-                "a key does not expire, so it is never handed to an agent: "
-                "token is { kind: pass_through, max_lifetime: null }"
+                "a key is handed out as it is, if at all: token is "
+                "{ kind: pass_through, max_lifetime: null }, or a lifetime of "
+                f"at most {MINTED_MAX_LIFETIME} seconds where a server allows "
+                "keys that never expire"
             )
         if self.access is not None:
             raise ValueError("a key reaches whatever its vendor let it: no access")
+        if self.mcp is not None and any(s.read_url for s in self.mcp.servers):
+            raise ValueError("a key has no read level, so no read_url")
         if self.tools is not None and self.tools.mode != "pass_through":
             raise ValueError("an api_key entry's tools pass through")
         sign_in = self.auth.api_key
@@ -721,7 +1333,9 @@ class ConnectionDefinition(BaseModel):
                         f"MCP server {server.name} names the headers the key goes in"
                     )
                 check_templates(
-                    sign_in,
+                    fields=sign_in.field_names(),
+                    choices=sign_in.choice_names(),
+                    patterns=sign_in.pattern_names(),
                     urls=[server.url],
                     values=list(server.headers.values()),
                     where=f"MCP server {server.name}",
@@ -730,7 +1344,9 @@ class ConnectionDefinition(BaseModel):
             if self.cli.env is None:
                 raise ValueError("an api_key entry's tool names env templates")
             check_templates(
-                sign_in,
+                fields=sign_in.field_names(),
+                choices=sign_in.choice_names(),
+                patterns=sign_in.pattern_names(),
                 urls=[],
                 values=list(self.cli.env.values()),
                 where=f"command-line tool {self.cli.name}",
@@ -747,6 +1363,26 @@ class ConnectionDefinition(BaseModel):
             )
         if self.token is not None and self.token.kind != "minted":
             raise ValueError("the github adapter mints its tokens")
+        self._check_github_paste()
+
+    def _check_github_paste(self) -> None:
+        """GitHub takes one pasted credential, a personal access token, which
+        is checked at GitHub's API with the method's headers. Whether it ends
+        is what GitHub says of each token, so the method says `vendor`."""
+        methods = self.auth.paste
+        if not methods:
+            return
+        if len(methods) != 1 or methods[0].name != "token":
+            raise ValueError("the github adapter takes one pasted method: token")
+        method = methods[0]
+        if len(method.fields) != 1:
+            raise ValueError("github's paste method token is one field")
+        if method.expires != "vendor":
+            raise ValueError(
+                "github's paste method token expires: vendor; GitHub says of each "
+                "token whether it ends"
+            )
+        _check_paste_headers(method, set())
 
     def _check_oauth(self) -> None:
         if self.auth.type != "oauth":
@@ -774,6 +1410,14 @@ class ConnectionDefinition(BaseModel):
             if missing:
                 raise ValueError(f"an oauth entry needs {', '.join(missing)}")
         oauth = self.auth.oauth
+        if (
+            oauth is not None
+            and oauth.revocation_ends_tokens
+            and (self.token is None or self.token.kind != "pass_through")
+        ):
+            raise ValueError(
+                "revocation_ends_tokens is for an entry that passes its token through"
+            )
         # The introspection endpoint is the one the authorization server's
         # metadata advertises, so it is found where the others are.
         if (
@@ -807,13 +1451,187 @@ class ConnectionDefinition(BaseModel):
             raise ValueError("the oauth adapter passes the owner's token through")
         if self.token is not None and self.token.max_lifetime is None:
             raise ValueError("an OAuth access token expires: name its max_lifetime")
-        if self.tools is not None and self.tools.mode != "pass_through":
-            raise ValueError("an oauth entry's tools pass through until classified")
+        if self.tools_by_level:
+            self._check_listed_oauth_tools()
+        if (
+            self.mcp is not None
+            and any(server.read_url for server in self.mcp.servers)
+            and (self.access is None or self.access.write is None)
+        ):
+            raise ValueError(
+                "read_url is what a read grant is given in place of url, for an "
+                "entry that also has a write level"
+            )
         if self.access is not None and any(
             level is not None and level.scopes is None
             for level in (self.access.read, self.access.write)
         ):
             raise ValueError("an oauth entry's levels name OAuth scopes")
+        self._check_oauth_templates()
+        self._check_paste()
+
+    def _check_listed_oauth_tools(self) -> None:
+        """An OAuth entry lists its tools where the session host can hold a
+        grant to them: the vendor's MCP servers, which the host serves to the
+        session and calls itself, for a grant that names its level."""
+        if self.mcp is None:
+            raise ValueError(
+                "only an oauth entry's MCP tools can be listed: its session host "
+                "serves them, and offers a grant only its level's tools"
+            )
+        if self.auth.paste:
+            raise ValueError(
+                "an oauth entry that lists its tools takes no pasted credential: "
+                "a grant on a pasted one is on or off, at the credential's level"
+            )
+        if self.access is None or self.access.read is None or self.access.write is None:
+            raise ValueError(
+                "an oauth entry that lists its tools names a read and a write level"
+            )
+
+    def _check_paste(self) -> None:
+        """A pasted credential is checked at, and goes to, the entry's MCP
+        servers, in headers naming only its own fields and the choices."""
+        methods = self.auth.paste
+        if not methods:
+            return
+        names = [method.name for method in methods]
+        if len(set(names)) != len(names):
+            raise ValueError("two paste methods share a name")
+        if self.mcp is None:
+            raise ValueError(
+                "a pasted credential is checked at and used through the entry's "
+                "MCP servers, and this entry has none"
+            )
+        oauth = self.auth.oauth
+        choices = set() if oauth is None else {field.name for field in oauth.choices}
+        for method in methods:
+            _check_paste_headers(method, choices)
+
+    def _check_oauth_templates(self) -> None:
+        """An OAuth entry's URLs name only its choices, and only as `{name}`."""
+        oauth = self.auth.oauth
+        choices = set() if oauth is None else {field.name for field in oauth.choices}
+        pinned = set() if oauth is None else oauth.pinned_names()
+        urls: list[tuple[str, str | None]] = [
+            *(
+                (f"MCP server {server.name}", url)
+                for server in (self.mcp.servers if self.mcp is not None else [])
+                for url in (server.url, server.read_url)
+            ),
+            (
+                "the identity call",
+                None if self.auth.identity is None else self.auth.identity.url,
+            ),
+        ]
+        if oauth is not None:
+            urls += [
+                ("the authorization endpoint", oauth.authorization_url),
+                ("the token endpoint", oauth.token_url),
+                ("the revocation endpoint", oauth.revocation_url),
+            ]
+        for where, url in urls:
+            if url is not None:
+                check_templates(
+                    fields=choices,
+                    choices=choices - pinned,
+                    patterns=pinned,
+                    urls=[url],
+                    values=[],
+                    where=where,
+                )
+
+    def _oauth_urls(self) -> list[str]:
+        """Every URL an OAuth entry renders with its choices."""
+        oauth = self.auth.oauth
+        identity = self.auth.identity
+        urls = [server.url for server in (self.mcp.servers if self.mcp else [])]
+        if identity is not None and identity.url is not None:
+            urls.append(identity.url)
+        if oauth is not None:
+            urls += [
+                url
+                for url in (
+                    oauth.authorization_url,
+                    oauth.token_url,
+                    oauth.revocation_url,
+                )
+                if url is not None
+            ]
+        return urls
+
+    def tenant_of(self, choices: Mapping[str, str]) -> str | None:
+        """The account an entry's app pins, as people know it: the host of
+        the entry's first URL with a pinned choice in its host
+        (`acme.example.com`), or else the pinned choices; None for an entry
+        whose app pins nothing."""
+        oauth = self.auth.oauth
+        pinned = set() if oauth is None else oauth.pinned_names()
+        if not pinned:
+            return None
+        for url in self._oauth_urls():
+            if any(
+                "host" in places
+                for name, places in url_placements(url).items()
+                if name in pinned
+            ):
+                host = urlsplit(render(url, choices)).hostname
+                assert host is not None
+                return host
+        assert oauth is not None
+        return "/".join(
+            choices[field.name] for field in oauth.choices if field.name in pinned
+        )
+
+    def checked_pins(self, pins: Mapping[str, Any]) -> dict[str, str]:
+        """An app's pinned choices (`settings["choices"]`): exactly the
+        entry's pinned ones, each a string that matches its pattern and stays
+        where the entry's URLs put it. `ChoicesError` says what does not fit,
+        for whoever saves the app."""
+        oauth = self.auth.oauth
+        fields = (
+            {}
+            if oauth is None
+            else {field.name: field for field in oauth.choices if field.pattern}
+        )
+        unknown = sorted(set(pins) - set(fields))
+        if unknown:
+            raise ChoicesError(f"{self.name} has no setting {', '.join(unknown)}.")
+        placements: dict[str, set[str]] = {}
+        for url in self._oauth_urls():
+            for name, places in url_placements(url).items():
+                placements.setdefault(name, set()).update(places)
+        values: dict[str, str] = {}
+        for name, field in fields.items():
+            value = pins.get(name)
+            if value is None:
+                raise ChoicesError(f"Enter the {field.label}.")
+            assert field.pattern is not None
+            if (
+                not isinstance(value, str)
+                or not re.fullmatch(field.pattern, value)
+                or not fits_placement(value, placements.get(name, set()))
+            ):
+                raise ChoicesError(
+                    f"{field.label} is not in the form {self.name} uses."
+                )
+            values[name] = value
+        return values
+
+    def methods(self) -> list[ConnectionMethod]:
+        """The ways a person connects the service: pasted keys for an api_key
+        entry; a sign-in, and each credential the entry takes pasted in its
+        place (`auth.paste`), for any other. A connection made another way,
+        which the entry offered once, must be made again."""
+        if self.adapter == "api_key":
+            return ["keys"]
+        return ["oauth", *(method.name for method in self.auth.paste)]
+
+    @property
+    def tools_by_level(self) -> bool:
+        """Whether the session host offers each grant only its level's MCP
+        tools: by the entry's lists, or by the vendor's own annotations."""
+        return self.tools is not None and self.tools.mode in ("listed", "vendor_labels")
 
     def level_tools(self, access: AccessLevel) -> list[str]:
         """Every tool a grant at `access` may be given. None are named while
@@ -873,6 +1691,34 @@ def _load_skill(slug: str, root: Path) -> dict[str, str]:
         raise CatalogError(f"Connection {slug} is enabled but has no skill/SKILL.md.")
     _check_frontmatter(slug, "SKILL.md", files["SKILL.md"])
     return files
+
+
+def _check_paste_headers(method: PasteMethod, choices: set[str]) -> None:
+    """A paste method's headers name only its own fields and `choices`, and
+    carry every field it asks for."""
+    shared = sorted(method.field_names() & choices)
+    if shared:
+        raise ValueError(
+            f"paste method {method.name} names a field after a choice: "
+            f"{', '.join(shared)}"
+        )
+    check_templates(
+        fields=method.field_names() | choices,
+        choices=choices,
+        patterns=set(),
+        urls=[],
+        values=list(method.headers.values()),
+        where=f"paste method {method.name}'s headers",
+    )
+    named = {
+        name for value in method.headers.values() for name in template_fields(value)
+    }
+    unused = sorted(method.field_names() - named)
+    if unused:
+        raise ValueError(
+            f"paste method {method.name} asks for fields no header "
+            f"carries: {', '.join(unused)}"
+        )
 
 
 def _check_frontmatter(slug: str, relative: str, content: str) -> None:
@@ -937,6 +1783,32 @@ def load_catalog(root: Path) -> dict[str, Connection]:
         raise CatalogError("The connection catalog is empty.")
     _check_server_names(catalog)
     return catalog
+
+
+def apps_in_review(catalog: dict[str, Connection], named: list[str]) -> frozenset[str]:
+    """The services in `named` (`SERVICE_APPS_IN_REVIEW`) that sign in
+    through an app the server registers at its vendor. A name that is not
+    such a service only affects a notice, so it is left out with a warning
+    rather than stopping the server."""
+    kept: set[str] = set()
+    for slug in named:
+        entry = catalog.get(slug)
+        if entry is None:
+            logger.warning(
+                "SERVICE_APPS_IN_REVIEW names %s, which is not in the catalog; ignoring it",
+                slug,
+            )
+            continue
+        oauth = entry.definition.auth.oauth
+        if oauth is None or oauth.registration != "static":
+            logger.warning(
+                "SERVICE_APPS_IN_REVIEW names %s, which does not sign in through "
+                "an app this server registers; ignoring it",
+                slug,
+            )
+            continue
+        kept.add(slug)
+    return frozenset(kept)
 
 
 def with_access_profiles(

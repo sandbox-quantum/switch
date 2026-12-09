@@ -11,8 +11,9 @@ name: E2E scheduled
 #                          the fast lane on two switch-core replicas behind a
 #                          load balancer, then a notification
 #   a release tag          (switch-v*, candidates included) every lane that runs
-#                          on a throwaway stack: fast, provider and agentic, on
-#                          the tagged commit, always reported. A candidate may
+#                          on a throwaway stack: fast, provider, agentic, and
+#                          browser (the gateway's release gate), on the tagged
+#                          commit, always reported. A candidate may
 #                          be cut from a release branch, whose commits no main
 #                          run has seen, and it is the code about to be
 #                          promoted; the deployed environments test what they
@@ -25,7 +26,8 @@ name: E2E scheduled
 # Runs against the deployed environments live with the deployment
 # configuration, not here.
 #
-# The fast lane on a throwaway stack is a PR check in pr-ci.yml.
+# The fast lane on a throwaway stack is a PR check in pr-ci.yml, and so is the
+# browser lane, on PRs that touch the gateway, the server or the harness.
 #
 # Notifications go to the incoming webhook in the repository secret
 # E2E_NOTIFY_WEBHOOK_URL (Slack and Mattermost both accept the payload). Without
@@ -89,6 +91,15 @@ jobs:
       agent_type: claude-code
       replicas: 2
 
+  # The release gate for the gateway: the role matrix.
+  browser:
+    name: Browser lane
+    if: ${{ startsWith(github.ref, 'refs/tags/') }}
+    uses: ./.github/workflows/e2e.yml
+    with:
+      lane: browser
+      agent_type: claude-code
+
   agentic:
     name: Agentic lane
     if: ${{ startsWith(github.ref, 'refs/tags/') }}
@@ -102,7 +113,7 @@ jobs:
 
   notify:
     name: Report
-    needs: [provider, fast, explore, fast-replicas, agentic]
+    needs: [provider, fast, explore, fast-replicas, agentic, browser]
     if: ${{ always() && github.event_name != 'workflow_dispatch' }}
     runs-on: ubuntu-latest
     steps:
@@ -120,6 +131,8 @@ jobs:
           REPLICAS_SUMMARY: ${{ needs.fast-replicas.outputs.summary }}
           AGENTIC_RESULT: ${{ needs.agentic.result }}
           AGENTIC_SUMMARY: ${{ needs.agentic.outputs.summary }}
+          BROWSER_RESULT: ${{ needs.browser.result }}
+          BROWSER_SUMMARY: ${{ needs.browser.outputs.summary }}
         run: |
           tagged=false
           [ "$GITHUB_REF_TYPE" = tag ] && tagged=true
@@ -146,10 +159,11 @@ jobs:
               "$(line 'Fast lane, two replicas (ephemeral)' "$REPLICAS_RESULT" "$REPLICAS_SUMMARY")")"
           fi
           if [ "$tagged" = true ]; then
-            lines="$(printf '%s\n%s\n%s' \
+            lines="$(printf '%s\n%s\n%s\n%s' \
               "$(line 'Fast lane (ephemeral)' "$FAST_RESULT" "$FAST_SUMMARY")" \
               "$lines" \
-              "$(line 'Agentic lane (ephemeral)' "$AGENTIC_RESULT" "$AGENTIC_SUMMARY")")"
+              "$(line 'Agentic lane (ephemeral)' "$AGENTIC_RESULT" "$AGENTIC_SUMMARY")" \
+              "$(line 'Browser lane (ephemeral)' "$BROWSER_RESULT" "$BROWSER_SUMMARY")")"
           fi
           text="$(printf '%s\n%s\n%s' "$title" "$lines" "$RUN_URL")"
           echo "$text"

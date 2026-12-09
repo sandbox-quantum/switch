@@ -131,6 +131,7 @@ class BrokerMachine(RuleBasedStateMachine):
             workspace_services=WorkspaceServiceStore(),
             workspace_gate=False,
             public_url=None,
+            allow_non_expiring_keys=False,
         )
         self.user_ids: dict[str, str] = {}
         self.agent_ids: dict[str, str] = {}
@@ -294,6 +295,8 @@ class BrokerMachine(RuleBasedStateMachine):
                     external_identity=f"{owner}-{account}",
                     secret=secret,
                     oauth_client_id=None,
+                    method="oauth",
+                    choices={},
                 )
 
         self.run(go())

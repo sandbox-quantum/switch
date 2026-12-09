@@ -14,6 +14,7 @@ listing installs sees those chats and no OAuth workspace.
 
 from __future__ import annotations
 
+import secrets
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
@@ -22,6 +23,7 @@ from fastapi import FastAPI
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.db.models import Tenant, TenantMember, User
+from switch_core.db.stores.room_store import RoomStore
 from switch_core.db.stores.user_store import UserStore
 from switch_core.gateway import dependencies as gw_deps
 from switch_core.gateway.auth import create_jwt, get_tenant_is_admin, require_admin
@@ -61,6 +63,7 @@ def _app(session_factory: async_sessionmaker[AsyncSession]) -> FastAPI:
     app.dependency_overrides[gw_deps.get_session_factory] = lambda: session_factory
     app.dependency_overrides[gw_deps.get_user_store] = lambda: UserStore()
     app.dependency_overrides[gw_deps.get_install_service] = lambda: None
+    app.dependency_overrides[gw_deps.get_room_store] = lambda: RoomStore()
     app.dependency_overrides[gw_deps.get_config] = lambda: SimpleNamespace(
         keyring=_KEYRING, gateway_tenant_choice_enabled=False
     )
@@ -93,6 +96,8 @@ async def _list_installs(
         _TENANT,
         session_version=0,
         auth_time=datetime.now(UTC),
+        session_id=secrets.token_urlsafe(16),
+        identity_session=None,
     )
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=_app(session_factory)),

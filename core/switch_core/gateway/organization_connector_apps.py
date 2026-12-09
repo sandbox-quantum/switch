@@ -13,10 +13,8 @@ page shows, beside each of its own apps, whether the server's would serve
 its workspaces meanwhile (`server_app`). There is nothing to import:
 configuration is the server's alone.
 
-Mounted only with both `service_connections` and
-`organization_connector_apps` on. A save or removal takes effect at once in
-every process (`OrganizationApps.changed`), and is recorded in the
-organization's audit log.
+A save or removal takes effect at once in every process
+(`OrganizationApps.changed`), and is recorded in the organization's audit log.
 """
 
 from __future__ import annotations
@@ -38,12 +36,13 @@ from switch_core.connections.app_credentials import (
     load_saved_app,
 )
 from switch_core.connections.broker import ServiceBroker, get_service_broker
+from switch_core.connections.github_manifest import ManifestOrganization
 from switch_core.connections.organization_apps import OrganizationApps
 from switch_core.db.audit import (
     OrganizationAuditAction,
     record_organization_audit_event,
 )
-from switch_core.db.models import User
+from switch_core.db.models import Organization, User
 from switch_core.db.stores.app_secrets import MissingSecretsError
 from switch_core.db.stores.organization_app_credential_store import (
     OrganizationAppCredentialStore,
@@ -52,8 +51,10 @@ from switch_core.db.stores.organization_store import OrganizationStore
 from switch_core.db.stores.user_store import UserStore
 from switch_core.gateway.auth import get_current_user, organization_workspace_ids
 from switch_core.gateway.connector_apps import (
+    ConvertManifest,
     SaveApp,
     SavedApp,
+    StartManifest,
     StoredApp,
     Usage,
     Usages,
@@ -61,9 +62,16 @@ from switch_core.gateway.connector_apps import (
     check_values,
     checked_save,
     checks_body,
+    created_app,
     entry_body,
+    fields_changed,
     get_connector_apps,
+    github_spec,
+    manifest_audit,
+    manifest_body,
+    refuse_replacing,
     refuse_while_blocked,
+    save_created,
     saved_app,
     saved_app_redirects,
     usages_in,
@@ -130,6 +138,8 @@ class _OrganizationApp:
     values: AppValues | None
     load_error: str | None
     unreadable: bool
+    # The write level's permissions its GitHub App is short of.
+    lacks_write: tuple[str, ...]
 
     @property
     def current(self) -> str | None:
@@ -148,18 +158,23 @@ async def _read(
 ) -> _OrganizationApp:
     row = await store.get(session, organization_id, spec.service)
     if row is None:
-        return _OrganizationApp(None, None, None, False)
+        return _OrganizationApp(None, None, None, False, ())
     values: AppValues | None = None
     load_error: str | None = None
     unreadable = False
+    lacks_write: tuple[str, ...] = ()
     try:
-        values = load_saved_app(
+        loaded = load_saved_app(
             spec,
+            definition=apps.definition(spec.service),
             client_id=row.client_id,
             settings=row.settings,
             secrets=lambda: store.secrets(row),
             public_url=apps.public_url,
-        ).values
+        )
+        values = loaded.values
+        if loaded.github_app is not None:
+            lacks_write = loaded.github_app.lacks_write
     except UnreadableAppError as error:
         load_error, unreadable = str(error), True
     except AppLoadError as error:
@@ -169,6 +184,7 @@ async def _read(
         values=values,
         load_error=load_error,
         unreadable=unreadable,
+        lacks_write=lacks_write,
     )
 
 
@@ -194,6 +210,7 @@ def _entry(
             load_error=read.load_error,
             redirects=saved_app_redirects(apps, spec),
             usage=usage,
+            lacks_write=read.lacks_write,
         ),
         # Whether the server's app serves the organization's workspaces while
         # it saves none of its own.
@@ -274,6 +291,35 @@ async def save_organization_connector_app(
     organization_id = await _admin_of(session, user_store, organization_store, user)
     spec = app_spec(apps, service)
     refuse_while_blocked(spec, apps.public_url)
+    return await _save(
+        spec,
+        body,
+        session,
+        session_factory,
+        apps,
+        broker,
+        organization_apps,
+        store,
+        user,
+        organization_id,
+        {},
+    )
+
+
+async def _save(
+    spec: AppSpec,
+    body: SaveApp,
+    session: AsyncSession,
+    session_factory: Any,
+    apps: ConnectorApps,
+    broker: ServiceBroker,
+    organization_apps: OrganizationApps,
+    store: OrganizationAppCredentialStore,
+    user: User,
+    organization_id: str,
+    audit: dict[str, str],
+) -> dict[str, Any] | JSONResponse:
+    service = spec.service
     row = await store.get(session, organization_id, service)
     checked = await checked_save(
         apps,
@@ -299,7 +345,7 @@ async def save_organization_connector_app(
         )
     except MissingSecretsError as error:
         raise HTTPException(422, str(error)) from None
-    details = checked.details(service, body.client_id)
+    details = {**checked.details(service, body.client_id), **audit}
     await record_organization_audit_event(
         session,
         organization_id=organization_id,
@@ -333,9 +379,10 @@ async def save_organization_connector_app(
     }
 
 
-@router.post("/{service}/check")
-async def check_organization_connector_app(
+@router.post("/{service}/manifest")
+async def start_organization_connector_app_manifest(
     service: str,
+    body: StartManifest,
     session: Annotated[AsyncSession, Depends(get_session)],
     apps: Annotated[ConnectorApps, Depends(get_connector_apps)],
     store: Annotated[
@@ -345,7 +392,85 @@ async def check_organization_connector_app(
     organization_store: Annotated[OrganizationStore, Depends(get_organization_store)],
     user: Annotated[User, Depends(get_current_user)],
 ) -> dict[str, Any]:
-    """Ask the vendor about the organization's app; nothing is stored."""
+    organization_id = await _admin_of(session, user_store, organization_store, user)
+    spec = github_spec(apps, service)
+    refuse_while_blocked(spec, apps.public_url)
+    refuse_replacing(
+        await store.get(session, organization_id, service) is not None, False
+    )
+    organization = await session.get(Organization, organization_id)
+    if organization is None:
+        raise HTTPException(404, "Your organization no longer exists.")
+    return manifest_body(
+        apps,
+        saved_app_redirects(apps, spec),
+        body,
+        ManifestOrganization(organization.id, organization.name),
+    )
+
+
+@router.post("/{service}/manifest/conversion", response_model=None)
+async def convert_organization_connector_app_manifest(
+    service: str,
+    body: ConvertManifest,
+    session: Annotated[AsyncSession, Depends(get_session)],
+    session_factory: Annotated[Any, Depends(get_session_factory)],
+    apps: Annotated[ConnectorApps, Depends(get_connector_apps)],
+    broker: Annotated[ServiceBroker, Depends(get_service_broker)],
+    organization_apps: Annotated[OrganizationApps, Depends(get_organization_apps)],
+    store: Annotated[
+        OrganizationAppCredentialStore, Depends(get_organization_app_store)
+    ],
+    user_store: Annotated[UserStore, Depends(get_user_store)],
+    organization_store: Annotated[OrganizationStore, Depends(get_organization_store)],
+    user: Annotated[User, Depends(get_current_user)],
+) -> dict[str, Any] | JSONResponse:
+    organization_id = await _admin_of(session, user_store, organization_store, user)
+    spec = github_spec(apps, service)
+    refuse_while_blocked(spec, apps.public_url)
+    refuse_replacing(
+        await store.get(session, organization_id, service) is not None, body.replace
+    )
+    app = await created_app(apps, body.code)
+    return await save_created(
+        app,
+        _save(
+            spec,
+            SaveApp(
+                client_id=app.client_id,
+                client_secret=app.client_secret,
+                private_key=app.pem,
+                replace=body.replace,
+            ),
+            session,
+            session_factory,
+            apps,
+            broker,
+            organization_apps,
+            store,
+            user,
+            organization_id,
+            manifest_audit(app),
+        ),
+    )
+
+
+@router.post("/{service}/check")
+async def check_organization_connector_app(
+    service: str,
+    session: Annotated[AsyncSession, Depends(get_session)],
+    apps: Annotated[ConnectorApps, Depends(get_connector_apps)],
+    organization_apps: Annotated[OrganizationApps, Depends(get_organization_apps)],
+    store: Annotated[
+        OrganizationAppCredentialStore, Depends(get_organization_app_store)
+    ],
+    user_store: Annotated[UserStore, Depends(get_user_store)],
+    organization_store: Annotated[OrganizationStore, Depends(get_organization_store)],
+    user: Annotated[User, Depends(get_current_user)],
+) -> dict[str, Any]:
+    """Ask the vendor about the organization's app. What it says of an app
+    that passes the check is stored again where it changed, audited as a
+    save, and in use at once, as the server's check does."""
     organization_id = await _admin_of(session, user_store, organization_store, user)
     spec = app_spec(apps, service)
     refuse_while_blocked(spec, apps.public_url)
@@ -357,9 +482,43 @@ async def check_organization_connector_app(
         raise HTTPException(
             409, read.load_error or f"{spec.name}'s app cannot be read."
         )
-    result = await check_values(
-        apps, spec, read.values, saved_app_redirects(apps, spec)
-    )
+    values = read.values
+    result = await check_values(apps, spec, values, saved_app_redirects(apps, spec))
+    if result.ok and result.settings and result.settings != values.settings:
+        recorded = await store.record_settings(
+            session,
+            organization_id=organization_id,
+            service=service,
+            client_id=values.client_id,
+            settings=result.settings,
+            updated_by=user.id,
+        )
+        changed = fields_changed(values, values.client_id, result.settings, {})
+        if recorded is not None:
+            await record_organization_audit_event(
+                session,
+                organization_id=organization_id,
+                actor_user_id=user.id,
+                action=OrganizationAuditAction.CONNECTOR_APP_SAVED,
+                target_type="service",
+                target_id=service,
+                details={
+                    "service": service,
+                    "fields_changed": changed,
+                    "client_id": values.client_id,
+                },
+            )
+        await session.commit()
+        if recorded is not None:
+            organization_apps.changed(organization_id, service)
+            logger.warning(
+                "Checking an organization's %s app stored what the vendor now "
+                "says of it: organization=%s user=%s fields=%s",
+                spec.name,
+                organization_id,
+                user.id,
+                changed,
+            )
     return {"ok": result.ok, "checks": checks_body(result)}
 
 
@@ -376,7 +535,7 @@ async def organization_connector_app_impact(
     user_store: Annotated[UserStore, Depends(get_user_store)],
     organization_store: Annotated[OrganizationStore, Depends(get_organization_store)],
     user: Annotated[User, Depends(get_current_user)],
-) -> dict[str, int]:
+) -> dict[str, Any]:
     """Who in the organization would have to reconnect if `client_id`
     became the app its workspaces use."""
     organization_id = await _admin_of(session, user_store, organization_store, user)
@@ -389,8 +548,7 @@ async def organization_connector_app_impact(
         current = None if server is None else server.client_id
     await session.commit()
     usage = (await _usages(session_factory, user, organization_id)).of(service)
-    people, workspaces = usage.not_through(client_id, current)
-    return {"connected_members": people, "workspaces": workspaces}
+    return usage.not_through(client_id, current).body()
 
 
 @router.delete("/{service}")
@@ -406,7 +564,7 @@ async def remove_organization_connector_app(
     user_store: Annotated[UserStore, Depends(get_user_store)],
     organization_store: Annotated[OrganizationStore, Depends(get_organization_store)],
     user: Annotated[User, Depends(get_current_user)],
-) -> dict[str, int]:
+) -> dict[str, Any]:
     """Remove the organization's app. Its workspaces go back to the server's
     app, where the server has one; the connections made through the
     organization's are kept, and must reconnect before they are used."""
@@ -432,9 +590,9 @@ async def remove_organization_connector_app(
         organization_id,
         user.id,
     )
-    people, workspaces = (
+    return (
         (await _usages(session_factory, user, organization_id))
         .of(service)
         .through(removed.client_id)
+        .body()
     )
-    return {"connected_members": people, "workspaces": workspaces}

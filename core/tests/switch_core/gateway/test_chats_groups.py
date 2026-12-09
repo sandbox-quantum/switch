@@ -27,6 +27,7 @@ from switch_core.gateway import chats as chats_module
 from switch_core.gateway import rooms as rooms_module
 from switch_core.gateway.schemas import RoomUpdateRequest
 from switch_core.room_changes import RoomChanges, people_concerned
+from switch_core.transport.observer import IgnoreParticipantMessages
 from switch_core.user_changes import ROOM
 from tests.switch_core.gateway.conftest import (
     _chat_service,
@@ -146,13 +147,13 @@ async def test_a_second_agent_that_fails_to_commit_leaves_the_chat_direct(
     helper = await chats.agent("helper", owner=chats.alice)
     other = await chats.agent("other", owner=chats.alice)
     room_id = await chats.new_chat(chats.alice, helper, "c1")
-    convert = chats.service._group_if_several_agents
+    convert = chats.service.group_if_several_agents
 
     async def convert_then_fail(session: AsyncSession, room: Room) -> None:
         await convert(session, room)
         raise RuntimeError("lost before commit")
 
-    monkeypatch.setattr(chats.service, "_group_if_several_agents", convert_then_fail)
+    monkeypatch.setattr(chats.service, "group_if_several_agents", convert_then_fail)
     with pytest.raises(RuntimeError, match="lost before commit"):
         await _add_agent(chats, chats.alice.id, room_id, other)
     assert await _agent_ids(chats, room_id) == {helper.id}
@@ -162,7 +163,7 @@ async def test_a_second_agent_that_fails_to_commit_leaves_the_chat_direct(
 async def test_concurrent_agent_adds_make_one_group(
     chats: _Harness, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    convert = chats.service._group_if_several_agents
+    convert = chats.service.group_if_several_agents
     both_written = asyncio.Barrier(2)
 
     async def after_both_agents_are_written(session: AsyncSession, room: Room) -> None:
@@ -170,7 +171,7 @@ async def test_concurrent_agent_adds_make_one_group(
         await convert(session, room)
 
     monkeypatch.setattr(
-        chats.service, "_group_if_several_agents", after_both_agents_are_written
+        chats.service, "group_if_several_agents", after_both_agents_are_written
     )
     helper = await chats.agent("helper", owner=chats.alice)
     ann = await chats.agent("ann", owner=chats.alice)
@@ -218,7 +219,7 @@ async def test_a_person_who_fails_to_commit_leaves_the_chat_direct(
     with pytest.raises(RuntimeError, match="lost before commit"):
         await chats.invite(chats.alice, room_id, chats.bob)
     assert await _channel_type(chats, room_id) == "direct"
-    assert await _reads(chats, chats.bob, room_id) == 403
+    assert await _reads(chats, chats.bob, room_id) == 404
     async with chats.factory() as session:
         bob = await chats.service.member_client(session, chats.bob.id)
         assert bob is not None
@@ -644,8 +645,8 @@ async def test_agent_candidates_are_the_agents_the_caller_may_add(
     assert set(in_room.json()["agentIds"]) == {spare.id, scoped.id}
 
     outsider = await _candidates(chats, chats.bob, room_id)
-    assert outsider.status_code == 403
-    assert _code(outsider) == "NOT_A_MANAGER"
+    assert outsider.status_code == 404
+    assert _code(outsider) == "ROOM_NOT_FOUND"
 
 
 # ── Mentions ─────────────────────────────────────────────────────────────────
@@ -765,7 +766,7 @@ async def test_a_thread_is_read_only_by_members_and_only_in_its_room(
         f"/chats/{room_id}/threads/{root['messageId']}/messages",
         headers=chats.as_user(chats.bob),
     )
-    assert outsider.status_code == 403
+    assert outsider.status_code == 404
 
 
 async def test_history_stays_readable_once_the_agents_are_gone(
@@ -823,7 +824,7 @@ async def test_unread_counts_others_messages_past_the_read_position(
     assert ahead.status_code == 422
     assert _code(ahead) == "SEQ_OUT_OF_RANGE"
     outsider = await _read(chats, chats.admin, room_id, first["seq"])
-    assert outsider.status_code == 403
+    assert outsider.status_code == 404
 
 
 async def test_reading_re_sends_the_readers_summary(chats: _Harness) -> None:
@@ -901,7 +902,7 @@ async def test_an_ordinary_member_leaves_without_managing(chats: _Harness) -> No
         f"/chats/{room_id}/members/{chats.bob.id}", headers=chats.as_user(chats.bob)
     )
     assert left.status_code == 204
-    assert await _reads(chats, chats.bob, room_id) == 403
+    assert await _reads(chats, chats.bob, room_id) == 404
 
 
 # ── Creating across processes ────────────────────────────────────────────────
@@ -914,6 +915,8 @@ def _second_process(chats: _Harness) -> ChatService:
         listener=_FakeListener(),
         activity=_FakeActivityListener(),
         connections=AgentConnectionRegistry(),
+        message_observer=IgnoreParticipantMessages(),
+        telemetry=None,
     )
     return service
 
@@ -936,6 +939,7 @@ async def test_one_create_on_two_processes_makes_one_room(
             greeting=None,
             bridge_id=None,
             resume_only=False,
+            announce_room_id=None,
         )
 
     first, second = await asyncio.gather(create(chats.service), create(other))
@@ -1052,49 +1056,6 @@ async def test_a_change_to_one_chat_re_summarises_only_that_chat(
         await events.stream.aclose()  # type: ignore[attr-defined]
     # The add answers with one summary; each of the two streams sends one.
     assert summaries == [room_ids[0]] * 3
-
-
-async def test_group_only_requests_are_refused_while_group_chats_is_off(
-    chats: _Harness,
-) -> None:
-    agent = await chats.agent("helper", owner=chats.alice)
-    other = await chats.agent("other", owner=chats.alice)
-    room_id = await chats.new_chat(chats.alice, agent, "c1")
-    chats.service.group_chats_enabled = False
-
-    refusals = [
-        await chats.client.post(
-            "/chats",
-            json={
-                "agentId": agent.id,
-                "memberUserIds": [chats.bob.id],
-                "requestId": "g1",
-            },
-            headers=chats.as_user(chats.alice),
-        ),
-        await chats.client.post(
-            "/chats",
-            json={"agentIds": [], "requestId": "g2"},
-            headers=chats.as_user(chats.alice),
-        ),
-        await _add_agent(chats, chats.alice.id, room_id, other),
-        await chats.client.delete(
-            f"/chats/{room_id}/agents/{agent.id}", headers=chats.as_user(chats.alice)
-        ),
-        await chats.send(
-            chats.alice, room_id, "s1", "@alice", mentionUserIds=[chats.alice.id]
-        ),
-        await _candidates(chats, chats.alice, room_id),
-    ]
-    assert [(r.status_code, _code(r)) for r in refusals] == [
-        (409, "GROUP_CHATS_OFF")
-    ] * len(refusals)
-    # What was there before group chats still works.
-    assert (await chats.send(chats.alice, room_id, "s2", "hi")).status_code == 200
-    assert (await chats.invite(chats.alice, room_id, chats.bob)).status_code == 200
-
-    chats.service.group_chats_enabled = True
-    assert (await _add_agent(chats, chats.alice.id, room_id, other)).status_code == 200
 
 
 def _utf16(text: str) -> bytes:
@@ -1214,6 +1175,7 @@ async def test_one_request_id_with_two_payloads_on_two_processes_is_one_request(
                 greeting=None,
                 bridge_id=None,
                 resume_only=False,
+                announce_room_id=None,
             )
         except ChatError as refused:
             return refused
@@ -1240,7 +1202,8 @@ class _Published:
     def __init__(self) -> None:
         self.notices: list[tuple[str, str, str]] = []
 
-    def publish(self, tenant_id: str, user_id: str, kind: str, id: str) -> None:
+    def publish(self, tenant_id: str, user_id: str, kind: str, id: str | None) -> None:
+        assert id is not None
         self.notices.append((user_id, kind, id))
 
 
@@ -1249,7 +1212,7 @@ async def test_people_are_told_when_a_room_of_theirs_changes(chats: _Harness) ->
     changes = RoomChanges(
         session_factory=chats.factory, publisher=published, window_seconds=0.0
     )
-    chats.room_service.on_room_changed(changes.room_changed)
+    chats.room_service.on_room_changed(changes.room_changed, changes.rooms_changed)
     chats.service._provisioning.on_membership_changed(changes.room_changed)  # type: ignore[attr-defined]
 
     async def told() -> set[str]:
@@ -1376,7 +1339,10 @@ async def test_renaming_an_agent_in_many_rooms_reads_them_in_one_query(
     monkeypatch.setattr(room_changes_module, "people_concerned", counted)
 
     await chats.service.agent_changed(TENANT, agent.id)
-    assert len(changes._tasks) == 1
+    # With no window the read can finish while `agent_changed` is still
+    # waking chat streams, and a finished task leaves `_tasks`: one task or
+    # none left here, and one read either way.
+    assert len(changes._tasks) <= 1
     await asyncio.gather(*changes._tasks)
     assert reads == [sorted(rooms)]
     expected = {
@@ -1395,7 +1361,9 @@ async def test_only_a_manager_renames_a_group_and_everyone_sees_it(
         return room.name
 
     monkeypatch.setattr(rooms_module, "_build_room_detail", detail)
-    chats.room_service.on_room_changed(chats.service.room_changed)
+    chats.room_service.on_room_changed(
+        chats.service.room_changed, chats.service.rooms_changed
+    )
     created = await chats.client.post(
         "/chats",
         json={"agentIds": [], "memberUserIds": [chats.bob.id], "requestId": "c1"},

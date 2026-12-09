@@ -11,6 +11,8 @@ from urllib.parse import urlencode, urlsplit
 
 import httpx
 
+from switch_core.loopback import https_or_loopback
+
 
 class GitHubError(Exception):
     pass
@@ -41,9 +43,14 @@ def _repository(repo: object) -> dict:
     ):
         raise GitHubError("GitHub returned an invalid repository.")
     permissions = repo.get("permissions", {})
+    owner = repo.get("owner")
+    owner_id = owner.get("id") if isinstance(owner, dict) else None
     return {
         "id": repo["id"],
         "name": repo["full_name"],
+        # The account it belongs to, to match an organization whose single
+        # sign-on hides its installation (`GitHubReach.sso_hidden`).
+        "owner_id": owner_id if type(owner_id) is int else None,
         "permissions": {
             key: isinstance(permissions, dict) and permissions.get(key) is True
             for key in ("push", "maintain", "admin")
@@ -86,6 +93,87 @@ def sso_hidden_organizations(header: str | None) -> list[int]:
 
 
 @dataclass(frozen=True)
+class TokenOwner:
+    """The account a personal access token acts as, and whether GitHub says
+    it ends: `expires` where GitHub names its expiration date
+    (`GitHub-Authentication-Token-Expiration`), which it does for every
+    token made with one."""
+
+    user_id: int
+    login: str
+    expires: bool
+
+
+async def token_owner(headers: dict[str, str]) -> TokenOwner:
+    """`GET /user` with a personal access token in `headers`."""
+    try:
+        async with httpx.AsyncClient(timeout=20, follow_redirects=False) as client:
+            response = await client.get(
+                "https://api.github.com/user",
+                headers={
+                    **headers,
+                    "Accept": "application/json",
+                    "X-GitHub-Api-Version": "2022-11-28",
+                },
+            )
+    except httpx.HTTPError:
+        raise GitHubUnavailableError(
+            "Could not reach GitHub to check the token. Please try again."
+        ) from None
+    if response.status_code == 401:
+        raise GitHubAuthorizationError(
+            "GitHub refused the token, which may be wrong, revoked or expired."
+        )
+    if rate_limited(response) or response.status_code >= 500:
+        raise GitHubUnavailableError(
+            "GitHub is unavailable or reached its rate limit. Please try again."
+        )
+    if response.status_code != 200:
+        raise GitHubError(
+            f"GitHub would not say whose the token is (HTTP {response.status_code})."
+        )
+    try:
+        user = response.json()
+    except ValueError:
+        raise GitHubError("GitHub's answer for the token is not JSON.") from None
+    if (
+        not isinstance(user, dict)
+        or type(user.get("id")) is not int
+        or not isinstance(user.get("login"), str)
+        or not user["login"]
+    ):
+        raise GitHubError("GitHub did not name the token's account.")
+    expiration = response.headers.get("GitHub-Authentication-Token-Expiration")
+    return TokenOwner(
+        user["id"], user["login"], bool(expiration and expiration.strip())
+    )
+
+
+@dataclass(frozen=True)
+class GitHubInstallationReach:
+    """One installation of the App a person reaches, and those of the
+    repositories asked about that they reach through it."""
+
+    id: int
+    account: str
+    account_id: int | None
+    # Installed on every repository of the account, not on selected ones.
+    all_repositories: bool
+    suspended: bool
+    html_url: str | None
+    repositories: list[dict]
+
+
+@dataclass(frozen=True)
+class GitHubLocated:
+    """Where a person reaches some repositories through the App
+    (`GitHubConnections.locate`)."""
+
+    installations: list[GitHubInstallationReach]
+    sso_hidden: list[int]
+
+
+@dataclass(frozen=True)
 class GitHubReach:
     """The App's installations a person reaches, and the organizations whose
     single sign-on hid installations from their sign-in (`sso_hidden`), which
@@ -104,19 +192,34 @@ class GitHubConnections:
         self.slug = slug
         self.origin = origin.rstrip("/")
         url = urlsplit(self.origin)
+        # Only the scheme, host and port: an origin can carry a password.
+        shown = f"{url.scheme}://{url.netloc.rpartition('@')[2]}"
+        if not https_or_loopback(self.origin):
+            raise ValueError(
+                f"The GitHub App's origin {shown!r} is neither https nor "
+                "loopback http (localhost, 127.0.0.1 or ::1): GitHub sends people "
+                "back to Switch only there."
+            )
         if (
-            url.scheme != "https"
-            or not url.hostname
+            not url.hostname
             or url.username
             or url.password
             or url.path
             or url.query
             or url.fragment
-            or not re.fullmatch(r"[a-z0-9-]+", self.slug)
-            or not self.client_id
-            or not self.client_secret
         ):
-            raise ValueError("GitHub connection configuration is invalid")
+            raise ValueError(
+                f"The GitHub App's origin at {shown!r} is not a bare origin: "
+                "a scheme and host, and a port if it needs one, with nothing "
+                "before the host or after."
+            )
+        if not re.fullmatch(r"[a-z0-9-]+", self.slug):
+            raise ValueError(
+                f"The GitHub App's slug {self.slug!r} is not its name as its URL "
+                "has it: lowercase letters, digits and hyphens."
+            )
+        if not self.client_id or not self.client_secret:
+            raise ValueError("The GitHub App needs a client id and a client secret.")
         self.callback = self.origin + "/gateway/provider-connections/github/callback"
         self.install_url = f"https://github.com/apps/{self.slug}/installations/new"
 
@@ -373,6 +476,53 @@ class GitHubConnections:
                 f"The GitHub App's installation on {login or 'this account'} is "
                 "suspended. Unsuspend it in GitHub's settings to use it."
             )
+        return await self._find(token, installation_id, wanted)
+
+    async def locate(self, token: str, wanted: set[int]) -> GitHubLocated:
+        """Where the person reaches each of `wanted` through the App: every
+        installation they see (suspended ones too, marked, and not paged),
+        with those of `wanted` it reaches. A repository is in at most one
+        installation of an App, so paging stops once every one is found."""
+        installations, sso_hidden = await self._installations(token)
+        missing = set(wanted)
+        result: list[GitHubInstallationReach] = []
+        for installation in installations:
+            if not isinstance(installation, dict):
+                raise GitHubError("GitHub returned an invalid installation.")
+            account = installation.get("account")
+            installation_id = installation.get("id")
+            if (
+                type(installation_id) is not int
+                or installation_id <= 0
+                or not isinstance(account, dict)
+                or not isinstance(account.get("login"), str)
+            ):
+                raise GitHubError("GitHub returned an invalid installation.")
+            suspended = bool(installation.get("suspended_at"))
+            found = (
+                []
+                if suspended or not missing
+                else await self._find(token, installation_id, missing) or []
+            )
+            missing -= {repo["id"] for repo in found}
+            account_id = account.get("id")
+            html_url = installation.get("html_url")
+            result.append(
+                GitHubInstallationReach(
+                    id=installation_id,
+                    account=account["login"],
+                    account_id=account_id if type(account_id) is int else None,
+                    all_repositories=installation.get("repository_selection") == "all",
+                    suspended=suspended,
+                    html_url=html_url if isinstance(html_url, str) else None,
+                    repositories=found,
+                )
+            )
+        return GitHubLocated(installations=result, sso_hidden=sso_hidden)
+
+    async def _find(
+        self, token: str, installation_id: int, wanted: set[int]
+    ) -> list[dict] | None:
         missing = set(wanted)
         found: list[dict] = []
         for page in range(1, INSTALLATION_PAGES + 1):

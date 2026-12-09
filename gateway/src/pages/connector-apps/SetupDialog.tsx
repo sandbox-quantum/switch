@@ -1,14 +1,14 @@
-import ContentCopyOutlined from "@mui/icons-material/ContentCopyOutlined";
+import { Copy, ExternalLink } from "lucide-react";
 import {
   Alert,
   Box,
   Button,
   Checkbox,
   CircularProgress,
-  Dialog,
   DialogActions,
   DialogContent,
   DialogTitle,
+  Drawer,
   FormControlLabel,
   IconButton,
   Link,
@@ -19,7 +19,7 @@ import {
   Tooltip,
   Typography,
 } from "@mui/material";
-import { useEffect, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import {
   type ConnectorApp,
   type ConnectorAppField,
@@ -31,18 +31,27 @@ import {
 } from "../../data/api";
 import {
   type Audience,
+  asksForOrgAddress,
   asksWhoConnects,
   confirmBeforeCheck,
+  fitsChoice,
   peopleIn,
   type SecretField,
   secretFields,
+  type SetupField,
   setupInstructions,
+  offersOneClick,
   switchWarning,
-  vendorName,
+  createStepTitle,
+  installFirst,
 } from "./connectorApps";
+import { GitHubOneClick } from "./GitHubManifest";
+import { StageBar, StepCard, StepCards } from "./StepCards";
 import { useConnectorAppScope } from "./scope";
 
 export type SetupMode = "set_up" | "switch" | "enter_again";
+
+const STAGES = ["Create the app", "Paste its values", "Check and save"];
 
 function errorText(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
@@ -50,9 +59,14 @@ function errorText(err: unknown): string {
 
 function Copyable({ value }: { value: string }) {
   return (
-    <Stack direction="row" alignItems="center" spacing={0.5}>
+    <Stack
+      direction="row"
+      alignItems="center"
+      spacing={0.5}
+      sx={{ px: 1.25, py: 0.5, bgcolor: "action.hover", borderRadius: 1.5 }}
+    >
       <Typography
-        variant="body1"
+        variant="body2"
         sx={{ fontFamily: "monospace", wordBreak: "break-all", flexGrow: 1 }}
       >
         {value}
@@ -63,10 +77,54 @@ function Copyable({ value }: { value: string }) {
           aria-label={`Copy ${value}`}
           onClick={() => void navigator.clipboard?.writeText(value)}
         >
-          <ContentCopyOutlined fontSize="small" />
+          <Copy size={18} />
         </IconButton>
       </Tooltip>
     </Stack>
+  );
+}
+
+/** Fields to fill in at the vendor, one row each: its label, then what goes in it. */
+function SetupFields({ fields }: { fields: SetupField[] }) {
+  return (
+    <Box
+      component="dl"
+      sx={{ m: 0, mt: 1, border: 1, borderColor: "divider", borderRadius: 1.5, overflow: "hidden" }}
+    >
+      {fields.map((field) => (
+        <Box
+          key={field.label}
+          sx={{
+            display: "grid",
+            rowGap: 0.5,
+            px: 1.5,
+            py: 1,
+            "& + &": { borderTop: 1, borderColor: "divider" },
+          }}
+        >
+          <Typography component="dt" variant="body2" color="text.secondary">
+            {field.label}
+          </Typography>
+          <Box component="dd" sx={{ m: 0, minWidth: 0 }}>
+            {field.copy ? (
+              field.values.map((value) => <Copyable key={value} value={value} />)
+            ) : field.values.length === 1 ? (
+              <Typography variant="body2" sx={{ fontWeight: 600 }}>
+                {field.values[0]}
+              </Typography>
+            ) : (
+              <Box component="ul" sx={{ pl: 2, m: 0 }}>
+                {field.values.map((value) => (
+                  <Typography component="li" key={value} variant="body2" sx={{ fontWeight: 600 }}>
+                    {value}
+                  </Typography>
+                ))}
+              </Box>
+            )}
+          </Box>
+        </Box>
+      ))}
+    </Box>
   );
 }
 
@@ -128,6 +186,31 @@ export function SecretInputs({
   );
 }
 
+/** The same width and white background as an app's own side panel, so both read as one. */
+export const SIDE_PANEL_PAPER = {
+  width: { xs: "100%", sm: 480 },
+  backgroundColor: "var(--sw-card)",
+} as const;
+
+/** The setup's side panel, beside the list it was opened from. */
+function Surface({
+  open,
+  onClose,
+  children,
+}: {
+  open: boolean;
+  onClose: (() => void) | undefined;
+  children: ReactNode;
+}) {
+  return (
+    <Drawer anchor="right" open={open} onClose={onClose} slotProps={{ paper: { sx: SIDE_PANEL_PAPER } }}>
+      <Box role="region" aria-label="App setup" sx={{ display: "flex", flexDirection: "column", minHeight: "100%" }}>
+        {children}
+      </Box>
+    </Drawer>
+  );
+}
+
 /**
  * Setting up an app, entering it again, or switching to a different one:
  * create it at the vendor, paste its values, and check and save in one
@@ -140,6 +223,7 @@ export default function SetupDialog({
   open,
   onClose,
   onSaved,
+  notice,
 }: {
   app: ConnectorApp;
   publicUrl: string | null;
@@ -147,40 +231,57 @@ export default function SetupDialog({
   open: boolean;
   onClose: () => void;
   onSaved: (saved: SavedConnectorApp) => void;
+  /** What just happened to the app, above the steps. */
+  notice: ReactNode;
 }) {
   const scope = useConnectorAppScope();
   const first = mode === "switch" ? 0 : 1;
   const [step, setStep] = useState(first);
   const [audience, setAudience] = useState<Audience>("internal");
+  const [orgAddress, setOrgAddress] = useState("");
   const [clientId, setClientId] = useState(mode === "enter_again" ? (app.saved_client_id ?? "") : "");
   const [secrets, setSecrets] = useState<Record<string, string>>({});
+  const [choices, setChoices] = useState<Record<string, string>>(app.choices ?? {});
   const [error, setError] = useState<string | null>(null);
   const [field, setField] = useState<ConnectorAppField | null>(null);
   const [busy, setBusy] = useState(false);
   const [impact, setImpact] = useState<ConnectorAppImpact | null>(null);
   const [confirmed, setConfirmed] = useState(false);
+  const [byHand, setByHand] = useState(false);
 
   useEffect(() => {
     if (!open) return;
     setStep(first);
+    setByHand(false);
     setConfirmed(false);
     setClientId(mode === "enter_again" ? (app.saved_client_id ?? "") : "");
     setSecrets({});
+    setChoices(app.choices ?? {});
     setError(null);
     setField(null);
     setImpact(null);
-  }, [open, first, mode, app.saved_client_id]);
+  }, [open, first, mode, app.saved_client_id, app.choices]);
 
   const fields = secretFields(app);
+  const choiceFields = app.choice_fields ?? [];
   const confirmation = confirmBeforeCheck(app);
   const complete =
     clientId.trim() !== "" &&
     fields.every((f) => (secrets[f.name] ?? "") !== "") &&
+    choiceFields.every((f) => fitsChoice(f, (choices[f.name] ?? "").trim())) &&
     (confirmation === null || confirmed);
   const replacing = app.saved_client_id !== null && clientId.trim() !== app.saved_client_id;
   // An organization taking its own app over from the server's moves everyone
   // connected through that, as switching does.
-  const movesPeople = mode === "switch" || (mode === "set_up" && app.server_app === true);
+  // Another pinned account or server ends every connection made for the saved one.
+  const pinsChanged = choiceFields.some((f) => {
+    const saved = app.choices?.[f.name] ?? "";
+    return saved !== "" && saved !== (choices[f.name] ?? "").trim();
+  });
+  const movesPeople =
+    mode === "switch" || (mode === "set_up" && app.server_app === true) || pinsChanged;
+  // On the last stage once nothing is left to check but saving.
+  const saving = impact !== null || (busy && !movesPeople);
 
   const save = async () => {
     setBusy(true);
@@ -188,14 +289,21 @@ export default function SetupDialog({
     setField(null);
     try {
       if (movesPeople && impact === null) {
-        setImpact(await fetchConnectorAppImpact(scope, app.slug, clientId.trim()));
+        setImpact(await fetchConnectorAppImpact(scope, app.slug, clientId.trim(), pinsChanged));
         setBusy(false);
         return;
       }
       const saved = await saveConnectorApp(scope, app.slug, {
         client_id: clientId.trim(),
         ...secrets,
-        replace: mode === "switch",
+        replace: mode === "switch" || pinsChanged,
+        ...(choiceFields.length > 0
+          ? {
+              choices: Object.fromEntries(
+                choiceFields.map((f) => [f.name, (choices[f.name] ?? "").trim()]),
+              ),
+            }
+          : {}),
       });
       onSaved(saved);
     } catch (err) {
@@ -214,11 +322,33 @@ export default function SetupDialog({
         ? `Enter ${app.name}'s app again`
         : `Set up ${app.kind === "github_app" ? "GitHub" : app.name}`;
 
+  if (offersOneClick(app, mode) && publicUrl !== null && !byHand)
+    return (
+      <Surface open={open} onClose={onClose}>
+        <DialogTitle>{title}</DialogTitle>
+        {notice && <Box sx={{ px: 3 }}>{notice}</Box>}
+        <GitHubOneClick
+          service={app.slug}
+          scope={scope}
+          publicUrl={publicUrl}
+          takesOver={app.server_app === true}
+          onByHand={() => setByHand(true)}
+          onCancel={onClose}
+        />
+      </Surface>
+    );
+
   return (
-    <Dialog open={open} onClose={busy ? undefined : onClose} fullWidth maxWidth="sm">
+    <Surface open={open} onClose={busy ? undefined : onClose}>
       <DialogTitle>{title}</DialogTitle>
+      {step > 0 && (
+        <Box sx={{ px: 3, pb: 2, borderBottom: "1px solid var(--sw-border)" }}>
+          <StageBar stages={STAGES} current={saving ? 3 : step} />
+        </Box>
+      )}
       <DialogContent>
         <Stack spacing={2} sx={{ pt: 1 }}>
+          {notice}
           {step === 0 && (
             <Alert severity="warning">
               {switchWarning(app, app).map((line) => (
@@ -231,13 +361,13 @@ export default function SetupDialog({
 
           {step === 1 && (
             <>
-              <Typography variant="subtitle1">
-                Step 1 of 3 · Create the app at {vendorName(app)}
+              <Typography variant="subtitle1" sx={{ fontWeight: 600 }}>
+                Step 1 of 3 · {createStepTitle(app)}
               </Typography>
               {asksWhoConnects(app) && (
                 <Box>
                   <Typography variant="body1" fontWeight={600}>
-                    Who will connect?
+                    Who can connect?
                   </Typography>
                   <RadioGroup
                     value={audience}
@@ -246,7 +376,7 @@ export default function SetupDialog({
                     <FormControlLabel
                       value="internal"
                       control={<Radio size="small" />}
-                      label="Only people in your Google organization (recommended)"
+                      label="Your Google organization (recommended)"
                     />
                     <FormControlLabel
                       value="external"
@@ -256,22 +386,45 @@ export default function SetupDialog({
                   </RadioGroup>
                 </Box>
               )}
-              <Box component="ol" sx={{ pl: 2.5, m: 0 }}>
-                {setupInstructions(app, audience, publicUrl).map((instruction) => (
-                  <Box component="li" key={instruction.text} sx={{ mb: 1.5 }}>
-                    <Typography variant="body1">
+              {asksForOrgAddress(app) && (
+                <TextField
+                  label="Your Salesforce address (optional)"
+                  placeholder="acme.my.salesforce.com"
+                  helperText="Paste any address from your Salesforce tab and the steps below link straight to its Setup pages."
+                  value={orgAddress}
+                  autoComplete="off"
+                  onChange={(event) => setOrgAddress(event.target.value)}
+                />
+              )}
+              <StepCards>
+                {setupInstructions(app, audience, publicUrl, orgAddress).map((instruction, index) => (
+                  <StepCard
+                    key={instruction.text}
+                    number={index + 1}
+                    title={instruction.title ?? null}
+                    state="todo"
+                    tag={null}
+                  >
+                    <Typography
+                      variant="body2"
+                      color={instruction.title ? "text.secondary" : "text.primary"}
+                    >
                       {instruction.text}
-                      {instruction.link && (
-                        <>
-                          {" "}
-                          <Link href={instruction.link.href} target="_blank" rel="noreferrer">
-                            {instruction.link.label}
-                          </Link>
-                        </>
-                      )}
                     </Typography>
+                    {instruction.link && (
+                      <Link
+                        href={instruction.link.href}
+                        target="_blank"
+                        rel="noreferrer"
+                        variant="body2"
+                        sx={{ display: "inline-flex", alignItems: "center", gap: 0.5, alignSelf: "flex-start" }}
+                      >
+                        {instruction.link.label}
+                        <ExternalLink size="0.9em" aria-hidden="true" />
+                      </Link>
+                    )}
                     {instruction.items.length > 0 && (
-                      <Box component="ul" sx={{ pl: 2.5, my: 0.5 }}>
+                      <Box component="ul" sx={{ pl: 2.5, my: 0 }}>
                         {instruction.items.map((item) => (
                           <Typography
                             component="li"
@@ -287,15 +440,40 @@ export default function SetupDialog({
                     {instruction.copy.map((value) => (
                       <Copyable key={value} value={value} />
                     ))}
-                  </Box>
+                    {instruction.fields.length > 0 && <SetupFields fields={instruction.fields} />}
+                    {instruction.after && (
+                      <Typography variant="body2" color="text.secondary">
+                        {instruction.after}
+                      </Typography>
+                    )}
+                  </StepCard>
                 ))}
-              </Box>
+              </StepCards>
             </>
           )}
 
           {step === 2 && (
             <>
-              <Typography variant="subtitle1">Step 2 of 3 · Paste its values</Typography>
+              <Typography variant="subtitle1" sx={{ fontWeight: 600 }}>
+                {saving ? "Step 3 of 3 · Check and save" : "Step 2 of 3 · Paste its values"}
+              </Typography>
+              {choiceFields.map((choice) => {
+                const value = choices[choice.name] ?? "";
+                const wrong = value.trim() !== "" && !fitsChoice(choice, value.trim());
+                return (
+                  <TextField
+                    key={choice.name}
+                    label={choice.label}
+                    value={value}
+                    autoComplete="off"
+                    error={wrong || field === "choices"}
+                    helperText={wrong ? `${choice.label} is not in the form ${app.name} uses.` : choice.help}
+                    onChange={(event) => {
+                      setChoices((current) => ({ ...current, [choice.name]: event.target.value }));
+                    }}
+                  />
+                );
+              })}
               <TextField
                 label="Client ID"
                 value={clientId}
@@ -347,17 +525,18 @@ export default function SetupDialog({
                 </Alert>
               )}
               {impact && (
-                <Alert severity="warning">
+                <Alert severity={impact.connected_members === 0 ? "info" : "warning"}>
                   {impact.connected_members === 0
                     ? "Nobody is connected through the current app."
                     : `${peopleIn(impact)} will need to reconnect.`}
+                  {app.kind === "github_app" && installFirst(impact) && ` ${installFirst(impact)}`}
                 </Alert>
               )}
             </>
           )}
         </Stack>
       </DialogContent>
-      <DialogActions>
+      <DialogActions sx={{ borderTop: "1px solid var(--sw-border)" }}>
         <Button onClick={onClose} disabled={busy}>
           Cancel
         </Button>
@@ -390,6 +569,6 @@ export default function SetupDialog({
           </Button>
         )}
       </DialogActions>
-    </Dialog>
+    </Surface>
   );
 }

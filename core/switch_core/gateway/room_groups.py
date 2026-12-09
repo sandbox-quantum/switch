@@ -6,7 +6,6 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from switch_core.authz import Principal, require
 from switch_core.db.models import RoomGroup, User
 from switch_core.db.stores.room_group_store import (
     RoomGroupNameTaken,
@@ -14,6 +13,8 @@ from switch_core.db.stores.room_group_store import (
 )
 from switch_core.db.stores.room_store import RoomStore
 from switch_core.gateway.auth import (
+    caller_principal,
+    decide_room_action,
     get_current_user,
     get_tenant_is_admin,
     require_group_filing_or_403,
@@ -32,7 +33,7 @@ from switch_core.gateway.schemas import (
     RoomGroupUpdateRequest,
 )
 from switch_core.telemetry import emit_safely
-from switch_core.telemetry.ages import UNKNOWN_AGE, age_days
+from switch_core.telemetry.ages import age_days
 
 router = APIRouter()
 
@@ -52,7 +53,7 @@ async def _readable_room_counts(
 ) -> Counter[str]:
     """Rooms directly in each group, counting only rooms `user` may read."""
     rooms = await room_store.list_readable(
-        session, user.id, is_admin=is_admin, include_archived=True
+        session, caller_principal(user, is_admin), include_archived=True
     )
     return Counter(r.group_id for r in rooms if r.group_id is not None)
 
@@ -159,33 +160,31 @@ async def assign_rooms_to_group(
     is_admin: Annotated[bool, Depends(get_tenant_is_admin)],
 ) -> RoomGroupAssignResponse:
     """Bulk-assign rooms into a group. Requires a workspace admin (see
-    `require_group_filing`) and write access to each room; unknown room ids
-    are skipped."""
+    `require_group_filing`), who files only the rooms they may read: filing
+    someone's room takes access to it. A room they may not read is skipped,
+    as an unknown id is, so the answer does not say that a private room
+    exists; `assigned` counts what was filed."""
     # Before the lookup: whether a group exists is not for someone who may
     # not file into it.
     require_group_filing_or_403(is_admin)
     if await room_group_store.get(session, group_id) is None:
         raise HTTPException(status_code=404, detail="Room group not found")
 
-    principal = Principal(user.id, is_admin)
-    forbidden: list[str] = []
+    principal = caller_principal(user, is_admin)
     allowed: list[str] = []
-    for room_id in req.room_ids:
-        room = await room_store.get(session, room_id)
-        if room is None:
-            continue  # skip unknown ids rather than failing the whole batch
-        try:
-            require(principal, "write", room)
-        except PermissionError:
-            forbidden.append(room_id)
+    rooms = await room_store.get_many(session, req.room_ids)
+    for room_id in dict.fromkeys(req.room_ids):
+        room = rooms.get(room_id)
+        # An unknown id and a room they may not read are skipped alike, rather
+        # than failing the whole batch.
+        if (
+            room is None
+            or not (
+                await decide_room_action(session, room_store, room, principal, "read")
+            ).allowed
+        ):
             continue
         allowed.append(room_id)
-
-    if forbidden:
-        raise HTTPException(
-            status_code=403,
-            detail=f"No write access to rooms: {', '.join(forbidden)}",
-        )
 
     assigned = await room_store.set_group_bulk(
         session, allowed, group_id, acting_is_admin=is_admin
@@ -208,11 +207,11 @@ async def delete_room_group(
     # group and dismantling a working one.
     group = await room_group_store.get(session, group_id)
     room_count = (await room_group_store.get_room_counts(session)).get(group_id, 0)
-    # `UNKNOWN_AGE`, not `0.0`: a group that could not be read has no age, and
-    # zero is one a real group can have. Unreachable today — the delete below
-    # 404s on a missing group before the event is built — but the sentinel is
-    # what makes that stay true if the order ever changes.
-    age = age_days(group.created_at) if group else UNKNOWN_AGE
+    # None, not `0.0`: a group that could not be read has no age, and zero is
+    # one a real group can have. Unreachable today — the delete below 404s on
+    # a missing group before the event is built — but leaving it out is what
+    # keeps that true if the order ever changes.
+    age = age_days(group.created_at) if group else None
 
     try:
         removed = await room_group_store.delete(session, group_id)

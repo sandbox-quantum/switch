@@ -54,8 +54,8 @@ async def test_a_control_refuses_non_members_and_senders_the_agent_refuses(
     room_id = await chats.new_chat(chats.alice, private, "c1")
 
     outsider = await _control(chats, chats.bob, room_id, private, "k1")
-    assert outsider.status_code == 403
-    assert _code(outsider) == "NOT_A_MEMBER"
+    assert outsider.status_code == 404
+    assert _code(outsider) == "ROOM_NOT_FOUND"
 
     assert (await chats.invite(chats.alice, room_id, chats.bob)).status_code == 200
     refused = await _control(chats, chats.bob, room_id, private, "k1")
@@ -142,18 +142,19 @@ async def test_a_posted_control_is_shown_in_the_chat(chats: _Harness) -> None:
 
 
 @pytest.mark.parametrize(
-    ("command", "args", "body"),
+    ("command", "args", "body", "kind"),
     [
-        ("interrupt", "", "Stop requested for everyone by alice"),
-        ("retry", "message-1", "Retry requested for everyone by alice"),
-        ("reset", "", "Context reset requested for everyone by alice"),
-        ("compact", "", "Compaction requested for everyone by alice"),
-        ("interrupt", "please @helper", "!interrupt please @helper"),
-        ("unknown", "", "!unknown"),
+        ("interrupt", "", "Stop requested for everyone by alice", "system"),
+        ("retry", "message-1", "Retry requested for everyone by alice", "system"),
+        ("reset", "", "Context reset requested for everyone by alice", "system"),
+        ("compact", "", "Compaction requested for everyone by alice", "system"),
+        # Not one Switch words for itself: shown as the person typed it, as theirs.
+        ("interrupt", "please @helper", "!interrupt please @helper", "human"),
+        ("unknown", "", "!unknown", "human"),
     ],
 )
 async def test_a_control_with_no_target_is_shown_as_asked_of_everyone(
-    chats: _Harness, command: str, args: str, body: str
+    chats: _Harness, command: str, args: str, body: str, kind: str
 ) -> None:
     agent = await chats.agent("helper", owner=chats.alice)
     room_id = await chats.new_chat(chats.alice, agent, "c1")
@@ -172,7 +173,7 @@ async def test_a_control_with_no_target_is_shown_as_asked_of_everyone(
     )
     [shown] = [m for m in page.json()["messages"] if m["messageId"] == command_id]
     assert shown["body"] == body
-    assert shown["sender"]["kind"] == "system"
+    assert shown["sender"]["kind"] == kind
 
 
 async def test_stop_refuses_unless_the_agents_current_turn_is_in_this_chat(
@@ -345,7 +346,7 @@ async def test_a_member_is_offered_the_visible_commands_and_no_hidden_one(
     outsider = await chats.client.get(
         f"/chats/{room_id}/commands", headers=chats.as_user(chats.bob)
     )
-    assert outsider.status_code == 403
+    assert outsider.status_code == 404
 
     listed = await chats.client.get(
         f"/chats/{room_id}/commands", headers=chats.as_user(chats.alice)
@@ -353,6 +354,7 @@ async def test_a_member_is_offered_the_visible_commands_and_no_hidden_one(
     assert listed.status_code == 200, listed.text
     commands = {each["name"]: each for each in listed.json()["commands"]}
     assert "retry" not in commands
+    assert "auto-route" in commands
     assert commands["reset"]["usage"] == "!reset <target>"
     assert commands["help"]["usage"] == "!help"
     assert all(each["description"] for each in commands.values())

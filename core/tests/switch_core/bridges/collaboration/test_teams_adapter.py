@@ -19,6 +19,8 @@ from switch_core.bridges.collaboration.teams.cards import (
     agent_message_card,
 )
 
+from .agent_senders import every_sender_an_agent
+
 
 def _config() -> TeamsConnectionConfig:
     return TeamsConnectionConfig(
@@ -33,6 +35,7 @@ def _config() -> TeamsConnectionConfig:
 
 def _adapter() -> TeamsAdapter:
     adapter = TeamsAdapter(config=_config())
+    every_sender_an_agent(adapter)
     adapter.set_third_party_avatars(True)
     return adapter
 
@@ -543,6 +546,97 @@ def test_inbound_channel_command_after_bot_mention_routes_to_on_command() -> Non
     assert messages == []
 
 
+def _channel_activity(text: str, mentioned: str) -> dict[str, Any]:
+    return {
+        "type": "message",
+        "id": "302",
+        "serviceUrl": "https://smba.example/amer/",
+        "text": text,
+        "from": {"aadObjectId": "aad-1", "name": "Alice"},
+        "recipient": {"id": "28:app-123"},
+        "entities": [{"type": "mention", "mentioned": {"id": mentioned}}],
+        "conversation": {
+            "id": "19:abc@thread.tacv2;messageid=302",
+            "conversationType": "channel",
+        },
+        "channelData": {"channel": {"id": "19:abc@thread.tacv2"}},
+    }
+
+
+def test_a_bare_command_straight_after_the_bot_mention_is_a_command() -> None:
+    # What the link instructions tell people to send: mention the app, then
+    # the command with no "!".
+    adapter = _adapter()
+    adapter._channel_type["19:abc@thread.tacv2"] = "channel_public"
+    commands = _capture_commands(adapter)
+    messages = _capture_messages(adapter)
+
+    _run(
+        adapter._dispatch_activity(
+            _channel_activity("<at>Switch</at> link-account ABCD-EFGH", "28:app-123")
+        )
+    )
+
+    assert [(c.command, c.args) for c in commands] == [("link-account", "ABCD-EFGH")]
+    assert messages == []
+
+
+def test_ordinary_words_after_the_bot_mention_stay_a_message() -> None:
+    adapter = _adapter()
+    adapter._channel_type["19:abc@thread.tacv2"] = "channel_public"
+    commands = _capture_commands(adapter)
+    messages = _capture_messages(adapter)
+
+    _run(
+        adapter._dispatch_activity(
+            _channel_activity("<at>Switch</at> can you summarise this", "28:app-123")
+        )
+    )
+
+    assert commands == []
+    assert [m.content for m in messages] == ["@Switch can you summarise this"]
+
+
+def test_a_command_word_is_not_a_command_unless_the_message_opens_with_the_bot() -> (
+    None
+):
+    # Mentioning the bot later in the sentence addresses it, but "help" at the
+    # start is still somebody talking.
+    adapter = _adapter()
+    adapter._channel_type["19:abc@thread.tacv2"] = "channel_public"
+    commands = _capture_commands(adapter)
+    messages = _capture_messages(adapter)
+
+    _run(
+        adapter._dispatch_activity(
+            _channel_activity("help is on the way, <at>Switch</at>", "28:app-123")
+        )
+    )
+
+    assert commands == []
+    assert len(messages) == 1
+
+
+def test_a_bare_command_after_the_bot_mention_counts_on_the_graph_path() -> None:
+    adapter = _adapter()
+    commands = _capture_commands(adapter)
+
+    chat_message = {
+        "id": "701",
+        "messageType": "message",
+        "from": {"user": {"id": "user-1", "displayName": "Dave"}},
+        "channelIdentity": {"channelId": "19:abc@thread.tacv2"},
+        "body": {
+            "contentType": "html",
+            "content": '<p><at id="0">Switch</at> link-account ABCD-EFGH</p>',
+        },
+        "mentions": [{"id": 0, "mentioned": {"application": {"id": "app-123"}}}],
+    }
+    _run(adapter._deliver_graph_message(chat_message))
+
+    assert [(c.command, c.args) for c in commands] == [("link-account", "ABCD-EFGH")]
+
+
 def test_graph_channel_command_after_bot_mention_routes_to_on_command() -> None:
     # Same rule on the Graph capture path: strip the bot's leading <at> mention
     # (here wrapped in a <p>) before detecting the "!" command.
@@ -600,6 +694,7 @@ def test_conversation_update_bot_added_fires_app_joined() -> None:
         "type": "conversationUpdate",
         "serviceUrl": "https://smba.example/amer/",
         "recipient": {"id": "28:app-123"},
+        "from": {"id": "29:alice", "aadObjectId": "aad-alice"},
         "membersAdded": [{"id": "28:app-123"}],
         "conversation": {
             "id": "19:abc@thread.tacv2",
@@ -615,6 +710,8 @@ def test_conversation_update_bot_added_fires_app_joined() -> None:
     assert len(joins) == 1
     assert joins[0].channel_id == "19:abc@thread.tacv2"
     assert joins[0].channel_name == "Engineering"
+    # Who added the bot, by their Entra object id as Teams people are known.
+    assert joins[0].added_by_external_user_id == "aad-alice"
 
 
 def test_conversation_update_user_added_fires_user_joined() -> None:
@@ -762,6 +859,7 @@ def test_configured_service_url_seeds_outbound_after_restart() -> None:
     config = _config()
     config.service_url = "https://smba.example/amer/"
     adapter = TeamsAdapter(config=config)
+    every_sender_an_agent(adapter)
     fake = _FakeConnector()
     adapter._connector = fake  # type: ignore[assignment]
 
@@ -892,7 +990,9 @@ def test_typing_false_is_noop() -> None:
 
 
 def _rendering(label: str, icon_url: str) -> AgentRendering:
-    return AgentRendering(field_label=label, body_label=label, icon_url=icon_url)
+    return AgentRendering(
+        field_label=label, body_label=label, icon_url=icon_url, is_agent=True
+    )
 
 
 def test_agent_card_carries_name_and_body() -> None:
@@ -919,9 +1019,10 @@ async def test_message_activity_carries_notification_summary_and_fallback() -> N
     # link/search previews.
     adapter = _adapter()
     activity = await adapter._message_activity("worker", "hello world", [])
-    assert activity["summary"] == "worker: hello world"
+    assert activity["summary"] == "worker (AI agent): hello world"
     assert (
-        activity["attachments"][0]["content"]["fallbackText"] == "worker: hello world"
+        activity["attachments"][0]["content"]["fallbackText"]
+        == "worker (AI agent): hello world"
     )
 
 
@@ -986,6 +1087,7 @@ def test_a_bring_your_own_bridge_starts_its_own_listener_and_client(
             update={"listen_host": "127.0.0.1", "listen_port": 0}
         )
     )
+    every_sender_an_agent(adapter)
 
     open_listener = adapter._open_listener
     ready_when_listening: list[bool] = []

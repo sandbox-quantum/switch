@@ -1,4 +1,4 @@
-import ContentCopy from "@mui/icons-material/ContentCopy";
+import { Copy } from "lucide-react";
 import {
   Alert,
   Button,
@@ -39,7 +39,7 @@ export default function RegisterAgentDialog({
   onClose,
   onRegistered,
 }: Props) {
-  const { data: knownTypes } = useKnownAgentTypes();
+  const { data: knownTypes, error: typesError } = useKnownAgentTypes();
 
   const [selectedKey, setSelectedKey] = useState("");
   const selectedKind: SelectedKind =
@@ -152,7 +152,7 @@ export default function RegisterAgentDialog({
   const copyAdornment = (value: string, label: string) => (
     <InputAdornment position="end">
       <IconButton onClick={() => handleCopy(value, label)} size="small" aria-label={`Copy ${label}`}>
-        <ContentCopy fontSize="small" />
+        <Copy size={18} />
       </IconButton>
     </InputAdornment>
   );
@@ -219,6 +219,11 @@ export default function RegisterAgentDialog({
           ) : (
             <>
               {error && <Alert severity="error">{error}</Alert>}
+              {typesError && (
+                <Alert severity="error">
+                  Couldn't load the known agent types, so only an external agent can be added: {typesError}
+                </Alert>
+              )}
               <TextField
                 select
                 label="Type"

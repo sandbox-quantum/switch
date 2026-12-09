@@ -16,10 +16,13 @@ account that belongs to nothing else. `switch-purge-organization`
   purge back until it is revoked or expires, as it holds back deleting a
   workspace.
 - **Cloud machines.** Each machine of an account the purge deletes is set to
-  be deleted, and the purge waits until the hosted controller has terminated
-  it: deleting its rows first would leave the instance running with nothing
-  to tear it down. A machine whose owner keeps their account is not torn
-  down; it only loses the organization's workspaces.
+  be deleted with its disk's retention ended (`retain_until` now, with
+  `expedite_deletion` so the controller takes the date even for a machine it
+  already holds as deleted with a later one), and the purge waits until the hosted controller reports it deleted, which it does
+  only once the instance is terminated and the data volume is gone: deleting
+  its rows first would leave both with nothing to tear them down. A machine
+  whose owner keeps their account is not torn down; it only loses the
+  organization's workspaces.
 
 A purge that has to wait says what for and deletes nothing; running it again
 carries on from where things are.
@@ -44,12 +47,18 @@ row left in another workspace from one it was in. Anyone else keeps their
 account and loses only what was here. The server's administrator account is
 always kept.
 
+**Outside.** The plan names, and the start record keeps for a resumed
+run, the WorkOS users of the people involved and every room id of every
+workspace. `purge_organization.py` splits a run into `prepare` and `delete`
+so that, in between, `purge_elsewhere.py` can have Switch Trust delete
+those rooms' sessions with the organization's own settings, which go with
+its rows; a Trust deletion that fails stops the run before anything is
+deleted. It takes the organization out of WorkOS once this is done.
+
 **What stays.** The workspaces' audit history, for two years
 (`retention/audit_history.py`), and the server's own audit log, which records
 the purge. The organization's audit log stays too, as a workspace's does;
-nothing purges it later. Nothing at WorkOS is touched: the WorkOS
-environment can be shared with other products, so the purge reports the
-WorkOS organization and users to remove there, for whoever owns it.
+nothing purges it later.
 """
 
 from __future__ import annotations
@@ -63,6 +72,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 from sqlalchemy import delete, distinct, func, or_, select
 
 from switch_core.accounts.deletion import (
+    AccountDeletionRefused,
     delete_account_rows,
     is_server_administrator,
     workspaces_naming,
@@ -92,6 +102,7 @@ from switch_core.db.models import (
     OidcIdentity,
     Organization,
     OrganizationMember,
+    Room,
     ServerAuditEvent,
     ServiceConnection,
     Tenant,
@@ -103,7 +114,14 @@ from switch_core.db.rls_ddl import (
     organization_scoped_tables,
 )
 from switch_core.db.session_scope import organization_session, tenant_session
-from switch_core.db.stores.hosted_machine_store import CloudMachineStore, bump_revision
+from switch_core.db.stores.hosted_machine_store import (
+    CloudMachineStore,
+    RevokeController,
+    box_deleted,
+    bump_revision,
+    revoke_box_controllers,
+    workspaces_on,
+)
 from switch_core.db.stores.messaging_install_store import (
     INSTALL_ACTIVE,
     INSTALL_DISCONNECTED,
@@ -116,6 +134,8 @@ from switch_core.db.tenant_lookup import (
     tenants_of_user,
 )
 from switch_core.tenant_context import tenant_scope
+from switch_core.visibility.box_removal import removal_state
+from switch_core.visibility.hosted_migration import moving_refusals
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -185,6 +205,18 @@ class PurgePlan:
     # Live cloud machines of accounts that stay, serving the organization:
     # they lose its workspaces and keep running.
     detached_machines: list[str]
+    # Cloud machines of accounts the purge deletes that the hosted controller
+    # has already deleted, instance and disk.
+    removed_machines: list[str]
+    # The WorkOS user id of each person in the plan who signs in through the
+    # server's sign-in, with their account id: what to take out of WorkOS
+    # (`purge_elsewhere.py`). Earlier runs' records add those whose accounts
+    # are gone.
+    workos_users: dict[str, str]
+    # Every room id of every workspace, the session ids Switch Trust holds
+    # checked messages under. Earlier runs' records add those of workspaces
+    # already deleted.
+    trust_sessions: list[str]
     # Why the purge can't go ahead; empty when it can.
     refusals: list[str]
 
@@ -200,6 +232,10 @@ class PurgeOutcome:
     waiting: list[str] = field(default_factory=list)
     # What was withdrawn only in part, to follow up by hand.
     warnings: list[str] = field(default_factory=list)
+    # Service sign-ins removed and revoked at their vendors.
+    revoked_sign_ins: int = 0
+    # Messaging installs ended at their platforms, as "platform id".
+    ended_installs: list[str] = field(default_factory=list)
     deleted_accounts: list[Account] = field(default_factory=list)
     failed_accounts: list[tuple[Account, str]] = field(default_factory=list)
 
@@ -216,41 +252,19 @@ class OrganizationPurge:
     # import it.
     controller_removed: Callable[[str], None]
     admin_email: str
+    # The issuer of the server's own sign-in (`GATEWAY_OIDC_ISSUER_URL`),
+    # whose subjects are WorkOS user ids where that sign-in is WorkOS. None
+    # for a server without one.
+    sign_in_issuer: str | None
+    # Revokes a box's controller as its machine is torn down
+    # (its disk is kept, and holds the credential). Agent management's,
+    # handed over by the wiring; None where it doesn't run, when the purge's
+    # deletion of the workspace's rows removes the credential anyway.
+    revoke_box_controller: RevokeController | None = None
 
     async def find(self, reference: str) -> str:
-        """The id of the organization `reference` names, by id, slug or
-        WorkOS organization id; for one an earlier run already deleted, from
-        that run's record."""
-        for organization_id in await all_organization_ids(self.session_factory):
-            async with organization_session(
-                self.session_factory, organization_id
-            ) as session:
-                organization = await session.get(Organization, organization_id)
-            if organization is not None and reference in (
-                organization.id,
-                organization.slug,
-                organization.workos_organization_id,
-            ):
-                return organization.id
-        async with self.session_factory() as session:
-            started = await session.scalar(
-                select(ServerAuditEvent.target_id)
-                .where(
-                    ServerAuditEvent.action
-                    == ServerAuditAction.ORGANIZATION_PURGE_STARTED,
-                    or_(
-                        ServerAuditEvent.target_id == reference,
-                        ServerAuditEvent.details["slug"].astext == reference,
-                        ServerAuditEvent.details["workos_organization_id"].astext
-                        == reference,
-                    ),
-                )
-                .order_by(ServerAuditEvent.occurred_at.desc())
-                .limit(1)
-            )
-        if started is None:
-            raise PurgeRefused(f"No organization here is {reference!r}.")
-        return started
+        """The id of the organization `reference` names (`find_organization`)."""
+        return await find_organization(self.session_factory, reference)
 
     async def plan(self, organization_id: str) -> PurgePlan:
         """What purging the organization would delete and keep, and why it
@@ -282,9 +296,17 @@ class OrganizationPurge:
             )
         workspaces = []
         machine_ids: set[str] = set()
+        trust_sessions: set[str] = set()
+        for record in records:
+            trust_sessions.update(record.get("trust_sessions", []))
         for tenant_id in tenant_ids:
             async with tenant_session(self.session_factory, tenant_id) as session:
                 workspaces.append(await _contents(session, tenant_id))
+                trust_sessions.update(
+                    await session.scalars(
+                        select(Room.id).where(Room.tenant_id == tenant_id)
+                    )
+                )
                 member_ids.update(
                     await session.scalars(
                         select(TenantMember.user_id).where(
@@ -306,8 +328,20 @@ class OrganizationPurge:
                 accounts.append(account)
         deleted = {account.id for account in accounts if account.kept_because is None}
         machines, detached, machine_refusals = await self._machines(
-            machine_ids, deleted, set(tenant_ids)
+            machine_ids, deleted, set(tenant_ids), account=False
         )
+        workos_users: dict[str, str] = {}
+        for record in records:
+            workos_users.update(record.get("workos_users", {}))
+        for account in accounts:
+            for issuer, subject in account.identities:
+                # "" is a row from before issuers were recorded: the
+                # server's one sign-in too.
+                if self.sign_in_issuer is not None and issuer in (
+                    self.sign_in_issuer,
+                    "",
+                ):
+                    workos_users[subject] = account.id
         if organization is not None:
             slug, name = organization.slug, organization.name
             workos_organization_id = organization.workos_organization_id
@@ -328,6 +362,9 @@ class OrganizationPurge:
             accounts=accounts,
             machines=machines,
             detached_machines=detached,
+            removed_machines=await self._removed_machines(deleted),
+            workos_users=workos_users,
+            trust_sessions=sorted(trust_sessions),
             refusals=refusals + machine_refusals,
         )
 
@@ -339,6 +376,17 @@ class OrganizationPurge:
         Raises `PurgeRefused` for a plan with refusals, before anything
         changes. Returns unfinished, having deleted nothing, while it waits
         on something outside Switch."""
+        outcome = await self.prepare(plan, request)
+        if outcome.waiting:
+            return outcome
+        return await self.delete(plan, request, outcome)
+
+    async def prepare(self, plan: PurgePlan, request: str) -> PurgeOutcome:
+        """The part of `run` that deletes nothing: withdraw what lives outside
+        Switch and, once nothing is left to wait on, record the run as
+        started. Unfinished, with `waiting` set, while it waits; ready for
+        `delete` when `waiting` is empty. Raises `PurgeRefused` as `run`
+        does."""
         if plan.refusals:
             raise PurgeRefused(" ".join(plan.refusals))
         if not request.strip():
@@ -353,16 +401,37 @@ class OrganizationPurge:
         await self._tear_down_machines(plan.machines, outcome)
         if outcome.waiting:
             return outcome
+        boxes = await self._boxes_awaiting_removal(plan.deleted_accounts)
+        if boxes:
+            # Gone from Switch, but each box's disk is still in the cluster
+            # until the runbook's manual step: never a silent "finished".
+            outcome.warnings.append(
+                f"{boxes} box disk(s) await manual removal, listed in the "
+                "operator audit log as hosted.box_to_remove."
+            )
 
         await self._record_start(plan, request)
+        return outcome
+
+    async def delete(
+        self, plan: PurgePlan, request: str, outcome: PurgeOutcome
+    ) -> PurgeOutcome:
+        """The deleting part of `run`, given what `prepare` returned with
+        nothing left to wait on."""
+        if outcome.waiting:
+            raise PurgeRefused("The purge is still waiting; nothing to delete yet.")
+        members = {account.id for account in plan.accounts}
         for workspace in plan.workspaces:
             await self._check_newcomers(workspace, members)
             with tenant_scope(workspace.id):
-                await self._end_installs(workspace)
+                await self._end_installs(workspace, outcome)
             await self._purge_workspace(workspace, members, request)
         await self._detach_machines(plan.detached_machines)
         if not plan.resuming:
-            await self._delete_organization(plan, request)
+            # The box disks still to remove by hand, for the purge's own record
+            # (counted again here: `prepare` and `delete` may run apart).
+            boxes = await self._boxes_awaiting_removal(plan.deleted_accounts)
+            await self._delete_organization(plan, request, boxes)
         for account in plan.deleted_accounts:
             await self._delete_account(account, plan, request, outcome)
         outcome.finished = True
@@ -392,7 +461,7 @@ class OrganizationPurge:
         for workspace in workspaces:
             await self._check_newcomers(workspace, members[workspace.id])
             with tenant_scope(workspace.id):
-                await self._end_installs(workspace)
+                await self._end_installs(workspace, outcome)
             await self._purge_workspace(workspace, members[workspace.id], request)
         outcome.finished = True
         return outcome
@@ -419,16 +488,91 @@ class OrganizationPurge:
         """Set the account's live cloud machines to be deleted, as `run` does
         for an account it deletes. Raises `PurgeRefused` for one that also
         serves a workspace outside `tenant_ids`. Unfinished while any is
-        still being torn down."""
-        machines, _, refusals = await self._machines(set(), {user_id}, tenant_ids)
+        still being torn down, and while a box of the account's is deleted
+        but its disk not yet confirmed removed (`_boxes_being_removed`): its
+        row has to outlive the removal, which works from it, and a row whose
+        removal was claimed is never revived, so the account's next box is a
+        new one."""
+        refusals = await self.machine_refusals(user_id, tenant_ids)
         if refusals:
-            raise PurgeRefused(" ".join(refusals))
+            raise AccountDeletionRefused(" ".join(refusals))
+        machines, _, _ = await self._machines(
+            set(), {user_id}, tenant_ids, account=True
+        )
         outcome = PurgeOutcome(finished=False)
         await self._tear_down_machines(machines, outcome)
+        await self._boxes_being_removed(user_id, outcome)
         outcome.finished = not outcome.waiting
         return outcome
 
-    # ── Planning ─────────────────────────────────────────────────────────────
+    async def machine_refusals(self, user_id: str, tenant_ids: set[str]) -> list[str]:
+        """Why the account's machines can't be torn down now, in words for
+        the person: a move to a box under way, or a machine also serving a
+        workspace that isn't among `tenant_ids` (the account's own, the ones
+        it left included), which would be torn down under someone else.
+        Reads only."""
+        _, _, outside = await self._machines(set(), {user_id}, tenant_ids, account=True)
+        return outside
+
+    async def tear_down_boxes_in(self, user_id: str, tenant_ids: set[str]) -> list[str]:
+        """Set the account's live boxes serving `tenant_ids` to be deleted,
+        disk included, as `run` does for a workspace it purges: for an
+        organization admin removing them from those workspaces with
+        everything of theirs. Does not wait: the box side takes each down
+        from its row, which stays. Returns the boxes, by id."""
+        async with self.session_factory() as session:
+            boxes = sorted(
+                await session.scalars(
+                    select(CloudMachine.id).where(
+                        CloudMachine.owner_id == user_id,
+                        CloudMachine.backend == "box",
+                        CloudMachine.state != "deleted",
+                        CloudMachine.tenant_id.in_(tenant_ids),
+                    )
+                )
+            )
+        await self._tear_down_machines(boxes, PurgeOutcome(finished=False))
+        return boxes
+
+    async def _boxes_being_removed(self, user_id: str, outcome: PurgeOutcome) -> None:
+        """A wait for each of the account's deleted boxes whose disk the
+        removal step hasn't confirmed gone. A deleted box never named for
+        removal (from before the removal step) is named now, as `box_deleted`
+        names one, so the removal step takes it like any other and the wait
+        covers it: no disk outlives the account unremoved."""
+        store = CloudMachineStore()
+        async with self.session_factory() as session:
+            boxes = list(
+                await session.scalars(
+                    select(CloudMachine.id)
+                    .where(
+                        CloudMachine.owner_id == user_id,
+                        CloudMachine.backend == "box",
+                        CloudMachine.state == "deleted",
+                    )
+                    .order_by(CloudMachine.id)
+                )
+            )
+        for machine_id in boxes:
+            async with self.session_factory() as session:
+                state = await removal_state(session, machine_id)
+                if state == "gone":
+                    continue
+                if state == "none":
+                    machine = await store.locked(session, machine_id)
+                    if machine is not None and machine.state == "deleted":
+                        await box_deleted(session, machine, datetime.now(UTC))
+                        await session.commit()
+                        logger.warning(
+                            "Named deleted cloud box %s for removal: it was "
+                            "deleted before boxes were removed automatically",
+                            machine_id,
+                        )
+                    state = "pending"
+            outcome.waiting.append(
+                f"Cloud box {machine_id} is stopped; its disk is being "
+                f"removed (removal {state})."
+            )
 
     async def _started_runs(self, organization_id: str) -> list[dict[str, Any]]:
         """What each earlier run that started deleting recorded, oldest first."""
@@ -475,6 +619,8 @@ class OrganizationPurge:
     ) -> str | None:
         if is_server_administrator(user, self.admin_email):
             return "the server's administrator account"
+        if user.role == "admin":
+            return "a platform operator account"
         elsewhere = set(await tenants_of_user(self.session_factory, user.id))
         if elsewhere - tenant_ids:
             return "a member of another workspace"
@@ -485,37 +631,90 @@ class OrganizationPurge:
         return None
 
     async def _machines(
-        self, serving: set[str], deleted_accounts: set[str], tenant_ids: set[str]
+        self,
+        serving: set[str],
+        deleted_accounts: set[str],
+        tenant_ids: set[str],
+        *,
+        account: bool,
     ) -> tuple[list[str], list[str], list[str]]:
         """The live machines to tear down, those to take off the
-        organization's workspaces, and refusals for any to tear down that
-        still serve a workspace outside it."""
+        organization's workspaces, and refusals for any shared machine to
+        tear down that still serves a workspace outside it: for the operator,
+        or with `account` for the person whose account it is, naming no
+        workspace."""
         async with self.session_factory() as session:
-            rows = await session.execute(
-                select(CloudMachine.id, CloudMachine.owner_id).where(
-                    CloudMachine.state != "deleted",
-                    (CloudMachine.id.in_(serving))
-                    | (CloudMachine.owner_id.in_(deleted_accounts)),
+            rows = (
+                await session.execute(
+                    select(
+                        CloudMachine.id,
+                        CloudMachine.owner_id,
+                        CloudMachine.backend,
+                        CloudMachine.tenant_id,
+                    ).where(
+                        CloudMachine.state != "deleted",
+                        (CloudMachine.id.in_(serving))
+                        | (CloudMachine.owner_id.in_(deleted_accounts)),
+                    )
                 )
-            )
-            live = {machine_id: owner_id for machine_id, owner_id in rows}
-        torn_down = sorted(m for m, owner in live.items() if owner in deleted_accounts)
-        detached = sorted(
-            m for m, owner in live.items() if owner not in deleted_accounts
+            ).all()
+            live = {machine_id: owner_id for machine_id, owner_id, _, _ in rows}
+            # A box serves its one workspace; any other workspace row it still
+            # has is a leftover from before a box per workspace.
+            box_workspace = {
+                machine_id: tenant_id
+                for machine_id, _, backend, tenant_id in rows
+                if backend == "box"
+            }
+        # A box whose workspace goes has nothing left to serve, so it is torn
+        # down with it even when its owner's account is kept.
+        torn_down = sorted(
+            m
+            for m, owner in live.items()
+            if owner in deleted_accounts or box_workspace.get(m) in tenant_ids
         )
+        detached = sorted(m for m in live if m not in torn_down)
         refusals = []
         for machine_id in torn_down:
-            outside = (
-                set(await tenants_of_cloud_machine(self.session_factory, machine_id))
-                - tenant_ids
+            # A box is its owner's alone and runs only their agents, so it
+            # goes with the account wherever it is: in a workspace they have
+            # left, or one already deleted, too.
+            if machine_id in box_workspace:
+                continue
+            served = set(
+                await tenants_of_cloud_machine(self.session_factory, machine_id)
             )
-            if outside:
+            outside = served - tenant_ids
+            if outside and account:
+                refusals.append(
+                    "Your cloud machine also serves a workspace you're not in, so "
+                    "it can't be removed from here. Contact support to close "
+                    "it down for that workspace first. Nothing has been "
+                    "deleted yet."
+                )
+            elif outside:
                 refusals.append(
                     f"Cloud machine {machine_id} also serves "
                     f"{len(outside)} workspace(s) outside the organization "
                     f"({', '.join(sorted(outside))}). Take it off them first."
                 )
+        async with self.session_factory() as session:
+            refusals += await moving_refusals(session, deleted_accounts)
         return torn_down, detached, refusals
+
+    async def _removed_machines(self, deleted_accounts: set[str]) -> list[str]:
+        """The machines of accounts the purge deletes that the hosted
+        controller reported deleted. It reports that only once the data
+        volume is gone too."""
+        async with self.session_factory() as session:
+            return sorted(
+                await session.scalars(
+                    select(CloudMachine.id).where(
+                        CloudMachine.state == "deleted",
+                        CloudMachine.owner_id.in_(deleted_accounts),
+                    )
+                )
+            )
 
     # ── Withdrawing what lives outside Switch ────────────────────────────────
 
@@ -534,6 +733,7 @@ class OrganizationPurge:
             async with tenant_session(self.session_factory, workspace.id) as session:
                 removed = await self.broker.remove_connections(session, user_id)
                 await session.commit()
+                outcome.revoked_sign_ins += len(removed)
                 warning = await self.broker.finish_disconnect(session, user_id, removed)
             if warning:
                 outcome.warnings.append(f"{workspace.slug}: {warning}")
@@ -556,17 +756,61 @@ class OrganizationPurge:
                 machine = await store.locked(session, machine_id)
                 if machine is None or machine.state == "deleted":
                     continue
-                if machine.desired_state != "deleted":
+                newly = machine.desired_state != "deleted"
+                now = datetime.now(UTC)
+                # The hosted controller deletes the data volume only once
+                # `retain_until` has passed, and for a machine it already
+                # holds as deleted (its owner deleted it earlier, with
+                # retention) it never brings that date forward unless asked
+                # with `expedite_deletion`. A controller from before the flag
+                # ignores it and keeps the later date; Core cannot see the
+                # date a controller holds, so such a machine reads as still
+                # being torn down until that date passes.
+                if (
+                    machine.desired_state != "deleted"
+                    or not machine.expedite_deletion
+                    or (machine.retain_until is not None and machine.retain_until > now)
+                ):
                     machine.desired_state = "deleted"
-                    bump_revision(machine, datetime.now(UTC))
-                    logger.info("Set cloud machine %s to be deleted", machine_id)
+                    machine.retain_until = now
+                    machine.expedite_deletion = True
+                    bump_revision(machine, now)
+                    logger.info(
+                        "Set cloud machine %s to be deleted, disk included", machine_id
+                    )
                 state = machine.state
                 await session.commit()
+            if newly and self.revoke_box_controller is not None:
+                # Never allowed to stop a purge: the box's controllers are
+                # revoked again before it counts deleted (`observe`), and the
+                # workspace's rows, the credential among them, are deleted
+                # later anyway.
+                try:
+                    revoked = await revoke_box_controllers(
+                        self.session_factory,
+                        machine,
+                        await workspaces_on(
+                            self.session_factory, machine_id, every_row=True
+                        ),
+                        self.revoke_box_controller,
+                    )
+                except Exception as exc:
+                    logger.error(
+                        "Could not revoke cloud machine %s's box controllers (%s)",
+                        machine_id,
+                        type(exc).__name__,
+                    )
+                    revoked = []
+                for controller_id in revoked:
+                    self.controller_removed(controller_id)
             outcome.waiting.append(
-                f"Cloud machine {machine_id} is being torn down (now {state})."
+                f"Cloud machine {machine_id} is being torn down, its instance "
+                f"and disk deleted (now {state})."
             )
 
-    async def _end_installs(self, workspace: WorkspaceContents) -> None:
+    async def _end_installs(
+        self, workspace: WorkspaceContents, outcome: PurgeOutcome
+    ) -> None:
         """End the workspace's live installs, just before its rows go, so a
         bridge never runs for long on a token revoked under it."""
         store = MessagingInstallStore()
@@ -597,6 +841,9 @@ class OrganizationPurge:
                     session, install_id=install.id, status=INSTALL_DISCONNECTED
                 )
                 await session.commit()
+            outcome.ended_installs.append(
+                f"{install.platform} {install.external_workspace_id}"
+            )
             logger.info(
                 "Ended the %s install of %s in workspace %s",
                 install.platform,
@@ -627,6 +874,8 @@ class OrganizationPurge:
                     "accounts_to_delete": [
                         account.id for account in plan.deleted_accounts
                     ],
+                    "workos_users": plan.workos_users,
+                    "trust_sessions": plan.trust_sessions,
                     "request": request,
                 },
             )
@@ -700,7 +949,30 @@ class OrganizationPurge:
                 "Took cloud machine %s off the organization's workspaces", machine_id
             )
 
-    async def _delete_organization(self, plan: PurgePlan, request: str) -> None:
+    async def _boxes_awaiting_removal(self, accounts: list[Account]) -> int:
+        """The box machines of the accounts the purge deletes that Core counts
+        deleted (`box_deleted`), each with a disk left in the cluster for the
+        manual removal step. By owner, not the plan's machines, which leave
+        out deleted ones; read before the purge removes the rows."""
+        if not accounts:
+            return 0
+        async with self.session_factory() as session:
+            return (
+                await session.scalar(
+                    select(func.count())
+                    .select_from(CloudMachine)
+                    .where(
+                        CloudMachine.owner_id.in_([a.id for a in accounts]),
+                        CloudMachine.backend == "box",
+                        CloudMachine.state == "deleted",
+                    )
+                )
+                or 0
+            )
+
+    async def _delete_organization(
+        self, plan: PurgePlan, request: str, boxes_awaiting_removal: int
+    ) -> None:
         scoped = organization_scoped_tables(Base.metadata)
         async with organization_session(
             self.session_factory, plan.organization_id
@@ -755,6 +1027,7 @@ class OrganizationPurge:
                     "customer_id": plan.customer_id,
                     "workspaces": [workspace.id for workspace in plan.workspaces],
                     "request": request,
+                    "boxes_awaiting_removal": boxes_awaiting_removal,
                 },
             )
             await session.commit()
@@ -801,6 +1074,41 @@ class OrganizationPurge:
                 await session.commit()
             return
         outcome.deleted_accounts.append(account)
+
+
+async def find_organization(
+    session_factory: async_sessionmaker[AsyncSession], reference: str
+) -> str:
+    """The id of the organization `reference` names, by id, slug or WorkOS
+    organization id; for one a purge already deleted, from that run's record.
+    Raises `PurgeRefused` when nothing here is `reference`."""
+    for organization_id in await all_organization_ids(session_factory):
+        async with organization_session(session_factory, organization_id) as session:
+            organization = await session.get(Organization, organization_id)
+        if organization is not None and reference in (
+            organization.id,
+            organization.slug,
+            organization.workos_organization_id,
+        ):
+            return organization.id
+    async with session_factory() as session:
+        started = await session.scalar(
+            select(ServerAuditEvent.target_id)
+            .where(
+                ServerAuditEvent.action == ServerAuditAction.ORGANIZATION_PURGE_STARTED,
+                or_(
+                    ServerAuditEvent.target_id == reference,
+                    ServerAuditEvent.details["slug"].astext == reference,
+                    ServerAuditEvent.details["workos_organization_id"].astext
+                    == reference,
+                ),
+            )
+            .order_by(ServerAuditEvent.occurred_at.desc())
+            .limit(1)
+        )
+    if started is None:
+        raise PurgeRefused(f"No organization here is {reference!r}.")
+    return started
 
 
 async def _refuse_newcomers(

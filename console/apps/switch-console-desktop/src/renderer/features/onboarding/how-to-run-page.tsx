@@ -1,7 +1,7 @@
+import { Button } from '@switch-console/chat-ui/primitives/button';
+import { Spinner } from '@switch-console/chat-ui/primitives/spinner';
 import { Check, Cloud, Globe, Laptop } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
-import { Button } from '@renderer/lib/ui/button';
-import { Spinner } from '@renderer/lib/ui/spinner';
 import { OnboardingSurface, useWizardExit } from '@renderer/lib/ui/wizard-frame';
 import { cn } from '@renderer/utils/utils';
 
@@ -27,16 +27,18 @@ export type CloudChoiceState =
 type Choice = 'cloud' | 'local' | 'external';
 
 /**
- * Where Switch runs: Switch Cloud, recommended and on top, then the two ways
- * of running it yourself that work without anything set up beforehand.
+ * Where Switch runs: Switch Cloud, then the two ways of running it yourself
+ * that work without anything set up beforehand.
+ *
+ * A build told where the Cloud is (canary and dev builds) offers it first, in
+ * beta, recommended and preselected. One that names none puts it last, saying
+ * it is coming soon and cannot be chosen, so the choices that work come first;
+ * one whose Cloud configuration could not be read says so there, in words as
+ * well as in grey.
  *
  * Running the stack on a remote host is left to the Add server dialog: it
  * needs an SSH host onboarded first, which is a detour a first run should not
  * take.
- *
- * A build that has not been told where the Cloud is does not show its card,
- * and one whose Cloud configuration could not be read shows it as unavailable,
- * in words as well as in grey.
  */
 export function HowToRunPage({
   cloud,
@@ -62,6 +64,12 @@ export function HowToRunPage({
       : picked;
   const connecting = cloudOpen && cloud.connecting;
 
+  // Still being read, it holds the place it takes when open, so the page doesn't jump.
+  const cloudFirst = cloud.kind === 'open' || cloud.kind === 'reading';
+  const cloudCard = (
+    <CloudCard cloud={cloud} selected={chosen === 'cloud'} onSelect={() => setPicked('cloud')} />
+  );
+
   const onContinue = () => {
     if (chosen === 'cloud' && cloudOpen) cloud.onConnect();
     else if (chosen === 'local') onLocal();
@@ -84,19 +92,14 @@ export function HowToRunPage({
       }
     >
       <div className="flex flex-col items-center gap-2 text-center">
-        <h1 className="text-2xl font-semibold">How do you want to run Switch?</h1>
+        <h1 className="text-2xl font-semibold">How do you want to run Switch Rooms?</h1>
         <p className="text-sm text-foreground-muted">
           You can’t change this later without moving your workspace, so pick what fits your team.
         </p>
       </div>
 
-      <div className="flex flex-col gap-4" role="radiogroup" aria-label="How to run Switch">
-        <CloudCard
-          cloud={cloud}
-          selected={chosen === 'cloud'}
-          onSelect={() => setPicked('cloud')}
-        />
-        <p className="text-center text-sm text-foreground-muted">or run your own server</p>
+      <div className="flex flex-col gap-4" role="radiogroup" aria-label="How to run Switch Rooms">
+        {cloudFirst && cloudCard}
         <div className="grid gap-3 sm:grid-cols-2">
           <SmallCard
             icon={<Laptop className="size-5" />}
@@ -115,11 +118,16 @@ export function HowToRunPage({
             onSelect={() => setPicked('external')}
           />
         </div>
+        {!cloudFirst && cloudCard}
       </div>
     </OnboardingSurface>
   );
 }
 
+/**
+ * Switch Cloud as a choice. Unless it is open, it is a disabled button: left
+ * out of the tab order, it ignores clicks, Enter and Space.
+ */
 function CloudCard({
   cloud,
   selected,
@@ -129,18 +137,14 @@ function CloudCard({
   selected: boolean;
   onSelect: () => void;
 }) {
-  // Always on the page, so the question looks the same in every build: a
-  // build that has not been told where the Cloud is says it is coming, greyed
-  // out, rather than leaving a gap; one still reading its configuration shows
-  // the card without a choice yet.
   const unavailable = cloud.kind !== 'open';
   const badge =
-    cloud.kind === 'failed'
-      ? 'Unavailable'
-      : cloud.kind === 'open'
-        ? 'Recommended'
-        : cloud.kind === 'closed'
-          ? 'Coming soon'
+    cloud.kind === 'open'
+      ? 'Recommended'
+      : cloud.kind === 'closed'
+        ? 'Coming soon'
+        : cloud.kind === 'failed'
+          ? 'Unavailable'
           : null;
   return (
     <button
@@ -152,8 +156,8 @@ function CloudCard({
       onClick={onSelect}
       className={cn(
         'flex w-full items-start gap-4 rounded-xl border bg-background/80 p-4 text-left',
-        selected ? 'border-foreground' : 'border-border hover:bg-[var(--sel-soft)]',
-        unavailable && 'opacity-60'
+        selected ? 'border-foreground' : 'border-border',
+        unavailable ? 'cursor-not-allowed opacity-60' : !selected && 'hover:bg-[var(--sel-soft)]'
       )}
     >
       <span className="flex size-20 shrink-0 items-center justify-center rounded-lg bg-background-tertiary text-foreground-muted">
@@ -162,26 +166,10 @@ function CloudCard({
       <span className="min-w-0 flex-1 space-y-1">
         <span className="flex items-center gap-2">
           <span className="text-base font-medium text-foreground">Switch Cloud</span>
-          {badge && (
-            <span className="rounded-full border border-border px-2 py-0.5 text-[11px] text-foreground-muted">
-              {badge}
-            </span>
-          )}
+          {cloud.kind === 'open' && <Badge>Beta</Badge>}
+          {badge && <Badge>{badge}</Badge>}
         </span>
-        {cloud.kind === 'failed' ? (
-          <span className="block text-sm text-foreground-muted">
-            {cloud.headline}
-            {cloud.detail ? ` ${cloud.detail}` : ''}
-          </span>
-        ) : cloud.kind === 'closed' ? (
-          <span className="block text-sm text-foreground-muted">
-            We’ll run the server for you. Not open yet: run your own server below for now.
-          </span>
-        ) : (
-          <span className="block text-sm text-foreground-muted">
-            We run the server for you. Sign up in a minute.
-          </span>
-        )}
+        <span className="block text-sm text-foreground-muted">{cloudDescription(cloud)}</span>
         {cloud.kind === 'open' && cloud.error && (
           <span role="alert" className="block text-sm text-destructive">
             {cloud.error}
@@ -191,6 +179,27 @@ function CloudCard({
       {selected && <SelectedMark />}
     </button>
   );
+}
+
+function Badge({ children }: { children: ReactNode }) {
+  return (
+    <span className="rounded-full border border-border px-2 py-0.5 text-[11px] text-foreground-muted">
+      {children}
+    </span>
+  );
+}
+
+function cloudDescription(cloud: CloudChoiceState): string {
+  switch (cloud.kind) {
+    case 'open':
+      return 'Managed hosting for your Switch server and agents. Sign up in a minute.';
+    case 'closed':
+      return 'Managed hosting for your Switch server and agents. Coming soon - self-host to get started today.';
+    case 'failed':
+      return cloud.detail ? `${cloud.headline} ${cloud.detail}` : cloud.headline;
+    case 'reading':
+      return 'Managed hosting for your Switch server and agents.';
+  }
 }
 
 function SmallCard({
@@ -216,7 +225,7 @@ function SmallCard({
       disabled={disabled}
       onClick={onSelect}
       className={cn(
-        'relative flex min-h-36 flex-col gap-6 rounded-xl border bg-background/80 p-4 text-left disabled:opacity-60',
+        'relative flex min-h-36 flex-col gap-6 rounded-xl border bg-background/80 p-4 text-left',
         selected ? 'border-foreground' : 'border-border hover:bg-[var(--sel-soft)]'
       )}
     >

@@ -1,12 +1,17 @@
-import { isObservableArray } from 'mobx';
-import { describe, expect, it, vi } from 'vitest';
+import type { ChatMessage } from '@switch-console/chat-ui/contracts/chats';
+import { configureFailures } from '@switch-console/chat-ui/model/failures';
 import {
   ChatTimeline,
   type ChatFile,
   type TimelineApi,
-} from '@renderer/features/chats/stores/chat-timeline-store';
-import type { ChatMessage } from '@shared/core/chats/chats';
+} from '@switch-console/chat-ui/stores/chat-timeline-store';
+import { isObservableArray } from 'mobx';
+import { describe, expect, it, vi } from 'vitest';
+import { consoleFailures } from '@renderer/features/chats/chat-errors';
 import { RpcError } from '@shared/lib/ipc/rpc-error';
+
+// Console's own failures, as its chats are wired with them.
+configureFailures(consoleFailures);
 
 function message(seq: number, extra: Partial<ChatMessage> = {}): ChatMessage {
   return {
@@ -26,6 +31,9 @@ function message(seq: number, extra: Partial<ChatMessage> = {}): ChatMessage {
     mentions: [],
     threadReplyCount: 0,
     threadLastReplySeq: null,
+    kickoff: null,
+    agentChange: null,
+    agentChangeSettled: null,
     ...extra,
   };
 }
@@ -190,8 +198,9 @@ describe('ChatTimeline', () => {
     const timeline = new ChatTimeline('room-1', value);
     const requestId = timeline.send(input([file('ok.txt'), file('big.bin')]));
     await vi.waitFor(() => expect(timeline.pending[0]?.state).toBe('failed'));
-    expect(timeline.pending[0]?.error).toBe('big.bin could not be attached: Too large');
+    expect(timeline.pending[0]?.error).toBeNull();
     expect(timeline.pending[0]?.files.map((each) => each.state)).toEqual(['uploaded', 'refused']);
+    expect(timeline.pending[0]?.files[1]?.error).toBe('Too large');
     expect(timeline.pending[0]?.posted).toBe(false);
     expect(calls.send).toHaveLength(0);
 
@@ -214,6 +223,36 @@ describe('ChatTimeline', () => {
     await vi.waitFor(() => expect(timeline.accessLost).toBe(true));
     expect(timeline.messages).toHaveLength(0);
     expect(timeline.pending).toHaveLength(0);
+  });
+
+  it('drops everything when a send finds the chat gone or out of sight', async () => {
+    const { value } = api({
+      send: async () => {
+        throw apiError('ROOM_NOT_FOUND', 'Room not found.');
+      },
+    });
+    const timeline = new ChatTimeline('room-1', value);
+    timeline.apply(message(1));
+    timeline.send(input());
+    await vi.waitFor(() => expect(timeline.accessLost).toBe(true));
+    expect(timeline.messages).toHaveLength(0);
+    expect(timeline.pending).toHaveLength(0);
+  });
+
+  it('says a chat it may not see is not there, not that they are outside it', async () => {
+    const { value } = api({
+      messages: async () => {
+        throw apiError('ROOM_NOT_FOUND', 'Room not found.');
+      },
+    });
+    const timeline = new ChatTimeline('room-1', value);
+    await timeline.load();
+    expect(timeline.notFound).toBe(true);
+    expect(timeline.notMember).toBe(false);
+    expect(timeline.loadError).toBeNull();
+
+    timeline.restore();
+    expect(timeline.notFound).toBe(false);
   });
 
   it('says a non-member cannot read the room', async () => {

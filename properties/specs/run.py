@@ -6,10 +6,10 @@
     python3 properties/specs/run.py mutants           # every mutant must be caught
     python3 properties/specs/run.py                   # verify and mutants
 
-`verify` has TLC search every state `delivery.qnt`, `ownership.qnt` and `signals.qnt` can reach in the bounds
+`verify` has TLC search every state `delivery.qnt`, `ownership.qnt`, `signals.qnt` and `hosted_bind.qnt` can reach in the bounds
 `configs.qnt` gives a module, and checks each invariant in all of them. It is
 exhaustive in those bounds and says nothing about more rooms, agents, rows or
-writers. `ownership_eventual.qnt` is checked the same way for a temporal
+writers. `ownership_eventual.qnt` and `hosted_bind.qnt`'s `ClaimSettles` are checked the same way for a temporal
 property (`TEMPORAL`): over every run, under the fairness it states.
 `mutants` does the same on a module with one behaviour that is not in the code
 switched on, and expects the named property to be violated: a property that
@@ -41,9 +41,19 @@ LEASE_INVARIANTS = ["NoOverlap", "FencedTakeover"]
 
 LEASE_TEMPORAL = ["OwnershipEventual"]
 
+BIND_INVARIANTS = [
+    "OneLiveBox",
+    "OwnerIsTheClaimant",
+    "EgressOnlyWithOwner",
+    "CodeOnlyForCommittedBox",
+    "OwnedNeverReaped",
+]
+
+BIND_TEMPORAL = ["ClaimSettles"]
+
 # Properties checked as temporal formulas (`--temporal`), over whole runs and
 # under the fairness each states, rather than as invariants of every state.
-TEMPORAL = set(LEASE_TEMPORAL)
+TEMPORAL = set(LEASE_TEMPORAL) | set(BIND_TEMPORAL)
 
 SIGNAL_INVARIANTS = [
     "NoWrongAnswerPastBound",
@@ -63,6 +73,8 @@ CHECKS = [
     ("signals_cache", SIGNAL_INVARIANTS),
     ("signals_room", SIGNAL_INVARIANTS),
     ("lease_eventual", LEASE_TEMPORAL),
+    ("hosted_bind_check", BIND_INVARIANTS),
+    ("hosted_bind_eventual", BIND_TEMPORAL),
 ]
 DEEP_CHECKS = [
     ("recipients_deep", INVARIANTS),
@@ -104,6 +116,14 @@ MUTANTS = [
     ("mutant_owner_excludes_self", "OwnershipEventual"),
     ("mutant_no_handoff", "OwnershipEventual"),
     ("mutant_keeps_rows_on_resume", "OwnershipEventual"),
+    ("mutant_claim_without_lock", "OneLiveBox"),
+    ("mutant_pool_claim_ignores_state", "OneLiveBox"),
+    ("mutant_owner_without_asking", "OwnedNeverReaped"),
+    ("mutant_fail_bind_ignores_owner", "OwnedNeverReaped"),
+    ("mutant_egress_before_owner", "EgressOnlyWithOwner"),
+    ("mutant_prepare_skips_owner_written", "CodeOnlyForCommittedBox"),
+    ("mutant_fail_bind_keeps_pool", "ClaimSettles"),
+    ("mutant_deleted_box_never_named", "ClaimSettles"),
 ]
 
 

@@ -1,11 +1,18 @@
 from typing import Any, cast
 
-from sqlalchemy import CursorResult, and_, delete, func, or_, select
+from sqlalchemy import CursorResult, and_, delete, func, inspect, or_, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import defer
 
+from switch_core.authz import Principal
 from switch_core.db.models import Document, Room, package_documents, room_documents
 from switch_core.db.stores.room_store import AttachedRooms, readable_by
+
+# A list shows no document's content, and a library holds up to a mebibyte
+# per document. Reading it from a row loaded this way raises rather than
+# quietly querying again.
+_WITHOUT_CONTENT = defer(Document.content, raiseload=True)
 
 
 class DocumentStore:
@@ -15,7 +22,12 @@ class DocumentStore:
         return document
 
     async def get(self, session: AsyncSession, document_id: str) -> Document | None:
-        return await session.get(Document, document_id)
+        """The document, content included, even when a list loaded it into
+        this session without its content."""
+        document = await session.get(Document, document_id)
+        if document is not None and "content" in inspect(document).unloaded:
+            await session.refresh(document, ["content"])
+        return document
 
     async def get_for_update(
         self, session: AsyncSession, document_id: str
@@ -43,14 +55,26 @@ class DocumentStore:
     async def list_for_user(
         self, session: AsyncSession, user_id: str
     ) -> list[Document]:
+        """The library documents `user_id` owns or may read, without their
+        `content`, which a list does not show (`_WITHOUT_CONTENT`)."""
         result = await session.execute(
-            select(Document).where(
+            select(Document)
+            .where(
                 Document.room_id.is_(None),
                 or_(
                     Document.owner_id == user_id,
                     Document.read_visibility == "public",
                 ),
             )
+            .options(_WITHOUT_CONTENT)
+        )
+        return list(result.scalars().all())
+
+    async def list_library(self, session: AsyncSession) -> list[Document]:
+        """Every library document in the bound tenant, whoever owns it: none
+        of a room's own. Without their `content`, as `list_for_user`."""
+        result = await session.execute(
+            select(Document).where(Document.room_id.is_(None)).options(_WITHOUT_CONTENT)
         )
         return list(result.scalars().all())
 
@@ -127,14 +151,16 @@ class DocumentStore:
 
     async def detach_from_room(
         self, session: AsyncSession, room_id: str, document_id: str
-    ) -> None:
-        await session.execute(
+    ) -> bool:
+        """Detach it from a room, saying whether it was attached."""
+        result = await session.execute(
             delete(room_documents).where(
                 room_documents.c.room_id == room_id,
                 room_documents.c.document_id == document_id,
             )
         )
         await session.flush()
+        return cast("CursorResult[Any]", result).rowcount == 1
 
     async def list_for_room(
         self, session: AsyncSession, room_id: str
@@ -193,8 +219,7 @@ class DocumentStore:
         session: AsyncSession,
         document_ids: list[str],
         *,
-        reader_id: str | None,
-        reader_is_admin: bool,
+        reader: Principal,
     ) -> dict[str, AttachedRooms]:
         """How many rooms each is attached to: every one, and those the reader
         may read."""
@@ -204,9 +229,7 @@ class DocumentStore:
             select(
                 room_documents.c.document_id,
                 func.count(room_documents.c.room_id),
-                func.count(room_documents.c.room_id).filter(
-                    readable_by(reader_id, is_admin=reader_is_admin)
-                ),
+                func.count(room_documents.c.room_id).filter(readable_by(reader)),
             )
             .join(Room, Room.id == room_documents.c.room_id)
             .where(room_documents.c.document_id.in_(document_ids))
@@ -223,14 +246,13 @@ class DocumentStore:
         session: AsyncSession,
         document_id: str,
         *,
-        reader_id: str | None,
-        reader_is_admin: bool,
+        reader: Principal,
     ) -> list[tuple[str, str]]:
         """The rooms it is attached to, of those the reader may read."""
         result = await session.execute(
             select(Room.id, Room.name)
             .join(room_documents, Room.id == room_documents.c.room_id)
             .where(room_documents.c.document_id == document_id)
-            .where(readable_by(reader_id, is_admin=reader_is_admin))
+            .where(readable_by(reader))
         )
         return [(rid, name) for rid, name in result.all()]

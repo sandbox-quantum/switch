@@ -1,3 +1,5 @@
+import { RoomNameInput } from '@switch-console/chat-ui/components/room-name-input';
+import type { Participant } from '@switch-console/chat-ui/model/participant-search';
 /**
  * In the New room dialog, an Enter the IME is handling confirms the
  * composition and nothing else: it neither adds a participant nor creates
@@ -7,9 +9,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { RoomNameInput } from '@renderer/features/switch-servers/room-name-input';
 import { ParticipantPicker } from '@renderer/lib/components/participant-picker';
-import type { Participant } from '@renderer/lib/components/participant-search';
 import { ConfirmButton } from '@renderer/lib/ui/confirm-button';
 
 let container: HTMLDivElement | null = null;
@@ -58,7 +58,6 @@ describe('New room IME', () => {
         inputId="participants"
         autoFocus={false}
         busy={false}
-        overlay={false}
       />
     );
     await act(async () => input.focus());
@@ -108,7 +107,6 @@ describe('Participant field while a pick is being added', () => {
           inputId="add"
           autoFocus={false}
           busy={busy}
-          overlay={false}
         />
       );
     }
@@ -128,28 +126,25 @@ describe('Participant field while a pick is being added', () => {
 });
 
 describe('Participant field results', () => {
-  it('float over what follows when asked to, and push it down otherwise', async () => {
-    for (const overlay of [true, false]) {
-      const input = await render(
-        <ParticipantPicker
-          candidates={[helper]}
-          picked={[]}
-          onChange={() => {}}
-          serverId={null}
-          loading={false}
-          inputId="p"
-          autoFocus={false}
-          busy={false}
-          overlay={overlay}
-        />
-      );
-      await act(async () => input.focus());
-      const list = container!.querySelector('[role="listbox"]')!;
-      expect(list.classList.contains('absolute')).toBe(overlay);
-      await act(async () => root!.unmount());
-      root = null;
-      container!.remove();
-    }
+  it('float in a layer of their own, taking no room from what follows', async () => {
+    const input = await render(
+      <ParticipantPicker
+        candidates={[helper]}
+        picked={[]}
+        onChange={() => {}}
+        serverId={null}
+        loading={false}
+        inputId="p"
+        autoFocus={false}
+        busy={false}
+      />
+    );
+    const before = container!.getBoundingClientRect().height;
+    await act(async () => input.focus());
+    const list = document.querySelector('[role="listbox"]')!;
+    expect(list).not.toBeNull();
+    expect(container!.contains(list)).toBe(false);
+    expect(container!.getBoundingClientRect().height).toBe(before);
   });
 });
 
@@ -174,7 +169,6 @@ describe('Participant field with a confirm button', () => {
             inputId="confirm"
             autoFocus={false}
             busy={false}
-            overlay
           />
           <ConfirmButton onClick={() => submitted.push(picked.map((each) => each.id))}>
             Add
@@ -186,7 +180,7 @@ describe('Participant field with a confirm button', () => {
     await act(async () => input.focus());
     await act(async () => enter(input, { keyCode: 13 }));
     // The results are open again on smiley.
-    expect(container!.querySelector('[role="listbox"]')).not.toBeNull();
+    expect(document.querySelector('[role="listbox"]')).not.toBeNull();
     await act(async () => enter(input, { keyCode: 13, ...mod }));
     expect(submitted).toEqual([['a1']]);
     expect(container!.querySelectorAll('[aria-label^="Remove"]')).toHaveLength(1);
@@ -204,7 +198,6 @@ describe('Participant field with a confirm button', () => {
         inputId="busy"
         autoFocus={false}
         busy
-        overlay
       />
     );
     await act(async () => input.focus());

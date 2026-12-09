@@ -39,20 +39,21 @@ async def _user(session_factory: async_sessionmaker[AsyncSession], name: str) ->
         return user.id
 
 
-async def _on_by_default(session_factory: async_sessionmaker[AsyncSession]) -> None:
+async def _off_by_default(session_factory: async_sessionmaker[AsyncSession]) -> None:
     async with session_factory() as session:
         await session.execute(
             update(Tenant)
             .where(Tenant.id == TENANT_ZERO_ID)
-            .values(services_on_by_default=True)
+            .values(services_on_by_default=False)
         )
         await session.commit()
 
 
 class TestSwitch:
-    async def test_a_new_workspace_with_no_row_has_every_service_off(
+    async def test_a_workspace_off_by_default_with_no_row_has_every_service_off(
         self, session_factory
     ) -> None:
+        await _off_by_default(session_factory)
         async with session_factory() as session:
             assert await STORE.on_by_default(session) is False
             assert (
@@ -66,11 +67,11 @@ class TestSwitch:
             ) == set(SERVICES)
             assert await STORE.list_settings(session) == {}
 
-    async def test_a_workspace_on_by_default_with_no_row_has_every_service_on(
+    async def test_a_new_workspace_with_no_row_has_every_service_on(
         self, session_factory
     ) -> None:
-        await _on_by_default(session_factory)
         async with session_factory() as session:
+            assert await STORE.on_by_default(session) is True
             assert (
                 "datadog"
                 not in await STORE.disabled_services(
@@ -82,9 +83,10 @@ class TestSwitch:
                 == set()
             )
 
-    async def test_on_then_off_round_trips_in_a_new_workspace(
+    async def test_on_then_off_round_trips_in_a_workspace_off_by_default(
         self, session_factory
     ) -> None:
+        await _off_by_default(session_factory)
         admin = await _user(session_factory, "admin")
         async with session_factory() as session:
             await STORE.set_enabled(session, "datadog", True, admin)
@@ -123,7 +125,6 @@ class TestSwitch:
     async def test_off_then_on_round_trips_in_a_workspace_on_by_default(
         self, session_factory
     ) -> None:
-        await _on_by_default(session_factory)
         admin = await _user(session_factory, "admin")
         async with session_factory() as session:
             await STORE.set_enabled(session, "datadog", False, admin)
@@ -255,28 +256,28 @@ class TestTheOrganizationsSay:
         await self._own(session_factory, True)
         await self._organization(session_factory, enabled=False, locked=True)
         assert await self._switch(session_factory, organizations=True) == ServiceSwitch(
-            enabled=False, locked=True
+            enabled=False, decided_by="organization_locked"
         )
 
     async def test_the_workspaces_own_wins_over_unlocked(self, session_factory) -> None:
         await self._own(session_factory, False)
         await self._organization(session_factory, enabled=True, locked=False)
         assert await self._switch(session_factory, organizations=True) == ServiceSwitch(
-            enabled=False, locked=False
+            enabled=False, decided_by="workspace"
         )
 
     async def test_unlocked_wins_over_the_workspaces_default(
         self, session_factory
     ) -> None:
-        await self._organization(session_factory, enabled=True, locked=False)
+        await self._organization(session_factory, enabled=False, locked=False)
         assert await self._switch(session_factory, organizations=True) == ServiceSwitch(
-            enabled=True, locked=False
+            enabled=False, decided_by="organization_default"
         )
 
     async def test_without_organizations_their_settings_are_not_read(
         self, session_factory
     ) -> None:
-        await self._organization(session_factory, enabled=True, locked=True)
+        await self._organization(session_factory, enabled=False, locked=True)
         assert await self._switch(
             session_factory, organizations=False
-        ) == ServiceSwitch(enabled=False, locked=False)
+        ) == ServiceSwitch(enabled=True, decided_by="workspace_default")

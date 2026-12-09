@@ -4,6 +4,7 @@ from sqlalchemy import CursorResult, delete, func, or_, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from switch_core.authz import Principal
 from switch_core.db.models import (
     Package,
     Room,
@@ -47,6 +48,11 @@ class PackageStore:
                 )
             )
         )
+        return list(result.scalars().all())
+
+    async def list_all(self, session: AsyncSession) -> list[Package]:
+        """Every package in the bound tenant, whoever owns it."""
+        result = await session.execute(select(Package))
         return list(result.scalars().all())
 
     async def update_fields(
@@ -119,14 +125,16 @@ class PackageStore:
 
     async def detach_from_room(
         self, session: AsyncSession, room_id: str, package_id: str
-    ) -> None:
-        await session.execute(
+    ) -> bool:
+        """Detach it from a room, saying whether it was attached."""
+        result = await session.execute(
             delete(room_packages).where(
                 room_packages.c.room_id == room_id,
                 room_packages.c.package_id == package_id,
             )
         )
         await session.flush()
+        return cast("CursorResult[Any]", result).rowcount == 1
 
     async def list_for_room(self, session: AsyncSession, room_id: str) -> list[Package]:
         result = await session.execute(
@@ -152,8 +160,7 @@ class PackageStore:
         session: AsyncSession,
         package_ids: list[str],
         *,
-        reader_id: str | None,
-        reader_is_admin: bool,
+        reader: Principal,
     ) -> dict[str, AttachedRooms]:
         """How many rooms each is attached to: every one, and those the reader
         may read."""
@@ -163,9 +170,7 @@ class PackageStore:
             select(
                 room_packages.c.package_id,
                 func.count(room_packages.c.room_id),
-                func.count(room_packages.c.room_id).filter(
-                    readable_by(reader_id, is_admin=reader_is_admin)
-                ),
+                func.count(room_packages.c.room_id).filter(readable_by(reader)),
             )
             .join(Room, Room.id == room_packages.c.room_id)
             .where(room_packages.c.package_id.in_(package_ids))
@@ -214,15 +219,14 @@ class PackageStore:
         session: AsyncSession,
         package_id: str,
         *,
-        reader_id: str | None,
-        reader_is_admin: bool,
+        reader: Principal,
     ) -> list[tuple[str, str]]:
         """The rooms it is attached to, of those the reader may read."""
         result = await session.execute(
             select(Room.id, Room.name)
             .join(room_packages, Room.id == room_packages.c.room_id)
             .where(room_packages.c.package_id == package_id)
-            .where(readable_by(reader_id, is_admin=reader_is_admin))
+            .where(readable_by(reader))
         )
         return [(rid, name) for rid, name in result.all()]
 
@@ -316,18 +320,21 @@ class PackageStore:
         )
         return list(result.scalars().all())
 
-    async def list_document_ids_for_room(
+    async def list_documents_for_room(
         self, session: AsyncSession, room_id: str
-    ) -> list[str]:
+    ) -> list[tuple[str, str]]:
+        """(document id, owner of the package it is in) for each document in
+        a package attached to this room, once per package holding it."""
         result = await session.execute(
-            select(package_documents.c.document_id)
+            select(package_documents.c.document_id, Package.owner_id)
             .join(
                 room_packages,
                 room_packages.c.package_id == package_documents.c.package_id,
             )
+            .join(Package, Package.id == package_documents.c.package_id)
             .where(room_packages.c.room_id == room_id)
         )
-        return list(result.scalars().all())
+        return [(doc_id, owner_id) for doc_id, owner_id in result.all()]
 
     # ── Reverse lookups (for ref/doc list responses) ──────────────────────
 

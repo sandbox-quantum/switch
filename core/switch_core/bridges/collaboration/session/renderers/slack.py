@@ -56,6 +56,8 @@ from . import (
     INTERRUPT_LABEL,
     INTERRUPT_QUEUED_NOTE,
     NO_OPTIONS,
+    PICKS_ACTION,
+    STEERED_MARKER,
     RequestReference,
     example_value,
     surface_label,
@@ -71,6 +73,12 @@ _MAX_ACTION_ID = 255
 _MAX_BUTTON_TEXT = 75
 _MAX_VALUE = 2000
 _MAX_ELEMENTS = 25
+# Slack draws at most ten options in one group of checkboxes.
+_MAX_CHECKBOXES = 10
+# The checkboxes themselves. Slack reports each tick under this id; the bridge
+# waits for the send button and reads the ticks from the press's state.
+TICKS_ACTION = "switch:request-ticks"
+SEND_TICKS_LABEL = "Submit"
 
 # Budgets for the values this renderer does not control. A title and a detail
 # share one section with a heading and a few characters of framing, so they are
@@ -458,11 +466,11 @@ def render_request(
             for block in message.blocks
             if block["type"] not in {"actions", "input", "context"}
         ]
-        notice = escape_mrkdwn(unavailable_reason)
+        notice = _fit(unavailable_reason, _MAX_SECTION)
         message.blocks.append(
             {"type": "context", "elements": [{"type": "mrkdwn", "text": notice}]}
         )
-        message = SlackMessage(text=unavailable_reason, blocks=message.blocks)
+        message = SlackMessage(text=notice, blocks=message.blocks)
     message.blocks[0]["block_id"] = f"switch-request:{reference.token}"
     return message
 
@@ -528,14 +536,16 @@ def render_approval_text(request: SnapshotRequest, reference: RequestReference) 
     """
     content = _approval(request)
     lines = [
-        f"> Request {escape_mrkdwn(reference.handle)}: "
-        f"{_fit(content.title, _MAX_TITLE)}"
+        _quoted(
+            f"Request {escape_mrkdwn(reference.handle)}: "
+            f"{_fit_line(content.title, _MAX_TITLE)}"
+        )
     ]
     if content.detail:
-        lines.append(f"> {_fit(content.detail, _MAX_DETAIL)}")
+        lines.append(_quoted(_fit(content.detail, _MAX_DETAIL)))
     if request.state == "open":
         lines += [
-            f"{index}. {_fit(option.label, _MAX_LABEL)}"
+            f"{index}. {_fit_line(option.label, _MAX_LABEL)}"
             for index, option in enumerate(content.options, start=1)
         ]
     lines.append(_footer(request, content, reference))
@@ -592,7 +602,8 @@ def _footer(
     # A closed request reporting `answered` contradicts itself. Say both rather
     # than pick one, and never the word that would read as a decision.
     summary = CLOSED.get(
-        settled.outcome, f"Closed, though the host called it {settled.outcome}."
+        settled.outcome,
+        f"Closed, though the host called it {_fit(settled.outcome, _MAX_LABEL)}.",
     )
     if request.decided_by is not None:
         summary += f" Decided by {_actor(request.decided_by)}."
@@ -703,6 +714,18 @@ def render_questions(
                 ],
             }
         )
+    tickable = _tickable(request, content)
+    if tickable is not None:
+        blocks.append(
+            {
+                "type": "actions",
+                "block_id": f"{ANSWER_ACTION}:{request.request_id}",
+                "elements": [
+                    _tick_boxes(tickable),
+                    _send_ticks_button(reference),
+                ],
+            }
+        )
     blocks.append(
         {
             "type": "context",
@@ -710,7 +733,11 @@ def render_questions(
                 {
                     "type": "mrkdwn",
                     "text": _questions_footer(
-                        request, content, reference, buttons=pressable is not None
+                        request,
+                        content,
+                        reference,
+                        buttons=pressable is not None,
+                        ticks=tickable is not None,
                     ),
                 }
             ],
@@ -734,18 +761,20 @@ def render_questions_text(request: SnapshotRequest, reference: RequestReference)
     """
     content = _questions(request)
     lines = [
-        f"> Request {escape_mrkdwn(reference.handle)}: "
-        f"{_fit(content.title, _MAX_TITLE)}"
+        _quoted(
+            f"Request {escape_mrkdwn(reference.handle)}: "
+            f"{_fit_line(content.title, _MAX_TITLE)}"
+        )
     ]
     if request.state == "open":
         for position, question in enumerate(content.questions, start=1):
             lines.append(
-                f"*{position}. {_fit(question.title, _MAX_QUESTION_TITLE)}*"
+                f"*{position}. {_fit_line(question.title, _MAX_QUESTION_TITLE)}*"
                 if question.title
                 else f"*{position}.*"
             )
             if question.prompt:
-                lines.append(_fit(question.prompt, _MAX_PROMPT))
+                lines.append(_quoted(_fit(question.prompt, _MAX_PROMPT)))
             lines += [
                 _option_line(index, option)
                 for index, option in enumerate(question.options, start=1)
@@ -756,6 +785,7 @@ def render_questions_text(request: SnapshotRequest, reference: RequestReference)
             content,
             reference,
             buttons=_pressable(request, content) is not None,
+            ticks=_tickable(request, content) is not None,
         )
     )
     return "\n".join(lines)
@@ -784,6 +814,70 @@ def _pressable(request: SnapshotRequest, content: QuestionsContent) -> Question 
     if len(question.options) > _MAX_ELEMENTS:
         return None
     return question
+
+
+def _tickable(request: SnapshotRequest, content: QuestionsContent) -> Question | None:
+    """The one question a set of checkboxes could answer, if there is one.
+
+    The counterpart of `_pressable` for a question that takes as many options
+    as apply: only while the request is open, only when it is the whole form,
+    and only when Slack will draw every option as a checkbox.
+    """
+    if request.state != "open" or len(content.questions) != 1:
+        return None
+    question = content.questions[0]
+    if not question.multi_select or not question.options:
+        return None
+    if len(question.options) > _MAX_CHECKBOXES:
+        return None
+    return question
+
+
+def _tick_boxes(question: Question) -> dict[str, Any]:
+    """The question's options as checkboxes, each worth its number on the card.
+
+    The value is the position rather than the option's id: Slack allows a
+    checkbox value 75 characters and an option id is whatever the host chose.
+    """
+    return {
+        "type": "checkboxes",
+        "action_id": TICKS_ACTION,
+        "options": [
+            {
+                "text": {
+                    "type": "plain_text",
+                    "text": _truncate(f"{position}. {option.label}", _MAX_BUTTON_TEXT),
+                    "emoji": True,
+                },
+                "value": str(position),
+            }
+            for position, option in enumerate(question.options, start=1)
+        ],
+    }
+
+
+def _send_ticks_button(reference: RequestReference) -> dict[str, Any]:
+    if len(reference.token) > _MAX_VALUE:
+        raise ValueError("Request reference is too long for a Slack button value.")
+    return {
+        "type": "button",
+        "action_id": PICKS_ACTION,
+        "value": reference.token,
+        "style": "primary",
+        "text": {"type": "plain_text", "text": SEND_TICKS_LABEL, "emoji": True},
+    }
+
+
+def ticked_positions(payload: dict[str, Any], block_id: str) -> list[str]:
+    """What was ticked on the card when its send button was pressed.
+
+    Slack reports a checkbox as it changes and again, whole, in the state of
+    any later press on the same message. Only that state is read, so the
+    answer is what the card showed at the moment it was sent.
+    """
+    values = ((payload.get("state") or {}).get("values") or {}).get(block_id) or {}
+    selected = (values.get(TICKS_ACTION) or {}).get("selected_options") or []
+    return [str(option.get("value") or "") for option in selected]
 
 
 def _question_section(position: int, question: Question) -> str:
@@ -819,9 +913,9 @@ def _question_section(position: int, question: Question) -> str:
 
 
 def _option_line(index: int, option: QuestionOption) -> str:
-    line = f"{index}. {_fit(option.label, _MAX_LABEL)}"
+    line = f"{index}. {_fit_line(option.label, _MAX_LABEL)}"
     if option.description:
-        line += f" — {_fit(option.description, _MAX_DESCRIPTION)}"
+        line += f" — {_fit_line(option.description, _MAX_DESCRIPTION)}"
     return line
 
 
@@ -851,6 +945,7 @@ def _questions_footer(
     reference: RequestReference,
     *,
     buttons: bool,
+    ticks: bool,
 ) -> str:
     """The one line under the form that says how to answer it, or how it went.
 
@@ -863,6 +958,11 @@ def _questions_footer(
             return stuck
         example = f"`{_example(reference.handle, content.questions)}`"
         start = f"Reply with `{escape_mrkdwn(reference.handle)}`"
+        if ticks:
+            return (
+                f"Tick all that apply and press {SEND_TICKS_LABEL}, or "
+                f"{start[:1].lower()}{start[1:]} and their numbers, e.g. {example}."
+            )
         if buttons:
             return f"{start} and your answer, e.g. {example}, or press a button."
         if len(content.questions) > 1:
@@ -881,7 +981,8 @@ def _questions_footer(
     if settled is None:
         return "Closed without being answered."
     summary = CLOSED.get(
-        settled.outcome, f"Closed, though the host called it {settled.outcome}."
+        settled.outcome,
+        f"Closed, though the host called it {_fit(settled.outcome, _MAX_LABEL)}.",
     )
     if request.decided_by is not None:
         summary += f" Decided by {_actor(request.decided_by)}."
@@ -1053,7 +1154,12 @@ def render_activity(
             )
         return SlackMessage(text=state, blocks=[_context(state)])
     said = [item for item in items if item.kind == "assistant-message"]
-    did = [item for item in items if item.kind == "tool-activity"]
+    did = [
+        item
+        for item in items
+        if item.kind == "tool-activity"
+        or (item.kind == "user-message" and in_activity_log(item))
+    ]
 
     blocks: list[dict[str, Any]] = []
     hidden = max(len(said) - _MAX_MESSAGES, 0)
@@ -1125,14 +1231,18 @@ def render_activity_text(
     is skipped rather than shown quoted back.
     """
     said = [item for item in items if item.kind == "assistant-message"]
-    did = [item for item in items if item.kind == "tool-activity"]
+    did = [
+        item
+        for item in items
+        if is_tool_call(item) or (item.kind == "user-message" and in_activity_log(item))
+    ]
 
     lines: list[str] = []
     hidden = max(len(said) - _MAX_MESSAGES, 0)
     if hidden:
         lines.append(f"…{hidden} earlier in this turn, not shown.")
     lines += [_message_text(item) for item in said[len(said) - _MAX_MESSAGES :]]
-    lines += _activity_lines([item for item in did if is_tool_call(item)])
+    lines += _activity_lines(did)
     lines += subagent_lines(items, fit=lambda text, size: _fit(text, size))
     lines.append(
         turn_state(items, turn, tool_detail=True, elapsed_seconds=elapsed_seconds)
@@ -1171,9 +1281,17 @@ def _activity_lines(items: list[Item]) -> list[str]:
     spent = 0
     for position, item in enumerate(reversed(items), start=1):
         title = _fit(item.title, _MAX_ACTIVITY_TITLE) if item.title else "_(untitled)_"
-        line = f"{_ACTIVITY[item.status]} {title}"
-        if item.text:
-            line += f" — {_fit(item.text, _MAX_ACTIVITY_DETAIL)}"
+        if item.kind == "user-message":
+            excerpt = (
+                _fit(" ".join(item.text.split()), _MAX_ACTIVITY_DETAIL)
+                if item.text
+                else "(attachment)"
+            )
+            line = f"{STEERED_MARKER}: {excerpt}"
+        else:
+            line = f"{_ACTIVITY[item.status]} {title}"
+            if item.text:
+                line += f" — {_fit(item.text, _MAX_ACTIVITY_DETAIL)}"
         if position > _MAX_ACTIVITY_LINES or spent + len(line) + 1 > _MAX_ACTIVITY:
             lines.append(f"_…and {len(items) - position + 1} more before these._")
             break
@@ -1218,13 +1336,16 @@ def render_activity_plan(
     """
     shown = [item for item in items if in_activity_log(item)]
     kept = shown[len(shown) - _MAX_SECTION_ITEMS :]
-    title = _activity_title(
-        items, turn, elapsed_seconds=elapsed_seconds, omitted=len(shown) - len(kept)
+    title = _truncate(
+        _activity_title(
+            items, turn, elapsed_seconds=elapsed_seconds, omitted=len(shown) - len(kept)
+        ),
+        _MAX_PLAN_TITLE,
     )
     blocks: list[dict[str, Any]] = [
         {
             "type": "plan",
-            "title": _truncate(title, _MAX_PLAN_TITLE),
+            "title": title,
             "tasks": [
                 _session_card(live=turn.status not in TURN_ENDED),
                 *(_settled(_plan_task(item), item, turn) for item in kept),
@@ -1239,7 +1360,7 @@ def render_activity_plan(
     control = _interrupt_block(interrupt_turn_id, turn, STREAM_SLOTS[len(blocks)])
     if control is not None:
         blocks.append(control)
-    return SlackMessage(text=title, blocks=blocks)
+    return SlackMessage(text=escape_mrkdwn(title), blocks=blocks)
 
 
 @dataclass
@@ -1668,6 +1789,14 @@ def _plan_task(item: Item) -> dict[str, Any]:
     and is less lossy than stripping the marks out and leaving a reader unable
     to tell a code span from a word.
     """
+    if item.kind == "user-message":
+        excerpt = " ".join(item.text.split()) or "(attachment)"
+        return {
+            "task_id": _task_id(item.item_id),
+            "title": _truncate(f"{STEERED_MARKER}: {excerpt}", _MAX_PLAN_TASK_TITLE),
+            "icon": {"type": "icon", "name": _SAID_ICON},
+            "status": "complete",
+        }
     if item.kind == "assistant-message":
         preview = f"{SAID_MARKER} {' '.join(plain_text(item.text).split())}"
         return {
@@ -1798,6 +1927,22 @@ def _fit_details(blocks: list[dict[str, Any]], limit: int) -> None:
         f"the {limit} Slack will take even with every one cut to "
         f"{_DETAIL_RETREAT[-1]} characters."
     )
+
+
+def _fit_line(text: str, limit: int) -> str:
+    """`_fit` for a value written on one line of its own.
+
+    Every line break folds to a space, so a title or a label cannot start a
+    line that reads as one of the options or the footer written below it."""
+    return _fit(" ".join(text.splitlines()), limit)
+
+
+def _quoted(text: str) -> str:
+    """`text` as a mrkdwn quote, every line of it.
+
+    Slack quotes only the line a `>` starts, so a multi-line value quoted once
+    would carry on below the quote as if this had written it."""
+    return "\n".join(f"> {line}" for line in text.splitlines())
 
 
 def _fit(text: str, limit: int) -> str:

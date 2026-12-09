@@ -63,6 +63,7 @@ describe("createManagedAgent", () => {
         name: "pm-agent",
         description: "Writes PRDs",
         display_name: null,
+        icon_url: null,
         controller_id: "c1",
         desired_state: "running",
         definition: {
@@ -113,6 +114,7 @@ describe("shellQuote", () => {
     expect(shellQuote("swce_a-b.c")).toBe("swce_a-b.c");
     expect(shellQuote("two words")).toBe("'two words'");
     expect(shellQuote("it's")).toBe("'it'\\''s'");
+    expect(shellQuote("test'; id; echo '")).toBe("'test'\\''; id; echo '\\'''");
     expect(shellQuote("")).toBe("''");
   });
 });

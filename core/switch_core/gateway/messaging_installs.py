@@ -22,6 +22,7 @@ them apart.
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from datetime import datetime
 from typing import Annotated
 
@@ -29,7 +30,8 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from switch_core.authz import Action, Principal, can
+from switch_core import room_policy
+from switch_core.authz import Principal
 from switch_core.bridges.collaboration.install import MessagingInstallError
 from switch_core.bridges.collaboration.install_service import MessagingInstallService
 from switch_core.db.audit import AuditAction, record_audit_event
@@ -37,8 +39,17 @@ from switch_core.db.models import MessagingInstall, Room, User, require_tenant_i
 from switch_core.db.stores.messaging_install_store import (
     MessagingInstallNotFound,
 )
-from switch_core.gateway.auth import get_current_user, get_tenant_is_admin
-from switch_core.gateway.dependencies import get_install_service, get_session
+from switch_core.db.stores.room_store import RoomStore
+from switch_core.gateway.auth import (
+    caller_principal,
+    get_current_user,
+    get_tenant_is_admin,
+)
+from switch_core.gateway.dependencies import (
+    get_install_service,
+    get_room_store,
+    get_session,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -92,7 +103,8 @@ class InstalledApp(BaseModel):
     external_workspace_id: str
     # What a person calls it — a chat's room, or the workspace an OAuth
     # install came from — while it still has one. An ended install is shown by
-    # its id.
+    # its id, and so is a chat whose room the caller may not see: an admin
+    # sees every chat, and no private room's name through it.
     name: str | None
     status: str
     scopes: str
@@ -133,7 +145,7 @@ def _require_installs(
 
 def _require_tenant_admin(is_admin: bool) -> None:
     if not is_admin:
-        raise HTTPException(status_code=403, detail="Tenant admin access required")
+        raise HTTPException(status_code=403, detail="Workspace admin access required")
 
 
 def _by_claim(service: MessagingInstallService, platform: str) -> bool:
@@ -252,6 +264,7 @@ async def begin_install(
 async def list_installs(
     session: Annotated[AsyncSession, Depends(get_session)],
     service: Annotated[MessagingInstallService | None, Depends(get_install_service)],
+    room_store: Annotated[RoomStore, Depends(get_room_store)],
     user: Annotated[User, Depends(get_current_user)],
     is_admin: Annotated[bool, Depends(get_tenant_is_admin)],
 ) -> InstalledApps:
@@ -266,15 +279,18 @@ async def list_installs(
         return InstalledApps(installs=[])
     # A member sees the chats of claim-based platforms, which are rooms, and
     # not the OAuth workspaces, which are an admin's. Only the chats whose room
-    # they may read: a private room's chat would otherwise name it to them.
+    # they may read: a private room's chat would otherwise name it to them. An
+    # admin sees every chat, to disconnect it, but by its room's name only
+    # where they may read the room.
     names = await service.install_names(session)
     rooms = await service.chat_rooms(session)
-    principal = Principal(user.id, is_admin)
+    principal = caller_principal(user, is_admin)
+    readable = await _readable_chats(session, room_store, principal, rooms)
     return InstalledApps(
         installs=[
             _installed(
                 install,
-                names.get(install.id),
+                names.get(install.id) if readable(install.id) else None,
                 can_disconnect=_disconnect_refusal(
                     service, install.platform, rooms.get(install.id), principal
                 )
@@ -284,16 +300,31 @@ async def list_installs(
             if is_admin
             or (
                 _installs_by_claim_or_gone(service, install.platform)
-                and _room_allows(principal, "read", rooms.get(install.id))
+                and readable(install.id)
             )
         ]
     )
 
 
-def _room_allows(principal: Principal, action: Action, room: Room | None) -> bool:
-    """Whether a chat's room lets `principal` act on it; a chat with no room
-    left (an ended one) has nothing private to show."""
-    return room is None or can(principal, action, room)
+async def _readable_chats(
+    session: AsyncSession,
+    room_store: RoomStore,
+    principal: Principal,
+    rooms: dict[str, Room],
+) -> Callable[[str], bool]:
+    """Whether `principal` may read the room of the chat an install id names:
+    open to the workspace, theirs, or one they take part in. An install with
+    no room left (an ended chat, or an OAuth install) has none to hide."""
+    hidden = {
+        room.id
+        for room in rooms.values()
+        if not room_policy.visible_from_outside(principal, room)
+    }
+    if hidden and principal.id is not None:
+        hidden -= await room_store.involved_room_ids(session, principal.id, hidden)
+    return lambda install_id: (
+        install_id not in rooms or rooms[install_id].id not in hidden
+    )
 
 
 def _installed(
@@ -323,18 +354,20 @@ def _disconnect_refusal(
 
     An OAuth install, or a chat whose platform's installer is gone, is the
     tenant's: an admin's. One chat of a claim-based platform is a room, and
-    whoever may write to that room may disconnect it, the same as moving the
-    room onto another bridge; once the room is gone, it is the tenant's again.
+    its owner or an admin may disconnect it; once the room is gone, it is the
+    tenant's again.
     """
     if not _installs_by_claim_or_gone(service, platform):
-        return None if principal.is_admin else "Tenant admin access required"
+        return None if principal.is_admin else "Workspace admin access required"
     if room is None:
         return (
             None
             if principal.is_admin
             else "Only an admin can disconnect a chat whose room is gone."
         )
-    if not can(principal, "write", room):
+    # The install is the workspace's to manage, whoever's room the chat is,
+    # so an admin may end it too; that shows them nothing in the room.
+    if not (room_policy.is_room_owner(principal, room) or principal.is_admin):
         return (
             "Only someone who can change this chat's room in Switch, its owner or "
             "an admin, can disconnect it."
@@ -377,7 +410,7 @@ async def disconnect_install(
         platform = await installs.install_platform(session, install_id=install_id)
     except MessagingInstallNotFound as missing:
         raise HTTPException(status_code=404, detail=str(missing)) from missing
-    principal = Principal(user.id, is_admin)
+    principal = caller_principal(user, is_admin)
     refusal = _disconnect_refusal(
         installs,
         platform,

@@ -97,6 +97,9 @@ class _FakeCollaborationCore:
     def end_provisioning(self, external_channel_id: str) -> None:
         return None
 
+    async def announce_connection(self, channel_id: str) -> None:
+        return None
+
     def add_room_mapping(
         self,
         room_id: str,
@@ -121,12 +124,20 @@ class _FakeLifecycle:
     def rooms_changed(self, bridge_id: str) -> None:
         self.rooms_changed_for.append(bridge_id)
 
+    def typed_commands(self, bridge_type, connection_config):
+        return {}
+
+    def channel_creation_blocker(
+        self, bridge_type: str, connection_config: object
+    ) -> str | None:
+        return None
+
 
 class _NoRunningClients:
     """No agents, no already-running system clients — keeps the test to
     exactly the bridge-resolution path the bug is in."""
 
-    def get_by_agent_id(self, agent_id: str) -> Any:
+    def get_tenant_agent(self, agent_id: str, tenant_id: str) -> Any:
         return None
 
     def get_by_type(self, client_type: str, tenant_id: str) -> list[Any]:
@@ -219,11 +230,15 @@ async def test_create_room_succeeds_for_each_tenants_own_default_bridge(
     # tenant A's own default bridge was never ambiguous on its own.
     with tenant_scope(tenant_a):
         result_a = await svc.create_room(
-            RoomCreateConfig(name="Room A", description="d")
+            RoomCreateConfig(
+                name="Room A", description="d", channel_type="channel_public"
+            )
         )
     with tenant_scope(tenant_b):
         result_b = await svc.create_room(
-            RoomCreateConfig(name="Room B", description="d")
+            RoomCreateConfig(
+                name="Room B", description="d", channel_type="channel_public"
+            )
         )
 
     assert result_a.room.bridge_id == bridge_a

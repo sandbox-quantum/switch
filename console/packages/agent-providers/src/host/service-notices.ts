@@ -49,9 +49,33 @@ export function ungrantedRepositoryNotice(
     : `${repository} is not in this agent's ${name} grant, so git and gh have no ${name} access to it.`;
 }
 
+const MISSING_REASONS: Record<string, string> = {
+  not_in_installation: "the GitHub App's installation doesn't include it",
+  app_not_installed: "the GitHub App isn't installed on its account",
+  sso_hidden: "its organization's single sign-on isn't authorized",
+  suspended: "the GitHub App's installation on its account is suspended",
+  other_account: "the App reaches it through another account than the grant's other repositories",
+  not_writable: 'its owner can no longer push to it',
+  unreachable: 'GitHub no longer shows it to its owner',
+};
+
+/**
+ * The notice for a repository the agent's grant chose but its token does not
+ * reach now: unlike one never granted, its owner can fix it in Switch.
+ */
+export function missingRepositoryNotice(
+  service: string,
+  repository: string,
+  reason: string | null
+): string {
+  const name = serviceName(service);
+  const why = reason !== null && reason in MISSING_REASONS ? ` (${MISSING_REASONS[reason]})` : '';
+  return `${repository} is in this agent's ${name} grant, but Switch can't reach it now${why}, so git and gh have no ${name} access to it. The agent's owner can fix it on ${name}'s page in Switch, under Connectors.`;
+}
+
 /** The notice for a service the session could not get through Switch; `fallback` as above. */
 export function serviceFallbackNotice(service: string, reason: string, fallback: boolean): string {
-  const name = service === 'github' ? 'GitHub' : service;
+  const name = serviceName(service);
   const why = `${name} through Switch is unavailable in this session (${reason.replace(/\.$/, '')})`;
   return fallback
     ? `${why}, so ${service === 'github' ? 'git and gh use' : 'it uses'} this machine's own ${name} sign-in instead, if it has one.`
@@ -69,9 +93,12 @@ export const CONNECTOR_APPROVAL_NOTICE =
 export function serviceName(service: string): string {
   const names: Record<string, string> = {
     atlassian: 'Atlassian',
+    bigquery: 'BigQuery',
     datadog: 'Datadog',
     github: 'GitHub',
     'google-workspace': 'Google Workspace',
+    notion: 'Notion',
+    salesforce: 'Salesforce',
     sentry: 'Sentry',
   };
   return names[service] ?? service;
@@ -85,15 +112,17 @@ function listed(names: string[]): string {
 
 /**
  * What a session restarted for a change to its agent's grants is told: the
- * services that went and came. The host cannot tell a service switched off
- * for the workspace from a grant removed, so a removal names both.
+ * services that went and came. Switch leaves a grant out once no token for
+ * it would be handed out, and the host cannot tell why, so a removal names
+ * each cause: the workspace switched it off, the server can no longer hand it
+ * out (switched off there, or its app removed), or the grant was removed.
  */
 export function servicesChangedNotice(removed: string[], added: string[]): string | null {
   const sentences: string[] = [];
   if (removed.length > 0) {
     const one = removed.length === 1;
     sentences.push(
-      `${listed(removed.map(serviceName))} ${one ? 'was' : 'were'} removed from this agent's tools: ${one ? 'it was' : 'each was'} switched off for the workspace, or its grant was removed.`
+      `${listed(removed.map(serviceName))} ${one ? 'was' : 'were'} removed from this agent's tools: ${one ? 'it was' : 'each was'} switched off for the workspace, can no longer be used on this Switch server, or ${one ? 'its grant was' : 'had its grant'} removed.`
     );
   }
   if (added.length > 0)

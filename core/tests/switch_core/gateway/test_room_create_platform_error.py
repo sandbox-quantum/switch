@@ -21,6 +21,7 @@ from switch_core.bridges.collaboration.models import (
     ChannelCreationUnsupported,
     ChannelInUse,
     ChannelNotUsable,
+    PrivateChannelBindRefused,
     PrivateChannelOwnerMissing,
 )
 from switch_core.gateway.rooms import create_room
@@ -41,6 +42,21 @@ class _RaisingRoomService:
         raise self._exc
 
 
+class _NoAgents:
+    """No agent by those names, so the invite rule has nothing to refuse."""
+
+    async def get_many(self, session: Any, ids: Any) -> list[Any]:
+        return []
+
+    async def get_by_names(self, session: Any, names: Any) -> list[Any]:
+        return []
+
+
+class _Session:
+    async def commit(self) -> None:
+        return None
+
+
 def _request() -> RoomCreateRequest:
     return RoomCreateRequest(
         name="Switch Test Room",
@@ -57,15 +73,16 @@ async def _call(exc: Exception) -> HTTPException:
     with pytest.raises(HTTPException) as excinfo:
         await create_room(
             req=_request(),
-            session=None,  # type: ignore[arg-type]
+            session=_Session(),  # type: ignore[arg-type]
             room_service=_RaisingRoomService(exc),  # type: ignore[arg-type]
             room_store=None,  # type: ignore[arg-type]
             bridge_store=None,  # type: ignore[arg-type]
             external_user_store=None,  # type: ignore[arg-type]
             protocol=None,  # type: ignore[arg-type]
             decisions=None,  # type: ignore[arg-type]
-            user=type("U", (), {"id": "u1"})(),  # type: ignore[arg-type]
+            user=type("U", (), {"id": "u1", "role": "user"})(),  # type: ignore[arg-type]
             is_admin=False,
+            agent_store=_NoAgents(),  # type: ignore[arg-type]
         )
     return excinfo.value
 
@@ -96,6 +113,17 @@ async def test_a_channel_another_room_uses_is_a_409() -> None:
     assert "C0123ABCD is already used by a room" in exc.detail
 
 
+async def test_a_private_channel_the_caller_may_not_bind_is_a_403() -> None:
+    error = PrivateChannelBindRefused(
+        "Only a member of the channel can connect a private Teams channel to a room."
+    )
+
+    exc = await _call(error)
+
+    assert exc.status_code == 403
+    assert exc.detail == str(error)
+
+
 @pytest.mark.parametrize(
     "error",
     [
@@ -119,13 +147,14 @@ async def test_an_ordinary_bug_is_not_dressed_up_as_a_platform_refusal() -> None
     with pytest.raises(KeyError):
         await create_room(
             req=_request(),
-            session=None,  # type: ignore[arg-type]
+            session=_Session(),  # type: ignore[arg-type]
             room_service=_RaisingRoomService(KeyError("boom")),  # type: ignore[arg-type]
             room_store=None,  # type: ignore[arg-type]
             bridge_store=None,  # type: ignore[arg-type]
             external_user_store=None,  # type: ignore[arg-type]
             protocol=None,  # type: ignore[arg-type]
             decisions=None,  # type: ignore[arg-type]
-            user=type("U", (), {"id": "u1"})(),  # type: ignore[arg-type]
+            user=type("U", (), {"id": "u1", "role": "user"})(),  # type: ignore[arg-type]
             is_admin=False,
+            agent_store=_NoAgents(),  # type: ignore[arg-type]
         )

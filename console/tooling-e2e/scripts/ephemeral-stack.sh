@@ -26,6 +26,7 @@
 # serve it with `vite preview` on :4173, whose proxy sends its /gateway requests
 # to :8000 as nginx does in a deployment, and install Playwright's Chromium.
 # SWITCH_E2E_EXPLORE_TIME_LIMIT sets how long the explore lane explores (5m).
+# The browser lane's server has every flag the role matrix's pages need.
 #
 # With --replicas 2, two switch-core processes run from this checkout on :8001
 # and :8002 (collaboration callbacks on :8091 and :8092), behind HAProxy in a
@@ -96,6 +97,7 @@ SECRETS="$WORK/secrets"
 
 cd "$REPO"
 COMPOSE=(docker compose -p switch-e2e-ephemeral -f deploy/local/docker-compose.yml
+         -f deploy/local/docker-compose.e2e-mattermost.yml
          --env-file "$ENV_FILE" --project-directory .)
 # One per replica, in order.
 SERVER_PIDS=()
@@ -165,27 +167,28 @@ trap cleanup EXIT
 
 cp "$REPO/.env.example" "$ENV_FILE"
 "$REPO/deploy/local/generate-env-secrets.sh" "$ENV_FILE" e2e
-if [ "$NEEDS_CONTROLLER" = 1 ]; then
-  # Agent management, and the key controllers' access tokens are signed with.
-  sed -i.bak -e "s|^FEATURE_FLAGS_ENABLED=.*|FEATURE_FLAGS_ENABLED=agent_management|" \
-             -e "s|^CONTROLLER_TOKEN_SECRET=.*|CONTROLLER_TOKEN_SECRET=$(openssl rand -hex 32)|" "$ENV_FILE"
+if [ "$LANE" = browser ]; then
+  # Every flag a page of the role matrix (gateway/src/routes/roleMatrix.ts)
+  # needs, so every page is there to open: cloud machines, which getting
+  # started on the web follows (agent management is always on).
+  sed -i.bak -e "s|^FEATURE_FLAGS_ENABLED=.*|FEATURE_FLAGS_ENABLED=hosted_agents|" "$ENV_FILE"
   rm -f "$ENV_FILE.bak"
-else
-  # Follow-ups, with a window short enough for a scenario to wait out. Not on
-  # the controller lanes: there an untagged answer to a request card, or an
-  # agentic scenario's unaddressed setup message, would become a follow-up.
-  sed -i.bak -e "s|^FEATURE_FLAGS_ENABLED=.*|FEATURE_FLAGS_ENABLED=follow_the_conversation|" "$ENV_FILE"
-  rm -f "$ENV_FILE.bak"
+elif [ "$NEEDS_CONTROLLER" = 0 ]; then
+  # A follow-up window short enough for a scenario to wait out.
   printf 'FOLLOW_THE_CONVERSATION_WINDOW_SECONDS=%s\n' "$FOLLOW_WINDOW_SECONDS" >>"$ENV_FILE"
-  if [ "$REPLICAS" = 2 ]; then
-    # The replica fault scenarios enroll a controller and hold its socket
-    # (`src/fast/replica-connections.ts`). No controller runs here, so no
-    # request card or agentic setup message is answered untagged.
-    sed -i.bak -e "s|^FEATURE_FLAGS_ENABLED=.*|FEATURE_FLAGS_ENABLED=follow_the_conversation,agent_management|" \
-               -e "s|^CONTROLLER_TOKEN_SECRET=.*|CONTROLLER_TOKEN_SECRET=$(openssl rand -hex 32)|" "$ENV_FILE"
-    rm -f "$ENV_FILE.bak"
-  fi
+else
+  # Mentions only on the controller lanes: there an agentic scenario's
+  # unaddressed setup message would otherwise become a follow-up.
+  printf 'DECISION_DEFAULT_ROUTING=mentions_only\n' >>"$ENV_FILE"
 fi
+# The harness makes its own accounts by signing up, as people do: sign-up on,
+# landing in the default workspace (GATEWAY_SIGNUP_MODE's default), with an
+# hourly cap well above the accounts a run makes, since the cap counts every
+# account created and a --keep stack may be run against again.
+printf 'GATEWAY_SIGNUP_ENABLED=true\nGATEWAY_SIGNUP_MAX_PER_HOUR=1000\n' >>"$ENV_FILE"
+# One organization per person and one workspace per organization, as on
+# Switch Cloud: the organizations and role-matrix scenarios expect the refusals.
+printf 'GATEWAY_ONE_ORGANIZATION_ONE_WORKSPACE=true\n' >>"$ENV_FILE"
 chmod 600 "$ENV_FILE"
 set -a; source "$ENV_FILE"; set +a
 
@@ -230,7 +233,11 @@ uv run --project core alembic -c core/alembic.ini upgrade head >"$OUT/migrate.lo
 # after the fast lane by properties/history/assertions.py.
 start_server() {
   local port="$1" callback_port="$2" log="$3"
+  # The browser lanes serve the UI with `vite preview` on :4173, but the env
+  # file's FRONTEND_BASE_URL names the dev server (:5173), so the preview's
+  # origin is added for the origin check on cookie requests and sign-in.
   ANTITHESIS_SDK_LOCAL_OUTPUT="$OUT/assertions.jsonl" \
+  GATEWAY_EXTRA_ORIGINS='["http://127.0.0.1:4173"]' \
   SERVER_PORT="$port" COLLABORATION_CALLBACK_PORT="$callback_port" \
   GATEWAY_COOKIE_SECURE=false LOG_FORMAT=json uv run --project core python -m switch_core.main \
     >"$log" 2>&1 &
@@ -295,17 +302,19 @@ if [ "$NEEDS_CONTROLLER" = 1 ]; then
     || { echo "console package build failed; see $OUT/console-build.log" >&2; exit 1; }
 
   JAR="$WORK/gateway.cookies"
-  curl -sf -c "$JAR" -o /dev/null -H 'Content-Type: application/json' \
+  # X-Switch-Client: the gateway's Origin check passes a request with no
+  # Origin (a script's) only when it names its client.
+  curl -sf -c "$JAR" -o /dev/null -H 'Content-Type: application/json' -H 'X-Switch-Client: e2e' \
     -d "$(jq -n --arg e "$GATEWAY_ADMIN_EMAIL" --arg p "$GATEWAY_ADMIN_PASSWORD" '{email: $e, password: $p}')" \
     http://localhost:8000/gateway/auth/login \
     || { echo "could not sign in to the gateway as $GATEWAY_ADMIN_EMAIL" >&2; exit 1; }
-  CONTROLLER="$(curl -sf -b "$JAR" -H 'Content-Type: application/json' \
+  CONTROLLER="$(curl -sf -b "$JAR" -H 'Content-Type: application/json' -H 'X-Switch-Client: e2e' \
     -d "$(jq -n --arg os "$(uname -s | tr '[:upper:]' '[:lower:]')" --arg arch "$(uname -m)" \
              --arg osv "$(uname -r)" \
              '{name: "e2e-controller", kind: "console", version: "e2e",
                platform: {os: $os, arch: $arch, os_version: $osv}}')" \
     http://localhost:8000/gateway/management/controllers)" \
-    || { echo "could not create an agent controller (is agent_management on?)" >&2; exit 1; }
+    || { echo "could not create an agent controller" >&2; exit 1; }
   rm -f "$JAR"
   CONTROLLER_ID="$(jq -r .controller_id <<<"$CONTROLLER")"
   remember_secrets "$(jq -r .credential <<<"$CONTROLLER")"
@@ -380,7 +389,7 @@ status=0
   # Screenshots of failed pages, and agentic transcripts and verdicts.
   export SWITCH_E2E_OUTPUT_DIR="$OUT"
   # The follow-up window the server was started with, for the scenario that waits it out.
-  [ "$NEEDS_CONTROLLER" = 0 ] && export SWITCH_E2E_FOLLOW_WINDOW_SECONDS="$FOLLOW_WINDOW_SECONDS"
+  [ "$NEEDS_CONTROLLER" = 0 ] && [ "$LANE" != browser ] && export SWITCH_E2E_FOLLOW_WINDOW_SECONDS="$FOLLOW_WINDOW_SECONDS"
   # SWITCH_API_URL is IPv4 by address: `localhost` may resolve to ::1, which Docker reaches
   # through its own port forwarder rather than HAProxy's listener.
   SWITCH_E2E_LANE="$LANE" \

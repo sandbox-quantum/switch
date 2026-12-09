@@ -7,8 +7,6 @@ import {
   type StreamEnd,
   type SwitchClient,
 } from "../clients/switch-client.ts";
-import type { NameScope } from "../core/run.ts";
-import type { Fixtures } from "../fixtures/fixtures.ts";
 import type { FastScenario } from "./scenario.ts";
 
 const ERASURE_DEADLINE_MS = 60_000;
@@ -22,31 +20,6 @@ async function status(call: () => Promise<unknown>): Promise<[number, string]> {
     throw error;
   }
   return [200, ""];
-}
-
-/**
- * A plain user in the harness admin's workspace, signed in, with their
- * account deleted afterwards. Deleting an account takes the deployment
- * operator, so the scenarios using this run only on a throwaway stack.
- */
-async function colleague(
-  role: string,
-  names: NameScope,
-  switchClient: SwitchClient,
-  fixtures: Fixtures,
-): Promise<{ id: string; name: string; email: string; password: string; client: SwitchClient }> {
-  const password = `e2e-${names.runId}-${crypto.randomUUID()}`;
-  const name = names.name(role);
-  const email = `${name}@e2e.invalid`;
-  const { id } = await switchClient.createUser({ name, email, password, role: "user" });
-  fixtures.defer(`the account ${email}`, async () => {
-    const [code, detail] = await status(() => switchClient.deleteUser(id));
-    if (code !== 200 && code !== 404) throw new Error(`${code}: ${detail}`);
-  });
-  const client = switchClient.as(email, password);
-  // Signing in joins the default workspace.
-  await client.tenantId();
-  return { id, name, email, password, client };
 }
 
 /**
@@ -74,24 +47,20 @@ export const retentionWindow: FastScenario = {
     requires: [],
   },
   async run({ names, switchClient, fixtures }) {
-    const member = await colleague("member", names, switchClient, fixtures);
+    const member = await fixtures.account("member");
     const defaultWorkspace = await switchClient.tenantId();
     const [memberSets] = await status(() =>
       member.client.setRetention(defaultWorkspace, 3650),
     );
     expect(memberSets, "a plain member setting a retention window").toBe(403);
 
-    const makerPassword = `e2e-${names.runId}-${crypto.randomUUID()}`;
-    const makerEmail = `${names.name("keeper")}@e2e.invalid`;
-    // A deployment operator, so they can make a workspace. An operator's
-    // account cannot be deleted, so it stays on the throwaway stack.
-    await switchClient.createUser({
-      name: "E2E retention keeper",
-      email: makerEmail,
-      password: makerPassword,
-      role: "admin",
+    // Someone who signed up makes a workspace of their own, within the
+    // allowance every account has. Their account stays on the throwaway stack.
+    const { client: maker } = await switchClient.signUp({
+      email: `${names.name("keeper")}@e2e.invalid`,
+      password: `e2e-${names.runId}-${crypto.randomUUID()}`,
+      displayName: "E2E retention keeper",
     });
-    const maker = switchClient.as(makerEmail, makerPassword);
     const spaceName = names.name("kept");
     const spaceId = await maker.createTenant(spaceName);
     fixtures.defer(`the workspace ${spaceName}`, async () => {
@@ -156,7 +125,7 @@ export const memberErasure: FastScenario = {
   },
   async run({ names, switchClient, fixtures }) {
     const agent = await fixtures.agent("listener");
-    const person = await colleague("talker", names, switchClient, fixtures);
+    const person = await fixtures.account("talker");
     const tenantId = await switchClient.tenantId();
 
     const roomId = await person.client.createDirectChat(agent.id);
@@ -217,50 +186,36 @@ export const memberErasure: FastScenario = {
 };
 
 /**
- * Signing out of every device. A person signed in twice ends all their
- * sessions from one: both cookies stop working, and signing in again works.
- * The deployment operator does the same for someone else; a plain member may
- * not.
+ * Signing out of every device. A person signed in on two devices ends all
+ * their sessions from one: both cookies stop working, someone else's session
+ * does not, and signing in again works.
  */
 export const endSessions: FastScenario = {
   header: {
     id: "end-sessions",
-    covers: [
-      "POST /gateway/auth/sessions/revoke",
-      "POST /gateway/users/{user_id}/sessions/revoke",
-    ],
+    covers: ["POST /gateway/auth/signup", "POST /gateway/auth/sessions/revoke"],
     lane: "fast",
     environments: ["ephemeral"],
     owner: "platform",
     requires: [],
   },
-  async run({ names, switchClient, fixtures }) {
-    const person = await colleague("traveller", names, switchClient, fixtures);
+  async run({ switchClient, fixtures }) {
+    const person = await fixtures.account("traveller");
     const laptop = person.client;
     const phone = switchClient.as(person.email, person.password);
     await phone.tenantId();
+    const other = await fixtures.account("bystander");
+    await other.client.tenantId();
 
     await laptop.endMySessions();
     const [laptopAfter] = await status(() => laptop.tenantId());
     expect(laptopAfter, "the session that ended them all").toBe(401);
     const [phoneAfter] = await status(() => phone.tenantId());
     expect(phoneAfter, "the other device's session").toBe(401);
-    const again = switchClient.as(person.email, person.password);
-    await again.tenantId();
-
-    const other = await colleague("bystander", names, switchClient, fixtures);
-    const [notOperator] = await status(() => again.endUserSessions(other.id));
-    expect(notOperator, "a plain member ending someone's sessions").toBe(403);
-    await other.client.tenantId();
-
-    await switchClient.endUserSessions(person.id);
-    const [revoked] = await status(() => again.tenantId());
-    expect(revoked, "a session the operator ended").toBe(401);
     const [stillIn] = await status(() => other.client.tenantId());
     expect(stillIn, "someone else's session, untouched").toBe(200);
-
-    const [nobody] = await status(() => switchClient.endUserSessions(crypto.randomUUID()));
-    expect(nobody, "ending the sessions of no such user").toBe(404);
+    const again = switchClient.as(person.email, person.password);
+    await again.tenantId();
   },
 };
 
@@ -320,9 +275,7 @@ async function expectAllClosed(
  * the chat event and activity streams and the change socket, on every
  * device, and reopening one with an ended session is refused. The streams
  * re-check their session on a timer, so each closes within one period of the
- * sessions ending. Someone else's socket stays open throughout. Covers both
- * ways sessions are ended on purpose: a person signing out of every device,
- * and the operator doing it for them.
+ * sessions ending. Someone else's socket stays open throughout.
  *
  * @property chats.streams-close-on-sign-out
  */
@@ -334,16 +287,15 @@ export const streamsCloseOnSignOut: FastScenario = {
       `GET ${CHAT_ACTIVITY}`,
       `WS ${CHANGE_SOCKET}`,
       "POST /gateway/auth/sessions/revoke",
-      "POST /gateway/users/{user_id}/sessions/revoke",
     ],
     lane: "fast",
     environments: ["ephemeral"],
     owner: "platform",
     requires: [],
   },
-  async run({ names, switchClient, fixtures }) {
-    const person = await colleague("streamer", names, switchClient, fixtures);
-    const bystander = await colleague("onlooker", names, switchClient, fixtures);
+  async run({ switchClient, fixtures }) {
+    const person = await fixtures.account("streamer");
+    const bystander = await fixtures.account("onlooker");
     const onlooking = await bystander.client.openChangeSocket();
 
     const laptop = person.client;
@@ -355,11 +307,6 @@ export const streamsCloseOnSignOut: FastScenario = {
       expectAllClosed("the laptop", laptop, laptopStreams),
       expectAllClosed("the other device", phone, phoneStreams),
     ]);
-
-    const again = switchClient.as(person.email, person.password);
-    const againStreams = await streamsOf(again);
-    await switchClient.endUserSessions(person.id);
-    await expectAllClosed("a device the operator signed out", again, againStreams);
 
     const early = await Promise.race([onlooking.ended, sleep(0).then(() => null)]);
     expect(early, "how someone else's change socket ended, while it should be open").toBeNull();

@@ -22,6 +22,7 @@ from switch_core.bridges.agent.protocol.types import (
 from switch_core.db.models import Client, Room, User
 from switch_core.db.stores.agent_store import AgentStore
 from switch_core.db.stores.api_key_store import ApiKeyStore
+from switch_core.db.stores.external_user_store import ExternalUserStore
 from switch_core.db.stores.room_store import RoomStore
 from switch_core.db.stores.user_store import UserStore
 from switch_core.keys import Keyring
@@ -69,6 +70,7 @@ def _service(session_factory: async_sessionmaker[AsyncSession]) -> AgentCore:
     svc.agent_store = AgentStore()  # type: ignore[attr-defined]
     svc.api_key_store = ApiKeyStore()  # type: ignore[attr-defined]
     svc.room_store = RoomStore()  # type: ignore[attr-defined]
+    svc.external_user_store = ExternalUserStore()  # type: ignore[attr-defined]
     svc.user_store = UserStore()  # type: ignore[attr-defined]
     svc.client_lifecycle = _FakeClientLifecycle(session_factory)  # type: ignore[attr-defined]
     svc.collab_lifecycle = _NoBridges()  # type: ignore[attr-defined]
@@ -229,3 +231,44 @@ class TestFixedMembership:
                 await svc.invite_agent_to_room(caller, room_id, "admin-agent")
             with pytest.raises(MembershipFixed, match=channel_type):
                 await svc.add_users_to_room(caller, room_id, ["root"])
+
+    async def test_the_agent_in_a_switch_chat_adds_to_it_and_no_other_does(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        """A one-to-one chat on no messaging app has no platform fixing who is
+        in it: the agent in it adds as its person does from the chat."""
+
+        class _RoomService:
+            def __init__(self) -> None:
+                self.people: list[list[str]] = []
+
+            async def add_users_to_room(
+                self, room_id: str, user_names: list[str]
+            ) -> list[str]:
+                self.people.append(user_names)
+                return []
+
+        svc = _service(session_factory)
+        rooms = _RoomService()
+        svc.room_service = rooms  # type: ignore[assignment]
+        person = await _make_user(session_factory, "person")
+        admin = await _make_user(session_factory, "root", role="admin")
+        dm_agent = await _register(svc, "dm-agent", person)
+        admin_agent = await _register(svc, "admin-agent", admin)
+        room_id = await _make_public_room(
+            session_factory, owner_id=person, member_agent_ids=[dm_agent]
+        )
+        async with session_factory() as session:
+            room = await session.get(Room, room_id)
+            assert room is not None
+            room.channel_type = "direct"
+            room.metadata_ = {"chat_operation_id": "op"}
+            await session.commit()
+
+        with pytest.raises(MembershipFixed, match="direct chat"):
+            await svc.add_users_to_room(admin_agent, room_id, ["root"])
+        with pytest.raises(MembershipFixed, match="direct chat"):
+            await svc.invite_agent_to_room(admin_agent, room_id, "admin-agent")
+
+        assert await svc.add_users_to_room(dm_agent, room_id, ["root"]) == []
+        assert rooms.people == [["root"]]

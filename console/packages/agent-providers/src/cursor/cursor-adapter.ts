@@ -1,9 +1,17 @@
 import { randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { win32 } from 'node:path';
 import { createAcpAdapter, type AcpAdapter } from '../acp/acp-adapter';
 import type { AcpAdapterOptions, AcpProviderHooks, AcpSessionContext } from '../acp/hooks';
 import type { ItemType } from '../events';
 import { execProvider } from '../provider-process';
-import { commandOutput, readiness, signInWith, type ProviderReadiness } from '../readiness';
+import {
+  commandOutput,
+  loginWontHelp,
+  readiness,
+  signInWith,
+  type ProviderReadiness,
+} from '../readiness';
 
 const CURSOR_LOGIN = 'agent login';
 const SIGNED_OUT = /not logged in|login required|authentication required/i;
@@ -25,6 +33,53 @@ export function parseCursorAbout(output: string): ProviderReadiness {
   return SIGNED_OUT.test(email)
     ? readiness('unauthenticated', signInWith(CURSOR_LOGIN))
     : readiness('authenticated', 'Signed in.');
+}
+
+const ABOUT_TIMEOUT_MS = 15000;
+
+/**
+ * Why `agent about` gave no answer to read. It waits on Cursor's servers with
+ * no time limit of its own, so one that can't get through is ended here.
+ */
+export function aboutFailure(error: unknown): string {
+  const failed = error as { killed?: unknown; code?: unknown; stderr?: unknown; message?: unknown };
+  if (failed.killed)
+    return `Cursor's agent about did not answer within ${ABOUT_TIMEOUT_MS / 1000} seconds, so its sign-in could not be checked. Check that this machine reaches Cursor's servers, then check again.`;
+  const said =
+    (typeof failed.stderr === 'string' && failed.stderr.trim().split('\n').at(-1)?.trim()) ||
+    (typeof failed.message === 'string' && failed.message.split('\n')[0]?.trim()) ||
+    '';
+  const exit = typeof failed.code === 'number' ? ` (exit ${failed.code})` : '';
+  return `Cursor's agent about failed${exit}, so its sign-in could not be checked${said ? `: ${said.slice(0, 200)}` : '.'}`;
+}
+
+export const CURSOR_NEEDS_GIT_BASH =
+  'Cursor runs commands through Git Bash, which isn’t installed on this computer. Install Git for Windows (https://git-scm.com/download/win), then check again.';
+
+/**
+ * Whether Git for Windows' Bash is on `path`: a `bash.exe` in a `bin` or
+ * `usr\\bin` folder whose root holds `cmd\\git.exe`, whatever that root is
+ * called (PortableGit, Scoop's `git\\current`). Switch Console and the agent
+ * controller put Git's `bin` on PATH when Git is installed anywhere they know
+ * or its `cmd` is on PATH (`withWindowsGitBashDir`, the same rule), so its
+ * absence here means there is no Git Bash to run. The `bash.exe` in System32
+ * is WSL's, not it.
+ */
+export function hasWindowsGitBash(
+  path: string,
+  fileExists: (file: string) => boolean = existsSync
+): boolean {
+  return path
+    .split(';')
+    .map((entry) => entry.replace(/[\\/]+$/, ''))
+    .some((dir) => {
+      const root = dir.match(/^(.+?)\\(?:usr\\)?bin$/i)?.[1];
+      return (
+        root !== undefined &&
+        fileExists(win32.join(dir, 'bash.exe')) &&
+        fileExists(win32.join(root, 'cmd', 'git.exe'))
+      );
+    });
 }
 
 interface CursorQuestion {
@@ -114,19 +169,31 @@ export const cursorAcp: AcpProviderHooks = {
     if (env.CURSOR_API_KEY?.trim())
       return readiness('authenticated', 'Signs in with the Cursor API key it was given.');
     let output: string;
+    let failure: string | null = null;
     try {
       output = (
         await execProvider(binaryPath, ['about'], {
           cwd,
           env,
-          timeout: 15000,
+          timeout: ABOUT_TIMEOUT_MS,
           maxBuffer: 1024 * 1024,
         })
       ).stdout;
     } catch (error) {
       output = commandOutput(error);
+      failure = aboutFailure(error);
     }
-    return parseCursorAbout(output);
+    const parsed = parseCursorAbout(output);
+    const result = parsed.status === 'unknown' && failure ? readiness('unknown', failure) : parsed;
+    // Its installer says so and finishes anyway: signed in, Cursor would still
+    // fail every command it runs.
+    if (
+      process.platform === 'win32' &&
+      result.status === 'authenticated' &&
+      !hasWindowsGitBash(env.Path ?? env.PATH ?? '')
+    )
+      return loginWontHelp(readiness('unconfigured', CURSOR_NEEDS_GIT_BASH));
+    return result;
   },
   // With an API key the CLI is signed in already; `cursor_login` would ignore
   // the key and start a browser sign-in, which a host cannot finish.

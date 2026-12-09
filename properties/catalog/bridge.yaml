@@ -40,7 +40,7 @@ properties:
     formality: semi-formal
     levels: [code]
     owner: platform
-    status: proposed
+    status: checked
     notes: >
       `bridges/collaboration/chunking.py` (`split_markdown`). Checked by
       `test_bridge_formats.py` on generated Markdown (prose, words longer than
@@ -60,7 +60,7 @@ properties:
     formality: semi-formal
     levels: [code]
     owner: platform
-    status: proposed
+    status: checked
     notes: >
       `bridges/collaboration/slack/adapter.py` (`translate_outbound`,
       `translate_inbound`). Checked by `test_bridge_formats.py`: a body of

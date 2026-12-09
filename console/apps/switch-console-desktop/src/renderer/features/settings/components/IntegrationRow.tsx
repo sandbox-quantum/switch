@@ -1,7 +1,12 @@
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+} from '@switch-console/chat-ui/primitives/tooltip';
 import { Check, Copy, ExternalLink, Trash2 } from 'lucide-react';
 import React, { useEffect, useRef, useState } from 'react';
 import { useTheme } from '@renderer/lib/hooks/useTheme';
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@renderer/lib/ui/tooltip';
 
 type IntegrationStatus =
   | 'connected'
@@ -62,6 +67,31 @@ const ICON_WRAPPER =
 /** Logo wrapper without background - logos render directly. */
 const LOGO_WRAPPER = 'flex h-6 w-6 items-center justify-center';
 
+function toImageSrc(content: string): string | null {
+  const trimmed = content.trim();
+  if (
+    !trimmed ||
+    /^(javascript|vbscript):/i.test(trimmed) ||
+    (trimmed.startsWith('data:') && !/^data:image\//i.test(trimmed))
+  ) {
+    return null;
+  }
+  if (/^(data:image\/|https?:\/\/|blob:|\/|\.\/)/i.test(trimmed)) {
+    return trimmed;
+  }
+  if (trimmed.startsWith('<') && /<svg(?=[\s>])/i.test(trimmed)) {
+    let svg = trimmed;
+    if (!/<svg[^>]*\sxmlns=/i.test(svg)) {
+      svg = svg.replace(/<svg(?=[\s>])/i, '<svg xmlns="http://www.w3.org/2000/svg"');
+    }
+    return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+  }
+  if (trimmed.startsWith('<')) {
+    return null;
+  }
+  return trimmed;
+}
+
 const IntegrationRow: React.FC<IntegrationRowProps> = ({
   logoSrc,
   logoSrcDark,
@@ -100,23 +130,16 @@ const IntegrationRow: React.FC<IntegrationRowProps> = ({
       <span className="text-muted-foreground truncate text-sm">{accountLabel}</span>
     ) : null;
 
-  const isSvg = themedLogoSrc?.trimStart().startsWith('<svg');
+  const safeLogoSrc = themedLogoSrc ? toImageSrc(themedLogoSrc) : null;
 
   const avatar = (
-    <span className={themedLogoSrc ? LOGO_WRAPPER : ICON_WRAPPER}>
-      {themedLogoSrc ? (
-        isSvg ? (
-          <span
-            className={`${shouldInvertLogo ? 'invert' : ''} inline-flex h-5 w-5 items-center justify-center [&_svg]:h-full [&_svg]:w-full [&_svg]:shrink-0`}
-            dangerouslySetInnerHTML={{ __html: themedLogoSrc }}
-          />
-        ) : (
-          <img
-            src={themedLogoSrc}
-            alt=""
-            className={`${shouldInvertLogo ? 'invert' : ''} h-5 w-5 object-contain`}
-          />
-        )
+    <span className={safeLogoSrc ? LOGO_WRAPPER : ICON_WRAPPER}>
+      {safeLogoSrc ? (
+        <img
+          src={safeLogoSrc}
+          alt=""
+          className={`${shouldInvertLogo ? 'invert' : ''} h-5 w-5 object-contain`}
+        />
       ) : icon ? (
         icon
       ) : null}
@@ -178,18 +201,20 @@ const IntegrationRow: React.FC<IntegrationRowProps> = ({
         {showInstallCopy ? (
           <TooltipProvider>
             <Tooltip>
-              <TooltipTrigger>
-                <button
-                  type="button"
-                  onClick={() => {
-                    void handleCopyInstall();
-                  }}
-                  className={ICON_BUTTON}
-                  aria-label={copied ? 'Command copied' : `Copy install command for ${name}`}
-                >
-                  <CopyIcon className="h-4 w-4" aria-hidden="true" />
-                </button>
-              </TooltipTrigger>
+              <TooltipTrigger
+                render={
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void handleCopyInstall();
+                    }}
+                    className={ICON_BUTTON}
+                    aria-label={copied ? 'Command copied' : `Copy install command for ${name}`}
+                  >
+                    <CopyIcon className="h-4 w-4" aria-hidden="true" />
+                  </button>
+                }
+              />
               <TooltipContent side="top">
                 <div className="max-w-[240px] space-y-1">
                   <div className="text-xs font-medium text-foreground">Copy install command</div>

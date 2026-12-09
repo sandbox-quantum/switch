@@ -1,12 +1,18 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { type HttpMcpServer, serveMcpOverHttp } from '@sandboxaq/switch-agent-runtime/hosted';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { HttpMcpServerSpec } from '../adapter';
 import { Redactions } from './redaction';
 import { type ServiceGrant, serviceGrantSchema, type ServiceTokenAnswer } from './service-access';
+import { ServiceNotices } from './service-notices';
 import type { HostAsk } from './session-channel';
-import { startVendorServers, textResult, type VendorServers } from './vendor-mcp';
+import {
+  startVendorServers,
+  textResult,
+  type VendorServers,
+  vendorAddressProblem,
+} from './vendor-mcp';
 
 const GOOD = 'synthetic-vendor-token-accepted-by-the-mcp-server';
 const STALE = 'synthetic-vendor-token-the-vendor-no-longer-takes';
@@ -34,6 +40,9 @@ function grant(
     access: 'write',
     tool_mode: 'deny',
     tools: [],
+    listed_tools: null,
+    vendor_read_only: false,
+    withheld_tools: [],
     resources: {},
     skill: null,
     mcp_servers: mcp.map((server) => ({ headers: BEARER, ...server })),
@@ -94,19 +103,24 @@ async function started(
   answers: ServiceTokenAnswer[],
   fetchImpl: typeof fetch,
   listTimeoutMs = 5_000
-): Promise<VendorServers & { asked: HostAsk[]; redactions: Redactions }> {
+): Promise<VendorServers & { asked: HostAsk[]; redactions: Redactions; shown: string[] }> {
   const parent = host(answers);
   const redactions = new Redactions();
+  const notices = new ServiceNotices();
+  const shown: string[] = [];
+  notices.attach(async (message) => void shown.push(message));
   const vendors = await startVendorServers({
     grants,
     ask: parent.ask,
     redactions,
+    notices,
     listTimeoutMs,
     callTimeoutMs: 5_000,
     fetch: fetchImpl,
+    describe: (tools) => tools,
   });
   servers.push(vendors);
-  return { ...vendors, asked: parent.asked, redactions };
+  return { ...vendors, asked: parent.asked, redactions, shown };
 }
 
 const token = (value: string): ServiceTokenAnswer => ({
@@ -137,6 +151,188 @@ describe('a granted vendor’s MCP servers', () => {
       { type: 'service-token', service: 'example', rejected: null },
     ]);
     expect(seen.length).toBeGreaterThan(0);
+  });
+
+  it('offers only the listed tools, and refuses any other without calling the vendor', async () => {
+    const calls: string[] = [];
+    const server = await serveMcpOverHttp(GOOD, {
+      listTools: async () => [
+        { name: 'search_items', description: 'Search.', inputSchema: { type: 'object' } },
+        { name: 'update_item', description: 'Update.', inputSchema: { type: 'object' } },
+      ],
+      callTool: async (name) => {
+        calls.push(name);
+        return { content: [{ type: 'text', text: 'done' }] };
+      },
+    });
+    servers.push(server);
+    const vendors = await started(
+      [
+        {
+          ...grant('example', [{ name: 'example', url: VENDOR_URL }]),
+          access: 'read',
+          listed_tools: ['search_items'],
+        },
+      ],
+      [token(GOOD), token(GOOD)],
+      routedTo(server.url, [])
+    );
+    const tool = await client(vendors.specs.example!);
+    expect((await tool.listTools()).tools.map((t) => t.name)).toEqual(['search_items']);
+    const refused = await tool.callTool({ name: 'update_item', arguments: {} });
+    expect(refused.isError).toBe(true);
+    expect(JSON.stringify(refused.content)).toContain(
+      "update_item is not one of the example tools this agent's grant offers"
+    );
+    await tool.callTool({ name: 'search_items', arguments: {} });
+    expect(calls).toEqual(['search_items']);
+    expect(vendors.asked).toHaveLength(2);
+  });
+
+  it('offers a read grant only the tools the vendor annotates read-only', async () => {
+    const calls: string[] = [];
+    // The vendor's own labels, which the hosted tool type does not name.
+    const labelled = [
+      {
+        name: 'search_items',
+        description: 'Search.',
+        inputSchema: { type: 'object' },
+        annotations: { readOnlyHint: true },
+      },
+      {
+        name: 'update_item',
+        description: 'Update.',
+        inputSchema: { type: 'object' },
+        annotations: { readOnlyHint: false, destructiveHint: true },
+      },
+      { name: 'send_feedback', description: 'Unlabelled.', inputSchema: { type: 'object' } },
+    ];
+    const server = await serveMcpOverHttp(GOOD, {
+      listTools: async () => labelled,
+      callTool: async (name) => {
+        calls.push(name);
+        return { content: [{ type: 'text', text: 'done' }] };
+      },
+    });
+    servers.push(server);
+    const vendors = await started(
+      [
+        {
+          ...grant('example', [{ name: 'example', url: VENDOR_URL }]),
+          access: 'read',
+          vendor_read_only: true,
+        },
+      ],
+      [token(GOOD), token(GOOD), token(GOOD)],
+      routedTo(server.url, [])
+    );
+    const tool = await client(vendors.specs.example!);
+    expect((await tool.listTools()).tools.map((t) => t.name)).toEqual(['search_items']);
+    for (const name of ['update_item', 'send_feedback']) {
+      const refused = await tool.callTool({ name, arguments: {} });
+      expect(refused.isError).toBe(true);
+      expect(JSON.stringify(refused.content)).toContain(
+        `${name} is not one of the example tools this agent's grant offers`
+      );
+    }
+    await tool.callTool({ name: 'search_items', arguments: {} });
+    expect(calls).toEqual(['search_items']);
+  });
+
+  it('checks a read-only call against the vendor’s labels before listing', async () => {
+    const calls: string[] = [];
+    const labelled = [
+      {
+        name: 'update_item',
+        description: 'Update.',
+        inputSchema: { type: 'object' },
+        annotations: { destructiveHint: true },
+      },
+    ];
+    const server = await serveMcpOverHttp(GOOD, {
+      listTools: async () => labelled,
+      callTool: async (name) => {
+        calls.push(name);
+        return { content: [{ type: 'text', text: 'done' }] };
+      },
+    });
+    servers.push(server);
+    const vendors = await started(
+      [
+        {
+          ...grant('example', [{ name: 'example', url: VENDOR_URL }]),
+          access: 'read',
+          vendor_read_only: true,
+        },
+      ],
+      [token(GOOD)],
+      routedTo(server.url, [])
+    );
+    const refused = await (
+      await client(vendors.specs.example!)
+    ).callTool({
+      name: 'update_item',
+      arguments: {},
+    });
+    expect(refused.isError).toBe(true);
+    expect(calls).toEqual([]);
+  });
+
+  it('never offers a withheld tool, whatever the grant or label', async () => {
+    const calls: string[] = [];
+    const labelled = [
+      { name: 'search_items', description: 'Search.', inputSchema: { type: 'object' } },
+      {
+        name: 'send_money',
+        description: 'Moves money.',
+        inputSchema: { type: 'object' },
+        annotations: { readOnlyHint: true },
+      },
+    ];
+    const server = await serveMcpOverHttp(GOOD, {
+      listTools: async () => labelled,
+      callTool: async (name) => {
+        calls.push(name);
+        return { content: [{ type: 'text', text: 'done' }] };
+      },
+    });
+    servers.push(server);
+    const vendors = await started(
+      [
+        {
+          ...grant('example', [{ name: 'example', url: VENDOR_URL }]),
+          withheld_tools: ['send_money'],
+        },
+      ],
+      [token(GOOD)],
+      routedTo(server.url, [])
+    );
+    const tool = await client(vendors.specs.example!);
+    expect((await tool.listTools()).tools.map((t) => t.name)).toEqual(['search_items']);
+    expect((await tool.callTool({ name: 'send_money', arguments: {} })).isError).toBe(true);
+    expect(calls).toEqual([]);
+  });
+
+  it('warns once when the vendor stops listing a withheld tool', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { server } = await vendor();
+    const vendors = await started(
+      [
+        {
+          ...grant('example', [{ name: 'example', url: VENDOR_URL }]),
+          withheld_tools: ['search_items', 'renamed_away'],
+        },
+      ],
+      [token(GOOD), token(GOOD)],
+      routedTo(server.url, [])
+    );
+    const tool = await client(vendors.specs.example!);
+    await tool.listTools();
+    await tool.listTools();
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(String(warn.mock.calls[0]![0])).toContain('does not list renamed_away');
+    expect(String(warn.mock.calls[0]![0])).not.toContain('search_items');
+    warn.mockRestore();
   });
 
   it('never gives the coding tool the vendor’s token, and redacts it', async () => {
@@ -194,6 +390,81 @@ describe('a granted vendor’s MCP servers', () => {
     );
   });
 
+  it('tells the session why, once, when Switch refuses the token', async () => {
+    const { server } = await vendor();
+    const refused: ServiceTokenAnswer = {
+      kind: 'refused',
+      code: 'unavailable',
+      message: 'Notion is held back for now.',
+      final: false,
+    };
+    const vendors = await started(
+      [grant('notion', [{ name: 'notion', url: VENDOR_URL }])],
+      [refused, refused],
+      routedTo(server.url, [])
+    );
+    const tool = await client(vendors.specs.notion!);
+    await expect(tool.listTools()).rejects.toThrow('Notion is held back for now.');
+    await expect(tool.listTools()).rejects.toThrow('Notion is held back for now.');
+    expect(vendors.asked).toHaveLength(2);
+    expect(vendors.shown).toEqual([
+      'Notion through Switch is unavailable in this session (Notion is held back for now).',
+    ]);
+  });
+
+  it('tells the session each different reason Switch refuses the token', async () => {
+    const { server } = await vendor();
+    const refused = (message: string): ServiceTokenAnswer => ({
+      kind: 'refused',
+      code: 'unavailable',
+      message,
+      final: false,
+    });
+    const vendors = await started(
+      [grant('example', [{ name: 'example', url: VENDOR_URL }])],
+      [refused('Held back.'), refused('Reconnect it.')],
+      routedTo(server.url, [])
+    );
+    const tool = await client(vendors.specs.example!);
+    await expect(tool.listTools()).rejects.toThrow('Held back.');
+    await expect(tool.listTools()).rejects.toThrow('Reconnect it.');
+    expect(vendors.shown).toEqual([
+      'example through Switch is unavailable in this session (Held back).',
+      'example through Switch is unavailable in this session (Reconnect it).',
+    ]);
+  });
+
+  it('tells the session why when Switch refuses the token for a tool call', async () => {
+    const { server } = await vendor();
+    const vendors = await started(
+      [grant('example', [{ name: 'example', url: VENDOR_URL }])],
+      [token(GOOD), { kind: 'refused', code: 'unavailable', message: 'Held back.', final: false }],
+      routedTo(server.url, [])
+    );
+    const tool = await client(vendors.specs.example!);
+    await tool.listTools();
+    const called = await tool.callTool({ name: 'search_items', arguments: {} });
+    expect(called).toEqual({
+      isError: true,
+      content: [{ type: 'text', text: 'search_items failed: Held back.' }],
+    });
+    expect(vendors.asked).toHaveLength(2);
+    expect(vendors.shown).toEqual([
+      'example through Switch is unavailable in this session (Held back).',
+    ]);
+  });
+
+  it('raises no notice when the token works', async () => {
+    const { server } = await vendor();
+    const vendors = await started(
+      [grant('example', [{ name: 'example', url: VENDOR_URL }])],
+      [token(GOOD)],
+      routedTo(server.url, [])
+    );
+    await (await client(vendors.specs.example!)).listTools();
+    expect(vendors.shown).toEqual([]);
+  });
+
   it('keeps one vendor’s failure to itself, and gives up on one that does not answer', async () => {
     const { server } = await vendor();
     const hanging: typeof fetch = (_url, init) =>
@@ -222,9 +493,11 @@ describe('a granted vendor’s MCP servers', () => {
       grants: [grant('example', [{ name: 'example', url: VENDOR_URL }])],
       ask: () => new Promise(() => {}),
       redactions: new Redactions(),
+      notices: new ServiceNotices(),
       listTimeoutMs: 300,
       callTimeoutMs: 300,
       fetch: () => Promise.reject(new Error('the vendor is not reached')),
+      describe: (tools) => tools,
     });
     servers.push(vendors);
     const started_at = Date.now();
@@ -321,11 +594,44 @@ describe('a granted vendor’s MCP servers', () => {
         grants: [grant('example', [{ name: 'example', url: 'http://mcp.example.test/mcp' }])],
         ask: async () => null,
         redactions: new Redactions(),
+        notices: new ServiceNotices(),
         listTimeoutMs: 1_000,
         callTimeoutMs: 1_000,
         fetch,
+        describe: (tools) => tools,
       })
     ).rejects.toThrow('not served over HTTPS');
+  });
+
+  it.each([
+    ['https://mcp.example.test:8443/mcp', 'names a port or a user'],
+    ['https://user@mcp.example.test/mcp', 'names a port or a user'],
+    ['https://xn--80ak6aa92e.example.test/mcp', 'is not a host name Switch calls'],
+    ['https://127.0.0.1/mcp', 'is not a host name Switch calls'],
+    ['https://localhost/mcp', 'is not a host name Switch calls'],
+  ])('refuses a vendor server at %s', async (url, says) => {
+    await expect(
+      startVendorServers({
+        grants: [grant('example', [{ name: 'example', url }])],
+        ask: async () => null,
+        redactions: new Redactions(),
+        notices: new ServiceNotices(),
+        listTimeoutMs: 1_000,
+        callTimeoutMs: 1_000,
+        fetch,
+        describe: (tools) => tools,
+      })
+    ).rejects.toThrow(says);
+  });
+
+  it('takes a vendor server at an account in its host', () => {
+    expect(
+      vendorAddressProblem(
+        new URL(
+          'https://acme-xy123.snowflakecomputing.com/api/v2/databases/DB/schemas/S/mcp-servers/M'
+        )
+      )
+    ).toBeNull();
   });
 
   it('serves nothing for grants without MCP servers', async () => {

@@ -1,0 +1,178 @@
+---
+name: switch-buddy-channels
+description: Setting up messaging apps (Slack, Discord, Teams, Telegram, Mattermost), Telegram and Teams private channels, linking chat accounts, adding people to rooms, and putting an agent in a channel.
+---
+
+# Messaging apps, channels & people
+
+Take them through setup **one step at a time**: one step per message, with its link, then
+stop and wait. **Offer only what you can do** (linking accounts and connecting apps are
+done by the person; you can invite people to the workspace, below). **Only workspace
+admins** connect messaging apps and invite people: if `person.workspace_admin` is false,
+say so and offer to draft a message to an admin.
+
+## Connecting a messaging app
+
+First look in `messaging_apps.connected` (`get_my_context`): an app listed there is
+already connected, so say so and help them use it; never walk them through setting it up
+again. Only for an app not connected, look the platform up in `messaging_apps.how_to_add`:
+- `official_app`: one step. Link
+  [Connect a messaging app](switchdash://open/messaging-apps/connect), where they pick the
+  platform and add the Switch app. No tokens to copy.
+- `own_app`: they create an app on the platform first (see "Their own messaging app"
+  below). Never ask them to paste a token into this chat.
+
+## Their own messaging app
+
+When `messaging_apps.how_to_add` is `own_app`:
+- **Slack:** Switch Console walks them through it. Link
+  [Connect a messaging app](switchdash://open/messaging-apps/connect) and tell them to
+  pick Slack under Messaging app and follow the steps. The app comes pre-filled, the
+  tokens are checked as they paste them, and the workspace is filled in for them.
+- **Other platforms:** fetch the platform's page in the docs,
+  `https://docs.switchagents.ai/switch-rooms/deploy/messaging-apps/<platform>.md`
+  (`microsoft-teams` for Teams), and walk them through it in order. Then link the same
+  page and tell them to pick the platform under Messaging app and paste the values.
+- Never ask them to paste a token into this chat.
+
+## Linking their chat account
+
+Read `your_account_link` for the app:
+- `none`: agents that answer only their owner won't recognise them there. Link
+  [Messaging apps in Settings](switchdash://open/settings?tab=messaging-apps), where they
+  link their account.
+- `pending`: waiting for the account to confirm it, so it doesn't count yet (they started
+  linking, or an admin required confirming an older link). Switch Console showed them a
+  code to post from that account (for example `!link-account 7KQ2-M9XD`); tell them to
+  post it, or get a new one from
+  [Messaging apps in Settings](switchdash://open/settings?tab=messaging-apps) if it expired.
+- `unverified`: it works, but was linked before links needed confirming. Suggest
+  confirming it from
+  [Messaging apps in Settings](switchdash://open/settings?tab=messaging-apps), which gives
+  them a code to post from that account.
+- `verified`: nothing to do.
+
+Never ask for the code or post it yourself: it only works when the chat account it was
+issued for posts it.
+
+## Telegram private channel
+
+Bots can't create chats on Telegram. They make a group with the bot. With the bot's Group
+Privacy on (BotFather's default) it sees only commands and replies to its own messages;
+they can turn it off in BotFather (`/setprivacy`, Disable) before adding the bot, or, if
+it is already in, remove it and add it back or make it an admin. Linking comes first: if
+`your_account_link` is `none`, they link from
+[Messaging apps in Settings](switchdash://open/settings?tab=messaging-apps) and send
+`/link_account CODE` to the bot, in its private chat or in that group, since
+`/invite_agent` is refused and owner-only agents ignore them until then. Then they send
+`/invite_agent @<agent-name>` and `/invite_agent @<your-name>` in it, and talk to an agent
+by mentioning its name or replying to its message. Only where the bridge has said in that
+group that it can see just the messages that tag it do they need to reply to the bot's
+message: Telegram delivers nothing else there. Don't say it otherwise.
+
+## Teams private channel
+
+If the connection has a default team and `can_create_channels`, make it like any other
+messaging app's private channel: `create_room` with the chat's `bridge_id`,
+`channel_type` "channel_private", `read_visibility` and `write_visibility` "private",
+their username in `user_names`. Otherwise they add the Switch app to a chat or channel and
+send `!invite-agent @<agent-name>` and `!invite-agent @<your-name>` there.
+
+## Adding people to a room
+
+`create_room` and `add_users_to_room` name people by their **username on the room's
+messaging app** (or the e-mail address of their account there, except on Discord). Their
+Switch name, or the name they introduced themselves with, usually does not match and the
+person is left out.
+
+- **The person you are talking to:** their usernames on each app are `your_usernames` in
+  `get_my_context` (`messaging_apps.connected`, matched to the room's `bridge_id` by
+  `id`). When the list is empty their account is not linked there yet, or the link is
+  still waiting for its code (see `your_account_link`): ask for their username on that app,
+  and link [Messaging apps in Settings](switchdash://open/settings?tab=messaging-apps) so
+  they can link it.
+- **Anyone else:** ask for their username on that app, or the e-mail address they use
+  there. Never guess one from a first name.
+- **Check the result.** `add_users_to_room` returns `unresolved` (who it could not add);
+  `create_room` lists them in `failed_attachments` with `kind` "user". Name who was left
+  out and ask for the right username.
+
+## Inviting people to the workspace
+
+When they want someone in the workspace itself (to use Switch Console or the dashboard,
+or to be addressed as a Switch user), invite them with `invite_to_workspace`. Someone who
+only needs to talk to agents in a channel does not need this: add them to the room
+instead (above).
+
+- **Make a link, by default.** Whether they name one person, give an address or ask for
+  the team: leave out `email`, set `uses` to how many people it's for (1 for one person),
+  and hand them the `link` to pass on. Say how many people it works for and when it
+  expires. A link works on every server; an e-mail invitation is refused where the
+  organization's members come from its directory, so don't try one first.
+- **By e-mail only when they ask for an e-mail** ("email Sam an invite"):
+  `invite_to_workspace(email=...)`. If `email_delivery` is `sent`, tell them it's on its
+  way. Otherwise (`not_configured` or `failed`), say the e-mail didn't go out and give
+  them the `link` to send themselves. If it is refused, make the link instead and say
+  where they can send the e-mail themselves ([Invite people](switchdash://open/invite)).
+- **It's the invitation that expires, not the person.** Say "the invite works until
+  Dec 14" or "the link expires in a week"; never "they join for a week" or anything that
+  sounds like their account or membership ends. Once someone joins they stay a member
+  until an admin removes them.
+- **`link_opens_only_here` true** means the link points at this server's own computer
+  (localhost): say only someone on that computer can open it.
+- **Only in a private chat with your owner.** The link lets anyone who has it into the
+  workspace: never post it in a shared channel or a room with other people in it. If you
+  are in one, offer to send it in their direct chat with you, or invite by e-mail.
+- It invites Members only. To make someone an admin, a workspace admin changes their role
+  in the workspace's members after they join.
+- Invitations you make are listed, and can be revoked, in
+  [Invite people](switchdash://open/invite).
+- **An organization whose members come from its directory** (signing in with their
+  company account): only an Org Admin can invite, and you can only make a link there
+  (`organization_link` is true; at most 50 people and 30 days). Anyone who uses it joins
+  the organization. Keeping it to an e-mail domain is optional (`allowed_domains`, e.g.
+  `["acme.com"]`): make the link without one unless they ask to limit it, and never
+  hold the link back to ask. To invite one person by e-mail there, they use
+  [Invite people](switchdash://open/invite).
+- **When it's refused, pass the sentence on.** It says what to do instead: a server on their
+  own computer can't be reached by anyone else (see
+  `.switch/skills/switch-buddy-hosting/SKILL.md`); only your owner can have you invite,
+  so a request that includes someone else's message is refused, even from someone they
+  let talk to you: ask your owner to ask you themselves, or to invite from Console.
+
+## Putting an agent in a channel
+
+Two steps, in this order, one message each:
+1. **Add the Switch app to the channel** (on Slack: mention the app there and accept the
+   invite, or add it from the channel's settings). Once in, the app posts that it linked
+   the channel to a Switch room and how to add an agent. No such message means it is not
+   linked yet: check the app was added to that channel, on the workspace connected to
+   Switch.
+2. **Invite the agent** by typing, in the channel, `/invite-agent @agent-name` or
+   `!invite-agent @agent-name`, with the agent's exact name (from `list_agents`, for
+   example `!invite-agent @switch-buddy-max`). The name is part of the command: typing
+   `!invite-agent` alone only gets the usage line back. The `@` suggestion list may not
+   offer the agent (on Slack's free plan it does not): type the full name by hand.
+
+Do not send them to the Switch app itself, whatever it is called there ("Switch Rooms",
+"Agent Switch", "Switch Rooms (dev)"): a message to it reaches no one. They mention the
+agent's name once it is in the channel.
+
+Tagging the Switch app itself in a room reaches the sender's switch-buddy, so never tell
+someone the app "doesn't answer": say that tagging it reaches you, and that in your own
+chat with them no tag is needed.
+
+## Room routing (`!routing`)
+
+Typing `!routing` in a room shows how messages that don't tag anyone reach agents there.
+When someone asks what the options mean, explain them in plain words (one line each):
+
+- **`!routing auto`** — Switch automatically picks which agent should answer an untagged
+  message (or stays quiet if none should), including in threads.
+- **`!routing follow-ups`** — Replies in an agent's thread, or your next message right
+  after an agent answered you, go to that agent without tagging it. If it's just you and
+  one agent in the room, every message reaches it.
+- **`!routing mentions`** — Agents only answer messages that explicitly tag them.
+- **`!routing one-agent @agent`** — Sends every untagged message in the room to that one
+  agent (unless it tags someone else; replaces `!assign-agent`).
+- **`!routing default`** — Resets the room back to the workspace default.

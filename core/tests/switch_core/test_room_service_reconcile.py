@@ -34,10 +34,23 @@ class _FakeRoomStore:
         self.added: list[tuple[str, str]] = []
         self.batches: list[int] = []
 
-    async def get_all(
-        self, session: Any, *, include_archived: bool = False
-    ) -> list[Any]:
-        return list(self._rooms)
+    async def rooms_missing_clients(
+        self, session: Any, tenant_id: str, system_client_ids: Any
+    ) -> list[str]:
+        return [
+            room.id
+            for room in self._rooms
+            if room.tenant_id == tenant_id
+            and getattr(room, "archived_at", None) is None
+            and (
+                set(system_client_ids)
+                | set(self._agent_clients_by_room.get(room.id, {}))
+            )
+            - set(self._client_ids_by_room.get(room.id, []))
+        ]
+
+    async def get_many(self, session: Any, room_ids: list[str]) -> dict[str, Any]:
+        return {room.id: room for room in self._rooms if room.id in room_ids}
 
     async def get_client_ids(self, session: Any, room_id: str) -> list[str]:
         return list(self._client_ids_by_room.get(room_id, []))
@@ -203,7 +216,7 @@ class TestReconcileRoomClients:
         assert matrix.invited == []
         assert room_store.added == []
 
-    async def test_covers_archived_rooms_too(
+    async def test_leaves_archived_rooms_out(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         rooms = [
@@ -214,6 +227,7 @@ class TestReconcileRoomClients:
                 id="archived",
                 tenant_id="tenant-1",
                 transport_room_id="!arch:switch.local",
+                archived_at="2026-11-01",
             ),
         ]
         svc, room_store, matrix = _build_service(
@@ -225,10 +239,8 @@ class TestReconcileRoomClients:
 
         await svc.reconcile_room_clients()
 
-        assert ("!live:switch.local", "@switch-admin:switch.local") in matrix.invited
-        assert ("!arch:switch.local", "@switch-admin:switch.local") in matrix.invited
-        assert ("admin-client", "live") in room_store.added
-        assert ("admin-client", "archived") in room_store.added
+        assert matrix.invited == [("!live:switch.local", "@switch-admin:switch.local")]
+        assert room_store.added == [("admin-client", "live")]
 
     async def test_no_running_system_clients_is_a_noop(
         self, monkeypatch: pytest.MonkeyPatch
@@ -304,12 +316,33 @@ class TestReconcileRoomClients:
         svc, room_store, matrix = _build_service(
             monkeypatch,
             rooms=rooms,
-            client_ids_by_room={room.id: ["admin-client"] for room in rooms[1:]},
+            client_ids_by_room={},
             by_type={"admin": [_admin()]},
         )
 
         await svc.reconcile_room_clients()
 
         assert room_store.batches == [RECONCILE_BATCH_SIZE, RECONCILE_BATCH_SIZE, 1]
+        assert len(matrix.invited) == count
+
+    async def test_reads_the_memberships_of_incomplete_rooms_only(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        rooms = [
+            SimpleNamespace(
+                id=f"room-{i}", tenant_id="tenant-1", transport_room_id=f"!{i}:s"
+            )
+            for i in range(50)
+        ]
+        svc, room_store, matrix = _build_service(
+            monkeypatch,
+            rooms=rooms,
+            client_ids_by_room={room.id: ["admin-client"] for room in rooms[1:]},
+            by_type={"admin": [_admin()]},
+        )
+
+        await svc.reconcile_room_clients()
+
+        assert room_store.batches == [1]
         assert matrix.invited == [("!0:s", "@switch-admin:switch.local")]
         assert room_store.added == [("admin-client", "room-0")]

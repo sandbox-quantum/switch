@@ -71,6 +71,9 @@ class _Adapter:
     async def check_channel_usable(self, channel_id: str) -> None:
         return None
 
+    async def get_channel_type(self, channel_id: str) -> str:
+        return "channel_public"
+
     async def add_agents_to_channel(
         self, channel_id: str, agent_names: list[str]
     ) -> None:
@@ -86,12 +89,16 @@ class _Bridge:
     def __init__(self) -> None:
         self._workspace_consumer_transport_user_id = "@bot:switch.local"
         self.adapter = _Adapter()
+        self.announced: list[str] = []
 
     def begin_provisioning(self, external_channel_id: str) -> None:
         return None
 
     def end_provisioning(self, external_channel_id: str) -> None:
         return None
+
+    async def announce_connection(self, channel_id: str) -> None:
+        self.announced.append(channel_id)
 
     def add_room_mapping(self, *args: Any) -> None:
         return None
@@ -107,9 +114,17 @@ class _Lifecycle:
     def rooms_changed(self, bridge_id: str) -> None:
         return None
 
+    def typed_commands(self, bridge_type, connection_config):
+        return {}
+
+    def channel_creation_blocker(
+        self, bridge_type: str, connection_config: object
+    ) -> str | None:
+        return None
+
 
 class _NoClients:
-    def get_by_agent_id(self, agent_id: str) -> Any:
+    def get_tenant_agent(self, agent_id: str, tenant_id: str) -> Any:
         return None
 
     def get_by_type(self, client_type: str, tenant_id: str) -> list[Any]:
@@ -166,13 +181,21 @@ async def test_a_room_created_with_a_new_channel_records_the_channels_real_name(
 ) -> None:
     svc, bridge_id = await _service(session_factory)
     result = await svc.create_room(
-        RoomCreateConfig(name="Payments Team", description="d", bridge_id=bridge_id)
+        RoomCreateConfig(
+            name="Payments Team",
+            description="d",
+            bridge_id=bridge_id,
+            channel_type="channel_public",
+        )
     )
     assert await _naming(session_factory, result.room.id) == (
         "Payments Team",
         "created",
         "payments-team-1a2b",
     )
+    # The channel the room was made with is told it is connected to Switch.
+    bridge = svc._collab_lifecycle.get(bridge_id)  # type: ignore[attr-defined]
+    assert bridge.announced == [result.room.external_channel_id]
 
 
 async def test_an_adopted_room_is_still_named_after_its_channel(
@@ -213,7 +236,13 @@ async def test_attaching_a_bridge_that_makes_a_channel_records_it(
         )
         await session.commit()
         room_id = room.id
-    await svc.link_bridge_to_room(room_id, bridge_id, "channel_public")
+    await svc.link_bridge_to_room(
+        room_id,
+        bridge_id,
+        "channel_public",
+        acting_user_id=None,
+        acting_is_operator=True,
+    )
     assert await _naming(session_factory, room_id) == (
         "Payments Team",
         "created",
@@ -238,7 +267,12 @@ async def test_attaching_an_existing_channel_records_nothing(
         await session.commit()
         room_id = room.id
     await svc.link_bridge_to_room(
-        room_id, bridge_id, "channel_public", external_channel_id="C-EXISTING"
+        room_id,
+        bridge_id,
+        "channel_public",
+        external_channel_id="C-EXISTING",
+        acting_user_id=None,
+        acting_is_operator=True,
     )
     assert await _naming(session_factory, room_id) == ("Payments Team", None, None)
 
@@ -269,7 +303,12 @@ async def test_a_channel_slack_refuses_fails_the_room_with_slacks_reason(
 
     with pytest.raises(BridgeOperationError, match="channels:manage"):
         await svc.create_room(
-            RoomCreateConfig(name=name, description="d", bridge_id=bridge_id)
+            RoomCreateConfig(
+                name=name,
+                description="d",
+                bridge_id=bridge_id,
+                channel_type="channel_public",
+            )
         )
 
     assert web.creates == 1

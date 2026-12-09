@@ -1,3 +1,4 @@
+import { Button } from '@switch-console/chat-ui/primitives/button';
 import { toast } from 'sonner';
 import { onboardingStore } from '@renderer/features/onboarding/onboarding-store';
 import { showDevTools } from '@renderer/lib/dev-tools';
@@ -5,7 +6,6 @@ import { describeFailure } from '@renderer/lib/errors/describe-failure';
 import { rpc } from '@renderer/lib/ipc';
 import { useNavigate } from '@renderer/lib/layout/navigation-provider';
 import { useShowModal } from '@renderer/lib/modal/modal-provider';
-import { Button } from '@renderer/lib/ui/button';
 import { SettingRow } from './SettingRow';
 
 async function restartAsFreshInstall(): Promise<void> {
@@ -36,7 +36,7 @@ export function useConfirmFreshInstall(): () => void {
  * only. "Pages only" replays them over this install; "Fresh install" restarts
  * the app on an empty data folder.
  *
- * "Pages only" leaves Settings for the home view on the way, because Settings
+ * "Pages only" leaves Settings for the home on the way, because Settings
  * is drawn even when there is no server and so would stay on screen over the flow.
  */
 export function ReplayOnboardingRow() {
@@ -60,7 +60,7 @@ export function ReplayOnboardingRow() {
             size="sm"
             onClick={() => {
               onboardingStore.rehearse();
-              navigate('home');
+              navigate('noServer');
             }}
           >
             Pages only

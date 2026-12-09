@@ -9,7 +9,12 @@ import { z } from 'zod';
  * last four characters, a private key its fingerprint.
  */
 
-export const connectorAppFieldSchema = z.enum(['client_id', 'client_secret', 'private_key']);
+export const connectorAppFieldSchema = z.enum([
+  'client_id',
+  'client_secret',
+  'private_key',
+  'choices',
+]);
 export type ConnectorAppField = z.infer<typeof connectorAppFieldSchema>;
 
 /** Whether a secret is set, and how the operator recognises it; never the secret. */
@@ -35,6 +40,23 @@ export const connectorAppSchema = z.object({
   /** The client saved here, when there is one. */
   saved_client_id: z.string().nullable(),
   fields: z.object({ slug: z.string().nullable().optional() }),
+  /**
+   * What the app pins, for a vendor whose app is made in one account (its
+   * host): each value asked for when the app is saved, held to `pattern` in
+   * full. A server older than this sends none.
+   */
+  choice_fields: z
+    .array(
+      z.object({
+        name: z.string(),
+        label: z.string(),
+        help: z.string().nullable(),
+        pattern: z.string(),
+      })
+    )
+    .default([]),
+  /** The values saved for `choice_fields`. */
+  choices: z.record(z.string(), z.string()).default({}),
   secrets: z.record(z.string(), connectorAppSecretSchema),
   /** Saved here, but configuration is set, so Switch uses that. */
   saved_ignored: z.boolean(),
@@ -56,6 +78,14 @@ export const connectorAppSchema = z.object({
   scopes: z.array(z.string()).default([]),
   /** Why it can't be set up here, before any vendor is asked. */
   setup_blocked: z.string().nullable(),
+  /**
+   * A GitHub App short of the write permissions, as GitHub last answered:
+   * agents can only read through it, and a write grant is refused. False
+   * from a server older than this.
+   */
+  read_only: z.boolean().default(false),
+  /** The permissions it lacks to write, as the App's settings page names them. */
+  lacks_write: z.array(z.string()).default([]),
   install_url: z.string().nullable(),
   updated_by_name: z.string().nullable(),
   updated_at: z.string().nullable(),
@@ -63,6 +93,9 @@ export const connectorAppSchema = z.object({
   workspaces: z.number().int(),
   /** Connections made through an app this server no longer uses. */
   stale_connections: z.number().int(),
+  /** The server's page only: organizations that use an app of their own, so
+   * this one doesn't apply there. Absent from a server that predates it. */
+  organizations_with_own_app: z.number().int().optional(),
 });
 export type ConnectorApp = z.infer<typeof connectorAppSchema>;
 
@@ -100,6 +133,27 @@ export const savedConnectorAppSchema = connectorAppSchema.extend({
   checks: z.array(connectorAppCheckSchema).default([]),
 });
 
+/** GitHub's new-App form and the manifest Switch posts to it. */
+export const gitHubAppManifestFormSchema = z.object({
+  action: z
+    .string()
+    .regex(/^https:\/\/github\.com\/(organizations\/[A-Za-z0-9-]+\/)?settings\/apps\/new$/),
+  manifest: z.record(z.string(), z.unknown()),
+});
+export type GitHubAppManifestForm = z.infer<typeof gitHubAppManifestFormSchema>;
+
+/** The App GitHub made from Switch's manifest, as GitHub names it. */
+export const createdGitHubAppSchema = z.object({
+  name: z.string(),
+  owner: z.string(),
+  html_url: z.string(),
+});
+export type CreatedGitHubApp = z.infer<typeof createdGitHubAppSchema>;
+
+export const convertedGitHubAppSchema = savedConnectorAppSchema.extend({
+  created: createdGitHubAppSchema,
+});
+
 /** Who is connected through an app, or would have to reconnect if another replaced it. */
 export const connectorAppImpactSchema = z.object({
   connected_members: z.number().int(),
@@ -121,6 +175,8 @@ export type SaveConnectorAppInput = {
   private_key?: string;
   /** Switching to another app on purpose: everyone connected must reconnect. */
   replace: boolean;
+  /** The values the app pins (`choice_fields`); left out, the saved ones stay. */
+  choices?: Record<string, string>;
 };
 
 /**
@@ -141,3 +197,17 @@ export type SaveConnectorAppResult =
       field: ConnectorAppField | null;
       checks: ConnectorAppCheck[];
     };
+
+/**
+ * Who sets up the server's connector apps, as its session answers for the
+ * signed-in account. Each is null from a server that does not say.
+ */
+export type ConnectorAppManagement = {
+  /** `can_manage_connector_apps`: whether this account may set them up, as
+   * the server's operator, or an admin of its only organization. */
+  canManage: boolean | null;
+  /** `connector_apps_in_dashboard`: whether they are set up in the web
+   * dashboard, by the admins of the server's one organization, rather than
+   * with the `switch-connector-apps` command, as on a server with several. */
+  inDashboard: boolean | null;
+};

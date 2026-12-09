@@ -1,13 +1,17 @@
-import { DoorOpen, FileText, Link2, MoreVertical, Package, Trash2 } from 'lucide-react';
-import { Badge } from '@renderer/lib/ui/badge';
-import { Button } from '@renderer/lib/ui/button';
+import { Badge } from '@switch-console/chat-ui/primitives/badge';
+import { Button } from '@switch-console/chat-ui/primitives/button';
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger,
-} from '@renderer/lib/ui/dropdown-menu';
-import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/lib/ui/tooltip';
+} from '@switch-console/chat-ui/primitives/dropdown-menu';
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '@switch-console/chat-ui/primitives/tooltip';
+import { DoorOpen, FileText, Link2, MoreVertical, Package, Trash2 } from 'lucide-react';
 import type { LibraryItem } from '@shared/core/switch-servers/library';
 import {
   ACCESS_SHORT,
@@ -20,8 +24,9 @@ import {
 
 /**
  * One reference or document on the Library page. The whole card opens it; the
- * menu at its top right deletes it, and is there only for its owner and admins.
- * A reference's links stay on its page: they may be private.
+ * menu at its top right deletes it, and is there only for its owner (an older
+ * server may also allow a workspace admin). A reference's links stay on its
+ * page: they may be private.
  */
 export function LibraryCard({
   item,

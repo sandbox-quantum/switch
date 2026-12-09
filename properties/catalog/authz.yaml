@@ -1,0 +1,22 @@
+properties:
+  - id: authz.admin-privacy-boundary
+    title: Admins see other people's private things only as members do
+    statement: >
+      A workspace or organization admin who is not a deployment operator
+      (`is_operator=False`) has no more access to another person's private
+      resources, package items, visibility settings, or owned entities than a
+      plain member, and a null-owner entity is never treated as owned by a null
+      principal.
+    kind: safety
+    formality: semi-formal
+    levels: [code]
+    owner: platform
+    status: checked
+    notes: >
+      `authz.py` (`Principal`, `can`, `owns`, `can_manage`,
+      `can_read_in_package`, `require_visibility_change`,
+      `can_unlink_from_room`). Checked by `test_admin_privacy.py` over
+      generated principals, owners, visibilities, actions, package owners, and
+      roles: flipping `is_admin` for any non-operator never changes any private
+      resource decision, and packages never re-share another owner's private
+      item.

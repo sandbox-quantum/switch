@@ -6,6 +6,7 @@ import pytest
 import pytest_asyncio
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from switch_core.authz import Principal
 from switch_core.bridges.resource.service import ResourceService
 from switch_core.db.models import Reference, ReferenceType, Room, User
 from switch_core.db.stores.document_store import DocumentStore
@@ -102,7 +103,7 @@ class TestResolution:
             assert "Shadow instructions." not in payload["github"]["instructions"]
 
             views = await service.list_reference_types_for_principal(
-                session, user_id=users["alice"], is_admin=False
+                session, Principal(users["alice"], is_admin=False, is_operator=False)
             )
             github = [v for v in views if v.spec.type == "github"]
             assert len(github) == 1
@@ -141,8 +142,8 @@ class TestResolution:
             # built-in, so it must not block deleting the shadowed row.
             await service.create_reference(
                 session,
-                owner_id=users["bob"],
-                is_admin=False,
+                created_by_kind="user",
+                owner=Principal(users["bob"], is_admin=False, is_operator=False),
                 read_visibility="private",
                 write_visibility="private",
                 type="github",
@@ -155,7 +156,7 @@ class TestResolution:
 
         async with session_factory() as session:
             owned = await service.list_owned_reference_types(
-                session, user_id=users["alice"], is_admin=False
+                session, Principal(users["alice"], is_admin=False, is_operator=False)
             )
             assert [(r.row.type, r.shadowed_by_builtin) for r in owned] == [
                 ("github", True)
@@ -164,21 +165,23 @@ class TestResolution:
             updated = await service.update_reference_type(
                 session,
                 "github",
-                user_id=users["alice"],
-                is_admin=False,
+                principal=Principal(users["alice"], is_admin=False, is_operator=False),
                 display_name="Renamed",
             )
             assert updated.display_name == "Renamed"
 
             await service.delete_reference_type(
-                session, "github", user_id=users["alice"], is_admin=False
+                session,
+                "github",
+                principal=Principal(users["alice"], is_admin=False, is_operator=False),
             )
             await session.commit()
 
         async with session_factory() as session:
             assert (
                 await service.list_owned_reference_types(
-                    session, user_id=users["alice"], is_admin=False
+                    session,
+                    Principal(users["alice"], is_admin=False, is_operator=False),
                 )
                 == []
             )
@@ -215,7 +218,9 @@ class TestResolution:
         async with session_factory() as session:
             with pytest.raises(ValueError) as excinfo:
                 await service.resolve_type_for_principal(
-                    session, "alice_private", user_id=users["bob"], is_admin=False
+                    session,
+                    "alice_private",
+                    Principal(users["bob"], is_admin=False, is_operator=False),
                 )
         message = str(excinfo.value)
         assert "Unknown reference type 'alice_private'" in message
@@ -245,7 +250,9 @@ class TestResolution:
 
         async with session_factory() as session:
             spec = await service.resolve_type_for_principal(
-                session, "alice_private", user_id=users["admin"], is_admin=True
+                session,
+                "alice_private",
+                Principal(users["admin"], is_admin=True, is_operator=True),
             )
         assert spec.display_name == "Alice private"
 
@@ -280,12 +287,47 @@ class TestResolution:
 
         async with session_factory() as session:
             views = await service.list_reference_types_for_principal(
-                session, user_id=None, is_admin=False
+                session, Principal(None, is_admin=False, is_operator=False)
             )
         slugs = {v.spec.type for v in views}
         assert "alice_public" in slugs
         assert "alice_private" not in slugs
         assert {"google_drive", "confluence", "github", "jira"} <= slugs
+
+    async def test_management_list_holds_every_type_the_principal_may_read(
+        self,
+        service: ResourceService,
+        session_factory: async_sessionmaker[AsyncSession],
+        users: dict[str, str],
+    ) -> None:
+        """Another user's public type is listed, for reading or editing as its
+        visibility allows; their private one is not, except to an admin."""
+        async with session_factory() as session:
+            for slug, read in (
+                ("alice_public", "public"),
+                ("alice_private", "private"),
+            ):
+                await service.create_reference_type(
+                    session,
+                    owner_id=users["alice"],
+                    type=slug,
+                    display_name=slug,
+                    instructions="i",
+                    value_hint="h",
+                    read_visibility=read,
+                    write_visibility="private",
+                )
+            await session.commit()
+
+        async with session_factory() as session:
+            for_bob = await service.list_owned_reference_types(
+                session, Principal(users["bob"], is_admin=False, is_operator=False)
+            )
+            for_admin = await service.list_owned_reference_types(
+                session, Principal(users["admin"], is_admin=True, is_operator=True)
+            )
+        assert [r.row.type for r in for_bob] == ["alice_public"]
+        assert [r.row.type for r in for_admin] == ["alice_private", "alice_public"]
 
 
 class TestUnresolvableSlugs:
@@ -352,7 +394,11 @@ class TestUnresolvableSlugs:
             room_id = room.id
 
         async with session_factory() as session:
-            payload = await service.list_room_resources(session, room_id)
+            payload = await service.list_room_resources(
+                session,
+                room_id,
+                Principal(users["alice"], is_admin=False, is_operator=False),
+            )
         assert payload["reference_types"]["never_registered"]["missing"] is True
 
 
@@ -384,8 +430,8 @@ class TestPrivateTypeStillReachesAgents:
             room = await _make_room(session, "shared")
             ref = await service.create_reference(
                 session,
-                owner_id=users["alice"],
-                is_admin=False,
+                created_by_kind="user",
+                owner=Principal(users["alice"], is_admin=False, is_operator=False),
                 read_visibility="private",
                 write_visibility="private",
                 type="alice_private",
@@ -395,13 +441,20 @@ class TestPrivateTypeStillReachesAgents:
                 value={"urls": ["https://example.invalid/doc"]},
             )
             await service.attach_reference_to_room(
-                session, room.id, ref.id, user_id=users["alice"]
+                session,
+                room.id,
+                ref.id,
+                principal=Principal(users["alice"], is_admin=False, is_operator=False),
             )
             await session.commit()
             room_id = room.id
 
         async with session_factory() as session:
-            payload = await service.list_room_resources(session, room_id)
+            payload = await service.list_room_resources(
+                session,
+                room_id,
+                Principal(users["alice"], is_admin=False, is_operator=False),
+            )
 
         entry = payload["reference_types"]["alice_private"]
         assert entry["display_name"] == "Alice Private Type"
@@ -413,7 +466,9 @@ class TestPrivateTypeStillReachesAgents:
         async with session_factory() as session:
             with pytest.raises(ValueError, match="Unknown reference type"):
                 await service.resolve_type_for_principal(
-                    session, "alice_private", user_id=users["bob"], is_admin=False
+                    session,
+                    "alice_private",
+                    Principal(users["bob"], is_admin=False, is_operator=False),
                 )
 
 
@@ -566,13 +621,18 @@ class TestUpdateAndDeleteReferenceType:
                 await service.update_reference_type(
                     session,
                     "notion",
-                    user_id=users["bob"],
-                    is_admin=False,
+                    principal=Principal(
+                        users["bob"], is_admin=False, is_operator=False
+                    ),
                     display_name="Hijacked",
                 )
             with pytest.raises(PermissionError):
                 await service.delete_reference_type(
-                    session, "notion", user_id=users["bob"], is_admin=False
+                    session,
+                    "notion",
+                    principal=Principal(
+                        users["bob"], is_admin=False, is_operator=False
+                    ),
                 )
 
     async def test_update_rejects_a_writable_but_unreadable_result(
@@ -599,8 +659,9 @@ class TestUpdateAndDeleteReferenceType:
                 await service.update_reference_type(
                     session,
                     "notion",
-                    user_id=users["alice"],
-                    is_admin=False,
+                    principal=Principal(
+                        users["alice"], is_admin=False, is_operator=False
+                    ),
                     read_visibility="private",
                 )
 
@@ -623,8 +684,8 @@ class TestUpdateAndDeleteReferenceType:
             )
             await service.create_reference(
                 session,
-                owner_id=users["alice"],
-                is_admin=False,
+                created_by_kind="user",
+                owner=Principal(users["alice"], is_admin=False, is_operator=False),
                 read_visibility="private",
                 write_visibility="private",
                 type="notion",
@@ -638,7 +699,11 @@ class TestUpdateAndDeleteReferenceType:
         async with session_factory() as session:
             with pytest.raises(ValueError, match="used by 1 reference"):
                 await service.delete_reference_type(
-                    session, "notion", user_id=users["alice"], is_admin=False
+                    session,
+                    "notion",
+                    principal=Principal(
+                        users["alice"], is_admin=False, is_operator=False
+                    ),
                 )
 
     async def test_missing_type_raises(
@@ -650,7 +715,11 @@ class TestUpdateAndDeleteReferenceType:
         async with session_factory() as session:
             with pytest.raises(ValueError, match="Reference type not found"):
                 await service.delete_reference_type(
-                    session, "never_registered", user_id=users["alice"], is_admin=False
+                    session,
+                    "never_registered",
+                    principal=Principal(
+                        users["alice"], is_admin=False, is_operator=False
+                    ),
                 )
 
 
@@ -665,8 +734,8 @@ class TestCreateReferenceResolvesItsType:
             with pytest.raises(ValueError, match="Unknown reference type"):
                 await service.create_reference(
                     session,
-                    owner_id=users["alice"],
-                    is_admin=False,
+                    created_by_kind="user",
+                    owner=Principal(users["alice"], is_admin=False, is_operator=False),
                     read_visibility="private",
                     write_visibility="private",
                     type="never_registered",
@@ -699,8 +768,8 @@ class TestCreateReferenceResolvesItsType:
             with pytest.raises(ValueError, match="Unknown reference type"):
                 await service.create_reference(
                     session,
-                    owner_id=users["bob"],
-                    is_admin=False,
+                    created_by_kind="user",
+                    owner=Principal(users["bob"], is_admin=False, is_operator=False),
                     read_visibility="private",
                     write_visibility="private",
                     type="alice_private",

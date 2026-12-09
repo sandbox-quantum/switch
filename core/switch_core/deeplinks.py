@@ -2,10 +2,11 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Mapping
+import socket
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from ipaddress import ip_address
-from urllib.parse import parse_qs, urlsplit
+from ipaddress import IPv4Address, IPv6Address, ip_address
+from urllib.parse import parse_qs, quote, urlencode, urlsplit
 
 logger = logging.getLogger(__name__)
 
@@ -67,11 +68,46 @@ def deeplink_for_platform(
     return switchdash_to_gateway(deeplink_url, gateway_public_url) or deeplink_url
 
 
+# A host made only of what an IPv4 address can be written with, in any of the
+# forms `inet_aton` reads: decimal, octal or hex parts, one to four of them.
+_NUMERIC_HOST = re.compile(r"[0-9a-fx.]+", re.IGNORECASE)
+
+
+def url_host_address(url: str) -> IPv4Address | IPv6Address | None:
+    """The IP address `url`'s host is written as, read as the operating
+    system reads it; None for a name.
+
+    `ipaddress` alone misses spellings a resolver accepts: a trailing root
+    dot (`0.0.0.0.`), and the shorthand IPv4 forms `inet_aton` reads (`127.1`,
+    `0`, `0x7f.1`). An IPv4-mapped IPv6 address (`[::ffff:127.0.0.1]`) is
+    returned as the IPv4 address it maps, since it is one: earlier Python
+    3.12 releases, which `requires-python` allows, call it neither loopback
+    nor unspecified.
+    """
+    host = urlsplit(url).hostname
+    if host is None:
+        return None
+    host = host.rstrip(".")
+    try:
+        address = ip_address(host)
+    except ValueError:
+        if not _NUMERIC_HOST.fullmatch(host):
+            return None
+        try:
+            return IPv4Address(socket.inet_aton(host))
+        except OSError:
+            return None
+    if isinstance(address, IPv6Address) and address.ipv4_mapped is not None:
+        return address.ipv4_mapped
+    return address
+
+
 def gateway_url_is_loopback(gateway_public_url: str) -> bool:
     """Whether a gateway origin only resolves on the machine that serves it.
 
     Names are judged as well as literals: RFC 6761 reserves `localhost`, and
-    every name under it, for the loopback interface.
+    every name under it, for the loopback interface. Literals are read as
+    `url_host_address` reads them.
     """
     host = urlsplit(gateway_public_url).hostname
     if host is None:
@@ -79,10 +115,8 @@ def gateway_url_is_loopback(gateway_public_url: str) -> bool:
     host = host.rstrip(".")
     if host == "localhost" or host.endswith(".localhost"):
         return True
-    try:
-        return ip_address(host).is_loopback
-    except ValueError:
-        return False
+    address = url_host_address(gateway_public_url)
+    return address is not None and address.is_loopback
 
 
 def gateway_url_warning(
@@ -142,6 +176,18 @@ _CONSOLE_LINK_HOST = "open"
 # The same rule Switch Console applies to the id a page names.
 _CONSOLE_LINK_ID = re.compile(r"[A-Za-z0-9_.:-]{1,200}")
 
+# What an `agent-rule` link may suggest letting talk to the agent, and where:
+# chat accounts by id or by username and agents by id, or anyone at all
+# (`allow_anyone=1`), in the rooms or the room groups the rule is for (neither
+# for every room). Switch Console reads them by the same rules
+# (`parseRuleSuggestion`).
+_RULE_SUBJECTS = ("allow_user", "allow_username", "allow_agent")
+_RULE_ROOM = "in_room"
+_RULE_GROUP = "in_group"
+_RULE_ANYONE = "allow_anyone"
+_RULE_MAX_PER_KEY = 20
+_RULE_USERNAME_MAX = 200
+
 
 @dataclass(frozen=True)
 class ConsolePage:
@@ -151,17 +197,19 @@ class ConsolePage:
     through; `tabs` maps each tab the page has to its own name.
     `former_tabs` maps tabs the page had before to the tab each became, so a
     link an agent wrote from older instructions still reads (`formerTabs` in
-    Switch Console's catalogue).
+    Switch Console's catalogue). `suggests_rule` marks the page whose query
+    carries a suggested addressing rule (`_RULE_SUBJECTS`).
     """
 
     name: str
     has_id: bool = False
     tabs: Mapping[str, str] = field(default_factory=dict)
     former_tabs: Mapping[str, str] = field(default_factory=dict)
+    suggests_rule: bool = False
 
 
 # Switch Console's link catalogue (`CONSOLE_PAGES` in
-# console/apps/switch-console-desktop/src/shared/core/deeplinks/console-links.ts),
+# console/packages/chat-ui/src/model/console-links.ts),
 # with the names a person reads. A test holds the two together.
 CONSOLE_PAGES: Mapping[str, ConsolePage] = {
     "home": ConsolePage("the server's home"),
@@ -176,6 +224,11 @@ CONSOLE_PAGES: Mapping[str, ConsolePage] = {
             "connections": "your agent's connectors",
             "settings": "your agent's settings",
         },
+    ),
+    "agent-rule": ConsolePage(
+        "your agent's settings, with a suggested change to who can talk to it",
+        has_id=True,
+        suggests_rule=True,
     ),
     "rooms": ConsolePage("the list of rooms"),
     "room": ConsolePage("the room's page", has_id=True),
@@ -199,9 +252,10 @@ CONSOLE_PAGES: Mapping[str, ConsolePage] = {
     "template": ConsolePage("the template's page", has_id=True),
     "messaging-apps/connect": ConsolePage("the page to connect a messaging app"),
     "connections": ConsolePage("your connectors"),
+    "connector": ConsolePage("the connector's page", has_id=True),
     "invite": ConsolePage("the page to invite people to the workspace"),
     "admin": ConsolePage(
-        "the workspace's admin page",
+        "the admin pages in Switch Console's settings",
         tabs={
             "messaging-apps": "the workspace's messaging apps",
             "connectors": "the connectors the workspace offers",
@@ -215,6 +269,10 @@ CONSOLE_PAGES: Mapping[str, ConsolePage] = {
             "preferences": "Switch Console's preferences",
             "messaging-apps": "your messaging app accounts",
             "clis-models": "Switch Console's agent providers",
+            "connectors": "the connectors the workspace offers",
+            "decision-routing": "the workspace's decision routing",
+            "guardrails": "the server's Switch Trust guardrails",
+            "connector-apps": "the apps connectors sign in through",
             "api-keys": "your API keys",
             "devices": "your devices",
             "remote-hosts": "the SSH hosts Switch Console reaches",
@@ -262,10 +320,87 @@ class ConsoleLink:
         return f"{base}{CONSOLE_LINK_REDIRECT_PATH}/{self.path}{suffix}"
 
 
+def rule_suggestion_problem(params: Mapping[str, list[str]]) -> str | None:
+    """Why an `agent-rule` query is not a rule Switch reads, in a sentence a
+    person can act on; None when it says who to let in, in well-formed terms."""
+    named = any(params.get(key) for key in _RULE_SUBJECTS)
+    anyone = params.get(_RULE_ANYONE, [])
+    rooms, groups = params.get(_RULE_ROOM, []), params.get(_RULE_GROUP, [])
+    if anyone:
+        if anyone != ["1"]:
+            return f"{_RULE_ANYONE} is 1 or left out."
+        if named:
+            return "The rule lets anyone in, so it cannot also name people or agents."
+        if not rooms and not groups:
+            return (
+                "A rule for anyone needs the rooms or room groups it is for: "
+                "anyone in every room is the agent's Anyone setting, not a rule."
+            )
+    elif not named:
+        return (
+            "The rule names nobody: name at least one person or agent to let "
+            "in, or say anyone and the rooms or room groups it is for."
+        )
+    if rooms and groups:
+        return "The rule is for rooms or for room groups, not both: make one link for each."
+    for key in (*_RULE_SUBJECTS, _RULE_ROOM, _RULE_GROUP):
+        values = params.get(key, [])
+        if len(values) > _RULE_MAX_PER_KEY:
+            return f"The rule names more than {_RULE_MAX_PER_KEY} under {key}."
+        for value in values:
+            if key == "allow_username":
+                if not value.strip() or len(value) > _RULE_USERNAME_MAX:
+                    return f"{value!r} is not a chat username."
+            elif not _CONSOLE_LINK_ID.fullmatch(value):
+                return f"{value!r} is not an id Switch gives out."
+    return None
+
+
+def agent_rule_link(
+    agent_id: str,
+    *,
+    users: Sequence[str],
+    usernames: Sequence[str],
+    agents: Sequence[str],
+    anyone: bool,
+    rooms: Sequence[str],
+    room_groups: Sequence[str],
+) -> ConsoleLink:
+    """The `agent-rule` link suggesting that these people and agents, or
+    `anyone`, may talk to `agent_id` in `rooms` or in the rooms of
+    `room_groups` (neither for every room).
+
+    Raises ValueError, with the reason, for a rule Switch would not read.
+    """
+    if not _CONSOLE_LINK_ID.fullmatch(agent_id):
+        raise ValueError(f"{agent_id!r} is not an agent's id.")
+    pairs = [
+        *(("allow_user", value) for value in users),
+        *(("allow_username", value) for value in usernames),
+        *(("allow_agent", value) for value in agents),
+        *([(_RULE_ANYONE, "1")] if anyone else []),
+        *((_RULE_ROOM, value) for value in rooms),
+        *((_RULE_GROUP, value) for value in room_groups),
+    ]
+    params: dict[str, list[str]] = {}
+    for key, value in pairs:
+        params.setdefault(key, []).append(value)
+    problem = rule_suggestion_problem(params)
+    if problem is not None:
+        raise ValueError(problem)
+    return ConsoleLink(
+        page="agent-rule",
+        id=agent_id,
+        tab=None,
+        query=urlencode(pairs, quote_via=quote),
+    )
+
+
 def parse_console_link_path(path: str, query: str) -> ConsoleLink | None:
     """The Console page `path` and `query` name, or None when Switch Console
-    has no such page, the page's id is missing or malformed, or it has no
-    such tab — the same rules Switch Console reads a link by."""
+    has no such page, the page's id is missing or malformed, it has no such
+    tab, or the rule it suggests names nobody or is malformed — the same
+    rules Switch Console reads a link by."""
     segments = [segment for segment in path.split("/") if segment]
     joined = "/".join(segments)
     page: str | None = None
@@ -280,10 +415,13 @@ def parse_console_link_path(path: str, query: str) -> ConsoleLink | None:
         return None
     if page_id is not None and not _CONSOLE_LINK_ID.fullmatch(page_id):
         return None
-    tabs = parse_qs(query, keep_blank_values=True).get("tab")
+    params = parse_qs(query, keep_blank_values=True)
+    tabs = params.get("tab")
     tab = tabs[0] if tabs else None
     spec = CONSOLE_PAGES[page]
     if tab is not None and tab not in spec.tabs and tab not in spec.former_tabs:
+        return None
+    if spec.suggests_rule and rule_suggestion_problem(params) is not None:
         return None
     return ConsoleLink(page=page, id=page_id, tab=tab, query=query)
 

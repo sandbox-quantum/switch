@@ -24,6 +24,7 @@ from typing import Any
 
 import pytest
 
+from switch_core.authz import Principal
 from switch_core.bridges.agent.operations.callctx import (
     CallContext,
     reset_call_context,
@@ -86,7 +87,10 @@ async def _attach(
 ) -> None:
     async with harness.session_factory() as session:  # type: ignore[operator]
         await harness.protocol.resource_service.attach_reference_to_room(
-            session, room_id, reference_id, user_id=user_id, is_admin=False
+            session,
+            room_id,
+            reference_id,
+            principal=Principal(user_id, is_admin=False, is_operator=False),
         )
         await session.commit()
 
@@ -111,8 +115,8 @@ async def test_a_user_defined_type_reaches_the_connected_agent(
         )
         ref = await resources.create_reference(
             session,
-            owner_id=harness.owner_id,
-            is_admin=False,
+            created_by_kind="user",
+            owner=Principal(harness.owner_id, is_admin=False, is_operator=False),
             read_visibility="private",
             write_visibility="private",
             type="team_wiki",
@@ -171,8 +175,8 @@ async def test_a_type_private_to_another_user_still_reaches_the_agent(
         )
         ref = await resources.create_reference(
             session,
-            owner_id=author_id,
-            is_admin=False,
+            created_by_kind="user",
+            owner=Principal(author_id, is_admin=False, is_operator=False),
             read_visibility="public",
             write_visibility="private",
             type="private_playbook",

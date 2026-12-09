@@ -13,13 +13,14 @@ type ViewParamsStore = Partial<{ [K in ViewId]: WrapParams<K> }>;
 export type LeaveGuard = (viewId: ViewId, params: unknown) => Promise<boolean>;
 
 export class NavigationStore implements Snapshottable<NavigationSnapshot> {
-  currentViewId: ViewId = 'home';
+  currentViewId: ViewId = 'noServer';
   viewParamsStore: ViewParamsStore = {};
   isNavigating: boolean = false;
-  lastNonSettingsView: NonSettingsViewId = 'home';
+  lastNonSettingsView: NonSettingsViewId = 'noServer';
 
   private readonly _guards = new Map<ViewId, (params: unknown) => GuardResult>();
   private readonly _registeredViewIds = new Set<ViewId>();
+  private readonly _agentParams = new Map<string, WrapParams<'managedAgent'>>();
   private _leaveGuard: LeaveGuard | null = null;
 
   constructor() {
@@ -43,12 +44,19 @@ export class NavigationStore implements Snapshottable<NavigationSnapshot> {
     this._leaveGuard = guard;
   }
 
-  /** Runs `go` now, or once the leave guard lets the navigation through. */
-  whenLeaveAllowed(viewId: ViewId, params: unknown, go: () => void): void {
+  /**
+   * Runs `go` now, or once the leave guard lets the navigation through, and
+   * resolves whether it ran.
+   */
+  whenLeaveAllowed(viewId: ViewId, params: unknown, go: () => void): Promise<boolean> {
     const guard = this._leaveGuard;
-    if (!guard) return go();
-    void guard(viewId, params).then((ok) => {
+    if (!guard) {
+      go();
+      return Promise.resolve(true);
+    }
+    return guard(viewId, params).then((ok) => {
       if (ok) go();
+      return ok;
     });
   }
 
@@ -72,7 +80,25 @@ export class NavigationStore implements Snapshottable<NavigationSnapshot> {
   }
 
   navigate<T extends ViewId>(viewId: T, params?: WrapParams<T>): void {
-    this.whenLeaveAllowed(viewId, params ?? this.viewParamsStore[viewId], () =>
+    void this.tryNavigate(viewId, params);
+  }
+
+  /**
+   * {@link navigate}, resolving whether the navigation went through: false
+   * where the leave guard kept the window where it was.
+   */
+  tryNavigate<T extends ViewId>(viewId: T, params?: WrapParams<T>): Promise<boolean> {
+    if (viewId === 'managedAgent' && params) {
+      const agent = params as WrapParams<'managedAgent'>;
+      if (!('roomId' in agent || 'room' in agent || 'section' in agent)) {
+        const remembered = this._agentParams.get(JSON.stringify([agent.serverId, agent.agentId]));
+        const restored = { ...remembered, ...agent };
+        return this.whenLeaveAllowed('managedAgent', restored, () =>
+          this._navigate('managedAgent', restored)
+        );
+      }
+    }
+    return this.whenLeaveAllowed(viewId, params ?? this.viewParamsStore[viewId], () =>
       this._navigate(viewId, params)
     );
   }
@@ -104,7 +130,7 @@ export class NavigationStore implements Snapshottable<NavigationSnapshot> {
       this.isNavigating = true;
     }
     if (params !== undefined) {
-      this.viewParamsStore = { ...this.viewParamsStore, [viewId]: params };
+      this._setViewParams(viewId, params);
     }
     modalStore.closeModal();
   }
@@ -117,12 +143,22 @@ export class NavigationStore implements Snapshottable<NavigationSnapshot> {
     const next = typeof update === 'function' ? update(current) : { ...current, ...update };
     // Only the current screen's params change what is on screen.
     if (viewId === this.currentViewId)
-      this.whenLeaveAllowed(viewId, next, () => this._setViewParams(viewId, next));
+      void this.whenLeaveAllowed(viewId, next, () => this._setViewParams(viewId, next));
     else this._setViewParams(viewId, next);
   }
 
   private _setViewParams<TId extends ViewId>(viewId: TId, params: WrapParams<TId>): void {
     this.viewParamsStore = { ...this.viewParamsStore, [viewId]: params };
+    if (viewId === 'managedAgent') {
+      const agent = params as WrapParams<'managedAgent'>;
+      this._agentParams.set(JSON.stringify([agent.serverId, agent.agentId]), agent);
+    }
+  }
+
+  replaceAgentChatRoomId(serverId: string, from: string, to: string): void {
+    for (const [key, agent] of this._agentParams)
+      if (agent.serverId === serverId && agent.roomId === from)
+        this._agentParams.set(key, { ...agent, roomId: to });
   }
 
   get snapshot(): NavigationSnapshot {
@@ -161,15 +197,11 @@ export class NavigationStore implements Snapshottable<NavigationSnapshot> {
         this.viewParamsStore = { ...this.viewParamsStore, [guard.redirect]: guard.params };
       }
     }
-
-    // The screen a session resumes on is arrived at rather than navigated to, so
-    // `_applyNavigation` never sees it and nobody would be counted as having
-    // opened it — someone who works all afternoon in a restored session would
-    // report no screen at all. Reported once, here at the end, so a snapshot the
-    // guard sends back counts the screen the user lands on rather than both it
-    // and the one that was persisted. `currentViewId` has settled by now, which
-    // is also what keeps a later navigation to the same screen from counting a
-    // second opening.
-    report('view_opened', { view_id: this.currentViewId });
+    this._agentParams.clear();
+    if (this.viewParamsStore.managedAgent)
+      this._setViewParams('managedAgent', this.viewParamsStore.managedAgent);
+    // Not reported as `view_opened`: the screen a launch resumes on is arrived
+    // at, not opened, and counting it would make every launch, and every reload
+    // of the window, look like someone using the app.
   }
 }

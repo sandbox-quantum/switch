@@ -1,10 +1,17 @@
+import { inviteTokenFrom } from "@switch-console/chat-ui/model/invite-link";
 import { afterEach, describe, expect, it } from "vitest";
 import type { Session, TenantMembership } from "./api";
 import {
+  HAND_OFF_WINDOW_MS,
   appView,
   clearPendingInvite,
-  deliveryNotice,
-  inviteTokenFrom,
+  clearSignInMarks,
+  dashboardLocation,
+  handedOffRecently,
+  markSignedOut,
+  nextAfterSignIn,
+  noteHandOff,
+  signedOutOnPurpose,
   inviteUrl,
   readPendingInvite,
   storePendingInvite,
@@ -17,6 +24,7 @@ const acme: TenantMembership = {
   role: "member",
   organization_role: "member",
   organization_id: "o1",
+  archived_at: null,
 };
 
 function session(overrides: Partial<Session> = {}): Session {
@@ -28,6 +36,7 @@ function session(overrides: Partial<Session> = {}): Session {
     can_create_workspace: true,
     can_add_workspace: false,
     invite_email_enabled: false,
+    can_manage_connector_apps: false,
     ...overrides,
   };
 }
@@ -85,27 +94,55 @@ describe("invite tokens", () => {
   });
 });
 
-describe("deliveryNotice", () => {
-  it("confirms a sent e-mail", () => {
-    const notice = deliveryNotice("sent", "bo@example.com");
-    expect(notice.severity).toBe("success");
-    expect(notice.text).toContain("e-mailed to bo@example.com");
+describe("sign-in marks", () => {
+  afterEach(() => {
+    window.localStorage.clear();
+    window.sessionStorage.clear();
   });
 
-  it("says plainly when nothing was sent, and why", () => {
-    const off = deliveryNotice("not_configured", "bo@example.com");
-    expect(off.severity).toBe("warning");
-    expect(off.text).toContain("No e-mail was sent");
-    expect(off.text).toContain("bo@example.com");
-
-    const failed = deliveryNotice("failed", "bo@example.com");
-    expect(failed.severity).toBe("error");
-    expect(failed.text).toContain("failed");
+  it("counts a hand-off as recent only within the window", () => {
+    expect(handedOffRecently(1_000_000)).toBe(false);
+    noteHandOff(1_000_000);
+    expect(handedOffRecently(1_000_000 + HAND_OFF_WINDOW_MS - 1)).toBe(true);
+    expect(handedOffRecently(1_000_000 + HAND_OFF_WINDOW_MS)).toBe(false);
   });
 
-  it("just hands over the link when no address was given", () => {
-    const notice = deliveryNotice("not_requested", null);
-    expect(notice.severity).toBe("success");
-    expect(notice.text).not.toContain("null");
+  it("keeps a sign-out across tabs until someone signs in", () => {
+    markSignedOut();
+    expect(window.localStorage.getItem("switch.signedOut")).not.toBeNull();
+    expect(signedOutOnPurpose()).toBe(true);
+    noteHandOff(1);
+    clearSignInMarks();
+    expect(signedOutOnPurpose()).toBe(false);
+    expect(handedOffRecently(1)).toBe(false);
+  });
+});
+
+describe("where signing in lands", () => {
+  it("keeps a place on this dashboard, query and all", () => {
+    expect(dashboardLocation("/rooms/r1?tab=documents")).toBe("/rooms/r1?tab=documents");
+    expect(nextAfterSignIn("/agents/a1", "?x=1")).toBe("/agents/a1?x=1");
+    expect(nextAfterSignIn("/", "")).toBeNull();
+    expect(nextAfterSignIn("/login", "?next=%2Frooms")).toBeNull();
+  });
+
+  it("drops anything a browser could read as another site", () => {
+    for (const value of [
+      "https://evil.example/",
+      "//evil.example/x",
+      "/\\evil.example",
+      "rooms",
+      // A browser drops tabs, newlines and other control characters from an
+      // address, so each of these would arrive as //evil.example.
+      "/\t/evil.example",
+      "/\n/evil.example",
+      "/\r/evil.example",
+      "/\u0000/evil.example",
+      "/\u007f/evil.example",
+      "",
+      null,
+    ]) {
+      expect(dashboardLocation(value)).toBeNull();
+    }
   });
 });

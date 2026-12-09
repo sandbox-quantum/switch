@@ -1,3 +1,4 @@
+import { ownerOnlyPolicy } from '@switch-console/chat-ui/model/owner-policy';
 /**
  * An agent's Service access, in its settings: the grants with the repositories
  * they reach, a grant a cloud agent works without, the warning when anyone can
@@ -10,7 +11,6 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { ConnectionCatalogEntry } from '@shared/core/switch-servers/connection-catalog';
-import { ownerOnlyPolicy } from '@shared/core/switch-servers/owner-policy';
 import type { ServiceGrants } from '@shared/core/switch-servers/service-grants';
 
 const agents = vi.hoisted(() => ({ getAgents: vi.fn() }));
@@ -171,23 +171,15 @@ it('grants GitHub on the repositories picked, for reading unless asked', async (
   const el = await render();
 
   // One account: nothing to choose there. Nothing is chosen until a repository is.
-  const search = () => el.querySelector<HTMLInputElement>('input[aria-label="Add repository"]');
-  await vi.waitFor(() => expect(search()).not.toBeNull());
+  const docs = () =>
+    [...el.querySelectorAll('label')].find((label) =>
+      label.textContent?.includes('example-org/docs')
+    );
+  await vi.waitFor(() => expect(docs()).toBeDefined());
   expect(el.querySelector('[aria-label="GitHub account"]')).toBeNull();
   expect(el.textContent).toContain('Turn GitHub on for helper');
-  expect(el.textContent).toContain('No repository chosen.');
   expect(button(el, 'Turn on')?.disabled).toBe(true);
-  await act(async () => {
-    const input = search()!;
-    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
-    setter.call(input, 'docs');
-    input.dispatchEvent(new Event('input', { bubbles: true }));
-  });
-  await vi.waitFor(() => expect(el.textContent).toContain('example-org/docs'));
-  const docs = [...el.querySelectorAll<HTMLButtonElement>('[role="option"]')].find((option) =>
-    option.textContent?.includes('docs')
-  );
-  await act(async () => docs!.click());
+  await act(async () => docs()!.querySelector<HTMLElement>('[role="checkbox"]')!.click());
   expect(button(el, 'Turn on')?.disabled).toBe(false);
   await act(async () => button(el, 'Turn on')!.click());
 
@@ -200,6 +192,28 @@ it('grants GitHub on the repositories picked, for reading unless asked', async (
       resources: { installation_id: 7, repository_ids: [71] },
     })
   );
+});
+
+it("offers GitHub for reading only where the server's App can't write, saying why", async () => {
+  const reason =
+    "Switch's GitHub App lets agents read only, so GitHub can't be granted for writing.";
+  workspaces.getServiceGrants.mockResolvedValue({ grants: [], addressing_open: false });
+  workspaces.getServiceConnections.mockResolvedValue([
+    onOff('connected', {
+      slug: 'github',
+      name: 'GitHub',
+      pass_through: false,
+      grant_levels: false,
+      levels_from_vendor: false,
+      read_only_reason: reason,
+    }),
+  ]);
+  const el = await render();
+
+  const push = () => el.querySelector<HTMLButtonElement>('[aria-label="Read and push"]');
+  await vi.waitFor(() => expect(el.textContent).toContain(reason));
+  expect(push()?.disabled).toBe(true);
+  expect(el.querySelector<HTMLButtonElement>('[aria-label="Read"]')?.disabled).toBe(false);
 });
 
 it('draws nothing for someone who does not own the agent', async () => {
@@ -288,20 +302,35 @@ function onOff(
     name: 'Example',
     category: 'Project management',
     description: 'Example work items.',
+    publisher: null,
+    links: null,
     enabled: true,
     auth_type: 'oauth',
     connectable: true,
     status,
     unavailable_reason: null,
     unavailable_code: null,
+    sign_in_unavailable_reason: null,
+    server_setup_needed: false,
+    read_only_reason: null,
     pass_through: true,
+    grant_levels: false,
+    levels_from_vendor: false,
     token_lifetime: 3600,
     agent_access_note: null,
     loopback_ports: null,
     key: null,
+    sign_in_choices: null,
+    paste: [],
+    method: null,
+    access_note: null,
+    reconnect_code: null,
+    reconnect_reason: null,
     external_identity: null,
+    choices: null,
     consent: null,
     workspace_enabled: null,
+    organization_locked: false,
     ...overrides,
   };
 }
@@ -357,7 +386,9 @@ it('turns an on/off grant off, and says a longer-lived token outlasts it', async
   await vi.waitFor(() =>
     expect(el.textContent).toContain('helper reads and writes Example as you.')
   );
-  expect(el.textContent).toContain('stays valid at Example until it expires or you disconnect');
+  expect(el.textContent).toContain(
+    'may keep working at Example until it expires, up to 24 hours after it was handed out'
+  );
   // Its grant is the switch, not a card with Change and Remove.
   expect(button(el, 'Remove')).toBeUndefined();
   await act(async () => exampleSwitch(el)!.click());
@@ -368,6 +399,58 @@ it('turns an on/off grant off, and says a longer-lived token outlasts it', async
       service: 'example',
     })
   );
+});
+
+it('shows the level of a service that lists its tools, and changes it', async () => {
+  workspaces.getServiceGrants.mockResolvedValue({
+    grants: [
+      {
+        service: 'example',
+        name: 'Example',
+        access: 'read',
+        resources: {},
+        summary: 'helper can read Example.',
+      },
+    ],
+    addressing_open: false,
+  });
+  workspaces.getServiceConnections.mockResolvedValue([onOff('connected', { grant_levels: true })]);
+  const el = await render();
+
+  await vi.waitFor(() => expect(el.textContent).toContain('helper can read Example.'));
+  expect(el.textContent).toContain('With Read it is offered only the tools that look things up');
+  const level = el.querySelector('[aria-label="Example level for helper"]');
+  expect(level).not.toBeNull();
+  await act(async () => button(level!, 'Read and write')!.click());
+  await vi.waitFor(() =>
+    expect(workspaces.setServiceGrant).toHaveBeenCalledWith({
+      workspaceId: 'workspace',
+      agentId: 'agent',
+      service: 'example',
+      access: 'write',
+      resources: {},
+    })
+  );
+});
+
+it('offers no level for an on/off service that does not list its tools', async () => {
+  workspaces.getServiceGrants.mockResolvedValue({
+    grants: [
+      {
+        service: 'example',
+        name: 'Example',
+        access: 'write',
+        resources: {},
+        summary: 'helper reads and writes Example as you.',
+      },
+    ],
+    addressing_open: false,
+  });
+  workspaces.getServiceConnections.mockResolvedValue([onOff('connected')]);
+  const el = await render();
+
+  await vi.waitFor(() => expect(exampleSwitch(el)).not.toBeNull());
+  expect(el.querySelector('[aria-label="Example level for helper"]')).toBeNull();
 });
 
 it('cannot turn on a service that is not connected, or not available, and says why', async () => {

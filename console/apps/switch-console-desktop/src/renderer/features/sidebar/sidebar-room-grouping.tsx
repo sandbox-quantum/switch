@@ -1,3 +1,16 @@
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@switch-console/chat-ui/primitives/dropdown-menu';
+import { SidebarItemMiniButton, SidebarMenuRow } from '@switch-console/chat-ui/primitives/sidebar';
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '@switch-console/chat-ui/primitives/tooltip';
 import { ChevronRight, DoorOpen, ExternalLink, MoreVertical, Plus, Trash2 } from 'lucide-react';
 import { chatsStore } from '@renderer/features/chats/stores/chats';
 import type { SessionStore } from '@renderer/features/sessions/stores/session-store';
@@ -7,16 +20,7 @@ import { switchRoomsStore } from '@renderer/features/switch-servers/switch-rooms
 import { BridgeIcon, hasBridgeIcon } from '@renderer/lib/components/bridge-icon';
 import { bridgePlatformLabel } from '@renderer/lib/components/bridge-platform';
 import { appState } from '@renderer/lib/stores/app-state';
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from '@renderer/lib/ui/dropdown-menu';
-import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/lib/ui/tooltip';
 import { cn } from '@renderer/utils/utils';
-import { SidebarItemMiniButton, SidebarMenuRow } from './sidebar-primitives';
 import { depthIndent, UNASSIGNED_ROOM_KEY } from './sidebar-store';
 
 /** Sidebar placement remembers the last room even after its delivery ownership is lost. */
@@ -71,7 +75,20 @@ export function deleteRoomAction(
 }
 
 /**
- * Whether the user may add agents to a room and take them out: what the
+ * Whether the user may bring agents into a room: what the server says of a
+ * room it listed, which takes being in the room rather than write access. A
+ * Console chat follows its own rules, and a room not listed here is left to
+ * the server to answer.
+ */
+export function mayInviteAgents(roomKey: string): boolean {
+  const workspaceId = switchRoomsStore.roomWorkspaceId(roomKey);
+  const room = switchRoomsStore.roomSummaryById(roomKey);
+  if (!workspaceId || !room || room.isConsoleChat) return true;
+  return switchRoomsStore.roomPermissions(workspaceId, room).canInviteAgents;
+}
+
+/**
+ * Whether the user may take agents out of a room: what the
  * server says of a room it listed. A direct or group conversation's platform
  * fixes who is in it. A Console chat follows its own rules, and a room not
  * listed here is left to the server to answer.

@@ -3,12 +3,20 @@ from __future__ import annotations
 import re
 import time
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from switch_core.deeplinks import (
+    _RULE_ANYONE,
+    _RULE_GROUP,
+    _RULE_MAX_PER_KEY,
+    _RULE_ROOM,
+    _RULE_SUBJECTS,
+    _RULE_USERNAME_MAX,
     CONSOLE_PAGES,
     DEEPLINK_REDIRECT_PATH,
+    agent_rule_link,
     deeplink_for_platform,
     gateway_query_to_switchdash,
     gateway_url_is_loopback,
@@ -16,6 +24,7 @@ from switch_core.deeplinks import (
     parse_console_link,
     rewrite_console_links,
     switchdash_to_gateway,
+    url_host_address,
 )
 
 _DEEPLINK = "switchdash://session?server=https%3A%2F%2Fs&agent=a&room=r&session=x"
@@ -100,6 +109,12 @@ class TestGatewayUrlIsLoopback:
             "http://127.0.0.1:54212",
             "http://127.1.2.3",
             "http://[::1]:8000",
+            "http://127.1",
+            "http://127.1.:8000",
+            "http://0x7f.1",
+            "http://2130706433",
+            "http://127.0.0.1.",
+            "http://[::ffff:127.0.0.1]:8000",
         ],
     )
     def test_an_origin_only_this_machine_can_reach_is_loopback(self, url: str) -> None:
@@ -113,10 +128,44 @@ class TestGatewayUrlIsLoopback:
             "http://10.0.0.1:8000",
             "http://0.0.0.0:8000",
             "https://[2001:db8::1]",
+            "http://10.1",
+            "http://0",
+            "http://0.0.0.0.",
+            "http://[::ffff:10.0.0.1]",
+            "https://cafe.example",
+            "https://127.example",
         ],
     )
     def test_an_origin_someone_else_could_reach_is_not(self, url: str) -> None:
         assert gateway_url_is_loopback(url) is False
+
+
+@pytest.mark.parametrize(
+    ("url", "address"),
+    [
+        ("http://127.0.0.1:8000", "127.0.0.1"),
+        ("http://127.1", "127.0.0.1"),
+        ("http://127.1.", "127.0.0.1"),
+        ("http://0", "0.0.0.0"),
+        ("http://0.0.0.0.:8000", "0.0.0.0"),
+        ("http://0x7f.0.0.1", "127.0.0.1"),
+        ("http://017700000001", "127.0.0.1"),
+        ("http://[::1]", "::1"),
+        ("http://[::]:8000", "::"),
+        ("http://[::ffff:127.0.0.1]", "127.0.0.1"),
+        ("http://[::ffff:0.0.0.0]", "0.0.0.0"),
+        ("http://localhost", None),
+        ("https://gw.example", None),
+        ("https://cafe", None),
+        ("https://1.2.3.4.5", None),
+        ("file:///tmp/x", None),
+    ],
+)
+def test_a_url_host_is_read_as_the_operating_system_reads_it(
+    url: str, address: str | None
+) -> None:
+    found = url_host_address(url)
+    assert (None if found is None else str(found)) == address
 
 
 class TestGatewayUrlWarning:
@@ -165,7 +214,7 @@ class TestGatewayQueryToSwitchdash:
 
 _CONSOLE_LINKS_TS = (
     Path(__file__).resolve().parents[3]
-    / "console/apps/switch-console-desktop/src/shared/core/deeplinks/console-links.ts"
+    / "console/packages/chat-ui/src/model/console-links.ts"
 )
 
 
@@ -187,6 +236,13 @@ def _console_catalogue() -> dict[str, tuple[bool, list[str]]]:
     return catalogue
 
 
+def _console_number(source: str, name: str) -> int:
+    """A numeric constant of Switch Console's link catalogue, by its name."""
+    found = re.search(rf"^const {name} = (\d+);$", source, flags=re.MULTILINE)
+    assert found is not None, f"console-links.ts has no constant {name}"
+    return int(found.group(1))
+
+
 class TestConsoleCatalogue:
     """The pages the server hands off to are the pages Switch Console opens."""
 
@@ -199,6 +255,28 @@ class TestConsoleCatalogue:
         } == {
             page: (has_id, sorted(tabs)) for page, (has_id, tabs) in catalogue.items()
         }
+
+    def test_a_suggested_rule_is_read_by_the_keys_and_caps_console_reads_it_by(
+        self,
+    ) -> None:
+        source = _CONSOLE_LINKS_TS.read_text()
+        params = re.search(r"export const RULE_SUGGESTION_PARAMS = \{([^}]*)\}", source)
+        assert params is not None
+        assert sorted(re.findall(r"'([a-z_]+)'", params.group(1))) == sorted(
+            [*_RULE_SUBJECTS, _RULE_ROOM, _RULE_GROUP, _RULE_ANYONE]
+        )
+        assert _console_number(source, "RULE_MAX_PER_KEY") == _RULE_MAX_PER_KEY
+        assert _console_number(source, "USERNAME_MAX") == _RULE_USERNAME_MAX
+
+
+_NOBODY: dict[str, Any] = {
+    "users": [],
+    "usernames": [],
+    "agents": [],
+    "anyone": False,
+    "rooms": [],
+    "room_groups": [],
+}
 
 
 class TestParseConsoleLink:
@@ -219,6 +297,113 @@ class TestParseConsoleLink:
         assert link.switchdash_url == (
             "switchdash://open/agent/a-1?tab=settings&server=x"
         )
+
+    def test_reads_a_suggested_rule(self) -> None:
+        url = (
+            "switchdash://open/agent-rule/a-1"
+            "?allow_username=sam%20lee&allow_user=x-1&allow_user=x-2"
+            "&allow_agent=b-2&in_room=r-1"
+        )
+        link = parse_console_link(url)
+        assert link is not None
+        assert (link.page, link.id, link.tab) == ("agent-rule", "a-1", None)
+        assert link.switchdash_url == url
+        assert link.page_name == (
+            "your agent's settings, with a suggested change to who can talk to it"
+        )
+
+    @pytest.mark.parametrize(
+        "query",
+        [
+            "",
+            "in_room=r-1",
+            "allow_user=%3Cx%3E",
+            "allow_agent=b&in_room=",
+            "allow_username=%20",
+            "allow_username=" + "x" * 201,
+            "allow_agent=a&in_room=" + "&in_room=".join(["r"] * 21),
+            "allow_agent=a&tab=settings",
+        ],
+    )
+    def test_refuses_a_suggested_rule_that_names_nobody_or_is_malformed(
+        self, query: str
+    ) -> None:
+        assert parse_console_link(f"switchdash://open/agent-rule/a-1?{query}") is None
+
+    @pytest.mark.parametrize(
+        "query",
+        ["allow_anyone=1&in_room=r-1", "allow_anyone=1&in_group=g-1&in_group=g-2"],
+    )
+    def test_reads_a_rule_for_anyone_in_some_rooms_or_room_groups(
+        self, query: str
+    ) -> None:
+        link = parse_console_link(f"switchdash://open/agent-rule/a-1?{query}")
+        assert link is not None
+        assert link.page == "agent-rule"
+
+    @pytest.mark.parametrize(
+        "query",
+        [
+            "allow_anyone=1",
+            "allow_anyone=yes&in_room=r-1",
+            "allow_anyone=1&allow_anyone=1&in_room=r-1",
+            "allow_anyone=1&allow_agent=b&in_room=r-1",
+            "allow_agent=b&in_room=r-1&in_group=g-1",
+            "in_group=g-1",
+            "allow_agent=b&in_group=%3Cg%3E",
+        ],
+    )
+    def test_refuses_anyone_everywhere_and_rooms_mixed_with_groups(
+        self, query: str
+    ) -> None:
+        assert parse_console_link(f"switchdash://open/agent-rule/a-1?{query}") is None
+
+    def test_a_built_rule_link_is_one_the_parser_reads(self) -> None:
+        link = agent_rule_link(
+            "a-1",
+            **{
+                **_NOBODY,
+                "users": ["x-1"],
+                "usernames": ["sam lee)"],
+                "agents": ["b-2"],
+                "rooms": ["r-1"],
+            },
+        )
+        assert link.switchdash_url == (
+            "switchdash://open/agent-rule/a-1"
+            "?allow_user=x-1&allow_username=sam%20lee%29&allow_agent=b-2&in_room=r-1"
+        )
+        assert parse_console_link(link.switchdash_url) == link
+
+    def test_a_built_rule_for_anyone_in_room_groups_is_one_the_parser_reads(
+        self,
+    ) -> None:
+        link = agent_rule_link(
+            "a-1", **{**_NOBODY, "anyone": True, "room_groups": ["g-1"]}
+        )
+        assert link.switchdash_url == (
+            "switchdash://open/agent-rule/a-1?allow_anyone=1&in_group=g-1"
+        )
+        assert parse_console_link(link.switchdash_url) == link
+
+    @pytest.mark.parametrize(
+        ("kwargs", "problem"),
+        [
+            ({}, "names nobody"),
+            ({"rooms": ["r-1"]}, "names nobody"),
+            ({"anyone": True}, "needs the rooms or room groups"),
+            ({"anyone": True, "agents": ["b"], "rooms": ["r"]}, "cannot also name"),
+            ({"agents": ["b"], "rooms": ["r"], "room_groups": ["g"]}, "not both"),
+            ({"usernames": ["x" * 201]}, "not a chat username"),
+            ({"agents": ["<x>"]}, "not an id"),
+            ({"agents": ["a"] * 21}, "more than 20"),
+        ],
+    )
+    def test_a_rule_the_parser_would_refuse_is_not_built(
+        self, kwargs: dict[str, Any], problem: str
+    ) -> None:
+        with pytest.raises(ValueError, match=problem):
+            agent_rule_link("a-1", **{**_NOBODY, **kwargs})
 
     def test_reads_a_page_whose_name_has_a_slash(self) -> None:
         link = parse_console_link("switchdash://open/messaging-apps/connect")
@@ -263,6 +448,16 @@ class TestRewriteConsoleLinks:
         body = "[A](switchdash://open/home) and [B](switchdash://open/invite)"
         assert rewrite_console_links(body, "https://gw") == (
             "[A](https://gw/deeplink/open/home) and [B](https://gw/deeplink/open/invite)"
+        )
+
+    def test_a_suggested_rule_keeps_its_query(self) -> None:
+        body = (
+            "[Review it](switchdash://open/agent-rule/a-1"
+            "?allow_username=sam&in_room=r-1)"
+        )
+        assert rewrite_console_links(body, "https://gw") == (
+            "[Review it](https://gw/deeplink/open/agent-rule/a-1"
+            "?allow_username=sam&in_room=r-1)"
         )
 
     def test_a_fenced_block_is_left_as_written(self) -> None:

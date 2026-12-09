@@ -1,22 +1,36 @@
-import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Search, X } from 'lucide-react';
-import { observer } from 'mobx-react-lite';
-import { useState } from 'react';
-import { workspaceRosterQuery } from '@renderer/features/chats/chat-people';
-import { chatFailure } from '@renderer/features/chats/stores/chat-errors';
-import { chatsStore } from '@renderer/features/chats/stores/chats';
-import { switchServersStore } from '@renderer/features/switch-servers/switch-servers-store';
-import { workspacesStore } from '@renderer/features/workspaces/workspaces-store';
-import { AgentAvatar } from '@renderer/lib/components/agent-avatar';
-import { ParticipantPicker } from '@renderer/lib/components/participant-picker';
+import {
+  AddParticipantsPanel,
+  addEach,
+  addLabel,
+} from '@switch-console/chat-ui/components/add-participants-panel';
+import { type ChatSummary } from '@switch-console/chat-ui/contracts/chats';
 import {
   agentParticipant,
   type Participant,
   personParticipant,
-} from '@renderer/lib/components/participant-search';
+} from '@switch-console/chat-ui/model/participant-search';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { Search, X } from 'lucide-react';
+import { observer } from 'mobx-react-lite';
+import { type ComponentProps, useState } from 'react';
+import { chatFailure } from '@renderer/features/chats/chat-errors';
+import { workspaceRosterQuery } from '@renderer/features/chats/chat-people';
+import { chatsStore } from '@renderer/features/chats/stores/chats';
+import { forgetBuddyChat } from '@renderer/features/switch-buddy/buddy-chat';
+import { isOwnBuddy } from '@renderer/features/switch-buddy/own-buddies';
+import { switchServersStore } from '@renderer/features/switch-servers/switch-servers-store';
+import { mayInviteToWorkspace } from '@renderer/features/switch-servers/workspace-admin';
+import { useOrganizationsInDirectory } from '@renderer/features/workspaces/organizations-in-directory';
+import { workspacesStore } from '@renderer/features/workspaces/workspaces-store';
+import { AgentAvatar } from '@renderer/lib/components/agent-avatar';
+import { CONSOLE_PARTICIPANT_MARKS } from '@renderer/lib/components/participant-picker';
 import { failureText } from '@renderer/lib/errors/describe-failure';
 import { rpc } from '@renderer/lib/ipc';
 import { useShowModal } from '@renderer/lib/modal/modal-provider';
+import {
+  invitableAgents,
+  useRoomAgentCandidates,
+} from '@renderer/lib/stores/use-room-agent-candidates';
 import { useWorkspaceAgents } from '@renderer/lib/stores/use-workspace-agents';
 import { ConfirmButton } from '@renderer/lib/ui/confirm-button';
 import {
@@ -26,11 +40,9 @@ import {
   InputGroupInput,
 } from '@renderer/lib/ui/input-group';
 import { cn } from '@renderer/utils/utils';
-import { type ChatSummary } from '@shared/core/chats/chats';
 import { knownAgentTypeDisplayName } from '@shared/core/providers/agent-provider-registry';
 import { runsOnThisComputer } from '@shared/core/switch-servers/switch-servers';
 import type { RemoteRoomDetail } from '@shared/core/switch-servers/switch-servers';
-import { administersWorkspace } from '@shared/core/workspaces/workspaces';
 import { addableAgents, addableBridgePeople, addablePeople } from './room-labels';
 import { agentKindFor, localAgentFor, PersonMark, roomDetailKey } from './room-participants';
 
@@ -50,28 +62,23 @@ export async function addToChat(
   | { kind: 'agent'; chat: ChatSummary }
   | { kind: 'person'; members: Awaited<ReturnType<typeof rpc.chats.addMember>> }
 > {
-  if (participant.kind === 'agent')
-    return {
-      kind: 'agent',
-      chat: await api.addAgent({ serverId, roomId, agentId: participant.id }),
-    };
-  return {
-    kind: 'person',
-    members: await api.addMember({ serverId, roomId, userId: participant.id }),
-  };
+  if (participant.kind === 'agent') {
+    const chat = await api.addAgent({ serverId, roomId, agentId: participant.id });
+    forgetBuddyChat(serverId, roomId);
+    return { kind: 'agent', chat };
+  }
+  const members = await api.addMember({ serverId, roomId, userId: participant.id });
+  forgetBuddyChat(serverId, roomId);
+  return { kind: 'person', members };
 }
 
 const ADD_PARTICIPANT_INPUT = 'chat-add-participant';
 
-/** The Add button's label: how many it adds once there is more than one. */
-export function addLabel(count: number): string {
-  return count > 1 ? `Add ${count}` : 'Add';
-}
+export { addLabel };
 
 /**
  * Adds each pick in turn through the chats API, telling `onAdded` of each
  * success; resolves to the picks the server refused, each with its reason.
- * One at a time, so each add sees the chat as the one before left it.
  */
 export async function addAllToChat(
   api: Pick<typeof rpc.chats, 'addAgent' | 'addMember'>,
@@ -80,20 +87,20 @@ export async function addAllToChat(
   picks: Participant[],
   onAdded: (added: Awaited<ReturnType<typeof addToChat>>) => void
 ): Promise<{ participant: Participant; reason: string }[]> {
-  const failures: { participant: Participant; reason: string }[] = [];
-  for (const participant of picks) {
-    try {
-      onAdded(await addToChat(api, serverId, roomId, participant));
-    } catch (cause) {
-      failures.push({ participant, reason: chatFailure(cause).message });
-    }
-  }
-  return failures;
+  return addEach(
+    picks,
+    async (participant) => onAdded(await addToChat(api, serverId, roomId, participant)),
+    (cause) => chatFailure(cause).message
+  );
+}
+
+function SmallConfirmButton(props: ComponentProps<typeof ConfirmButton>) {
+  return <ConfirmButton size="sm" {...props} />;
 }
 
 /**
- * The New room dialog's participant field: picks gather as chips, and Add
- * puts them all in the chat. It offers the agents the viewer may add and the
+ * The room's Add participants dialog: picks gather as chips, and Add puts
+ * them all in the chat. It offers the agents the viewer may add and the
  * people on the roster, never someone already in the chat.
  */
 export const ChatAddParticipantPanel = observer(function ChatAddParticipantPanel({
@@ -124,109 +131,62 @@ export const ChatAddParticipantPanel = observer(function ChatAddParticipantPanel
     ],
     queryFn: () => rpc.chats.agentCandidates({ serverId, roomId: chat.roomId }),
   });
-  const [picked, setPicked] = useState<Participant[]>([]);
-  const [adding, setAdding] = useState(false);
-  const [refused, setRefused] = useState<string[]>([]);
   const candidates = [
     ...addableAgents(agents.data ?? [], allowed.data ?? []).map((agent) =>
-      agentParticipant(agent, knownAgentTypeDisplayName(agent.knownAgentType) ?? 'Agent')
+      agentParticipant(
+        agent,
+        knownAgentTypeDisplayName(agent.knownAgentType) ?? 'Agent',
+        isOwnBuddy(serverId, agent.id)
+      )
     ),
     ...addablePeople(roster.data ?? [], memberIds).map(personParticipant),
   ];
-
-  async function addAll() {
-    if (adding || picked.length === 0) return;
-    setAdding(true);
-    setRefused([]);
-    const failures = await addAllToChat(rpc.chats, serverId, chat.roomId, picked, (added) => {
-      if (added.kind === 'agent') chatsStore.add(serverId, added.chat);
-      else onAddedPeople(added.members);
-    });
-    setPicked(failures.map((failure) => failure.participant));
-    setRefused(
-      failures.map(({ participant, reason }) => `${participant.name} was not added — ${reason}`)
-    );
-    setAdding(false);
-  }
+  const errors: string[] = [];
+  if (agents.isError || allowed.isError)
+    errors.push(failureText(agents.error ?? allowed.error, 'Could not list the agents.'));
+  if (tenantId === null) errors.push('This workspace has no tenant to list people from.');
+  else if (roster.isError) errors.push(failureText(roster.error, 'Could not list the people.'));
 
   return (
-    <div className="flex flex-col gap-2 pt-1">
-      <div className="flex items-start gap-2">
-        <div className="min-w-0 flex-1">
-          <ParticipantPicker
-            inputId={ADD_PARTICIPANT_INPUT}
-            autoFocus={false}
-            busy={adding}
-            overlay
-            candidates={candidates}
-            picked={picked}
-            onChange={setPicked}
-            serverId={serverId}
-            loading={
-              agents.isPending || allowed.isPending || (tenantId !== null && roster.isPending)
-            }
-          />
-        </div>
-        <ConfirmButton
-          size="sm"
-          className="h-8 shrink-0"
-          disabled={picked.length === 0 || adding}
-          onClick={() => void addAll()}
-        >
-          {addLabel(picked.length)}
-        </ConfirmButton>
-      </div>
-      {refused.map((line) => (
-        <p key={line} className="text-xs text-destructive">
-          {line}
-        </p>
-      ))}
-      {(agents.isError || allowed.isError) && (
-        <p className="text-xs text-destructive">
-          {failureText(agents.error ?? allowed.error, 'Could not list the agents.')}
-        </p>
-      )}
-      {tenantId === null ? (
-        <p className="text-xs text-destructive">
-          This workspace has no tenant to list people from.
-        </p>
-      ) : (
-        roster.isError && (
-          <p className="text-xs text-destructive">
-            {failureText(roster.error, 'Could not list the people.')}
-          </p>
-        )
-      )}
-      <InviteHint workspaceId={workspaceId} canInvite={canInvite(serverId, workspaceId)} />
-    </div>
+    <AddParticipantsPanel
+      inputId={ADD_PARTICIPANT_INPUT}
+      serverId={serverId}
+      candidates={candidates}
+      loading={agents.isPending || allowed.isPending || (tenantId !== null && roster.isPending)}
+      errors={errors}
+      add={async (participant) => {
+        const added = await addToChat(rpc.chats, serverId, chat.roomId, participant);
+        if (added.kind === 'agent') chatsStore.add(serverId, added.chat);
+        else onAddedPeople(added.members);
+      }}
+      describe={(cause) => chatFailure(cause).message}
+      hint={<InviteHint serverId={serverId} workspaceId={workspaceId} />}
+      marks={CONSOLE_PARTICIPANT_MARKS}
+      ConfirmButton={SmallConfirmButton}
+    />
   );
 });
 
-/** Whether the viewer may invite people to the workspace, as the workspace menu decides it. */
-function canInvite(serverId: string, workspaceId: string | null): boolean {
-  const workspace = workspacesStore.workspaces.find((each) => each.id === workspaceId) ?? null;
-  const server = switchServersStore.servers.find((each) => each.id === serverId) ?? null;
-  return (
-    workspace !== null &&
-    server !== null &&
-    administersWorkspace(workspace) &&
-    !runsOnThisComputer(server)
-  );
-}
-
 /** Where to go for someone the roster does not have yet. */
-export function InviteHint({
+export const InviteHint = observer(function InviteHint({
+  serverId,
   workspaceId,
-  canInvite,
 }: {
+  serverId: string;
   workspaceId: string | null;
-  canInvite: boolean;
 }) {
   const showInvitePeopleModal = useShowModal('invitePeopleModal');
+  const server = switchServersStore.serverById(serverId);
+  const onThisComputer = server !== null && runsOnThisComputer(server);
+  const inDirectory = useOrganizationsInDirectory(serverId);
   return (
     <p className="px-1 text-xs text-foreground-muted">
       Don&apos;t see someone?{' '}
-      {canInvite && workspaceId !== null ? (
+      {onThisComputer ? (
+        'To invite new people, use a Switch server they can reach. This server runs on your computer.'
+      ) : workspaceId !== null &&
+        server !== null &&
+        mayInviteToWorkspace(workspaceId, inDirectory) ? (
         <button
           type="button"
           className="cursor-pointer underline hover:text-foreground"
@@ -234,12 +194,14 @@ export function InviteHint({
         >
           Invite them to the workspace
         </button>
+      ) : inDirectory ? (
+        'Ask an admin of your organization to invite them.'
       ) : (
         'Ask a workspace admin to invite them.'
       )}
     </p>
   );
-}
+});
 
 /**
  * Invite people to a bridged room from the messaging app's users Switch knows.
@@ -272,7 +234,7 @@ export const AddPeoplePanel = observer(function AddPeoplePanel({
         loadError={people.isError ? failureText(people.error, 'Could not list the people.') : null}
         candidates={addableBridgePeople(people.data ?? [], present).map((person) => ({
           ...person,
-          mark: <PersonMark name={person.name} size="sm" />,
+          mark: <PersonMark name={person.name} userId={null} size="sm" />,
         }))}
         footer={
           <p className="px-1 text-xs text-foreground-muted">
@@ -297,6 +259,50 @@ export const AddPeoplePanel = observer(function AddPeoplePanel({
     </>
   );
 });
+
+/**
+ * Make someone in the room one of its room admins: the people in it with a
+ * Switch account, less its owner and those who already are, as the server
+ * lists them for whoever may choose.
+ */
+export function AddRoomAdminPanel({
+  workspaceId,
+  room,
+}: {
+  workspaceId: string;
+  room: RemoteRoomDetail;
+}) {
+  const queryClient = useQueryClient();
+  return (
+    <AddParticipantPanel
+      noun="person"
+      searchPlaceholder="Search people in this room…"
+      allInText="Everyone here who can be a room admin already is."
+      loading={false}
+      loadError={null}
+      candidates={room.roomAdminCandidates.map((person) => ({
+        id: person.userId,
+        name: person.name,
+        mark: <PersonMark name={person.name} userId={person.userId} size="sm" />,
+        detail: '',
+      }))}
+      footer={
+        <p className="px-1 text-xs text-foreground-muted">
+          Only people in the room with a Switch account can be room admins.
+        </p>
+      }
+      onAdd={async (userId) => {
+        const updated = await rpc.workspaces.setRoomAdmin({
+          workspaceId,
+          roomId: room.id,
+          userId,
+          admin: true,
+        });
+        queryClient.setQueryData(roomDetailKey(workspaceId, room.id), updated);
+      }}
+    />
+  );
+}
 
 type Candidate = { id: string; name: string; mark: React.ReactNode; detail: string };
 
@@ -428,6 +434,8 @@ export const AddAgentPanel = observer(function AddAgentPanel({
 }) {
   const members = new Set(room.agentIds);
   const remoteAgents = useWorkspaceAgents(workspaceId);
+  // Only the agents the server would let this person invite are listed.
+  const candidates = useRoomAgentCandidates(workspaceId, room.id);
   const serverId = workspacesStore.serverIdFor(workspaceId);
   const viewerId = serverId ? (switchServersStore.statusFor(serverId)?.user?.id ?? null) : null;
   return (
@@ -438,19 +446,31 @@ export const AddAgentPanel = observer(function AddAgentPanel({
       allInText={
         (remoteAgents.data ?? []).length === 0
           ? 'There are no agents on this server yet.'
-          : 'Every agent on this server is already in this room.'
+          : candidates.data
+            ? 'No other agents you can invite. You can bring in your own agents and agents that anyone may address.'
+            : 'Every agent on this server is already in this room.'
       }
-      loading={remoteAgents.isPending}
+      loading={remoteAgents.isPending || candidates.isPending}
       loadError={
-        remoteAgents.isError ? failureText(remoteAgents.error, 'Could not list the agents.') : null
+        remoteAgents.isError
+          ? failureText(remoteAgents.error, 'Could not list the agents.')
+          : candidates.isError
+            ? failureText(candidates.error, 'Could not work out which agents you can invite.')
+            : null
       }
-      candidates={(remoteAgents.data ?? [])
+      candidates={invitableAgents(remoteAgents.data ?? [], candidates.data)
         .filter((agent) => !members.has(agent.id))
         .map((agent) => ({
           id: agent.id,
           name: agent.name,
           mark: (
-            <AgentAvatar name={agent.name} iconUrl={agent.iconUrl} serverId={serverId} size={22} />
+            <AgentAvatar
+              agentId={agent.id}
+              name={agent.name}
+              iconUrl={agent.iconUrl}
+              serverId={serverId}
+              size={22}
+            />
           ),
           detail: [
             localAgentFor(agent.id, workspaceId) ||

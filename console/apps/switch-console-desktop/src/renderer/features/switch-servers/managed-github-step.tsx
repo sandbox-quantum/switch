@@ -1,23 +1,73 @@
-import { CircleCheck, ExternalLink, GitBranch, GitPullRequest, ShieldCheck } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
-import { failureText } from '@renderer/lib/errors/describe-failure';
-import { rpc } from '@renderer/lib/ipc';
-import { useCloseGuard } from '@renderer/lib/modal/use-close-guard';
-import { Button } from '@renderer/lib/ui/button';
+import { Button } from '@switch-console/chat-ui/primitives/button';
 import {
   DialogContentArea,
   DialogFooter,
   DialogHeader,
   DialogTitle,
-} from '@renderer/lib/ui/dialog';
-import { Spinner } from '@renderer/lib/ui/spinner';
+} from '@switch-console/chat-ui/primitives/dialog';
+import { Spinner } from '@switch-console/chat-ui/primitives/spinner';
+import {
+  Check,
+  CircleCheck,
+  ExternalLink,
+  GitBranch,
+  GitPullRequest,
+  ShieldCheck,
+} from 'lucide-react';
+import { type ReactNode, useCallback, useEffect, useState } from 'react';
+import {
+  type ConnectWay,
+  type ConnectWayName,
+  firstWay,
+  SIGN_IN_HINT_AFTER_MS,
+} from '@renderer/features/connectors/connect-flow';
+import { ConnectWayList } from '@renderer/features/connectors/connect-way-list';
+import { LinkedText } from '@renderer/features/connectors/linked-text';
+import { failureText } from '@renderer/lib/errors/describe-failure';
+import { rpc } from '@renderer/lib/ipc';
+import { useCloseGuard } from '@renderer/lib/modal/use-close-guard';
+import { openExternalUrl } from '@renderer/lib/open-external';
 import { cn } from '@renderer/utils/utils';
 import type { GitHubConnection } from '@shared/core/switch-servers/github-connection';
+
+/** Where a person's fine-grained tokens are listed, and one is deleted. */
+const GITHUB_TOKENS_PAGE = 'https://github.com/settings/personal-access-tokens';
 
 const SSO_HIDDEN =
   'An organization’s single sign-on hides its installation of the app from this GitHub connection. Disconnect and connect GitHub again, and authorize the organization when GitHub asks.';
 const NO_NEW_ACCESS =
   'No new repository access appeared. If you installed the app on an organization, an owner may still need to approve it, or its single sign-on may hide it from this connection: disconnect and connect GitHub again, authorizing the organization when GitHub asks.';
+
+const SIGN_IN_HINT =
+  'If GitHub showed an error, cancel, and ask the person who set up the GitHub App for Switch to check its Callback URL.';
+
+/**
+ * GitHub's two ways in, where the server takes a token in place of the App:
+ * the App shown but not offered where `appUnavailable` says why it can't be
+ * used here, and the token then the way in.
+ */
+function githubWays(appUnavailable: string | null): ConnectWay[] {
+  return [
+    {
+      way: 'sign_in',
+      title: 'Switch GitHub App',
+      line: 'Agents act as the Switch app, on repos you pick. Switch can revoke access.',
+      lasts: null,
+      bestFor: null,
+      recommended: appUnavailable === null,
+      unavailable: appUnavailable,
+    },
+    {
+      way: 'token',
+      title: 'Personal access token',
+      line: 'Agents act as you, on every repo the token reaches. Only GitHub can revoke it. Nothing to install.',
+      lasts: null,
+      bestFor: null,
+      recommended: false,
+      unavailable: null,
+    },
+  ];
+}
 
 /** Whether an organization's single sign-on hides installations from this connection. */
 function ssoHidden(connection: GitHubConnection | null): boolean {
@@ -33,6 +83,8 @@ export function ManagedGitHubStep({
   onContinue,
   onConnected,
   onDone,
+  onUseToken,
+  appUnavailable,
 }: {
   serverId: string;
   onBack: () => void;
@@ -47,6 +99,10 @@ export function ManagedGitHubStep({
    * before: for a page that has those of its own, as a connector's does.
    */
   onDone?: () => void;
+  /** Offers connecting with a personal access token in place of the App, where the server takes one. */
+  onUseToken?: () => void;
+  /** Why the App can't be used on this server, where a token connects GitHub instead; else null. */
+  appUnavailable: string | null;
 }) {
   const [connection, setConnection] = useState<GitHubConnection | null>(null);
   const [flowId, setFlowId] = useState<string | null>(null);
@@ -54,6 +110,12 @@ export function ManagedGitHubStep({
   const [warning, setWarning] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [watching, setWatching] = useState<{ baseline: string; expiresAt: number } | null>(null);
+  // The sign-in's last status, and the sign-in whose browser has been away
+  // long enough for the hint.
+  const [flowStatus, setFlowStatus] = useState<string | null>(null);
+  const [slowFlowId, setSlowFlowId] = useState<string | null>(null);
+  const ways = githubWays(appUnavailable);
+  const [way, setWay] = useState<ConnectWayName>(firstWay(ways, 'sign_in'));
   useCloseGuard(busy || flowId !== null);
   const load = useCallback(async () => {
     setBusy(true);
@@ -69,6 +131,13 @@ export function ManagedGitHubStep({
   useEffect(() => {
     void load();
   }, [load]);
+  // Its own effect, so that a new render of the page does not restart it.
+  useEffect(() => {
+    if (!flowId) return;
+    setFlowStatus(null);
+    const slow = setTimeout(() => setSlowFlowId(flowId), SIGN_IN_HINT_AFTER_MS);
+    return () => clearTimeout(slow);
+  }, [flowId]);
   // The sign-in is over once the server has kept the connection, or failed it.
   useEffect(() => {
     if (!flowId) return;
@@ -78,6 +147,7 @@ export function ManagedGitHubStep({
       try {
         const result = await rpc.switchServers.getGitHubFlow(serverId, flowId);
         if (!alive) return;
+        setFlowStatus(result.status);
         if (result.status === 'failed')
           setError(result.error ?? 'GitHub authorization failed. Cancel and try again.');
         else if (result.status === 'connected') {
@@ -155,6 +225,7 @@ export function ManagedGitHubStep({
     }
   };
   const connected = connection?.status === 'connected';
+  const withToken = connection?.status === 'connected' && connection.method === 'token';
   return (
     <>
       <DialogHeader showCloseButton={!flowId}>
@@ -162,71 +233,57 @@ export function ManagedGitHubStep({
       </DialogHeader>
       <DialogContentArea className="space-y-5 pt-0">
         {flowId ? (
-          <p className="flex items-center gap-2 text-sm">
-            <Spinner /> Complete authorization in your browser, then return here.
-          </p>
-        ) : connected ? (
+          <>
+            <p className="flex items-center gap-2 text-sm">
+              <Spinner /> Complete authorization in your browser, then return here.
+            </p>
+            {slowFlowId === flowId && (flowStatus === null || flowStatus === 'pending') && (
+              <p className="text-sm text-foreground-muted">{SIGN_IN_HINT}</p>
+            )}
+          </>
+        ) : withToken ? (
           <>
             <p className="flex items-center gap-2 text-sm">
               <CircleCheck className="size-5 text-foreground-success" />
-              Connected as <strong>{connection.login}</strong>
+              Connected with a personal access token as <strong>{connection.login}</strong>
             </p>
-            {connection.installations.length ? (
-              <div className="space-y-3">
-                {connection.installations.map((installation) => (
-                  <div key={installation.id} className="rounded-lg border p-3">
-                    <h3 className="text-sm font-medium">{installation.account}</h3>
-                    <p className="text-xs text-foreground-muted">
-                      {installation.repositories.length} accessible{' '}
-                      {installation.repositories.length === 1 ? 'repository' : 'repositories'}
-                    </p>
-                    <ul className="mt-2 max-h-40 overflow-auto text-sm">
-                      {installation.repositories.map((repo) => (
-                        <li key={repo.id}>{repo.name}</li>
-                      ))}
-                    </ul>
-                  </div>
-                ))}
-              </div>
-            ) : (
-              <p className="text-sm text-foreground-muted">
-                Choose repositories on GitHub to finish setup. Your organization may require an
-                owner’s approval.
-              </p>
-            )}
-            <div className="flex gap-2">
-              <Button
-                variant="outline"
-                disabled={busy}
-                onClick={() =>
-                  void act(async () => {
-                    await rpc.switchServers.openGitHubInstallation(serverId);
-                    setWatching({
-                      baseline: JSON.stringify(connection),
-                      expiresAt: Date.now() + 600_000,
-                    });
-                  })
-                }
+            <p className="text-sm text-foreground-muted">
+              Agents you turn GitHub on for act as you, in every repository the token reaches.
+              GitHub ends the token on the date you set; paste a new one then.
+            </p>
+            <p className="text-xs text-foreground-muted">
+              Disconnecting removes the token from Switch. Only GitHub can revoke it:{' '}
+              <button
+                type="button"
+                className="underline underline-offset-2 hover:text-foreground"
+                onClick={() => void openExternalUrl(GITHUB_TOKENS_PAGE, 'Could not open GitHub')}
               >
-                Choose repositories <ExternalLink className="size-4" />
-              </Button>
-            </div>
-            {ssoHidden(connection) && (
-              <p role="alert" className="text-sm text-foreground-warning">
-                {SSO_HIDDEN}
-              </p>
-            )}
-            {watching && (
-              <p role="status" className="flex items-center gap-2 text-xs text-foreground-muted">
-                <Spinner /> Choose repositories in GitHub. Access will update here automatically.
-              </p>
-            )}
-            {!onDone && (
-              <p className="text-xs text-foreground-muted">
-                Disconnecting removes credentials saved by Switch. You can also revoke authorization
-                or uninstall the app in GitHub settings. No cloud agent has been started.
-              </p>
-            )}
+                delete it in GitHub
+              </button>{' '}
+              to stop it working.
+            </p>
+          </>
+        ) : connected ? (
+          <GitHubSetupSteps
+            connection={connection}
+            busy={busy}
+            watching={watching !== null}
+            onInstall={() =>
+              void act(async () => {
+                await rpc.switchServers.openGitHubInstallation(serverId);
+                setWatching({
+                  baseline: JSON.stringify(connection),
+                  expiresAt: Date.now() + 600_000,
+                });
+              })
+            }
+            ssoHidden={ssoHidden(connection) ? SSO_HIDDEN : null}
+            next={onContinue ? 'Continue to agent.' : 'Click Done, then add agents.'}
+          />
+        ) : onUseToken ? (
+          <>
+            <p className="text-sm text-foreground-muted">How should your agents reach GitHub?</p>
+            <ConnectWayList service="GitHub" ways={ways} picked={way} busy={busy} onPick={setWay} />
           </>
         ) : (
           <>
@@ -277,7 +334,7 @@ export function ManagedGitHubStep({
         </p>
         {warning && (
           <p role="status" className="rounded-md border p-3 text-sm text-foreground-muted">
-            {warning}
+            <LinkedText text={warning} />
           </p>
         )}
         {error && (
@@ -339,17 +396,25 @@ export function ManagedGitHubStep({
                 onClick={onContinue}
                 disabled={
                   busy ||
-                  !connection.installations.some(
-                    (installation) => installation.repositories.length > 0
-                  )
+                  // A token reaches what it does, with no installations; a
+                  // sign-in needs a repository chosen first.
+                  (!withToken &&
+                    !connection.installations.some(
+                      (installation) => installation.repositories.length > 0
+                    ))
                 }
               >
                 Continue to agent
               </Button>
             )}
-            {(!connected || error) && (
+            {(!connected || error) && onUseToken && way === 'token' && (
+              <Button disabled={busy} onClick={onUseToken}>
+                Continue
+              </Button>
+            )}
+            {(!connected || error) && !(onUseToken && way === 'token') && (
               <Button
-                disabled={busy}
+                disabled={busy || appUnavailable !== null}
                 onClick={() =>
                   void act(async () => {
                     setFlowId(await rpc.switchServers.startGitHubConnection(serverId));
@@ -363,5 +428,119 @@ export function ManagedGitHubStep({
         )}
       </DialogFooter>
     </>
+  );
+}
+
+type StepState = 'done' | 'current' | 'upcoming';
+
+function SetupStep({
+  n,
+  state,
+  title,
+  children,
+}: {
+  n: number;
+  state: StepState;
+  title: string;
+  children: ReactNode;
+}) {
+  return (
+    <li
+      aria-current={state === 'current' ? 'step' : undefined}
+      className={cn(
+        'flex gap-3 rounded-lg border p-3',
+        state === 'current' ? 'border-foreground' : 'border-border'
+      )}
+    >
+      <span
+        aria-hidden
+        className={cn(
+          'flex size-6 shrink-0 items-center justify-center rounded-full text-xs font-semibold',
+          state === 'done' && 'bg-background-success text-foreground-success',
+          state === 'current' && 'bg-background-neutral text-foreground-neutral',
+          state === 'upcoming' && 'border text-foreground-muted'
+        )}
+      >
+        {state === 'done' ? <Check className="size-3.5" /> : n}
+      </span>
+      <div className="flex min-w-0 flex-1 flex-col gap-2">
+        <h3 className="text-sm font-medium">
+          {n}. {title}
+          {state === 'done' && <span className="sr-only"> (done)</span>}
+        </h3>
+        {children}
+      </div>
+    </li>
+  );
+}
+
+/**
+ * GitHub's setup once signed in through the App: install it where the
+ * repositories are, then choose agents. Each step is ticked from what GitHub
+ * reports, never from what the person says they did.
+ */
+function GitHubSetupSteps({
+  connection,
+  busy,
+  watching,
+  onInstall,
+  ssoHidden,
+  next,
+}: {
+  connection: Extract<GitHubConnection, { status: 'connected' }>;
+  busy: boolean;
+  watching: boolean;
+  onInstall: () => void;
+  ssoHidden: string | null;
+  next: string;
+}) {
+  const repositories = connection.installations.reduce(
+    (sum, installation) => sum + installation.repositories.length,
+    0
+  );
+  const installed = repositories > 0;
+  return (
+    <section aria-label="Set up GitHub" className="space-y-2">
+      <ol className="space-y-2">
+        <SetupStep n={1} state="done" title="Sign in with GitHub">
+          <p className="text-xs text-foreground-muted">{connection.login}</p>
+        </SetupStep>
+        <SetupStep n={2} state={installed ? 'done' : 'current'} title="Install on GitHub">
+          <p className="text-xs text-foreground-muted">
+            {installed
+              ? repositories === 1
+                ? '1 repository'
+                : `${repositories} repositories`
+              : 'Pick an account and repositories.'}
+          </p>
+          <div>
+            <Button
+              variant={installed ? 'outline' : 'default'}
+              size={installed ? 'sm' : 'default'}
+              disabled={busy}
+              onClick={onInstall}
+            >
+              {installed ? 'Change repositories' : 'Install on GitHub'}{' '}
+              <ExternalLink className="size-4" />
+            </Button>
+          </div>
+          {watching && (
+            <p role="status" className="flex items-center gap-2 text-xs text-foreground-muted">
+              <Spinner /> Waiting for GitHub… An org owner may need to approve.
+            </p>
+          )}
+          {ssoHidden && (
+            <p role="alert" className="text-xs text-foreground-warning">
+              {ssoHidden}
+            </p>
+          )}
+        </SetupStep>
+        <SetupStep n={3} state={installed ? 'current' : 'upcoming'} title="Choose agents">
+          <p className="text-xs text-foreground-muted">
+            {installed ? next : 'Available once repositories appear.'}
+          </p>
+        </SetupStep>
+      </ol>
+    </section>
   );
 }

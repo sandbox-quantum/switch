@@ -33,10 +33,6 @@ COMPOSE = "deploy/local/docker-compose.yml"
 COMMIT = re.compile(r"^[0-9a-f]{40}$")
 BASE = "deploy/remote/helm/render-check-values.yaml"
 RELEASE = "rel"
-FLAGS = [
-    "--set",
-    "switchCore.featureFlags.enabled={follow_the_conversation,decision_routing}",
-]
 
 
 def render(*args: str) -> list[dict[str, Any]]:
@@ -119,7 +115,7 @@ def test_off_by_default_renders_nothing_and_sets_no_endpoint() -> None:
 
 
 def test_on_runs_the_service_and_points_switch_core_at_it() -> None:
-    docs = render("--set", "decision.enabled=true", *FLAGS)
+    docs = render("--set", "decision.enabled=true")
     objects = decision_objects(docs)
     assert set(objects) == {
         "Deployment",
@@ -176,7 +172,7 @@ def test_on_runs_the_service_and_points_switch_core_at_it() -> None:
 
 
 def test_strands_decider_is_the_default_model_server() -> None:
-    docs = render("--set", "decision.enabled=true", *FLAGS)
+    docs = render("--set", "decision.enabled=true")
     objects = decision_objects(docs)
     pod = objects["Deployment"]["spec"]["template"]["spec"]
     by_name = containers(objects["Deployment"])
@@ -232,7 +228,7 @@ def test_qwen_on_llama_cpp_is_the_alternative() -> None:
     assert "SYSTEMONE_URL" not in env
 
     server = by_name["model-server"]
-    assert server["image"] == "ghcr.io/ggml-org/llama.cpp:server-cuda"
+    assert server["image"].startswith("ghcr.io/ggml-org/llama.cpp:server-cuda@sha256:")
     assert env_of(server) == {
         "MODEL_PATH": "/models/Qwen3.5-4B-Q4_K_M.gguf",
         "LLAMA_API_KEY": None,
@@ -294,10 +290,9 @@ def test_bedrock_and_the_pod_role() -> None:
         "decision.bedrock.enabled=true",
         "--set",
         "decision.serviceAccount.annotations.eks\\.amazonaws\\.com/role-arn=arn:example",
-        *FLAGS,
     )
     objects = decision_objects(docs)
-    assert core_env(docs)["DECISION_BEDROCK_ENABLED"] == "true"
+    assert "DECISION_BEDROCK_ENABLED" not in core_env(docs)
     decision = containers(objects["Deployment"])["decision"]
     assert env_of(decision)["DECISION_BEDROCK_ENABLED"] == "1"
     assert objects["ServiceAccount"]["metadata"]["annotations"] == {
@@ -313,7 +308,6 @@ def test_without_a_model_server_there_is_no_gpu_or_volume() -> None:
         "decision.modelServer.enabled=false",
         "--set",
         "decision.backend=anthropic",
-        *FLAGS,
     )
     objects = decision_objects(docs)
     assert "PersistentVolumeClaim" not in objects
@@ -341,15 +335,19 @@ def test_an_endpoint_elsewhere() -> None:
         "--set",
         "switchCore.decision.endpointUrl=http://decider.example:8230",
         "--set",
-        "switchCore.decision.bedrockEnabled=true",
-        "--set",
         "switchCore.decision.timeoutSeconds=8",
+        "--set",
+        "switchCore.decision.breakerFailures=3",
+        "--set",
+        "switchCore.decision.breakerCooloffSeconds=120",
     )
     assert decision_objects(docs) == {}
     env = core_env(docs)
     assert env["DECISION_ENDPOINT_URL"] == "http://decider.example:8230"
-    assert env["DECISION_BEDROCK_ENABLED"] == "true"
+    assert "DECISION_BEDROCK_ENABLED" not in env
     assert env["DECISION_TIMEOUT_SECONDS"] == "8"
+    assert env["DECISION_BREAKER_FAILURES"] == "3"
+    assert env["DECISION_BREAKER_COOLOFF_S"] == "120"
     assert "DECISION_API_KEY" not in env
 
 
@@ -380,7 +378,7 @@ def test_an_endpoint_elsewhere_with_a_key() -> None:
 
 
 def test_the_service_requires_a_token_that_switch_core_sends() -> None:
-    docs = render("--set", "decision.enabled=true", *FLAGS)
+    docs = render("--set", "decision.enabled=true")
     objects = decision_objects(docs)
     secret = objects["Secret"]
     assert secret["metadata"]["name"] == f"{RELEASE}-decision-token"
@@ -421,7 +419,6 @@ def test_the_model_server_requires_the_token_too() -> None:
             "decision.enabled=true",
             "--set",
             f"decision.modelServer.kind={kind}",
-            *FLAGS,
         )
         pod = containers(decision_objects(docs)["Deployment"])
         assert secret_refs_of(pod["model-server"])[variable] == ref, kind
@@ -440,7 +437,6 @@ def test_the_model_server_requires_the_token_too() -> None:
         "decision.token.existingSecret=my-decision-token",
         "--set",
         "decision.token.existingSecretKey=bearer",
-        *FLAGS,
     )
     pod = containers(decision_objects(docs)["Deployment"])
     mine = {"name": "my-decision-token", "key": "bearer"}
@@ -455,7 +451,6 @@ def test_the_model_server_requires_the_token_too() -> None:
         "decision.modelServer.enabled=false",
         "--set",
         "decision.backend=anthropic",
-        *FLAGS,
     )
     decision = containers(decision_objects(docs)["Deployment"])["decision"]
     assert "MODEL_SERVER_TOKEN" not in secret_refs_of(decision)
@@ -469,7 +464,6 @@ def test_an_existing_token_secret_replaces_the_generated_one() -> None:
         "decision.token.existingSecret=my-decision-token",
         "--set",
         "decision.token.existingSecretKey=bearer",
-        *FLAGS,
     )
     objects = decision_objects(docs)
     assert "Secret" not in objects
@@ -577,12 +571,6 @@ def test_refuses_contradictions() -> None:
         "--set",
         "switchCore.decision.endpointUrl=http://decider.example:8230",
     )
-    assert "needs a decision service" in render_error(
-        "--set", "switchCore.decision.bedrockEnabled=true"
-    )
-    assert "follow_the_conversation" in render_error(
-        "--set", "switchCore.featureFlags.enabled={decision_routing}"
-    )
     assert "file name, not a path" in render_error(
         "--set",
         "decision.enabled=true",
@@ -601,7 +589,7 @@ def test_refuses_contradictions() -> None:
 
 def test_the_service_logs_and_ships_like_switch_core() -> None:
     def decision_env(*args: str) -> tuple[dict[str, Any], dict[str, Any]]:
-        docs = render("--set", "decision.enabled=true", *FLAGS, *args)
+        docs = render("--set", "decision.enabled=true", *args)
         container = containers(decision_objects(docs)["Deployment"])["decision"]
         env = {e["name"]: e for e in container["env"]}
         return env, secret_refs_of(container)

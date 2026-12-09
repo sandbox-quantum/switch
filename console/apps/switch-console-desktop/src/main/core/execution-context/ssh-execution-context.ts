@@ -35,11 +35,12 @@ function isTransportShaped(error: unknown): boolean {
 }
 
 function withNonInteractiveGitEnv(command: string): string {
-  if (command !== 'git') return command;
+  const quoted = quoteShellArg(command);
+  if (command !== 'git') return quoted;
   const envPrefix = Object.entries(NON_INTERACTIVE_GIT_ENV)
     .map(([key, value]) => `${key}=${quoteShellArg(value)}`)
     .join(' ');
-  return `${envPrefix} ${command}`;
+  return `${envPrefix} ${quoted}`;
 }
 
 /**
@@ -79,7 +80,7 @@ export function buildSshCommand(
   const escaped = args.map(quoteShellArg).join(' ');
   const executable = withNonInteractiveGitEnv(command);
   const inner = args.length ? `${executable} ${escaped}` : executable;
-  const prefixed = marker ? `printf '%s\\n' ${quoteShellArg(marker)}; ${inner}` : inner;
+  const prefixed = marker ? `printf '%s\\n' ${quoteShellArg(marker)} && ${inner}` : inner;
   const body = root ? `cd ${quoteShellArg(root)} && ${prefixed}` : prefixed;
   return buildRemoteShellCommand(profile ?? FALLBACK_REMOTE_SHELL_PROFILE, body);
 }

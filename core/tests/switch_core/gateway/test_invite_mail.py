@@ -9,10 +9,14 @@ import pytest
 
 from switch_core.gateway import invite_mail
 from switch_core.gateway.invite_mail import (
+    AdminChangeEmail,
     InviteEmail,
     InviteEmailFailed,
+    LinkJoinEmail,
     SmtpInviteMailer,
+    build_admin_change_message,
     build_invite_message,
+    build_link_join_message,
     invite_link,
 )
 
@@ -168,3 +172,76 @@ async def test_an_unreachable_relay_is_reported_as_a_failed_send(
 
     with pytest.raises(InviteEmailFailed):
         await _mailer("starttls").send_invitation(_INVITE)
+
+
+_ADMIN_CHANGE = AdminChangeEmail(
+    to="cy@example.com",
+    subject="Bob is no longer an organization admin of <Acme>",
+    summary="Ada made Bob a member of <Acme>, so they are no longer an "
+    "organization admin there.",
+    occurred_at=datetime(2030, 1, 2, 3, 4, tzinfo=UTC),
+    reason="Restoring access <after> the lockout",
+    audit_log_link="https://switch.example.com/settings/org/audit-log",
+)
+
+
+def test_an_admin_change_says_what_when_and_links_the_audit_log() -> None:
+    message = build_admin_change_message(_ADMIN_CHANGE, "switch@example.com")
+
+    assert message["To"] == "cy@example.com"
+    assert message["From"] == "switch@example.com"
+    assert message["Subject"] == _ADMIN_CHANGE.subject
+    plain, rich = _parts(message)
+    assert _ADMIN_CHANGE.summary in plain
+    assert "2030-01-02 03:04 UTC" in plain
+    assert "Restoring access <after> the lockout" in plain
+    assert _ADMIN_CHANGE.audit_log_link in plain
+    assert f'href="{_ADMIN_CHANGE.audit_log_link}"' in rich
+    assert "&lt;Acme&gt;" in rich and "<Acme>" not in rich
+    assert "&lt;after&gt;" in rich
+
+
+def test_an_admin_change_without_a_reason_names_none() -> None:
+    message = build_admin_change_message(
+        AdminChangeEmail(**{**_ADMIN_CHANGE.__dict__, "reason": None}),
+        "switch@example.com",
+    )
+
+    plain, _rich = _parts(message)
+    assert "reason" not in plain
+
+
+def test_an_admin_change_to_someone_no_longer_an_admin_links_no_log() -> None:
+    message = build_admin_change_message(
+        AdminChangeEmail(**{**_ADMIN_CHANGE.__dict__, "audit_log_link": None}),
+        "switch@example.com",
+    )
+
+    plain, rich = _parts(message)
+    assert "The organization's audit log records it." in plain
+    assert "http" not in plain
+    assert "href" not in rich
+
+
+def test_a_link_join_names_who_joined_whose_link_and_where_to_undo_it() -> None:
+    message = build_link_join_message(
+        LinkJoinEmail(
+            to="ada@example.test",
+            organization_name="Acme",
+            joiner="Bea (bea@example.test)",
+            maker="Ada (ada@example.test)",
+            uses_remaining=1,
+            users_link="https://rooms.example.test/settings/org/users",
+        ),
+        "Switch <noreply@example.test>",
+    )
+
+    assert (
+        message["Subject"] == "Bea (bea@example.test) joined Acme with an invite link"
+    )
+    plain = message.get_body(("plain",))
+    assert plain is not None
+    text = plain.get_content()
+    assert "Ada (ada@example.test) made" in text
+    assert "1 use left" in text
+    assert "https://rooms.example.test/settings/org/users" in text

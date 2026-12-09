@@ -32,6 +32,7 @@ from switch_core.db.models import (
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.service_connection_store import ServiceConnectionStore
 from switch_core.db.stores.workspace_service_store import WorkspaceServiceStore
+from switch_core.gateway import service_connections
 from tests.conftest import TEST_KEYRING
 from tests.switch_core.connections.fake_vendor import FakeVendor
 from tests.switch_core.connections.service_harness import (
@@ -58,6 +59,7 @@ from tests.switch_core.management.harness import (
     bearer,
     cookies_for,
 )
+from tests.telemetry_records import recording_telemetry
 
 
 @pytest.fixture
@@ -122,6 +124,8 @@ class TestConnections:
                 "status",
                 "consent",
                 "external_identity",
+                "method",
+                "choices",
             )
         } == {
             "configured": True,
@@ -130,33 +134,52 @@ class TestConnections:
             "status": "active",
             "consent": "read",
             "external_identity": "login-1001",
+            "method": "oauth",
+            "choices": {},
         }
         assert (github["enabled"], github["auth_type"]) == (True, "oauth")
         assert github["connectable"] is True
         assert (github["pass_through"], github["token_lifetime"]) == (False, 3600)
         assert github["loopback_ports"] is None
-        asana = entries["asana"]
-        assert (asana["pass_through"], asana["token_lifetime"]) == (False, None)
-        assert asana["configured"] is False
-        assert asana["unavailable_code"] == "coming_soon"
-        assert asana["enabled"] is False
-        assert asana["connectable"] is False
-        assert asana["status"] == "not_connected"
+        assert github["publisher"] == "GitHub"
+        assert github["links"]["support"] == "https://support.github.com"
+        # GitHub's tool is its CLI; Atlassian's is the vendor's MCP server.
+        assert github["mcp_urls"] == []
+        assert entries["atlassian"]["mcp_urls"] == ["https://mcp.atlassian.com/v2/mcp"]
+        # No workspace switch on this server: nobody decided, it reads as on.
+        assert (github["organization_locked"], github["decided_by"]) == (False, None)
+        clickup = entries["clickup"]
+        assert (clickup["pass_through"], clickup["token_lifetime"]) == (False, None)
+        assert clickup["configured"] is False
+        assert clickup["unavailable_code"] == "coming_soon"
+        assert clickup["enabled"] is False
+        assert clickup["connectable"] is False
+        assert clickup["status"] == "not_connected"
+        assert (clickup["method"], clickup["choices"]) == (None, None)
         atlassian = entries["atlassian"]
         assert (atlassian["pass_through"], atlassian["token_lifetime"]) == (
             True,
             28800,
         )
         assert atlassian["loopback_ports"] == [39231, 39232, 39233, 39234, 39235]
+        # Stripe sorts its tools by level, by its own labels, so its grants
+        # still name one.
+        assert (atlassian["grant_levels"], github["grant_levels"]) == (False, False)
+        assert entries["stripe"]["pass_through"] is True
+        assert entries["stripe"]["grant_levels"] is True
+        assert entries["stripe"]["levels_from_vendor"] is True
+        assert atlassian["levels_from_vendor"] is False
         # Their own connection is theirs to disconnect; there is nothing to
         # disconnect where they have none.
-        assert (github["can_revoke"], asana["can_revoke"]) == (True, False)
+        assert (github["can_revoke"], clickup["can_revoke"]) == (True, False)
         assert atlassian["agent_access_note"] is None
         assert "hour after each sign-in" in entries["sentry"]["agent_access_note"]
 
     async def test_disconnecting_deletes_grants_and_revokes_the_sign_in(
-        self, harness: Harness, vendor: FakeVendor
+        self, harness: Harness, vendor: FakeVendor, monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        telemetry, sink = recording_telemetry()
+        monkeypatch.setattr(service_connections, "current_telemetry", lambda: telemetry)
         owner = await add_member(harness.session_factory, "ada")
         agent_id, _ = await agent_with_key(harness.session_factory, owner, "builder")
         await connect(harness.session_factory, owner.id)
@@ -185,6 +208,11 @@ class TestConnections:
         async with harness.session_factory() as session:
             assert await STORE.list_grants(session, agent_id) == []
         assert (await _actions(harness))[-1] == AuditAction.SERVICE_DISCONNECTED
+        # Counted once, for the disconnect that happened, with how long it
+        # had been connected (moments).
+        (disconnected,) = sink.events("service_disconnected")
+        assert disconnected["service"] == "github"
+        assert 0 <= disconnected["age_days"] < 1
 
 
 class TestGrants:
@@ -314,11 +342,30 @@ class TestGrants:
         owner = await add_member(harness.session_factory, "ada")
         agent_id, _ = await agent_with_key(harness.session_factory, owner, "builder")
 
-        asana = await _put(harness, owner, agent_id, {"resources": {}}, "asana")
+        clickup = await _put(harness, owner, agent_id, {"resources": {}}, "clickup")
         unknown = await _put(harness, owner, agent_id, {"resources": {}}, "nowhere")
 
-        assert asana.status_code == 422
-        assert asana.json()["detail"] == "Not available yet."
+        assert clickup.status_code == 422
+        assert clickup.json()["detail"] == "Not available yet."
+        assert unknown.status_code == 404
+
+    async def test_tool_levels_are_only_for_a_vendor_labelled_service(
+        self, harness: Harness
+    ) -> None:
+        owner = await add_member(harness.session_factory, "ada")
+        await connect(harness.session_factory, owner.id)
+        async with harness.client() as client:
+            github = await client.get(
+                "/gateway/service-connections/github/tool-levels",
+                cookies=cookies_for(owner),
+            )
+            unknown = await client.get(
+                "/gateway/service-connections/nowhere/tool-levels",
+                cookies=cookies_for(owner),
+            )
+
+        assert github.status_code == 422
+        assert "own tool labels" in github.json()["detail"]
         assert unknown.status_code == 404
 
     async def test_tools_and_resources_outside_the_grant(
@@ -435,6 +482,52 @@ class TestGrants:
         fetch = await _token_for(harness, agent_id, key)
         assert fetch.json()["error"]["code"] == "grant_missing"
 
+    @pytest.mark.parametrize(
+        ("account_id", "changed"), [("2002", True), ("1001", False)]
+    )
+    async def test_a_grant_for_another_account_reads_account_changed(
+        self, harness: Harness, account_id: str, changed: bool
+    ) -> None:
+        owner = await add_member(harness.session_factory, "ada")
+        agent_id, _ = await agent_with_key(harness.session_factory, owner, "builder")
+        await connect(harness.session_factory, owner.id)
+        await grant_directly(harness.session_factory, agent_id, owner.id)
+        await connect(harness.session_factory, owner.id, account_id=account_id)
+
+        async with harness.client() as client:
+            response = await client.get(
+                f"/gateway/agents/{agent_id}/service-grants",
+                cookies=cookies_for(owner),
+            )
+
+        assert response.status_code == 200, response.text
+        [grant] = response.json()["grants"]
+        assert grant["account_changed"] is changed
+
+    async def test_a_grant_turned_off_and_on_moves_its_revision(
+        self, harness: Harness
+    ) -> None:
+        """The agent host drops a token only when the grant's revision moves,
+        so the new grant must not read as the one the token was issued under."""
+        owner = await add_member(harness.session_factory, "ada")
+        agent_id, key = await agent_with_key(harness.session_factory, owner, "builder")
+        await connect(harness.session_factory, owner.id)
+        await _put(harness, owner, agent_id, {"resources": RESOURCES})
+        issued = (await _token_for(harness, agent_id, key)).json()
+        async with harness.client() as client:
+            removed = await client.delete(
+                f"/gateway/agents/{agent_id}/service-grants/github",
+                cookies=cookies_for(owner),
+            )
+            assert removed.status_code == 200, removed.text
+            await _put(harness, owner, agent_id, {"resources": RESOURCES})
+            grants = await client.get(
+                f"/agents/{agent_id}/service-grants", headers=bearer(key)
+            )
+
+        [grant] = grants.json()["grants"]
+        assert grant["revision"] != issued["grant_revision"]
+
 
 class TestMemberRemoval:
     async def test_removing_a_member_takes_their_connections(
@@ -461,6 +554,7 @@ class TestMemberRemoval:
             workspace_services=WorkspaceServiceStore(),
             workspace_gate=False,
             public_url=None,
+            allow_non_expiring_keys=False,
         )
 
         token = _token(admin_id, "svc-admin@example.invalid", TENANT_A)
@@ -513,7 +607,6 @@ class TestWorkspaceSwitch:
     async def test_the_list_says_which_services_the_workspace_has_on(
         self, gated: Harness
     ) -> None:
-        await services_on_by_default(gated.session_factory)
         owner = await add_member(gated.session_factory, "ada")
         await connect(gated.session_factory, owner.id, consent="read")
         await _switch_off(gated, "datadog", owner.id)
@@ -524,12 +617,16 @@ class TestWorkspaceSwitch:
         assert {
             slug for slug, entry in entries.items() if not entry["workspace_enabled"]
         } == {"datadog"}
+        assert entries["datadog"]["decided_by"] == "workspace"
+        assert entries["github"]["decided_by"] == "workspace_default"
+        assert entries["datadog"]["organization_locked"] is False
         assert entries["github"]["consent"] == "read"
         assert entries["atlassian"]["consent"] is None
 
-    async def test_a_new_workspace_reads_every_service_off_until_one_is_switched_on(
+    async def test_off_by_default_every_service_reads_off_until_one_is_switched_on(
         self, gated: Harness
     ) -> None:
+        await services_on_by_default(gated.session_factory, False)
         owner = await add_member(gated.session_factory, "ada")
         assert all(
             entry["workspace_enabled"] is False
@@ -625,20 +722,57 @@ class TestYourAgents:
         response = await _agents(harness, owner)
 
         assert response.status_code == 200, response.text
-        assert response.json() == [
-            {
-                "agent_id": granted_id,
-                "name": "builder",
-                "granted": True,
-                "addressing_open": True,
-            },
-            {
-                "agent_id": plain_id,
-                "name": "planner",
-                "granted": False,
-                "addressing_open": False,
-            },
+        listed = response.json()
+        assert [
+            (
+                a["agent_id"],
+                a["name"],
+                a["granted"],
+                a["account_changed"],
+                a["addressing_open"],
+            )
+            for a in listed
+        ] == [
+            (granted_id, "builder", True, False, True),
+            (plain_id, "planner", False, False, False),
         ]
+        builder, planner = listed
+        assert (builder["grant"]["access"], builder["grant"]["resources"]) == (
+            "write",
+            RESOURCES,
+        )
+        assert builder["grant"]["summary"]
+        assert planner["grant"] is None
+        assert (builder["grantable"], planner["grantable"]) == (True, True)
+
+    async def test_an_agent_on_its_own_runtime_is_not_grantable(
+        self, harness: Harness
+    ) -> None:
+        owner = await add_member(harness.session_factory, "ada")
+        await agent_with_key(
+            harness.session_factory, owner, "standalone", known_agent_type=None
+        )
+
+        response = await _agents(harness, owner)
+
+        assert response.status_code == 200, response.text
+        assert [a["grantable"] for a in response.json()] == [False]
+
+    async def test_a_grant_for_another_account_reads_account_changed(
+        self, harness: Harness
+    ) -> None:
+        owner = await add_member(harness.session_factory, "ada")
+        agent_id, _ = await agent_with_key(harness.session_factory, owner, "builder")
+        await connect(harness.session_factory, owner.id)
+        await grant_directly(harness.session_factory, agent_id, owner.id)
+        await connect(harness.session_factory, owner.id, account_id="2002")
+
+        response = await _agents(harness, owner)
+
+        assert response.status_code == 200, response.text
+        assert [
+            (a["agent_id"], a["granted"], a["account_changed"]) for a in response.json()
+        ] == [(agent_id, True, True)]
 
     async def test_an_agent_only_its_owners_agents_can_address_is_not_open(
         self, harness: Harness
@@ -661,7 +795,7 @@ class TestYourAgents:
         response = await _agents(harness, member)
         assert (response.status_code, response.json()) == (200, [])
 
-    @pytest.mark.parametrize("service", ["nowhere", "asana"])
+    @pytest.mark.parametrize("service", ["nowhere", "clickup"])
     async def test_an_unknown_or_placeholder_service_is_not_found(
         self, harness: Harness, service: str
     ) -> None:
@@ -669,3 +803,127 @@ class TestYourAgents:
         response = await _agents(harness, member, service)
         assert response.status_code == 404
         assert response.json()["detail"] == f"No service named {service!r}."
+
+
+async def _workspace_admin(harness: Harness, name: str):
+    admin = await add_member(harness.session_factory, name)
+    async with harness.session_factory() as session:
+        await session.execute(
+            update(TenantMember)
+            .where(TenantMember.user_id == admin.id)
+            .values(role="admin")
+        )
+        await session.commit()
+    return admin
+
+
+async def _in_workspace(harness: Harness, user, service: str = "github"):
+    async with harness.client() as client:
+        return await client.get(
+            f"/gateway/service-connections/{service}/workspace",
+            cookies=cookies_for(user),
+        )
+
+
+async def _revoke(harness: Harness, admin, user_id: str, service: str = "github"):
+    async with harness.client() as client:
+        return await client.delete(
+            f"/gateway/service-connections/{service}/people/{user_id}",
+            cookies=cookies_for(admin),
+        )
+
+
+class TestTheWorkspacesView:
+    async def test_an_admin_sees_everyone_connected_and_every_agent_granted(
+        self, harness: Harness
+    ) -> None:
+        admin = await _workspace_admin(harness, "admin")
+        ada = await add_member(harness.session_factory, "ada")
+        bob = await add_member(harness.session_factory, "bob")
+        builder, _ = await agent_with_key(harness.session_factory, ada, "builder")
+        closed, _ = await agent_with_key(harness.session_factory, bob, "closed")
+        await connect(harness.session_factory, ada.id)
+        await connect(harness.session_factory, bob.id, account_id="1002")
+        await grant_directly(harness.session_factory, builder, ada.id)
+        await grant_directly(harness.session_factory, closed, bob.id)
+        await _set_policy(harness, closed, owner_only_policy([]))
+
+        response = await _in_workspace(harness, admin)
+
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert [
+            (p["user_id"], p["name"], p["status"], p["agents"]) for p in body["people"]
+        ] == [(ada.id, "ada", "active", 1), (bob.id, "bob", "active", 1)]
+        assert all(p["connected_at"] for p in body["people"])
+        assert all(p["can_revoke"] for p in body["people"])
+        agent, closed_agent = body["agents"]
+        assert (agent["agent_id"], agent["name"]) == (builder, "builder")
+        assert (agent["owner_id"], agent["owner_name"]) == (ada.id, "ada")
+        assert agent["grant"]["access"] == "write"
+        # Whether others than its owner could have it act as its owner.
+        assert agent["addressing_open"] is True
+        assert (closed_agent["agent_id"], closed_agent["addressing_open"]) == (
+            closed,
+            False,
+        )
+
+    async def test_a_member_sees_and_ends_only_their_own(
+        self, harness: Harness
+    ) -> None:
+        ada = await add_member(harness.session_factory, "ada")
+        bob = await add_member(harness.session_factory, "bob")
+        await connect(harness.session_factory, bob.id)
+
+        listed = await _in_workspace(harness, ada)
+        revoked = await _revoke(harness, ada, bob.id)
+
+        assert listed.status_code == 403
+        assert revoked.status_code == 403
+        async with harness.session_factory() as session:
+            assert await STORE.get_connection(session, bob.id, "github") is not None
+
+    async def test_an_admin_ends_someone_elses_connection(
+        self, harness: Harness, vendor: FakeVendor
+    ) -> None:
+        admin = await _workspace_admin(harness, "admin")
+        ada = await add_member(harness.session_factory, "ada")
+        builder, _ = await agent_with_key(harness.session_factory, ada, "builder")
+        await connect(harness.session_factory, ada.id)
+        await grant_directly(harness.session_factory, builder, ada.id)
+
+        response = await _revoke(harness, admin, ada.id)
+
+        assert response.status_code == 200, response.text
+        assert response.json() == {"warning": None}
+        assert len(vendor.connections_revoked) == 1
+        async with harness.session_factory() as session:
+            assert await STORE.get_connection(session, ada.id, "github") is None
+            assert await STORE.list_grants(session, builder) == []
+            event = await session.scalar(
+                select(AuditEvent).order_by(AuditEvent.occurred_at.desc()).limit(1)
+            )
+        assert event is not None
+        assert event.action == AuditAction.SERVICE_CONNECTION_REVOKED
+        assert (event.actor_user_id, event.target_id) == (admin.id, ada.id)
+        assert event.details == {"service": "github"}
+        # What its owner sees on their own list: no longer connected.
+        assert (await _listed(harness, ada))["github"]["status"] == "not_connected"
+
+    async def test_an_admins_own_or_a_missing_connection(
+        self, harness: Harness
+    ) -> None:
+        admin = await _workspace_admin(harness, "admin")
+        ada = await add_member(harness.session_factory, "ada")
+        await connect(harness.session_factory, admin.id)
+
+        mine = (await _in_workspace(harness, admin)).json()["people"]
+        own = await _revoke(harness, admin, admin.id)
+        missing = await _revoke(harness, admin, ada.id)
+        unknown = await _in_workspace(harness, admin, "nowhere")
+
+        assert [(p["user_id"], p["can_revoke"]) for p in mine] == [(admin.id, False)]
+        assert own.status_code == 409
+        assert missing.status_code == 404
+        assert missing.json()["code"] == "connector_not_connected"
+        assert unknown.status_code == 404

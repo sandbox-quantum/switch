@@ -1,30 +1,41 @@
+import type { MachineRest } from '@switch-console/chat-ui/model/cloud-machine-state';
+import {
+  arrangeMachines,
+  lastContact,
+  machineCategory,
+  placedAgents,
+  platformLabel,
+  sessionsLabel,
+} from '@switch-console/chat-ui/model/device-state';
 import { describe, expect, it } from 'vitest';
 import type {
   MachineDetail,
   MachineProviderDetail,
   ManagedAgentView,
+  OwnedMachine,
 } from '@shared/core/managed-agents/managed-agents';
 import {
-  arrangeMachines,
+  addDeviceRefusal,
+  devicesIn,
   controllerRelease,
   emptyCategoryText,
-  lastContact,
-  machineCategory,
   machineConnection,
   machineNotices,
-  placedAgents,
   moveTarget,
-  platformLabel,
-  sessionsLabel,
+  namesakeLabel,
 } from './machine-state';
 
-function machine(patch: Partial<MachineDetail> & { id: string }): MachineDetail {
+type ShownMachine = MachineDetail & { rest: MachineRest | null };
+
+function machine(patch: Partial<ShownMachine> & { id: string }): ShownMachine {
   return {
     name: patch.id,
+    rest: null,
     kind: 'daemon',
     state: 'online',
     providers: [],
     acceptsLogins: false,
+    browserSignIn: false,
     cloud: false,
     workspacesDir: null,
     os: null,
@@ -51,6 +62,32 @@ function machine(patch: Partial<MachineDetail> & { id: string }): MachineDetail 
 }
 
 describe('machineConnection', () => {
+  it('shows the Switch Cloud machine asleep, muted, where it would read as offline', () => {
+    const asleep = machine({
+      id: 'cloud',
+      kind: 'ec2',
+      cloud: true,
+      state: 'offline',
+      rest: 'asleep',
+    });
+    expect(machineConnection(asleep)).toEqual({
+      label: 'Asleep',
+      tone: 'idle',
+      title: 'Wakes on the next message.',
+    });
+    expect(machineNotices(asleep)).toEqual([
+      { key: 'connection', tone: 'idle', title: 'Asleep', body: 'Wakes on the next message.' },
+    ]);
+    expect(machineConnection({ ...asleep, rest: 'waking' })).toMatchObject({
+      label: 'Waking up',
+      tone: 'warning',
+    });
+    expect(machineConnection({ ...asleep, rest: null })).toMatchObject({
+      label: 'Offline',
+      tone: 'problem',
+    });
+  });
+
   it('says why an offline machine went', () => {
     const shown = machineConnection(
       machine({
@@ -249,7 +286,7 @@ describe('moveTarget', () => {
   };
 
   it('takes an agent on a connected machine with its provider signed in', () => {
-    expect(moveTarget(machine({ id: 'm', providers: [ready] }), 'claude')).toMatchObject({
+    expect(moveTarget(machine({ id: 'm', providers: [ready] }), 'claude', null)).toMatchObject({
       selectable: true,
       tone: 'ok',
     });
@@ -257,17 +294,34 @@ describe('moveTarget', () => {
 
   it('refuses what Switch refuses: offline, not installed, signed out', () => {
     expect(
-      moveTarget(machine({ id: 'm', state: 'offline', providers: [ready] }), 'claude')
+      moveTarget(machine({ id: 'm', state: 'offline', providers: [ready] }), 'claude', null)
     ).toMatchObject({
       selectable: false,
       line: 'Offline. Bring it online to move agents here.',
     });
-    expect(moveTarget(machine({ id: 'm', providers: [] }), 'claude').selectable).toBe(false);
+    expect(moveTarget(machine({ id: 'm', providers: [] }), 'claude', null).selectable).toBe(false);
     for (const problem of ['not installed', 'not logged in', 'login expired'])
       expect(
-        moveTarget(machine({ id: 'm', providers: [{ ...ready, ready: false, problem }] }), 'claude')
-          .selectable
+        moveTarget(
+          machine({ id: 'm', providers: [{ ...ready, ready: false, problem }] }),
+          'claude',
+          null
+        ).selectable
       ).toBe(false);
+  });
+
+  it('says a sleeping Switch Cloud machine is asleep, not offline', () => {
+    expect(
+      moveTarget(
+        machine({ id: 'cloud', kind: 'ec2', cloud: true, state: 'offline', providers: [ready] }),
+        'claude',
+        'asleep'
+      )
+    ).toEqual({
+      selectable: false,
+      tone: 'idle',
+      line: 'Asleep. It can take agents once it is up.',
+    });
   });
 
   it('lets a sign-in not checked yet through, as Switch does', () => {
@@ -277,7 +331,8 @@ describe('moveTarget', () => {
           id: 'm',
           providers: [{ ...ready, ready: false, problem: 'login not checked yet' }],
         }),
-        'claude'
+        'claude',
+        null
       )
     ).toMatchObject({ selectable: true, tone: 'warning' });
   });
@@ -348,6 +403,82 @@ describe('emptyCategoryText', () => {
   });
 
   it('says how a cloud device appears', () => {
-    expect(emptyCategoryText('cloud', external)).toMatch(/Switch cloud as its run location/);
+    expect(emptyCategoryText('cloud', external)).toMatch(/Switch Cloud as its run location/);
+  });
+
+  it('points to Add device only where it is offered', () => {
+    expect(emptyCategoryText('computer', external)).toMatch(/enrolled with Add device/);
+    expect(
+      emptyCategoryText('computer', { ...external, managed: true, managementKind: 'local' })
+    ).not.toMatch(/Add device/);
+  });
+});
+
+describe('addDeviceRefusal', () => {
+  const server = { name: 'Local Switch', managed: false, managementKind: null };
+
+  it('refuses on a server Console runs on this computer, and says why', () => {
+    for (const managementKind of ['local', null] as const)
+      expect(addDeviceRefusal({ ...server, managed: true, managementKind })).toMatch(
+        /^Local Switch runs on this computer and only this computer can reach it/
+      );
+  });
+
+  it('leaves a server Console runs on an SSH host, or anyone else’s, to the server to answer', () => {
+    expect(addDeviceRefusal({ ...server, managed: true, managementKind: 'remote' })).toBeNull();
+    expect(addDeviceRefusal(server)).toBeNull();
+  });
+});
+
+describe('namesakeLabel', () => {
+  const NOW = new Date('2026-11-18T10:00:00Z');
+  const device = (id: string, patch: Partial<OwnedMachine> = {}): OwnedMachine => ({
+    id,
+    name: 'GCXWMY2NX4',
+    kind: 'console',
+    state: 'offline',
+    providers: [],
+    acceptsLogins: false,
+    browserSignIn: false,
+    cloud: false,
+    workspacesDir: null,
+    os: 'macos',
+    lastSeenAt: null,
+    local: null,
+    ...patch,
+  });
+
+  it('tells devices of one name apart by when each was last seen', () => {
+    const here = device('here', { state: 'online', local: { kind: 'this-computer' } });
+    const last = device('last-night', { lastSeenAt: '2026-11-17T20:00:00Z' });
+    const never = device('never');
+    const machines = [here, last, never];
+    expect(namesakeLabel(last, machines, NOW)).toBe('Last seen 14 hours ago');
+    expect(namesakeLabel(never, machines, NOW)).toBe('Never seen');
+    // This computer, and a device online now, need no telling apart.
+    expect(namesakeLabel(here, machines, NOW)).toBeNull();
+    expect(namesakeLabel(device('busy', { state: 'online' }), machines, NOW)).toBeNull();
+  });
+
+  it('says nothing of a device whose name is its own, a revoked namesake not counting', () => {
+    const own = device('own', { name: 'build-box', lastSeenAt: '2026-11-17T20:00:00Z' });
+    const alone = device('alone');
+    expect(namesakeLabel(own, [own, alone], NOW)).toBeNull();
+    expect(namesakeLabel(alone, [alone, device('gone', { state: 'revoked' })], NOW)).toBeNull();
+  });
+});
+
+describe('devicesIn', () => {
+  const machines = [
+    machine({ id: 'zeta' }),
+    machine({ id: 'here', local: { kind: 'this-computer' } }),
+    machine({ id: 'gone', state: 'revoked' }),
+    machine({ id: 'cloud', kind: 'ec2', cloud: true, state: 'offline' }),
+    machine({ id: 'alpha', state: 'offline' }),
+  ];
+
+  it('puts Switch Cloud apart from the other devices, never this computer or a removed one', () => {
+    expect(devicesIn(machines, 'cloud').map((m) => m.id)).toEqual(['cloud']);
+    expect(devicesIn(machines, 'others').map((m) => m.id)).toEqual(['alpha', 'zeta']);
   });
 });

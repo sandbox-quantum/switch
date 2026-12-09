@@ -232,6 +232,7 @@ beforeEach(() => {
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.useRealTimers();
+  vi.restoreAllMocks();
 });
 
 describe('the socket', () => {
@@ -445,6 +446,25 @@ describe('credentials the server rejects', () => {
     abort.abort();
   });
 
+  it.each([
+    [0, 500],
+    [0.999, 1000],
+  ])(
+    'waits a jittered step after a 429, half the step at least (random %f: %i ms)',
+    async (random, reopensAtMs) => {
+      vi.useFakeTimers();
+      vi.spyOn(Math, 'random').mockReturnValue(random);
+      serve((socket, index) => (index === 0 ? socket.refuse(429, 'too many') : attach(socket, 0)));
+      const { abort } = makeStream({ rooms: [] });
+
+      await vi.advanceTimersByTimeAsync(reopensAtMs - 50);
+      expect(server.sockets).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(server.sockets).toHaveLength(2);
+      abort.abort();
+    }
+  );
+
   it('keeps reconnecting after a network error', async () => {
     vi.useFakeTimers();
     serve((socket, index) => (index === 0 ? socket.fail() : attach(socket, 0)));
@@ -506,6 +526,85 @@ describe('a server restart', () => {
 
     // Attempts at 1 s and 3 s: the next is not due until 7 s.
     expect(server.sockets).toHaveLength(3);
+    abort.abort();
+  });
+});
+
+describe('a socket that goes silent', () => {
+  /** Attached, with the ping interval a current server names. */
+  const attachEvery10s: Script = (socket) => {
+    socket.open();
+    socket.frame('connection_state', {
+      connection_id: 'conn-1',
+      generation: 4,
+      heartbeat_interval_seconds: 10,
+    });
+  };
+
+  it('is reopened, as the same incarnation, once three pings go unheard', async () => {
+    // A laptop that slept leaves the socket half-open: no close ever arrives,
+    // and this client only writes in answer to a ping, so nothing fails.
+    vi.useFakeTimers();
+    serve(attachEvery10s);
+    const { abort, log } = makeStream({ rooms: [] });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(server.sockets).toHaveLength(1);
+
+    await vi.advanceTimersByTimeAsync(29_000);
+    expect(server.sockets).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1_000 + 1_500);
+
+    expect(server.sockets).toHaveLength(2);
+    expect(server.sockets[0]!.closedByClient).toBe(1000);
+    expect(server.sockets[1]!.params.get('expected_generation')).toBe('4');
+    expect(log.warn).toHaveBeenCalledWith(
+      'SwitchEventStream: heard nothing from Switch — reopening',
+      expect.objectContaining({ event: 'switch_stream_silent', silentMs: 30_000 })
+    );
+    abort.abort();
+  });
+
+  it('stays open for as long as the server keeps pinging', async () => {
+    vi.useFakeTimers();
+    serve(attachEvery10s);
+    const { abort } = makeStream({ rooms: [] });
+    await vi.advanceTimersByTimeAsync(0);
+
+    for (let beat = 0; beat < 12; beat += 1) {
+      await vi.advanceTimersByTimeAsync(10_000);
+      server.sockets[0]!.ping();
+    }
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(server.sockets).toHaveLength(1);
+    expect(server.sockets[0]!.sent).toHaveLength(12);
+    abort.abort();
+  });
+
+  it('waits longer before the server has named its interval', async () => {
+    // An older server's pings may be 25 s apart; three of them is the budget.
+    vi.useFakeTimers();
+    const { abort } = makeStream({ rooms: [] });
+    await vi.advanceTimersByTimeAsync(74_000);
+    expect(server.sockets).toHaveLength(1);
+
+    await vi.advanceTimersByTimeAsync(1_000 + 1_500);
+
+    expect(server.sockets).toHaveLength(2);
+    abort.abort();
+  });
+
+  it('gives up on a handshake that never answers', async () => {
+    vi.useFakeTimers();
+    serve((socket, index) => {
+      if (index > 0) attach(socket, index);
+    });
+    const { abort } = makeStream({ rooms: [] });
+
+    await vi.advanceTimersByTimeAsync(75_000 + 1_500);
+
+    expect(server.sockets).toHaveLength(2);
+    expect(server.sockets[0]!.closedByClient).toBe(1000);
     abort.abort();
   });
 });

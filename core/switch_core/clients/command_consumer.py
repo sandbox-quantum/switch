@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import time
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Literal
 
 from switch_core.bridges.agent.commands import dispatch_admin_command
@@ -11,7 +12,7 @@ from switch_core.clients.admin_messages import (
     AdminMessageType,
     admin_extra_content,
 )
-from switch_core.clients.agent_admin import AgentAdministration, AgentDeletionRequests
+from switch_core.clients.agent_admin import AgentAdministration, AgentRequests
 from switch_core.clients.consumer import Consumer
 from switch_core.clients.room_meta import RoomMeta
 from switch_core.db.session_scope import tenant_session
@@ -70,10 +71,10 @@ class CommandConsumer(Consumer[SystemActor]):
         room_service: RoomService,
         user_store: UserStore,
         agent_admin: AgentAdministration,
-        deletion_requests: AgentDeletionRequests,
+        agent_requests: AgentRequests,
         frontend_base_url: str | None,
-        follow_the_conversation_enabled: bool,
         decision_availability: DecisionAvailability,
+        feature_flags: Mapping[str, bool],
     ) -> None:
         super().__init__(actor=actor)
         self._agent_store = agent_store
@@ -88,17 +89,18 @@ class CommandConsumer(Consumer[SystemActor]):
         self._room_service = room_service
         self._user_store = user_store
         self._agent_admin = agent_admin
-        self._deletion_requests = deletion_requests
+        self._agent_requests = agent_requests
         # (room id, sender, agent id) -> when an unconfirmed `!delete-agent`
-        # lapses. In memory: a restart drops a pending deletion, which errs on
-        # the side of not deleting.
+        # lapses, only in a room Switch has no record of. Everywhere else the
+        # ask is kept in Postgres (`AgentRequests`), so the `confirm` works on
+        # whichever process takes it.
         self._pending_deletes: dict[tuple[str, str, str], float] = {}
-        # Whether `!follow-ups` and `!assign-agent` mean anything here: with
-        # the feature flag off they say so rather than claim a change.
-        self._follow_the_conversation_enabled = follow_the_conversation_enabled
-        # Whether `!auto-route` means anything in a room: the feature flag,
-        # and a decision backend for the room's workspace.
+        # Whether `!auto-route` can act in a room: a decision backend for the
+        # room's workspace.
         self._decision_availability = decision_availability
+        # The deployment's feature flags: which commands exist here
+        # (`commands.commands_for`).
+        self.feature_flags = feature_flags
         self._frontend_base_url = (
             frontend_base_url.rstrip("/") if frontend_base_url else None
         )
@@ -135,15 +137,20 @@ class CommandConsumer(Consumer[SystemActor]):
         *,
         format: Literal["text", "markdown"] = "markdown",
         thread_root_id: str | None = None,
+        extra_content: dict[str, object] | None = None,
     ) -> None:
         """Post a command result as an admin/system message (renders natively
-        per bridge via the admin rail)."""
+        per bridge via the admin rail), with `extra_content` beside its
+        marker."""
         await self.actor.send_message(
             room_id,
             body,
             format=format,
             thread_root_id=thread_root_id,
-            extra_content=admin_extra_content(AdminMessageType.COMMAND_RESULT),
+            extra_content={
+                **(extra_content or {}),
+                **admin_extra_content(AdminMessageType.COMMAND_RESULT),
+            },
             metered=False,
         )
 

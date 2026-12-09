@@ -2,11 +2,18 @@ import { describe, expect, it } from "vitest";
 import {
   actionLabel,
   attention,
-  audienceText,
+  audienceStep,
+  readsAllOfDrive,
   cardOrder,
   cardState,
   changeBlocked,
   configuredSentence,
+  githubAppName,
+  githubAppNameTag,
+  isGitHubLogin,
+  organizationHint,
+  ownerMismatch,
+  ownAppsSentence,
   confirmBeforeCheck,
   menuActions,
   menuLabel,
@@ -15,7 +22,11 @@ import {
   peopleIn,
   primaryAction,
   notSetUpSentence,
-  removeWarning,
+  offersOneClick,
+  readOnlySentence,
+  removeImpact,
+  salesforceSetupBase,
+  setUpLine,
   secretSummary,
   sentBackTo,
   setupInstructions,
@@ -106,7 +117,7 @@ describe("card state", () => {
 });
 
 describe("set-up blocked by the server", () => {
-  const BLOCKED = "GitHub needs GATEWAY_PUBLIC_URL to be an https address, to send people back to Switch.";
+  const BLOCKED = "GitHub needs GATEWAY_PUBLIC_URL to be an https address, or a loopback http one (localhost, 127.0.0.1 or ::1), to send people back to Switch.";
 
   it("is the card's one sentence, with Set up as the fix", () => {
     const github = { ...GITHUB, source: "none" as const, client_id: null, redirect_uri: null, setup_blocked: BLOCKED };
@@ -203,48 +214,106 @@ describe("actions", () => {
 
 describe("wording", () => {
   it("counts people and workspaces", () => {
-    expect(peopleIn({ connected_members: 12, workspaces: 3 })).toBe("12 people in 3 workspaces");
-    expect(peopleIn({ connected_members: 1, workspaces: 1 })).toBe("1 person in 1 workspace");
+    expect(peopleIn({ connected_members: 12, workspaces: 3, agent_grants: 0 })).toBe("12 people in 3 workspaces");
+    expect(peopleIn({ connected_members: 1, workspaces: 1, agent_grants: 0 })).toBe("1 person in 1 workspace");
   });
 
   it("warns before switching apps, GitHub's repositories included", () => {
-    expect(switchWarning(app(), { connected_members: 12, workspaces: 3 })).toEqual([
+    expect(switchWarning(app(), { connected_members: 12, workspaces: 3, agent_grants: 0 })).toEqual([
       "Everyone connected through the current app (12 people in 3 workspaces) will need to reconnect, and their agents lose Google Workspace until they do.",
-      "If the old app's secret leaked, also delete it at Google: tokens already handed to agents stay valid for up to an hour.",
+      "If the old app's secret leaked, also delete it at Google: tokens already handed to agents stay valid until they expire.",
     ]);
-    expect(switchWarning(GITHUB, { connected_members: 2, workspaces: 1 })).toContain(
-      "They will also need to choose their repositories again.",
+    expect(switchWarning(GITHUB, { connected_members: 2, workspaces: 1, agent_grants: 0 })).toContain(
+      "Their agents keep their grants, which move to the new App as each person reconnects, for the repositories it is installed on.",
+    );
+    expect(
+      switchWarning(GITHUB, {
+        connected_members: 2,
+        workspaces: 1,
+        agent_grants: 3,
+        grant_accounts: [
+          { account: "acme", repositories: 12, grants: 2 },
+          { account: "ada", repositories: 1, grants: 1 },
+        ],
+      }),
+    ).toContain(
+      "Agents' grants name repositories on acme (12 repositories in 2 grants), ada (1 repository in 1 grant). Install the new App on each of these, with those repositories, before people reconnect, and no agent loses one.",
     );
   });
 
-  it("says who loses a removed app", () => {
-    expect(removeWarning(app())).toBe(
-      "Nobody will be able to connect Google Workspace, and the 12 people connected now lose it. They can still disconnect.",
+  it("counts what a removed app touches, and revokes nothing", () => {
+    expect(removeImpact(app(), "server")).toEqual({
+      lead: "Nobody can connect Google Workspace until an app is set up again.",
+      lines: [
+        "3 workspaces lose Google Workspace.",
+        "12 connected accounts stop working. They can still be disconnected.",
+        "5 agent grants stop working until their owners reconnect. The grants themselves are kept.",
+      ],
+      onGitHub: null,
+    });
+    expect(removeImpact(NONE, "server").lines).toEqual([
+      "Nobody is connected through it, so nobody has to reconnect.",
+    ]);
+  });
+
+  it("says a removed GitHub App stays on GitHub, and where to delete it", () => {
+    const github = app({ ...GITHUB, fields: { slug: "switch-for-acme" }, agent_grants: 2 });
+    const impact = removeImpact(github, "organization");
+    expect(impact.onGitHub).toBe("https://github.com/apps/switch-for-acme");
+    expect(impact.lines).toContain(
+      "2 agent grants stop working until their owners reconnect. On reconnecting, a grant moves to the new App where that App reaches the same repositories. Any other is kept, with no access until the App reaches them or its owner grants it again.",
     );
-    expect(removeWarning(NONE)).toBe("Nobody will be able to connect Google Workspace.");
+  });
+
+  it("says when an app was set up, and who changed it since", () => {
+    const format = (iso: string) => iso.slice(0, 10);
+    expect(setUpLine(app(), format)).toBe("Set up 2026-10-01 · changed by Ada, 2026-10-15");
+    expect(setUpLine(app({ updated_at: "2026-10-01T18:00:00Z" }), format)).toBe(
+      "Set up by Ada, 2026-10-01",
+    );
+    expect(setUpLine(app({ created_at: null }), format)).toBeNull();
   });
 
   it("shows how to recognise a secret, never the secret", () => {
-    expect(secretSummary(app())).toBe("Secret ends in ab12");
-    expect(secretSummary(GITHUB)).toBe("Secret ends in cd34 · Key SHA256:example");
+    expect(secretSummary(app())).toBe("Ends in ab12");
+    expect(secretSummary(GITHUB)).toBe("Ends in cd34 · Key SHA256:example");
     expect(secretSummary(NONE)).toBeNull();
   });
 
-  it("changes only the instructions with who will connect", () => {
+  it("changes the project and audience steps with who can connect", () => {
     const internal = setupInstructions(NONE, "internal", PUBLIC_URL);
     const external = setupInstructions(NONE, "external", PUBLIC_URL);
-    expect(internal[2]!.text).toBe(audienceText("internal"));
-    expect(external[2]!.text).toBe(audienceText("external"));
-    expect(internal.filter((_, i) => i !== 2)).toEqual(external.filter((_, i) => i !== 2));
-    expect(audienceText("external")).toMatch(/add the people who will try it as test users/);
-    expect(audienceText("external")).toMatch(/reconnect every 7 days/);
-    expect(audienceText("external")).toMatch(/security assessment renewed every year/);
+    expect(internal[0]!.text).toBe("Create or select a project under your organization.");
+    expect(external[0]!.text).toBe("Create or select a project.");
+    expect(internal[2]).toEqual(audienceStep("internal", readsAllOfDrive(NONE)));
+    expect(external[2]).toEqual(audienceStep("external", readsAllOfDrive(NONE)));
+    const rest = (steps: typeof internal) => steps.filter((_, i) => i !== 0 && i !== 2);
+    expect(rest(internal)).toEqual(rest(external));
+  });
+
+  it("says Internal needs no review, and is only for a project in a Google organization", () => {
+    const step = audienceStep("internal", false);
+    expect(step.title).toBe("Set the audience");
+    expect(step.text).toBe("Select Internal. Google verification is not required for internal apps.");
+    expect(step.after).toBe("Internal is only available for projects within a Google organization. Greyed out? Use a project in your organization, or choose Anyone with a Google account above.");
+  });
+
+  it("says External needs test users, and a security assessment only where Switch reads all of Drive", () => {
+    const driveFile = { scopes: ["https://www.googleapis.com/auth/drive.file"] };
+    const allOfDrive = { scopes: ["https://www.googleapis.com/auth/drive.readonly"] };
+    expect(readsAllOfDrive(driveFile)).toBe(false);
+    expect(readsAllOfDrive(allOfDrive)).toBe(true);
+    expect(audienceStep("external", true).text).toMatch(/add the people who will try it as test users/);
+    expect(audienceStep("external", true).after).toMatch(/reconnect every 7 days/);
+    expect(audienceStep("external", true).after).toMatch(/security assessment renewed every year/);
+    expect(audienceStep("external", false).after).not.toMatch(/security assessment/);
+    expect(audienceStep("external", false).after).toMatch(/submit it for Google.s verification/);
   });
 
   it("walks Google's set-up page by page, each with its link", () => {
     const steps = setupInstructions(NONE, "internal", PUBLIC_URL);
     expect(steps.map((s) => s.link?.href ?? null)).toEqual([
-      "https://console.cloud.google.com/projectcreate",
+      "https://console.cloud.google.com/home/dashboard",
       "https://console.cloud.google.com/auth/branding",
       "https://console.cloud.google.com/auth/audience",
       "https://console.cloud.google.com/auth/clients",
@@ -262,15 +331,20 @@ describe("wording", () => {
     const steps = setupInstructions(GITHUB, "internal", PUBLIC_URL);
     expect(steps[0]!.link).toEqual({ label: "Open GitHub", href: "https://github.com/settings/apps/new" });
     expect(steps.slice(1).every((s) => s.link === null)).toBe(true);
-    expect(steps.flatMap((s) => s.copy)).toEqual([PUBLIC_URL, GITHUB.redirect_uri]);
-    const texts = steps.map((s) => s.text);
-    expect(texts[1]).toMatch(/^Set the Homepage URL/);
-    expect(texts[2]).toMatch(/^Set the Callback URL/);
-    expect(texts[3]).toMatch(/Expire user authorization tokens turned on/);
-    expect(texts[4]).toMatch(/^Under Webhook, untick Active/);
-    expect(texts[5]).toMatch(/Contents and Pull requests to Read and write/);
-    expect(texts[6]).toMatch(/Where can this GitHub App be installed, choose Any account/);
-    expect(texts[7]).toMatch(/generate a client secret, then a private key/);
+    expect(steps).toHaveLength(3);
+    expect(steps[1]!.fields).toEqual([
+      { label: "Homepage URL", values: [PUBLIC_URL], copy: true },
+      { label: "Callback URL", values: [GITHUB.redirect_uri], copy: true },
+      { label: "Expire user authorization tokens", values: ["Leave on"], copy: false },
+      { label: "Webhook", values: ["Untick Active"], copy: false },
+      {
+        label: "Repository permissions",
+        values: ["Contents: Read and write", "Pull requests: Read and write"],
+        copy: false,
+      },
+      { label: "Where can it be installed", values: ["Any account"], copy: false },
+    ]);
+    expect(steps[2]!.text).toMatch(/generate a client secret and a private key/);
   });
 
   it("links only to the vendors' public pages", () => {
@@ -353,10 +427,35 @@ describe("Airtable, and an app that sends people back to Switch Console", () => 
     );
   });
 
+  it("names GitLab's Helm value when moving off configuration", () => {
+    const gitlab = app({
+      ...AIRTABLE,
+      slug: "gitlab",
+      name: "GitLab",
+      source: "configuration",
+      configuration_variables: ["GITLAB_CLIENT_CONFIG_PATH"],
+    });
+    expect(moveChecklist(gitlab)[1]!.text).toBe(
+      "Remove GITLAB_CLIENT_CONFIG_PATH from Switch's configuration. For Helm, that is switchCore.gitlabClientSecret.",
+    );
+  });
+
   it("lists every redirect for another vendor that has several", () => {
     const steps = setupInstructions(LOOPBACK, "internal", null);
     expect(steps[0]!.text).toBe("Register an OAuth client for Switch at Example, with these redirect URIs:");
     expect(steps.flatMap((s) => s.copy)).toEqual(LOOPBACK_REDIRECTS);
+  });
+
+  it("lists the scopes to give another vendor's app, and none when it asks for none", () => {
+    const scopes = ["mcp", "read_api", "read_user", "api"];
+    const scoped = app({ ...AIRTABLE, slug: "example", name: "Example", scopes });
+    const steps = setupInstructions(scoped, "internal", PUBLIC_URL);
+    expect(steps.map((s) => s.text)).toEqual([
+      "Register an OAuth client for Switch at Example, with this redirect URI:",
+      "Give it exactly these scopes:",
+    ]);
+    expect(steps[1]!.items).toEqual(scopes);
+    expect(setupInstructions(app({ ...scoped, scopes: [] }), "internal", PUBLIC_URL)).toHaveLength(1);
   });
 });
 
@@ -385,11 +484,279 @@ describe("an organization's apps", () => {
   });
 
   it("warns that removing one sends its workspaces back to the server's", () => {
-    expect(removeWarning(app({ server_app: true, connected_members: 1 }))).toBe(
-      "Your workspaces go back to Switch's Google Workspace app. The 1 person connected now must reconnect.",
+    expect(
+      removeImpact(
+        app({ server_app: true, connected_members: 1, workspaces: 1, agent_grants: 1 }),
+        "organization",
+      ),
+    ).toEqual({
+      lead: "Your workspaces go back to Switch's Google Workspace app.",
+      lines: [
+        "1 workspace moves to Switch's app.",
+        "1 connected account must reconnect before it works again.",
+        "1 agent grant stops working until its owner reconnects. The grants themselves are kept.",
+      ],
+      onGitHub: null,
+    });
+    expect(removeImpact(app({ server_app: false, connected_members: 0 }), "organization").lead).toBe(
+      "Nobody in your organization can connect Google Workspace until your organization sets up an app again.",
     );
-    expect(removeWarning(app({ server_app: false, connected_members: 0 }))).toBe(
-      "Nobody will be able to connect Google Workspace.",
+  });
+});
+
+describe("a GitHub App that lets agents read only", () => {
+  it("names what it lacks to write, and that write grants are refused", () => {
+    expect(
+      readOnlySentence({ ...GITHUB, read_only: true, lacks_write: ["Contents", "Pull requests"] }),
+    ).toBe(
+      "Agents can read only: the App lacks Contents and Pull requests write. Write grants are refused.",
     );
+    expect(readOnlySentence({ ...GITHUB, read_only: true, lacks_write: ["Contents"] })).toBe(
+      "Agents can read only: the App lacks Contents write. Write grants are refused.",
+    );
+    expect(readOnlySentence(GITHUB)).toBeNull();
+  });
+});
+
+const BIGQUERY_CALLBACK = `${PUBLIC_URL}/gateway/service-connections/bigquery/flows/callback`;
+
+/** BigQuery's Web client lists Switch Console's listener and Core's callback. */
+const BIGQUERY = app({
+  ...AIRTABLE,
+  slug: "bigquery",
+  name: "BigQuery",
+  configuration_variables: ["BIGQUERY_CLIENT_CONFIG_PATH"],
+  redirect_uri: LOOPBACK_REDIRECTS[0]!,
+  redirect_uris: [...LOOPBACK_REDIRECTS, BIGQUERY_CALLBACK],
+  needs_public_url: true,
+  scopes: ["openid", "https://www.googleapis.com/auth/userinfo.email", "https://www.googleapis.com/auth/bigquery"],
+});
+
+describe("BigQuery", () => {
+  it("walks Google Cloud and Google Auth Platform, with every redirect URI", () => {
+    const steps = setupInstructions(BIGQUERY, "internal", PUBLIC_URL);
+    expect(steps.map((s) => s.title)).toEqual([
+      "Select a Google Cloud project",
+      "Configure branding",
+      "Set the audience",
+      "Create an OAuth client",
+      "Add the redirect URIs",
+      "Give people BigQuery roles",
+    ]);
+    expect(steps.map((s) => s.link?.href ?? null)).toEqual([
+      "https://console.cloud.google.com/home/dashboard",
+      "https://console.cloud.google.com/auth/branding",
+      "https://console.cloud.google.com/auth/audience",
+      "https://console.cloud.google.com/auth/clients",
+      null,
+      null,
+    ]);
+    expect(steps.flatMap((s) => s.copy)).toEqual([...LOOPBACK_REDIRECTS, BIGQUERY_CALLBACK]);
+    expect(steps[3]!.text).toMatch(/Web application/);
+    expect(steps[2]!.after).toMatch(/Greyed out\?/);
+    expect(setupInstructions(BIGQUERY, "external", PUBLIC_URL)[2]!.after).toMatch(/reconnect every 7 days/);
+    expect(steps.at(-1)!.text).toMatch(/BigQuery MCP Tool User, BigQuery Job User and BigQuery Data Viewer/);
+  });
+
+  it("names its Helm value when moving off configuration", () => {
+    expect(moveChecklist(app({ ...BIGQUERY, source: "configuration" }))[1]!.text).toBe(
+      "Remove BIGQUERY_CLIENT_CONFIG_PATH from Switch's configuration. For Helm, that is switchCore.bigqueryClientSecret.",
+    );
+  });
+});
+
+const SALESFORCE_CALLBACK = `${PUBLIC_URL}/gateway/service-connections/salesforce/flows/callback`;
+
+const SALESFORCE = app({
+  ...AIRTABLE,
+  slug: "salesforce",
+  name: "Salesforce",
+  configuration_variables: ["SALESFORCE_CLIENT_CONFIG_PATH"],
+  redirect_uri: SALESFORCE_CALLBACK,
+  redirect_uris: [SALESFORCE_CALLBACK],
+  needs_public_url: true,
+  scopes: ["mcp_api", "refresh_token", "openid"],
+});
+
+describe("Salesforce", () => {
+  it("walks Setup: the MCP server, the External Client App, its callback, scopes and security", () => {
+    const steps = setupInstructions(SALESFORCE, "internal", null);
+    expect(steps[0]!.text).toMatch(/activate SObject Mutations\. Leave SObject All and SObject Deletes off/);
+    expect(steps.flatMap((s) => s.copy)).toEqual([SALESFORCE_CALLBACK]);
+    expect(steps.find((s) => s.text === "Under OAuth Scopes, add exactly these:")?.items).toEqual([
+      "mcp_api",
+      "refresh_token",
+      "openid",
+    ]);
+    expect(steps.some((s) => /JWT\)-based access tokens/.test(s.text))).toBe(true);
+    expect(steps.some((s) => /Set app-specific token timeout and pick 2 Hours/.test(s.text))).toBe(true);
+    expect(new Set(steps.map((s) => s.text)).size).toBe(steps.length);
+  });
+
+  it("links its Setup steps to the org whose address is pasted", () => {
+    const base = "https://acme.lightning.force.com/lightning/setup";
+    const links = setupInstructions(SALESFORCE, "internal", null, "https://acme.my.salesforce.com/home")
+      .map((s) => s.link?.href)
+      .filter(Boolean);
+    expect(links).toEqual([
+      `${base}/McpServer/home`,
+      `${base}/ManageExternalClientApplication/create`,
+      `${base}/ManageExternalClientApplication/home`,
+    ]);
+    expect(setupInstructions(SALESFORCE, "internal", null).every((s) => s.link === null)).toBe(true);
+  });
+
+  it("reads the org from any of its addresses, and from nothing else", () => {
+    for (const address of [
+      "acme",
+      "acme.my.salesforce.com",
+      "https://acme.lightning.force.com/lightning/page/home",
+      "ACME.my.salesforce-setup.com/lightning/setup/SetupOneHome/home",
+    ])
+      expect(salesforceSetupBase(address)).toBe("https://acme.lightning.force.com");
+    expect(salesforceSetupBase("acme-dev-ed.develop.my.salesforce.com")).toBe(
+      "https://acme-dev-ed.develop.lightning.force.com"
+    );
+    expect(salesforceSetupBase("acme--uat.sandbox.lightning.force.com")).toBe(
+      "https://acme--uat.sandbox.lightning.force.com"
+    );
+    for (const address of ["", "  ", "https://evil.example.com", "acme.my.salesforce.com.evil.example", "a b", "javascript:alert(1)"])
+      expect(salesforceSetupBase(address)).toBeNull();
+  });
+
+  it("needs the public URL: sign-ins come back to the server", () => {
+    expect(changeBlocked(SALESFORCE, null)).toBe(true);
+    expect(changeBlocked(SALESFORCE, PUBLIC_URL)).toBe(false);
+  });
+
+  it("names its Helm value when moving off configuration", () => {
+    expect(moveChecklist(app({ ...SALESFORCE, source: "configuration" }))[1]!.text).toBe(
+      "Remove SALESFORCE_CLIENT_CONFIG_PATH from Switch's configuration. For Helm, that is switchCore.salesforceClientSecret."
+    );
+  });
+});
+
+const ASANA_REDIRECTS = [
+  ...[39231, 39232, 39233].map((port) => `http://127.0.0.1:${port}/switch-services/callback`),
+  `${PUBLIC_URL}/gateway/service-connections/asana/flows/callback`,
+];
+
+const ASANA = app({
+  ...AIRTABLE,
+  slug: "asana",
+  name: "Asana",
+  configuration_variables: ["ASANA_CLIENT_CONFIG_PATH"],
+  redirect_uri: ASANA_REDIRECTS[0]!,
+  redirect_uris: ASANA_REDIRECTS,
+  scopes: [],
+});
+
+describe("Asana", () => {
+  it("walks Asana's developer console: an MCP app, every redirect, its distribution", () => {
+    const steps = setupInstructions(ASANA, "internal", PUBLIC_URL);
+    expect(steps[0]!.link).toEqual({ label: "Open the developer console", href: "https://app.asana.com/0/my-apps" });
+    expect(steps[0]!.text).toMatch(/choose MCP app as its type/);
+    expect(steps.flatMap((s) => s.copy)).toEqual(ASANA_REDIRECTS);
+    expect(steps.map((s) => s.text).join(" ")).toMatch(/Manage distribution/);
+    expect(steps.every((s) => s.items.length === 0)).toBe(true);
+  });
+
+  it("asks the operator to confirm the app type and distribution, which no check can see", () => {
+    expect(confirmBeforeCheck(ASANA)?.label).toBe(
+      "I chose MCP app as its type, and its distribution includes our workspaces.",
+    );
+  });
+
+  it("names Asana's Helm value when moving off configuration", () => {
+    expect(moveChecklist(app({ ...ASANA, source: "configuration" }))[1]!.text).toBe(
+      "Remove ASANA_CLIENT_CONFIG_PATH from Switch's configuration. For Helm, that is switchCore.asanaClientSecret.",
+    );
+  });
+});
+
+describe("Snowflake's app", () => {
+  const SNOWFLAKE = app({
+    slug: "snowflake",
+    name: "Snowflake",
+    redirect_uri: "https://switch.example.test/gateway/service-connections/snowflake/flows/callback",
+  });
+
+  it("is a security integration with Switch's callback, and then its client's values", () => {
+    const steps = setupInstructions(SNOWFLAKE, "internal", "https://switch.example.test");
+    expect(steps).toHaveLength(4);
+    expect(steps[1]!.copy[0]).toContain(
+      "OAUTH_REDIRECT_URI = 'https://switch.example.test/gateway/service-connections/snowflake/flows/callback'",
+    );
+    expect(steps[1]!.copy[0]).toContain("OAUTH_USE_SECONDARY_ROLES = NONE");
+    expect(steps[2]!.copy).toEqual(["SELECT SYSTEM$SHOW_OAUTH_CLIENT_SECRETS('SWITCH');"]);
+    expect(steps[1]!.copy[0]).not.toContain("OAUTH_ALLOW_NON_TLS_REDIRECT_URI");
+  });
+
+  it("allows an http callback, which Snowflake refuses otherwise", () => {
+    const local = app({
+      slug: "snowflake",
+      name: "Snowflake",
+      redirect_uri: "http://localhost:8000/gateway/service-connections/snowflake/flows/callback",
+    });
+    const steps = setupInstructions(local, "internal", "http://localhost:8000");
+    expect(steps[1]!.copy[0]).toContain("OAUTH_ALLOW_NON_TLS_REDIRECT_URI = TRUE");
+  });
+});
+
+describe("one-click GitHub setup", () => {
+  it("names the App after the server it belongs to, within GitHub's limit", () => {
+    expect(githubAppName("https://switch.example.com", null, "a1b2c3")).toBe("Switch (switch.example.com)");
+    expect(githubAppName("http://localhost:8000/", null, "a1b2c3")).toBe("Switch (localhost:8000)");
+    const long = githubAppName("https://a-very-long-switch-host.example.com", null, "a1b2c3");
+    expect(long).toHaveLength(34);
+    expect(long.endsWith("…")).toBe(true);
+  });
+
+  it("names an organization's App for the organization and its tag, as the server does", () => {
+    const acme = { name: "Acme" };
+    expect(githubAppName("http://localhost:8000/", acme, "1a2b3c")).toBe("Switch for Acme (1a2b3c)");
+    expect(githubAppNameTag()).toMatch(/^[0-9a-f]{6}$/);
+    expect(githubAppNameTag()).not.toBe(githubAppNameTag());
+    const long = githubAppName("http://localhost:8000/", { name: "A very long organization name indeed" }, "1a2b3c");
+    expect(long).toHaveLength(34);
+    expect(long).toBe("Switch for A very long o… (1a2b3c)");
+  });
+
+  it("takes only an organization name GitHub could have", () => {
+    expect(isGitHubLogin("example-org")).toBe(true);
+    expect(isGitHubLogin("-org")).toBe(false);
+    expect(isGitHubLogin("org/evil")).toBe(false);
+  });
+
+  it("says what's wrong with an organization name, and what an unknown one does", () => {
+    expect(organizationHint("acme")).toMatch(/must be an owner.*your own account/);
+    expect(organizationHint("acme!")).toMatch(/letters, numbers and hyphens only/);
+  });
+
+  it("says how many organizations use their own App instead", () => {
+    expect(ownAppsSentence({})).toBeNull();
+    expect(ownAppsSentence({ organizations_with_own_app: 0 })).toBeNull();
+    expect(ownAppsSentence({ organizations_with_own_app: 1 })).toBe(
+      "1 organization uses its own App, so this one doesn't apply there.",
+    );
+    expect(ownAppsSentence({ organizations_with_own_app: 3 })).toBe(
+      "3 organizations use their own App, so this one doesn't apply there.",
+    );
+  });
+
+  it("warns when GitHub put the App somewhere other than the organization asked for", () => {
+    expect(ownerMismatch(null, "ada")).toBeNull();
+    expect(ownerMismatch("Acme", "acme")).toBeNull();
+    expect(ownerMismatch("acme", "ada")).toBe(
+      "You asked for acme, but GitHub created the App on ada. To move it, transfer it in the App's settings on GitHub.",
+    );
+  });
+
+  it("is offered for setting up a GitHub App, and not for switching one", () => {
+    const github = app({ kind: "github_app", slug: "github" });
+    expect(offersOneClick(github, "set_up")).toBe(true);
+    expect(offersOneClick(github, "switch")).toBe(false);
+    expect(offersOneClick({ ...github, server_app: true }, "set_up")).toBe(true);
+    expect(offersOneClick(app(), "set_up")).toBe(false);
   });
 });

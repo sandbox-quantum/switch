@@ -75,9 +75,11 @@ jobs:
       properties: ${{ steps.filter.outputs.properties }}
       migrations: ${{ steps.filter.outputs.migrations }}
       chart: ${{ steps.filter.outputs.chart }}
+      deploy_hardening: ${{ steps.filter.outputs.deploy_hardening }}
       decision: ${{ steps.filter.outputs.decision }}
-      observability: ${{ steps.filter.outputs.observability }}
+      hosted_controller: ${{ steps.filter.outputs.hosted_controller }}
       e2e: ${{ steps.filter.outputs.e2e }}
+      e2e_browser: ${{ steps.filter.outputs.e2e_browser }}
       local_server_bundle: ${{ steps.filter.outputs.local_server_bundle }}
     steps:
       - name: Checkout
@@ -108,6 +110,12 @@ jobs:
               # checked against the server below.
               - 'scripts/e2e_surface.py'
               - 'console/tooling-e2e/surface/**'
+              # The box services and the fake cluster the hosted cluster
+              # machine in core/tests runs them on.
+              - 'deploy/hosted/controller/src/**'
+              - 'deploy/hosted/controller/tests/fake_cluster.py'
+              - 'deploy/hosted/controller/tests/test_box_operator.py'
+              - 'deploy/hosted/contract/rbac.json'
               # A core test holds switch-core's OTLP log encoding equal to the
               # decision service's copy through this fixture.
               - 'decision/tests/fixtures/**'
@@ -115,10 +123,13 @@ jobs:
             decision:
               - *shared
               - 'decision/**'
-            # The morning report, tested with its own dependencies, not core's.
-            observability:
+            # The hosted agents v2 cluster services (the box operator, scaler,
+            # placer and gates), tested on their own. Their tests read the
+            # manifests and the box image's files beside them, so any change
+            # under deploy/hosted runs them.
+            hosted_controller:
               - *shared
-              - 'deploy/observability/**'
+              - 'deploy/hosted/**'
             console:
               - *shared
               - 'console/**'
@@ -129,6 +140,13 @@ jobs:
             gateway:
               - *shared
               - 'gateway/**'
+              # The chat UI the gateway compiles from Console's package, and
+              # the AI providers' icons it takes from Console's plugins.
+              - 'console/packages/chat-ui/**'
+              - 'console/packages/plugins/src/agents/impl/*/icon.ts'
+              # The dashboard pages Switch Console opens, which the gateway's
+              # tests check it still routes.
+              - 'console/apps/switch-console-desktop/src/shared/core/switch-servers/dashboard-pages.ts'
             # The step of the local-server bundle that builds the gateway's
             # pages. The bundle itself is only built at release, so the console
             # jobs below run (with this step) when it, or what it installs,
@@ -149,6 +167,20 @@ jobs:
               - 'deploy/local/**'
               - '.env.example'
               - '.github/workflows/e2e.yml'
+            # The gateway's pages, which the browser lane opens as each role, the
+            # server whose answers decide what each role is shown, and the
+            # harness and stack it runs on.
+            e2e_browser:
+              - *shared
+              - 'gateway/**'
+              - 'console/packages/chat-ui/**'
+              - 'console/packages/plugins/src/agents/impl/*/icon.ts'
+              - 'core/**'
+              - 'console/tooling-e2e/**'
+              - 'console/pnpm-lock.yaml'
+              - 'deploy/local/**'
+              - '.env.example'
+              - '.github/workflows/e2e.yml'
             # Its own filter, narrower than `backend`, so the push-triggered
             # `migration-heads-on-merge` job below only runs when it can
             # actually find a new head — not on every backend-touching push.
@@ -160,15 +192,15 @@ jobs:
               - *shared
               - 'properties/**'
               - '.github/actions/setup-quint/**'
+              # Its state-machines matrix, which the gate holds to the machines.
+              - '.github/workflows/properties-scheduled.yml'
               - 'core/tests/switch_core/properties/**'
               - 'console/tooling-e2e/src/explore/spec/**'
-              # What the models in properties/specs follow, so a change to it
-              # runs them (and `properties/specs/README.md` maps each to its
-              # state).
-              - 'core/switch_core/bridges/agent/protocol/event_buffer.py'
-              - 'core/switch_core/bridges/agent/protocol/stream.py'
-              - 'core/switch_core/delivery/router.py'
-              - 'core/switch_core/db/stores/message_store.py'
+              - 'console/tooling-e2e/src/fast/**'
+              - 'console/packages/*/src/**/*.test.ts'
+              # Server code carries Antithesis assertions (checked by the gate)
+              # and backs the Quint models in properties/specs.
+              - 'core/switch_core/**'
             # The published Helm charts (switch, and the hosted controller's)
             # and what the release does to them before publishing (pins the
             # image digests into values.yaml).
@@ -180,7 +212,20 @@ jobs:
               - 'scripts/pin_chart_images.py'
               - 'scripts/release_charts.sh'
               - 'scripts/check_chart_decision.py'
+              - 'scripts/check_chart_sign_in.py'
               - '.github/workflows/switch-release.yml'
+            # What the deployment files promise about hardening (the gateway's
+            # security headers, images pinned by digest, and the rest
+            # check_deploy_hardening.py names), CI's own docker run images
+            # included.
+            deploy_hardening:
+              - *shared
+              - 'deploy/remote/helm/**'
+              - 'deploy/shared_resources/**'
+              - 'deploy/local/**'
+              - '.env.example'
+              - '.github/workflows/**'
+              - 'scripts/check_deploy_hardening.py'
             # Spans every tree, so it gets its own filter rather than riding
             # any one of them. Includes the files whose versions the registry is
             # checked against, so a release bump cannot land without the check.
@@ -232,6 +277,41 @@ jobs:
       - name: E2E surface snapshot is current
         run: uv run --project core python scripts/e2e_surface.py --check
 
+  # Known advisories in every package core/uv.lock pins, runtime and dev. A
+  # job of its own, so that an advisory published against a dependency, which
+  # can turn a PR red without any change in it, says so in the check's name
+  # rather than looking like a failure in the PR's code. An advisory that
+  # cannot be fixed yet goes in core/pip-audit-ignore.txt, with its reason.
+  backend-audit:
+    name: Backend (core) dependency audit
+    needs: changes
+    if: ${{ needs.changes.outputs.backend == 'true' || github.event_name == 'push' || github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
+        with:
+          python-version: '3.12'
+
+      # From the lock, with its hashes, so what is audited is exactly what
+      # `uv sync` installs, and pip-audit resolves nothing of its own.
+      - name: pip-audit
+        run: |
+          uv export --project core --frozen --all-groups --no-emit-project \
+            --format requirements-txt > "$RUNNER_TEMP/core-requirements.txt"
+          ignored=()
+          for id in $(awk '!/^[[:space:]]*(#|$)/ {print $1}' core/pip-audit-ignore.txt); do
+            ignored+=(--ignore-vuln "$id")
+          done
+          uvx pip-audit@2.10.1 \
+            --requirement "$RUNNER_TEMP/core-requirements.txt" \
+            --disable-pip \
+            --progress-spinner off \
+            "${ignored[@]}"
+
   # The tests, apart from the checks above so they can be split across
   # runners. Store tests boot real Postgres via testcontainers; ubuntu-latest
   # ships Docker so the containers come up without extra setup. The slow
@@ -266,7 +346,8 @@ jobs:
       # (`least_duration` with no durations file to read). The slow tests sit
       # together, so equal contiguous slices would leave one runner with most
       # of the time; dealt out, the three come within a few percent of each
-      # other. Within a runner, one pytest-xdist worker per CPU. The Postgres
+      # other. Within a runner, one pytest-xdist worker per CPU, and an idle
+      # worker takes tests queued behind a slow one (`worksteal`). The Postgres
       # fixture is session-scoped, and a session is per worker, so each worker
       # boots and owns a container of its own: no test shares a database with
       # another running at the same time.
@@ -276,7 +357,7 @@ jobs:
       - name: pytest
         run: >-
           uv run --project core pytest -c core/pyproject.toml core/tests/
-          -n auto
+          -n auto --dist worksteal
           --splits 3 --group ${{ matrix.group }}
           --splitting-algorithm least_duration
           --timeout 300
@@ -304,10 +385,10 @@ jobs:
         working-directory: decision
         run: uv run pytest -q
 
-  observability:
-    name: Morning report
+  hosted-controller:
+    name: Hosted controller (deploy/hosted)
     needs: changes
-    if: ${{ needs.changes.outputs.observability == 'true' || github.event_name == 'push' || github.event_name == 'workflow_dispatch' }}
+    if: ${{ needs.changes.outputs.hosted_controller == 'true' || github.event_name == 'push' || github.event_name == 'workflow_dispatch' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -320,10 +401,12 @@ jobs:
           python-version: '3.12'
           enable-cache: true
 
-      # The script's own dependencies, read from its header, plus pytest.
+      - name: Sync dependencies
+        run: uv sync --frozen --project deploy/hosted/controller --extra test
+
       - name: pytest
-        working-directory: deploy/observability
-        run: uv run --no-project --with-requirements daily_report.py --with pytest pytest -q
+        working-directory: deploy/hosted/controller
+        run: uv run --frozen pytest -q
 
   console:
     name: Switch Console
@@ -437,13 +520,20 @@ jobs:
       - name: Test shared
         run: pnpm --filter @switch-console/shared run test
 
+      # maxWorkers: capped here, not in the packages' own vitest config, so
+      # Linux and macOS (the `console` job, and anyone running `pnpm test`
+      # locally) keep full parallelism. These suites start real child
+      # processes and temp directories per test; windows-latest's runner
+      # cannot take as many of those at once as its CPU count suggests, and
+      # overcommitting them is what turned into a pile of unrelated tests
+      # timing out together rather than any one of them being slow on its own.
       - name: Test agent-providers
         if: ${{ !cancelled() }}
-        run: pnpm --filter @switch-console/agent-providers run test
+        run: pnpm --filter @switch-console/agent-providers run test --maxWorkers=50%
 
       - name: Test agent-controller
         if: ${{ !cancelled() }}
-        run: pnpm --filter @switch-console/agent-controller run test
+        run: pnpm --filter @switch-console/agent-controller run test --maxWorkers=50%
 
       - name: Test Console's embedded controller and Windows launching
         if: ${{ !cancelled() }}
@@ -546,6 +636,21 @@ jobs:
       - name: Set up Helm
         uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
 
+      - name: With v2 off, the chart renders exactly as on the base branch
+        # Hosted agents v2's chart values promise no change at all to a
+        # deployment that sets none of them. Byte-for-byte against the base
+        # commit's chart, from the same values files. Only on the pull request
+        # that adds those values: a later chart change meant to alter the
+        # default render would rightly fail it. It guards this PR's promise only
+        # and is removed once the PR merges. It runs before the pin step below,
+        # which rewrites values.yaml in the working tree.
+        if: ${{ github.event_name == 'pull_request' && github.head_ref == 'hosted-v2-cloud-setup' }}
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git fetch --no-tags --depth=1 origin "$BASE_SHA"
+          python3 scripts/check_chart_default_render.py "$BASE_SHA"
+
       - name: Every first-party image is pinned by digest once pinned
         # The release's own build step, with placeholder digests: pin, package,
         # lint, and verify each of the chart's check renders (for the switch
@@ -558,6 +663,34 @@ jobs:
         # Off renders nothing; on runs it, points switch-core at it and admits
         # only switch-core; an endpoint elsewhere is wired without it.
         run: python3 scripts/check_chart_decision.py
+
+      - name: Sign-in settings render as configured
+        # WorkOS mode signs in through AuthKit with the password form off by
+        # default; each combination switch-core refuses fails the render.
+        run: python3 scripts/check_chart_sign_in.py
+
+      - name: Hosted agents render only with what they need
+        # Off sets no hosted setting; the example values give switch-core the
+        # keyed-id key and the pool; the pool needs the controller config.
+        run: python3 scripts/check_chart_hosted.py
+
+  deploy-hardening:
+    name: Deployment hardening
+    # The security settings the chart, the compose files, the images and the
+    # gateway's nginx carry, which a render or a config dump shows no sign of
+    # missing: scripts/check_deploy_hardening.py names each one.
+    needs: changes
+    if: ${{ needs.changes.outputs.deploy_hardening == 'true' || github.event_name == 'push' || github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+
+      - name: Set up Helm
+        uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
+
+      - name: Check the deployment files' hardening
+        run: python3 scripts/check_deploy_hardening.py
 
   gateway:
     name: Gateway UI
@@ -598,6 +731,18 @@ jobs:
     uses: ./.github/workflows/e2e.yml
     with:
       lane: fast
+      agent_type: claude-code
+
+  # The gateway as each role: the role matrix
+  # (gateway/src/routes/roleMatrix.ts) checked against what a real account in
+  # each role is shown. Not a required check yet.
+  e2e-browser:
+    name: E2E browser lane
+    needs: changes
+    if: ${{ needs.changes.outputs.e2e_browser == 'true' || github.event_name == 'push' || github.event_name == 'workflow_dispatch' }}
+    uses: ./.github/workflows/e2e.yml
+    with:
+      lane: browser
       agent_type: claude-code
 
   migration-heads-on-merge:
@@ -654,7 +799,7 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           docker run --rm -v "$PWD:/repo" -w /repo \
-            zricethezav/gitleaks:v8.30.1 detect \
+            zricethezav/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f detect \
             --source=/repo \
             --redact \
             --log-opts="${BASE_SHA}..${HEAD_SHA}" \

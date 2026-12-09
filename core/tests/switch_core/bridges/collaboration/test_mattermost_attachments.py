@@ -1,30 +1,51 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Iterator
+from typing import Any
 
+import pytest
+
+from switch_core.bridges.collaboration.inbound_files import (
+    FileTooLarge,
+    read_capped_sync,
+)
+from switch_core.bridges.collaboration.mattermost import http_client
 from switch_core.bridges.collaboration.mattermost.adapter import (
     MattermostAdapter,
     MattermostConnectionConfig,
+    _pending_files,
 )
+from switch_core.bridges.collaboration.mattermost.http_client import NoRedirectClient
+from switch_core.bridges.collaboration.models import PendingFile
+
+from .agent_senders import every_sender_an_agent
 
 
 class _FakeFiles:
-    """Stand-in for driver.files: canned metadata + bytes per file id."""
+    """Stand-in for driver.files: canned metadata per file id."""
 
-    def __init__(self, meta: dict[str, dict[str, object]], data: dict[str, bytes]):
+    def __init__(self, meta: dict[str, dict[str, object]]):
         self._meta = meta
-        self._data = data
-        self.get_file_calls: list[str] = []
 
     def get_file_metadata(self, file_id: str) -> dict[str, object]:
         return self._meta[file_id]
 
-    def get_file(self, file_id: str):  # noqa: ANN201 - mimics requests.Response
-        self.get_file_calls.append(file_id)
-        return type("_Resp", (), {"content": self._data[file_id]})()
+
+class _FakeClient:
+    """Stand-in for the driver's client: canned bytes per file id, read as
+    `NoRedirectClient.get_file_capped` reads them."""
+
+    def __init__(self, data: dict[str, bytes]):
+        self._data = data
+        self.downloads: list[str] = []
+
+    def get_file_capped(self, file_id: str, limit: int) -> bytes:
+        self.downloads.append(file_id)
+        return read_capped_sync(iter([self._data[file_id]]), limit)
 
 
-def _adapter_with_files(files: _FakeFiles) -> MattermostAdapter:
+def _adapter(files: _FakeFiles, client: _FakeClient) -> MattermostAdapter:
     adapter = MattermostAdapter(
         config=MattermostConnectionConfig(
             url="http://mm",
@@ -33,111 +54,126 @@ def _adapter_with_files(files: _FakeFiles) -> MattermostAdapter:
             team_name="team",
         )
     )
-    adapter._admin_driver = type("_Driver", (), {"files": files})()  # type: ignore[assignment]
+    every_sender_an_agent(adapter)
+    adapter._admin_driver = type("_Driver", (), {"files": files, "client": client})()  # type: ignore[assignment]
     return adapter
 
 
-def _fetch(adapter: MattermostAdapter, file_ids: list[str]):
-    loop = asyncio.new_event_loop()
-    try:
-        return loop.run_until_complete(adapter._fetch_attachments(file_ids, loop))
-    finally:
-        loop.close()
-
-
-def test_downloads_image_attachment() -> None:
-    files = _FakeFiles(
-        meta={"f1": {"mime_type": "image/png", "name": "cat.png", "size": 3}},
-        data={"f1": b"abc"},
+def _download(adapter: MattermostAdapter, file_id: str) -> Any:
+    return asyncio.run(
+        adapter.download_inbound_file(
+            PendingFile(
+                filename=file_id,
+                mimetype="application/octet-stream",
+                size=None,
+                source=file_id,
+            )
+        )
     )
-    adapter = _adapter_with_files(files)
-
-    attachments, failures = _fetch(adapter, ["f1"])
-
-    assert failures == []
-    assert len(attachments) == 1
-    assert attachments[0].filename == "cat.png"
-    assert attachments[0].mimetype == "image/png"
-    assert attachments[0].data == b"abc"
-    assert files.get_file_calls == ["f1"]
 
 
-def test_downloads_non_image_attachment() -> None:
-    files = _FakeFiles(
-        meta={"f1": {"mime_type": "text/markdown", "name": "notes.md", "size": 7}},
-        data={"f1": b"# notes"},
+def test_a_file_is_named_and_typed_from_its_metadata() -> None:
+    client = _FakeClient({"f1": b"# notes"})
+    adapter = _adapter(
+        _FakeFiles(
+            {"f1": {"mime_type": "text/markdown", "name": "notes.md", "size": 7}}
+        ),
+        client,
     )
-    adapter = _adapter_with_files(files)
 
-    attachments, failures = _fetch(adapter, ["f1"])
+    attachment = _download(adapter, "f1")
 
-    # Every file type is relayed now — not just images.
-    assert failures == []
-    assert len(attachments) == 1
-    assert attachments[0].filename == "notes.md"
-    assert attachments[0].mimetype == "text/markdown"
-    assert attachments[0].data == b"# notes"
-    assert files.get_file_calls == ["f1"]
+    assert attachment.filename == "notes.md"
+    assert attachment.mimetype == "text/markdown"
+    assert attachment.data == b"# notes"
+    assert client.downloads == ["f1"]
 
 
-def test_failed_download_reported_as_failure() -> None:
-    class _ExplodingFiles(_FakeFiles):
-        def get_file_metadata(self, file_id: str) -> dict[str, object]:
-            if file_id == "bad":
-                raise RuntimeError("boom")
-            return super().get_file_metadata(file_id)
-
-    files = _ExplodingFiles(
-        meta={"good": {"mime_type": "image/jpeg", "name": "ok.jpg", "size": 2}},
-        data={"good": b"hi"},
+def test_a_file_reported_oversize_is_not_downloaded() -> None:
+    client = _FakeClient({"f1": b"x" * 100})
+    adapter = _adapter(
+        _FakeFiles(
+            {"f1": {"mime_type": "application/zip", "name": "huge.zip", "size": 100}}
+        ),
+        client,
     )
-    adapter = _adapter_with_files(files)
-
-    attachments, failures = _fetch(adapter, ["bad", "good"])
-
-    # The good file still comes through; the bad one is disclosed, not dropped.
-    assert [a.filename for a in attachments] == ["ok.jpg"]
-    assert [f.filename for f in failures] == ["bad"]
-    assert failures[0].reason
-
-
-def test_oversize_attachment_reported_as_failure() -> None:
-    files = _FakeFiles(
-        meta={"f1": {"mime_type": "application/zip", "name": "huge.zip", "size": 100}},
-        data={"f1": b"x" * 100},
-    )
-    adapter = _adapter_with_files(files)
     adapter.set_max_attachment_bytes(10)
 
-    attachments, failures = _fetch(adapter, ["f1"])
-
-    assert attachments == []
-    assert files.get_file_calls == []
-    assert [f.filename for f in failures] == ["huge.zip"]
-    assert failures[0].reason
+    with pytest.raises(FileTooLarge, match="100 bytes exceeds the 10 byte limit"):
+        _download(adapter, "f1")
+    assert client.downloads == []
 
 
-def test_multiple_files_all_returned() -> None:
-    files = _FakeFiles(
-        meta={
-            "f1": {"mime_type": "image/png", "name": "cat.png", "size": 3},
-            "f2": {"mime_type": "text/markdown", "name": "notes.md", "size": 7},
-            "f3": {"mime_type": "application/pdf", "name": "doc.pdf", "size": 4},
-        },
-        data={"f1": b"abc", "f2": b"# notes", "f3": b"%PDF"},
+def test_a_file_that_runs_past_the_limit_is_refused() -> None:
+    client = _FakeClient({"f1": b"x" * 100})
+    adapter = _adapter(
+        _FakeFiles({"f1": {"mime_type": "application/zip", "name": "huge.zip"}}),
+        client,
     )
-    adapter = _adapter_with_files(files)
+    adapter.set_max_attachment_bytes(10)
 
-    attachments, failures = _fetch(adapter, ["f1", "f2", "f3"])
-
-    assert failures == []
-    assert [a.filename for a in attachments] == ["cat.png", "notes.md", "doc.pdf"]
-    assert [a.data for a in attachments] == [b"abc", b"# notes", b"%PDF"]
+    with pytest.raises(FileTooLarge):
+        _download(adapter, "f1")
 
 
-def test_no_file_ids_returns_empty() -> None:
-    adapter = _adapter_with_files(_FakeFiles(meta={}, data={}))
-    assert _fetch(adapter, []) == ([], [])
+class _Streamed:
+    """A `requests` response that hands out `chunks` and counts them."""
+
+    def __init__(self, chunks: list[bytes]) -> None:
+        self._chunks = chunks
+        self.read = 0
+        self.is_redirect = False
+        self.headers: dict[str, str] = {}
+
+    def __enter__(self) -> _Streamed:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        return None
+
+    def raise_for_status(self) -> None:
+        return None
+
+    def iter_content(self, chunk_size: int) -> Iterator[bytes]:
+        for chunk in self._chunks:
+            self.read += 1
+            yield chunk
+
+
+def test_the_client_reads_a_file_in_chunks_and_stops_at_the_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    response = _Streamed([b"x" * 10] * 100)
+    asked: list[dict[str, Any]] = []
+
+    def get(url: str, **kwargs: Any) -> _Streamed:
+        asked.append({"url": url, **kwargs})
+        return response
+
+    monkeypatch.setattr(http_client.requests, "get", get)
+    client = NoRedirectClient(
+        {
+            "url": "mm.example",
+            "scheme": "https",
+            "port": 443,
+            "basepath": "/api/v4",
+            "verify": True,
+            "timeout": 10,
+            "request_timeout": 10,
+            "token": "",
+            "auth": None,
+            "debug": False,
+        }
+    )
+
+    with pytest.raises(FileTooLarge):
+        client.get_file_capped("f1", 25)
+
+    assert response.read == 3
+    [request] = asked
+    assert request["url"].endswith("/files/f1")
+    assert request["stream"] is True
+    assert request["allow_redirects"] is False
 
 
 # ── Outbound attachments ─────────────────────────────────────────────────────
@@ -175,6 +211,7 @@ def _egress_adapter(
             team_name="team",
         )
     )
+    every_sender_an_agent(adapter)
     files = _FakeUploadFiles(fail=upload_fail)
     posts = _FakePosts()
     driver = type("_Driver", (), {"files": files, "posts": posts})()
@@ -220,7 +257,7 @@ def test_send_attachment_uploads_and_posts_as_agent_bot() -> None:
     assert posts.posts == [
         {
             "channel_id": "chan-1",
-            "message": "the plot",
+            "message": "**agent-a (AI agent):** the plot",
             "file_ids": ["fid-1"],
             "root_id": "root-post",
         }
@@ -240,7 +277,7 @@ def test_send_attachment_without_caption_or_thread() -> None:
     )
 
     assert ref == "post-1"
-    assert posts.posts[0]["message"] == ""
+    assert posts.posts[0]["message"] == "**agent-a (AI agent)**"
     assert "root_id" not in posts.posts[0]
 
 
@@ -265,3 +302,30 @@ def test_send_attachment_upload_failure_falls_back_to_disclosed_text() -> None:
     assert "couldn't be relayed" in message
     assert "cat.png" in message
     assert "file_ids" not in posts.posts[0]
+
+
+def test_a_posts_files_are_named_as_its_metadata_names_them() -> None:
+    post = {
+        "file_ids": ["fid-1", "fid-2"],
+        "metadata": {
+            "files": [
+                {
+                    "id": "fid-1",
+                    "name": "report.pdf",
+                    "mime_type": "application/pdf",
+                    "size": 2048,
+                }
+            ]
+        },
+    }
+
+    described, undescribed = _pending_files(post)
+
+    assert described == PendingFile(
+        filename="report.pdf", mimetype="application/pdf", size=2048, source="fid-1"
+    )
+    # A file the metadata leaves out is named by its id, and typed and sized
+    # by its own metadata when it is downloaded.
+    assert undescribed == PendingFile(
+        filename="fid-2", mimetype="application/octet-stream", size=None, source="fid-2"
+    )

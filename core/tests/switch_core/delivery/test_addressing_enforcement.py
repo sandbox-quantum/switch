@@ -13,6 +13,9 @@ from switch_core.delivery.addressing import (
     ADDRESSING_DENIED_MESSAGE as _ADDRESSING_DENIED_MESSAGE,
 )
 from switch_core.delivery.addressing import (
+    ADDRESSING_OWNER_ONLY_MESSAGE as _ADDRESSING_OWNER_ONLY_MESSAGE,
+)
+from switch_core.delivery.addressing import (
     ADDRESSING_UNCLAIMED_MESSAGE as _ADDRESSING_UNCLAIMED_MESSAGE,
 )
 from switch_core.delivery.addressing import (
@@ -34,7 +37,7 @@ async def _session_factory():  # type: ignore[no-untyped-def]
 
 
 def _meta(room_id: str = "room-1") -> SimpleNamespace:
-    return SimpleNamespace(room_id=room_id)
+    return SimpleNamespace(room_id=room_id, bridge_id=None)
 
 
 def _event(sender: str = "@u:switch.local", auto_reply: bool = False) -> InboundMessage:
@@ -85,8 +88,12 @@ class TestResolveSenderPrincipal:
             agent=SimpleNamespace(id="agent-7", owner_id="user-1"),
             external_user=None,
         )
+
+        async def _owner(_model, _id):  # type: ignore[no-untyped-def]
+            return SimpleNamespace(metadata_={})
+
         result = await AddressingResolver.resolve_sender(
-            client, object(), "@a:switch.local"
+            client, SimpleNamespace(get=_owner), "@a:switch.local"
         )
         assert result == ("agent", "agent-7", [], "user-1", None)
 
@@ -200,10 +207,14 @@ def _allowed_client(
     owner_id: str | None = None,
     on_behalf_of: str | None = None,
     claimed_external_ids: tuple[str, ...] = (),
+    claimed_on_bridges: tuple[str, ...] = (),
 ) -> SimpleNamespace:
     """Fake resolver for `permitted`: the agent carries `policy` and is owned
     by `owner_id`, the sender resolves to `principal` (kind, id, claimants)
-    owned by `sender_owner_id`, and the room has `group_id`."""
+    owned by `sender_owner_id`, and the room has `group_id`. Every chat account
+    is on bridge `bridge-1`, and the owner has claimed the accounts in
+    `claimed_external_ids`, each on its bridge in `claimed_on_bridges` (or
+    `bridge-1`)."""
 
     agent = SimpleNamespace(name="fixer", addressing_policy=policy, owner_id=owner_id)
 
@@ -219,17 +230,27 @@ def _allowed_client(
         return SimpleNamespace(group_id=group_id)
 
     async def _claimed(_session, _user_id):  # type: ignore[no-untyped-def]
-        return [SimpleNamespace(id=ext_id) for ext_id in claimed_external_ids]
+        bridges = claimed_on_bridges or ("bridge-1",) * len(claimed_external_ids)
+        return [
+            SimpleNamespace(id=ext_id, bridge_id=bridge_id)
+            for ext_id, bridge_id in zip(claimed_external_ids, bridges, strict=True)
+        ]
+
+    async def _get_external(_session, external_user_id):  # type: ignore[no-untyped-def]
+        return SimpleNamespace(id=external_user_id, bridge_id="bridge-1")
 
     resolver = SimpleNamespace(
         agent=agent,
         resolve_sender=_resolve,
         _room_store=SimpleNamespace(get=_get_room),
-        _external_user_store=SimpleNamespace(get_by_user=_claimed),
+        _external_user_store=SimpleNamespace(get_by_user=_claimed, get=_get_external),
     )
     # The real reads `permitted` makes through the stores above.
     resolver.group_of = AddressingResolver.group_of.__get__(resolver)
     resolver.claimed_accounts = AddressingResolver.claimed_accounts.__get__(resolver)
+    resolver.owner_linked_beside = AddressingResolver.owner_linked_beside.__get__(
+        resolver
+    )
     return resolver
 
 
@@ -420,6 +441,39 @@ class TestOwnerAddressing:
         decision = await _decide(client)
         assert decision.allowed is False
         assert decision.refusal == _ADDRESSING_UNCLAIMED_MESSAGE
+        # Written for both people who read it (GitHub #1185): the owner, who
+        # links, and a colleague, who asks the owner.
+        assert "link this account" in decision.refusal
+        assert "ask my owner to let you in" in decision.refusal
+
+    async def test_unclaimed_sender_beside_a_linked_owner_is_not_told_to_link(
+        self,
+    ) -> None:
+        # The owner already has an account linked on this platform, so the
+        # unlinked sender is someone else, and linking cannot help them.
+        client = _allowed_client(
+            policy=self._POLICY,
+            principal=("user", "ext-3", []),
+            owner_id="user-1",
+            claimed_external_ids=("ext-owner",),
+        )
+        decision = await _decide(client)
+        assert decision.allowed is False
+        assert decision.refusal == _ADDRESSING_OWNER_ONLY_MESSAGE
+        assert "link" not in decision.refusal
+
+    async def test_owner_linked_elsewhere_still_hears_how_to_link(self) -> None:
+        # A link on another platform says nothing about this account: it may
+        # be the owner's own, not yet linked.
+        client = _allowed_client(
+            policy=self._POLICY,
+            principal=("user", "ext-3", []),
+            owner_id="user-1",
+            claimed_external_ids=("ext-owner",),
+            claimed_on_bridges=("bridge-2",),
+        )
+        decision = await _decide(client)
+        assert decision.refusal == _ADDRESSING_UNCLAIMED_MESSAGE
 
     async def test_unclaimed_sender_without_owner_rule_gets_generic_wording(
         self,
@@ -544,9 +598,14 @@ def _gate_client(  # type: ignore[no-untyped-def]
     allowed: bool,
     refusal: str = _ADDRESSING_DENIED_MESSAGE,
     budgets: list[BudgetStanding] | None = None,
+    owner: str | None = None,
 ):
-    """Fake client for _gate_addressed and the auto-reply it hands back."""
+    """Fake client for _gate_addressed and the auto-reply it hands back.
+    `owner` is how the agent's owner can be named in the room, if at all."""
     sent: list[dict] = []
+
+    async def _owner_to_ask(_session, _agent, _bridge_id):  # type: ignore[no-untyped-def]
+        return owner
 
     async def _addressing_allowed(
         _session, _agent, _sender_user_id, _room_id, _content=None
@@ -559,8 +618,13 @@ def _gate_client(  # type: ignore[no-untyped-def]
     def _sender_handle(_event):  # type: ignore[no-untyped-def]
         return "human"
 
+    async def _hosted_block(_session, _agent):  # type: ignore[no-untyped-def]
+        return None  # not a paused or turned-off hosted agent
+
     client = SimpleNamespace(
         agent=SimpleNamespace(id="agent-1", name="fixer"),
+        _hosted_block=_hosted_block,
+        _owner_to_ask=_owner_to_ask,
         tenant_id="tenant-1",
         _budget_guard=BudgetGuard(_FakeBudgetStore(budgets or [])),  # type: ignore[arg-type]
         _addressing_allowed=_addressing_allowed,
@@ -610,6 +674,34 @@ class TestGateAddressed:
         # Guarded so a denied auto-reply can't re-trigger another one.
         assert reply["extra_content"] == {AUTO_REPLY_FLAG: True}
         assert reply["thread_root_id"] == "$root"
+
+    async def test_an_owner_who_can_be_named_is_asked_in_the_same_reply(self) -> None:
+        client = _gate_client(allowed=False, owner="ada")
+        await _gate(client, _event())
+        assert client.sent[0]["body"] == (
+            "You can't talk to me in this room: my owner, @ada, has "
+            "limited who can talk to me here. @ada, do you want to let @human "
+            "talk to me in this room? Reply yes here and I'll ask you to "
+            "approve it."
+        )
+
+    async def test_an_owner_only_agent_asks_its_owner_too(self) -> None:
+        client = _gate_client(
+            allowed=False, refusal=_ADDRESSING_OWNER_ONLY_MESSAGE, owner="ada"
+        )
+        await _gate(client, _event())
+        body = client.sent[0]["body"]
+        assert body.startswith("I only talk to my owner, @ada. @ada, do you")
+        assert "let @human talk to me in this room" in body
+
+    async def test_a_sender_who_may_be_the_owner_is_not_asked_about(self) -> None:
+        """An unlinked account may be the owner's own: linking it settles
+        that, and asking the owner to let themselves in would not."""
+        client = _gate_client(
+            allowed=False, refusal=_ADDRESSING_UNCLAIMED_MESSAGE, owner="ada"
+        )
+        await _gate(client, _event())
+        assert _ADDRESSING_UNCLAIMED_MESSAGE in client.sent[0]["body"]
 
     async def test_denied_auto_reply_does_not_ping_pong(self) -> None:
         # If the tagging message was itself an auto-reply, do not reply again.

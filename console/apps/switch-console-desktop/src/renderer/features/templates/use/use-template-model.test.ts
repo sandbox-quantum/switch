@@ -6,6 +6,7 @@ import {
   unsaidMessage,
   paramLabel,
   holds,
+  PARAM_PATTERN_VALUE_MAX_LENGTH,
   resolveChain,
   roomOnlyParams,
   serverInputs,
@@ -34,13 +35,23 @@ function param(overrides: Partial<ParamSpec>): ParamSpec {
 describe('bridgeCandidates', () => {
   it('puts the default app first, then the rest by name, and leaves out stopped ones', () => {
     expect(
-      bridgeCandidates([
-        { displayName: 'Teams', status: 'active', isDefault: false },
-        { displayName: 'Slack', status: 'active', isDefault: true },
-        { displayName: 'Discord', status: 'stopped', isDefault: false },
-        { displayName: 'Mattermost', status: 'active', isDefault: false },
-      ])
+      bridgeCandidates(
+        [
+          { displayName: 'Teams', status: 'active', isDefault: false },
+          { displayName: 'Slack', status: 'active', isDefault: true },
+          { displayName: 'Discord', status: 'stopped', isDefault: false },
+          { displayName: 'Mattermost', status: 'active', isDefault: false },
+        ],
+        false
+      )
     ).toEqual(['Slack', 'Mattermost', 'Teams']);
+  });
+
+  it('adds Switch Console last when the server offers it', () => {
+    const slack = { displayName: 'Slack', status: 'active', isDefault: true };
+    expect(bridgeCandidates([slack], true)).toEqual(['Slack', 'Switch Console']);
+    expect(bridgeCandidates([], true)).toEqual(['Switch Console']);
+    expect(bridgeCandidates([slack], false)).toEqual(['Slack']);
   });
 });
 
@@ -50,6 +61,15 @@ describe('resolveChain', () => {
     expect(resolveChain(p, ['Slack', 'Mattermost'])).toBe('Mattermost');
     expect(resolveChain(p, ['Slack'])).toBe('Slack');
     expect(resolveChain(p, [])).toBeNull();
+  });
+
+  it('never resolves $first to Switch Console, only a chain that names it', () => {
+    const first = param({ type: 'bridge', default: ['$first'] });
+    expect(resolveChain(first, ['Slack', 'Switch Console'])).toBe('Slack');
+    expect(resolveChain(first, ['Switch Console'])).toBeNull();
+    const named = param({ type: 'bridge', default: ['Switch Console', '$first'] });
+    expect(resolveChain(named, ['Slack', 'Switch Console'])).toBe('Switch Console');
+    expect(resolveChain(named, ['Slack'])).toBe('Slack');
   });
 
   it('resolves $new only for a room param when the template describes a room', () => {
@@ -70,6 +90,20 @@ describe('valueProblem', () => {
     expect(valueProblem(p, 'alpha')).toBeNull();
     expect(valueProblem(p, 'Alpha1')).toMatch(/Must match/);
     expect(valueProblem(p, '')).toBeNull();
+  });
+
+  it('refuses a value too long to check against its pattern, as core does at use', () => {
+    const p = param({ pattern: '(a+)+' });
+    expect(valueProblem(p, 'a'.repeat(PARAM_PATTERN_VALUE_MAX_LENGTH))).toBeNull();
+    expect(valueProblem(p, 'a'.repeat(PARAM_PATTERN_VALUE_MAX_LENGTH + 1))).toMatch(
+      /at most 10000 characters/
+    );
+  });
+
+  it('still checks a long pattern, which core holds only when a template is saved', () => {
+    const p = param({ pattern: 'a'.repeat(501) });
+    expect(valueProblem(p, 'a'.repeat(501))).toBeNull();
+    expect(valueProblem(p, 'a')).toMatch(/Must match/);
   });
 
   it('checks a number against its bounds', () => {

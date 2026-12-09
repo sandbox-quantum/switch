@@ -2,10 +2,10 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Collection
-from datetime import timedelta
-from typing import NamedTuple
+from datetime import UTC, datetime, timedelta
+from typing import Any, NamedTuple
 
-from sqlalchemy import case, func, select, update
+from sqlalchemy import case, func, literal, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -34,6 +34,8 @@ logger = logging.getLogger(__name__)
 _MAX_ATTEMPTS = 2
 
 _LAST_TENANT_KEY = "last_tenant_id"
+
+_ORGANIZATIONS_LEFT_KEY = "organizations_left"
 
 # Postgres's default name for `users.email`'s unique constraint, from the
 # migration that created the table.
@@ -72,6 +74,14 @@ class OidcIdentityConflictError(Exception):
     """
 
 
+class UnconfirmedAccountLinkError(OidcIdentityConflictError):
+    """A verified sign-in's address belongs to an account that already has a
+    sign-in credential (a password or linked identity) and has never confirmed
+    that address, so the sign-in is not linked to it: whoever made that account
+    need not own the address. The person confirms it by signing in to that
+    account, or an operator does (`switch-accounts verify-email`)."""
+
+
 class OidcIdentityRaceError(Exception):
     """Two logins raced to provision or link the same identity or email twice
     in a row.
@@ -91,18 +101,32 @@ class SignupRefusedError(Exception):
 
 class UserStore:
     async def create(self, session: AsyncSession, user: User) -> None:
-        """Create the user, and the membership that lets them ever sign in.
+        """Create the user, and a membership in the tenant bound to the
+        caller's context: self sign-up, JIT OIDC provisioning into the default
+        workspace, the agent-registration service account and startup admin
+        seeding, each of which places the account somewhere on purpose.
 
-        Tenant resolution (`gateway/auth.py`) raises rather than guessing when
-        a user has no membership, so every path that creates a user — this
-        one, reached by the admin "create user" endpoint, JIT OIDC
-        provisioning, and startup admin seeding — must leave exactly one
-        `tenant_members` row behind, or that user's first login cannot be
-        placed in a tenant at all.
+        An account the platform operator adds is placed nowhere
+        (`create_without_membership`).
         """
         session.add(user)
         await session.flush()
         await self.ensure_membership(session, user)
+
+    async def create_without_membership(
+        self, session: AsyncSession, user: User
+    ) -> None:
+        """Create the user in no workspace and no organization, as the
+        platform operator adding an account from Platform › Users does.
+
+        The account signs in to onboarding (`describe_session_state`'s
+        `needs_workspace`) until an invitation, a domain join or an
+        organization admin puts it in a workspace. Its global role is the
+        server's, not any organization's, so an operator made this way holds
+        no workspace or organization role either.
+        """
+        session.add(user)
+        await session.flush()
 
     async def ensure_membership(self, session: AsyncSession, user: User) -> bool:
         """Give `user` a membership if they have none; leave any they have.
@@ -124,8 +148,7 @@ class UserStore:
         an OIDC login — so a password-only account in that state had no remedy
         inside the product and needed direct SQL.
 
-        Joins the tenant bound to the caller's context, so an admin creating a
-        user joins them to their own tenant. There is no fallback: `tenant_id`
+        Joins the tenant bound to the caller's context. There is no fallback: `tenant_id`
         is not nullable and nothing else in this schema fills it in, so an
         unbound caller would otherwise get whichever tenant this function
         happened to name — the same silent write into a real tenant that
@@ -136,27 +159,32 @@ class UserStore:
         `gateway/oidc_routes.py`).
 
         The role mirrors the migration's own mapping for pre-existing users:
-        `admin` for the global admin role, `member` otherwise.
+        `admin` for the global admin role, `member` otherwise. That reaches an
+        operator only through startup seeding, which makes the configured
+        administrator account the default workspace's admin; an operator the
+        platform operator adds is created with no membership, and linking an
+        identity joins as a member (`_link_identity`).
         """
+        return await self._ensure_membership(
+            session, user, "admin" if user.role == "admin" else "member"
+        )
+
+    async def _ensure_membership(
+        self, session: AsyncSession, user: User, role: str
+    ) -> bool:
         existing = await session.execute(
             select(TenantMember.tenant_id).where(TenantMember.user_id == user.id)
         )
         if existing.first() is not None:
             return False
         tenant_id = require_tenant_id()
-        session.add(
-            TenantMember(
-                tenant_id=tenant_id,
-                user_id=user.id,
-                role="admin" if user.role == "admin" else "member",
-            )
-        )
+        session.add(TenantMember(tenant_id=tenant_id, user_id=user.id, role=role))
         await session.flush()
         await self._join_organization(
             session,
             tenant_id=tenant_id,
             user_id=user.id,
-            role="org_admin" if user.role == "admin" else "member",
+            role="org_admin" if role == "admin" else "member",
         )
         return True
 
@@ -266,15 +294,18 @@ class UserStore:
         return users[0] if users else None
 
     async def get_by_oidc_identity(
-        self, session: AsyncSession, *, iss: str, sub: str
+        self, session: AsyncSession, *, iss: str, sub: str, match_legacy: bool
     ) -> User | None:
         """Find the user linked to this IdP identity by its immutable (iss, sub).
 
-        A row with no stored issuer predates CHOO-2624 tracking one at all; it
-        matches on ``sub`` alone and has its issuer backfilled here, same as
-        this identity did before it had its own table.
-        ``ix_oidc_identities_sub_null_iss`` guarantees at most one such row per
-        ``sub``, so this is a well-defined lookup and not a guess between rows.
+        With `match_legacy`, a row with no stored issuer, from before issuers
+        were tracked at all, matches on ``sub`` alone and has its issuer
+        backfilled here, same as this identity did before it had its own
+        table. ``ix_oidc_identities_sub_null_iss`` guarantees at most one such
+        row per ``sub``, so this is a well-defined lookup and not a guess
+        between rows. Without it such a row is left alone: a sign-in through
+        WorkOS AuthKit must not move a row the previous sign-in made, which
+        `switch-link-workos accounts` copies instead.
         """
         result = await session.execute(
             select(User)
@@ -282,7 +313,7 @@ class UserStore:
             .where(OidcIdentity.iss == iss, OidcIdentity.sub == sub)
         )
         user = result.scalar_one_or_none()
-        if user is not None:
+        if user is not None or not match_legacy:
             return user
 
         legacy = await session.execute(
@@ -309,6 +340,12 @@ class UserStore:
         )
         return subject
 
+    async def _has_oidc_identity(self, session: AsyncSession, user_id: str) -> bool:
+        result = await session.execute(
+            select(OidcIdentity.id).where(OidcIdentity.user_id == user_id).limit(1)
+        )
+        return result.first() is not None
+
     async def get_or_create_oidc_user(
         self,
         session: AsyncSession,
@@ -321,6 +358,7 @@ class UserStore:
         join_tenant: bool,
         link_by_email: bool,
         create_allowed: bool,
+        match_legacy: bool,
     ) -> OidcUser:
         """Resolve an OIDC identity to a gateway user, provisioning on first
         login (JIT). `created` says whether this call made the account.
@@ -359,6 +397,18 @@ class UserStore:
         incoming claim — exactly as it did before this identity had its own
         table.
 
+        Nor may a verified email link into an existing account that already has
+        a password or linked identity and whose own address was never confirmed
+        (`users.email_verified_at`): whoever made that account may not own
+        the address, and linking would let them into the account its owner
+        then signs in to. The account confirms its address first.
+
+        An identity whose email is verified, and is the account's own
+        address, confirms the account's address
+        (``record_email_verified``).
+
+        ``match_legacy`` is ``get_by_oidc_identity``'s.
+
         ``create_allowed`` false refuses to provision a new account, with
         ``SignupRefusedError``, and changes nothing else: a known identity is
         still returned and a verified email still linked.
@@ -370,8 +420,12 @@ class UserStore:
         won, so the raced request resolves to that row instead of a 500.
         """
         for attempt in range(1, _MAX_ATTEMPTS + 1):
-            user = await self.get_by_oidc_identity(session, iss=iss, sub=sub)
+            user = await self.get_by_oidc_identity(
+                session, iss=iss, sub=sub, match_legacy=match_legacy
+            )
             if user is not None:
+                if email_verified:
+                    await self.record_email_verified(session, user, email)
                 return OidcUser(user, created=False)
 
             existing = await self.get_by_email(session, email)
@@ -387,6 +441,17 @@ class UserStore:
                         f"An account with email {email!r} already exists and "
                         "this identity's email is not verified."
                     )
+                if existing.email_verified_at is None and (
+                    existing.password_hash is not None
+                    or await self._has_oidc_identity(session, existing.id)
+                ):
+                    raise UnconfirmedAccountLinkError(
+                        f"An account with email {email!r} already exists, has a "
+                        "password or linked identity, and has never confirmed "
+                        "that address, so this sign-in is not linked to it. "
+                        "Sign in as that account and confirm the address first, "
+                        "or ask your administrator."
+                    )
                 try:
                     async with session.begin_nested():
                         await self._link_identity(
@@ -399,13 +464,20 @@ class UserStore:
                 except IntegrityError:
                     self._raise_if_exhausted(attempt)
                     continue
+                await self.record_email_verified(session, existing, email)
                 return OidcUser(existing, created=False)
 
             if not create_allowed:
                 raise SignupRefusedError(
                     "A new account may not be created for this sign-in"
                 )
-            user = User(name=name, email=email.lower(), role="user", password_hash=None)
+            user = User(
+                name=name,
+                email=email.lower(),
+                role="user",
+                password_hash=None,
+                email_verified_at=datetime.now(UTC) if email_verified else None,
+            )
             try:
                 async with session.begin_nested():
                     if join_tenant:
@@ -426,6 +498,25 @@ class UserStore:
             return OidcUser(user, created=True)
 
         raise AssertionError("unreachable: the loop above always returns or raises")
+
+    async def record_email_verified(
+        self, session: AsyncSession, user: User, proven: str
+    ) -> None:
+        """Record that `user` proved they receive mail at `proven`, if that
+        is the account's own address (in any case); an address that is not
+        the account's proves nothing about it, and changes nothing. Ends any
+        confirmation link still out. Lands when the caller commits."""
+        if proven.lower() != user.email.lower():
+            return
+        if (
+            user.email_verified_at is not None
+            and user.email_confirmation_sent_at is None
+        ):
+            return
+        user.email_verified_at = user.email_verified_at or datetime.now(UTC)
+        user.email_confirmation_sent_at = None
+        await session.flush()
+        logger.info("Email address of user %s is confirmed", user.id)
 
     def _raise_if_exhausted(self, attempt: int) -> None:
         # The savepoint above already rolled back just the failed write, not
@@ -469,9 +560,55 @@ class UserStore:
         # in again. The startup admin seeding repairs the deployment's own
         # admin; this repairs anyone else who signs in through an IdP. Under
         # self-service sign-up an account with none is not stranded — it is
-        # sent to onboarding — so there is nothing to repair.
+        # sent to onboarding — so there is nothing to repair. A member, even
+        # for an operator: the server's role grants no workspace's.
         if join_tenant:
-            await self.ensure_membership(session, user)
+            await self._ensure_membership(session, user, "member")
+
+    async def remember_organization_left(
+        self, session: AsyncSession, user_id: str, organization_id: str
+    ) -> None:
+        """Note that `user_id` was taken out of a workspace of
+        `organization_id`, which may have been their last there: the
+        organizations someone may be left in with no workspace, for them to
+        be offered leaving (`organizations_left`). `users` is global, so any
+        session writes it; lands when the caller commits."""
+        user = await session.get(User, user_id)
+        if user is None:
+            raise RuntimeError(f"User {user_id} has no row to note an organization on")
+        left = self.organizations_left(user)
+        if organization_id in left:
+            return
+        user.metadata_ = {
+            **(user.metadata_ or {}),
+            _ORGANIZATIONS_LEFT_KEY: sorted([*left, organization_id]),
+        }
+        await session.flush()
+
+    def organizations_left(self, user: User) -> list[str]:
+        """The organizations `remember_organization_left` noted for `user`.
+
+        Only a hint, as `last_tenant_id` is: whoever reads it checks each
+        against the person's memberships as they stand.
+        """
+        value = (user.metadata_ or {}).get(_ORGANIZATIONS_LEFT_KEY)
+        return (
+            [v for v in value if isinstance(v, str)] if isinstance(value, list) else []
+        )
+
+    async def forget_organization_left(
+        self, session: AsyncSession, user: User, organization_id: str
+    ) -> None:
+        """Drop `organization_id` from `organizations_left`, once they have
+        left it. Lands when the caller commits."""
+        left = self.organizations_left(user)
+        if organization_id not in left:
+            return
+        user.metadata_ = {
+            **(user.metadata_ or {}),
+            _ORGANIZATIONS_LEFT_KEY: [o for o in left if o != organization_id],
+        }
+        await session.flush()
 
     def last_tenant_id(self, user: User) -> str | None:
         """The workspace `user` last selected, as recorded by
@@ -492,6 +629,53 @@ class UserStore:
         next sign-in lands there rather than asking again."""
         user.metadata_ = {**(user.metadata_ or {}), _LAST_TENANT_KEY: tenant_id}
         await session.flush()
+
+    async def record_team_survey(
+        self, session: AsyncSession, user: User, answers: dict[str, Any]
+    ) -> None:
+        """Keep `user`'s answers to "Tell us about your team", replacing any
+        given before. The caller has checked them against the choices."""
+        user.team_survey = answers
+        user.team_survey_answered_at = datetime.now(UTC)
+        await session.flush()
+
+    async def record_created_directory_organization(
+        self, session: AsyncSession, user: User, workos_organization_id: str
+    ) -> None:
+        """Keep `workos_organization_id` as the directory organization `user`
+        created (`User.created_directory_organization_id`)."""
+        user.created_directory_organization_id = workos_organization_id
+        await session.flush()
+
+    async def record_license_acceptance(
+        self, session: AsyncSession, user: User, version: str
+    ) -> None:
+        """Record that `user` accepted the license whose version is `version`, now."""
+        user.license_accepted_version = version
+        user.license_accepted_at = datetime.now(UTC)
+        await session.flush()
+
+    async def record_free_beta_seen(self, session: AsyncSession, user: User) -> None:
+        """Record that `user` has seen the Free Beta dialog, now, unless they
+        had before: the first time is kept, however often it is asked."""
+        await session.execute(
+            update(User)
+            .where(User.id == user.id, User.free_beta_seen_at.is_(None))
+            .values(free_beta_seen_at=func.now())
+        )
+
+    async def lock_operators(self, session: AsyncSession) -> set[str]:
+        """The platform operators' ids, with each of their `users` rows locked
+        until the transaction ends, in id order so two callers lock them in
+        the same order. Backs "the server always keeps an operator", as
+        `lock_admins` backs a workspace's keeping an admin."""
+        result = await session.scalars(
+            select(User.id)
+            .where(User.role == "admin")
+            .order_by(User.id)
+            .with_for_update()
+        )
+        return set(result.all())
 
     async def get_all(self, session: AsyncSession) -> list[User]:
         result = await session.execute(select(User))
@@ -539,6 +723,39 @@ class UserStore:
             session, tenant_id=tenant_id, user_id=user_id, role=organization_role
         )
         return membership
+
+    async def add_organization_members(
+        self,
+        session: AsyncSession,
+        *,
+        tenant_id: str,
+        organization_id: str,
+        user_ids: Collection[str] | None,
+    ) -> list[str]:
+        """Add a `member` row in `tenant_id` for each of `user_ids` still in
+        `organization_id`, and return the IDs added. `None` means everyone.
+
+        Reads the organization rows `FOR SHARE`, so it waits for a removal in
+        progress and does not undo it."""
+        members = (
+            select(
+                literal(tenant_id, TenantMember.tenant_id.type),
+                OrganizationMember.user_id,
+                literal("member", TenantMember.role.type),
+            )
+            .where(OrganizationMember.organization_id == organization_id)
+            .order_by(OrganizationMember.user_id)
+            .with_for_update(read=True, of=OrganizationMember)
+        )
+        if user_ids is not None:
+            members = members.where(OrganizationMember.user_id.in_(user_ids))
+        added = await session.execute(
+            insert(TenantMember)
+            .from_select(["tenant_id", "user_id", "role"], members)
+            .on_conflict_do_nothing(index_elements=["tenant_id", "user_id"])
+            .returning(TenantMember.user_id)
+        )
+        return sorted(added.scalars())
 
     async def _join_organization(
         self, session: AsyncSession, *, tenant_id: str, user_id: str, role: str
@@ -664,6 +881,45 @@ class UserStore:
         )
         return [(row[0], row[1]) for row in result.all()]
 
+    async def on_roster(
+        self, session: AsyncSession, tenant_id: str, user_ids: Collection[str]
+    ) -> set[str]:
+        """Of `user_ids`, those `tenant_id`'s roster still lists, as
+        `count_people` counts it: its members, and the `org_admin`s of its
+        organization. Someone not among them has left the workspace, so
+        whatever they still own there is theirs no longer to change.
+
+        For the pages that name an owner: one read for every owner on them,
+        and a second only for owners who are not members."""
+        if not user_ids:
+            return set()
+        members = set(
+            (
+                await session.scalars(
+                    select(TenantMember.user_id).where(
+                        TenantMember.tenant_id == tenant_id,
+                        TenantMember.user_id.in_(user_ids),
+                    )
+                )
+            ).all()
+        )
+        others = set(user_ids) - members
+        if not others:
+            return members
+        tenant = await session.get(Tenant, tenant_id)
+        if tenant is None or tenant.organization_id is None:
+            return members
+        org_admins = (
+            await session.scalars(
+                select(OrganizationMember.user_id).where(
+                    OrganizationMember.organization_id == tenant.organization_id,
+                    OrganizationMember.role == ORGANIZATION_ADMIN_ROLE,
+                    OrganizationMember.user_id.in_(others),
+                )
+            )
+        ).all()
+        return members | set(org_admins)
+
     async def count_people(self, session: AsyncSession, tenant: Tenant) -> int:
         """How many people `tenant`'s roster lists: its members, and the
         `org_admin`s of its organization who are not one, each once."""
@@ -697,6 +953,26 @@ class UserStore:
             or 0
         )
 
+    async def admin_names(self, session: AsyncSession, tenant: Tenant) -> list[str]:
+        """The names of `tenant`'s admins by membership, sorted, leaving out
+        its organization's `org_admin`s, who administer it without needing
+        to be named."""
+        query = (
+            select(User.name)
+            .join(TenantMember, TenantMember.user_id == User.id)
+            .where(TenantMember.tenant_id == tenant.id, TenantMember.role == "admin")
+        )
+        if tenant.organization_id is not None:
+            query = query.where(
+                User.id.not_in(
+                    select(OrganizationMember.user_id).where(
+                        OrganizationMember.organization_id == tenant.organization_id,
+                        OrganizationMember.role == ORGANIZATION_ADMIN_ROLE,
+                    )
+                )
+            )
+        return sorted((await session.scalars(query)).all(), key=str.casefold)
+
     async def lock_admins(self, session: AsyncSession) -> int:
         """How many `admin` memberships the session's bound tenant has, with
         each of those rows locked until the transaction ends.
@@ -706,11 +982,13 @@ class UserStore:
         what makes that hold when two admins act at once: without it, each of
         two concurrent demotions counts two admins and both commit. With it,
         the second waits for the first, and its count leaves out the row the
-        first demoted or removed.
+        first demoted or removed. In user order, so two callers lock the rows
+        in the same order.
         """
         result = await session.scalars(
             select(TenantMember.user_id)
             .where(TenantMember.role == "admin")
+            .order_by(TenantMember.user_id)
             .with_for_update()
         )
         return len(result.all())

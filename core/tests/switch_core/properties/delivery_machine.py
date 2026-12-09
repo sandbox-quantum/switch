@@ -67,7 +67,10 @@ from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.agent_store import AgentStore
 from switch_core.db.stores.client_store import ClientStore
 from switch_core.db.stores.room_store import RoomStore
-from switch_core.provisioning.postgres import PostgresProvisioning
+from switch_core.provisioning.postgres import (
+    MEMBERSHIP_EVENT_TYPE,
+    PostgresProvisioning,
+)
 from switch_core.tenant_context import tenant_scope
 from switch_core.transport.invites import InviteBus
 from switch_core.transport.postgres import new_event_id
@@ -161,6 +164,8 @@ class Post(Operation):
 class Leave(Operation):
     agent: str = ""
     room: str = ""
+    # The departure the removal wrote into the room, a row for no agent.
+    seq: int = 0
 
 
 @dataclass
@@ -522,10 +527,22 @@ class Delivery(RuleBasedStateMachine):
 
     async def _leave(self, leave: Leave) -> None:
         try:
+            client = self.agents[leave.agent][1]
+            room = self.rooms[leave.room]
             await self.provisioning.kick_user(
-                self.rooms[leave.room].transport_room_id,
-                self.agents[leave.agent][1].transport_user_id,
+                room.transport_room_id, client.transport_user_id
             )
+            async with tenant_session(self.session_factory, TENANT_ZERO_ID) as session:
+                leave.seq = await session.scalar(
+                    select(Message.seq)
+                    .where(
+                        Message.room_id == room.id,
+                        Message.sender_client_id == client.id,
+                        Message.event_type == MEMBERSHIP_EVENT_TYPE,
+                    )
+                    .order_by(Message.seq.desc())
+                    .limit(1)
+                )
             leave.state = "done"
         except asyncio.CancelledError:
             raise
@@ -543,6 +560,18 @@ class Delivery(RuleBasedStateMachine):
             note("an agent is removed from a room")
             self.tick += 1
             self.left_at.setdefault((agent, leave.room), []).append(self.tick)
+            self.rows[leave.room].append(
+                Row(
+                    seq=leave.seq,
+                    addressed=frozenset(),
+                    numbers={},
+                    stable=frozenset(),
+                    tick=self.tick,
+                )
+            )
+            self.committed_seqs[leave.room] = sorted(
+                [*self.committed_seqs[leave.room], leave.seq]
+            )
             self.members[leave.room].discard(agent)
             self.owed[agent] = {
                 number: source

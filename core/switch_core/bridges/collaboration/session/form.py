@@ -20,6 +20,8 @@ would put an answer against the wrong question with nothing to report it.
 
 from __future__ import annotations
 
+import re
+import unicodedata
 from dataclasses import dataclass
 from typing import Any
 
@@ -165,6 +167,64 @@ def resolve_pressed_position(
     return resolve_pressed_option(form, option_id)
 
 
+def resolve_picked_positions(
+    form: dict[str, Any], positions: list[int]
+) -> RequestResult | Unanswerable:
+    """The answer several ticked options come to, against the record.
+
+    For a card that offered a list to tick: one question taking as many
+    options as apply. Anything else is refused, because the same payload
+    against a single-choice question would send several answers where the
+    question asked for one.
+    """
+    kind = form.get("kind")
+    if kind != "questions":
+        return Unanswerable("only a question takes several options at once")
+    questions = _entries(form, "questions")
+    if questions is None:
+        return _malformed(kind)
+    if len(questions) != 1:
+        return Unanswerable(
+            f"a list of options answers one question and that card asks "
+            f"{len(questions)}"
+        )
+    question = questions[0]
+    question_id = question.get("questionId")
+    if not isinstance(question_id, str):
+        return Unanswerable("the record for that card names no question")
+    if not question.get("multiSelect"):
+        return Unanswerable("that question takes one option, not several")
+    option_ids = list(question.get("optionIds") or [])
+    if not positions:
+        return Unanswerable("no option was picked")
+    for position in positions:
+        if not 1 <= position <= len(option_ids):
+            return Unanswerable(
+                f"that question offered {len(option_ids)} options, not {position}"
+            )
+    picked = set(positions)
+    selected = [
+        _option_id_of(option_id)
+        for index, option_id in enumerate(option_ids, start=1)
+        if index in picked
+    ]
+    for option_id in selected:
+        if isinstance(option_id, Unanswerable):
+            return option_id
+    return QuestionsResult(
+        kind="questions",
+        answers=[
+            Answer(
+                question_id=question_id,
+                selected_option_ids=[
+                    option_id for option_id in selected if isinstance(option_id, str)
+                ],
+                custom_text=None,
+            )
+        ],
+    )
+
+
 def _option_at(form: dict[str, Any], position: int) -> str | Unanswerable:
     """The option the `position`th control on the card was for.
 
@@ -222,6 +282,51 @@ def resolve_text_answer(
             return _malformed(kind)
         return _questions_answer(questions, answer)
     return _unknown(kind)
+
+
+def resolve_plain_reply(
+    request: SnapshotRequest, form: dict[str, Any], body: str
+) -> RequestResult | Unanswerable | None:
+    """A reply in a question card's thread that is one of its options, as is.
+
+    For the person who answers "Yes, create it" under a card offering "Yes,
+    create it" instead of typing the handle. Narrow on purpose, since a reply
+    in that thread is far more often conversation than an answer: only a card
+    asking one single-choice question, and only a message that is the whole
+    of one option's label, or its number, ignoring case, punctuation and emoji.
+    None means the message is not an answer and carries on as chat.
+    """
+    content = request.content
+    if not isinstance(content, QuestionsContent) or len(content.questions) != 1:
+        return None
+    question = content.questions[0]
+    if question.multi_select or not question.options:
+        return None
+    said = _plain(body)
+    if not said:
+        return None
+    position: int | None = None
+    if said.isdigit() and len(said) <= 2:
+        position = int(said) if 1 <= int(said) <= len(question.options) else None
+    else:
+        matching = [
+            index
+            for index, option in enumerate(question.options, start=1)
+            if _plain(option.label) == said
+        ]
+        position = matching[0] if len(matching) == 1 else None
+    if position is None:
+        return None
+    return resolve_pressed_position(form, position)
+
+
+def _plain(text: str) -> str:
+    """`text` folded to its letters, digits and single spaces, for comparing."""
+    kept = "".join(
+        char if unicodedata.category(char)[0] in "LN" else " "
+        for char in unicodedata.normalize("NFKC", text)
+    )
+    return re.sub(r"\s+", " ", kept).strip().casefold()
 
 
 def _approval_answer(

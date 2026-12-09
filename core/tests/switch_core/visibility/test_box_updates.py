@@ -1,0 +1,713 @@
+"""Getting boxes onto a new image: stopped while quiet or at the deadline, then woken."""
+
+from __future__ import annotations
+
+import asyncio
+import uuid
+from datetime import UTC, datetime, timedelta
+
+import pytest
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from switch_core.db.models import (
+    TENANT_ZERO_ID,
+    AgentSessionActivityItem,
+    CloudMachine,
+    User,
+)
+from switch_core.db.session_scope import tenant_session
+from switch_core.db.stores.box_update_store import update_record
+from switch_core.db.stores.hosted_pool_store import record_operator
+from switch_core.visibility.box_updates import (
+    CUT_IN,
+    STOP_NOTICE,
+    TURN_QUIET,
+    Pending,
+    PendingBox,
+    StoredPendingUpdates,
+    SweepResult,
+    TurnActivity,
+    UpdateTarget,
+    box_update_pass,
+    due,
+    may_stop,
+    quiet,
+    stop_for_update,
+    sweep_box_updates,
+    turn_activity,
+)
+from tests.switch_core.hosted_machine_helpers import (
+    link_controller,
+    place_managed_agent,
+    seed_machine,
+)
+
+T0 = datetime(2026, 12, 1, 12, tzinfo=UTC)
+TARGET_DIGEST = "sha256:" + "b" * 64
+OLD_DIGEST = "sha256:" + "a" * 64
+TARGET_IMAGE = f"registry.example/box@{TARGET_DIGEST}"
+IDLE = TurnActivity(running=False, last_at=None)
+BUSY = TurnActivity(running=True, last_at=None)
+
+
+def _target(severity: str = "low", published_at: datetime = T0) -> UpdateTarget:
+    return UpdateTarget(TARGET_IMAGE, severity, published_at)  # type: ignore[arg-type]
+
+
+# ── The rules ────────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("severity", "window"),
+    [
+        ("critical", timedelta(0)),
+        ("high", timedelta(hours=4)),
+        ("low", timedelta(days=2)),
+    ],
+)
+def test_each_urgency_has_its_deadline(severity: str, window: timedelta) -> None:
+    target = _target(severity)
+    assert target.deadline() == T0 + window
+    assert due(target, T0 + window - timedelta(seconds=1), T0) == "none"
+    assert due(target, T0 + window, T0) == "stop"
+
+
+@pytest.mark.parametrize(
+    ("severity", "window"), [("high", timedelta(hours=4)), ("low", timedelta(days=2))]
+)
+def test_high_and_low_tell_the_owner_an_hour_before(
+    severity: str, window: timedelta
+) -> None:
+    target = _target(severity)
+    deadline = T0 + window
+    assert due(target, deadline - STOP_NOTICE - timedelta(seconds=1), None) == "none"
+    assert due(target, deadline - STOP_NOTICE, None) == "notify"
+    assert due(target, deadline - STOP_NOTICE, deadline - STOP_NOTICE) == "none"
+
+
+def test_critical_tells_nobody_and_is_due_at_once() -> None:
+    target = _target("critical")
+    assert not target.tells_owners()
+    assert due(target, T0, None) == "stop"
+
+
+def test_past_the_deadline_a_turn_holds_the_stop_until_the_cut_in() -> None:
+    target = _target("high")
+    deadline = target.deadline()
+    assert not may_stop(target, IDLE, deadline - timedelta(seconds=1))
+    assert may_stop(target, IDLE, deadline)
+    assert not may_stop(target, BUSY, deadline + CUT_IN - timedelta(seconds=1))
+    assert may_stop(target, BUSY, deadline + CUT_IN)
+
+
+def test_a_short_digest_matches_the_full_one() -> None:
+    short = UpdateTarget("sha256:" + "b" * 12, "low", T0)
+    assert short.runs(TARGET_DIGEST)
+    assert not short.runs(OLD_DIGEST)
+    assert _target().runs(TARGET_DIGEST)
+
+
+def _machine(at: datetime, started: datetime | None) -> CloudMachine:
+    report: dict = {"at": at.isoformat(), "sessions_running": 2}
+    if started is not None:
+        report["started_at"] = started.isoformat()
+    return CloudMachine(heartbeat={"controllers": {"w": report}})
+
+
+def test_quiet_is_five_minutes_with_no_turn_open_sessions_or_not() -> None:
+    now = T0 + timedelta(hours=1)
+    up = _machine(now, T0)
+    assert quiet(up, TurnActivity(False, now - TURN_QUIET), now)
+    assert not quiet(
+        up, TurnActivity(False, now - TURN_QUIET + timedelta(seconds=1)), now
+    )
+    assert not quiet(up, TurnActivity(True, now - timedelta(hours=1)), now)
+    assert quiet(up, IDLE, now)
+
+
+def test_a_box_just_woken_is_not_quiet_yet() -> None:
+    now = T0 + timedelta(hours=1)
+    assert not quiet(_machine(now, now - timedelta(minutes=2)), IDLE, now)
+    assert quiet(_machine(now, now - TURN_QUIET), IDLE, now)
+
+
+def test_a_box_not_reporting_or_not_saying_when_it_started_is_not_quiet() -> None:
+    now = T0 + timedelta(hours=1)
+    assert not quiet(_machine(now - timedelta(minutes=6), T0), IDLE, now)
+    assert not quiet(_machine(now, None), IDLE, now)
+    assert not quiet(CloudMachine(heartbeat=None), IDLE, now)
+
+
+# ── The machine ──────────────────────────────────────────────────────────────
+
+
+async def _box(session_factory, stop_reason=None, desired="running") -> str:  # type: ignore[no-untyped-def]
+    async with session_factory() as session:
+        user = User(
+            name="u", email=f"u-{uuid.uuid4().hex[:8]}@example.test", role="user"
+        )
+        session.add(user)
+        await session.commit()
+        user_id = user.id
+    async with tenant_session(session_factory, TENANT_ZERO_ID) as session:
+        machine = await seed_machine(
+            session,
+            owner_id=user_id,
+            state="ready",
+            desired_state=desired,
+            stop_reason=stop_reason,
+            revision=1,
+            backend="box",
+        )
+        await session.commit()
+        return machine.id
+
+
+async def _state(session_factory, machine_id: str) -> tuple[str, str | None]:  # type: ignore[no-untyped-def]
+    async with session_factory() as session:
+        machine = await session.get(CloudMachine, machine_id)
+        return machine.desired_state, machine.stop_reason
+
+
+async def _reports(  # type: ignore[no-untyped-def]
+    session_factory, machine_id: str, at: datetime, *, image: str = OLD_DIGEST
+) -> None:
+    """The box's controller reports at `at`, up an hour, and the scaler
+    reports it on `image`."""
+    async with session_factory() as session:
+        machine = await session.get(CloudMachine, machine_id)
+        machine.heartbeat = {
+            "box": {"image": image},
+            "controllers": {
+                "w": {
+                    "at": at.isoformat(),
+                    "sessions_running": 1,
+                    "started_at": (at - timedelta(hours=1)).isoformat(),
+                }
+            },
+        }
+        await session.commit()
+
+
+async def test_the_stop_is_an_ordinary_sleep_a_message_wakes(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    machine_id = await _box(session_factory)
+    async with session_factory() as session:
+        assert await stop_for_update(session, machine_id, lambda _: True, T0)
+        await session.commit()
+    assert await _state(session_factory, machine_id) == ("stopped", "idle")
+
+
+@pytest.mark.parametrize("held", ["paused", "suspended", "admin", "turned_off"])
+async def test_the_stop_never_replaces_a_hold(
+    session_factory: async_sessionmaker[AsyncSession], held: str
+) -> None:
+    machine_id = await _box(session_factory, stop_reason=held, desired="stopped")
+    async with session_factory() as session:
+        assert not await stop_for_update(session, machine_id, lambda _: True, T0)
+        await session.commit()
+    assert await _state(session_factory, machine_id) == ("stopped", held)
+
+
+# ── The sweep ────────────────────────────────────────────────────────────────
+
+
+class _Pending:
+    def __init__(self, target, boxes, held: bool = False) -> None:  # type: ignore[no-untyped-def]
+        self.target, self.boxes, self.held = target, boxes, held
+
+    async def read(self, now: datetime) -> Pending:
+        return Pending(self.target, self.boxes, self.held)
+
+
+class _Turns:
+    def __init__(self, activity: TurnActivity = IDLE) -> None:
+        self.activity = activity
+
+    async def __call__(self, machine_id: str, now: datetime) -> TurnActivity:
+        return self.activity
+
+
+class _Notices:
+    def __init__(self, fail: bool = False) -> None:
+        self.sent: list[dict] = []
+        self.fail = fail
+
+    async def __call__(self, **notice) -> None:  # type: ignore[no-untyped-def]
+        self.sent.append(notice)
+        if self.fail:
+            raise RuntimeError("relay down")
+
+
+async def _pending_box(session_factory) -> PendingBox:  # type: ignore[no-untyped-def]
+    machine_id = await _box(session_factory)
+    async with session_factory() as session:
+        machine = await session.get(CloudMachine, machine_id)
+        return PendingBox(machine_id, machine.owner_id, TENANT_ZERO_ID)
+
+
+async def test_a_quiet_box_is_stopped_then_woken_on_the_new_image(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    box = await _pending_box(session_factory)
+    pending, turns, notices = _Pending(_target(), [box]), _Turns(), _Notices()
+    at = T0 + timedelta(minutes=10)
+    await _reports(session_factory, box.machine_id, at)
+
+    stopped = await sweep_box_updates(session_factory, pending, turns, notices, at)
+    assert stopped.stopped == [box.machine_id] and notices.sent == []
+    assert await _state(session_factory, box.machine_id) == ("stopped", "idle")
+
+    # Asleep, not moved yet: left asleep.
+    pending.boxes = []
+    later = at + timedelta(minutes=1)
+    assert (
+        await sweep_box_updates(session_factory, pending, turns, notices, later)
+    ).woken == []
+    assert await _state(session_factory, box.machine_id) == ("stopped", "idle")
+
+    # The operator moved it: woken, once.
+    await _reports(session_factory, box.machine_id, later, image=TARGET_DIGEST)
+    woken = await sweep_box_updates(session_factory, pending, turns, notices, later)
+    assert woken.woken == [box.machine_id]
+    assert await _state(session_factory, box.machine_id) == ("running", None)
+    again = await sweep_box_updates(session_factory, pending, turns, notices, later)
+    assert again.woken == []
+    async with session_factory() as session:
+        record = await update_record(session, box.machine_id, TARGET_IMAGE)
+    assert record is not None and record.woken_at == later
+
+
+async def test_a_box_busy_or_recently_busy_is_left_awake(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    box = await _pending_box(session_factory)
+    at = T0 + timedelta(minutes=10)
+    await _reports(session_factory, box.machine_id, at)
+    for activity in (BUSY, TurnActivity(False, at - timedelta(minutes=2))):
+        result = await sweep_box_updates(
+            session_factory,
+            _Pending(_target(), [box]),
+            _Turns(activity),
+            _Notices(),
+            at,
+        )
+        assert result.waiting == [box.machine_id] and result.stopped == []
+    assert await _state(session_factory, box.machine_id) == ("running", None)
+
+
+async def test_a_box_a_message_woke_first_is_left_awake_then_stopped_again(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    box = await _pending_box(session_factory)
+    pending, turns = _Pending(_target(), [box]), _Turns()
+    at = T0 + timedelta(minutes=10)
+    await _reports(session_factory, box.machine_id, at)
+    await sweep_box_updates(session_factory, pending, turns, _Notices(), at)
+    # A message wakes it before it was moved.
+    async with session_factory() as session:
+        machine = await session.get(CloudMachine, box.machine_id)
+        machine.desired_state, machine.stop_reason = "running", None
+        await session.commit()
+    pending.boxes = []
+    result = await sweep_box_updates(session_factory, pending, turns, _Notices(), at)
+    assert result.woken == []
+    async with session_factory() as session:
+        record = await update_record(session, box.machine_id, TARGET_IMAGE)
+    assert record is not None and record.woken_at is not None
+    # Still on the old image, quiet again: stopped again, its wake owed again.
+    pending.boxes = [box]
+    later = at + timedelta(hours=1)
+    await _reports(session_factory, box.machine_id, later)
+    assert (
+        await sweep_box_updates(session_factory, pending, turns, _Notices(), later)
+    ).stopped
+    async with session_factory() as session:
+        record = await update_record(session, box.machine_id, TARGET_IMAGE)
+    assert record is not None and (record.stopped_at, record.woken_at) == (later, None)
+
+
+async def test_nothing_is_stopped_while_the_operator_holds_the_rollout(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    box = await _pending_box(session_factory)
+    at = T0 + timedelta(days=3)
+    await _reports(session_factory, box.machine_id, at)
+    result = await sweep_box_updates(
+        session_factory, _Pending(_target(), [box], held=True), _Turns(), _Notices(), at
+    )
+    assert result == SweepResult()
+    assert await _state(session_factory, box.machine_id) == ("running", None)
+
+
+async def test_critical_stops_a_busy_box_once_its_turn_ends_or_at_the_cut_in(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    box = await _pending_box(session_factory)
+    pending, notices = _Pending(_target("critical"), [box]), _Notices()
+    await _reports(session_factory, box.machine_id, T0)
+    held = await sweep_box_updates(
+        session_factory,
+        pending,
+        _Turns(BUSY),
+        notices,
+        T0 + CUT_IN - timedelta(seconds=1),
+    )
+    assert held.waiting == [box.machine_id]
+    cut = await sweep_box_updates(
+        session_factory, pending, _Turns(BUSY), notices, T0 + CUT_IN
+    )
+    assert cut.stopped == [box.machine_id]
+    assert notices.sent == []
+
+
+async def test_critical_stops_a_box_just_woken_as_soon_as_no_turn_runs(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """No quiet spell for critical: up a minute, no turn, stopped."""
+    box = await _pending_box(session_factory)
+    async with session_factory() as session:
+        machine = await session.get(CloudMachine, box.machine_id)
+        machine.heartbeat = {
+            "box": {"image": OLD_DIGEST},
+            "controllers": {"w": {"at": T0.isoformat(), "started_at": T0.isoformat()}},
+        }
+        await session.commit()
+    result = await sweep_box_updates(
+        session_factory, _Pending(_target("critical"), [box]), _Turns(), _Notices(), T0
+    )
+    assert result.stopped == [box.machine_id]
+
+
+async def test_high_tells_the_owner_once_then_forces_the_stop_at_the_deadline(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    box = await _pending_box(session_factory)
+    target = _target("high")
+    deadline = target.deadline()
+    pending, busy, notices = _Pending(target, [box]), _Turns(BUSY), _Notices()
+    await _reports(session_factory, box.machine_id, deadline)
+
+    told = await sweep_box_updates(
+        session_factory, pending, busy, notices, deadline - STOP_NOTICE
+    )
+    assert told.notified == [box.machine_id] and told.stopped == []
+    again = await sweep_box_updates(
+        session_factory, pending, busy, notices, deadline - timedelta(minutes=1)
+    )
+    assert again.notified == []
+    assert notices.sent == [
+        {
+            "owner_id": box.owner_id,
+            "tenant_id": TENANT_ZERO_ID,
+            "severity": "high",
+            "stop_at": deadline,
+        }
+    ]
+    # Past the deadline, the turn running a moment ago has ended: stopped.
+    ended = TurnActivity(False, deadline - timedelta(seconds=30))
+    stopped = await sweep_box_updates(
+        session_factory, pending, _Turns(ended), notices, deadline
+    )
+    assert stopped.stopped == [box.machine_id]
+    assert len(notices.sent) == 1
+
+
+async def test_a_box_never_told_is_told_and_stopped_in_the_same_pass(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    box = await _pending_box(session_factory)
+    target = _target("high")
+    await _reports(session_factory, box.machine_id, target.deadline())
+    notices = _Notices()
+    result = await sweep_box_updates(
+        session_factory,
+        _Pending(target, [box]),
+        _Turns(BUSY),
+        notices,
+        target.deadline() + CUT_IN,
+    )
+    assert result.notified == [box.machine_id] == result.stopped
+    assert len(notices.sent) == 1
+
+
+async def test_a_box_stopped_while_quiet_is_still_told_when_due(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """A row a quiet stop left takes the notice later, if the box is awake
+    behind again by then."""
+    box = await _pending_box(session_factory)
+    target = _target("high")
+    await _reports(session_factory, box.machine_id, T0 + timedelta(minutes=10))
+    await sweep_box_updates(
+        session_factory,
+        _Pending(target, [box]),
+        _Turns(),
+        _Notices(),
+        T0 + timedelta(minutes=10),
+    )
+    async with session_factory() as session:
+        machine = await session.get(CloudMachine, box.machine_id)
+        machine.desired_state, machine.stop_reason = "running", None
+        await session.commit()
+    notices = _Notices()
+    at = target.deadline() - STOP_NOTICE
+    await _reports(session_factory, box.machine_id, at)
+    result = await sweep_box_updates(
+        session_factory, _Pending(target, [box]), _Turns(BUSY), notices, at
+    )
+    assert result.notified == [box.machine_id] and len(notices.sent) == 1
+
+
+async def test_a_failed_notice_is_never_retried_and_never_holds_the_stop(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    box = await _pending_box(session_factory)
+    target = _target("high")
+    deadline = target.deadline()
+    pending, busy, notices = _Pending(target, [box]), _Turns(BUSY), _Notices(fail=True)
+    await _reports(session_factory, box.machine_id, deadline)
+    await sweep_box_updates(
+        session_factory, pending, busy, notices, deadline - STOP_NOTICE
+    )
+    await sweep_box_updates(
+        session_factory, pending, busy, notices, deadline - timedelta(minutes=5)
+    )
+    result = await sweep_box_updates(
+        session_factory, pending, _Turns(), notices, deadline
+    )
+    assert len(notices.sent) == 1
+    assert result.stopped == [box.machine_id]
+
+
+async def test_two_sweeps_at_once_send_one_notice(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    box = await _pending_box(session_factory)
+    target = _target("high")
+    pending, busy, notices = _Pending(target, [box]), _Turns(BUSY), _Notices()
+    at = target.deadline() - STOP_NOTICE
+    await _reports(session_factory, box.machine_id, at)
+    results = await asyncio.gather(
+        sweep_box_updates(session_factory, pending, busy, notices, at),
+        sweep_box_updates(session_factory, pending, busy, notices, at),
+    )
+    assert sum(len(r.notified) for r in results) == 1
+    assert len(notices.sent) == 1
+
+
+async def test_no_target_does_nothing(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    notices = _Notices()
+    result = await sweep_box_updates(
+        session_factory, _Pending(None, []), _Turns(), notices, T0
+    )
+    assert result == SweepResult() and notices.sent == []
+
+
+# ── The boxes behind, and the target ────────────────────────────────────────
+
+
+async def _report(session_factory, machine_id: str, digest: str | None) -> None:  # type: ignore[no-untyped-def]
+    async with session_factory() as session:
+        machine = await session.get(CloudMachine, machine_id)
+        machine.heartbeat = {"box": {"image": digest}} if digest else None
+        await session.commit()
+
+
+async def _operator(
+    session_factory, at: datetime, short: str | None, blocked=()
+) -> None:  # type: ignore[no-untyped-def]
+    async with session_factory() as session:
+        await record_operator(
+            session,
+            template_revision=None,
+            capabilities=[],
+            now=at,
+            rollout=None
+            if short is None
+            else {
+                "image": short,
+                "stage": "rest",
+                "boxes": {},
+                "blocked": list(blocked),
+            },
+        )
+        await session.commit()
+
+
+async def test_only_awake_boxes_reported_on_another_digest_are_behind(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    behind, current, unknown = (
+        await _box(session_factory),
+        await _box(session_factory),
+        await _box(session_factory),
+    )
+    asleep = await _box(session_factory, stop_reason="idle", desired="stopped")
+    await _report(session_factory, behind, OLD_DIGEST)
+    await _report(session_factory, current, TARGET_DIGEST)
+    await _report(session_factory, unknown, None)
+    await _report(session_factory, asleep, OLD_DIGEST)
+    target = _target("high")
+
+    found = await StoredPendingUpdates(session_factory, target).read(T0)
+
+    assert found.target == target
+    mine = {b.machine_id: b for b in found.boxes}
+    assert behind in mine
+    assert not {current, unknown, asleep} & set(mine)
+    assert mine[behind].tenant_id == TENANT_ZERO_ID
+
+
+async def test_without_a_setting_the_operators_target_is_low_from_when_it_was_first_reported(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    machine_id = await _box(session_factory)
+    await _report(session_factory, machine_id, OLD_DIGEST)
+    await _operator(session_factory, T0, "b" * 12)
+    await _operator(session_factory, T0 + timedelta(minutes=3), "b" * 12)
+
+    found = await StoredPendingUpdates(session_factory, None).read(
+        T0 + timedelta(minutes=4)
+    )
+
+    assert found.target == UpdateTarget("sha256:" + "b" * 12, "low", T0)
+    assert machine_id in {b.machine_id for b in found.boxes}
+    assert not found.held
+
+
+async def test_a_new_operator_target_restarts_the_clock(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    await _operator(session_factory, T0, "a" * 12)
+    await _operator(session_factory, T0 + timedelta(hours=1), "b" * 12)
+    found = await StoredPendingUpdates(session_factory, None).read(
+        T0 + timedelta(hours=1)
+    )
+    assert found.target is not None
+    assert found.target.published_at == T0 + timedelta(hours=1)
+
+
+async def test_an_operator_that_stopped_reporting_or_holds_the_rollout(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    await _operator(session_factory, T0, "b" * 12, blocked=["paused"])
+    held = await StoredPendingUpdates(session_factory, None).read(T0)
+    assert held.held
+    silent = await StoredPendingUpdates(session_factory, None).read(
+        T0 + timedelta(hours=1)
+    )
+    assert silent == Pending(None, [], False)
+
+
+async def test_the_setting_applies_to_its_own_image_only(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    setting = _target("critical")
+    await _operator(session_factory, T0, "b" * 12)
+    assert (
+        await StoredPendingUpdates(session_factory, setting).read(T0)
+    ).target == setting
+    # The operator has moved on to another image: the setting no longer applies.
+    await _operator(session_factory, T0 + timedelta(hours=1), "c" * 12)
+    moved_on = await StoredPendingUpdates(session_factory, setting).read(
+        T0 + timedelta(hours=1)
+    )
+    assert moved_on.target is not None and moved_on.target.severity == "low"
+    # No operator reporting: the setting stands on its own.
+    alone = await StoredPendingUpdates(session_factory, setting).read(
+        T0 + timedelta(days=1)
+    )
+    assert alone.target == setting
+
+
+def test_the_target_comes_from_the_setting() -> None:
+    from switch_core.config import HostedBoxUpdate
+
+    update = HostedBoxUpdate(image=TARGET_IMAGE, urgency="critical", published_at=T0)
+    assert UpdateTarget.from_config(update) == UpdateTarget(
+        TARGET_IMAGE, "critical", T0
+    )
+    assert UpdateTarget.from_config(None) is None
+
+
+async def test_the_pass_runs_against_the_reported_digests(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    machine_id = await _box(session_factory)
+    target = _target("critical")
+    await _reports(session_factory, machine_id, T0)
+    run = box_update_pass(session_factory, target, _Notices())
+    result = await run(T0)
+    assert machine_id in result.stopped
+
+
+# ── Turns on a box ───────────────────────────────────────────────────────────
+
+
+async def _agent_on_box(session_factory) -> tuple[str, str]:  # type: ignore[no-untyped-def]
+    machine_id = await _box(session_factory)
+    async with tenant_session(session_factory, TENANT_ZERO_ID) as session:
+        machine = await session.get(CloudMachine, machine_id)
+        controller = await link_controller(session, machine)
+        definition = await place_managed_agent(
+            session,
+            owner_id=machine.owner_id,
+            controller_id=controller.id,
+            name=f"agent-{uuid.uuid4().hex[:6]}",
+        )
+        await session.commit()
+        return machine_id, definition.agent_id
+
+
+async def _turn(
+    session_factory, agent_id: str, turn_id: str, status: str, at: datetime
+) -> None:  # type: ignore[no-untyped-def]
+    async with tenant_session(session_factory, TENANT_ZERO_ID) as session:
+        session.add(
+            AgentSessionActivityItem(
+                tenant_id=TENANT_ZERO_ID,
+                agent_id=agent_id,
+                session_id="s1",
+                turn_id=turn_id,
+                item_id="turn",
+                kind="turn",
+                revision=1,
+                status=status,
+                title="",
+                text="",
+                occurred_at=at,
+                updated_at=at,
+            )
+        )
+        await session.commit()
+
+
+async def test_turn_activity_reads_the_boxs_agents_turns(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    machine_id, agent_id = await _agent_on_box(session_factory)
+    assert await turn_activity(session_factory, machine_id, T0) == IDLE
+
+    await _turn(session_factory, agent_id, "t1", "completed", T0 - timedelta(minutes=8))
+    assert await turn_activity(session_factory, machine_id, T0) == TurnActivity(
+        False, T0 - timedelta(minutes=8)
+    )
+
+    await _turn(session_factory, agent_id, "t2", "running", T0 - timedelta(minutes=1))
+    assert await turn_activity(session_factory, machine_id, T0) == TurnActivity(
+        True, T0 - timedelta(minutes=1)
+    )
+
+
+async def test_a_turn_left_running_by_a_dead_host_does_not_hold_the_box(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    machine_id, agent_id = await _agent_on_box(session_factory)
+    await _turn(session_factory, agent_id, "t1", "running", T0 - timedelta(hours=1))
+    assert await turn_activity(session_factory, machine_id, T0) == TurnActivity(
+        False, T0 - timedelta(hours=1)
+    )

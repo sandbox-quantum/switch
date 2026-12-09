@@ -35,8 +35,11 @@ const agent: AgentDetail = {
   can_rename: true,
   can_edit_options: true,
   can_transfer: true,
+  can_delete: true,
   transfer_blocked_reason: null,
+  suspension: null,
   can_change_manage_agents: true,
+  can_widen_addressing: true,
   can_grant_services: true,
 };
 
@@ -72,9 +75,10 @@ describe("AgentManagementSection", () => {
   it("lets the owner turn on 'can manage agents'", async () => {
     const calls = mockServer({ management: true });
     const onUpdated = vi.fn();
-    render(<AgentManagementSection agent={agent} canEdit onUpdated={onUpdated} />);
+    render(<AgentManagementSection agent={agent} ownedByViewer canEdit onUpdated={onUpdated} />);
     const toggle = await screen.findByRole("switch", { name: "Can manage agents" });
     expect((toggle as HTMLInputElement).checked).toBe(false);
+    expect(screen.getByText(/Lets this agent see your devices and managed agents/)).toBeTruthy();
     fireEvent.click(toggle);
     await waitFor(() => expect(onUpdated).toHaveBeenCalled());
     expect(calls.find((c) => c.method === "PUT")).toEqual({
@@ -89,6 +93,7 @@ describe("AgentManagementSection", () => {
     render(
       <AgentManagementSection
         agent={{ ...agent, can_manage_agents: true }}
+        ownedByViewer={false}
         canEdit={false}
         onUpdated={() => {}}
       />,
@@ -97,11 +102,17 @@ describe("AgentManagementSection", () => {
     expect((toggle as HTMLInputElement).checked).toBe(true);
     expect((toggle as HTMLInputElement).disabled).toBe(true);
     expect(screen.getByText(/Only the agent's owner can change this/)).toBeTruthy();
+    expect(
+      screen.getByText(
+        /Lets this agent see its owner's devices and managed agents, and create new agents that run on its owner's devices and belong to its owner\./,
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByText(/your devices/)).toBeNull();
   });
 
   it("is not shown where agent management does not run", () => {
     const calls = mockServer({ management: false });
-    render(<AgentManagementSection agent={agent} canEdit onUpdated={() => {}} />);
+    render(<AgentManagementSection agent={agent} ownedByViewer canEdit onUpdated={() => {}} />);
     expect(screen.queryByText("Can manage agents")).toBeNull();
     expect(calls).toEqual([]);
   });

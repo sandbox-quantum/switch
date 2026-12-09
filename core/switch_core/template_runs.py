@@ -19,13 +19,18 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Literal
+
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession, async_sessionmaker
 
 from switch_core.addressing import AddressingRule, owner_only_policy
 from switch_core.agent_refusals import AgentRefused
 from switch_core.authz import Principal, can
+from switch_core.bridges.agent.agent_change_requests import bypass_fields
 from switch_core.bridges.agent.protocol.agent_core import VALID_AGENT_NAME_RE
 from switch_core.bridges.agent.protocol.agent_detail import addressing_policy_for
 from switch_core.bridges.agent.protocol.agent_management import (
@@ -35,9 +40,22 @@ from switch_core.bridges.agent.protocol.agent_management import (
     NewManagedAgent,
 )
 from switch_core.connections.broker import CheckedGrant, ServiceBroker, ServiceError
-from switch_core.db.models import Agent
+from switch_core.db.audit import (
+    AuditAction,
+    escalation_details,
+    record_audit_event,
+    request_actor,
+)
+from switch_core.db.models import (
+    Agent,
+    AgentDefinition,
+    TemplateInstall,
+    TemplateInstallResource,
+)
 from switch_core.db.session_scope import tenant_session
 from switch_core.room_service import FIXED_MEMBERSHIP
+from switch_core.telemetry.buddies import BUDDY_KEY, BUDDY_TEMPLATE_ID, PersonsBuddy
+from switch_core.working_directory import check_directory
 
 if TYPE_CHECKING:
     from switch_core.bridges.agent.protocol.agent_core import AgentCore
@@ -50,6 +68,14 @@ AGENTS_DIR = "{$agents_dir}"
 # be taking events before it makes their rooms.
 LISTEN_TIMEOUT_SECONDS = 30.0
 _CLIENT_POLL_SECONDS = 0.1
+
+# How long a buddy run waits for another run for the same person to finish:
+# more than one run takes, agents' start included (`LISTEN_TIMEOUT_SECONDS`).
+BUDDY_LOCK_WAIT_SECONDS = 2 * LISTEN_TIMEOUT_SECONDS
+_BUDDY_LOCK_POLL_SECONDS = 0.25
+
+# Releases still running after the task that started them was cancelled.
+_releasing: set[asyncio.Task[None]] = set()
 
 # How a template says who may address an agent, and the addressing choice
 # each stands for.
@@ -103,6 +129,10 @@ class NewAgentPlan:
     connections: list[ConnectionPlan] = field(default_factory=list)
     # Rooms that already exist, by name, the agent is added to once created.
     joins: list[str] = field(default_factory=list)
+    # Bypass came from the provider's default (Cursor, which has no automatic
+    # review), not from the template asking for it.
+    bypass_by_default: bool = False
+    skills: tuple[dict[str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -180,6 +210,266 @@ def _directory(
     return plan.directory.replace(AGENTS_DIR, root), None
 
 
+def asking_instead_of_default_bypass(
+    plans: Sequence[NewAgentPlan],
+) -> list[NewAgentPlan]:
+    """The agents of a run an agent asks for, with bypass that came only from
+    the provider's default (`bypass_by_default`) turned into asking for every
+    action. An agent may not give another agent bypass without its owner
+    (`owner_confirmation_problems`), and a provider's default is not the
+    template asking for it, so such an agent asks rather than the run being
+    refused. Its owner can turn bypass on themselves."""
+    return [
+        replace(plan, auto_mode=False, auto_approve=False, bypass_by_default=False)
+        if plan.bypass_by_default
+        else plan
+        for plan in plans
+    ]
+
+
+def owner_confirmation_problems(plans: Sequence[NewAgentPlan]) -> list[Problem]:
+    """The agents of a run that would get more than `create_agent` gives an
+    agent without its owner: bypass mode on, or the provider's own permission
+    mode set to bypass (`bypass_fields`), which its owner confirms; or "can
+    manage agents", anyone allowed to address it, or a connection to one of
+    the owner's services, which `create_agent` never gives. A run an agent
+    asks for is refused for them rather than held, since its rooms are made
+    with its agents; a person runs such a template themselves.
+
+    A folder other than the machine's own workspace, which `create_agent`
+    also holds, is not refused here: the machine runs an agent in one only
+    once the person using it allows that, so a folder the person chose (the
+    one switch-buddy passes when it runs a template for them, say) still works.
+    Nor is an agent opened only to the rooms the run itself makes."""
+    problems = []
+    for plan in plans:
+        held = []
+        if bypass_fields(plan.auto_approve, plan.advanced_config):
+            held.append("bypass mode on")
+        if plan.can_manage_agents:
+            held.append('"can manage agents"')
+        if plan.addressing == "anyone":
+            held.append("anyone allowed to address it")
+        if plan.connections:
+            held.append(
+                "access to your owner's "
+                + ", ".join(sorted({c.service for c in plan.connections}))
+            )
+        if held:
+            problems.append(
+                Problem(
+                    plan.slot,
+                    "needs_owner_confirmation",
+                    f"it would be created with {', '.join(held)}, which your "
+                    "owner has to confirm. Ask them to run the template "
+                    "themselves; create_agent asks them to confirm bypass mode, "
+                    "and gives none of the rest.",
+                )
+            )
+    return problems
+
+
+@asynccontextmanager
+async def one_buddy_per_person(
+    session_factory: async_sessionmaker[AsyncSession],
+    tenant_id: str,
+    owner_id: str,
+    template_id: str | None,
+    plans: Sequence[NewAgentPlan],
+) -> AsyncIterator[None]:
+    """Around a run of `template_id` that creates `plans` for `owner_id`:
+    a run of switch-buddy's template is refused (`buddy_exists`) when the
+    owner already has a switch-buddy in the workspace, since each person has
+    one. Any other run passes straight through.
+
+    The buddy counted is one the owner's clients can find again
+    (`_listed_buddy_of`), so a refusal always names an agent they list.
+
+    The block is the whole run, up to and including recording its install,
+    which is what marks the new agent as a buddy. The owner's buddy lock
+    (`_BuddyLock`) is held for all of it, so of two runs at once (the
+    dashboard and Switch Console both setting up the same person), the second
+    waits for the first to finish and then finds its buddy. One that cannot
+    take the lock within `BUDDY_LOCK_WAIT_SECONDS` is refused
+    (`buddy_being_created`) rather than left waiting."""
+    if template_id != BUDDY_TEMPLATE_ID or not plans:
+        yield
+        return
+    lock = _BuddyLock(session_factory, f"switch-buddy:{tenant_id}:{owner_id}")
+    try:
+        if not await lock.acquire(BUDDY_LOCK_WAIT_SECONDS):
+            raise AgentsNotCreated(
+                [
+                    Problem(
+                        plan.slot,
+                        "buddy_being_created",
+                        "A switch-buddy is being created for this person right "
+                        "now. Try again in a moment.",
+                    )
+                    for plan in plans
+                ]
+            )
+        async with tenant_session(session_factory, tenant_id) as session:
+            existing = await _listed_buddy_of(session, tenant_id, owner_id)
+        if existing is not None:
+            raise AgentsNotCreated(
+                [
+                    Problem(
+                        plan.slot,
+                        "buddy_exists",
+                        "A switch-buddy already exists for this person in "
+                        f"this workspace: '{existing.name}'. Each person has "
+                        "one; use it rather than creating another.",
+                    )
+                    for plan in plans
+                ]
+            )
+        yield
+    finally:
+        await lock.release()
+
+
+async def _listed_buddy_of(
+    session: AsyncSession, tenant_id: str, owner_id: str
+) -> PersonsBuddy | None:
+    """`owner_id`'s switch-buddy as their clients find it, the first one made
+    when they have several, or None. Clients look for it among the managed
+    agents listed for the owner (`ManagementService.list_managed_agents`:
+    those with a definition the owner owns) and take the one switch-buddy's
+    template created as its buddy. `telemetry.buddies.buddy_of` also counts
+    an agent with no definition, which no client would ever find."""
+    row = (
+        await session.execute(
+            select(Agent.id, Agent.name)
+            .join(
+                AgentDefinition,
+                (AgentDefinition.agent_id == Agent.id)
+                & (AgentDefinition.tenant_id == Agent.tenant_id),
+            )
+            .join(
+                TemplateInstallResource,
+                (TemplateInstallResource.agent_id == Agent.id)
+                & (TemplateInstallResource.tenant_id == Agent.tenant_id),
+            )
+            .join(
+                TemplateInstall,
+                (TemplateInstall.id == TemplateInstallResource.install_id)
+                & (TemplateInstall.tenant_id == TemplateInstallResource.tenant_id),
+            )
+            .where(
+                Agent.tenant_id == tenant_id,
+                AgentDefinition.owner_id == owner_id,
+                TemplateInstall.template_id == BUDDY_TEMPLATE_ID,
+                TemplateInstallResource.key == BUDDY_KEY,
+            )
+            .order_by(Agent.created_at, Agent.id)
+            .limit(1)
+        )
+    ).first()
+    return None if row is None else PersonsBuddy(agent_id=row.id, name=row.name)
+
+
+class _BuddyLock:
+    """A Postgres session-level advisory lock on `key`, on a pooled
+    connection of its own, that never goes back to the pool still held.
+
+    - The connection is in autocommit: the lock belongs to the session, not
+      to a transaction, so none is held open for the length of the run, and
+      `idle_in_transaction_session_timeout` cannot end the connection (and
+      with it the lock) part way through.
+    - It is taken with `pg_try_advisory_lock`, tried again until a deadline,
+      so a waiting run neither hangs nor holds its connection indefinitely.
+    - From the moment a try is sent the lock may be held, whether or not its
+      answer arrives (the task can be cancelled while it is on the wire).
+      Releasing then unlocks it, and the connection goes back to the pool
+      only when Postgres confirms the unlock; otherwise it is invalidated
+      (closed, never reused), which ends the backend and the lock with it.
+    - Releasing runs in a task of its own, shielded, so a cancelled run (a
+      client that disconnects) still releases fully, and it never raises: a
+      failure is logged and the connection invalidated, so the run's own
+      outcome stands.
+    """
+
+    def __init__(
+        self, session_factory: async_sessionmaker[AsyncSession], key: str
+    ) -> None:
+        self._session = session_factory()
+        self._key = func.hashtextextended(key, 0)
+        self._name = key
+        self._connection: AsyncConnection | None = None
+        self._maybe_held = False
+
+    async def acquire(self, wait_seconds: float) -> bool:
+        """Take the lock, waiting up to `wait_seconds` for it. Whether it was
+        taken."""
+        self._connection = await self._session.connection(
+            execution_options={"isolation_level": "AUTOCOMMIT"}
+        )
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + wait_seconds
+        while True:
+            self._maybe_held = True
+            got = (
+                await self._connection.execute(
+                    select(func.pg_try_advisory_lock(self._key))
+                )
+            ).scalar()
+            if got:
+                return True
+            self._maybe_held = False
+            if loop.time() >= deadline:
+                return False
+            await asyncio.sleep(_BUDDY_LOCK_POLL_SECONDS)
+
+    async def release(self) -> None:
+        task = asyncio.ensure_future(self._release())
+        _releasing.add(task)
+        task.add_done_callback(_releasing.discard)
+        await asyncio.shield(task)
+
+    async def _release(self) -> None:
+        try:
+            if self._maybe_held and self._connection is not None:
+                await self._unlock_or_invalidate(self._connection)
+        finally:
+            try:
+                await self._session.close()
+            except Exception:
+                logger.error(
+                    "Could not close the connection of lock %s",
+                    self._name,
+                    exc_info=True,
+                )
+
+    async def _unlock_or_invalidate(self, connection: AsyncConnection) -> None:
+        try:
+            unlocked = (
+                await connection.execute(select(func.pg_advisory_unlock(self._key)))
+            ).scalar()
+        except Exception:
+            logger.error(
+                "Could not release lock %s, whose connection may have been lost "
+                "(and the lock with it) before the run ended; closing the "
+                "connection",
+                self._name,
+                exc_info=True,
+            )
+        else:
+            if unlocked:
+                return
+            logger.warning(
+                "Lock %s was not held when released; closing its connection "
+                "in case it is",
+                self._name,
+            )
+        try:
+            await connection.invalidate()
+        except Exception:
+            logger.error(
+                "Could not close the connection of lock %s", self._name, exc_info=True
+            )
+
+
 def pending_addressing(
     plans: Sequence[NewAgentPlan],
     owner_id: str,
@@ -200,6 +490,28 @@ def pending_addressing(
         for plan in plans
         if plan.addressing in TEMPLATE_ADDRESSING
     }
+
+
+def opening_rooms_as_made(
+    creator: TemplateAgents | None,
+    tenant_id: str,
+    created: Sequence[CreatedAgent],
+    room_addressing: dict[str, list[str]],
+) -> Callable[[str, str], Awaitable[None]] | None:
+    """What provisioning calls as each room is made, before its kickoff:
+    opens the run's agents to the rooms made so far (see
+    `TemplateAgents.open_to_rooms`). None when no agent is opened to a room."""
+    if creator is None or not room_addressing:
+        return None
+    made: dict[str, str] = {}
+
+    async def room_made(name: str, room_id: str) -> None:
+        made[name] = room_id
+        await creator.open_to_rooms(
+            tenant_id, created, room_addressing, dict(made), so_far=True
+        )
+
+    return room_made
 
 
 def room_ids_of(result: dict[str, Any]) -> dict[str, str]:
@@ -235,14 +547,17 @@ class TemplateAgents:
         if not plans:
             return []
         if self._management is None:
+            # Imported here, not at the top: `operations/__init__` loads
+            # `agent_template_ops`, which needs this module's `agent_templates`
+            # caller to have finished loading (an import cycle otherwise).
+            from switch_core.bridges.agent.operations.agent_management import (
+                management_off_reason,
+            )
+
+            off_reason = management_off_reason()
             raise AgentsNotCreated(
                 [
-                    Problem(
-                        plan.slot,
-                        "agent_management_off",
-                        "agent management is not turned on here, "
-                        "so it cannot create agents on a device.",
-                    )
+                    Problem(plan.slot, "agent_management_off", off_reason)
                     for plan in plans
                 ]
             )
@@ -299,9 +614,16 @@ class TemplateAgents:
                     )
                 )
                 continue
+            # A directory under the machine's workspaces is only a path once
+            # the check says where they are, so it is checked after that.
+            written = (
+                None
+                if plan.directory is None or AGENTS_DIR in plan.directory
+                else plan.directory
+            )
             try:
                 placement = await self._management.check_new_agent(
-                    tenant_id, owner_id, self._spec(plan, plan.machine, plan.directory)
+                    tenant_id, owner_id, self._spec(plan, plan.machine, written)
                 )
             except AgentManagementRefused as refused:
                 problems.append(
@@ -309,6 +631,11 @@ class TemplateAgents:
                 )
                 continue
             directory, problem = _directory(plan, placement)
+            if problem is None and directory is not None:
+                try:
+                    check_directory(directory)
+                except ValueError as invalid:
+                    problem = Problem(plan.slot, "invalid_directory", str(invalid))
             if problem is not None:
                 problems.append(problem)
                 continue
@@ -344,7 +671,7 @@ class TemplateAgents:
             return [], []
         async with tenant_session(self._protocol.session_factory, tenant_id) as session:
             readable = await self._protocol.room_store.list_readable(
-                session, owner_id, is_admin=False
+                session, Principal(owner_id, is_admin=False, is_operator=False)
             )
         ids: list[str] = []
         problems: list[Problem] = []
@@ -366,7 +693,11 @@ class TemplateAgents:
                         f"it joins {name}, and {len(matches)} rooms have that name.",
                     )
                 )
-            elif not can(Principal(owner_id, False), "write", matches[0]):
+            elif not can(
+                Principal(owner_id, is_admin=False, is_operator=False),
+                "write",
+                matches[0],
+            ):
                 problems.append(
                     Problem(
                         plan.slot,
@@ -467,6 +798,8 @@ class TemplateAgents:
             auto_approve=plan.auto_approve,
             isolation=plan.isolation,
             start=True,
+            skills=plan.skills,
+            from_template=True,
         )
 
     async def create(
@@ -506,9 +839,11 @@ class TemplateAgents:
                 raise await self.undone(
                     created, f"creating {plan.name} failed: {_reason(error)}"
                 ) from error
-        return await self._listening(created)
+        return await self._listening(tenant_id, created)
 
-    async def _listening(self, created: list[CreatedAgent]) -> list[CreatedAgent]:
+    async def _listening(
+        self, tenant_id: str, created: list[CreatedAgent]
+    ) -> list[CreatedAgent]:
         """Wait, up to the listen timeout in all, for each new agent's client
         to be taking events, so the kickoff posted the moment the room is made
         reaches an agent created a moment before. An agent's client is taking
@@ -518,10 +853,14 @@ class TemplateAgents:
         deadline = loop.time() + self._listen_timeout
         out: list[CreatedAgent] = []
         for agent in created:
-            actor = self._protocol.client_lifecycle.get_by_agent_id(agent.agent_id)
+            actor = self._protocol.client_lifecycle.get_tenant_agent(
+                agent.agent_id, tenant_id
+            )
             while actor is None and loop.time() < deadline:
                 await asyncio.sleep(_CLIENT_POLL_SECONDS)
-                actor = self._protocol.client_lifecycle.get_by_agent_id(agent.agent_id)
+                actor = self._protocol.client_lifecycle.get_tenant_agent(
+                    agent.agent_id, tenant_id
+                )
             listening = actor is not None and await actor.wait_receiving(
                 max(0.0, deadline - loop.time())
             )
@@ -548,6 +887,25 @@ class TemplateAgents:
                 addressing_policy=agent.addressing_policy,
                 can_manage_agents=agent.plan.can_manage_agents,
             )
+            if agent.plan.can_manage_agents:
+                actor_user_id, acting_agent_id = request_actor()
+                await record_audit_event(
+                    session,
+                    tenant_id=tenant_id,
+                    actor_user_id=owner_id,
+                    action=AuditAction.AGENT_MANAGEMENT_GRANTED,
+                    target_type="agent",
+                    target_id=agent_id,
+                    details={
+                        "agent_name": agent.plan.name,
+                        "via": "template",
+                        **escalation_details(
+                            owner_id=owner_id,
+                            actor_user_id=actor_user_id,
+                            acting_agent_id=acting_agent_id,
+                        ),
+                    },
+                )
             await session.commit()
         if not agent.grants:
             return
@@ -583,21 +941,32 @@ class TemplateAgents:
         created: Sequence[CreatedAgent],
         room_addressing: dict[str, list[str]],
         room_ids: dict[str, str],
+        *,
+        so_far: bool = False,
     ) -> None:
         """Let anyone in the named rooms address the agents opened to them,
-        once those rooms exist, on top of their owner."""
+        once those rooms exist, on top of their owner.
+
+        With ``so_far``, the rooms made so far: called as each room is made,
+        before its kickoff is posted, so the kickoff reaches the agents it
+        mentions. An agent is opened to those of its rooms that exist, and a
+        room still to come is not an error. Without it, every room named must
+        exist."""
         for agent in created:
             rooms = room_addressing.get(agent.name)
             if not rooms:
                 continue
             missing = [r for r in rooms if r not in room_ids]
-            if missing:
+            if missing and not so_far:
                 raise RuntimeError(
                     f"{agent.name} is opened to {', '.join(missing)}, which "
                     "the run did not create"
                 )
+            made = [room_ids[r] for r in rooms if r in room_ids]
+            if not made:
+                continue
             policy = owner_only_policy([])
-            policy.rules.append(AddressingRule(rooms=[room_ids[r] for r in rooms]))
+            policy.rules.append(AddressingRule(rooms=made))
             async with tenant_session(
                 self._protocol.session_factory, tenant_id
             ) as session:

@@ -18,7 +18,10 @@ from switch_core.bridges.collaboration.session.renderers import INTERRUPT_ACTION
 from switch_core.db.models import Agent
 from switch_core.db.stores.agent_store import AgentStore
 from switch_core.session_activity.publisher import StopTarget
+from switch_core.telemetry.attribution import chat_account_key
+from switch_core.telemetry.pseudonyms import Pseudonyms
 from switch_core.tenant_context import current_tenant_id
+from tests.telemetry_records import recording_telemetry
 
 from .conftest import AGENT, make_room
 
@@ -40,6 +43,10 @@ class Platform:
 
     async def tell_actor(self, channel_id, actor_ref, actor_name, thread_ref, text):
         self.told.append(text)
+
+    @classmethod
+    def unlinkable_account_reason(cls, external_user_id: str) -> str | None:
+        return None
 
 
 def _watching(registry: AgentConnectionRegistry):
@@ -128,6 +135,42 @@ async def test_a_press_is_relayed_to_the_session_as_an_interrupt(service, people
     assert "asked the agent to stop" in platform.told[0]
 
 
+@pytest.mark.parametrize("linked", [True, False])
+async def test_a_press_is_counted_as_the_person_who_pressed_it(
+    service, people, room, linked
+):
+    """As the Switch account the presser's chat account is linked to, if one
+    is, and always by that chat account, never by its Switch identity."""
+    registry = AgentConnectionRegistry()
+    _watching(registry)
+    bridge, _ = _bridge(service, registry, _target(room), people.owner)
+    telemetry, sink = recording_telemetry()
+    bridge._telemetry = telemetry
+
+    async def linked_person(external_user_id: str) -> str | None:
+        assert external_user_id == "U1"
+        return people.owner if linked else None
+
+    bridge._linked_person = linked_person  # type: ignore[method-assign]
+
+    await bridge._handle_inbound_interaction(_press())
+
+    assert sink.events("session_control") == [
+        {"action": "interrupt", "via": "room", "all_agents": False}
+    ]
+    (record,) = sink.sent
+    assert record.properties["source"] == "messaging_app"
+    pseudonyms = Pseudonyms(bytes(32))
+    chat_device = pseudonyms.chat_device_id(chat_account_key("bridge-1", "U1"))
+    if linked:
+        assert record.identity == {
+            "user_id": pseudonyms.of(people.owner).user_id,
+            "switch_trust.client_id": chat_device,
+        }
+    else:
+        assert record.identity == {"switch_trust.client_id": chat_device}
+
+
 async def test_a_press_naming_a_turn_that_is_no_longer_running_is_refused(
     service, people, room
 ):
@@ -136,7 +179,9 @@ async def test_a_press_naming_a_turn_that_is_no_longer_running_is_refused(
     bridge, platform = _bridge(service, registry, _target(room, "turn-2"), people.owner)
     await bridge._handle_inbound_interaction(_press("turn-1"))
     assert conn.session_commands == []
-    assert "TURN_NOT_RUNNING" in platform.told[0]
+    assert platform.told == [
+        "The agent had already finished that work, so nothing was stopped."
+    ]
 
 
 async def test_someone_who_may_not_address_the_agent_cannot_stop_it(
@@ -153,14 +198,17 @@ async def test_someone_who_may_not_address_the_agent_cannot_stop_it(
     bridge, platform = _bridge(service, registry, _target(room), people.stranger)
     await bridge._handle_inbound_interaction(_press())
     assert conn.session_commands == []
-    assert "NOT_AUTHORIZED" in platform.told[0]
+    assert platform.told == [
+        "You can't stop this agent: only people allowed to give it "
+        "instructions in this room can."
+    ]
 
 
 @pytest.mark.parametrize(
     ("target", "mxid", "said"),
     [
-        (None, "@someone:test", "no longer connected to a live session"),
-        ("room", None, "does not know who this account belongs to"),
+        (None, "@someone:test", "nothing running here to stop"),
+        ("room", None, "couldn't match your account to this channel"),
     ],
 )
 async def test_a_press_nothing_resolves_says_why(service, room, target, mxid, said):
@@ -178,4 +226,33 @@ async def test_a_press_with_no_controller_attached_says_so(service, people, room
         service, AgentConnectionRegistry(), _target(room), people.owner
     )
     await bridge._handle_inbound_interaction(_press())
-    assert "controller is not connected" in platform.told[0]
+    assert platform.told == [
+        "The agent isn't connected to Switch right now, so it couldn't be told to stop."
+    ]
+
+
+@pytest.mark.parametrize(
+    "said", ["TURN_NOT_RUNNING", "NOT_AUTHORIZED", "session", "controller"]
+)
+async def test_what_a_refused_press_says_carries_no_internal_terms(
+    service, session_factory, people, room, said
+):
+    async with session_factory() as db, db.begin():
+        await db.execute(
+            update(Agent)
+            .where(Agent.id == AGENT)
+            .values(addressing_policy=owner_only_policy([]).model_dump())
+        )
+    told: list[str] = []
+    for target, mxid, registry in [
+        (_target(room, "turn-2"), people.owner, AgentConnectionRegistry()),
+        (_target(room), people.stranger, AgentConnectionRegistry()),
+        (None, people.owner, AgentConnectionRegistry()),
+        (_target(room), None, AgentConnectionRegistry()),
+        (_target(room), people.owner, AgentConnectionRegistry()),
+    ]:
+        bridge, platform = _bridge(service, registry, target, mxid)
+        await bridge._handle_inbound_interaction(_press())
+        told.extend(platform.told)
+    assert len(told) == 5
+    assert not any(said in text for text in told)

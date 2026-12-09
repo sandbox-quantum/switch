@@ -1,163 +1,276 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import type { GridColDef, GridRowId } from "@mui/x-data-grid";
-import { useState } from "react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { userEvent } from "@testing-library/user-event";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { RoomSummary } from "../../data/api";
-import * as api from "../../data/api";
+import type { RoomSummary, Session } from "../../data/api";
+import { useAuth } from "../../data/AuthContext";
+import { capabilitiesOf } from "../../data/capabilities";
+import { ALL_OFF } from "../../data/featureFlags";
 import RoomsPage from "./RoomsPage";
 
-// Archiving a room is a write. The page offers it only on rooms the server says
-// the caller may write to, and says when the server changed fewer rooms than
-// were asked for.
-
-vi.mock("react-router", () => ({
-  useNavigate: () => vi.fn(),
+vi.mock("../../data/AuthContext", () => ({ useAuth: vi.fn() }));
+vi.mock("../chats/NewRoomDialog", () => ({
+  NewRoomDialog: ({ open, onClose }: { open: boolean; onClose: () => void }) =>
+    open ? (
+      <div role="dialog" aria-label="New room">
+        <button type="button" onClick={onClose}>
+          Close dialog
+        </button>
+      </div>
+    ) : null,
 }));
 
-const room = (id: string, overrides: Partial<RoomSummary>) =>
-  ({
+function signedIn(role: "admin" | "member" = "admin") {
+  const tenant = {
+    id: "t1",
+    slug: "acme",
+    name: "Acme",
+    role,
+    organization_role: null,
+    organization_id: null,
+  };
+  const session: Session = {
+    user: { id: "u1", name: "Ada", email: "ada@example.com", is_operator: false },
+    tenant,
+    tenants: [tenant],
+    state: "ready",
+    can_create_workspace: false,
+    can_add_workspace: false,
+    invite_email_enabled: false,
+    can_manage_connector_apps: false,
+  } as unknown as Session;
+  vi.mocked(useAuth).mockReturnValue({
+    session,
+    user: session.user,
+    capabilities: capabilitiesOf(
+      session,
+      {
+        id: "t1",
+        slug: "acme",
+        name: "Acme",
+        role,
+        administers: role === "admin",
+        can_delete: false,
+        can_manage_data_protection: false,
+        members_from_directory: false,
+      },
+      ALL_OFF,
+    ),
+  } as unknown as ReturnType<typeof useAuth>);
+}
+
+function room(id: string, extra: Partial<RoomSummary> = {}): RoomSummary {
+  return {
     id,
     name: id,
-    description: "",
+    description: `${id} description`,
     channel_type: null,
-    agent_count: 0,
-    connected_user_count: 0,
-    connected_user_names: [],
+    admin_mode: false,
+    agent_count: 1,
+    connected_user_count: 2,
+    connected_user_names: ["Ada", "Grace"],
     bridge_id: null,
     bridge_display_name: null,
+    bridge_type: null,
     group_id: null,
     group_name: null,
-    owner_id: "someone",
-    owner_name: "someone",
-    read_visibility: "public",
+    owner_id: "u1",
+    owner_name: "Ada",
+    read_visibility: "private",
     write_visibility: "private",
-    created_at: "2026-10-01T00:00:00Z",
+    created_at: "2026-12-01T10:00:00Z",
     archived: false,
-    can_write: false,
-    can_manage: false,
-    ...overrides,
-  }) as RoomSummary;
-
-const ROOMS = [
-  room("mine", { owner_id: "u1", can_write: true, can_manage: true }),
-  room("open", { write_visibility: "public", can_write: true }),
-  room("readonly", {}),
-];
-
-vi.mock("../../data/hooks", () => ({
-  useRooms: () => ({ data: ROOMS, loading: false, error: null, refetch: vi.fn() }),
-  useRoomGroups: () => ({ data: [], loading: false, error: null, refetch: vi.fn() }),
-}));
-
-vi.mock("../../data/api", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../../data/api")>();
-  return {
-    ...actual,
-    archiveRoom: vi.fn(),
-    unarchiveRoom: vi.fn(),
-    bulkArchiveRooms: vi.fn(),
+    viewer_is_member: true,
+    is_console_chat: true,
+    can_write: true,
+    can_manage: true,
+    can_archive: true,
+    can_attach: true,
+    can_invite_agents: true,
+    can_add_people: true,
+    can_remove_members: true,
+    can_unlink: true,
+    can_transfer: false,
+    ...extra,
   };
-});
+}
 
-// The data grid lays rows out from measured sizes, which jsdom does not have,
-// so it renders none. This draws each row, its selection checkbox when the
-// row is selectable, and its action cell plainly.
-vi.mock("../../components/DataTable", () => ({
-  TableEmptyState: () => null,
-  default: function FakeTable({
-    rows,
-    columns,
-    isRowSelectable,
-    onRowSelectionModelChange,
-  }: {
-    rows: RoomSummary[];
-    columns: GridColDef<RoomSummary>[];
-    isRowSelectable?: (row: RoomSummary) => boolean;
-    onRowSelectionModelChange?: (ids: GridRowId[]) => void;
-  }) {
-    const [picked, setPicked] = useState<GridRowId[]>([]);
-    const actions = columns.find((c) => c.field === "actions");
-    return (
-      <div>
-        {rows.map((row) => (
-          <div key={row.id} data-testid={`row-${row.name}`}>
-            {row.name}
-            {(isRowSelectable?.(row) ?? true) && (
-              <input
-                type="checkbox"
-                aria-label={`select ${row.name}`}
-                onChange={() => {
-                  const next = [...picked, row.id];
-                  setPicked(next);
-                  onRowSelectionModelChange?.(next);
-                }}
-              />
-            )}
-            {actions?.renderCell?.({ row } as never)}
-          </div>
-        ))}
-      </div>
-    );
-  },
-}));
+function mockFetch(routes: Record<string, [number, unknown] | (() => [number, unknown])>) {
+  const calls: { method: string; path: string }[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.pathname + input.search : input.url;
+      const path = url.replace(/^https?:\/\/[^/]+/, "").replace(/^\/gateway/, "");
+      const method = (init?.method ?? "GET").toUpperCase();
+      calls.push({ method, path });
+      const entry = routes[`${method} ${path}`] ?? routes[path];
+      if (!entry) return new Response(JSON.stringify([]), { status: 200, headers: { "Content-Type": "application/json" } });
+      const [status, body] = typeof entry === "function" ? entry() : entry;
+      return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+    }),
+  );
+  return calls;
+}
+
+function Where() {
+  const { pathname, search } = useLocation();
+  return <div data-testid="where">{pathname + search}</div>;
+}
+
+function renderRooms(initialEntry: string | { pathname: string; state?: unknown } = "/rooms") {
+  return render(
+    <MemoryRouter initialEntries={[initialEntry]}>
+      <Routes>
+        <Route path="/rooms" element={<RoomsPage />} />
+        <Route path="/chats/rooms/:roomId" element={<Where />} />
+      </Routes>
+    </MemoryRouter>,
+  );
+}
 
 afterEach(() => {
   cleanup();
+  vi.unstubAllGlobals();
   vi.clearAllMocks();
 });
 
-describe("RoomsPage archive", () => {
-  it("offers archive only on rooms the server says the user can write", () => {
-    render(<RoomsPage />);
+describe("RoomsPage", () => {
+  it("shows Mine by default, excludes 1-1 direct chats, and reveals others under All rooms", async () => {
+    signedIn();
+    mockFetch({
+      "GET /rooms?include_archived=true": [
+        200,
+        [
+          room("r-mine", { name: "Alpha", is_console_chat: true }),
+          room("r-direct", { name: "Buddy DM", is_console_chat: true, channel_type: "direct" }),
+          room("r-other", {
+            name: "ops",
+            owner_id: "u2",
+            owner_name: "Grace",
+            viewer_is_member: false,
+            is_console_chat: false,
+            bridge_id: "b1",
+            bridge_type: "slack",
+            bridge_display_name: "Acme Slack",
+            read_visibility: "public",
+          }),
+        ],
+      ],
+    });
 
-    for (const name of ["mine", "open"]) {
-      const row = screen.getByTestId(`row-${name}`);
-      expect(within(row).getByRole("button", { name: "Archive" })).toBeTruthy();
-      expect(within(row).getByRole("checkbox")).toBeTruthy();
-    }
-    const readonly = screen.getByTestId("row-readonly");
-    expect(within(readonly).queryByRole("button", { name: "Archive" })).toBeNull();
-    expect(within(readonly).queryByRole("checkbox")).toBeNull();
+    renderRooms();
+
+    await waitFor(() => expect(screen.getByRole("button", { name: "Open Alpha" })).toBeTruthy());
+    expect(screen.queryByRole("button", { name: "Open Buddy DM" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Open ops" })).toBeNull();
+
+    await userEvent.click(screen.getByRole("button", { name: "All rooms" }));
+    expect(screen.getByRole("button", { name: "Open ops" })).toBeTruthy();
+    expect(screen.getByText("#ops")).toBeTruthy();
+    expect(screen.getByText("Yours")).toBeTruthy();
   });
 
-  it("says when a bulk archive changed only some rooms", async () => {
-    vi.mocked(api.bulkArchiveRooms).mockResolvedValue({ updated: 1 });
-    render(<RoomsPage />);
-    fireEvent.click(screen.getByRole("checkbox", { name: "select mine" }));
-    fireEvent.click(screen.getByRole("checkbox", { name: "select open" }));
+  it("navigates to /chats/rooms/:roomId when clicking a room card", async () => {
+    signedIn();
+    mockFetch({
+      "GET /rooms?include_archived=true": [200, [room("room-1", { name: "Design" })]],
+    });
 
-    fireEvent.click(screen.getByRole("button", { name: "Archive (2)" }));
+    renderRooms();
+
+    const openBtn = await screen.findByRole("button", { name: "Open Design" });
+    await userEvent.click(openBtn);
+    expect(screen.getByTestId("where").textContent).toBe("/chats/rooms/room-1");
+  });
+
+  it("filters by search and switches between Active and Archived", async () => {
+    signedIn();
+    mockFetch({
+      "GET /rooms?include_archived=true": [
+        200,
+        [
+          room("r1", { name: "Incident response" }),
+          room("r2", { name: "Release notes" }),
+          room("r3", { name: "Old project", archived: true }),
+        ],
+      ],
+    });
+
+    renderRooms();
+
+    await screen.findByRole("button", { name: "Open Incident response" });
+    expect(screen.getByRole("button", { name: "Open Release notes" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Open Old project" })).toBeNull();
+
+    await userEvent.type(screen.getByRole("textbox", { name: "Search rooms by name" }), "release");
+    expect(screen.queryByRole("button", { name: "Open Incident response" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Open Release notes" })).toBeTruthy();
+
+    await userEvent.clear(screen.getByRole("textbox", { name: "Search rooms by name" }));
+    await userEvent.click(screen.getByRole("button", { name: "Archived" }));
+    expect(screen.getByRole("button", { name: "Open Old project" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Open Release notes" })).toBeNull();
+  });
+
+  it("opens NewRoomDialog from Create room button and ?new=room", async () => {
+    signedIn();
+    mockFetch({ "GET /rooms?include_archived=true": [200, []] });
+
+    renderRooms("/rooms?new=room");
+
+    expect(await screen.findByRole("dialog", { name: "New room" })).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Close dialog" }));
+    expect(screen.queryByRole("dialog", { name: "New room" })).toBeNull();
+
+    await userEvent.click(screen.getByRole("button", { name: "Create room" }));
+    expect(screen.getByRole("dialog", { name: "New room" })).toBeTruthy();
+  });
+
+  it("confirms and archives a room, and hides the actions menu when not allowed", async () => {
+    signedIn();
+    let archived = false;
+    const calls = mockFetch({
+      "GET /rooms?include_archived=true": () => [
+        200,
+        [
+          room("r-manage", { name: "Editable", is_console_chat: false, archived }),
+          room("r-ro", { name: "ReadOnly", can_archive: false, can_manage: false }),
+        ],
+      ],
+      "POST /rooms/r-manage/archive": () => {
+        archived = true;
+        return [200, room("r-manage", { name: "Editable", is_console_chat: false, archived: true })];
+      },
+    });
+
+    renderRooms();
+
+    await screen.findByRole("button", { name: "Open Editable" });
+    expect(screen.queryByRole("button", { name: "ReadOnly actions" })).toBeNull();
+
+    await userEvent.click(screen.getByRole("button", { name: "Editable actions" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Archive" }));
+
+    const dialog = await screen.findByRole("dialog");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Archive" }));
 
     await waitFor(() =>
-      expect(api.bulkArchiveRooms).toHaveBeenCalledWith(["mine", "open"], true),
+      expect(calls).toContainEqual({ method: "POST", path: "/rooms/r-manage/archive" }),
     );
-    expect(
-      (await screen.findByRole("alert")).textContent,
-    ).toContain("Archived 1 of 2; 1 you can't change or no longer exist.");
-  });
-
-  it("says when a bulk archive failed", async () => {
-    vi.mocked(api.bulkArchiveRooms).mockResolvedValue(null);
-    render(<RoomsPage />);
-    fireEvent.click(screen.getByRole("checkbox", { name: "select mine" }));
-
-    fireEvent.click(screen.getByRole("button", { name: "Archive (1)" }));
-
-    expect((await screen.findByRole("alert")).textContent).toContain(
-      "Couldn't archive the selected rooms.",
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "Open Editable" })).toBeNull(),
     );
   });
 
-  it("says when archiving one room failed", async () => {
-    vi.mocked(api.archiveRoom).mockRejectedValue(new Error("Not authorized"));
-    render(<RoomsPage />);
+  it("shows a one-shot navigation notice and allows dismissing it", async () => {
+    signedIn();
+    mockFetch({ "GET /rooms?include_archived=true": [200, []] });
 
-    fireEvent.click(
-      within(screen.getByTestId("row-open")).getByRole("button", { name: "Archive" }),
-    );
+    renderRooms({ pathname: "/rooms", state: { notice: "Room deleted." } });
 
-    expect((await screen.findByRole("alert")).textContent).toContain(
-      "Couldn't archive the room: Not authorized",
-    );
+    expect(await screen.findByText("Room deleted.")).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    expect(screen.queryByText("Room deleted.")).toBeNull();
   });
 });

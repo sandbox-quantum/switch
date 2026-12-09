@@ -1,7 +1,12 @@
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import {
+  CONSOLE_PAGES,
+  type ConsolePage,
+  consoleLink,
+  parseConsoleLink,
+} from '@switch-console/chat-ui/model/console-links';
 import { describe, expect, it } from 'vitest';
-import { CONSOLE_PAGES, type ConsolePage, consoleLink, parseConsoleLink } from './console-links';
 
 const ok = (raw: string) => {
   const result = parseConsoleLink(raw);
@@ -18,6 +23,9 @@ describe('parseConsoleLink', () => {
       id: 'a-1',
       tab: 'settings',
       server: 'https://switch.example.com',
+      workspace: null,
+      use: false,
+      rule: null,
     });
     expect(ok('switchdash://open/agents/new')).toMatchObject({ page: 'agents/new', id: null });
     expect(ok('switchdash://open/messaging-apps/connect')).toMatchObject({
@@ -29,7 +37,82 @@ describe('parseConsoleLink', () => {
       id: null,
       tab: null,
       server: 'http://127.0.0.1:3000',
+      workspace: null,
+      use: false,
+      rule: null,
     });
+  });
+
+  it("reads the workspace a link means, and a template link's ask for its Use form", () => {
+    expect(
+      ok('switchdash://open/template/official:switch-expert?workspace=t-2&use=1')
+    ).toMatchObject({
+      page: 'template',
+      id: 'official:switch-expert',
+      workspace: 't-2',
+      use: true,
+    });
+    // Only a template has a Use form.
+    expect(ok('switchdash://open/room/r-1?use=1')).toMatchObject({ use: false });
+    expect(ok('switchdash://open/template/t-1?use=yes')).toMatchObject({ use: false });
+  });
+
+  it('reads the rule an agent-rule link suggests, each key repeatable', () => {
+    expect(
+      ok(
+        'switchdash://open/agent-rule/a-1?allow_user=u-1&allow_user=u-2&allow_username=sam%20lee&allow_agent=b-2&in_room=r-1'
+      )
+    ).toMatchObject({
+      page: 'agent-rule',
+      id: 'a-1',
+      rule: {
+        users: ['u-1', 'u-2'],
+        usernames: ['sam lee'],
+        agents: ['b-2'],
+        rooms: ['r-1'],
+        anyone: false,
+        roomGroups: [],
+      },
+    });
+    expect(ok('switchdash://open/agent-rule/a-1?allow_agent=b-2').rule).toEqual({
+      users: [],
+      usernames: [],
+      agents: ['b-2'],
+      anyone: false,
+      rooms: [],
+      roomGroups: [],
+    });
+    expect(ok('switchdash://open/agent-rule/a-1?allow_anyone=1&in_group=g-1').rule).toEqual({
+      users: [],
+      usernames: [],
+      agents: [],
+      anyone: true,
+      rooms: [],
+      roomGroups: ['g-1'],
+    });
+    expect(ok('switchdash://open/agent/a-1?allow_agent=b-2').rule).toBeNull();
+  });
+
+  it('refuses a suggested rule that names nobody or is malformed', () => {
+    const reason = (query: string) => {
+      const result = parseConsoleLink(`switchdash://open/agent-rule/a-1?${query}`);
+      return result.ok ? null : result.reason;
+    };
+    expect(reason('')).toMatch(/letting nobody/);
+    expect(reason('in_room=r-1')).toMatch(/letting nobody/);
+    expect(reason('allow_user=%3Cx%3E')).toMatch(/malformed id/);
+    expect(reason('allow_agent=b&in_room=')).toMatch(/malformed id/);
+    expect(reason('allow_username=%20')).toMatch(/empty or too long/);
+    expect(reason(`allow_username=${'x'.repeat(201)}`)).toMatch(/empty or too long/);
+    expect(reason(`allow_agent=b&${Array(21).fill('in_room=r').join('&')}`)).toMatch(
+      /more than 20 values for in_room/
+    );
+    expect(reason('allow_anyone=1')).toMatch(/without saying in which rooms/);
+    expect(reason('allow_anyone=yes&in_room=r-1')).toMatch(/malformed where it says anyone/);
+    expect(reason('allow_anyone=1&allow_agent=b&in_room=r-1')).toMatch(/also names people/);
+    expect(reason('allow_agent=b&in_room=r-1&in_group=g-1')).toMatch(/both rooms and room groups/);
+    expect(reason('in_group=g-1')).toMatch(/letting nobody/);
+    expect(reason('allow_agent=b&tab=settings')).toMatch(/no "settings" tab/);
   });
 
   it('says why a link cannot be followed', () => {
@@ -47,36 +130,48 @@ describe('parseConsoleLink', () => {
   });
 
   it('reads back every link it writes', () => {
+    const rule = {
+      users: ['u-1'],
+      usernames: ['sam lee'],
+      agents: ['b-2'],
+      rooms: ['r-1'],
+      anyone: false,
+      roomGroups: [],
+    };
     for (const page of Object.keys(CONSOLE_PAGES) as ConsolePage[]) {
       const spec = CONSOLE_PAGES[page] as { id?: string; tabs?: readonly string[] };
       const link = consoleLink(page, {
         id: spec.id ? 'x-1' : undefined,
         tab: spec.tabs?.[0],
         server: 'http://127.0.0.1:3000',
+        workspace: 't-1',
+        use: page === 'template',
+        ...(page === 'agent-rule' ? { rule } : {}),
       });
       expect(ok(link)).toEqual({
         page,
         id: spec.id ? 'x-1' : null,
         tab: spec.tabs?.[0] ?? null,
         server: 'http://127.0.0.1:3000',
+        workspace: 't-1',
+        use: page === 'template',
+        rule: page === 'agent-rule' ? rule : null,
       });
     }
   });
 });
 
 describe("switch-buddy's instructions", () => {
-  // AGENT.md, plus the playbook it points at for the rarer pages.
-  const instructions = ['AGENT.md', 'PLAYBOOK.md']
-    .map((name) =>
-      readFileSync(
-        join(
-          __dirname,
-          '../../../../../../../core/switch_core/official_templates/switch-buddy',
-          name
-        ),
-        'utf8'
-      )
-    )
+  // AGENT.md, plus every bundled skill file under skills/<name>/SKILL.md.
+  const buddyDir = join(
+    __dirname,
+    '../../../../../../../core/switch_core/official_templates/switch-buddy'
+  );
+  const skillFiles = readdirSync(join(buddyDir, 'skills'), { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => join(buddyDir, 'skills', entry.name, 'SKILL.md'));
+  const instructions = [join(buddyDir, 'AGENT.md'), ...skillFiles]
+    .map((path) => readFileSync(path, 'utf8'))
     .join('\n');
   const links = [...instructions.matchAll(/switchdash:\/\/open\/[^\s`)|]+/g)].map((match) =>
     match[0].replace(/<[a-z-]+>/g, 'sample-id')

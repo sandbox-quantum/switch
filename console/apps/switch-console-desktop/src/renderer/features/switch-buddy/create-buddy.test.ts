@@ -1,22 +1,26 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { RpcError } from '@shared/lib/ipc/rpc-error';
+import { createBuddy } from './create-buddy';
 
 const list = vi.hoisted(() => vi.fn());
 const getTemplateDetail = vi.hoisted(() => vi.fn());
 const runTemplateDocument = vi.hoisted(() => vi.fn());
+const recordTemplateRun = vi.hoisted(() => vi.fn());
 const report = vi.hoisted(() => vi.fn());
 
 vi.mock('@renderer/lib/ipc', () => ({
   rpc: {
     managedAgents: { list },
-    workspaces: { getTemplateDetail, runTemplateDocument },
+    workspaces: { getTemplateDetail, runTemplateDocument, recordTemplateRun },
   },
 }));
 vi.mock('@renderer/lib/telemetry/report', () => ({ report }));
+vi.mock('@renderer/features/onboarding/onboarding-store', () => ({
+  onboardingStore: { rehearsal: false },
+}));
 vi.mock('@renderer/features/workspaces/workspaces-store', () => ({
   workspacesStore: { idOnServerInScope: () => 'ws-1' },
 }));
-
-const { BuddyNotCreated, createBuddy } = await import('./create-buddy');
 
 const input = {
   serverId: 'srv-1',
@@ -24,7 +28,6 @@ const input = {
   machineId: 'm-1',
   provider: 'claude',
   person: { name: 'Max Tam', email: 'max@example.com' },
-  entryPoint: 'onboarding' as const,
 };
 
 function created(name: string) {
@@ -60,9 +63,15 @@ describe('createBuddy', () => {
       filled: {},
       templateName: 'switch-buddy',
       templateId: 'official:switch-buddy',
-      entryPoint: 'onboarding',
+      entryPoint: 'switch_buddy',
     });
-    expect(report).toHaveBeenCalledWith('buddy_step', { action: 'created', provider: 'claude' });
+    // The template run reports the new buddy as `agent_created`; a second
+    // report of the same buddy would count it twice.
+    expect(report).not.toHaveBeenCalled();
+    expect(recordTemplateRun).toHaveBeenCalledExactlyOnceWith({
+      workspaceId: 'ws-1',
+      templateId: 'official:switch-buddy',
+    });
   });
 
   it('opens the buddy the person already has rather than making a second', async () => {
@@ -73,6 +82,9 @@ describe('createBuddy', () => {
       name: 'switch-buddy-max',
     });
     expect(runTemplateDocument).not.toHaveBeenCalled();
+    // Opened, not made: counting it as created would count a buddy twice.
+    expect(report).not.toHaveBeenCalled();
+    expect(recordTemplateRun).not.toHaveBeenCalled();
   });
 
   it('never picks a name the person already uses', async () => {
@@ -96,6 +108,8 @@ describe('createBuddy', () => {
       'switch-buddy-max-tam-2',
       'switch-buddy-max-tam-3',
     ]);
+    // Three tries, one buddy: the run is counted once.
+    expect(recordTemplateRun).toHaveBeenCalledTimes(1);
   });
 
   it('gives up after five taken names, and says so', async () => {
@@ -103,10 +117,44 @@ describe('createBuddy', () => {
 
     await expect(createBuddy(input)).rejects.toThrow(/Every name tried/);
     expect(runTemplateDocument).toHaveBeenCalledTimes(5);
-    expect(report).toHaveBeenCalledWith('buddy_step', {
-      action: 'create_failed',
-      provider: 'claude',
+    expect(recordTemplateRun).not.toHaveBeenCalled();
+    expect(report).toHaveBeenCalledWith(
+      'buddy_step',
+      { action: 'create_failed', provider: 'claude', rehearsal: false },
+      expect.anything()
+    );
+  });
+
+  it('opens the buddy the server says the person already has (buddy_exists)', async () => {
+    list
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{ agentId: 'a-web', name: 'switch-buddy-max-tam' }]);
+    runTemplateDocument.mockResolvedValue(
+      refused({ code: 'buddy_exists', message: 'You already have a switch-buddy.' })
+    );
+
+    await expect(createBuddy(input)).resolves.toEqual({
+      agentId: 'a-web',
+      name: 'switch-buddy-max-tam',
     });
+    expect(runTemplateDocument).toHaveBeenCalledTimes(1);
+    expect(recordTemplateRun).not.toHaveBeenCalled();
+  });
+
+  it('opens the buddy another run was making (buddy_being_created)', async () => {
+    list
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{ agentId: 'a-other', name: 'switch-buddy-max-tam' }]);
+    runTemplateDocument.mockResolvedValue(
+      refused({ code: 'buddy_being_created', message: 'switch-buddy is being created.' })
+    );
+
+    await expect(createBuddy(input)).resolves.toEqual({
+      agentId: 'a-other',
+      name: 'switch-buddy-max-tam',
+    });
+    expect(runTemplateDocument).toHaveBeenCalledTimes(1);
+    expect(recordTemplateRun).not.toHaveBeenCalled();
   });
 
   it("fails with the server's own reasons for any other refusal", async () => {
@@ -118,7 +166,7 @@ describe('createBuddy', () => {
     );
 
     const error = await createBuddy(input).catch((e: unknown) => e);
-    expect(error).toBeInstanceOf(BuddyNotCreated);
+    expect(error).toBeInstanceOf(Error);
     expect((error as Error).message).toBe('Your computer is offline. Sign in to Claude.');
     expect(runTemplateDocument).toHaveBeenCalledTimes(1);
   });
@@ -130,10 +178,33 @@ describe('createBuddy', () => {
   });
 
   it('reports a provider telemetry does not know as none', async () => {
-    runTemplateDocument.mockResolvedValue(created('switch-buddy-max-tam'));
+    runTemplateDocument.mockResolvedValue(refused({ code: 'invalid', message: 'No.' }));
 
-    await createBuddy({ ...input, provider: 'something-new' });
+    await expect(createBuddy({ ...input, provider: 'something-new' })).rejects.toThrow();
 
-    expect(report).toHaveBeenCalledWith('buddy_step', { action: 'created', provider: 'none' });
+    expect(report).toHaveBeenCalledWith(
+      'buddy_step',
+      { action: 'create_failed', provider: 'none', rehearsal: false },
+      expect.anything()
+    );
+  });
+
+  it('rethrows a failed template run as the same error, so its code and details reach the person', async () => {
+    const rpcError = new RpcError({
+      __switchConsoleRpcError: true,
+      code: 'GatewayError',
+      message: 'HTTP 401 Unauthorized',
+      data: { kind: 'unauthorized', status: 401, detail: 'Session expired' },
+    });
+    runTemplateDocument.mockRejectedValue(rpcError);
+
+    const caught = await createBuddy(input).catch((e: unknown) => e);
+
+    expect(caught).toBe(rpcError);
+    expect(report).toHaveBeenCalledWith(
+      'buddy_step',
+      { action: 'create_failed', provider: 'claude', rehearsal: false },
+      expect.anything()
+    );
   });
 });

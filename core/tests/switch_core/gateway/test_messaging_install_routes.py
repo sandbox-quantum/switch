@@ -20,6 +20,7 @@ from typing import Any
 
 import pytest
 from fastapi import HTTPException
+from sqlalchemy.orm import Session
 
 from switch_core.bridges.collaboration.install import MessagingInstallError
 from switch_core.bridges.collaboration.install_service import ClaimLink
@@ -54,7 +55,12 @@ def _room(
     *, owner_id: str | None = None, read: str = "public", write: str = "public"
 ) -> SimpleNamespace:
     return SimpleNamespace(
-        owner_id=owner_id, read_visibility=read, write_visibility=write
+        id="r-news",
+        owner_id=owner_id,
+        read_visibility=read,
+        write_visibility=write,
+        channel_type=None,
+        external_channel_id=None,
     )
 
 
@@ -66,7 +72,10 @@ class _Service:
         default_factory=lambda: [_install("s1", "slack"), _install("t1", "telegram")]
     )
     disconnected: list[str] = field(default_factory=list)
-    rooms: dict[str, SimpleNamespace] = field(default_factory=lambda: {"t1": _room()})
+    # The chat's room is the member's own, who may change it.
+    rooms: dict[str, SimpleNamespace] = field(
+        default_factory=lambda: {"t1": _room(owner_id="u-user")}
+    )
 
     def platforms(self) -> list[str]:
         return ["slack", "telegram"]
@@ -112,11 +121,28 @@ class _Service:
         return next(i for i in self.installs if i.id == install_id)
 
 
+@dataclass
+class _Rooms:
+    """The rooms the caller takes part in, of those they are asked about."""
+
+    involved: set[str] = field(default_factory=set)
+
+    async def involved_room_ids(
+        self, session: Any, user_id: str, room_ids: set[str]
+    ) -> set[str]:
+        return self.involved & set(room_ids)
+
+
 class _Session:
     """Collects what the routes add, which is only ever their audit events."""
 
     def __init__(self) -> None:
         self.added: list[Any] = []
+        # The audit helpers hand each event to the security stream through
+        # the session's transaction events; one that never commits writes
+        # nothing.
+        self.sync_session = Session()
+        self.sync_session.begin()
 
     def add(self, row: Any) -> None:
         self.added.append(row)
@@ -261,15 +287,15 @@ class TestOAuthIsATenantAdmins:
 
 class TestChats:
     async def test_a_member_sees_only_the_chats(self) -> None:
-        listed = await list_installs(_Session(), _Service(), _user(), False)  # type: ignore[arg-type]
+        listed = await list_installs(_Session(), _Service(), _Rooms(), _user(), False)  # type: ignore[arg-type]
         assert [i.platform for i in listed.installs] == ["telegram"]
 
     async def test_a_tenant_admin_sees_everything(self) -> None:
-        listed = await list_installs(_Session(), _Service(), _user(), True)  # type: ignore[arg-type]
+        listed = await list_installs(_Session(), _Service(), _Rooms(), _user(), True)  # type: ignore[arg-type]
         assert [i.platform for i in listed.installs] == ["slack", "telegram"]
 
     async def test_each_is_listed_by_the_name_it_still_has(self) -> None:
-        listed = await list_installs(_Session(), _Service(), _user(), True)  # type: ignore[arg-type]
+        listed = await list_installs(_Session(), _Service(), _Rooms(), _user(), True)  # type: ignore[arg-type]
         assert [(i.id, i.name) for i in listed.installs] == [
             ("s1", None),
             ("t1", "Telegram: news"),
@@ -294,20 +320,54 @@ class TestPrivateRooms:
         self,
     ) -> None:
         service = _Service(rooms={"t1": _room(read="private", write="private")})
-        listed = await list_installs(_Session(), service, _user(), False)  # type: ignore[arg-type]
+        listed = await list_installs(_Session(), service, _Rooms(), _user(), False)  # type: ignore[arg-type]
         assert listed.installs == []
 
     async def test_its_owner_does(self) -> None:
         service = _Service(
             rooms={"t1": _room(owner_id="u-user", read="private", write="private")}
         )
-        listed = await list_installs(_Session(), service, _user(), False)  # type: ignore[arg-type]
+        listed = await list_installs(_Session(), service, _Rooms(), _user(), False)  # type: ignore[arg-type]
         assert [i.id for i in listed.installs] == ["t1"]
 
-    async def test_an_admin_does(self) -> None:
+    async def test_an_admin_sees_the_chat_but_not_its_rooms_name(self) -> None:
+        """An admin sees every chat, to disconnect it, but administering the
+        workspace shows nobody a private room's name."""
         service = _Service(rooms={"t1": _room(read="private", write="private")})
-        listed = await list_installs(_Session(), service, _user(), True)  # type: ignore[arg-type]
-        assert "t1" in [i.id for i in listed.installs]
+        listed = await list_installs(_Session(), service, _Rooms(), _user(), True)  # type: ignore[arg-type]
+        [chat] = [i for i in listed.installs if i.id == "t1"]
+        assert (chat.name, chat.can_disconnect) == (None, True)
+
+    async def test_an_admin_in_the_private_room_sees_its_name(self) -> None:
+        service = _Service(rooms={"t1": _room(read="private", write="private")})
+        listed = await list_installs(
+            _Session(),  # type: ignore[arg-type]
+            service,  # type: ignore[arg-type]
+            _Rooms(involved={"r-news"}),  # type: ignore[arg-type]
+            _user(),
+            True,
+        )
+        [chat] = [i for i in listed.installs if i.id == "t1"]
+        assert chat.name == "Telegram: news"
+
+    async def test_a_member_in_the_private_room_sees_its_chat(self) -> None:
+        service = _Service(rooms={"t1": _room(read="private", write="private")})
+        listed = await list_installs(
+            _Session(),  # type: ignore[arg-type]
+            service,  # type: ignore[arg-type]
+            _Rooms(involved={"r-news"}),  # type: ignore[arg-type]
+            _user(),
+            False,
+        )
+        assert [(i.id, i.name) for i in listed.installs] == [("t1", "Telegram: news")]
+
+    async def test_the_operator_sees_its_rooms_name(self) -> None:
+        service = _Service(rooms={"t1": _room(read="private", write="private")})
+        listed = await list_installs(
+            _Session(), service, _Rooms(), _user("admin"), True
+        )  # type: ignore[arg-type]
+        [chat] = [i for i in listed.installs if i.id == "t1"]
+        assert chat.name == "Telegram: news"
 
     async def test_a_member_cannot_disconnect_a_chat_whose_room_they_cannot_change(
         self,
@@ -347,12 +407,14 @@ class TestWhatTheCallerMayDisconnect:
     @pytest.mark.parametrize(
         ("rooms", "admin", "expected"),
         [
-            # A chat whose room the caller may change; an OAuth install is an
+            # A chat whose room the caller owns; an OAuth install is an
             # admin's alone.
-            ({"t1": _room()}, False, {"t1": True}),
+            ({"t1": _room(owner_id="u-user")}, False, {"t1": True}),
             ({"t1": _room()}, True, {"s1": True, "t1": True}),
-            # Readable, but not theirs to change.
+            # Readable, but not theirs to change, even when everyone could
+            # once write to it.
             ({"t1": _room(write="private")}, False, {"t1": False}),
+            ({"t1": _room(write="public")}, False, {"t1": False}),
             # Its room is gone, so it is the tenant's admins' again.
             ({}, False, {"t1": False}),
             ({}, True, {"s1": True, "t1": True}),
@@ -367,6 +429,7 @@ class TestWhatTheCallerMayDisconnect:
         listed = await list_installs(
             _Session(),  # type: ignore[arg-type]
             _Service(rooms=rooms),  # type: ignore[arg-type]
+            _Rooms(),  # type: ignore[arg-type]
             _user(),
             admin,
         )
@@ -380,6 +443,7 @@ class TestWhatTheCallerMayDisconnect:
         listed = await list_installs(
             _Session(),  # type: ignore[arg-type]
             _Service(installs=[ended]),  # type: ignore[arg-type]
+            _Rooms(),  # type: ignore[arg-type]
             _user(),
             True,
         )

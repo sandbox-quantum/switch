@@ -112,7 +112,7 @@ class ClientLifecycleService:
         # Every running row is an actor; the ones that read rooms also have a
         # consumer, keyed by the same client id.
         self._clients: dict[str, Actor[ClientConfig]] = {}
-        # Agent id to the id of its client, for `get_by_agent_id`; and the
+        # Agent id to the id of its client, for `get_tenant_agent`; and the
         # agents' clients whose agent this has not seen yet, the only ones a
         # lookup the index cannot answer has to look at.
         self._client_of_agent: dict[str, str] = {}
@@ -782,7 +782,7 @@ class ClientLifecycleService:
         """Whether this process holds the client's consumer lease."""
         return self._owned.fence(client_id) is not None
 
-    def get_by_agent_id(self, agent_id: str) -> AgentActor | None:
+    def _running_agent(self, agent_id: str) -> AgentActor | None:
         # Every process runs an actor for each client, so a scan of them all
         # on every send grows with the deployment. The client found for an
         # agent is kept, and checked again on each use, as the actor may have
@@ -806,6 +806,22 @@ class ClientLifecycleService:
             if seen == agent_id:
                 return actor
         return None
+
+    def get_tenant_agent(self, agent_id: str, tenant_id: str) -> AgentActor | None:
+        """`tenant_id`'s running client for `agent_id`, or None.
+
+        This registry holds every tenant's clients and is not behind the
+        database's row policies, so a lookup for a tenant has to say which. An
+        agent of another tenant is None, exactly as an unknown one is, so a
+        caller cannot tell the two apart.
+        """
+        actor = self._running_agent(agent_id)
+        if actor is None:
+            return None
+        client_id = self._client_of_agent.get(agent_id)
+        if client_id is None or self._client_tenants.get(client_id) != tenant_id:
+            return None
+        return actor
 
     def get_by_type(
         self, client_type: str, tenant_id: str

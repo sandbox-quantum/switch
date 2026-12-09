@@ -1,4 +1,4 @@
-import CloseOutlined from "@mui/icons-material/CloseOutlined";
+import { X } from "lucide-react";
 import {
   Alert,
   Button,
@@ -25,6 +25,9 @@ interface ConfirmDialogProps {
    *  refused action never looks like it worked. */
   onConfirm: () => Promise<void> | void;
   onClose: () => void;
+  /** Holds the confirm button while the question is not yet complete, such
+   *  as a list of what the action affects that is still loading. */
+  confirmDisabled?: boolean;
 }
 
 export default function ConfirmDialog({
@@ -35,6 +38,7 @@ export default function ConfirmDialog({
   tone,
   onConfirm,
   onClose,
+  confirmDisabled = false,
 }: ConfirmDialogProps) {
   const descriptionId = useId();
   const closeRef = useRef<HTMLButtonElement>(null);
@@ -80,7 +84,7 @@ export default function ConfirmDialog({
         disabled={busy}
         sx={{ position: "absolute", top: 16, right: 16, width: 36, height: 36 }}
       >
-        <CloseOutlined sx={{ fontSize: 18 }} />
+        <X size={18} />
       </IconButton>
       {(description || error) && (
         <DialogContent sx={{ pb: 3 }}>
@@ -105,6 +109,7 @@ export default function ConfirmDialog({
           color={tone === "destructive" ? "error" : "primary"}
           onClick={confirm}
           loading={busy}
+          disabled={confirmDisabled}
           // Busy, the button keeps its colour: greyed out, a destructive
           // confirm would read as refused while the action is still running.
           sx={{

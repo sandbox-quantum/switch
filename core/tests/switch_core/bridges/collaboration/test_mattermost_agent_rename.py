@@ -122,7 +122,7 @@ class TestRenameInPlace:
         names = _run(_go())
 
         assert admin.bodies("put", "/bots/bot-notes-taker") == [
-            {"username": "meeting-scribe", "display_name": "Meeting Scribe"}
+            {"username": "meeting-scribe", "display_name": "Meeting Scribe (AI agent)"}
         ]
         assert len(admin.bodies("post", "/bots")) == 1
         assert set(adapter._agent_bots) == {"meeting-scribe"}
@@ -182,7 +182,7 @@ class TestRenameInPlace:
         _run(_go())
 
         assert admin.bodies("put", "/bots/u-old") == [
-            {"username": "meeting-scribe", "display_name": "Meeting Scribe"}
+            {"username": "meeting-scribe", "display_name": "Meeting Scribe (AI agent)"}
         ]
         assert admin.bodies("post", "/bots") == []
         assert adapter._bot_id_to_username["u-old"] == "meeting-scribe"
@@ -204,7 +204,7 @@ class TestRenameInPlace:
         assert admin.bodies("post", "/bots") == [
             {
                 "username": "meeting-scribe",
-                "display_name": "Meeting Scribe",
+                "display_name": "Meeting Scribe (AI agent)",
                 "description": "Switch agent: a Switch agent",
             }
         ]
@@ -255,7 +255,7 @@ class TestDisplayNameChange:
         _run(_go())
 
         assert admin.bodies("put", "/bots/bot-notes-taker") == [
-            {"display_name": "Scribe"}
+            {"display_name": "Scribe (AI agent)"}
         ]
 
     def test_an_agent_with_no_bot_is_left_alone(self) -> None:

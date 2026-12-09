@@ -22,6 +22,7 @@ function controller(patch: Partial<ManagementController> & { id: string }): Mana
     sealingKey: null,
     platform: null,
     version: null,
+    browserSignIn: false,
     connection: null,
     release: null,
     report: null,
@@ -115,7 +116,11 @@ describe('ownedMachines', () => {
           os: null,
         }),
         controller({ id: 'box', state: 'unknown' }),
-        controller({ id: 'cloud-vm', sealingKey: { key: 'a2V5', keyId: 'id' } }),
+        controller({
+          id: 'cloud-vm',
+          sealingKey: { key: 'a2V5', keyId: 'id' },
+          browserSignIn: true,
+        }),
         controller({ id: 'gone', state: 'revoked' }),
       ],
       { thisComputer: 'laptop', sshHosts: [{ controllerId: 'box', sshHost: 'devbox' }] }
@@ -131,8 +136,10 @@ describe('ownedMachines', () => {
         ],
         workspacesDir: '/data/workspaces',
         os: null,
+        lastSeenAt: null,
         local: { kind: 'this-computer' },
         acceptsLogins: false,
+        browserSignIn: false,
         cloud: false,
       },
       {
@@ -143,8 +150,10 @@ describe('ownedMachines', () => {
         providers: [],
         workspacesDir: null,
         os: null,
+        lastSeenAt: null,
         local: { kind: 'ssh-host', sshHost: 'devbox' },
         acceptsLogins: false,
+        browserSignIn: false,
         cloud: false,
       },
       {
@@ -155,19 +164,37 @@ describe('ownedMachines', () => {
         providers: [],
         workspacesDir: null,
         os: null,
+        lastSeenAt: null,
         local: null,
         acceptsLogins: true,
+        browserSignIn: true,
         cloud: false,
       },
     ]);
   });
 
-  it('marks the owner’s Switch cloud machine', () => {
+  it('offers no login to this computer, whatever key Switch reports for it', () => {
+    const [laptop] = ownedMachines(
+      [controller({ id: 'laptop', kind: 'console', sealingKey: { key: 'a2V5', keyId: 'id' } })],
+      { thisComputer: 'laptop', sshHosts: [] }
+    );
+    expect(laptop?.acceptsLogins).toBe(false);
+  });
+
+  it('marks the owner’s Switch Cloud machine', () => {
     const [cloud] = ownedMachines([controller({ id: 'ec2', kind: 'ec2' })], {
       thisComputer: null,
       sshHosts: [],
     });
     expect(cloud?.cloud).toBe(true);
+  });
+
+  it('shows the cloud machine as Switch Cloud, whatever an older server named it', () => {
+    const [cloud] = ownedMachines([controller({ id: 'ec2', kind: 'ec2', name: 'Switch cloud' })], {
+      thisComputer: null,
+      sshHosts: [],
+    });
+    expect(cloud?.name).toBe('Switch Cloud');
   });
 });
 
@@ -181,9 +208,11 @@ describe('thisComputerReport', () => {
       state: 'online',
       providers: [claude],
       acceptsLogins: false,
+      browserSignIn: false,
       cloud: false,
       workspacesDir: null,
       os: null,
+      lastSeenAt: null,
       local: { kind: 'this-computer' },
       ...patch,
     };

@@ -1,16 +1,14 @@
-import CheckBoxOutlineBlankOutlined from "@mui/icons-material/CheckBoxOutlineBlankOutlined";
-import CheckBoxOutlined from "@mui/icons-material/CheckBoxOutlined";
-import MoreHorizOutlined from "@mui/icons-material/MoreHorizOutlined";
+import { Ellipsis } from "lucide-react";
 import {
   Alert,
   Box,
   Button,
   Chip,
   CircularProgress,
-  Dialog,
   DialogActions,
   DialogContent,
   DialogTitle,
+  Drawer,
   IconButton,
   Menu,
   MenuItem,
@@ -35,19 +33,24 @@ import {
   type CardState,
   changeBlocked,
   configuredSentence,
+  grantCoverage,
   type MenuAction,
   menuActions,
   menuLabel,
   moveChecklist,
   notSetUpSentence,
   primaryAction,
+  ownAppsSentence,
+  readOnlySentence,
   secretSummary,
+  setUpLine,
   stateLabel,
   usedBy,
 } from "./connectorApps";
 import RemoveDialog from "./RemoveDialog";
+import { StepCard, StepCards } from "./StepCards";
 import { useConnectorAppScope } from "./scope";
-import SetupDialog, { type SetupMode } from "./SetupDialog";
+import SetupDialog, { SIDE_PANEL_PAPER, type SetupMode } from "./SetupDialog";
 import UpdateSecretDialog from "./UpdateSecretDialog";
 
 const CHIP_COLOR: Record<CardState, "success" | "default" | "warning"> = {
@@ -102,44 +105,57 @@ function ManageHereDialog({
     }
   };
 
+  const firstOpen = items.findIndex((item) => !item.done);
   return (
-    <Dialog open={open} onClose={onClose} fullWidth maxWidth="sm">
-      <DialogTitle>Manage {app.name} here instead</DialogTitle>
-      <DialogContent>
-        <Stack spacing={1.5}>
-          {items.map((item, index) => (
-            <Stack key={item.text} direction="row" spacing={1} alignItems="flex-start">
-              {item.done ? (
-                <CheckBoxOutlined fontSize="small" color="success" aria-label="Done" />
-              ) : (
-                <CheckBoxOutlineBlankOutlined fontSize="small" aria-label="To do" />
-              )}
-              <Box sx={{ flexGrow: 1 }}>
-                <Typography variant="body2">{item.text}</Typography>
-                {index === 0 && !item.done && (
-                  <Button
-                    size="small"
-                    variant="outlined"
-                    sx={{ mt: 0.5 }}
-                    disabled={busy}
-                    onClick={() => void copy()}
-                  >
-                    Copy into Switch
-                  </Button>
-                )}
-              </Box>
-            </Stack>
-          ))}
-          <Typography variant="body2" color="text.secondary">
-            Nobody needs to reconnect: Switch keeps using the same app.
-          </Typography>
-          {error && <Alert severity="error">{error}</Alert>}
-        </Stack>
-      </DialogContent>
-      <DialogActions>
-        <Button onClick={onClose}>Close</Button>
-      </DialogActions>
-    </Dialog>
+    <Drawer anchor="right" open={open} onClose={onClose} slotProps={{ paper: { sx: SIDE_PANEL_PAPER } }}>
+      <Box
+        role="region"
+        aria-label={`Move ${app.name} into Switch`}
+        sx={{ display: "flex", flexDirection: "column", minHeight: "100%" }}
+      >
+        <DialogTitle>Move {app.name} into Switch</DialogTitle>
+        <DialogContent>
+          <Stack spacing={2}>
+            <Typography variant="body2">
+              It&apos;s the same app, kept in Switch instead of the configuration, so nobody is
+              disconnected while you move it.
+            </Typography>
+            <StepCards>
+              {items.map((item, index) => (
+                <StepCard
+                  key={item.title}
+                  number={index + 1}
+                  title={item.title}
+                  state={item.done ? "done" : index === firstOpen ? "current" : "later"}
+                  tag={item.onServer ? "Outside Switch" : null}
+                >
+                  <Typography variant="body2" color="text.secondary">
+                    {item.text}
+                  </Typography>
+                  {index === 0 && !item.done && (
+                    <Box>
+                      <Button
+                        size="small"
+                        variant="contained"
+                        disabled={busy}
+                        onClick={() => void copy()}
+                        startIcon={busy ? <CircularProgress size={14} /> : undefined}
+                      >
+                        Copy into Switch
+                      </Button>
+                    </Box>
+                  )}
+                </StepCard>
+              ))}
+            </StepCards>
+            {error && <Alert severity="error">{error}</Alert>}
+          </Stack>
+        </DialogContent>
+        <DialogActions sx={{ mt: "auto", borderTop: "1px solid var(--sw-border)" }}>
+          <Button onClick={onClose}>Close</Button>
+        </DialogActions>
+      </Box>
+    </Drawer>
   );
 }
 
@@ -151,14 +167,20 @@ export default function ConnectorAppCard({
   app,
   publicUrl,
   checkFailure,
+  savedChecks,
   onCheckFailure,
+  onChecked,
   onChanged,
 }: {
   app: ConnectorApp;
   /** GATEWAY_PUBLIC_URL; while it is unset the vendor has nowhere to send people back. */
   publicUrl: string | null;
   checkFailure: string | null;
+  /** What the checks said when the app was just saved from outside the card. */
+  savedChecks: ConnectorAppCheck[] | null;
   onCheckFailure: (message: string | null) => void;
+  /** After a check: the server keeps what the vendor said of the app, so the apps are read again. */
+  onChecked: () => void;
   onChanged: (message: string) => void;
 }) {
   const scope = useConnectorAppScope();
@@ -167,7 +189,7 @@ export default function ConnectorAppCard({
   const [updating, setUpdating] = useState(false);
   const [removing, setRemoving] = useState(false);
   const [managing, setManaging] = useState(false);
-  const [checks, setChecks] = useState<ConnectorAppCheck[] | null>(null);
+  const [checks, setChecks] = useState<ConnectorAppCheck[] | null>(savedChecks);
   const [checking, setChecking] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -177,6 +199,8 @@ export default function ConnectorAppCard({
   const actions = menuActions(app);
   const summary = secretSummary(app);
   const blocked = changeBlocked(app, publicUrl);
+  const setUp = setUpLine(app, formatDate);
+  const readOnly = readOnlySentence(app);
 
   const check = async () => {
     setChecking(true);
@@ -185,6 +209,7 @@ export default function ConnectorAppCard({
       const result = await checkConnectorApp(scope, app.slug);
       setChecks(result.checks);
       onCheckFailure(result.ok ? null : (result.checks.find((c) => !c.ok)?.message ?? null));
+      onChecked();
     } catch (err) {
       setError(errorText(err));
     } finally {
@@ -222,7 +247,15 @@ export default function ConnectorAppCard({
           <Typography variant="subtitle1" sx={{ flexGrow: 1, fontWeight: 600 }}>
             {app.name}
           </Typography>
-          <Chip size="small" color={CHIP_COLOR[state]} label={stateLabel(state)} />
+          <Chip
+            size="small"
+            color={CHIP_COLOR[state]}
+            label={
+              state === "not_set_up" && app.server_app === true
+                ? "Using Switch's app"
+                : stateLabel(state)
+            }
+          />
         </Stack>
 
         {state === "not_set_up" && (
@@ -237,23 +270,33 @@ export default function ConnectorAppCard({
           </Typography>
         )}
         {needs && <Alert severity={needs.cause === "stale" ? "info" : "warning"}>{needs.sentence}</Alert>}
+        {readOnly && <Alert severity="warning">{readOnly}</Alert>}
         {needs?.cause === "saved_ignored" && app.saved_client_id && (
           <Row label="Saved here">{app.saved_client_id}</Row>
         )}
 
         {app.client_id && <Row label="Client ID">{app.client_id}</Row>}
         {app.fields.slug && <Row label="App">{app.fields.slug}</Row>}
-        {summary && (
-          <Row label="Secret">
-            {summary}
-            {app.updated_by_name && app.updated_at
-              ? ` · updated by ${app.updated_by_name}, ${formatDate(app.updated_at)}`
-              : ""}
-          </Row>
+        {summary && <Row label="Secret">{summary}</Row>}
+        {setUp && (
+          <Typography variant="body2" color="text.secondary">
+            {setUp}
+          </Typography>
         )}
         {app.source !== "none" && (
           <Typography variant="body2" color="text.secondary">
             {usedBy(app)}
+          </Typography>
+        )}
+        {app.kind === "github_app" && grantCoverage(app) && (
+          <Typography variant="body2" color="text.secondary" data-testid="github-grant-coverage">
+            Agents&apos; grants name repositories on {grantCoverage(app)}. Wherever this App is
+            installed with them, they work.
+          </Typography>
+        )}
+        {ownAppsSentence(app) && (
+          <Typography variant="body2" color="text.secondary">
+            {ownAppsSentence(app)}
           </Typography>
         )}
         {app.install_url && state !== "not_set_up" && (
@@ -291,7 +334,7 @@ export default function ConnectorAppCard({
           )}
           {actions.length > 0 && (
             <IconButton aria-label={`More for ${app.name}`} onClick={(e) => setMenu(e.currentTarget)}>
-              <MoreHorizOutlined />
+              <Ellipsis size="1em" />
             </IconButton>
           )}
         </Stack>
@@ -318,6 +361,7 @@ export default function ConnectorAppCard({
           open
           onClose={() => setSetup(null)}
           onSaved={(result) => saved(`${app.name} is ready.`, result)}
+          notice={null}
         />
       )}
       {updating && (

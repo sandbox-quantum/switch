@@ -26,7 +26,7 @@ from typing import Any
 import httpx
 import pytest
 from fastapi import FastAPI
-from sqlalchemy import insert
+from sqlalchemy import insert, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.bridges.agent.protocol.agent_connections import AgentConnectionRegistry
@@ -55,12 +55,15 @@ from switch_core.db.stores.room_group_store import RoomGroupStore
 from switch_core.db.stores.room_role_store import RoomRoleStore
 from switch_core.db.stores.room_store import RoomStore
 from switch_core.db.stores.user_store import UserStore
+from switch_core.decision.routing import RoutingMode
 from switch_core.gateway import dependencies as gw_deps
 from switch_core.gateway import rooms as rooms_module
 from switch_core.gateway.agents import router as agents_router
 from switch_core.gateway.auth import create_jwt
 from switch_core.gateway.rooms import router as rooms_router
 from switch_core.keys import Keyring
+from switch_core.session_activity.service import AgentSessionActivityService
+from switch_core.tenant_context import tenant_scope
 from tests.switch_core.pool_checkouts import PoolCheckouts
 from tests.switch_core.statement_counts import StatementCounts
 
@@ -129,11 +132,10 @@ def _app(
         gw_deps.get_config: lambda: SimpleNamespace(
             keyring=_KEYRING,
             gateway_tenant_choice_enabled=False,
-            # The room detail says whether decision routing is offered.
-            decision_routing_enabled=False,
             decision_endpoint_url=None,
             decision_api_key=None,
-            decision_bedrock_enabled=False,
+            feature_flags={"switch_cloud": False},
+            default_routing=RoutingMode.FOLLOW_UPS,
         ),
     }
     app.dependency_overrides.update(overrides)
@@ -149,6 +151,8 @@ def _client(app: Any, user: User) -> httpx.AsyncClient:
         TENANT_ZERO_ID,
         session_version=0,
         auth_time=datetime.now(UTC),
+        session_id=secrets.token_urlsafe(16),
+        identity_session=None,
     )
     return httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app),
@@ -166,14 +170,18 @@ class _Seed:
         self._n = 0
         self.bridges: list[CollaborationBridge] = []
         self.subject: Agent | None = None
+        # The ids of the agents `rooms` put in its rooms, in order.
+        self.members: list[str] = []
 
     def _next(self, prefix: str) -> str:
         self._n += 1
         return f"{prefix}-{self._n}"
 
-    async def admin(self) -> User:
+    async def operator(self) -> User:
+        """Who reads every room and agent in the workspace, as only the
+        operator does: the lists asked about are their longest."""
         async with self._session_factory() as session:
-            user = User(name="owner", email="owner@example.com", role="user")
+            user = User(name="owner", email="owner@example.com", role="admin")
             session.add(user)
             await session.flush()
             session.add(
@@ -283,6 +291,7 @@ class _Seed:
                     await session.execute(
                         insert(room_agents).values(room_id=room.id, agent_id=agent.id)
                     )
+                    self.members.append(agent.id)
                 if bridge is not None:
                     person = await self._client(session, "external")
                     session.add(
@@ -295,6 +304,23 @@ class _Seed:
                     )
                     session.add(ClientRoom(client_id=person.id, room_id=room.id))
                     await session.flush()
+            await session.commit()
+
+    async def directory(self, count: int) -> None:
+        """`count` more platform users on each bridge, in no room."""
+        async with self._session_factory() as session:
+            await self._bridges(session)
+            for bridge in self.bridges:
+                for _ in range(count):
+                    person = await self._client(session, "external")
+                    session.add(
+                        ExternalUser(
+                            bridge_id=bridge.id,
+                            external_user_id=f"U-{person.id}",
+                            external_username=person.display_name,
+                            client_id=person.id,
+                        )
+                    )
             await session.commit()
 
     async def agents(self, count: int) -> None:
@@ -363,7 +389,7 @@ class TestRoomList:
         adapter: _Adapter,
     ) -> None:
         seed = _Seed(session_factory)
-        user = await seed.admin()
+        user = await seed.operator()
         app = _app(session_factory, statement_counts, pool_checkouts)
 
         async with _client(app, user) as client:
@@ -390,6 +416,29 @@ class TestRoomList:
         )
         assert all(not r["name"].startswith("Slack: ") for r in bridged)
 
+    async def test_rows_read_do_not_grow_with_the_bridge_directory(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        statement_counts: StatementCounts,
+        pool_checkouts: PoolCheckouts,
+        adapter: _Adapter,
+    ) -> None:
+        seed = _Seed(session_factory)
+        user = await seed.operator()
+        app = _app(session_factory, statement_counts, pool_checkouts)
+
+        async with _client(app, user) as client:
+            await seed.rooms(6)
+            await _count(client, statement_counts, "/rooms")
+            before = statement_counts.last("GET /rooms").rows
+            await seed.directory(40)
+            _, rooms = await _count(client, statement_counts, "/rooms")
+            after = statement_counts.last("GET /rooms").rows
+
+        assert after == before
+        bridged = [r for r in rooms if r["bridge_id"]]
+        assert bridged and all(len(r["connected_user_names"]) == 1 for r in bridged)
+
     async def test_marks_switch_console_chats_and_no_other_room(
         self,
         session_factory: async_sessionmaker[AsyncSession],
@@ -398,7 +447,7 @@ class TestRoomList:
         adapter: _Adapter,
     ) -> None:
         seed = _Seed(session_factory)
-        user = await seed.admin()
+        user = await seed.operator()
         async with session_factory() as session:
             for name, metadata in (
                 ("chat", {"chat_operation_id": "op-1"}),
@@ -432,7 +481,7 @@ class TestRoomList:
         adapter: _Adapter,
     ) -> None:
         seed = _Seed(session_factory)
-        user = await seed.admin()
+        user = await seed.operator()
         await seed.rooms(3)
         app = _app(session_factory, statement_counts, pool_checkouts)
 
@@ -456,7 +505,7 @@ class TestRoomList:
         # Names whose order depends on collation: Python puts "Bob" before
         # "ada", which a locale-aware database collation would not.
         seed = _Seed(session_factory)
-        user = await seed.admin()
+        user = await seed.operator()
         async with session_factory() as session:
             room = Room(
                 transport_room_id="!chat-order:test",
@@ -493,7 +542,7 @@ class TestRoomList:
         adapter: _Adapter,
     ) -> None:
         seed = _Seed(session_factory)
-        user = await seed.admin()
+        user = await seed.operator()
         await seed.rooms(4)
         app = _app(session_factory, statement_counts, pool_checkouts)
 
@@ -511,7 +560,7 @@ class TestAgentList:
         pool_checkouts: PoolCheckouts,
     ) -> None:
         seed = _Seed(session_factory)
-        user = await seed.admin()
+        user = await seed.operator()
         app = _app(session_factory, statement_counts, pool_checkouts)
 
         async with _client(app, user) as client:
@@ -539,7 +588,7 @@ class TestAgentDetail:
         pool_checkouts: PoolCheckouts,
     ) -> None:
         seed = _Seed(session_factory)
-        user = await seed.admin()
+        user = await seed.operator()
         app = _app(session_factory, statement_counts, pool_checkouts)
 
         async with _client(app, user) as client:
@@ -552,6 +601,7 @@ class TestAgentDetail:
         assert (len(few_detail["rooms"]), len(many_detail["rooms"])) == (1, 7)
         assert few == many, statement_counts.last(f"GET {path}").statements
         assert {m["status"] for m in many_detail["rooms"]} == {"live"}
+        assert not any(m["answered_here"] for m in many_detail["rooms"])
         assert len(many_detail["sessions"]) == 7
         assert all(s["room_name"] for s in many_detail["sessions"])
         assert len(many_detail["children"]) == 7
@@ -559,3 +609,185 @@ class TestAgentDetail:
             (c["tool_count"], c["model_count"]) == (1, 1) and c["owner_name"]
             for c in many_detail["children"]
         )
+
+    async def test_reads_no_room_the_agent_is_not_in(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        statement_counts: StatementCounts,
+        pool_checkouts: PoolCheckouts,
+    ) -> None:
+        # An admin may read every room, which is what the detail used to read
+        # in full to learn which of the agent's rooms to name.
+        seed = _Seed(session_factory)
+        user = await seed.operator()
+        app = _app(session_factory, statement_counts, pool_checkouts)
+        subject = await seed.subject_agent(2)
+        path = f"/agents/{subject.id}"
+
+        async with _client(app, user) as client:
+            await seed.rooms(2)
+            await _count(client, statement_counts, path)
+            few = statement_counts.last(f"GET {path}").rows
+            await seed.rooms(20)
+            _, detail = await _count(client, statement_counts, path)
+            many = statement_counts.last(f"GET {path}").rows
+
+        assert len(detail["rooms"]) == 2
+        assert few == many
+
+
+def _rooms_of(agent_ids: list[str]) -> list[tuple[str, str]]:
+    return [("agent_id", agent_id) for agent_id in agent_ids]
+
+
+async def _agent_rooms(
+    client: httpx.AsyncClient, counts: StatementCounts, agent_ids: list[str]
+) -> tuple[int, list[dict[str, Any]]]:
+    response = await client.get("/agents/rooms", params=_rooms_of(agent_ids))
+    assert response.status_code == 200, response.text
+    return counts.last("GET /agents/rooms").count, response.json()
+
+
+def _by_room(rooms: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return sorted(rooms, key=lambda room: room["room_id"])
+
+
+class TestAgentRooms:
+    async def test_the_same_statements_for_one_agent_and_many(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        statement_counts: StatementCounts,
+        pool_checkouts: PoolCheckouts,
+    ) -> None:
+        seed = _Seed(session_factory)
+        user = await seed.operator()
+        app = _app(session_factory, statement_counts, pool_checkouts)
+
+        async with _client(app, user) as client:
+            await seed.rooms(1)
+            subject = await seed.subject_agent(1)
+            few, few_rooms = await _agent_rooms(client, statement_counts, [subject.id])
+            await seed.rooms(8)
+            await seed.subject_agent(5)
+            asked = [subject.id, *seed.members]
+            many, many_rooms = await _agent_rooms(client, statement_counts, asked)
+
+        assert few == many, statement_counts.last("GET /agents/rooms").statements
+        assert len(few_rooms[0]["rooms"]) == 1
+        assert [entry["agent_id"] for entry in many_rooms] == asked
+        assert len(many_rooms[0]["rooms"]) == 6
+        assert {r["status"] for r in many_rooms[0]["rooms"]} == {"live"}
+        assert all(len(entry["rooms"]) == 1 for entry in many_rooms[1:])
+
+    async def test_each_agent_has_the_rooms_its_detail_lists(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        statement_counts: StatementCounts,
+        pool_checkouts: PoolCheckouts,
+    ) -> None:
+        seed = _Seed(session_factory)
+        user = await seed.operator()
+        app = _app(session_factory, statement_counts, pool_checkouts)
+        await seed.rooms(3)
+        subject = await seed.subject_agent(3)
+        asked = [subject.id, *seed.members]
+
+        async with _client(app, user) as client:
+            _, listed = await _agent_rooms(client, statement_counts, asked)
+            details = {
+                agent_id: (await client.get(f"/agents/{agent_id}")).json()["rooms"]
+                for agent_id in asked
+            }
+
+        assert {e["agent_id"]: _by_room(e["rooms"]) for e in listed} == {
+            agent_id: _by_room(rooms) for agent_id, rooms in details.items()
+        }
+
+    async def test_an_id_with_no_agent_is_left_out_and_a_repeat_listed_once(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        statement_counts: StatementCounts,
+        pool_checkouts: PoolCheckouts,
+    ) -> None:
+        seed = _Seed(session_factory)
+        user = await seed.operator()
+        app = _app(session_factory, statement_counts, pool_checkouts)
+        await seed.rooms(1)
+        first, second = seed.members
+
+        async with _client(app, user) as client:
+            _, listed = await _agent_rooms(
+                client, statement_counts, [second, "no-such-agent", first, second]
+            )
+
+        assert [entry["agent_id"] for entry in listed] == [second, first]
+
+    @pytest.mark.parametrize("count", [0, 101])
+    async def test_refuses_no_agents_and_more_than_a_batch(
+        self,
+        count: int,
+        session_factory: async_sessionmaker[AsyncSession],
+        statement_counts: StatementCounts,
+        pool_checkouts: PoolCheckouts,
+    ) -> None:
+        seed = _Seed(session_factory)
+        user = await seed.operator()
+        app = _app(session_factory, statement_counts, pool_checkouts)
+
+        async with _client(app, user) as client:
+            response = await client.get(
+                "/agents/rooms",
+                params=_rooms_of([f"agent-{i}" for i in range(count)]),
+            )
+
+        assert response.status_code == 422, response.text
+
+
+async def test_a_room_the_agent_has_had_a_turn_in_says_so(
+    session_factory: async_sessionmaker[AsyncSession],
+    statement_counts: StatementCounts,
+    pool_checkouts: PoolCheckouts,
+) -> None:
+    """Console ticks "tell the buddy what you work on" from this: a turn in a
+    room means someone addressed the agent there."""
+    seed = _Seed(session_factory)
+    user = await seed.operator()
+    app = _app(session_factory, statement_counts, pool_checkouts)
+    subject = await seed.subject_agent(2)
+    async with session_factory() as session:
+        room_ids = [
+            row.room_id
+            for row in (
+                await session.execute(
+                    select(room_agents.c.room_id).where(
+                        room_agents.c.agent_id == subject.id
+                    )
+                )
+            ).all()
+        ]
+    with tenant_scope(TENANT_ZERO_ID):
+        await AgentSessionActivityService(session_factory, None).report_item(
+            subject.id,
+            "session-1",
+            turn_id="turn-1",
+            item_id="turn",
+            kind="turn",
+            revision=1,
+            status="completed",
+            title="Working",
+            text="",
+            command_id=None,
+            room_id=room_ids[0],
+            thread_id=None,
+            message_id=None,
+            occurred_at=datetime.now(UTC),
+            usage=[],
+        )
+
+    async with _client(app, user) as client:
+        _, detail = await _count(client, statement_counts, f"/agents/{subject.id}")
+
+    assert {m["room_id"]: m["answered_here"] for m in detail["rooms"]} == {
+        room_ids[0]: True,
+        room_ids[1]: False,
+    }

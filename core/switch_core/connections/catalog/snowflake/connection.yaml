@@ -1,0 +1,106 @@
+slug: snowflake
+name: Snowflake
+category: Data
+description: Run SQL and the other tools of your Snowflake account's managed MCP server, under the role your administrator chose.
+enabled: true
+publisher: Snowflake
+links:
+  documentation: https://docs.snowflake.com/en/user-guide/snowflake-cortex/cortex-agents-mcp
+  support: https://docs.snowflake.com/en/user-guide/contacting-support
+  privacy: https://www.snowflake.com/privacy-policy/
+adapter: oauth
+auth:
+  type: oauth
+  # A refresh token is reused until it expires (OAUTH_REFRESH_TOKEN_VALIDITY,
+  # 90 days unless the integration sets less), unless the integration
+  # requires single-use refresh tokens. Documented; to measure in hand QA.
+  refresh: reusable
+  oauth:
+    # Snowflake's managed MCP server takes no dynamic registration, and each
+    # account has its own authorization server. An account administrator
+    # creates the Snowflake-managed MCP server (CREATE MCP SERVER), a role
+    # with USAGE on it, on a warehouse, and on only the objects its tools
+    # need, and a security integration for Switch: TYPE = OAUTH, OAUTH_CLIENT
+    # = CUSTOM, OAUTH_CLIENT_TYPE = 'CONFIDENTIAL', OAUTH_REDIRECT_URI set to
+    # Switch's callback, OAUTH_ISSUE_REFRESH_TOKENS = TRUE,
+    # OAUTH_USE_SECONDARY_ROLES = NONE, and that role in
+    # ALLOWED_ROLES_LIST and as the members' default role. The account's
+    # network policy must admit Switch's egress addresses.
+    # SYSTEM$SHOW_OAUTH_CLIENT_SECRETS gives the client ID and secret, which
+    # are saved under Connector apps with the four values below, or named
+    # with them in SNOWFLAKE_CLIENT_CONFIG_PATH.
+    registration: static
+    client_settings: SNOWFLAKE
+    # Snowflake takes only TLS redirect URIs unless the integration sets
+    # OAUTH_ALLOW_NON_TLS_REDIRECT_URI, so sign-ins come back to Core's own
+    # callback, and the server needs GATEWAY_PUBLIC_URL.
+    redirect: [core]
+    # The account's own OAuth endpoints, named rather than discovered: the
+    # MCP server advertises protected-resource metadata only where External
+    # OAuth is bound. The client authenticates with its secret in the body,
+    # which Snowflake takes beside HTTP Basic.
+    authorization_url: https://{account}.snowflakecomputing.com/oauth/authorize
+    token_url: https://{account}.snowflakecomputing.com/oauth/token-request
+    # Snowflake has no revocation endpoint: an administrator ends a person's
+    # sign-ins with ALTER USER.
+    remove_access: >-
+      A Snowflake administrator removes Switch's sign-ins for a person with
+      ALTER USER <name> REMOVE DELEGATED AUTHORIZATIONS FROM SECURITY
+      INTEGRATION <integration>, or ends them for everyone by disabling the
+      integration.
+    unchecked: >-
+      Switch can't check the MCP server, the role's grants, the
+      integration's allowed roles or the account's network policy. Connect
+      once and list the tools from a session to confirm.
+    # Pinned by the app: a security integration belongs to one account, and
+    # its MCP server to one database and schema. Members never type them.
+    choices:
+      - name: account
+        label: Account
+        secret: false
+        help: The account identifier from your account URL, such as myorg-myaccount, in lowercase, with each underscore written as a hyphen.
+        # The org-account form only. Legacy locators with a region segment,
+        # PrivateLink hosts and snowflakecomputing.cn are not offered.
+        pattern: "[a-z0-9]+(-[a-z0-9]+)+"
+      - name: database
+        label: Database
+        secret: false
+        help: The database the MCP server is in.
+        pattern: "[A-Za-z_][A-Za-z0-9_]{0,254}"
+      - name: schema
+        label: Schema
+        secret: false
+        help: The schema the MCP server is in.
+        pattern: "[A-Za-z_][A-Za-z0-9_]{0,254}"
+      - name: server
+        label: MCP server
+        secret: false
+        help: The MCP server's name, as CREATE MCP SERVER gave it.
+        pattern: "[A-Za-z_][A-Za-z0-9_]{0,254}"
+  # Snowflake has no call that names the user a token acts as without
+  # running SQL, which trial accounts refuse through the MCP server. The
+  # token response names it (username), only when a code is exchanged.
+  # Documented; to measure in hand QA.
+  identity:
+    token_response: true
+    account_id: username
+    label: username
+# An access token lives 10 minutes by default (OAUTH_ACCESS_TOKEN_VALIDITY),
+# and an integration may set up to an hour. Documented; to measure.
+token: { kind: pass_through, max_lifetime: 3600 }
+mcp:
+  servers:
+    - name: snowflake
+      url: "https://{account}.snowflakecomputing.com/api/v2/databases/{database}/schemas/{schema}/mcp-servers/{server}"
+access:
+  # One level. The server's tools are what its administrator put on it, so
+  # Switch cannot tell reading from writing: the role decides, and a role
+  # that can write lets agents write. session:role:all signs in under the
+  # person's default role, which ALLOWED_ROLES_LIST holds to the one set up
+  # for Switch; refresh_token asks for offline access. The token answer
+  # names the role it signed in under (session:role:<ROLE>), not
+  # session:role:all (measured), so only refresh_token is checked there.
+  write:
+    scopes: [refresh_token, "session:role:all"]
+    granted_scopes: [refresh_token]
+tools: { mode: pass_through }

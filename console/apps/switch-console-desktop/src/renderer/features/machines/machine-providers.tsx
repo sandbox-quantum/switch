@@ -1,81 +1,116 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { KeyRound, RefreshCw } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { Card } from '@switch-console/chat-ui/components/detail-card';
+import {
+  type MachineProviderRow,
+  type MachineProvidersAccess,
+  MachineProvidersTable,
+} from '@switch-console/chat-ui/components/machine-providers';
+import { localSignInDetail } from '@switch-console/chat-ui/components/remove-provider-login';
+import { providerAccess } from '@switch-console/chat-ui/model/cloud-machine-state';
+import { keptOnCloudDevice } from '@switch-console/chat-ui/model/provider-catalogue';
+import { agoLabel } from '@switch-console/chat-ui/model/server-times';
+import type { Tone } from '@switch-console/chat-ui/primitives/tone-pill';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  CLOUD_MACHINES_KEY,
+  useCloudMachines,
+} from '@renderer/features/cloud-agents/use-cloud-agents';
 import {
   GiveMachineLogin,
-  loginKindsFor,
+  machineLoginKinds,
 } from '@renderer/features/locations/components/add-agent-modal/give-machine-login';
 import { MANAGED_AGENTS_KEY } from '@renderer/features/managed-agents/use-managed-agents';
-import { agoLabel } from '@renderer/features/switch-servers/server-times';
 import { AgentIcon } from '@renderer/lib/components/agent-icon';
 import { reportedHeadline } from '@renderer/lib/components/reported-provider';
 import { failureText } from '@renderer/lib/errors/describe-failure';
 import { rpc } from '@renderer/lib/ipc';
 import { useNavigate } from '@renderer/lib/layout/navigation-provider';
-import { Button } from '@renderer/lib/ui/button';
-import { cn } from '@renderer/utils/utils';
 import type {
   MachineDetail,
   MachineProviderDetail,
 } from '@shared/core/managed-agents/managed-agents';
+import { isCloudMachine } from '@shared/core/managed-agents/managed-agents';
 import {
+  type AgentProviderId,
   isValidProviderId,
   providerDisplayName,
 } from '@shared/core/providers/agent-provider-registry';
-import { Card } from './detail-card';
-import { TonePill } from './machine-marks';
-import type { MachineTone } from './machine-state';
-
-/** How often a recheck is asked about while the machine works on it. */
-const RECHECK_POLL_MS = 1_500;
 
 /**
  * The providers a machine reported, installed ones first, each in the row
- * Settings → Agent providers uses for this computer. What Switch can do from
+ * Settings → AI providers uses for this computer. What Switch can do from
  * here is ask the machine to check one again and give it a login; installing
  * a provider still happens on the machine, which the section says.
  */
 export function MachineProviders({
   serverId,
   machine,
+  title = 'AI providers',
+  compact = false,
 }: {
   serverId: string;
   machine: MachineDetail;
+  /** The table without its source and last-checked columns (`MachineProvidersTable`). */
+  compact?: boolean;
+  /** The card's heading: the machine's name where several machines' cards are listed together. */
+  title?: React.ReactNode;
 }) {
   const { navigate } = useNavigate();
-  const installed = machine.providers.filter((p) => p.problem !== 'not installed');
-  const missing = machine.providers.filter((p) => p.problem === 'not installed');
+  const missing = machine.providers.some((p) => p.problem === 'not installed');
   const thisComputer = machine.local?.kind === 'this-computer';
+  const now = new Date();
+  // Which providers Switch holds a login for: they can be removed from here.
+  // Read again with the machines, so a login given or removed shows up.
+  const given = useQuery({
+    queryKey: [MANAGED_AGENTS_KEY, serverId, 'given-logins', machine.id],
+    queryFn: () => rpc.managedAgents.machineGivenLogins({ serverId, machineId: machine.id }),
+    refetchInterval: 5_000,
+  });
+  const access = useMachineAccess(serverId, machine);
 
   return (
-    <Card title="AI providers">
-      {machine.providers.length === 0 ? (
-        <p className="text-[13px] text-[var(--fg-dim)]">Not reported yet.</p>
-      ) : (
-        <table className="w-full table-fixed text-[13px]">
-          <thead>
-            <tr className="text-left text-[12px] text-[var(--fg-dim)]">
-              <th className="w-[18%] pb-2 font-normal">Provider</th>
-              <th className="w-[17%] pb-2 font-normal">Installed</th>
-              <th className="w-[15%] pb-2 font-normal">Sign-in</th>
-              <th className="pb-2 font-normal">Where the sign-in comes from</th>
-              <th className="w-[13%] pb-2 font-normal">Last checked</th>
-              <th className="w-[150px] pb-2" />
-            </tr>
-          </thead>
-          <tbody>
-            {[...installed, ...missing].map((provider) => (
-              <MachineProviderRow
-                key={provider.provider}
-                serverId={serverId}
-                machine={machine}
-                provider={provider}
-              />
-            ))}
-          </tbody>
-        </table>
-      )}
-      {missing.length > 0 &&
+    <Card title={title}>
+      <MachineProvidersTable
+        compact={compact}
+        machineName={machine.name}
+        access={access}
+        rows={machine.providers.map((provider) =>
+          providerRow(provider, machine, now, given.data ?? [])
+        )}
+        host={{
+          queryKey: [MANAGED_AGENTS_KEY, serverId],
+          recheck: async (provider) =>
+            (
+              await rpc.managedAgents.recheckMachineProvider({
+                serverId,
+                machineId: machine.id,
+                provider: provider as AgentProviderId,
+              })
+            ).operationId,
+          recheckOutcome: (operationId) =>
+            rpc.managedAgents.machineRecheckOutcome({
+              serverId,
+              machineId: machine.id,
+              operationId,
+            }),
+          giveLogin: (provider, onClose, ready) => (
+            <GiveMachineLogin
+              serverId={serverId}
+              machine={machine}
+              provider={provider as AgentProviderId}
+              onClose={onClose}
+              ready={ready}
+            />
+          ),
+          removeLogin: (provider) =>
+            rpc.managedAgents.removeMachineLogin({
+              serverId,
+              machineId: machine.id,
+              provider: provider as AgentProviderId,
+            }),
+          failureText,
+        }}
+      />
+      {missing &&
         (thisComputer ? (
           <p className="mt-2 text-[12px] text-[var(--fg-dim)]">
             Install providers on this computer from{' '}
@@ -84,7 +119,7 @@ export function MachineProviders({
               className="cursor-pointer text-foreground underline-offset-2 hover:underline"
               onClick={() => navigate('settings', { tab: 'clis-models' })}
             >
-              Settings → Agent providers
+              Settings → AI providers
             </button>
             .
           </p>
@@ -98,162 +133,92 @@ export function MachineProviders({
   );
 }
 
-function MachineProviderRow({
-  serverId,
-  machine,
-  provider,
-}: {
-  serverId: string;
-  machine: MachineDetail;
-  provider: MachineProviderDetail;
-}) {
+/**
+ * What Sign in and Recheck take on `machine` now: at once when it is online;
+ * Switch Cloud asleep wakes for them, and one its owner stopped is started
+ * first, after asking.
+ */
+function useMachineAccess(serverId: string, machine: MachineDetail): MachineProvidersAccess {
   const queryClient = useQueryClient();
-  const [operationId, setOperationId] = useState<string | null>(null);
-  const [giving, setGiving] = useState(false);
+  const cloudMachines = useCloudMachines(isCloudMachine(machine) ? serverId : null);
+  const cloud = isCloudMachine(machine)
+    ? cloudMachines.data?.find((found) => found.controller_id === machine.id)
+    : undefined;
+  const access = providerAccess(machine.state === 'online', cloud, Date.now());
+  if (access.kind !== 'start') return access;
+  if (cloud === undefined) return { kind: 'offline' };
+  return {
+    kind: 'start',
+    start: async () => {
+      await rpc.switchServers.cloudMachineLifecycle(
+        serverId,
+        cloud.machine_id,
+        'start',
+        cloud.revision
+      );
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: [CLOUD_MACHINES_KEY] }),
+        queryClient.invalidateQueries({ queryKey: [MANAGED_AGENTS_KEY, serverId] }),
+      ]);
+    },
+  };
+}
+
+/**
+ * A provider’s row: Sign in and Recheck only for a provider Console knows;
+ * whether the machine can be reached now is the table's `access`. Sign in only
+ * while it isn't signed in and holds no login Switch gave it: that one is
+ * removed first, never replaced. Remove for a login Switch gave it (`given`).
+ */
+function providerRow(
+  provider: MachineProviderDetail,
+  machine: MachineDetail,
+  now: Date,
+  given: readonly string[]
+): MachineProviderRow {
   const known = isValidProviderId(provider.provider) ? provider.provider : null;
-  const name = providerDisplayName(provider.provider) ?? provider.provider;
   const installed = provider.problem !== 'not installed';
-  const online = machine.state === 'online';
-
-  const recheck = useMutation({
-    mutationFn: (id: NonNullable<typeof known>) =>
-      rpc.managedAgents.recheckMachineProvider({
-        serverId,
-        machineId: machine.id,
-        provider: id,
-      }),
-    onSuccess: ({ operationId: id }) => setOperationId(id),
-  });
-  const outcome = useQuery({
-    queryKey: [MANAGED_AGENTS_KEY, serverId, 'machine-recheck', operationId],
-    queryFn: () =>
-      rpc.managedAgents.machineRecheckOutcome({
-        serverId,
-        machineId: machine.id,
-        operationId: operationId!,
-      }),
-    enabled: operationId !== null,
-    retry: false,
-    // A read that failed ends the wait: its error is shown, and Recheck asks again.
-    refetchInterval: (query) =>
-      query.state.status !== 'error' &&
-      (query.state.data?.state === 'pending' || query.state.data === undefined)
-        ? RECHECK_POLL_MS
-        : false,
-  });
-  const result = outcome.data;
-  const done = outcome.isError || (result !== undefined && result.state !== 'pending');
-  // What the machine found arrives with its report: read it now rather than at the next poll.
-  useEffect(() => {
-    if (done) void queryClient.invalidateQueries({ queryKey: [MANAGED_AGENTS_KEY, serverId] });
-  }, [done, queryClient, serverId]);
-  const checking = recheck.isPending || (operationId !== null && !done);
-
-  const canGive =
-    known !== null &&
-    installed &&
-    !provider.ready &&
-    online &&
-    machine.acceptsLogins &&
-    loginKindsFor(known).length > 0;
-
-  const failure = recheck.error
-    ? failureText(recheck.error, `Could not ask ${machine.name} to check ${name}.`)
-    : outcome.error
-      ? failureText(outcome.error, `Could not find out how ${machine.name} checked ${name}.`)
-      : result?.state === 'failed'
-        ? result.message
-        : null;
-
-  return (
-    <>
-      <tr className="border-t-[0.5px] border-[var(--hair-soft)]">
-        <td className="py-1.5">
-          <span className="flex items-center gap-2 truncate text-foreground">
-            <AgentIcon id={provider.provider} size={14} />
-            {name}
-          </span>
-        </td>
-        <td
-          className={cn('truncate py-1.5', installed ? 'text-foreground' : 'text-[var(--fg-dim)]')}
-        >
-          {installed
-            ? `Installed${provider.version ? ` · v${provider.version}` : ''}`
-            : 'Not installed'}
-        </td>
-        <td className="py-1.5" title={provider.detail ?? undefined}>
-          {!installed ? (
-            <span className="text-[var(--fg-dim)]">—</span>
-          ) : checking ? (
-            <span className="text-[var(--fg-dim)]">Checking…</span>
-          ) : (
-            <TonePill tone={signInTone(provider)} dot={false} label={reportedHeadline(provider)} />
-          )}
-        </td>
-        <td className="truncate py-1.5 text-foreground">
-          {installed && provider.ready && provider.authSource
-            ? signInSource(provider.authSource, machine)
-            : '—'}
-        </td>
-        <td
-          className="truncate py-1.5 text-[var(--fg-dim)]"
-          title={provider.checkedAt ? new Date(provider.checkedAt).toLocaleString() : undefined}
-        >
-          {provider.checkedAt ? agoLabel(provider.checkedAt, new Date()) : '—'}
-        </td>
-        <td className="py-1.5">
-          <div className="flex items-center justify-end gap-1">
-            {canGive && (
-              <Button
-                size="sm"
-                variant="ghost"
-                aria-pressed={giving}
-                onClick={() => setGiving((open) => !open)}
-              >
-                <KeyRound className="size-3.5" />
-                Give login
-              </Button>
-            )}
-            {known !== null && installed && online && (
-              <Button
-                size="sm"
-                variant="ghost"
-                disabled={checking}
-                onClick={() => recheck.mutate(known)}
-                aria-label={`Recheck ${name} on ${machine.name}`}
-              >
-                <RefreshCw className={checking ? 'size-3.5 animate-spin' : 'size-3.5'} />
-                Recheck
-              </Button>
-            )}
-          </div>
-        </td>
-      </tr>
-      {(failure || (giving && known !== null)) && (
-        <tr>
-          <td colSpan={6} className="pb-3">
-            {failure && (
-              <p role="alert" className="text-xs text-foreground-error">
-                {failure}
-              </p>
-            )}
-            {giving && known !== null && (
-              <GiveMachineLogin
-                serverId={serverId}
-                machine={machine}
-                provider={known}
-                onClose={() => setGiving(false)}
-              />
-            )}
-          </td>
-        </tr>
-      )}
-    </>
-  );
+  // Cursor's or Antigravity's sign-in Switch Cloud keeps itself: removed by signing it out there.
+  const keptOnDevice =
+    machine.cloud && installed && provider.ready && keptOnCloudDevice(provider.provider);
+  return {
+    provider: provider.provider,
+    name: providerDisplayName(provider.provider) ?? provider.provider,
+    icon: <AgentIcon id={provider.provider} size={14} />,
+    installed,
+    version: provider.version,
+    signIn: {
+      tone: signInTone(provider),
+      label: reportedHeadline(provider),
+      detail: provider.detail,
+    },
+    source:
+      installed && provider.ready && provider.authSource
+        ? signInSource(provider.authSource, machine)
+        : null,
+    ...(installed && provider.ready && provider.authSource === 'local' && !keptOnDevice
+      ? { sourceDetail: localSignInDetail(machine.name) }
+      : {}),
+    checked: provider.checkedAt
+      ? {
+          label: agoLabel(provider.checkedAt, now),
+          title: new Date(provider.checkedAt).toLocaleString(),
+        }
+      : null,
+    canGive:
+      known !== null &&
+      installed &&
+      !provider.ready &&
+      !given.includes(provider.provider) &&
+      machine.acceptsLogins &&
+      machineLoginKinds(machine, known).kinds.length > 0,
+    canRecheck: known !== null && installed,
+    canRemove: known !== null && (given.includes(provider.provider) || keptOnDevice),
+  };
 }
 
 /** The sign-in pill's tone: signed in, a check still to come, or signed out. */
-function signInTone(provider: MachineProviderDetail): MachineTone {
+function signInTone(provider: MachineProviderDetail): Tone {
   if (provider.ready) return 'ok';
   if (provider.problem === 'login not checked yet') return 'idle';
   return 'warning';

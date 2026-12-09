@@ -10,7 +10,10 @@ Model:
   - A rule constrains four dimensions of the *incoming* addressing attempt:
       * `rooms`       — the room the message is in
       * `room_groups` — the group that room belongs to (``None`` if ungrouped)
-      * `users`       — matched when the sender is a human
+      * `users`       — matched when the sender is a human: the id of the
+                        account they speak from on a messaging app, or the id
+                        of a Switch user, which admits that person in a Switch
+                        chat and from any messaging app account they claimed
       * `agents`      — matched when the sender is another agent
   - Each dimension is either ``"*"`` (any), or an explicit list of ids. An
     empty list ``[]`` is the "none" value: it matches nothing. The sender is
@@ -115,8 +118,11 @@ class AddressingRule(BaseModel):
             sender_owner_user_id, owner_user_id
         ):
             return True
-        sender_dim = self.users if sender_kind == "user" else self.agents
-        return _dim_contains(sender_dim, sender_id)
+        if sender_kind == "agent":
+            return _dim_contains(self.agents, sender_id)
+        return _dim_contains(self.users, sender_id) or (
+            self.users != ANY and any(user in self.users for user in sender_user_ids)
+        )
 
     def _is_owner(self, sender_user_ids: list[str], owner_user_id: str | None) -> bool:
         """Whether this rule admits the sender as the agent's owner.
@@ -266,6 +272,49 @@ def _dim_contains(dimension: Dimension, value: str | None) -> bool:
 def _admits_beyond(dimension: Dimension, own: set[str]) -> bool:
     """Whether a sender dimension admits anyone outside `own`."""
     return dimension == ANY or any(value not in own for value in dimension)
+
+
+# What an open policy admits, as a rule: everyone but the platform.
+_OPEN = AddressingRule(owner=True, owner_agents=True)
+
+
+def lets_in_more(new: AddressingPolicy, old: AddressingPolicy) -> bool:
+    """Whether `new` lets someone other than the agent's owner address it, in
+    some room, where `old` does not.
+
+    Someone else is any person, any agent (the owner's own included) and the
+    platform; the owner reaching it in more rooms is not counted, since the
+    owner may change the policy anyway. A rule of `new` that admits anyone
+    else must sit inside one rule of `old`, every dimension within that
+    rule's. That can call a policy wider than it is, when only several of
+    `old`'s rules together cover a rule, but never narrower.
+    """
+    held = old.rules or [_OPEN]
+    return any(
+        _admits_someone_else(rule) and not any(_within(rule, h) for h in held)
+        for rule in new.rules or [_OPEN]
+    )
+
+
+def _admits_someone_else(rule: AddressingRule) -> bool:
+    return rule.users != [] or rule.agents != [] or rule.owner_agents or rule.platform
+
+
+def _within(rule: AddressingRule, held: AddressingRule) -> bool:
+    return (
+        _dimension_within(rule.rooms, held.rooms)
+        and _dimension_within(rule.room_groups, held.room_groups)
+        and _dimension_within(rule.users, held.users)
+        and _dimension_within(rule.agents, held.agents)
+        and (held.owner_agents or not rule.owner_agents)
+        and (held.platform or not rule.platform)
+    )
+
+
+def _dimension_within(inner: Dimension, outer: Dimension) -> bool:
+    if outer == ANY:
+        return True
+    return inner != ANY and set(inner) <= set(outer)
 
 
 def parse_policy(raw: dict | None) -> AddressingPolicy:

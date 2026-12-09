@@ -14,6 +14,13 @@ from typing import NamedTuple
 # keeps the reply rendering normally for humans.
 AUTO_REPLY_FLAG = "com.switch.auto_reply"
 
+# Content flag on a message Switch posts under an agent's own name that the
+# agent did not write: its join greeting (a Switch Console chat's opening line
+# included), a notice of something done on its behalf, its answer to a room
+# command. It renders as the agent's message everywhere; the usage snapshot
+# reads it to tell what an agent said from what Switch said for it.
+SAID_FOR_AGENT_FLAG = "com.switch.said_for_agent"
+
 # Marker stamped on the content of an admin/system `m.room.message`. Two jobs,
 # mirroring AUTO_REPLY_FLAG:
 #   1. It tells the collaboration bridge to render the message through the
@@ -48,6 +55,28 @@ PLATFORM_MARKER = "com.switch.platform"
 # it. Following the conversation (`delivery/conversation.py`) never delivers
 # such a message, and usage telemetry counts its sender as a bot, not a person.
 SENDER_IS_APP_MARKER = "com.switch.sender_is_app"
+
+# Set by the collaboration bridge on a person's message that answered an
+# approval card, typed rather than pressed. The card has taken the answer, so
+# following the conversation (`delivery/conversation.py`) does not deliver it
+# to an agent as well; the room still sees it.
+CARD_ANSWER_MARKER = "com.switch.card_answer"
+
+
+# On the notice asking an owner to confirm a change an agent asked for
+# (`agent_change_requests`): {"agent": <name>, "nonce": <request nonce>,
+# "owner_id", "owner": who may answer it, "text": the notice as drawn with
+# buttons, "expires_at": epoch seconds}. With ADMIN_MARKER, a press on one of
+# its buttons (Approve, Drop, or Ask again once it expired) runs
+# `!agent-change <agent> confirm|drop|again <nonce>` as the presser.
+AGENT_CHANGE_KEY = "com.switch.agent_change"
+
+# On each message that moves such a notice on (an `!agent-change` answer, the
+# expiry announcement, a newer request replacing it): {"notice_event_id": <the
+# notice>, "agent", "nonce": as on the notice, "state": "waiting", "expired" or
+# how it ended, "text": the notice as it now reads, "expires_at": epoch
+# seconds, waiting only}, so the notice can be edited to that state.
+AGENT_CHANGE_SETTLED_KEY = "com.switch.agent_change_settled"
 
 
 class OnBehalfOf(NamedTuple):
@@ -117,8 +146,21 @@ class AdminMessageType(StrEnum):
     TRUST_REDACTED = "trust_redacted"
     TRUST_ALERTED = "trust_alerted"
     TRUST_ERRORED = "trust_errored"
+    # A message Switch would not write: too long, or sent too fast.
+    MESSAGE_REFUSED = "message_refused"
     AGENT_LIFECYCLE = "agent_lifecycle"
     AUTO_ROUTE_UNAVAILABLE = "auto_route_unavailable"
+    # A change an admin made to the room's settings, told in the room.
+    ROOM_SETTINGS_NOTICE = "room_settings_notice"
+    # Who a room was made with, or who was added to it since, told in a room
+    # no messaging app carries (`RoomService.tell_added`).
+    ROOM_MEMBERSHIP = "room_membership"
+    # A person's message or command refused because its room is frozen or
+    # archived (`room_read_only.py`), told to them.
+    ROOM_READ_ONLY = "room_read_only"
+    # A file a person posted that never reached the room (too large, or the
+    # platform would not hand it over), told to them.
+    ATTACHMENT_NOT_RELAYED = "attachment_not_relayed"
 
 
 def admin_extra_content(message_type: AdminMessageType | None) -> dict[str, object]:

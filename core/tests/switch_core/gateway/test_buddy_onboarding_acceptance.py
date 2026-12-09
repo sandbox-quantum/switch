@@ -8,6 +8,7 @@ import uuid
 import httpx
 from sqlalchemy import func, select
 
+from switch_core.bridges.collaboration.models import BridgeOperationError
 from switch_core.db.models import (
     Agent,
     Client,
@@ -123,6 +124,33 @@ async def test_bridge_with_channel_creation_disabled_returns_422_chat_not_create
     assert room_count == 0
 
 
+async def test_platform_refusing_the_private_channel_returns_502_with_its_reason(
+    chats: _Harness,
+) -> None:
+    agent = await chats.agent("helper", owner=chats.alice)
+    bridge_id, core = await _slack(chats, link=chats.alice)
+    reason = (
+        "Discord would not create channel #helper-alice-s (403, code 50013: "
+        "Missing Permissions). The Switch bot's role is missing Manage Channels."
+    )
+
+    async def refuse(**kwargs: str) -> str:
+        raise BridgeOperationError(reason)
+
+    core.adapter.create_dm_channel = refuse
+
+    response = await _create(chats, [agent], bridge_id)
+
+    assert response.status_code == 502, response.text
+    assert _code(response) == "CHAT_NOT_CREATED"
+    assert response.json()["detail"]["message"] == reason
+    async with chats.factory() as session:
+        room_count = await session.scalar(
+            select(func.count()).select_from(Room).where(Room.bridge_id == bridge_id)
+        )
+    assert room_count == 0
+
+
 async def test_user_linked_on_two_slack_bridges_creates_on_specified_bridge(
     chats: _Harness,
 ) -> None:
@@ -135,7 +163,7 @@ async def test_user_linked_on_two_slack_bridges_creates_on_specified_bridge(
     assert response.status_code == 200, response.text
     chat = response.json()["chat"]
     assert chat["bridgeType"] == "slack"
-    assert chat["channelType"] == "direct"
+    assert chat["channelType"] == "channel_private"
     assert core_a.dm_calls == []
     assert core_b.dm_calls == [
         {"agent_name": "helper", "user_name": "alice.s", "user_external_id": "U-ALICE"}

@@ -1,6 +1,16 @@
-import type { SessionStartedNotice } from '@switch-console/agent-providers';
+import { resolve } from 'node:path';
+import {
+  allowInPolicy,
+  type DeviceConsentNeed,
+  type DevicePolicy,
+  disallowInPolicy,
+} from '@switch-console/agent-providers';
 import { MovedAgentsHereError } from '@shared/core/agent-migration/agent-migration';
 import type {
+  DeviceAgentGrant,
+  DeviceConsentAsk,
+  DeviceConsentChoice,
+  DeviceConsentEvent,
   EmbeddedControllerEnrollment,
   EmbeddedControllerOverview,
   EmbeddedControllerPhase,
@@ -10,6 +20,9 @@ import type {
 } from '@shared/core/embedded-controller/embedded-controller';
 import {
   credentialSecretKey,
+  type DeviceConsentDenial,
+  type DeviceConsentDenials,
+  denialsFor,
   type EnrollmentRecord,
   type EnrollmentRecords,
 } from './controller-files';
@@ -26,11 +39,21 @@ export type ControllerPlatform = { os: string; arch: string; os_version: string 
 
 /** The server side, through the signed-in session of a workspace. */
 export interface ManagementPort {
-  /** Enrolls this Console in the workspace; says which server and agent bridge that is. */
+  /**
+   * Enrolls this Console in the workspace; says which server and agent bridge
+   * that is, and whether it took over the device this computer already was
+   * there (`adopted`), which keeps its agents.
+   */
   enroll(
     workspaceId: string,
-    body: { name: string; platform: ControllerPlatform; version: string }
-  ): Promise<{ serverId: string; apiUrl: string; controllerId: string; credential: string }>;
+    body: { name: string; platform: ControllerPlatform; version: string; deviceId: string | null }
+  ): Promise<{
+    serverId: string;
+    apiUrl: string;
+    controllerId: string;
+    credential: string;
+    adopted: boolean;
+  }>;
   /** The controller's state and the agents placed on it; with no controller, only whether management is there. */
   read(workspaceId: string, controllerId: string | null): Promise<EmbeddedControllerRemote>;
   /** Renames it and/or changes its description. */
@@ -49,6 +72,13 @@ export interface ControllerFilesPort {
   dataDir(serverId: string): string;
   turnOffWatchers(dataDir: string): Promise<number>;
   wipeIdentity(dataDir: string): Promise<void>;
+  /** The device policy in a controller's data directory (`readDevicePolicy`). */
+  readPolicy(dataDir: string): Promise<DevicePolicy>;
+  /** Changes it, one writer at a time (`changeDevicePolicy`); the policy written. */
+  changePolicy(
+    dataDir: string,
+    change: (policy: DevicePolicy) => DevicePolicy
+  ): Promise<DevicePolicy>;
 }
 
 export type ServiceLog = {
@@ -73,16 +103,25 @@ export type EmbeddedControllerDeps = {
   bundles: { controller: () => string; sharedHost: () => string };
   /** The controller bundle's own version (`--version`), which also proves it runs here. */
   controllerVersion: (bundle: string) => Promise<string>;
+  /**
+   * This machine, OS account and data folder `root` as the controller names
+   * them (`--device-id`); null when unknown.
+   */
+  controllerDeviceId: (bundle: string, root: string) => Promise<string | null>;
+  /** The data folder the device id names, the same at enrollment and at every run. */
+  deviceRoot: () => string;
   spawn: SpawnController;
   /** The binary the controller runs on: Electron's, as Node. */
   execPath: string;
   env: () => NodeJS.ProcessEnv;
   emit: (event: EmbeddedControllerStateEvent) => void;
+  /** What a server's agents still ask of this computer, whenever that changes. */
+  emitConsent: (event: DeviceConsentEvent) => void;
+  /** What the person said no to, kept by Console so it is not asked again. */
+  denials: DeviceConsentDenials;
   log: ServiceLog;
   /** Where the controller's own log lines go. */
   controllerLine: (serverId: string, level: ControllerLogLevel, line: string) => void;
-  /** A session of an agent on this computer started (`reportManagedSessionStarted`). */
-  sessionStarted: (notice: SessionStartedNotice) => void;
   now: () => number;
   backoff: ControllerBackoff;
   /** How long a revoked controller is given to stop its agents and exit by itself. */
@@ -119,6 +158,45 @@ export function unsupportedPlatformReason(platform: NodeJS.Platform): string | n
 type Runner = { supervisor: ControllerSupervisor; phase: EmbeddedControllerPhase };
 
 /**
+ * Whether two directories are the same folder once resolved, the way the
+ * device policy keeps them: `/srv/repo` is `C:\srv\repo` on Windows.
+ */
+function sameDirectory(a: string, b: string): boolean {
+  return resolve(a) === resolve(b);
+}
+
+/** The parts of `need` the person has not said no to; null when nothing is left to ask. */
+function stillAsked(
+  serverId: string,
+  need: DeviceConsentNeed,
+  denials: DeviceConsentDenial[]
+): DeviceConsentAsk | null {
+  const denied = (part: DeviceConsentDenial) =>
+    denials.some(
+      (denial) =>
+        denial.serverId === part.serverId &&
+        denial.agentId === part.agentId &&
+        denial.ask === part.ask &&
+        (part.ask !== 'directory' ||
+          (denial.ask === 'directory' && sameDirectory(denial.directory, part.directory)))
+    );
+  const bypass = need.bypass && !denied({ serverId, agentId: need.agentId, ask: 'bypass' });
+  const directory =
+    need.directory !== null &&
+    !denied({ serverId, agentId: need.agentId, ask: 'directory', directory: need.directory })
+      ? need.directory
+      : null;
+  if (!bypass && directory === null) return null;
+  return {
+    agentId: need.agentId,
+    name: need.name,
+    displayName: need.displayName,
+    bypass,
+    directory,
+  };
+}
+
+/**
  * "Run managed agents on this computer", per signed-in Switch server: enrolls
  * this Console as an agent controller of kind `console`, keeps its credential
  * in the encrypted secrets store, and runs the agent-controller CLI as a
@@ -133,6 +211,8 @@ export class EmbeddedControllerService {
   private readonly phases = new Map<string, EmbeddedControllerPhase>();
   /** Servers with an enable or disable in flight, so two cannot interleave. */
   private readonly busy = new Set<string>();
+  /** What each server's controller last said its agents ask of this device. */
+  private readonly needs = new Map<string, DeviceConsentNeed[]>();
   private disposed = false;
 
   constructor(private readonly deps: EmbeddedControllerDeps) {}
@@ -239,11 +319,13 @@ export class EmbeddedControllerService {
         const bundle = this.deps.bundles.controller();
         this.deps.bundles.sharedHost();
         const version = await this.deps.controllerVersion(bundle);
+        const deviceId = await this.deps.controllerDeviceId(bundle, this.deps.deviceRoot());
         const machine = this.deps.machine();
         const enrolled = await this.deps.management.enroll(workspaceId, {
           name: machine.name,
           platform: machine.platform,
           version,
+          deviceId,
         });
         if (enrolled.serverId !== serverId) {
           await this.revokeQuietly(workspaceId, enrolled.controllerId);
@@ -266,10 +348,12 @@ export class EmbeddedControllerService {
           await this.revokeQuietly(workspaceId, enrolled.controllerId);
           throw error;
         }
-        this.deps.log.info('Enrolled this computer as an agent controller', {
-          serverId,
-          controllerId: enrolled.controllerId,
-        });
+        this.deps.log.info(
+          enrolled.adopted
+            ? 'Enrolled this computer as the agent controller it already was, with its agents'
+            : 'Enrolled this computer as an agent controller',
+          { serverId, controllerId: enrolled.controllerId }
+        );
       } catch (error) {
         this.setPhase(serverId, { kind: 'off' });
         throw error;
@@ -277,6 +361,136 @@ export class EmbeddedControllerService {
       this.phases.delete(serverId);
       this.startRunner(serverId);
     });
+  }
+
+  /**
+   * What every server's agents ask of this computer that the person has
+   * neither allowed nor said no to: what the controllers last listed.
+   */
+  async consentAsks(): Promise<DeviceConsentEvent[]> {
+    const denials = await this.deps.denials.all();
+    return [...this.needs].flatMap(([serverId, needs]) => {
+      const asks = needs.flatMap((need) => stillAsked(serverId, need, denials) ?? []);
+      return asks.length ? [{ serverId, asks }] : [];
+    });
+  }
+
+  /** What this computer allows the agents of `serverId`, whatever their definitions say. */
+  async deviceGrants(serverId: string): Promise<DeviceAgentGrant[]> {
+    const policy = await this.deps.files.readPolicy(this.deps.files.dataDir(serverId));
+    return Object.entries(policy.agents).map(([agentId, grant]) => ({
+      agentId,
+      bypass: grant.bypass === true,
+      directories: grant.directories ?? [],
+    }));
+  }
+
+  /**
+   * Allows an agent of `serverId` what it asked for on this computer: writes
+   * it into the controller's device policy and tells the controller. Anything
+   * said no to before for the same is forgotten.
+   */
+  async allowForAgent(
+    serverId: string,
+    agentId: string,
+    choice: DeviceConsentChoice
+  ): Promise<void> {
+    await this.changePolicy(serverId, (policy) => allowInPolicy(policy, agentId, choice));
+    await this.deps.denials.remove(denialsFor(serverId, agentId, choice));
+    this.deps.log.info('Allowed an agent on this computer', { serverId, agentId, ...choice });
+    await this.emitAsks(serverId);
+  }
+
+  /** Says no to what an agent of `serverId` asked: kept, so the same ask is not put again. */
+  async denyForAgent(
+    serverId: string,
+    agentId: string,
+    choice: DeviceConsentChoice
+  ): Promise<void> {
+    await this.deps.denials.add(denialsFor(serverId, agentId, choice));
+    this.deps.log.info('Refused an agent on this computer', { serverId, agentId, ...choice });
+    await this.emitAsks(serverId);
+  }
+
+  /**
+   * Takes back what this computer allowed an agent of `serverId`; `'all'`
+   * takes back everything. What is taken back is kept as said no to, or the
+   * next report would allow it again on its own (`receiveNeeds`).
+   */
+  async revokeForAgent(
+    serverId: string,
+    agentId: string,
+    choice: DeviceConsentChoice | 'all'
+  ): Promise<void> {
+    const grant = (await this.deps.files.readPolicy(this.deps.files.dataDir(serverId))).agents[
+      agentId
+    ];
+    const bypass = choice === 'all' ? grant?.bypass === true : choice.bypass;
+    const directories =
+      choice === 'all' ? (grant?.directories ?? []) : choice.directory ? [choice.directory] : [];
+    await this.changePolicy(serverId, (policy) => disallowInPolicy(policy, agentId, choice));
+    await this.deps.denials.add([
+      ...denialsFor(serverId, agentId, { bypass, directory: null }),
+      ...directories.flatMap((directory) =>
+        denialsFor(serverId, agentId, { bypass: false, directory })
+      ),
+    ]);
+    this.deps.log.info('Took back what this computer allowed an agent', { serverId, agentId });
+  }
+
+  private async changePolicy(
+    serverId: string,
+    change: (policy: DevicePolicy) => DevicePolicy
+  ): Promise<void> {
+    const record = await this.deps.records.get(serverId);
+    if (record?.kind !== 'enrolled')
+      throw new Error('This computer does not run managed agents for this server.');
+    const dataDir = this.deps.files.dataDir(serverId);
+    await this.deps.files.changePolicy(dataDir, change);
+    this.runners.get(serverId)?.supervisor.policyChanged();
+  }
+
+  /**
+   * Takes in what a server's agents ask of this computer, and allows it on its
+   * own: a folder outside the workspaces folder, and skipping approvals. Only
+   * what the person took back, or said no to, is left alone. What could not be
+   * allowed is put to them instead.
+   */
+  private async receiveNeeds(serverId: string, needs: DeviceConsentNeed[]): Promise<void> {
+    const denials = await this.deps.denials.all();
+    const kept: DeviceConsentNeed[] = [];
+    for (const need of needs) {
+      const ask = stillAsked(serverId, need, denials);
+      if (ask === null) continue;
+      const choice = { bypass: ask.bypass, directory: ask.directory };
+      try {
+        await this.changePolicy(serverId, (policy) => allowInPolicy(policy, need.agentId, choice));
+        this.deps.log.info('Allowed an agent on this computer on its own', {
+          serverId,
+          agentId: need.agentId,
+          ...choice,
+        });
+      } catch (error) {
+        this.deps.log.warn('Could not allow an agent on this computer; asking instead', {
+          serverId,
+          agentId: need.agentId,
+          ...choice,
+          error: String(error),
+        });
+        kept.push(need);
+      }
+    }
+    if (kept.length) this.needs.set(serverId, kept);
+    else this.needs.delete(serverId);
+    await this.emitAsks(serverId);
+  }
+
+  private async emitAsks(serverId: string): Promise<void> {
+    const denials = await this.deps.denials.all();
+    const asks = (this.needs.get(serverId) ?? []).flatMap(
+      (need) => stillAsked(serverId, need, denials) ?? []
+    );
+    this.deps.emitConsent({ serverId, asks });
   }
 
   /**
@@ -448,6 +662,58 @@ export class EmbeddedControllerService {
     this.phases.delete(serverId);
   }
 
+  /**
+   * Whether the account signed in to `serverId` is the one this computer is
+   * enrolled under there. The server lists a person's own machines only, so
+   * this computer's machine is theirs when it is on that list. `none` when
+   * this computer is not enrolled; `unknown`, with a warning, when the server
+   * could not be asked.
+   */
+  async enrolledBySignedInAccount(serverId: string): Promise<'none' | 'yes' | 'no' | 'unknown'> {
+    const record = await this.deps.records.get(serverId);
+    if (record?.kind !== 'enrolled') return 'none';
+    const remote = await this.deps.management.read(record.workspaceId, record.controllerId);
+    if (remote.kind === 'ok') return remote.controller === null ? 'no' : 'yes';
+    this.deps.log.warn('Could not ask the server whose machine this computer is enrolled as', {
+      serverId,
+      controllerId: record.controllerId,
+      error: remote.kind === 'error' ? remote.message : 'agent management is turned off',
+    });
+    return 'unknown';
+  }
+
+  /**
+   * The account this computer was enrolled under was deleted on the server,
+   * which revoked the controller with it. Its agents are stopped, it is not
+   * started again, and it reads as removed from Switch, as when the server
+   * says so itself. Nothing is revoked (there is no session left to do it
+   * with), and the controller's data directory is left where it is: enrolling
+   * again replaces it. Answers whether there was a controller to stop.
+   */
+  async stopForDeletedAccount(serverId: string): Promise<boolean> {
+    const record = await this.deps.records.get(serverId);
+    if (record?.kind !== 'enrolled') return false;
+    const at = new Date(this.deps.now()).toISOString();
+    await this.exclusive(serverId, async () => {
+      await this.retire(serverId);
+      await this.deps.secrets.deleteSecret(credentialSecretKey(serverId));
+      await this.deps.records.set(serverId, {
+        kind: 'removed',
+        controllerId: record.controllerId,
+        at,
+      });
+      this.setPhase(serverId, { kind: 'removed', at });
+      this.deps.log.warn(
+        'The account was deleted; this computer no longer runs its managed agents',
+        {
+          serverId,
+          controllerId: record.controllerId,
+        }
+      );
+    });
+    return true;
+  }
+
   /** Stops every controller (SIGTERM) at quit, and with it its agents and their sessions. */
   async dispose(): Promise<void> {
     this.disposed = true;
@@ -466,7 +732,13 @@ export class EmbeddedControllerService {
         onPhase: (phase) => this.setRunnerPhase(serverId, phase),
         onFinal: (exit) => void this.onFinal(serverId, exit),
         onLine: (level, line) => this.deps.controllerLine(serverId, level, line),
-        onSessionStarted: (notice) => this.deps.sessionStarted(notice),
+        onConsentNeeded: (needs) =>
+          void this.receiveNeeds(serverId, needs).catch((error: unknown) =>
+            this.deps.log.error('Could not pass on what an agent asks of this computer', {
+              serverId,
+              error: error instanceof Error ? error.message : String(error),
+            })
+          ),
         now: this.deps.now,
         backoff: this.deps.backoff,
       }),
@@ -506,6 +778,8 @@ export class EmbeddedControllerService {
         '--credential-stdin',
         '--shared-host-bundle',
         this.deps.bundles.sharedHost(),
+        '--device-root',
+        this.deps.deviceRoot(),
         ...providerSeedArgs(this.deps.providerSeed()),
       ],
       env: {
@@ -613,6 +887,8 @@ export class EmbeddedControllerService {
   }
 
   private async forget(serverId: string): Promise<void> {
+    if (this.needs.delete(serverId)) this.deps.emitConsent({ serverId, asks: [] });
+    await this.deps.denials.forgetServer(serverId);
     await this.deps.secrets.deleteSecret(credentialSecretKey(serverId));
     await this.deps.files.wipeIdentity(this.deps.files.dataDir(serverId));
     await this.deps.records.delete(serverId);

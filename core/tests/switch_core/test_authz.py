@@ -14,6 +14,7 @@ from switch_core.authz import (
     can_delete_room_document,
     can_delete_workspace,
     can_manage,
+    can_oversee,
     can_unlink_from_room,
     owns,
     require,
@@ -33,18 +34,26 @@ def _resource(
     )
 
 
-ADMIN = Principal("u-admin", True)
-ALICE = Principal("u-alice", False)
-ANON = Principal(None, False)
+ADMIN = Principal("u-admin", is_admin=True, is_operator=False)
+OPERATOR = Principal("u-operator", is_admin=True, is_operator=True)
+ALICE = Principal("u-alice", is_admin=False, is_operator=False)
+ANON = Principal(None, is_admin=False, is_operator=False)
 
 
 class TestCan:
-    def test_admin_may_do_anything(self) -> None:
+    def test_the_operator_may_do_anything(self) -> None:
         # Even on a fully private resource owned by someone else.
         res = _resource(owner_id="u-bob")
-        assert can(ADMIN, "read", res)
-        assert can(ADMIN, "write", res)
-        assert can(ADMIN, "delete", res)
+        assert can(OPERATOR, "read", res)
+        assert can(OPERATOR, "write", res)
+        assert can(OPERATOR, "delete", res)
+
+    def test_an_admin_is_any_member_on_someone_elses_resource(self) -> None:
+        res = _resource(owner_id="u-bob")
+        assert not can(ADMIN, "read", res)
+        assert not can(ADMIN, "write", res)
+        assert not can(ADMIN, "delete", res)
+        assert can(ADMIN, "read", _resource(owner_id="u-bob", read_visibility="public"))
 
     def test_owner_may_do_anything(self) -> None:
         res = _resource(owner_id="u-alice")
@@ -99,9 +108,13 @@ class TestCanManage:
     def test_owner_may_manage(self) -> None:
         assert can_manage(ALICE, "u-alice")
 
-    def test_admin_may_manage_anything(self) -> None:
-        assert can_manage(ADMIN, "u-bob")
-        assert can_manage(ADMIN, None)
+    def test_the_operator_may_manage_anything(self) -> None:
+        assert can_manage(OPERATOR, "u-bob")
+        assert can_manage(OPERATOR, None)
+
+    def test_an_admin_may_not_manage_someone_elses(self) -> None:
+        assert not can_manage(ADMIN, "u-bob")
+        assert not can_manage(ADMIN, None)
 
     def test_non_owner_may_not_manage(self) -> None:
         assert not can_manage(ALICE, "u-bob")
@@ -113,6 +126,17 @@ class TestCanManage:
         with pytest.raises(PermissionError):
             require_manage(ALICE, "u-bob")
         require_manage(ALICE, "u-alice")  # owner — no raise
+
+
+class TestCanOversee:
+    def test_the_owner_and_admins_may(self) -> None:
+        assert can_oversee(ALICE, "u-alice")
+        assert can_oversee(ADMIN, "u-bob")
+        assert can_oversee(OPERATOR, "u-bob")
+
+    def test_anyone_else_may_not(self) -> None:
+        assert not can_oversee(ALICE, "u-bob")
+        assert not can_oversee(ANON, None)
 
 
 class TestAdministersTenant:
@@ -168,17 +192,18 @@ class TestAdministersTenant:
 
 
 class TestCanUnlinkFromRoom:
-    def test_those_taking_part_and_admins_may(self) -> None:
+    def test_those_taking_part_and_the_operator_may(self) -> None:
         assert can_unlink_from_room(ALICE, takes_part=True)
-        assert can_unlink_from_room(ADMIN, takes_part=False)
+        assert can_unlink_from_room(OPERATOR, takes_part=False)
 
     def test_anyone_else_may_not(self) -> None:
         assert not can_unlink_from_room(ALICE, takes_part=False)
+        assert not can_unlink_from_room(ADMIN, takes_part=False)
         assert not can_unlink_from_room(ANON, takes_part=False)
 
 
 class TestCanDeleteRoomDocument:
-    def test_its_creator_the_room_owner_and_an_admin_may(self) -> None:
+    def test_its_creator_the_room_owner_and_the_operator_may(self) -> None:
         assert can_delete_room_document(
             ALICE, room_owner_id="u-bob", document_owner_id="u-alice"
         )
@@ -186,12 +211,15 @@ class TestCanDeleteRoomDocument:
             ALICE, room_owner_id="u-alice", document_owner_id="u-bob"
         )
         assert can_delete_room_document(
-            ADMIN, room_owner_id="u-bob", document_owner_id="u-carol"
+            OPERATOR, room_owner_id="u-bob", document_owner_id="u-carol"
         )
 
     def test_anyone_else_may_not(self) -> None:
         assert not can_delete_room_document(
             ALICE, room_owner_id="u-bob", document_owner_id="u-carol"
+        )
+        assert not can_delete_room_document(
+            ADMIN, room_owner_id="u-bob", document_owner_id="u-carol"
         )
 
     def test_a_missing_owner_matches_nobody(self) -> None:
@@ -224,8 +252,9 @@ class TestValidateVisibilityPair:
 
 
 class TestRequireVisibilityChange:
-    """Changing who may see or edit a resource is its owner's or an admin's,
-    like a room's; write access alone does not reach it."""
+    """Changing who may see or edit a resource is its owner's or the
+    operator's, like a room's; write access alone does not reach it, and nor
+    does administering the workspace."""
 
     def _open(self) -> SimpleNamespace:
         return _resource(
@@ -233,7 +262,7 @@ class TestRequireVisibilityChange:
         )
 
     def test_a_writer_may_not_change_visibility(self) -> None:
-        with pytest.raises(PermissionError, match="owner or a workspace admin"):
+        with pytest.raises(PermissionError, match="Only the reference's owner can"):
             require_visibility_change(ALICE, self._open(), "private", None, "reference")
         with pytest.raises(PermissionError):
             require_visibility_change(ALICE, self._open(), None, "private", "package")
@@ -242,10 +271,18 @@ class TestRequireVisibilityChange:
         require_visibility_change(ALICE, self._open(), "public", "public", "reference")
         require_visibility_change(ALICE, self._open(), None, None, "reference")
 
-    def test_the_owner_and_an_admin_may_change_it(self) -> None:
-        owner = Principal("u-owner", False)
+    def test_the_owner_and_the_operator_may_change_it(self) -> None:
+        owner = Principal("u-owner", is_admin=False, is_operator=False)
         require_visibility_change(owner, self._open(), "private", "private", "package")
-        require_visibility_change(ADMIN, self._open(), "private", "private", "package")
+        require_visibility_change(
+            OPERATOR, self._open(), "private", "private", "package"
+        )
+
+    def test_an_admin_may_not(self) -> None:
+        with pytest.raises(PermissionError):
+            require_visibility_change(
+                ADMIN, self._open(), "private", "private", "package"
+            )
 
 
 class TestOwns:
@@ -276,32 +313,83 @@ class TestCanChangeWorkspaceMember:
 
 class TestAdminByOwnMembership:
     def test_only_an_admin_membership_is(self) -> None:
-        assert admin_by_own_membership("admin")
-        assert not admin_by_own_membership("member")
-        assert not admin_by_own_membership(None)
+        assert admin_by_own_membership("admin", linked_org_admin=False)
+        assert not admin_by_own_membership("member", linked_org_admin=False)
+        assert not admin_by_own_membership(None, linked_org_admin=False)
+
+    @pytest.mark.parametrize("tenant_role", ["member", None])
+    def test_a_linked_organizations_org_admin_is(self, tenant_role: str | None) -> None:
+        assert admin_by_own_membership(tenant_role, linked_org_admin=True)
+
+
+def _can_delete(
+    tenant_role: str | None,
+    *,
+    linked_org_admin: bool = False,
+    is_default: bool = False,
+    is_last_open: bool = False,
+) -> bool:
+    return can_delete_workspace(
+        tenant_role=tenant_role,
+        linked_org_admin=linked_org_admin,
+        is_default=is_default,
+        is_last_open=is_last_open,
+    )
 
 
 class TestCanDeleteWorkspace:
     def test_an_admin_member_may_delete_it(self) -> None:
-        assert can_delete_workspace(tenant_role="admin", is_default=False)
+        assert _can_delete("admin")
 
     @pytest.mark.parametrize("tenant_role", ["member", None])
     def test_no_one_else_may_whatever_else_they_administer(
         self, tenant_role: str | None
     ) -> None:
         # An organization admin, or the operator, holds no admin row here.
-        assert not can_delete_workspace(tenant_role=tenant_role, is_default=False)
+        assert not _can_delete(tenant_role)
+
+    def test_a_linked_organizations_org_admin_may(self) -> None:
+        assert _can_delete("member", linked_org_admin=True)
 
     def test_nobody_may_delete_the_default_workspace(self) -> None:
-        assert not can_delete_workspace(tenant_role="admin", is_default=True)
+        assert not _can_delete("admin", is_default=True)
+
+    def test_nobody_may_delete_a_linked_organizations_last_open_one(self) -> None:
+        assert not _can_delete("admin", linked_org_admin=True, is_last_open=True)
 
 
 class TestCanDeleteApiKey:
-    def test_the_owner_may_delete_their_own_key(self) -> None:
-        assert can_delete_api_key(ALICE, "u-alice", an_agent_signs_in_with_it=False)
+    @pytest.mark.parametrize("key_type", ["registration", "agent", "bootstrap"])
+    def test_the_owner_may_delete_their_own_key(self, key_type: str) -> None:
+        assert can_delete_api_key(ALICE, "u-alice", key_type, an_agent_holds_it=False)
 
-    def test_not_one_an_agent_still_signs_in_with(self) -> None:
-        assert not can_delete_api_key(ALICE, "u-alice", an_agent_signs_in_with_it=True)
+    @pytest.mark.parametrize("key_type", ["agent", "retired"])
+    def test_not_one_an_agent_still_holds(self, key_type: str) -> None:
+        assert not can_delete_api_key(
+            ALICE, "u-alice", key_type, an_agent_holds_it=True
+        )
+        assert not can_delete_api_key(
+            ADMIN, "u-alice", key_type, an_agent_holds_it=True
+        )
 
-    def test_not_someone_elses_even_as_an_admin(self) -> None:
-        assert not can_delete_api_key(ADMIN, "u-alice", an_agent_signs_in_with_it=False)
+    @pytest.mark.parametrize("key_type", ["registration", "retired"])
+    def test_an_admin_may_delete_anyones_key_for_adding_agents(
+        self, key_type: str
+    ) -> None:
+        assert can_delete_api_key(ADMIN, "u-alice", key_type, an_agent_holds_it=False)
+
+    @pytest.mark.parametrize("key_type", ["agent", "bootstrap"])
+    def test_not_someone_elses_agent_or_bootstrap_key_even_as_an_admin(
+        self, key_type: str
+    ) -> None:
+        assert not can_delete_api_key(
+            ADMIN, "u-alice", key_type, an_agent_holds_it=False
+        )
+
+    def test_not_someone_elses_as_a_member(self) -> None:
+        assert not can_delete_api_key(
+            Principal("u-bob", is_admin=False, is_operator=False),
+            "u-alice",
+            "registration",
+            an_agent_holds_it=False,
+        )

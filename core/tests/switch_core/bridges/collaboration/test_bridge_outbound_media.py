@@ -1,11 +1,18 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
 
-from switch_core.bridges.collaboration.adapter import MessagePartlySent
+import pytest
+
+from switch_core.bridges.collaboration.adapter import (
+    MessagePartlySent,
+    PlatformThrottled,
+)
 from switch_core.bridges.collaboration.collaboration_core import CollaborationCore
+from switch_core.bridges.collaboration.models import InboundChannelRemoved
 from switch_core.clients.workspace_consumer import RelayFailed
 from switch_core.transport import (
     DownloadResult,
@@ -170,6 +177,7 @@ def _fake_bridge(
     )
     ns._relay_outbound_media = CollaborationCore._relay_outbound_media.__get__(ns)
     ns._counted_outbound = CollaborationCore._counted_outbound.__get__(ns)
+    ns._unlinked_if_archived = CollaborationCore._unlinked_if_archived.__get__(ns)
     ns._flush_incomplete_outbound_group = (
         CollaborationCore._flush_incomplete_outbound_group.__get__(ns)
     )
@@ -496,6 +504,55 @@ async def test_an_incomplete_group_the_platform_refuses_is_held_and_tried_again(
     assert (batch["caption"] or "").count("1 of 3") == 1
 
 
+class _ChannelArchived(Exception):
+    pass
+
+
+class _ArchivedChannelAdapter(_FakeAdapter):
+    @classmethod
+    def refused_as_archived(cls, exc: BaseException) -> bool:
+        return isinstance(exc, _ChannelArchived)
+
+    async def send_attachments(self, *args: Any, **kwargs: Any) -> str | None:
+        raise _ChannelArchived("is_archived")
+
+
+async def test_an_incomplete_group_refused_as_archived_unlinks_the_room() -> None:
+    """The timer posts the group from its own task, outside the relay that
+    armed it, so it unlinks the room itself."""
+    import switch_core.bridges.collaboration.collaboration_core as bc
+
+    original = bc.OUTBOUND_GROUP_TIMEOUT_SECONDS
+    bc.OUTBOUND_GROUP_TIMEOUT_SECONDS = 0.01
+    try:
+        bridge = _fake_bridge()
+        bridge._adapter = _ArchivedChannelAdapter()
+        removed: list[InboundChannelRemoved] = []
+
+        async def _handle_channel_removed(event: InboundChannelRemoved) -> None:
+            removed.append(event)
+
+        bridge._handle_channel_removed = _handle_channel_removed
+        await CollaborationCore.handle_outbound_media(
+            bridge,
+            _room(),
+            _media_event(
+                msgtype="m.file",
+                body="only.md",
+                mimetype="text/markdown",
+                group={"id": "grp-archived", "index": 0, "total": 3},
+            ),
+            bridge.client,
+        )
+
+        await asyncio.sleep(0.1)
+    finally:
+        bc.OUTBOUND_GROUP_TIMEOUT_SECONDS = original
+
+    assert removed == [InboundChannelRemoved(channel_id="chan-1", deleted=False)]
+    assert bridge.released == ["!room:s"]
+
+
 async def test_an_incomplete_group_is_left_to_the_next_holder_once_stopped() -> None:
     """A bridge that stopped while a group waited for its other files posts
     nothing: its progress in the room stops before the group's first file,
@@ -645,3 +702,57 @@ async def test_an_attachment_sent_only_in_part_keeps_its_claim() -> None:
             "external_post_id": "ext-first",
         }
     ]
+
+
+async def test_a_throttled_group_keeps_its_files_for_when_the_last_comes_again() -> (
+    None
+):
+    """The platform went on throttling the one post of a three-file message.
+    Only the last file is handed over again, so the first two are kept, and
+    the room's progress stays before the group until it is posted."""
+    bridge = _fake_bridge()
+    bridge.held_from = CollaborationCore.held_from.__get__(bridge)
+    posted = bridge._adapter.send_attachments
+    throttled = [True]
+
+    async def throttled_once(*args: Any, **kwargs: Any) -> str:
+        if throttled.pop() if throttled else False:
+            raise PlatformThrottled("ratelimited", retry_after=3.0)
+        return await posted(*args, **kwargs)
+
+    bridge._adapter.send_attachments = throttled_once
+
+    def part(index: int) -> InboundMedia:
+        event = _media_event(
+            msgtype="m.file",
+            body=f"file-{index}.txt",
+            mimetype="text/plain",
+            event_id=f"$part-{index}",
+            group={"id": "grp-1", "index": index, "total": 3},
+        )
+        return replace(event, seq=10 + index)
+
+    for index in (0, 1):
+        await CollaborationCore.handle_outbound_media(
+            bridge, _room(), part(index), bridge.client
+        )
+    with pytest.raises(PlatformThrottled):
+        await CollaborationCore.handle_outbound_media(
+            bridge, _room(), part(2), bridge.client
+        )
+
+    assert bridge._adapter.batches == []
+    assert bridge.held_from("!room:s") == 10
+
+    await CollaborationCore.handle_outbound_media(
+        bridge, _room(), part(2), bridge.client
+    )
+
+    assert len(bridge._adapter.batches) == 1
+    assert [f.filename for f in bridge._adapter.batches[0]["files"]] == [
+        "file-0.txt",
+        "file-1.txt",
+        "file-2.txt",
+    ]
+    assert bridge._outbound_groups == {}
+    assert bridge.held_from("!room:s") is None

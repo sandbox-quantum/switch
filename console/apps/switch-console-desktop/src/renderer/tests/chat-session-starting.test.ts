@@ -1,14 +1,17 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
 import {
+  awaitingAgentStart,
   type ChatMessage,
+  isSessionStartingNotice,
   liveSessionStartingNotices,
+  SESSION_START_WAIT_MS,
   SESSION_STARTING_MESSAGE,
   TURN_FAILED_PHRASE,
   turnEndNotice,
   UNPOSTED_REPLY_MESSAGE,
-} from '@shared/core/chats/chats';
+} from '@switch-console/chat-ui/contracts/chats';
+import { describe, expect, it } from 'vitest';
 
 function message(messageId: string, clientId: string, body: string): ChatMessage {
   return {
@@ -66,12 +69,137 @@ describe('session-starting notices', () => {
     expect(liveSessionStartingNotices(messages, turns)).toEqual(new Set(['$start']));
   });
 
+  it('recognises the notice Switch posts addressed at whoever asked', () => {
+    expect(
+      isSessionStartingNotice(message('$n', 'helper', `@alice ${SESSION_STARTING_MESSAGE}`))
+    ).toBe(true);
+    expect(
+      isSessionStartingNotice(message('$n', 'helper', `@alice.b @bob ${SESSION_STARTING_MESSAGE}`))
+    ).toBe(true);
+    expect(
+      isSessionStartingNotice(message('$n', 'helper', `@alice ${SESSION_STARTING_MESSAGE} ok`))
+    ).toBe(false);
+    expect(isSessionStartingNotice({ ...ask('$n'), body: SESSION_STARTING_MESSAGE })).toBe(false);
+  });
+
+  it('keeps an @-addressed notice live until its agent works on the message', () => {
+    const messages = [ask('$ask'), message('$start', 'helper', `@me ${SESSION_STARTING_MESSAGE}`)];
+    expect(liveSessionStartingNotices(messages, noTurns)).toEqual(new Set(['$start']));
+    const turns = new Map([['$ask', new Set(['helper'])]]);
+    expect(liveSessionStartingNotices(messages, turns)).toEqual(new Set());
+  });
+
   it('matches the text the host posts', () => {
     const source = readFileSync(
       join(__dirname, '../../../../../packages/agent-providers/src/host/watcher-tools.ts'),
       'utf8'
     );
     expect(source).toContain(`SESSION_STARTING_MESSAGE = '${SESSION_STARTING_MESSAGE}'`);
+  });
+});
+
+describe('awaitingAgentStart', () => {
+  const now = Date.parse('2026-06-01T12:00:00Z');
+  const at = (msAgo: number) => new Date(now - msAgo).toISOString();
+  const sent = (messageId: string, msAgo: number, extra: Partial<ChatMessage> = {}) =>
+    ({ ...ask(messageId), sentAt: at(msAgo), namedAgentIds: [], ...extra }) as ChatMessage;
+  const base = {
+    pending: [],
+    agents: [{ id: 'helper' }],
+    direct: true,
+    turnAgents: noTurns,
+    workingAgents: new Set<string>(),
+    now,
+  };
+  const sending = { body: 'hello', state: 'sending', mentionAgentIds: [] };
+
+  it('waits on the one agent of a direct chat for the latest message sent it', () => {
+    expect(awaitingAgentStart({ ...base, messages: [sent('$ask', 1000)] })).toEqual({
+      agentId: 'helper',
+      expiresAt: now - 1000 + SESSION_START_WAIT_MS,
+    });
+  });
+
+  it('waits while a send from here is still on its way', () => {
+    expect(awaitingAgentStart({ ...base, messages: [], pending: [sending] })).toEqual({
+      agentId: 'helper',
+      expiresAt: now + SESSION_START_WAIT_MS,
+    });
+    expect(
+      awaitingAgentStart({ ...base, messages: [], pending: [{ ...sending, state: 'failed' }] })
+    ).toBeNull();
+  });
+
+  it('stops once any agent message follows, an offline auto-reply included', () => {
+    const messages = [
+      sent('$ask', 1000),
+      message('$auto', 'helper', "@me I'm offline right now, so I can't answer yet."),
+    ];
+    expect(awaitingAgentStart({ ...base, messages })).toBeNull();
+  });
+
+  it('looks past system lines to the message they follow', () => {
+    const system = {
+      ...ask('$sys'),
+      sender: { clientId: 'admin', name: '', kind: 'system', agentId: null, userId: null },
+    } as unknown as ChatMessage;
+    expect(awaitingAgentStart({ ...base, messages: [sent('$ask', 1000), system] })).not.toBeNull();
+  });
+
+  it('stops once the agent has a turn for the message, or is working on another', () => {
+    const messages = [sent('$ask', 1000)];
+    expect(
+      awaitingAgentStart({
+        ...base,
+        messages,
+        turnAgents: new Map([['$ask', new Set(['helper'])]]),
+      })
+    ).toBeNull();
+    expect(
+      awaitingAgentStart({ ...base, messages, turnAgents: new Map([['$ask', new Set(['other'])]]) })
+    ).not.toBeNull();
+    expect(
+      awaitingAgentStart({ ...base, messages, workingAgents: new Set(['helper']) })
+    ).toBeNull();
+  });
+
+  it('gives up after the wait, so a chat with no activity feed does not spin forever', () => {
+    expect(
+      awaitingAgentStart({ ...base, messages: [sent('$ask', SESSION_START_WAIT_MS + 1)] })
+    ).toBeNull();
+  });
+
+  it('waits for nothing in a chat with no agent or several', () => {
+    const messages = [sent('$ask', 1000)];
+    expect(awaitingAgentStart({ ...base, messages, agents: [] })).toBeNull();
+    expect(
+      awaitingAgentStart({ ...base, messages, agents: [{ id: 'helper' }, { id: 'other' }] })
+    ).toBeNull();
+  });
+
+  it('outside a direct chat, waits only on a message naming the agent', () => {
+    const group = { ...base, direct: false };
+    expect(awaitingAgentStart({ ...group, messages: [sent('$ask', 1000)] })).toBeNull();
+    expect(
+      awaitingAgentStart({
+        ...group,
+        messages: [sent('$ask', 1000, { namedAgentIds: ['helper'] })],
+      })
+    ).not.toBeNull();
+    expect(awaitingAgentStart({ ...group, messages: [], pending: [sending] })).toBeNull();
+    expect(
+      awaitingAgentStart({
+        ...group,
+        messages: [],
+        pending: [{ ...sending, mentionAgentIds: ['helper'] }],
+      })
+    ).not.toBeNull();
+  });
+
+  it('waits for no answer to a command', () => {
+    expect(
+      awaitingAgentStart({ ...base, messages: [sent('$ask', 1000, { body: '!reset' })] })
+    ).toBeNull();
   });
 });
 

@@ -17,7 +17,7 @@ const NO_REDACTIONS = () => {};
 afterEach(() => vi.unstubAllEnvs());
 
 it.skipIf(process.platform === 'win32')(
-  'preserves host and configured environment, including shell setup output',
+  'preserves host and configured environment, and what shell setup makes of them',
   async () => {
     vi.stubEnv('SDK_CUSTOM_HOST_VALUE', 'from-host');
     vi.stubEnv('SDK_UNLISTED_VALUE', 'must-not-inherit');
@@ -25,13 +25,42 @@ it.skipIf(process.platform === 'win32')(
     const env = await executionEnvironment(
       process.cwd(),
       { SDK_CONFIGURED: 'configured' },
-      'echo setup-output; export SDK_CUSTOM_SETUP="$SDK_CONFIGURED-from-setup"',
+      'echo setup-output; export PATH="/opt/sdk-setup/bin:$PATH" SDK_CONFIGURED="$SDK_CONFIGURED-from-setup"',
       ['SDK_CUSTOM_HOST_VALUE', 'PATH', 'HOME', 'SHELL']
     );
     expect(env.SDK_UNLISTED_VALUE).toBeUndefined();
     expect(env.SDK_CUSTOM_HOST_VALUE).toBe('from-host');
-    expect(env.SDK_CUSTOM_SETUP).toBe('configured-from-setup');
+    expect(env.PATH?.startsWith('/opt/sdk-setup/bin:')).toBe(true);
+    expect(env.SDK_CONFIGURED).toBe('configured-from-setup');
     expect(env.SWITCH_API_TOKEN).toBeUndefined();
+  }
+);
+
+it.skipIf(process.platform === 'win32')(
+  'leaves behind what shell setup or the login profile adds beyond the inherited variables',
+  async () => {
+    const home = await mkdtemp(join(tmpdir(), 'shared-config-home-'));
+    try {
+      await writeFile(
+        join(home, '.profile'),
+        'export FROM_LOGIN_PROFILE=profile-value SWITCH_AGENT_ID=from-profile\n'
+      );
+      vi.stubEnv('HOME', home);
+      vi.stubEnv('SHELL', '/bin/sh');
+      const env = await executionEnvironment(
+        home,
+        {},
+        'export FROM_SETUP=setup-value NODE_OPTIONS=--no-warnings',
+        ['PATH', 'HOME', 'SHELL']
+      );
+      expect(env.HOME).toBe(home);
+      expect(env.FROM_SETUP).toBeUndefined();
+      expect(env.NODE_OPTIONS).toBeUndefined();
+      expect(env.FROM_LOGIN_PROFILE).toBeUndefined();
+      expect(env.SWITCH_AGENT_ID).toBeUndefined();
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
   }
 );
 
@@ -52,6 +81,45 @@ it('inherits Path whatever its case on Windows', async () => {
   try {
     const env = await executionEnvironment(process.cwd(), {}, undefined, ['PATH']);
     // Windows has one variable whatever its case; the key is the case it was first set in.
+    const key = Object.keys(env).find(
+      (name) => name.toUpperCase() === 'PATH' && env[name] === 'C:\\Windows\\System32'
+    );
+    expect(key).toBeDefined();
+  } finally {
+    Object.defineProperty(process, 'platform', { value: platform, configurable: true });
+  }
+});
+
+it('never inherits Switch or Electron variables whatever their case on Windows', async () => {
+  const platform = process.platform;
+  Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+  vi.stubEnv('switch_api_token', 'secret-token');
+  vi.stubEnv('SWITCH_API_ENDPOINT', 'https://switch.test');
+  vi.stubEnv('Switch_Agent_Id', 'agent-id');
+  vi.stubEnv('electron_run_as_node', '1');
+  vi.stubEnv('ELECTRON_NO_ATTACH_CONSOLE', '1');
+  vi.stubEnv('Electron_Custom', 'custom');
+  vi.stubEnv('Path', 'C:\\Windows\\System32');
+  try {
+    const env = await executionEnvironment(process.cwd(), {}, undefined, [
+      'PATH',
+      'switch_api_token',
+      'SWITCH_API_ENDPOINT',
+      'Switch_Agent_Id',
+      'electron_run_as_node',
+      'ELECTRON_NO_ATTACH_CONSOLE',
+      'Electron_Custom',
+    ]);
+    expect(env.switch_api_token).toBeUndefined();
+    expect(env.SWITCH_API_TOKEN).toBeUndefined();
+    expect(env.SWITCH_API_ENDPOINT).toBeUndefined();
+    expect(env.Switch_Agent_Id).toBeUndefined();
+    expect(env.SWITCH_AGENT_ID).toBeUndefined();
+    expect(env.electron_run_as_node).toBeUndefined();
+    expect(env.ELECTRON_RUN_AS_NODE).toBeUndefined();
+    expect(env.ELECTRON_NO_ATTACH_CONSOLE).toBeUndefined();
+    expect(env.Electron_Custom).toBeUndefined();
+    expect(env.ELECTRON_CUSTOM).toBeUndefined();
     const key = Object.keys(env).find(
       (name) => name.toUpperCase() === 'PATH' && env[name] === 'C:\\Windows\\System32'
     );
@@ -363,6 +431,9 @@ describe('the skills of the agent’s service grants', () => {
     access: 'read' as const,
     tool_mode: 'allow' as const,
     tools: [],
+    listed_tools: null,
+    vendor_read_only: false,
+    withheld_tools: [],
     resources: {},
     skill: GITHUB_SKILL,
     mcp_servers: [],
@@ -625,6 +696,8 @@ describe('the skills of the agent’s service grants', () => {
           wrapper: join(root, 'bin'),
         });
         expect(env.PATH?.split(':')[0]).toBe(join(root, 'bin'));
+        // For a login shell's profile to put back what its own PATH drops.
+        expect(env.SWITCH_SESSION_PATH).toBe(env.PATH);
         expect(await readFile(join(root, 'bin', 'gh'), 'utf8')).toContain('--github-cli');
         // The helpers ask for GitHub's token; none is in the session's environment.
         expect(env.GH_TOKEN).toBeUndefined();

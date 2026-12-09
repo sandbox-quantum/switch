@@ -9,6 +9,8 @@ from types import SimpleNamespace
 from typing import Any
 
 from switch_core.bridges.collaboration.collaboration_core import CollaborationCore
+from switch_core.db.fingerprint import Fingerprint
+from switch_core.db.stores.room_store import ChannelMapping
 
 ROOM = SimpleNamespace(
     id="room-1",
@@ -18,7 +20,32 @@ ROOM = SimpleNamespace(
 )
 
 
-class _RoomStore:
+class _ChannelMap:
+    """`RoomStore.channel_map` and its fingerprint, read through the fake's
+    `get_by_bridge`."""
+
+    async def get_by_bridge(self, session: Any, bridge_id: str) -> list[Any]:
+        raise NotImplementedError
+
+    async def channel_map_fingerprint(
+        self, session: Any, bridge_id: str
+    ) -> Fingerprint:
+        return (0, 0)
+
+    async def channel_map(self, session: Any, bridge_id: str) -> list[ChannelMapping]:
+        return [
+            ChannelMapping(
+                room.id,
+                room.transport_room_id,
+                room.external_channel_id,
+                room.tenant_id,
+            )
+            for room in await self.get_by_bridge(session, bridge_id)
+            if room.external_channel_id
+        ]
+
+
+class _RoomStore(_ChannelMap):
     """The bridge's rooms as they were read, with the read held until
     released once it has read."""
 
@@ -52,6 +79,7 @@ def _bridge(store: _RoomStore) -> CollaborationCore:
     bridge._mapping_stamps = 0
     bridge._mapping_stamped = {}
     bridge._reloaded_stamp = 0
+    bridge._channel_map_fingerprint = None
     bridge._room_store = store  # type: ignore[assignment]
     bridge._session_factory = _Session  # type: ignore[assignment]
     return bridge
@@ -98,7 +126,7 @@ async def test_a_room_unbridged_elsewhere_is_unmapped() -> None:
     assert bridge._find_channel(room_id=ROOM.id) is None
 
 
-class _QueuedReads:
+class _QueuedReads(_ChannelMap):
     """Each read returns the rooms as they were when it began and is held
     until its own release, so reads can finish in any order."""
 
@@ -171,7 +199,7 @@ async def test_a_room_moved_to_another_channel_no_longer_hears_the_old_one() -> 
     assert "C0" not in bridge._channel_to_room
 
 
-class _LookupHeld:
+class _LookupHeld(_ChannelMap):
     """One room's row read on its own, held until released, beside the
     bridge's rooms read in full at once."""
 

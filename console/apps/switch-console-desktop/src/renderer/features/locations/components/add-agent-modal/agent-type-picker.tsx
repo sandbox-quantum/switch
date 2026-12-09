@@ -1,3 +1,5 @@
+import { Field, FieldLabel } from '@switch-console/chat-ui/primitives/field';
+import { Spinner } from '@switch-console/chat-ui/primitives/spinner';
 import { CircleAlert } from 'lucide-react';
 import { useEffect, useMemo } from 'react';
 import { useAppSettingsKey } from '@renderer/features/settings/use-app-settings-key';
@@ -6,8 +8,6 @@ import { ProviderConnectionStatus } from '@renderer/lib/components/provider-conn
 import { useNavigate } from '@renderer/lib/layout/navigation-provider';
 import { useAgentTypeAvailability } from '@renderer/lib/stores/use-agent-type-availability';
 import { useAgents } from '@renderer/lib/stores/use-agents';
-import { Field, FieldLabel } from '@renderer/lib/ui/field';
-import { Spinner } from '@renderer/lib/ui/spinner';
 import { cn } from '@renderer/utils/utils';
 import type { AgentTypeBlockedKind } from '@shared/core/agent-types/agent-type-availability';
 import type { AgentProviderId } from '@shared/core/providers/agent-provider-registry';
@@ -97,7 +97,7 @@ export function AgentTypePicker({
         ) : (
           <>
             No agent type is set up for Switch on this computer. Install an agent CLI in Settings
-            &rarr; Agent providers before onboarding it.
+            &rarr; AI providers before onboarding it.
           </>
         )}
       </span>
@@ -174,7 +174,7 @@ export function AgentTypePicker({
         ))}
       </div>
       {/* The list is a report on one machine, so the way to change it is on
-          that machine's own page — Agent providers for this computer, the
+          that machine's own page — AI providers for this computer, the
           host's page for a host. */}
       <p className="text-xs text-foreground-muted">
         Installation and sign-in are checked {sshHost ? `on ${sshHost}` : 'on this computer'}.{' '}

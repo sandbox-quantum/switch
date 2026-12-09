@@ -1,6 +1,7 @@
 import { contractRange } from './artifacts';
 import { furthest, OWN_EVENTS, type Position, readPosition } from './positions';
 import { ReattachFence } from './reattach-fence';
+import { agentFetch, isRelayToken } from './relay-auth';
 import type { AgentBridgeEvent, SwitchCredentials } from './types';
 import { RUNTIME_ARTIFACT, RUNTIME_VERSION } from './version';
 
@@ -65,6 +66,24 @@ const BUSY = 'busy';
  * second indefinitely. A healthy stream lives for minutes.
  */
 const STABLE_STREAM_MS = 30_000;
+
+/**
+ * How long a socket may go without a single frame, pings included, before it
+ * is taken for dead and reopened.
+ *
+ * This client writes only in answer to the server's pings, so a connection
+ * that went half-open underneath it (a laptop that slept, a NAT that forgot
+ * it) is never noticed by a failed write: it just stops hearing anything, and
+ * the agent goes deaf until the process restarts. The server pings every
+ * heartbeat interval, so silence for several of them means the socket is gone.
+ *
+ * Until the server names its interval (`connection_state`), three of the
+ * slowest pings any server sends; after, three of its own, but never less
+ * than the floor, so one stalled tick of either event loop is not a reconnect.
+ */
+const SILENCE_BEFORE_INTERVAL_MS = 75_000;
+const SILENT_PINGS = 3;
+const SILENCE_FLOOR_MS = 30_000;
 
 /** How long a placements update waits for the stream to be attached. */
 const PLACEMENTS_WAIT_MS = 15_000;
@@ -162,6 +181,16 @@ export function busyRetryAfterMs(status: number, body: string): number | null {
   } catch {
     return null;
   }
+}
+
+/**
+ * A backoff step with jitter: somewhere between half of it and all of it, so
+ * the agents that lost the same server at the same moment (a box's, a busy
+ * hour's) don't all come back at the same moment, and keep apart as the
+ * steps double.
+ */
+export function jittered(backoffMs: number): number {
+  return Math.round(backoffMs / 2 + Math.random() * (backoffMs / 2));
 }
 
 /** Waits `ms`, or less if any of these signals aborts first, and leaves no timer behind. */
@@ -717,10 +746,9 @@ export class SwitchEventStream {
 
   private post(path: string, body: unknown, timeoutMs = REQUEST_TIMEOUT_MS) {
     const { creds } = this.deps;
-    return fetch(`${creds.apiEndpoint}/agents/${creds.agentId}/${path}`, {
+    return agentFetch(creds, `${creds.apiEndpoint}/agents/${creds.agentId}/${path}`, {
       method: 'POST',
       headers: {
-        Authorization: `Bearer ${creds.token}`,
         'Content-Type': 'application/json',
       },
       body: JSON.stringify(body),
@@ -759,7 +787,7 @@ export class SwitchEventStream {
         await new Promise((r) => setTimeout(r, wait));
         return;
       }
-      await new Promise((r) => setTimeout(r, backoff));
+      await new Promise((r) => setTimeout(r, jittered(backoff)));
       backoff = Math.min(backoff * 2, MAX_BACKOFF_MS);
     };
 
@@ -900,6 +928,11 @@ export class SwitchEventStream {
         `this runtime needs Node 22 or newer to connect to Switch (it has ${process.version}, with no WebSocket)`
       );
     }
+    // An agent controller's relay serves no event stream, and its token is never sent as it is.
+    if (isRelayToken(this.deps.creds.token))
+      throw new Error(
+        'this agent host holds an agent controller relay token, which hears its events on the controller hub, not on a Switch event stream; restart the agent host'
+      );
     const socket = new Socket(url, {
       headers: { Authorization: `Bearer ${this.deps.creds.token}` },
     });
@@ -913,8 +946,21 @@ export class SwitchEventStream {
       wake = null;
       resolve?.();
     };
+    let silenceMs = SILENCE_BEFORE_INTERVAL_MS;
+    let silentFor: number | null = null;
+    let silence: ReturnType<typeof setTimeout> | null = null;
+    const heard = (): void => {
+      if (silence) clearTimeout(silence);
+      const ms = silenceMs;
+      silence = setTimeout(() => {
+        silentFor = ms;
+        notify();
+      }, ms);
+    };
+    heard();
     socket.addEventListener('open', () => {
       opened = true;
+      heard();
       onOpen();
     });
     socket.addEventListener('message', (message: MessageEvent) => {
@@ -922,8 +968,14 @@ export class SwitchEventStream {
       try {
         parsed = JSON.parse(String(message.data)) as typeof parsed;
       } catch {
+        heard();
         return;
       }
+      const interval = (parsed.data as { heartbeat_interval_seconds?: unknown } | null | undefined)
+        ?.heartbeat_interval_seconds;
+      if (parsed.event === 'connection_state' && typeof interval === 'number' && interval > 0)
+        silenceMs = Math.max(SILENCE_FLOOR_MS, interval * 1000 * SILENT_PINGS);
+      heard();
       if (parsed.event === 'ping') {
         socket.send(
           JSON.stringify({ type: 'pong', cursor: this.cursor, position: this._position })
@@ -953,10 +1005,21 @@ export class SwitchEventStream {
     try {
       for (;;) {
         while (pending.length > 0) yield pending.shift() as SocketFrame;
-        if (closed !== null || abort.aborted) break;
+        if (closed !== null || abort.aborted || silentFor !== null) break;
         await new Promise<void>((resolve) => {
           wake = resolve;
         });
+      }
+      const quiet = silentFor as number | null;
+      if (quiet !== null && closed === null && !abort.aborted) {
+        this.deps.log.warn('SwitchEventStream: heard nothing from Switch — reopening', {
+          event: 'switch_stream_silent',
+          silentMs: quiet,
+          opened,
+        });
+        throw new Error(
+          `heard nothing from Switch for ${Math.round(quiet / 1000)}s, not even a ping: the connection is presumed dead`
+        );
       }
       const ending = closed as { code: number; reason: string } | null;
       if (ending !== null && ending.code >= 4000 && ending.code < 5000) {
@@ -971,6 +1034,7 @@ export class SwitchEventStream {
         );
       }
     } finally {
+      if (silence) clearTimeout(silence);
       abort.removeEventListener('abort', stop);
       if (socket.readyState === socket.CONNECTING || socket.readyState === socket.OPEN) {
         socket.close(1000);

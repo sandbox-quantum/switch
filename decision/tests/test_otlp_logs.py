@@ -100,13 +100,13 @@ def test_resource_carries_the_deployment_id_and_omits_what_is_unknown():
     ).attributes()
     assert full == {
         "service.name": "switch-decision",
-        "flint.client_id": DEPLOYMENT_ID,
+        "switch_trust.client_id": DEPLOYMENT_ID,
         "service.version": "0.1.0",
         "service.instance.id": "decision-0-abcd1234",
         "deployment.environment": "pilot",
     }
     bare = OtlpResource("switch-decision", None, None, DEPLOYMENT_ID, None)
-    assert set(bare.attributes()) == {"service.name", "flint.client_id"}
+    assert set(bare.attributes()) == {"service.name", "switch_trust.client_id"}
     scope = build_logs_payload([], bare)["resourceLogs"][0]["scopeLogs"][0]["scope"]
     assert scope == {"name": "switch-decision"}
 
@@ -365,6 +365,26 @@ def test_shutdown_is_bounded_by_a_hanging_collector(caplog, monkeypatch):
     assert "never exported" in caplog.text
 
 
+def test_a_batch_whose_post_the_shutdown_cuts_short_is_counted_lost(caplog):
+    """Everything was taken by a post still hanging when shutdown came: the
+    queue is empty, and that batch is what was lost."""
+    handler = _filled(3)
+
+    async def cancel_mid_post() -> None:
+        exporter = LogExporter(handler, _Client(delay=30), RESOURCE, 0.01, 500)
+        task = asyncio.create_task(exporter.run_forever())
+        while handler.pending():
+            await asyncio.sleep(0.005)
+        await asyncio.sleep(0.01)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    with caplog.at_level(logging.ERROR):
+        asyncio.run(cancel_mid_post())
+    assert "3 log record(s) never exported" in caplog.text
+
+
 # ── settings ───────────────────────────────────────────────────────────────
 
 OTLP_VARS = (
@@ -373,6 +393,7 @@ OTLP_VARS = (
     "OTLP_HEADERS",
     "OTLP_TIMEOUT_SECONDS",
     "DEPLOYMENT_ID",
+    "OTLP_METRICS_ENABLED",
 )
 
 
@@ -396,8 +417,9 @@ def test_nothing_is_shipped_by_default(otlp_env):
         headers={},
         timeout_seconds=10.0,
         deployment_id=None,
+        metrics_enabled=True,
     )
-    assert not settings.shipping
+    assert not settings.shipping and not settings.metrics_shipping
 
 
 def test_shipping_needs_the_endpoint_and_the_flag(otlp_env):
@@ -423,9 +445,20 @@ def test_the_flag_is_read_as_switch_core_reads_it(otlp_env, raw, expected):
     assert load_otlp_settings().logs_enabled is expected
 
 
-def test_metrics_only_settings_need_no_deployment_id(otlp_env):
-    otlp_env(OTLP_ENDPOINT="https://collector.example", OTLP_LOGS_ENABLED="false")
-    assert not load_otlp_settings().shipping
+def test_an_endpoint_with_nothing_shipped_needs_no_deployment_id(otlp_env):
+    otlp_env(
+        OTLP_ENDPOINT="https://collector.example",
+        OTLP_LOGS_ENABLED="false",
+        OTLP_METRICS_ENABLED="false",
+    )
+    settings = load_otlp_settings()
+    assert not settings.shipping and not settings.metrics_shipping
+
+
+def test_metrics_are_on_with_an_endpoint_unless_turned_off(otlp_env):
+    otlp_env(OTLP_ENDPOINT="https://collector.example", DEPLOYMENT_ID=DEPLOYMENT_ID)
+    settings = load_otlp_settings()
+    assert settings.metrics_shipping and not settings.shipping
 
 
 @pytest.mark.parametrize(
@@ -448,6 +481,8 @@ def test_metrics_only_settings_need_no_deployment_id(otlp_env):
             {"OTLP_ENDPOINT": "https://collector.example", "OTLP_LOGS_ENABLED": "1"},
             "DEPLOYMENT_ID must be set",
         ),
+        ({"OTLP_ENDPOINT": "https://collector.example"}, "DEPLOYMENT_ID must be set"),
+        ({"OTLP_METRICS_ENABLED": "maybe"}, "OTLP_METRICS_ENABLED"),
         ({"DEPLOYMENT_ID": "deployment-1"}, "UUID"),
     ],
     ids=[
@@ -459,6 +494,8 @@ def test_metrics_only_settings_need_no_deployment_id(otlp_env):
         "bad-header",
         "zero-timeout",
         "no-deployment-id",
+        "metrics-without-deployment-id",
+        "bad-metrics-flag",
         "bad-deployment-id",
     ],
 )
@@ -478,6 +515,7 @@ def _shipping_to(url: str) -> OtlpLogSettings:
         headers={"dd-api-key": "placeholder"},
         timeout_seconds=5.0,
         deployment_id=DEPLOYMENT_ID,
+        metrics_enabled=False,
     )
 
 
@@ -522,7 +560,7 @@ def test_decide_lines_reach_the_collector_with_their_request_id(monkeypatch, col
         for a in collector.posts[0]["resourceLogs"][0]["resource"]["attributes"]
     }
     assert resource["service.name"] == app_module.log_settings.service_name
-    assert resource["flint.client_id"] == DEPLOYMENT_ID
+    assert resource["switch_trust.client_id"] == DEPLOYMENT_ID
     assert resource["service.instance.id"] == app_module.process_id
     assert collector.headers[0]["dd-api-key"] == "placeholder"
     assert collector.headers[0]["User-Agent"] == "switch-decision"
@@ -568,6 +606,7 @@ def test_without_an_endpoint_nothing_is_shipped_or_said(monkeypatch, json_log):
         headers={},
         timeout_seconds=10.0,
         deployment_id=None,
+        metrics_enabled=False,
     )
     with _service(monkeypatch, otlp) as tc:
         assert _otlp_handlers() == []
@@ -587,6 +626,7 @@ def test_an_endpoint_with_logs_off_sends_nothing(monkeypatch, collector):
         headers={},
         timeout_seconds=10.0,
         deployment_id=None,
+        metrics_enabled=False,
     )
     with _service(monkeypatch, otlp) as tc:
         assert _otlp_handlers() == []

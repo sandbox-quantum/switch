@@ -142,6 +142,7 @@ class Ownerships(RuleBasedStateMachine):
             session_factory=self.session_factory,
             processes=SwitchCoreProcessStore(),
             key_ids=[key.id for key in TEST_KEYRING.keys],
+            booting=False,
             monotonic=lambda: self.clocks[number],
         )
         ownership = Ownership(

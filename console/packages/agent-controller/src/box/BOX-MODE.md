@@ -1,0 +1,118 @@
+# Box mode
+
+Hosted agents v2 runs each person's agents in a box on a shared cluster. A box runs this package, the same
+controller Switch Console and self-installed machines run, in **box mode**. Box mode changes nothing anywhere
+else: desktop and self-installed machines run upstream's code paths exactly as they were.
+
+## How it turns on
+
+- The box image carries a marker, `/etc/switch/box`, root-owned and read-only on a read-only root filesystem.
+- The controller runs in box mode only with `--box` on its command line **and** the marker. Either without the
+  other refuses to start, for every command (`resolveControllerBoxMode` in agent-providers' `box-mode.ts`). The box
+  entrypoint passes `--box` to `enroll`, `status` and `run`.
+- Inside the controller, box mode is a value passed down (`ControllerDeps.box`), never a global or an environment
+  variable. The agent host takes it from the marker once, in `shared-daemon`, and passes `{ box }` down to its
+  hosts; a host config that says box without the marker refuses to start.
+
+## Where box code lives
+
+- `agent-controller/src/box/`: the controller's box-only modules (live status, rest and wake, the split box's
+  launcher, the provider gateway, sealed and given logins, owner markers, the box valve's hub side, and
+  `controller-box.ts`, which `runController` calls at fixed points).
+- `agent-providers/src/host/box/`: the agent host's box-only modules, exported as the package's `./box` subpath
+  (`dist/box.mjs`), never from its main index.
+- Box-only code is reached only through a dynamic `import()` inside a box-mode branch. The bundles are single files,
+  so it ships inside Switch Console's and the controller release's bundles, but never runs there:
+  `scripts/box-bundle.mjs` fails those builds if anything outside a `box/` folder imports it other than dynamically,
+  and a test runs the desktop bundles with every box module made to throw if its code runs. The box image's build
+  (`deploy/hosted/box/image/build.sh`) refuses a package without the box modules.
+- A box module only defines things at import; nothing registers or starts at its top level.
+
+## What a box does differently
+
+Each item below is gated on box mode, with a test for box on and one showing box off is unchanged.
+
+- In rooms: a message a session can't start for is kept and retried, and the room told; people waiting on a deleted
+  session are told; "I was restarted while working on this" is posted once after a crash, upgrade or provider exit
+  mid-turn; a cut-off conversation starts again on its own; a room post made while Switch is briefly away is held
+  and sent again for up to 10 minutes; resets of resting or starting sessions say what happened.
+- Behind the scenes: journals are compacted; stale lock files are judged by process start time, and nothing is
+  killed on a guess; log lines carry timestamps; status reports each session as active, waking or parked, with
+  memory figures; a login change waits for a mid-turn session; a restarted agent host gets the room events it
+  missed; a reset the agent can't take is told to the room; login-check copies left by a stopped check are cleared
+  at start, and a check that runs too long is ended with its whole process group; leftover folders of removed
+  agents are deleted after two checks; controller and agent host messages are capped at 1 MiB; a recorded process
+  id that answers EPERM counts as alive; no device id is sent.
+- Only the providers the box image carries are offered: Claude Code, Codex, OpenCode, Cursor and Antigravity
+  (`providersFor` in `providers.ts`). Every other provider stays registered, for desktop and self-installed machines.
+- A browser sign-in (`provider.login` with `method: "browser"`) runs for every provider the box carries but
+  OpenCode (`BOX_BROWSER_SIGN_IN` in `gateway-logins.ts`). The sign-in CLI runs in the controller; on a split box it gets the
+  controller's own proxy login (`SWITCH_CONTROLLER_GATEWAY_PROXY`) in every proxy variable (`HTTPS_PROXY`,
+  `HTTP_PROXY` and `ALL_PROXY`, upper and lower case), as the plain proxy URL lets nothing out and each CLI reads
+  another spelling. That CLI runs as the controller's user, which holds that login already.
+  - Before the CLI starts, the controller asks that proxy for a tunnel to the provider's sign-in host
+    (`SIGN_IN_PROXY_HOSTS`). Squid learns a new box's login only when its password file is next read, up to a
+    minute after the box starts, and refuses it (407) until then. So the sign-in asks again every 5 seconds for up to
+    2 minutes, reporting "Switch Cloud is still getting its network ready" as its progress, which the dashboard
+    shows. Any other refusal, or a proxy it can't reach, fails the sign-in at once.
+  - Claude Code and Codex: the setup token or ChatGPT sign-in it ends with is kept sealed and goes through the
+    provider gateway like a pasted one.
+  - Cursor and Antigravity: their CLIs read a login only from their own files, so the gateway can't front it. The
+    sign-in runs with a home of its own and their file store, and the files it writes (Cursor's
+    `~/.config/cursor/auth.json`, agy's `~/.gemini/antigravity-cli/antigravity-oauth-token` and
+    `~/.config/antigravity/credential-user-scope`) are put in the agents' home (`kept-logins.ts`): `/data/home` on an
+    unsplit box, and on a split box `/data/agents/home`, written by the launcher (`keep-login` order). Both are on
+    the box's data volume, so the login outlives a restart and an automatic image update (which changes only the
+    box's images, never its volumes). Switch holds nothing of it, so it is not a given login:
+    the provider's check reads it like a login made on the machine (`auth_source: local`), and when it reads none
+    the status says what that check said, never that no login was given. **These two deliberately
+    relax the gateway's rule**: every agent on the box can read the real login, so a prompt-injected agent could
+    take it. Accepted because a box is one person's. Withdrawing it from Switch is not possible, as Switch holds
+    nothing to withdraw; a new sign-in replaces it.
+- OpenCode signs in with an OpenCode Go API key (OpenCode's subscription, provider `opencode-go`), given like any
+  pasted key. The box checks it before it is used by asking opencode.ai for its usage (`login-check.ts`): a 401 says
+  the key is wrong, a 403 that its account has no OpenCode Go subscription, each in words of its own. The gateway
+  holds the key. OpenCode gets the gateway as its `opencode-go` provider's base URL (`OPENCODE_CONFIG_CONTENT`, Zen
+  still off) and the agent's opaque token as that provider's key (`OPENCODE_AUTH_CONTENT`). OpenCode sends every
+  model's calls to that one base URL with its SDK's own suffix and key header (`/chat/completions` and
+  `/responses` with a bearer, `/messages` with `x-api-key`, `/models/<id>:streamGenerateContent` with
+  `x-goog-api-key`), and the gateway sends each to its own path under `https://opencode.ai/inference/go` with the
+  real key in that header, passing on OpenCode's `x-opencode-*` headers. Any other path is refused. OpenCode picks
+  its default model from OpenCode Go, its only signed-in provider.
+- A ChatGPT sign-in (Codex's from a browser or a pasted sign-in file, or OpenCode's, the `openai` entry of its
+  `auth.json`, given before OpenCode Go replaced it on a box) is held by the gateway (`chatgpt-tokens.ts`), which
+  renews the access token before it expires and once when the backend refuses it, one refresh at a time for every
+  agent, and keeps each rotation with Switch, sealed again, in place of the revision it came from. It is held per
+  person who gave the login (`sealed_by`), and the gateway fronts a login only for agents whose owner (`owner_id` in
+  the assignment) is that person; Switch keeps a rotation only over that person's own login. Every login and agent on
+  a box is its one owner's today (Core places agents and takes logins only on the caller's own controllers, and a
+  box is one person's box in one workspace), so this is a check, not a split that happens. The same person's box in
+  another workspace is another controller: a login given to one is never seen by the other. Codex reads its
+  base URL from configuration only, so a gateway-backed Codex login reaches its sessions as a `switch_gateway`
+  provider in their configuration plus the agent's token in `OPENAI_API_KEY`; a split box's sign-in check of it is
+  answered by the gateway, as Codex's own check can't carry that configuration. OpenCode reaches it through its
+  environment: `OPENCODE_AUTH_CONTENT` holds a ChatGPT sign-in whose access token is the agent's opaque token and
+  which never expires (so OpenCode never renews it itself), and `OPENCODE_CONFIG_CONTENT` sets its `openai`
+  provider's base URL to the gateway's `/backend-api/codex`. A split box lets that variable into the agents
+  container only as the gateway gives it, around a gateway token (`credentialsCrossing`). This is OpenCode 1
+  (`opencode-ai`), which the box image carries: OpenCode 2 keeps its sign-in in a database, reads no
+  `OPENCODE_AUTH_CONTENT`, and signs in with other arguments. The box image turns OpenCode's own free backend (OpenCode Zen) off
+  in `OPENCODE_CONFIG_CONTENT`, and so does the gateway's: otherwise OpenCode's sign-in check reads signed in with no
+  login, and the box never takes up the ChatGPT sign-in it is given.
+- Updates come only from rolling the box image, which is pinned by digest: a box runs `--updated-by-console`, and
+  Switch sends such a controller no release.
+
+## Known risks
+
+- Posts held while Switch is away rely on Switch honouring the post's resend key (`X-Switch-Client-Txn-Id`). Every
+  Switch that runs hosted agents v2 does.
+- Each provider's own variables in the controller's environment reach every agent (`PROVIDER_ENV_VARS`), so a box
+  controller's environment must hold only what is meant for its agents.
+- A ChatGPT sign-in needs the gateway's way out to reach `chatgpt.com` and `auth.openai.com`. The hosted
+  egress lists' `ai-providers` part names both, with the other hosts the gateway calls and Claude Code's sign-in
+  host (`platform.claude.com`), and a split box gives that part to the controller's login only. Lists made anywhere
+  else must name them for the controller's login too.
+- Cursor and Antigravity call their providers themselves, from the agents, with the real login on the box (see
+  above). The `provider-clis` part names their hosts for every box's agents (and so for the controller, which runs
+  their sign-in); a host Cursor's server names for its agent stream beyond those listed would be refused.
+  Vertex AI's regional hosts (`<region>-aiplatform.googleapis.com`) are not in that part: only its global host is.

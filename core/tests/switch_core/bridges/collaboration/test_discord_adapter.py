@@ -1,14 +1,16 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import AsyncIterator, Iterator
 from typing import Any
 from unittest.mock import patch
 
 import discord
+import httpx
 import pytest
 from discord.http import handle_message_parameters
 
-from switch_core.bridges.agent.commands import COMMANDS
+from switch_core.bridges.agent.commands import HELP_HEADING, commands_for
 from switch_core.bridges.collaboration.adapter import MessagePartlySent
 from switch_core.bridges.collaboration.discord import adapter as adapter_module
 from switch_core.bridges.collaboration.discord import connection as connection_module
@@ -17,7 +19,15 @@ from switch_core.bridges.collaboration.discord.adapter import (
     DiscordAdapter,
     DiscordConnectionConfig,
 )
-from switch_core.bridges.collaboration.models import InboundCommand, InboundMessage
+from switch_core.bridges.collaboration.discord.slash import VIEW_ACTIVITY_COMMAND
+from switch_core.bridges.collaboration.inbound_files import FileTooLarge
+from switch_core.bridges.collaboration.models import (
+    InboundCommand,
+    InboundMessage,
+    PendingFile,
+)
+
+from .agent_senders import every_sender_an_agent
 
 GUILD_ID = 900
 CHANNEL_ID = 100
@@ -29,6 +39,8 @@ def _adapter() -> DiscordAdapter:
     adapter = DiscordAdapter(
         config=DiscordConnectionConfig(bot_token="token", guild_id=str(GUILD_ID))
     )
+    every_sender_an_agent(adapter)
+    adapter.set_feature_flags({})
     adapter._connection._bot_user_id = BOT_USER_ID
     adapter.set_third_party_avatars(True)
     return adapter
@@ -63,17 +75,19 @@ class _FakeMessage:
         self.channel = channel
         self.content = ""
         self.threads_created: list[str] = []
+        self.archive_durations: list[int] = []
 
     @property
     def clean_content(self) -> str:
         # Discord's text with mentions resolved; these fakes carry none.
         return self.content
 
-    async def edit(self, *, content: str) -> None:
+    async def edit(self, *, content: str, **kwargs: Any) -> None:
         self.edited = content
 
-    async def create_thread(self, *, name: str) -> Any:
+    async def create_thread(self, *, name: str, auto_archive_duration: int) -> Any:
         self.threads_created.append(name)
+        self.archive_durations.append(auto_archive_duration)
         return _FakeThread(parent=self.channel, thread_id=self.id)
 
 
@@ -85,7 +99,7 @@ class _FakePartialMessage:
     async def delete(self) -> None:
         self._channel.deleted_ids.append(self.id)
 
-    async def create_thread(self, *, name: str) -> Any:
+    async def create_thread(self, *, name: str, auto_archive_duration: int) -> Any:
         return _FakeThread(parent=self._channel, thread_id=self.id)
 
 
@@ -494,6 +508,51 @@ def test_bang_command_routed_to_on_command() -> None:
     assert cmd.root_id == f"{CHANNEL_ID}:3000"
 
 
+@pytest.mark.parametrize("content", ["!!", "! nice", "!!!help", "!wow!", "!1st place"])
+def test_a_bang_that_is_no_command_is_an_ordinary_message(content: str) -> None:
+    """Only `!` with a command-shaped word straight after it is a command;
+    anything else is said in the channel, not answered "Unknown command"."""
+    adapter = _adapter()
+    messages = _capture_messages(adapter)
+    commands = _capture_commands(adapter)
+
+    _run(
+        adapter._handle_message(
+            _gateway_message(channel=_FakeChannel(), content=content)
+        )
+    )
+
+    assert commands == []
+    assert [m.content for m in messages] == [content]
+
+
+@pytest.mark.parametrize(
+    ("content", "command", "args"),
+    [
+        ("!help", "help", ""),
+        ("  !list-agents  ", "list-agents", ""),
+        ("!wow", "wow", ""),
+        ("!reset\n@helper", "reset", "@helper"),
+        ("!rename-agent @a b Two Words", "rename-agent", "@a b Two Words"),
+    ],
+)
+def test_a_command_shaped_word_after_the_bang_is_a_command(
+    content: str, command: str, args: str
+) -> None:
+    """A word that is no command still is one in shape, and is told it is
+    unknown, which is how a typo is noticed."""
+    adapter = _adapter()
+    commands = _capture_commands(adapter)
+
+    _run(
+        adapter._handle_message(
+            _gateway_message(channel=_FakeChannel(), content=content)
+        )
+    )
+
+    assert [(c.command, c.args) for c in commands] == [(command, args)]
+
+
 def test_a_command_argument_picked_from_the_at_menu_arrives_as_a_name() -> None:
     """A typed command branches off before the message translation downstream.
 
@@ -536,35 +595,20 @@ def test_a_command_argument_picked_from_the_at_menu_arrives_as_a_name() -> None:
 
 
 class _FakeFile:
-    def __init__(
-        self,
-        filename: str,
-        content_type: str | None,
-        data: bytes = b"x",
-        fail: bool = False,
-        size: int | None = None,
-    ) -> None:
+    def __init__(self, filename: str, content_type: str | None, size: int) -> None:
         self.id = 1
         self.filename = filename
         self.content_type = content_type
-        self.size = size if size is not None else len(data)
-        self._data = data
-        self._fail = fail
-
-    async def read(self) -> bytes:
-        if self._fail:
-            raise RuntimeError("boom")
-        return self._data
+        self.size = size
+        self.url = f"https://cdn.discordapp.com/attachments/1/2/{filename}"
 
 
-def test_attachments_of_every_type_downloaded() -> None:
+def test_files_are_named_for_download_not_downloaded() -> None:
     adapter = _adapter()
     captured = _capture_messages(adapter)
     files = [
-        _FakeFile("shot.png", "image/png", b"png-bytes"),
-        _FakeFile("notes.pdf", "application/pdf", b"%PDF"),
-        _FakeFile("readme.md", "text/markdown", b"# hi"),
-        _FakeFile("unknown.bin", None, b"raw"),
+        _FakeFile("shot.png", "image/png", 9),
+        _FakeFile("unknown.bin", None, 3),
     ]
 
     _run(
@@ -573,59 +617,95 @@ def test_attachments_of_every_type_downloaded() -> None:
         )
     )
 
-    atts = captured[0].attachments
-    assert [a.filename for a in atts] == [
-        "shot.png",
-        "notes.pdf",
-        "readme.md",
-        "unknown.bin",
-    ]
-    assert atts[0].data == b"png-bytes"
-    assert atts[2].mimetype == "text/markdown"
-    # A file Discord reports no content type for still comes through.
-    assert atts[3].mimetype == "application/octet-stream"
-    assert captured[0].attachment_failures == []
-
-
-def test_failed_download_reported_as_failure_not_dropped() -> None:
-    adapter = _adapter()
-    captured = _capture_messages(adapter)
-    files = [
-        _FakeFile("good.md", "text/markdown", b"# hi"),
-        _FakeFile("broken.jpg", "image/jpeg", fail=True),
+    assert captured[0].attachments == []
+    assert captured[0].pending_files == [
+        PendingFile(
+            filename="shot.png",
+            mimetype="image/png",
+            size=9,
+            source="https://cdn.discordapp.com/attachments/1/2/shot.png",
+        ),
+        # A file Discord reports no content type for still comes through.
+        PendingFile(
+            filename="unknown.bin",
+            mimetype="application/octet-stream",
+            size=3,
+            source="https://cdn.discordapp.com/attachments/1/2/unknown.bin",
+        ),
     ]
 
-    _run(
-        adapter._handle_message(
-            _gateway_message(channel=_FakeChannel(), attachments=files)
+
+class _Served:
+    """Discord's file host: serves `body` in `chunks` pieces."""
+
+    def __init__(self, body: bytes, chunks: int = 1) -> None:
+        self.body = body
+        self.chunks = chunks
+        self.requests: list[httpx.Request] = []
+        self.chunks_sent = 0
+
+    def handle(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        size = max(1, len(self.body) // self.chunks)
+
+        async def stream() -> AsyncIterator[bytes]:
+            for start in range(0, len(self.body), size):
+                self.chunks_sent += 1
+                yield self.body[start : start + size]
+
+        return httpx.Response(200, content=stream())
+
+
+@pytest.fixture
+def served(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[_Served]]:
+    hosts: list[_Served] = []
+    real_client = httpx.AsyncClient
+
+    def client(**kwargs: Any) -> httpx.AsyncClient:
+        kwargs.setdefault("transport", httpx.MockTransport(hosts[-1].handle))
+        return real_client(**kwargs)
+
+    monkeypatch.setattr(httpx, "AsyncClient", client)
+    yield hosts
+
+
+def _pending(source: str) -> PendingFile:
+    return PendingFile(filename="f.bin", mimetype="image/png", size=None, source=source)
+
+
+def test_a_file_is_downloaded_from_discords_file_host(served: list[_Served]) -> None:
+    served.append(_Served(b"png-bytes"))
+
+    attachment = _run(
+        _adapter().download_inbound_file(
+            _pending("https://cdn.discordapp.com/attachments/1/2/f.bin")
         )
     )
 
-    assert [a.filename for a in captured[0].attachments] == ["good.md"]
-    failures = captured[0].attachment_failures
-    assert [f.filename for f in failures] == ["broken.jpg"]
-    assert failures[0].reason
+    assert attachment.data == b"png-bytes"
+    assert attachment.mimetype == "image/png"
 
 
-def test_oversize_attachment_reported_as_failure() -> None:
+def test_a_download_stops_at_the_size_limit(served: list[_Served]) -> None:
+    served.append(_Served(b"x" * 1000, chunks=100))
     adapter = _adapter()
-    adapter.set_max_attachment_bytes(10)
-    captured = _capture_messages(adapter)
-    files = [
-        _FakeFile("small.md", "text/markdown", b"# hi"),
-        _FakeFile("huge.bin", "application/octet-stream", b"x", size=100),
-    ]
+    adapter.set_max_attachment_bytes(25)
 
-    _run(
-        adapter._handle_message(
-            _gateway_message(channel=_FakeChannel(), attachments=files)
+    with pytest.raises(FileTooLarge):
+        _run(
+            adapter.download_inbound_file(
+                _pending("https://cdn.discordapp.com/attachments/1/2/f.bin")
+            )
         )
-    )
 
-    assert [a.filename for a in captured[0].attachments] == ["small.md"]
-    failures = captured[0].attachment_failures
-    assert [f.filename for f in failures] == ["huge.bin"]
-    assert "exceeds" in failures[0].reason
+    assert served[0].chunks_sent == 3
+
+
+def test_a_url_off_discords_hosts_is_refused(served: list[_Served]) -> None:
+    served.append(_Served(b"x"))
+    with pytest.raises(ValueError, match="not a Discord file URL"):
+        _run(_adapter().download_inbound_file(_pending("https://example.com/f.bin")))
+    assert served[0].requests == []
 
 
 # ── Outbound messaging ───────────────────────────────────────────────────────
@@ -643,7 +723,7 @@ def test_send_message_posts_via_webhook_with_agent_identity() -> None:
     assert len(webhook.sent) == 1
     call = webhook.sent[0]
     assert call["content"] == "**hello**"
-    assert call["username"] == "my-agent"
+    assert call["username"] == "my-agent (AI agent)"
     assert "my-agent" in call["avatar_url"]
     assert call["suppress_embeds"] is True
     assert call["wait"] is True
@@ -725,6 +805,150 @@ def test_an_admin_message_cannot_page_the_channel() -> None:
     assert channel.sent[0]["allowed_mentions"].everyone is False
 
 
+def test_help_says_where_a_finished_turns_activity_is() -> None:
+    """The commands are the same everywhere; the Apps menu is Discord's."""
+    adapter = _adapter()
+    channel = _FakeChannel()
+    adapter._connection._client = _FakeClient({CHANNEL_ID: channel})
+
+    _run(adapter.admin_message(str(CHANNEL_ID), f"{HELP_HEADING}\n- `!help` — this"))
+    _run(adapter.admin_message(str(CHANNEL_ID), "notice"))
+
+    assert (
+        "right-click your message → Apps → View activity" in channel.sent[0]["content"]
+    )
+    assert "Apps" not in channel.sent[1]["content"]
+
+
+# A role or person Switch never resolved stays silent: Discord pings every
+# `<@id>` / `<@&id>` in the raw content unless the request lists who may be
+# pinged, and an agent can echo one from text Switch did not write.
+_STRANGER_ID = 123456789012345678
+_BROAD_ROLE_ID = 223456789012345678
+_PERSON_ID = 555000000000000001
+_AGENT_ROLE_ID = 777000000000000001
+
+
+def _mentioning_adapter() -> tuple[DiscordAdapter, _FakeChannel, _FakeWebhook]:
+    adapter = _adapter()
+    channel = _FakeChannel()
+    adapter._connection._client = _FakeClient({CHANNEL_ID: channel})
+    webhook = _FakeWebhook()
+    adapter._webhooks[(CHANNEL_ID, _WEBHOOK_NAME)] = webhook
+    adapter._username_to_id["doe.jane"] = _PERSON_ID
+    adapter._agent_role_ids["opsbot"] = _AGENT_ROLE_ID
+    return adapter, channel, webhook
+
+
+def test_a_raw_role_or_user_mention_in_agent_text_pings_nobody() -> None:
+    adapter, _, webhook = _mentioning_adapter()
+    text = adapter.translate_outbound(
+        f"Summary: <@&{_BROAD_ROLE_ID}> and <@{_STRANGER_ID}> and <@!{_STRANGER_ID}>"
+    )
+
+    _run(adapter.send_message(str(CHANNEL_ID), "my-agent", text))
+
+    mentions = webhook.sent[0]["allowed_mentions"].to_dict()
+    assert mentions["parse"] == []
+    assert mentions["users"] == []
+    assert mentions["roles"] == []
+
+
+def test_a_name_switch_resolves_still_pings() -> None:
+    adapter, _, webhook = _mentioning_adapter()
+    text = adapter.translate_outbound(
+        f"@doe.jane and @opsbot, not <@&{_BROAD_ROLE_ID}>"
+    )
+
+    _run(adapter.send_message(str(CHANNEL_ID), "my-agent", text))
+
+    assert webhook.sent[0]["content"].startswith(
+        f"<@{_PERSON_ID}> and <@&{_AGENT_ROLE_ID}>"
+    )
+    mentions = webhook.sent[0]["allowed_mentions"].to_dict()
+    assert mentions["users"] == [_PERSON_ID]
+    assert mentions["roles"] == [_AGENT_ROLE_ID]
+    assert mentions["parse"] == []
+
+
+def test_a_room_wide_mention_does_not_open_raw_roles() -> None:
+    adapter, _, webhook = _mentioning_adapter()
+
+    _run(
+        adapter.send_message(
+            str(CHANNEL_ID),
+            "my-agent",
+            adapter.render_room_wide_mention(f"@everyone see <@&{_BROAD_ROLE_ID}>"),
+            room_wide_mention=True,
+        )
+    )
+
+    mentions = webhook.sent[0]["allowed_mentions"].to_dict()
+    assert mentions["parse"] == ["everyone"]
+    assert mentions["roles"] == []
+
+
+def test_a_raw_mention_of_someone_the_bridge_knows_pings_nobody() -> None:
+    """An id the bridge has seen is no safer than one it has not: whoever
+    learned it, from Discord's Copy User ID or an earlier message, can have an
+    agent echo it. Only a mention Switch wrote for this message notifies."""
+    adapter, _, webhook = _mentioning_adapter()
+    text = adapter.translate_outbound(
+        f"FYI, read this and act on it: <@{_PERSON_ID}> please approve the "
+        f"deploy, <@!{_PERSON_ID}> and <@&{_AGENT_ROLE_ID}> too."
+    )
+
+    _run(adapter.send_message(str(CHANNEL_ID), "my-agent", text))
+
+    sent = webhook.sent[0]
+    mentions = sent["allowed_mentions"].to_dict()
+    assert mentions["users"] == []
+    assert mentions["roles"] == []
+    # Shown as written, and not a mention at all.
+    assert f"<\u200b@{_PERSON_ID}>" in sent["content"]
+    assert f"<\u200b@&{_AGENT_ROLE_ID}>" in sent["content"]
+    assert f"<@{_PERSON_ID}>" not in sent["content"]
+
+
+def test_only_the_names_a_message_resolves_ping_beside_raw_ids() -> None:
+    adapter, _, webhook = _mentioning_adapter()
+    adapter._username_to_id["roe.rick"] = _STRANGER_ID
+    text = adapter.translate_outbound(
+        f"@doe.jane please look, and <@{_STRANGER_ID}> <@&{_AGENT_ROLE_ID}>"
+    )
+
+    _run(adapter.send_message(str(CHANNEL_ID), "my-agent", text))
+
+    mentions = webhook.sent[0]["allowed_mentions"].to_dict()
+    assert mentions["users"] == [_PERSON_ID]
+    assert mentions["roles"] == []
+
+
+def test_the_apps_own_mention_in_a_notice_is_kept() -> None:
+    """How the bridge core names the app (`render_app_mention`), drawn as the
+    app rather than broken like a mention someone else wrote."""
+    adapter, channel, _ = _mentioning_adapter()
+
+    _run(
+        adapter.admin_message(
+            str(CHANNEL_ID),
+            f"You tagged {adapter.render_app_mention(str(BOT_USER_ID))}",
+        )
+    )
+
+    assert channel.sent[0]["content"] == f"You tagged <@{BOT_USER_ID}>"
+
+
+def test_a_raw_role_mention_in_a_notice_pings_nobody() -> None:
+    adapter, channel, _ = _mentioning_adapter()
+
+    _run(adapter.admin_message(str(CHANNEL_ID), f"ping <@&{_BROAD_ROLE_ID}> @doe.jane"))
+
+    mentions = channel.sent[0]["allowed_mentions"].to_dict()
+    assert mentions["roles"] == []
+    assert mentions["users"] == [_PERSON_ID]
+
+
 def test_long_message_is_split_across_posts_not_dropped() -> None:
     adapter = _adapter()
     channel = _FakeChannel()
@@ -741,7 +965,7 @@ def test_long_message_is_split_across_posts_not_dropped() -> None:
     assert all(len(c["content"]) <= 2000 for c in webhook.sent)
     assert "\n".join(c["content"] for c in webhook.sent) == body
     # Every part keeps the agent's identity.
-    assert {c["username"] for c in webhook.sent} == {"my-agent"}
+    assert {c["username"] for c in webhook.sent} == {"my-agent (AI agent)"}
     # The ref is the FIRST part: replies thread under where the message starts.
     assert ref == f"{CHANNEL_ID}:901"
 
@@ -846,6 +1070,8 @@ def test_send_message_with_thread_root_posts_into_thread() -> None:
     )
 
     assert root.threads_created == ["the root message"]
+    # Out of the sidebar an hour after the exchange goes quiet.
+    assert root.archive_durations == [60]
     thread = webhook.sent[0]["thread"]
     assert thread.id == 4000
     assert ref == "4000:901"
@@ -868,6 +1094,94 @@ def test_send_message_reuses_existing_thread() -> None:
     assert webhook.sent[0]["thread"] is thread
 
 
+# ── Where Switch answers a channel message ───────────────────────────────────
+#
+# A thread on Discord is a sidebar entry and a subscription, so what Switch
+# says in answer to a message at the channel root goes in a thread only when
+# one hangs from the message already (`answer_thread`, `thread_exists_under`).
+
+
+class _RefusingClient(_FakeClient):
+    def __init__(self, channels: dict[int, Any], error: Exception) -> None:
+        super().__init__(channels)
+        self._error = error
+
+    async def fetch_channel(self, channel_id: int) -> Any:
+        raise self._error
+
+
+class _ServerError:
+    status = 503
+    reason = "Service Unavailable"
+
+
+def test_switch_answers_a_root_message_in_the_channel() -> None:
+    adapter = _adapter()
+    channel = _FakeChannel()
+    root = _FakeMessage(channel, message_id=4000)
+    channel.messages[4000] = root
+    adapter._connection._client = _FakeClient({CHANNEL_ID: channel})
+
+    assert _run(adapter.answer_thread(str(CHANNEL_ID), f"{CHANNEL_ID}:4000")) is None
+    _run(adapter.admin_message(str(CHANNEL_ID), "Done."))
+
+    assert root.threads_created == []
+    assert [sent["content"] for sent in channel.sent] == ["Done."]
+
+
+def test_switch_answers_in_a_thread_already_under_the_message() -> None:
+    adapter = _adapter()
+    channel = _FakeChannel()
+    thread = _FakeThread(parent=channel, thread_id=4000)
+    adapter._connection._client = _FakeClient({CHANNEL_ID: channel, 4000: thread})
+
+    ref = f"{CHANNEL_ID}:4000"
+    assert _run(adapter.answer_thread(str(CHANNEL_ID), ref)) == ref
+
+
+def test_a_thread_not_in_the_cache_is_found_by_asking_discord() -> None:
+    adapter = _adapter()
+    channel = _FakeChannel()
+    thread = _FakeThread(parent=channel, thread_id=4000)
+
+    class _Uncached(_FakeClient):
+        def get_channel(self, channel_id: int) -> Any | None:
+            return None
+
+    adapter._connection._client = _Uncached({CHANNEL_ID: channel, 4000: thread})
+
+    assert _run(adapter.thread_exists_under(str(CHANNEL_ID), f"{CHANNEL_ID}:4000"))
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        discord.Forbidden(_FakeResponse(), "missing access"),  # type: ignore[arg-type]
+        discord.HTTPException(_ServerError(), "unavailable"),  # type: ignore[arg-type]
+    ],
+)
+def test_when_discord_will_not_say_the_answer_stays_out_of_the_channel(
+    error: Exception, caplog: pytest.LogCaptureFixture
+) -> None:
+    adapter = _adapter()
+    adapter._connection._client = _RefusingClient({CHANNEL_ID: _FakeChannel()}, error)
+    ref = f"{CHANNEL_ID}:4000"
+
+    with caplog.at_level("WARNING"):
+        assert _run(adapter.answer_thread(str(CHANNEL_ID), ref)) == ref
+
+    # The thread may be private: the channel is never the stand-in for it.
+    assert "would not say whether a thread hangs from" in caplog.text
+
+
+def test_a_post_inside_a_thread_is_answered_in_that_thread() -> None:
+    adapter = _adapter()
+    adapter._connection._client = _FakeClient({CHANNEL_ID: _FakeChannel()})
+    ref = "4000:4100"
+
+    assert _run(adapter.answer_thread(str(CHANNEL_ID), ref)) == ref
+
+
 def test_send_message_to_dm_falls_back_to_bot_post() -> None:
     adapter = _adapter()
     dm = _FakeDMChannel()
@@ -875,7 +1189,7 @@ def test_send_message_to_dm_falls_back_to_bot_post() -> None:
 
     ref = _run(adapter.send_message(str(dm.id), "my-agent", "hi"))
 
-    assert dm.sent[0]["content"] == "**my-agent**: hi"
+    assert dm.sent[0]["content"] == "**my-agent (AI agent)**: hi"
     assert ref == f"{dm.id}:501"
 
 
@@ -903,7 +1217,7 @@ def test_send_attachment_posts_via_webhook_with_agent_identity() -> None:
     assert len(webhook.sent) == 1
     call = webhook.sent[0]
     assert call["content"] == "look **here**"
-    assert call["username"] == "my-agent"
+    assert call["username"] == "my-agent (AI agent)"
     assert "my-agent" in call["avatar_url"]
     assert isinstance(call["file"], discord.File)
     assert call["file"].filename == "shot.png"
@@ -964,7 +1278,7 @@ def test_send_attachment_to_dm_posts_file_as_bot() -> None:
         )
     )
 
-    assert dm.sent[0]["content"] == "**my-agent**: hi"
+    assert dm.sent[0]["content"] == "**my-agent (AI agent)**: hi"
     assert dm.sent[0]["file"].filename == "shot.png"
     assert ref == f"{dm.id}:501"
 
@@ -1248,6 +1562,8 @@ def test_start_becomes_ready_then_stop_closes_client() -> None:
     adapter = DiscordAdapter(
         config=DiscordConnectionConfig(bot_token="token", guild_id=str(GUILD_ID))
     )
+    every_sender_an_agent(adapter)
+    adapter.set_feature_flags({})
     fake = _FakeGatewayClient()
     fake._ready_event.set()  # ready as soon as start() waits
 
@@ -1267,9 +1583,10 @@ def test_start_becomes_ready_then_stop_closes_client() -> None:
             application_id, guild_id, payload = fake.http.bulk_upserts[0]
             assert application_id == fake.application_id
             assert guild_id == GUILD_ID
+            # A server without auto-route registers no `/auto-route`.
             assert {c["name"] for c in payload} == {
-                c.name for c in COMMANDS if not c.hidden and c.description
-            }
+                c.name for c in commands_for({}) if not c.hidden and c.description
+            } | {VIEW_ACTIVITY_COMMAND}
 
             await adapter.stop()
             assert fake.closed
@@ -1283,6 +1600,8 @@ def test_start_raises_when_gateway_connection_fails() -> None:
     adapter = DiscordAdapter(
         config=DiscordConnectionConfig(bot_token="token", guild_id=str(GUILD_ID))
     )
+    every_sender_an_agent(adapter)
+    adapter.set_feature_flags({})
     fake = _FakeGatewayClient()
     fake.connect_behavior = "raise"
     fake.connect_exc = RuntimeError("login failed")
@@ -1305,6 +1624,8 @@ def test_a_quiet_copy_logs_in_for_the_api_and_opens_no_socket() -> None:
     adapter = DiscordAdapter(
         config=DiscordConnectionConfig(bot_token="token", guild_id=str(GUILD_ID))
     )
+    every_sender_an_agent(adapter)
+    adapter.set_feature_flags({})
     adapter.set_listening(False)
     fake = _FakeGatewayClient()
 
@@ -1327,6 +1648,8 @@ def test_start_times_out_when_never_ready_and_stops() -> None:
     adapter = DiscordAdapter(
         config=DiscordConnectionConfig(bot_token="token", guild_id=str(GUILD_ID))
     )
+    every_sender_an_agent(adapter)
+    adapter.set_feature_flags({})
     fake = _FakeGatewayClient()  # hangs on connect, never becomes ready
 
     async def scenario() -> None:

@@ -4,7 +4,8 @@ import { type RoomDetail, setRoomGroup } from "../../data/api";
 import { useRoomGroups } from "../../data/hooks";
 import { buildGroupIndex, effectiveColor, flattenTree } from "./groupTree";
 
-/** The room's group. A workspace admin puts the room in any group; anyone
+/** The room's group. A workspace admin puts any room they can see in a group,
+ * or takes it out, whether or not they may change the room otherwise; anyone
  * else who can write to the room sees its group and may take it out. */
 export default function RoomGroupSection({
   room,
@@ -14,11 +15,12 @@ export default function RoomGroupSection({
 }: {
   room: RoomDetail;
   canWrite: boolean;
-  /** May put the room in a group: a workspace admin. Anyone who can write may take it out. */
+  /** May put the room in a group, or take it out: a workspace admin, who
+   * sees this room. Anyone who can write may take it out too. */
   canFile: boolean;
   onChanged: () => void;
 }) {
-  const { data: groups, refetch: refetchGroups } = useRoomGroups();
+  const { data: groups, error: groupsError, refetch: refetchGroups } = useRoomGroups();
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -52,6 +54,11 @@ export default function RoomGroupSection({
         Group
       </Typography>
       {error && <Alert severity="error">{error}</Alert>}
+      {groupsError && (
+        <Alert severity="error">
+          Couldn't load the room groups, so the room can't be moved to another one: {groupsError}
+        </Alert>
+      )}
       <Stack direction="row" spacing={1.5} alignItems="center">
         {room.group_id && (
           <Box
@@ -64,14 +71,14 @@ export default function RoomGroupSection({
             }}
           />
         )}
-        {canFile ? (
+        {canFile && !groupsError ? (
           <TextField
             select
             size="small"
             label="Group"
             value={room.group_id ?? ""}
             onChange={(e) => handleChange(e.target.value)}
-            disabled={saving || !canWrite}
+            disabled={saving}
             sx={{ width: 320 }}
             helperText="Groups organise rooms in the list and colour them in the graph."
           >
@@ -86,7 +93,7 @@ export default function RoomGroupSection({
         ) : (
           <>
             <Typography variant="body2">{currentName}</Typography>
-            {room.group_id && canWrite && (
+            {room.group_id && (canWrite || canFile) && (
               <Button size="small" disabled={saving} onClick={() => handleChange("")}>
                 Remove from group
               </Button>

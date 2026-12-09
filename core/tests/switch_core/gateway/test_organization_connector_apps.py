@@ -12,6 +12,7 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from switch_core.connections.adapters import ConnectionSecret
 from switch_core.connections.broker import ServiceBroker
 from switch_core.connections.loader import CATALOG, with_access_profiles
 from switch_core.connections.organization_apps import OrganizationApps
@@ -21,6 +22,7 @@ from switch_core.db.models import (
     OrganizationAppCredential,
     OrganizationAuditEvent,
     OrganizationMember,
+    ServiceConnection,
     User,
 )
 from switch_core.db.session_scope import tenant_session
@@ -33,6 +35,7 @@ from switch_core.gateway import dependencies as gw_deps
 from switch_core.gateway.organization_connector_apps import (
     router as organization_connector_apps_router,
 )
+from switch_core.tenant_context import tenant_scope
 from tests.conftest import TEST_KEYRING
 from tests.switch_core.connections.fake_vendor import (
     STATIC_CLIENT_ID,
@@ -42,7 +45,9 @@ from tests.switch_core.gateway.test_connector_apps import (
     APPS,
     GOOGLE,
     PUBLIC,
+    FakeGitHub,
     World,
+    _github_body,
     _google_body,
     _tenant_id,
     _user,
@@ -317,6 +322,70 @@ class TestSaving:
         assert checked.status_code == 200, checked.text
         assert checked.json()["ok"] is True
 
+    async def test_a_check_keeps_what_github_says_and_follows_a_change(
+        self, world: World, session_factory
+    ) -> None:
+        organization_apps = await _install(world)
+        admin = await _org_admin(session_factory, "org-admin")
+        cookies = cookies_for(admin)
+        world.github.permissions = {"contents": "read", "pull_requests": "read"}
+
+        async def github_entry(client) -> dict[str, object]:
+            listed = await client.get(ORGANIZATION_APPS, cookies=cookies)
+            assert listed.status_code == 200, listed.text
+            [entry] = [e for e in listed.json()["apps"] if e["slug"] == "github"]
+            return entry
+
+        async with world.harness.client() as client:
+            saved = await client.put(
+                f"{ORGANIZATION_APPS}/github", json=_github_body(world), cookies=cookies
+            )
+            assert saved.status_code == 200, saved.text
+            [before] = await _rows(session_factory)
+            # Checked again unchanged, it stays read-only, and nothing is written.
+            again = await client.post(
+                f"{ORGANIZATION_APPS}/github/check", cookies=cookies
+            )
+            assert again.status_code == 200, again.text
+            assert again.json()["ok"] is True
+            [unchanged] = await _rows(session_factory)
+            assert unchanged.updated_at == before.updated_at
+            assert (await github_entry(client))["read_only"] is True
+            assert organization_apps.changes == [(TENANT_ZERO_ID, "github")]
+            assert len(await _audit(session_factory)) == 1
+
+            # The App is given write at GitHub: the next check stores that,
+            # and every process hears of it.
+            world.github.permissions = {"contents": "write", "pull_requests": "write"}
+            granted = await client.post(
+                f"{ORGANIZATION_APPS}/github/check", cookies=cookies
+            )
+            assert granted.status_code == 200, granted.text
+            assert (await github_entry(client))["read_only"] is False
+            assert organization_apps.changes == [(TENANT_ZERO_ID, "github")] * 2
+
+            # Permissions a save would refuse are not stored by a check.
+            world.github.permissions = {"contents": "write"}
+            refused = await client.post(
+                f"{ORGANIZATION_APPS}/github/check", cookies=cookies
+            )
+            assert refused.status_code == 200, refused.text
+            assert refused.json()["ok"] is False
+        [row] = await _rows(session_factory)
+        assert row.settings["permissions"] == {
+            "contents": "write",
+            "pull_requests": "write",
+        }
+        assert row.updated_by == admin.id
+        assert organization_apps.changes == [(TENANT_ZERO_ID, "github")] * 2
+        # The save, then one event for the check that stored a change.
+        events = await _audit(session_factory)
+        assert [event.action for event in events] == [
+            OrganizationAuditAction.CONNECTOR_APP_SAVED
+        ] * 2
+        assert events[1].actor_user_id == admin.id
+        assert events[1].details["fields_changed"] == ["permissions"]
+
 
 class TestRemoving:
     async def test_removing_goes_back_to_the_servers_app(
@@ -343,7 +412,12 @@ class TestRemoving:
             after = await _google(client, cookies)
         assert during["app_source"] == "organization"
         assert removed.status_code == 200, removed.text
-        assert removed.json() == {"connected_members": 0, "workspaces": 0}
+        assert removed.json() == {
+            "connected_members": 0,
+            "workspaces": 0,
+            "agent_grants": 0,
+            "grant_accounts": [],
+        }
         assert again.status_code == 404
         assert after["app_source"] == "server"
         assert after["configured"] is True
@@ -375,6 +449,8 @@ async def _connected(session_factory, name: str, tenant: str, client_id: str) ->
             external_identity=f"{name}@example.invalid",
             encrypted_secret=TEST_KEYRING.encrypt("{}"),
             oauth_client_id=client_id,
+            method="oauth",
+            choices={},
         )
         await session.commit()
 
@@ -411,7 +487,12 @@ class TestTheServersAppAlongside:
         [server] = [a for a in servers.json()["apps"] if a["slug"] == GOOGLE]
         assert server["stale_connections"] == 0
         assert (server["connected_members"], server["workspaces"]) == (1, 1)
-        assert impact.json() == {"connected_members": 1, "workspaces": 1}
+        assert impact.json() == {
+            "connected_members": 1,
+            "workspaces": 1,
+            "agent_grants": 0,
+            "grant_accounts": [],
+        }
         [own] = [a for a in organizations.json()["apps"] if a["slug"] == GOOGLE]
         assert (own["connected_members"], own["workspaces"]) == (1, 1)
 
@@ -437,3 +518,198 @@ class TestTheServersAppAlongside:
 
         assert google(serving)["server_app"] is True
         assert google(off)["server_app"] is False
+
+
+class TestDisconnecting:
+    async def test_a_sign_in_through_an_organizations_app_disconnects(
+        self, world: World, session_factory
+    ) -> None:
+        await _install(world)
+        admin = await _org_admin(session_factory, "org-admin")
+        operator = await _user(session_factory, "operator", role="admin")
+        async with world.harness.client() as client:
+            await client.put(
+                f"{APPS}/{GOOGLE}", json=_google_body(), cookies=cookies_for(operator)
+            )
+            world.google.client_id = "organization-client"
+            saved = await client.put(
+                f"{ORGANIZATION_APPS}/{GOOGLE}",
+                json=_google_body(client_id="organization-client"),
+                cookies=cookies_for(admin),
+            )
+            assert saved.status_code == 200, saved.text
+            await _connected(session_factory, "ada", "default", "organization-client")
+            async with session_factory() as session:
+                ada = await session.scalar(select(User).where(User.name == "ada"))
+            assert ada is not None
+            disconnected = await client.delete(
+                f"{CONNECTIONS}/{GOOGLE}", cookies=cookies_for(ada)
+            )
+        assert disconnected.status_code == 200, disconnected.text
+        async with session_factory() as session:
+            assert await session.scalar(select(ServiceConnection)) is None
+
+    async def test_a_reconnect_revokes_a_sign_in_made_through_an_organizations_app(
+        self, world: World, session_factory
+    ) -> None:
+        await _install(world)
+        admin = await _org_admin(session_factory, "org-admin")
+        operator = await _user(session_factory, "operator", role="admin")
+        async with world.harness.client() as client:
+            await client.put(
+                f"{APPS}/{GOOGLE}", json=_google_body(), cookies=cookies_for(operator)
+            )
+            world.google.client_id = "organization-client"
+            saved = await client.put(
+                f"{ORGANIZATION_APPS}/{GOOGLE}",
+                json=_google_body(client_id="organization-client"),
+                cookies=cookies_for(admin),
+            )
+        assert saved.status_code == 200, saved.text
+        await _connected(session_factory, "ada", "default", "organization-client")
+        async with session_factory() as session:
+            ada = await session.scalar(select(User).where(User.name == "ada"))
+            tenant_id = await _tenant_id(session, "default")
+        assert ada is not None
+        broker: ServiceBroker = world.harness.gateway_app.state.service_broker
+        # Signing in to another account replaces the sign-in, and revokes the
+        # old one through the organization's app once the change has committed.
+        with tenant_scope(tenant_id):
+            async with tenant_session(session_factory, tenant_id) as session:
+                await broker.connect(
+                    session,
+                    user_id=ada.id,
+                    service=GOOGLE,
+                    consent="read",
+                    granted_scopes=[],
+                    account_id="account-ada-other",
+                    external_identity="ada-other@example.invalid",
+                    secret=ConnectionSecret({"access_token": "new-access"}),
+                    oauth_client_id="organization-client",
+                    method="oauth",
+                    choices={},
+                )
+        async with session_factory() as session:
+            connection = await session.scalar(select(ServiceConnection))
+        assert connection is not None
+        assert connection.account_id == "account-ada-other"
+
+
+class TestGitHubManifest:
+    async def test_an_org_admin_creates_the_organizations_app_from_a_manifest(
+        self, world: World, session_factory
+    ) -> None:
+        organization_apps = await _install(world)
+        admin = await _org_admin(session_factory, "org-admin")
+        cookies = cookies_for(admin)
+        async with world.harness.client() as client:
+            started = await client.post(
+                f"{ORGANIZATION_APPS}/github/manifest",
+                json={
+                    "redirect_url": f"{PUBLIC}/settings/connectors",
+                    "only_owner": True,
+                    "name_tag": "a1b2c3",
+                },
+                cookies=cookies,
+            )
+            assert started.status_code == 200, started.text
+            assert started.json()["action"] == "https://github.com/settings/apps/new"
+            assert started.json()["manifest"]["public"] is False
+            # Named for the organization, with the page's tag: GitHub keeps
+            # App names unique across GitHub, so no two Apps can share one.
+            assert started.json()["manifest"]["name"].endswith(" (a1b2c3)")
+            converted = await client.post(
+                f"{ORGANIZATION_APPS}/github/manifest/conversion",
+                json={"code": FakeGitHub.MANIFEST_CODE, "replace": False},
+                cookies=cookies,
+            )
+        assert converted.status_code == 200, converted.text
+        assert converted.json()["created"]["owner"] == "example-org"
+        [row] = await _rows(session_factory)
+        assert row.organization_id == TENANT_ZERO_ID
+        assert organization_apps.changes == [(TENANT_ZERO_ID, "github")]
+
+    async def test_a_workspace_member_cant_start_one(
+        self, world: World, session_factory
+    ) -> None:
+        await _install(world)
+        member = await _user(session_factory, "member")
+        async with world.harness.client() as client:
+            started = await client.post(
+                f"{ORGANIZATION_APPS}/github/manifest",
+                json={
+                    "redirect_url": f"{PUBLIC}/settings/connectors",
+                    "only_owner": True,
+                    "name_tag": "a1b2c3",
+                },
+                cookies=cookies_for(member),
+            )
+        assert started.status_code == 403
+
+    async def test_a_workspace_member_cant_trade_a_code(
+        self, world: World, session_factory
+    ) -> None:
+        await _install(world)
+        member = await _user(session_factory, "member")
+        async with world.harness.client() as client:
+            converted = await client.post(
+                f"{ORGANIZATION_APPS}/github/manifest/conversion",
+                json={"code": FakeGitHub.MANIFEST_CODE, "replace": False},
+                cookies=cookies_for(member),
+            )
+        assert converted.status_code == 403
+        assert world.github.conversions == 0
+
+    async def test_the_organizations_saved_app_is_refused_before_the_code_is_spent(
+        self, world: World, session_factory
+    ) -> None:
+        await _install(world)
+        admin = await _org_admin(session_factory, "org-admin")
+        cookies = cookies_for(admin)
+        async with world.harness.client() as client:
+            saved = await client.put(
+                f"{ORGANIZATION_APPS}/github", json=_github_body(world), cookies=cookies
+            )
+            assert saved.status_code == 200, saved.text
+            converted = await client.post(
+                f"{ORGANIZATION_APPS}/github/manifest/conversion",
+                json={"code": FakeGitHub.MANIFEST_CODE, "replace": False},
+                cookies=cookies,
+            )
+        assert converted.status_code == 409
+        assert world.github.conversions == 0
+
+
+class TestWhichAppApplies:
+    async def test_the_operator_and_the_workspace_see_whose_github_app_applies(
+        self, world: World, session_factory
+    ) -> None:
+        await _install(world)
+        admin = await _org_admin(session_factory, "org-admin")
+        operator = await _user(session_factory, "operator", role="admin")
+        async with world.harness.client() as client:
+            before = await client.get(APPS, cookies=cookies_for(operator))
+            saved = await client.put(
+                f"{ORGANIZATION_APPS}/github",
+                json=_github_body(world),
+                cookies=cookies_for(admin),
+            )
+            assert saved.status_code == 200, saved.text
+            after = await client.get(APPS, cookies=cookies_for(operator))
+            listed = await client.get(CONNECTIONS, cookies=cookies_for(admin))
+
+        def github(response) -> dict[str, object]:
+            assert response.status_code == 200, response.text
+            return next(
+                app for app in response.json()["apps"] if app["slug"] == "github"
+            )
+
+        assert github(before)["organizations_with_own_app"] == 0
+        assert github(after)["organizations_with_own_app"] == 1
+        [connection] = [
+            c for c in listed.json()["connections"] if c["slug"] == "github"
+        ]
+        assert (connection["app_source"], connection["github_app_slug"]) == (
+            "organization",
+            "example-app",
+        )

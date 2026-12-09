@@ -1,21 +1,29 @@
-import { ArrowLeft } from 'lucide-react';
+import {
+  ConnectorGeneral,
+  ConnectorNotice,
+  ConnectorProfileHeader,
+  Fact,
+} from '@switch-console/chat-ui/components/connector-profile';
+import { FIX_LABEL } from '@switch-console/chat-ui/contracts/connectors';
+import { Alert, AlertDescription, AlertTitle } from '@switch-console/chat-ui/primitives/alert';
+import { Button } from '@switch-console/chat-ui/primitives/button';
+import { Spinner } from '@switch-console/chat-ui/primitives/spinner';
+import { CirclePause, ExternalLink, TriangleAlert } from 'lucide-react';
 import { useState } from 'react';
 import { ConnectionIcon } from '@renderer/features/switch-servers/connection-icon';
 import { failureText } from '@renderer/lib/errors/describe-failure';
 import { rpc } from '@renderer/lib/ipc';
 import { useNavigate } from '@renderer/lib/layout/navigation-provider';
 import { useShowModal } from '@renderer/lib/modal/modal-provider';
-import { Badge } from '@renderer/lib/ui/badge';
-import { Button } from '@renderer/lib/ui/button';
-import { Spinner } from '@renderer/lib/ui/spinner';
-import type { ConnectionCatalogEntry } from '@shared/core/switch-servers/connection-catalog';
-import { ConnectorAgentsSection } from './connector-agents-section';
+import { openExternalUrl } from '@renderer/lib/open-external';
 import {
-  type ConnectorViewer,
-  FIX_LABEL,
-  TONE_BADGE,
-  connectorCardState,
-} from './connector-card-state';
+  type ConnectionCatalogEntry,
+  githubThroughApp,
+} from '@shared/core/switch-servers/connection-catalog';
+import { pastedConnection } from './connect-flow';
+import { ConnectorAgentsSection } from './connector-agents-section';
+import { openConnectorAppSetUp } from './connector-app-set-up';
+import { type ConnectorViewer, connectorCardState } from './connector-card-state';
 import {
   connectedAsLine,
   isYours,
@@ -24,14 +32,16 @@ import {
   tokenLifetimeLabel,
   workspaceOffNotice,
 } from './connectors-catalog';
-import { useReloadConnectors } from './connectors-queries';
-import { GitHubAccessSection } from './github-access-section';
+import { useConnectionAgents, useReloadConnectors } from './connectors-queries';
+import { GitHubReach } from './github-access-section';
 import { offersAddAgent } from './grant-agents';
+import { replacedAppNotice } from './grant-trouble';
 import { useConnectService } from './use-connect-service';
 
 const ACTION_LABEL = {
-  connect: 'Connect to Switch',
+  connect: 'Connect',
   reconnect: 'Reconnect',
+  paste_again: 'Paste a new one',
   replace: 'Replace key',
 } as const;
 
@@ -39,9 +49,10 @@ const ACTION_LABEL = {
  * One connector, in place of the catalog: who the person is connected as and
  * what they allowed, which of their agents use it, and the way to connect,
  * reconnect or disconnect. When the workspace has it off, a member is told
- * who can switch it on and an admin is offered the switch; when its app is
- * not set up, the server's operator is offered to set it up. Opened right
- * after connecting, the Add agent search under the agents starts open.
+ * who can switch it on and an admin is offered the switch where it could
+ * work; when its app is not set up, whoever may set it up is offered to, and
+ * anyone else told who does. Opened right after connecting, the Add agent
+ * search under the agents starts open.
  */
 export function ConnectorProfile({
   serverId,
@@ -78,7 +89,26 @@ export function ConnectorProfile({
   // Whatever the server or workspace says, a connection the person has can be disconnected.
   const hasConnection = isYours(connection);
   const connectedAs = connectedAsLine(connection);
+  const pasted = pastedConnection(connection);
   const action = profileConnectAction(connection);
+  const github = connection.slug === 'github';
+  const agents = useConnectionAgents(workspaceId, connection.slug);
+  const granted = agents.data?.filter((agent) => agent.granted) ?? [];
+  const replaced = replacedAppNotice(connection, granted.length);
+  // GitHub, working, may move between its App and a pasted token in place:
+  // its agents' App grants are kept either way, giving no access while it is
+  // on a token. Every other service's grants go with such a switch, so it is
+  // not offered there.
+  const switchesWay =
+    github &&
+    connection.status === 'connected' &&
+    connection.connectable &&
+    connection.paste.some((offered) => offered.method === 'token');
+  const onToken = github && connection.method === 'token';
+  const paused =
+    onToken &&
+    connection.status === 'connected' &&
+    granted.some((agent) => agent.grant?.reach !== null && agent.grant?.reach !== undefined);
 
   const enable = async () => {
     setEnabling(true);
@@ -101,34 +131,23 @@ export function ConnectorProfile({
 
   return (
     <div className="flex flex-col gap-8">
-      <div className="flex flex-col gap-4">
-        <Button variant="ghost" size="sm" className="-ml-2 w-fit" onClick={onBack}>
-          <ArrowLeft className="size-4" />
-          Connectors
-        </Button>
-        <header className="flex items-start gap-4">
-          <ConnectionIcon slug={connection.slug} name={connection.name} size="xl" />
-          <div className="min-w-0 flex-1 space-y-1">
-            <div className="flex items-center gap-2">
-              <h1 className="truncate text-3xl font-semibold tracking-tight text-foreground">
-                {connection.name}
-              </h1>
-              {state.kind !== 'connect' && state.kind !== 'connected' && (
-                <Badge variant={TONE_BADGE[state.tone]}>{state.label}</Badge>
-              )}
-            </div>
-            <p className="text-sm text-foreground-muted">{connection.description}</p>
-            {connectedAs && <p className="text-sm">{connectedAs}</p>}
-            {/* The workspace's own notice below says it, with the switch for whoever may. */}
-            {state.detail && state.kind !== 'workspace_off' && (
-              <p className="text-sm text-foreground-muted">{state.detail}</p>
-            )}
-          </div>
-          <div className="flex shrink-0 gap-2">
+      <ConnectorProfileHeader
+        Icon={ConnectionIcon}
+        slug={connection.slug}
+        name={connection.name}
+        badge={
+          state.kind !== 'connect' && state.kind !== 'connected'
+            ? { label: state.label, tone: state.tone }
+            : null
+        }
+        description={connection.description}
+        back={{ label: 'Connectors', onBack }}
+        actions={
+          <>
             {state.fix === 'set_up' && (
               <Button
                 onClick={() =>
-                  navigate('admin', { serverId, section: 'apps', app: connection.slug })
+                  openConnectorAppSetUp(serverId, connection.slug, viewer.appSetUp, navigate)
                 }
               >
                 {FIX_LABEL.set_up}
@@ -136,13 +155,21 @@ export function ConnectorProfile({
             )}
             {action && (
               <Button
-                variant={action === 'replace' ? 'outline' : 'default'}
+                variant={connection.status === 'connected' ? 'outline' : 'default'}
                 disabled={!connection.connectable}
-                onClick={() =>
-                  connect(connection, action === 'replace' ? 'replace' : 'connect', afterConnected)
-                }
+                onClick={() => connect(connection, action, afterConnected)}
               >
-                {ACTION_LABEL[action]}
+                {action === 'connect' ? `Connect ${connection.name}` : ACTION_LABEL[action]}
+              </Button>
+            )}
+            {switchesWay && !onToken && (
+              <Button variant="ghost" onClick={() => connect(connection, 'paste_again', () => {})}>
+                Use a token instead
+              </Button>
+            )}
+            {switchesWay && onToken && connection.sign_in_unavailable_reason === null && (
+              <Button variant="ghost" onClick={() => connect(connection, 'reconnect', () => {})}>
+                Sign in with the GitHub App instead
               </Button>
             )}
             {hasConnection && (
@@ -150,22 +177,58 @@ export function ConnectorProfile({
                 Disconnect
               </Button>
             )}
-          </div>
-        </header>
-      </div>
+          </>
+        }
+      >
+        {connectedAs && <p className="text-sm">{connectedAs}</p>}
+        {connectedAs && pasted && connection.status === 'connected' && (
+          <p className="text-sm text-foreground-muted">
+            {pasted.reach} {pasted.lasts}.
+          </p>
+        )}
+        {/* The workspace's own notice below says it, with the switch for whoever may. */}
+        {state.detail && state.kind !== 'workspace_off' && (
+          <p className="text-sm text-foreground-muted">{state.detail}</p>
+        )}
+      </ConnectorProfileHeader>
 
+      {replaced && (
+        <Alert
+          className="border-border *:[svg]:text-foreground-warning"
+          data-testid="replaced-app-notice"
+        >
+          <TriangleAlert aria-hidden />
+          <AlertTitle>{replaced.title}</AlertTitle>
+          <AlertDescription>{replaced.description}</AlertDescription>
+        </Alert>
+      )}
+      {paused && (
+        <Alert
+          className="border-border *:[svg]:text-foreground-muted"
+          data-testid="grants-paused-notice"
+        >
+          <CirclePause aria-hidden />
+          <AlertTitle>Repository grants are paused while GitHub is on a token</AlertTitle>
+          <AlertDescription>
+            Sign in with the GitHub App to resume them. Nothing needs granting again.
+          </AlertDescription>
+        </Alert>
+      )}
       {offNotice && (
-        <div className="flex items-center gap-3 rounded-lg border border-border p-3">
-          <p className="flex-1 text-sm">{offNotice.text}</p>
-          {offNotice.canEnable && (
-            <Button size="sm" disabled={enabling} onClick={() => void enable()}>
-              {enabling && <Spinner />}
-              {hasConnection || !connection.connectable
-                ? 'Enable for the workspace'
-                : 'Enable for the workspace and connect'}
-            </Button>
-          )}
-        </div>
+        <ConnectorNotice
+          action={
+            offNotice.canEnable && (
+              <Button size="sm" disabled={enabling} onClick={() => void enable()}>
+                {enabling && <Spinner />}
+                {hasConnection || !connection.connectable
+                  ? 'Enable for the workspace'
+                  : 'Enable for the workspace and connect'}
+              </Button>
+            )
+          }
+        >
+          {offNotice.text}
+        </ConnectorNotice>
       )}
       {error && (
         <p role="alert" className="text-sm text-destructive">
@@ -173,25 +236,26 @@ export function ConnectorProfile({
         </p>
       )}
 
-      <section className="flex flex-col gap-4">
-        <h2 className="text-sm font-semibold text-foreground">General</h2>
-        <div className="grid grid-cols-3 gap-6">
-          <Fact label="Category">
-            <span className="inline-flex items-center rounded-md border border-border px-2 py-0.5 text-sm">
-              {connection.category}
-            </span>
-          </Fact>
-          <Fact label="Sign-in">{signInLabel(connection)}</Fact>
-          <Fact label="Agent access lasts">{tokenLifetimeLabel(connection)}</Fact>
-        </div>
-        {connection.agent_access_note && (
-          <p className="text-sm text-foreground-muted">{connection.agent_access_note}</p>
-        )}
-      </section>
-
-      {connection.slug === 'github' && state.kind === 'connected' && (
-        <GitHubAccessSection serverId={serverId} workspaceId={workspaceId} />
-      )}
+      <ConnectorGeneral
+        category={connection.category}
+        facts={
+          connection.unavailable_code === 'key_never_expires'
+            ? []
+            : [
+                { label: 'Sign-in', value: signInLabel(connection) },
+                { label: 'Agent access lasts', value: tokenLifetimeLabel(connection) },
+              ]
+        }
+        note={connection.agent_access_note}
+        more={
+          <>
+            <MoreAbout connection={connection} />
+            {githubThroughApp(connection) && state.kind === 'connected' && (
+              <GitHubReach serverId={serverId} workspaceId={workspaceId} />
+            )}
+          </>
+        }
+      />
 
       <ConnectorAgentsSection
         serverId={serverId}
@@ -206,11 +270,37 @@ export function ConnectorProfile({
   );
 }
 
-function Fact({ label, children }: { label: string; children: React.ReactNode }) {
+/** A vendor's own page, opened in the browser. */
+function OutLink({ href, label }: { href: string; label: string }) {
   return (
-    <div>
-      <h3 className="text-xs font-medium tracking-wide text-foreground-muted uppercase">{label}</h3>
-      <div className="mt-1.5 text-sm text-foreground">{children}</div>
+    <button
+      type="button"
+      className="inline-flex items-center gap-1 text-foreground underline underline-offset-2"
+      onClick={() => void openExternalUrl(href, `Could not open ${label.toLowerCase()}`)}
+    >
+      {label}
+      <ExternalLink className="size-3.5" />
+    </button>
+  );
+}
+
+/** Who makes it and its own pages, under its facts. */
+function MoreAbout({ connection }: { connection: ConnectionCatalogEntry }) {
+  if (!connection.publisher && !connection.links) return null;
+  return (
+    <div className="grid grid-cols-3 gap-6 border-t border-border pt-4">
+      {connection.publisher && <Fact label="Made by">{connection.publisher}</Fact>}
+      {connection.links && (
+        <div className="col-span-2">
+          <Fact label="More info">
+            <span className="flex flex-wrap gap-4">
+              <OutLink href={connection.links.documentation} label="Documentation" />
+              <OutLink href={connection.links.support} label="Support" />
+              <OutLink href={connection.links.privacy} label="Privacy policy" />
+            </span>
+          </Fact>
+        </div>
+      )}
     </div>
   );
 }

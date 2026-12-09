@@ -53,6 +53,8 @@ async def connect_github(session: AsyncSession, owner: str, keyring: Keyring) ->
             )
         ),
         oauth_client_id=None,
+        method="oauth",
+        choices={},
     )
 
 
@@ -69,6 +71,7 @@ async def grant_repository(session: AsyncSession, agent_id: str, owner: str) -> 
             "installation_id": INSTALLATION_ID,
             "repository_ids": [REPOSITORY_ID],
         },
+        chosen_resources={},
         account_id="1001",
         created_by=owner,
     )
@@ -91,4 +94,5 @@ def github_broker(
         workspace_services=WorkspaceServiceStore(),
         workspace_gate=False,
         public_url=None,
+        allow_non_expiring_keys=False,
     )

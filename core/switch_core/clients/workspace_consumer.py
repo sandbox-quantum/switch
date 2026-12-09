@@ -3,15 +3,22 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections import deque
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from switch_core.bridges.collaboration.adapter import PlatformThrottled
 from switch_core.clients.actor import Actor, ClientConfig
 from switch_core.clients.consumer import Consumer
 from switch_core.events import CommandEvent
 from switch_core.logging_context import log_context
-from switch_core.transport import InboundMedia, InboundMessage, RoomRef
+from switch_core.transport import (
+    DeliveryDeferred,
+    InboundMedia,
+    InboundMessage,
+    RoomRef,
+)
 
 if TYPE_CHECKING:
     from switch_core.bridges.collaboration.collaboration_core import CollaborationCore
@@ -62,7 +69,15 @@ class WorkspaceConsumer(Consumer[Actor[WorkspaceConsumerConfig]]):
     from the platform and posts the rest to it. Its actor is the bridge's own
     identity in the room; it writes nothing, because the people on the
     platform write through their own `HumanActor`s.
+
+    It posts to several channels at once (`ROOMS_AT_ONCE`), each in order, so
+    a channel the platform is slow with or throttling holds up only itself.
+    A post the platform went on throttling is handed back to the transport
+    (`DeliveryDeferred`) to be posted again later, ahead of the room's later
+    messages, rather than counted as handled.
     """
+
+    ROOMS_AT_ONCE = 8
 
     def __init__(
         self,
@@ -104,9 +119,11 @@ class WorkspaceConsumer(Consumer[Actor[WorkspaceConsumerConfig]]):
         """Relay a row the bridge held back and posts on its own time (a
         multi-file message posted incomplete when its wait ran out), held and
         tried again as a row relayed as it was read is (`_relay`)."""
-        await self._relay(RoomRef(room_id=room_id), seq, relay)
+        await self._relay(RoomRef(room_id=room_id), seq, relay, deferrable=False)
 
-    async def _relay(self, room: RoomRef, seq: int, relay: Relay) -> None:
+    async def _relay(
+        self, room: RoomRef, seq: int, relay: Relay, *, deferrable: bool
+    ) -> None:
         """Relay a room row, or hold it to post later.
 
         The bridge lets go of its claim on a message the platform refused
@@ -130,7 +147,10 @@ class WorkspaceConsumer(Consumer[Actor[WorkspaceConsumerConfig]]):
         try:
             await relay()
         except Exception as error:
-            if seq == 0:
+            if seq == 0 or (deferrable and isinstance(error, PlatformThrottled)):
+                # A throttled row the transport read is not held: the
+                # transport hands it over again once the platform's wait has
+                # passed (`_deferred_while_throttled`).
                 raise
             failed = self._failed(room, seq, relay, error)
             if failed is None:
@@ -239,13 +259,17 @@ class WorkspaceConsumer(Consumer[Actor[WorkspaceConsumerConfig]]):
             room.room_id,
             event.sender,
         )
-        with log_context(
-            bridge="collaboration", platform=self._collaboration_core.bridge_type
+        with (
+            log_context(
+                bridge="collaboration", platform=self._collaboration_core.bridge_type
+            ),
+            _deferred_while_throttled(),
         ):
             await self._relay(
                 room,
                 event.seq,
                 lambda: self._collaboration_core.handle_outbound_message(room, event),
+                deferrable=True,
             )
 
     async def on_media(self, room: RoomRef, event: InboundMedia) -> None:
@@ -254,8 +278,11 @@ class WorkspaceConsumer(Consumer[Actor[WorkspaceConsumerConfig]]):
             room.room_id,
             event.sender,
         )
-        with log_context(
-            bridge="collaboration", platform=self._collaboration_core.bridge_type
+        with (
+            log_context(
+                bridge="collaboration", platform=self._collaboration_core.bridge_type
+            ),
+            _deferred_while_throttled(),
         ):
             await self._relay(
                 room,
@@ -263,14 +290,30 @@ class WorkspaceConsumer(Consumer[Actor[WorkspaceConsumerConfig]]):
                 lambda: self._collaboration_core.handle_outbound_media(
                     room, event, self
                 ),
+                deferrable=True,
             )
 
     async def on_command(self, room: RoomRef, event: CommandEvent) -> None:
-        with log_context(
-            bridge="collaboration", platform=self._collaboration_core.bridge_type
+        with (
+            log_context(
+                bridge="collaboration", platform=self._collaboration_core.bridge_type
+            ),
+            _deferred_while_throttled(),
         ):
             await self._relay(
                 room,
                 event.room_seq,
                 lambda: self._collaboration_core.handle_outbound_command(room, event),
+                deferrable=True,
             )
+
+
+@contextmanager
+def _deferred_while_throttled() -> Iterator[None]:
+    """A post the platform went on throttling, nothing of which went out, is
+    not handled yet: the transport hands it over again once the wait the
+    platform asked for has passed."""
+    try:
+        yield
+    except PlatformThrottled as throttled:
+        raise DeliveryDeferred(throttled.retry_after) from throttled

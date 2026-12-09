@@ -28,6 +28,8 @@ from mattermostdriver.exceptions import (
     ResourceNotFound,
 )
 
+from switch_core.bridges.collaboration.inbound_files import read_capped_sync
+
 logger = logging.getLogger(__name__)
 
 # Statuses the caller expects and handles, so a refusal with one of them is
@@ -47,6 +49,8 @@ def refusals_expected(*statuses: int) -> Iterator[None]:
     finally:
         _expected_refusals.reset(token)
 
+
+_FILE_CHUNK_BYTES = 64 * 1024
 
 _ERRORS_BY_STATUS: dict[int, type[requests.HTTPError]] = {
     400: InvalidOrMissingParameters,
@@ -127,3 +131,24 @@ class NoRedirectClient(Client):  # type: ignore[misc]
                 raise error(message) from None
             raise
         return response
+
+    def get_file_capped(self, file_id: str, limit: int) -> bytes:
+        """A file's bytes, read a chunk at a time, raising `FileTooLarge` as
+        soon as they pass `limit`, so a file over it is never held whole."""
+        with requests.get(
+            f"{self.url}/files/{file_id}",
+            headers=self.auth_header(),
+            verify=self._verify,
+            timeout=self.request_timeout,
+            allow_redirects=False,
+            stream=True,
+        ) as response:
+            if response.is_redirect:
+                raise MattermostRedirectRefused(
+                    f"The Mattermost server redirected the download of file "
+                    f"{file_id} to {response.headers.get('Location')!r}. Switch "
+                    "does not follow redirects from a Mattermost server.",
+                    response=response,
+                )
+            response.raise_for_status()
+            return read_capped_sync(response.iter_content(_FILE_CHUNK_BYTES), limit)

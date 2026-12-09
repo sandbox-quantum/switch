@@ -11,6 +11,7 @@ and room come from `operations.context`.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
@@ -21,6 +22,15 @@ from switch_core.agent_refusals import AgentRefused, record_refusal
 from switch_core.agent_template_ops import ActingFor, AgentTemplates
 from switch_core.agent_templates import plan_template
 from switch_core.authz import Principal, require_group_filing
+from switch_core.bridges.agent.agent_change_requests import (
+    addressing_widens,
+    changed_fields,
+    current_addressing,
+    fields_to_confirm,
+    hold_change,
+    owner_of,
+    record_change_by_agent,
+)
 from switch_core.bridges.agent.api.handlers import parse_timestamp_ms
 from switch_core.bridges.agent.operations.agent_management import (
     management_permission,
@@ -31,6 +41,7 @@ from switch_core.bridges.agent.operations.agent_management import (
 from switch_core.bridges.agent.operations.context import (
     bound_rooms,
     caller_session,
+    client_txn_id,
     connected_room,
     counting_reader,
     get_agent_id,
@@ -56,12 +67,17 @@ from switch_core.bridges.agent.protocol.agent_detail import (
 from switch_core.bridges.agent.protocol.agent_management import ManagedAgentChanges
 from switch_core.bridges.agent.protocol.instructions import build_room_instructions
 from switch_core.bridges.agent.protocol.types import IntegrationProfile, TrustFeedback
-from switch_core.clients.agent_admin import DELETE_CONFIRM_SECONDS
+from switch_core.bridges.agent.registration_bootstrap import acting_owner_id
+from switch_core.clients.agent_admin import CONFIRM_SECONDS
 from switch_core.db.models import CollaborationBridge, User, require_tenant_id
 from switch_core.db.session_scope import shared_tenant_session
 from switch_core.db.stores.template_store import TemplateStore
-from switch_core.feature_flags import AGENT_MANAGEMENT, SWITCH_BUDDY
+from switch_core.names import refuse_hidden_characters
+from switch_core.providers.registry import offered_provider_ids
 from switch_core.rooms_yaml import GroupSpec, RoomReader, template_json_schema
+from switch_core.security_events import SecuritySignal, log_security_event
+from switch_core.telemetry.milestones import making_from_template
+from switch_core.telemetry.templates import report_template_run
 from switch_core.template_guide import TEMPLATE_GUIDE
 from switch_core.template_installs import InstallSource, record_install, source_of
 from switch_core.template_runs import (
@@ -72,10 +88,21 @@ from switch_core.template_runs import (
     NewAgentPlan,
     Problem,
     TemplateAgents,
+    asking_instead_of_default_bypass,
+    one_buddy_per_person,
+    opening_rooms_as_made,
+    owner_confirmation_problems,
     pending_addressing,
     room_ids_of,
 )
 from switch_core.template_v2 import is_v2_text
+from switch_core.text_limits import (
+    DESCRIPTION_MAX_CHARS,
+    INSTRUCTIONS_MAX_CHARS,
+    check_document_content,
+    check_length,
+    check_reference_value,
+)
 from switch_core.ui_spec import parse_ui_spec
 
 logger = logging.getLogger(__name__)
@@ -323,7 +350,7 @@ async def connect_to_room(
         bridge,
         include_general=include_general_instructions,
     )
-    resources = await protocol.list_room_resources(room.id)
+    resources = await protocol.list_room_resources(agent_id, room.id)
     linked_rooms = await _decorate_linked_rooms(
         protocol, agent_id, resources["linked_rooms"]
     )
@@ -502,13 +529,17 @@ async def list_references() -> dict[str, Any]:
 
     Packages bundle other refs and documents and have their own
     `instructions`; their `references` and `documents` arrays mirror the
-    same shape as the top-level fields.
+    same shape as the top-level fields. An entry in a package marked
+    `"withheld": true` is someone else's, which they keep private: the
+    package's owner cannot share it, so it comes without its `value` or
+    `instructions` and cannot be loaded. Say so if you need it, rather than
+    guessing at what it holds.
     """
     agent_id = get_agent_id()
     room_id = await require_connected_room()
     protocol = get_protocol()
     await protocol.require_room_member(agent_id, room_id)
-    return await protocol.list_room_resources(room_id)
+    return await protocol.list_room_resources(agent_id, room_id)
 
 
 @operation
@@ -533,7 +564,7 @@ async def list_linked_rooms() -> list[dict[str, Any]]:
     room_id = await require_connected_room()
     protocol = get_protocol()
     await protocol.require_room_member(agent_id, room_id)
-    resources = await protocol.list_room_resources(room_id)
+    resources = await protocol.list_room_resources(agent_id, room_id)
     return await _decorate_linked_rooms(protocol, agent_id, resources["linked_rooms"])
 
 
@@ -548,7 +579,7 @@ async def load_internal_documents(ids: list[str]) -> list[dict[str, Any]]:
     Returns:
         List of {id, description, content} entries in the same order as
         the requested ids. Raises an error if any id is not attached to the
-        current room.
+        current room, or is withheld in the package it reaches the room by.
 
     """
     agent_id = get_agent_id()
@@ -561,7 +592,12 @@ async def load_internal_documents(ids: list[str]) -> list[dict[str, Any]]:
     )
 
 
-_ROOM_DOCUMENT_MAX_CONTENT_BYTES = 1_048_576
+def _check_document(
+    description: str | None, instructions: str | None, content: str | None
+) -> None:
+    check_length("description", description, DESCRIPTION_MAX_CHARS)
+    check_length("instructions", instructions, INSTRUCTIONS_MAX_CHARS)
+    check_document_content(content)
 
 
 @operation
@@ -578,6 +614,8 @@ async def create_room_document(
     agent) can later update or delete it via `update_room_document` /
     `delete_room_document`. Other room members can read it via
     `load_internal_documents`, and human users can delete it from the room UI.
+    A document the room's template made can be updated or deleted by an
+    agent in the room whose owner can edit the room.
 
     Args:
         name: Short identifier for the document. Must be unique within this room.
@@ -588,8 +626,7 @@ async def create_room_document(
     Returns:
         ``{"document_id": "..."}``.
     """
-    if len(content.encode("utf-8")) > _ROOM_DOCUMENT_MAX_CONTENT_BYTES:
-        raise ValueError(f"content exceeds {_ROOM_DOCUMENT_MAX_CONTENT_BYTES} bytes")
+    _check_document(description, instructions, content)
     agent_id = get_agent_id()
     room_id = await require_connected_room()
     protocol = get_protocol()
@@ -612,16 +649,13 @@ async def update_room_document(
     instructions: str | None = None,
     content: str | None = None,
 ) -> dict[str, str]:
-    """Update a room-scoped document you created in the connected room.
+    """Update a room-scoped document in the connected room.
 
-    Only the agent that created the document can update it. Pass only the
-    fields you want to change; omit (or set to None) the others.
+    A document an agent created can be updated only by that agent; one the
+    room's template made, by an agent whose owner can edit the room. Pass
+    only the fields you want to change; omit (or set to None) the others.
     """
-    if (
-        content is not None
-        and len(content.encode("utf-8")) > _ROOM_DOCUMENT_MAX_CONTENT_BYTES
-    ):
-        raise ValueError(f"content exceeds {_ROOM_DOCUMENT_MAX_CONTENT_BYTES} bytes")
+    _check_document(description, instructions, content)
     agent_id = get_agent_id()
     room_id = await require_connected_room()
     protocol = get_protocol()
@@ -639,10 +673,11 @@ async def update_room_document(
 
 @operation
 async def delete_room_document(document_id: str) -> dict[str, str]:
-    """Delete a room-scoped document you created in the connected room.
+    """Delete a room-scoped document in the connected room.
 
-    Only the agent that created the document can delete it via MCP. Users
-    can also delete from the room UI as an admin escape hatch.
+    A document an agent created can be deleted only by that agent; one the
+    room's template made, by an agent whose owner can edit the room. The
+    room's owner can also delete one from the room UI, as an escape hatch.
     """
     agent_id = get_agent_id()
     room_id = await require_connected_room()
@@ -679,9 +714,11 @@ async def read_context(
     any entry's) `id` as the `thread_id` argument to post_message /
     send_targeted_message to reply into that thread.
 
-    `kind` is "message" for something a participant said, or "room_join" for
-    someone arriving in the room (body reads "<name> joined the room"). Joins
-    are part of the timeline so the history explains who appeared and when.
+    `kind` is "message" for something a participant said, "room_join" for
+    someone arriving in the room (body reads "<name> joined the room"), or
+    "room_leave" for someone leaving it (body reads "<name> left the room", or
+    "<name> was removed from the room by <who>"). Joins and leaves are part of
+    the timeline so the history explains who appeared and went, and when.
 
     **`truncated` matters.** It is True when older history exists that this
     call did not reach — you are looking at a partial conversation. Widen
@@ -743,6 +780,16 @@ async def read_context(
         context = await protocol.read_context(
             agent_id, room_id, limit=limit, since_ms=since_ms, before_ms=before_ms
         )
+    log_security_event(
+        SecuritySignal.AGENT_ROOM_READ,
+        tenant_id=tenant_id,
+        actor_user_id=None,
+        target_type="room",
+        target_id=room_id,
+        agent_id=agent_id,
+        room_id=room_id,
+        details={"connected": room_id in connected},
+    )
 
     reader = counting_reader()
     if reader is not None and room_id in connected:
@@ -825,6 +872,10 @@ async def post_message(
         message is not delivered at all, and the call fails instead.
         `trust.card` is "dropped" when Switch Trust redacted the text of your
         `ui` card: the card was not sent, only `body` (as `delivered`).
+
+        In a frozen or archived room the call fails and nothing is posted:
+        the room is read-only. Do not retry (see the skill's "Frozen and
+        archived rooms").
     """
     agent_id = get_agent_id()
     room_id = await require_connected_room()
@@ -832,7 +883,12 @@ async def post_message(
     spec = parse_ui_spec(ui) if ui is not None else None
     protocol = get_protocol()
     sent = await protocol.send_message(
-        agent_id, room_id, body, thread_id=thread_id, ui=spec
+        agent_id,
+        room_id,
+        body,
+        thread_id=thread_id,
+        client_txn_id=client_txn_id(),
+        ui=spec,
     )
     return _with_trust({"event_id": sent.event_id}, sent.trust)
 
@@ -919,6 +975,7 @@ async def send_targeted_message(
         body,
         thread_id=thread_id,
         target_roles=target_roles or [],
+        client_txn_id=client_txn_id(),
         ui=spec,
     )
     return _with_trust(
@@ -951,13 +1008,12 @@ async def create_room(
     bridge_id: str | None = None,
     internal_only: bool = False,
     admin_mode: bool = False,
-    security_config: dict[str, Any] | None = None,
     instructions: str | None = None,
     reference_ids: list[str] | None = None,
     package_ids: list[str] | None = None,
     linked_rooms: list[dict[str, str]] | None = None,
-    read_visibility: str = "public",
-    write_visibility: str = "public",
+    read_visibility: str | None = None,
+    write_visibility: str | None = None,
     group_name: str | None = None,
     roles: list[dict[str, Any]] | None = None,
     include_subagents_for: list[str] | None = None,
@@ -967,15 +1023,12 @@ async def create_room(
 ) -> dict[str, Any]:
     """Create a new Switch room.
 
-    Rooms are bridged by default: omitting `bridge_id` uses the instance's
-    default bridge (on a standalone deployment, the bundled Mattermost), so the
-    room is readable by humans without the caller knowing the deployment's
-    topology. Pass `bridge_id` to choose a specific bridge — call
-    `list_bridges` to discover ids and present the choice to the user. Pass
-    `internal_only=True` for an agent-only room with no external channel.
-
-    If the instance has no default bridge configured and you omit `bridge_id`,
-    the room is created internal-only.
+    Omitting `bridge_id` uses the instance's default bridge if one is
+    configured; otherwise the room is unbridged and its people (its creator and
+    the `user_names` given) read it in Switch Console. Pass `bridge_id` to
+    choose a specific bridge — call `list_bridges` to discover ids and present
+    the choice to the user. Pass `internal_only=True` for an agent-only room
+    with no external channel.
 
     Args:
         name: Display name for the room.
@@ -984,15 +1037,22 @@ async def create_room(
             calling agent is not a member unless listed here — include your
             own name if you should join (`caller_is_member` in the result
             says whether you did). Names must already exist in the registry.
-        user_names: Optional list of people to add, each named by their
-            username on the room's messaging app, or by the e-mail address of
-            their account there (not on Discord, which never shares e-mail
-            addresses); their Switch name does not resolve. Your
-            owner's usernames are in `get_my_context` (`messaging_apps`,
-            `your_usernames`). Only meaningful for bridged rooms; to put your
-            owner in an internal-only room, use `include_owner`.
+        user_names: Optional list of people to add. For a room on a
+            messaging app, each is named by their username there, or by the
+            e-mail address of their account there (not on Discord, which
+            never shares e-mail addresses); their Switch name does not
+            resolve. Your owner's usernames are in `get_my_context`
+            (`messaging_apps`, `your_usernames`). For a room on no messaging
+            app (`internal_only`), each is a member of the workspace, named
+            by the e-mail address of their Switch account or their Switch
+            name (`get_my_context` lists them under `workspace.people`); to
+            put your owner in one, use `include_owner`. On a bridged
+            room your owner owns the room but is put in its channel only when
+            none of these people can be, or where the platform needs them
+            there (a private Teams channel, which they own); name them here
+            to have them in it anyway.
         channel_type: One of "channel_public", "channel_private", or "direct".
-            Required when `bridge_id` is set; ignored for internal-only rooms.
+            Omitted, a new channel is private.
             Use "direct" to open a 1:1 DM room — exactly one entry in
             `agent_names` and one in `user_names`. On Slack this is provisioned
             as a private channel with that user invited; the user must already
@@ -1002,7 +1062,6 @@ async def create_room(
         internal_only: Create a room with no external channel, opting out of
             the default bridge. Ignored when `bridge_id` is set.
         admin_mode: When true, the room is created in administrative mode.
-        security_config: Optional dict overriding default protection checks.
         instructions: Room-specific system prompt / guidance shown to agents
             when they connect.
         reference_ids: References to attach at creation. Authorization is
@@ -1012,11 +1071,16 @@ async def create_room(
             references.
         linked_rooms: Directed links from this room to existing rooms. Each
             entry is `{"target_room_id": "...", "label": "..."}`.
-        read_visibility: "public" (anyone may read) or "private" (owner/admin
-            only). Defaults to "public".
-        write_visibility: "public" (anyone may modify — invite, attach, edit)
-            or "private" (owner/admin only). Defaults to "public". Must not be
-            "public" while read_visibility is "private".
+        read_visibility: Who may see the room: "public" (everyone in the
+            workspace) or "private" (those taking part and its owner;
+            administering the workspace does not let anyone in). Omit it and
+            the room follows its channel: a public channel makes a public
+            room, anything else a private one, and a room is private unless
+            you ask for public. A private channel or DM cannot have a public
+            room. Only the owner and room admins change a room, whichever it
+            is.
+        write_visibility: Ignored. Accepted so older instructions that pass
+            it still work; a room has no write visibility of its own.
         group_name: Optional existing room group to file this room under (a
             navigation/visualization layer surfaced in the room list and
             graph). Give its path from the top level, e.g. "Fraud/Incidents",
@@ -1035,9 +1099,10 @@ async def create_room(
             registered `.claude/agents` subagents) should also be added to the
             room. Only the named parents are expanded, not every agent.
         join_event_listeners: Per-agent opt-in. A subset of `agent_names` that
-            should receive `room_join` events in this room (fired when someone
-            joins). Agents not listed do not receive them. Use for a welcome /
-            onboarding agent that should greet new arrivals.
+            should receive `room_join` and `room_leave` events in this room
+            (fired when someone joins or leaves). Agents not listed do not
+            receive them. Use for a welcome / onboarding agent that should
+            greet new arrivals, or a moderator that tracks who is in the room.
         aliases: Optional per-room agent aliases, keyed by agent name → alias.
             `@<alias>` then addresses that agent in the room exactly like its
             real name. Each agent must be in `agent_names`; an alias may
@@ -1058,6 +1123,9 @@ async def create_room(
         after the room was created (race-time failures only; predictable
         errors like missing ids abort creation upfront).
     """
+    refuse_hidden_characters(name)
+    check_length("description", description, DESCRIPTION_MAX_CHARS)
+    check_length("instructions", instructions, INSTRUCTIONS_MAX_CHARS)
     agent_id = get_agent_id()
     protocol = get_protocol()
     async with _refusals_reported("create_room"):
@@ -1073,13 +1141,11 @@ async def create_room(
             bridge_id=bridge_id,
             internal_only=internal_only,
             admin_mode=admin_mode,
-            security_config=security_config,
             instructions=instructions,
             reference_ids=reference_ids,
             package_ids=package_ids,
             linked_rooms=linked_rooms,
             read_visibility=read_visibility,
-            write_visibility=write_visibility,
             group_name=group_name,
             roles=roles,
             aliases=aliases,
@@ -1090,12 +1156,18 @@ async def create_room(
         caller_is_member = agent_id in await protocol.room_store.get_agent_ids(
             session, result.room.id
         )
+    channel_url_fn = getattr(protocol, "channel_web_url", None)
+    channel_url = (
+        await channel_url_fn(result.room) if channel_url_fn is not None else None
+    )
     return {
         "id": result.room.id,
         "name": result.room.name,
         "transport_room_id": result.room.transport_room_id,
         # Deprecated alias, carried for the connector compatibility window.
         "matrix_room_id": result.room.transport_room_id,
+        "external_channel_id": result.room.external_channel_id,
+        "channel_url": channel_url,
         "caller_is_member": caller_is_member,
         "failed_attachments": result.failed_attachments,
     }
@@ -1149,7 +1221,8 @@ async def get_role_detail(room_id: str, role_name: str) -> dict[str, Any]:
 async def define_role(
     name: str, instructions: str, exclusive: bool = False
 ) -> dict[str, Any]:
-    """Define a new role in the connected room. Requires write access to the room.
+    """Define a new role in the connected room. Your owner must be the room's
+    owner or a room admin.
 
     Args:
         name: Role name, unique within the room (e.g. "manager", "worker").
@@ -1172,7 +1245,8 @@ async def edit_role(
     instructions: str | None = None,
     exclusive: bool | None = None,
 ) -> dict[str, Any]:
-    """Edit a role's instructions and/or exclusivity. Requires write access.
+    """Edit a role's instructions and/or exclusivity. Your owner must be the
+    room's owner or a room admin.
 
     Edits take effect on the next `assume_role`; any current holder keeps the
     instructions it already received.
@@ -1189,7 +1263,7 @@ async def edit_role(
 async def delete_role(name: str) -> dict[str, Any]:
     """Delete a role from the connected room (and any lease on it).
 
-    Requires write access to the room.
+    Your owner must be the room's owner or a room admin.
     """
     agent_id = get_agent_id()
     room_id = await require_connected_room()
@@ -1291,6 +1365,9 @@ async def create_reference(
         `{"id", "type", "name", "read_visibility", "write_visibility"}` of the
         created reference.
     """
+    check_length("description", description, DESCRIPTION_MAX_CHARS)
+    check_length("instructions", instructions, INSTRUCTIONS_MAX_CHARS)
+    check_reference_value(value)
     agent_id = get_agent_id()
     protocol = get_protocol()
     ref = await protocol.create_reference(
@@ -1316,8 +1393,8 @@ async def create_reference(
 async def attach_reference_to_room(room_id: str, reference_id: str) -> dict[str, bool]:
     """Attach an existing Reference to an existing room.
 
-    Authorization: your agent's owner must be able to access the
-    reference (public, owned by them, or they are an admin). Use
+    Authorization: your agent's owner must be able to read the reference
+    (public, or owned by them) and be in the room. Use
     `create_reference` first if you need to create one.
 
     Args:
@@ -1439,9 +1516,11 @@ async def list_room_schedules(room_id: str) -> list[dict[str, Any]]:
 
     Returns:
         One `{id, agents, text, cron, run_at, timezone, paused, next_run_at,
-        last_run_at, set_up_by_you}` per schedule, oldest first. `next_run_at`
-        is null once a one-off has been sent; `set_up_by_you` marks the ones
-        you may change.
+        last_run_at, last_skipped_at, last_skip_reason, set_up_by_you}` per
+        schedule, oldest first. `next_run_at` is null once a one-off has been
+        sent; `last_skipped_at` and `last_skip_reason` say when a run was last
+        skipped because the room's scheduled posts came too fast, and why;
+        `set_up_by_you` marks the ones you may change.
     """
     return await get_protocol().list_room_schedules(get_agent_id(), room_id)
 
@@ -1473,7 +1552,10 @@ async def create_room_schedule(
     It is posted as you, so each agent answers it as it would answer you, and
     it stops (paused, the room told) if you leave the room. You need to be in
     the room, and your owner needs to be allowed to manage it (its owner or a
-    workspace admin). Give exactly one of `cron` and `run_at`.
+    room admin). Give exactly one of `cron` and `run_at`. A room and a
+    workspace hold a limited number of schedules, one addresses a limited
+    number of agents, and a recurring one runs at most so often; a refusal
+    says which limit it met.
 
     Args:
         room_id: The Switch room id.
@@ -1584,21 +1666,27 @@ async def list_bridges() -> list[dict[str, Any]]:
         (at most one).
 
         `can_create_channels` is false when Switch cannot make a channel on
-        that bridge — either the platform has no such call (Telegram) or an
-        operator has withheld it. Creating a room on one of those fails, so
-        offer an existing channel instead: the chat is made on the platform,
-        the Switch app is added to it, and the room is adopted from that.
+        that bridge — the platform has no such call (Telegram), an operator
+        has withheld it, or a Microsoft Teams connection has no default team
+        yet, which it gets when Switch is added to a team. Creating a room on
+        one of those fails, so offer an existing channel instead: the chat is
+        made on the platform, the Switch app is added to it, and the room is
+        adopted from that.
 
         `can_create_private_channels` says whether `channel_type`
         "channel_private" can be asked for there. Where
         `private_channel_needs_linked_account` is true, the room's owner,
         your owner when you create it, must have linked and confirmed their
-        account on that platform: Switch puts them in the private channel
-        through it (on Teams, as its owner), and refuses the room when they
-        have not, since nobody could get into it otherwise. A new public
-        channel puts them in too when they have such an account (not on
-        Teams, where that would add them to the whole team), and is made
-        without them when they have none.
+        account on that platform when the room is for nobody else: Switch
+        puts them in the private channel through it, and refuses the room
+        when they have not, since nobody could get into it otherwise. When
+        you name people in `user_names`, they are who is put in, and your
+        owner is added only if none of them could be, so no linked account
+        is needed up front. Teams is the exception: a private channel there
+        is always made with your owner's linked account as its owner. A new
+        public channel puts your owner in on the same terms when they have
+        such an account (never on Teams, where that would add them to the
+        whole team).
     """
     protocol = get_protocol()
     return await protocol.list_bridges()
@@ -1610,8 +1698,10 @@ async def invite_agent_to_room(
 ) -> dict[str, bool]:
     """Invite an agent into an existing room by name.
 
-    A direct or group conversation is refused: its platform fixes who is in
-    it, and the people in it add agents with `!invite-agent` there.
+    A direct or group conversation on a messaging app is refused: its
+    platform fixes who is in it, and the people in it add agents with
+    `!invite-agent` there. A one-to-one Switch chat you are in takes the
+    agent, and becomes a group chat.
 
     Args:
         room_id: The Switch room id (UUID string).
@@ -1660,36 +1750,89 @@ async def remove_agent_from_room(room_id: str, agent_name: str) -> dict[str, boo
 
 @operation
 async def add_users_to_room(room_id: str, user_names: list[str]) -> dict[str, Any]:
-    """Add one or more human users to an existing bridged room by name.
+    """Add one or more people to an existing room by name.
 
-    Unlike `invite_agent_to_room` (which adds agents), this adds humans. The
-    room must already be bridged: each user is added to the room's external
-    channel (Slack/Mattermost) and joined to the Switch room. Each name must
-    be a user already known to that bridge — e.g. someone who has signed into
-    the workspace — otherwise the bridge cannot resolve them. Use this after a
-    bridge change to re-invite the humans who were dropped, since their
-    identities are bridge-specific and are not carried across. A direct or
-    group conversation is refused: its platform fixes who is in it.
+    Unlike `invite_agent_to_room` (which adds agents), this adds people. How
+    a person is named depends on where the room lives (`get_room_detail`
+    says):
+
+    - A room on a messaging app: each person is added to its channel there
+      and joined to the Switch room. Name them by their username on that app,
+      or the e-mail address of their account there (not on Discord, which
+      never shares e-mail addresses); their Switch name does not resolve. They
+      must already be known to that bridge, e.g. have signed into the
+      workspace. Your owner's usernames are in `get_my_context`
+      (`messaging_apps`, `your_usernames`).
+    - A room on no messaging app, read in Switch Console and the dashboard:
+      each person must already be a member of the workspace. Name them by the
+      e-mail address of their Switch account, or their Switch name exactly.
+      Someone not in the workspace yet has to be invited to it first.
+
+    A direct or group conversation on a messaging app is refused: who is in
+    it is fixed there. A one-to-one Switch chat you are in takes people, and
+    becomes a group chat.
 
     Args:
         room_id: The Switch room id (UUID string).
-        user_names: The people to add, each named by their username on the
-            room's messaging app, or by the e-mail address of their account
-            there (not on Discord, which never shares e-mail addresses); their
-            Switch name does not resolve. Your owner's usernames
-            are in `get_my_context` (`messaging_apps`, `your_usernames`).
+        user_names: The people to add, named as above.
 
     Returns:
         `{"ok": bool, "added": [...], "unresolved": [...]}`. `unresolved`
-        lists names the bridge had no external user for — they were skipped,
-        not added (likely they have not signed into the workspace yet). `ok`
-        is true only when every requested name was added.
+        lists names that matched nobody, or in a room on no messaging app more
+        than one person — they were skipped, not added. `ok` is true only when
+        every requested name was added.
     """
     agent_id = get_agent_id()
     protocol = get_protocol()
     unresolved = await protocol.add_users_to_room(agent_id, room_id, user_names)
     added = [name for name in user_names if name not in unresolved]
     return {"ok": not unresolved, "added": added, "unresolved": unresolved}
+
+
+@operation
+async def remove_users_from_room(room_id: str, user_names: list[str]) -> dict[str, Any]:
+    """Take one or more people out of a room by name — the opposite of
+    `add_users_to_room`.
+
+    In a room on a messaging app each person is taken out of its channel
+    there and then the Switch room; in a room on none, out of the room.
+    Either way it stops what reaches them and ends what being in the room
+    let them do. The room's history records that you removed them. Only
+    the room's owner or a room admin may (an agent acts with its owner's
+    rights). A direct or group conversation is refused: its platform fixes
+    who is in it. Confirm with the person asking first.
+
+    The room follows its channel, so someone the platform will not remove
+    stays in the room too: everyone on Telegram, whose bots cannot remove
+    people; anyone in Slack's #general; anyone in a standard Teams channel,
+    whose members are its team's. Tell the person asking to remove them on
+    the platform; Switch notices and takes them out of the room itself.
+
+    Args:
+        room_id: The Switch room id (UUID string).
+        user_names: The people to remove, named as `add_users_to_room`
+            takes them: by their username on the room's messaging app, or in
+            a room on none, by the e-mail address of their Switch account or
+            their Switch name. Someone who owns an agent in a room on no
+            messaging app stays while the agent does, and is refused.
+
+    Returns:
+        `{"ok": bool, "removed": [...], "not_in_room": [...],
+        "platform_refused": [...]}`. `not_in_room` lists names nobody in the
+        room goes by. `platform_refused` lists people the platform would not
+        remove, who are still in the room. `ok` is true only when everyone
+        named was removed.
+    """
+    agent_id = get_agent_id()
+    protocol = get_protocol()
+    misses = await protocol.remove_users_from_room(agent_id, room_id, user_names)
+    missed = {m.name for m in misses}
+    return {
+        "ok": not misses,
+        "removed": [name for name in user_names if name not in missed],
+        "not_in_room": [m.name for m in misses if m.reason == "not_in_room"],
+        "platform_refused": [m.name for m in misses if m.reason == "platform_refused"],
+    }
 
 
 @operation
@@ -1701,8 +1844,8 @@ async def list_all_rooms(
 ) -> dict[str, Any]:
     """List the rooms on this Switch instance this agent may see, a page at
     a time, oldest first: every room its owner can read (public rooms and
-    ones the owner takes part in; all rooms for a workspace admin) plus the
-    rooms it is a member of. Use `list_rooms` instead to see only the rooms
+    ones the owner takes part in, which administering the workspace does not
+    widen) plus the rooms it is a member of. Use `list_rooms` instead to see only the rooms
     this agent is assigned to.
 
     Args:
@@ -1726,6 +1869,16 @@ async def list_all_rooms(
         name_contains=name_contains,
         limit=limit,
         cursor=cursor,
+    )
+    log_security_event(
+        SecuritySignal.AGENT_ROOMS_LISTED,
+        tenant_id=require_tenant_id(),
+        actor_user_id=None,
+        target_type="agent",
+        target_id=agent_id,
+        agent_id=agent_id,
+        room_id=None,
+        details={"rooms": len(rooms), "next_page": next_cursor is not None},
     )
     return {
         "rooms": [
@@ -1797,6 +1950,7 @@ async def create_room_group(
         member_rooms, child_groups} for the new group (room_count 0, empty
         member_rooms/child_groups). `path` is the root-first ancestry.
     """
+    refuse_hidden_characters(name)
     agent_id = get_agent_id()
     protocol = get_protocol()
     return await protocol.create_room_group(
@@ -1838,7 +1992,9 @@ async def create_room_from_yaml(
 
     A ``kickoff:`` is posted with your authority, not your owner's, and with
     the run so far appended: the rooms that led here and who made them. The
-    call is refused, with nothing created, when the kickoff mentions an agent
+    call is refused, with nothing created, when a room names an agent that
+    takes requests from neither your owner nor you (as `create_room` is),
+    when the kickoff mentions an agent
     that does not accept messages from you, when you ask for a room with the
     same kickoff as one you already made further up the same path (the run is
     then paused until your owner lets it continue), when the run was paused
@@ -1880,7 +2036,8 @@ async def _acting_for() -> ActingFor:
         agent = await protocol.agent_store.get(session, agent_id)
         if agent is None:
             raise ValueError(f"Unknown agent: {agent_id}")
-        owner = await session.get(User, agent.owner_id) if agent.owner_id else None
+        owner_id = await acting_owner_id(session, agent)
+        owner = await session.get(User, owner_id) if owner_id else None
         if owner is None:
             raise ValueError(
                 f"Agent {agent_id} has no owner and cannot provision rooms"
@@ -1946,6 +2103,9 @@ async def _provision_as_agent(
                         for p in new_agents
                     ]
                 )
+        new_agents = asking_instead_of_default_bypass(new_agents)
+        if unconfirmed := owner_confirmation_problems(new_agents):
+            raise AgentsNotCreated(unconfirmed)
         creator = TemplateAgents(
             protocol=protocol,
             management=management_port(),
@@ -1963,17 +2123,19 @@ async def _provision_as_agent(
 
     rooms_yaml = protocol.room_yaml_service()
     # As the owner without admin reach, plus the rooms the agent is in.
-    reader = RoomReader(Principal(owner.id, False), agent_id=agent.id)
+    reader = RoomReader(
+        Principal(owner.id, is_admin=False, is_operator=False), agent_id=agent.id
+    )
     inputs = await rooms_yaml.resolve_defaults(yaml, inputs, reader=reader)
     builtins = await rooms_yaml.builtins_for(
         user_id=owner.id, name=owner.name, email=owner.email, text=yaml, inputs=inputs
     )
-    parsed = rooms_yaml.parse_template(yaml, inputs=inputs, builtins=builtins)
+    parsed = await rooms_yaml.read_template(yaml, inputs=inputs, builtins=builtins)
     if isinstance(parsed.spec, GroupSpec):
         # Without the owner's admin reach, which filing rooms in a group needs.
         require_group_filing(False)
     await rooms_yaml.check_entity_params(parsed, reader=reader)
-    await rooms_yaml.check_bridges(parsed)
+    await rooms_yaml.check_bridges(parsed, creator=builtins["$creator"])
     room_specs = (
         [(r, r.kickoff) for r in parsed.spec.rooms]
         if isinstance(parsed.spec, GroupSpec)
@@ -1982,6 +2144,7 @@ async def _provision_as_agent(
     await _require_agents_exist(
         [n for spec, _ in room_specs for n in spec.agents if n not in created_names]
     )
+    await rooms_yaml.check_invites(parsed, user_id=owner.id, agent_id=agent.id)
     kickoffs = [
         (text, list(spec.agents), dict(spec.aliases or {}))
         for spec, text in room_specs
@@ -1999,15 +2162,18 @@ async def _provision_as_agent(
             if creator is None
             else await creator.create(tenant_id, owner.id, checked)
         )
+        room_made = opening_rooms_as_made(creator, tenant_id, created, room_addressing)
         try:
             if isinstance(parsed.spec, GroupSpec):
                 group_result = await rooms_yaml.provision_group(
                     parsed.spec,
                     user_id=owner.id,
                     is_admin=False,
+                    is_operator=False,
                     creator_name=builtins["$creator"],
                     origin=origin,
                     template_name=template_name,
+                    on_room_made=room_made,
                 )
                 result = group_result.model_dump()
             else:
@@ -2016,9 +2182,11 @@ async def _provision_as_agent(
                     kickoff=parsed.kickoff,
                     user_id=owner.id,
                     is_admin=False,
+                    is_operator=False,
                     creator_name=builtins["$creator"],
                     origin=origin,
                     template_name=template_name,
+                    on_room_made=room_made,
                 )
                 result = room_result.model_dump()
             if creator is not None and room_addressing:
@@ -2072,8 +2240,7 @@ def _agent_templates() -> AgentTemplates:
     return AgentTemplates(
         TemplateStore(),
         max_bytes=protocol.config.template_max_bytes,
-        agent_management=protocol.config.feature_flags[AGENT_MANAGEMENT],
-        switch_buddy=protocol.config.feature_flags[SWITCH_BUDDY],
+        telemetry=protocol.telemetry,
     )
 
 
@@ -2098,11 +2265,14 @@ async def list_templates(
     query: str | None = None,
     kind: str | None = None,
 ) -> list[dict[str, Any]]:
-    """List the templates saved on this workspace that you can use.
+    """List the templates on this workspace that you can use.
 
-    That is every shared template plus your owner's private ones. Each row
-    says who saved it (a person, or which agent) and ``can_edit``: whether
-    you may change or delete it, which is true only for templates you saved.
+    That is the templates that come with Switch (ids starting ``official:``,
+    saved by "Switch"), less any a workspace admin removed from the
+    workspace, then every shared template plus your owner's private ones.
+    Each row says who saved it (a person, or which agent) and ``can_edit``:
+    whether you may change or delete it, which is true only for templates
+    you saved.
 
     Args:
         query: Only templates whose name or description contains this.
@@ -2168,7 +2338,9 @@ async def run_template(
 
     Everything ``create_room_from_yaml`` says about kickoffs and refusals
     applies here too, and the run is listed under the template's name in
-    Switch Console.
+    Switch Console. A person has one switch-buddy per workspace: running
+    switch-buddy's template for an owner who has one is refused
+    (``buddy_exists``), naming it.
 
     An agent or team template creates its agents as managed agents of your
     owner, each on the machine its entry names (``machine:`` or a ``machine``
@@ -2178,12 +2350,20 @@ async def run_template(
     anything would fail, nothing is created and the refusal lists every
     problem with its reason code. If the rooms then fail, the agents created
     are deleted again. Confirm what will be created with the person asking
-    first: it starts real agents on their machines.
+    first: it starts real agents on their machines. An agent with bypass mode
+    on, ``permissionMode: bypassPermissions`` in its ``advanced_config``,
+    ``can_manage_agents: true``, ``addressing: anyone`` or any
+    ``connections`` is refused (``needs_owner_confirmation``): your owner
+    confirms those, so ask them to run the template, or create the agent
+    without them with ``create_agent``.
 
     Args:
         template_id: The id from ``list_templates``.
         inputs: Values for the template's params (see ``get_template``),
-            including a ``machine`` or ``provider`` param.
+            including a ``machine`` or ``provider`` param. A ``bridge`` param
+            also takes ``"Switch Console"``: the room is then on no messaging
+            app, with your owner in it as one of their Switch Console chats
+            (only where the server has group chats).
         agents: Existing agents to stand in for slots instead of creating
             them, ``{slot name: agent name}``, the slot named as
             ``get_template`` lists it or as it reads with your inputs. Only a
@@ -2205,13 +2385,33 @@ async def run_template(
         async with protocol.session_factory() as session:
             template = await _agent_templates().load(session, acting, template_id)
             content, name = template.content, template.name
-        return await _run_document(
+        result = await _run_document(
             content,
             inputs,
             agents or {},
             template_name=name,
             source=source_of(template),
         )
+        report_template_run(
+            protocol.telemetry,
+            template_id=template.id,
+            run_by_kind="agent",
+            result=result,
+        )
+        await _count_run(template.id)
+        return result
+
+
+async def _count_run(template_id: str) -> None:
+    """Count a run that has already made its agents and rooms. A failure here
+    is not the run's: it is logged, and the run goes uncounted rather than
+    reported as failed to an agent that might then run it again."""
+    try:
+        async with get_protocol().session_factory() as session:
+            await TemplateStore().record_run(session, template_id, run_by=None)
+            await session.commit()
+    except Exception:
+        logger.exception("Could not count a run of template %s", template_id)
 
 
 async def _run_document(
@@ -2235,7 +2435,8 @@ async def _run_document(
             content,
             inputs,
             reader=RoomReader(
-                Principal(acting.owner.id, False), agent_id=acting.agent.id
+                Principal(acting.owner.id, is_admin=False, is_operator=False),
+                agent_id=acting.agent.id,
             ),
         )
     builtins = await rooms_yaml.builtins_for(
@@ -2245,32 +2446,45 @@ async def _run_document(
         text=content,
         inputs=inputs,
     )
-    plan = plan_template(
+    plan = await asyncio.to_thread(
+        plan_template,
         content,
         filled,
         inputs or {},
         builtins=builtins,
         machines=await _owners_machines(),
+        providers=offered_provider_ids(protocol.config.feature_flags),
     )
-    result = await _provision_as_agent(
-        plan.document,
-        plan.inputs or None,
-        template_name=template_name,
-        new_agents=plan.new_agents,
-        room_addressing=plan.room_addressing,
-    )
-    if source is not None:
-        await record_install(
-            protocol.session_factory,
-            require_tenant_id(),
-            owner_id=acting.owner.id,
-            source=source,
-            document=content,
-            inputs=inputs or {},
-            builtins=builtins,
-            plans=plan.new_agents,
-            created=result.get("created_agents") or [],
-        )
+    template_id = None if source is None else source.template_id
+    async with one_buddy_per_person(
+        protocol.session_factory,
+        require_tenant_id(),
+        acting.owner.id,
+        template_id,
+        plan.new_agents,
+    ):
+        with making_from_template(template_id):
+            result = await _provision_as_agent(
+                plan.document,
+                plan.inputs or None,
+                template_name=template_name,
+                new_agents=plan.new_agents,
+                room_addressing=plan.room_addressing,
+            )
+        if source is not None:
+            await record_install(
+                protocol.session_factory,
+                require_tenant_id(),
+                owner_id=acting.owner.id,
+                source=source,
+                document=content,
+                inputs=inputs or {},
+                builtins=builtins,
+                plans=plan.new_agents,
+                created=result.get("created_agents") or [],
+                telemetry=protocol.telemetry,
+                created_by_kind="agent",
+            )
     return result
 
 
@@ -2429,6 +2643,8 @@ async def list_agents(
         connection_model, tool_count, model_count, owner_id, owner_name,
         oauth_client_id, created_at, parent_agent_id, known_agent_type,
         known_agent_options}.
+        `known_agent_options` and `oauth_client_id`, how an agent is set up
+        on its owner's machine, are null unless your owner owns the agent.
         `icon_url` is null when the agent has no icon set. `display_name` is
         null when the agent has no display name set; fall back to `name`.
         Address agents by `name`: `display_name` is a human label that routes
@@ -2448,7 +2664,11 @@ async def get_agent_detail(agent_id: str) -> dict[str, Any]:
 
     Readable for any agent (not just your own). Use it to inspect another
     agent's configuration, capabilities, room memberships, and live sessions.
-    A room your owner cannot read is not named in it.
+    A room your owner cannot read is not named in it, and nor is a session
+    there. Unless your owner owns the agent, `known_agent_options` and
+    `oauth_client_id` (how it is set up on its owner's machine) are null, and
+    so is a session's `controller_id` (the device it runs on) unless your
+    owner also administers the workspace, whose admins see every device.
 
     Args:
         agent_id: The target agent's id (from `list_participants` or
@@ -2467,9 +2687,11 @@ async def get_agent_detail(agent_id: str) -> dict[str, Any]:
         `can_manage_agents` is whether the agent's owner lets it list their
         machines and create agents on them, where agent management runs.
         `addressing` is who may address the agent, and so who may answer
-        its questions and approvals in a room (outside one, only its owner):
-        {policy} for another agent, {policy, rules} when you look yourself
-        up. `policy` is "owner_only" (its owner alone),
+        its questions and approvals in a room (outside one, only its owner).
+        To let more people or agents address an agent, yourself included,
+        call `request_agent_rule`: its owner approves it in the room.
+        It is {policy} for another agent, {policy, rules} when you look
+        yourself up. `policy` is "owner_only" (its owner alone),
         "owner_and_owner_agents" (its owner and any agent they own),
         "anyone" or "custom". `rules` are the policy's rules, empty for
         "anyone"; a sender is let in when any rule matches. Each is {rooms,
@@ -2523,7 +2745,7 @@ async def request_agent_deletion(agent_id: str) -> dict[str, Any]:
         "agent_name": name,
         "status": "awaiting_confirmation",
         "confirm_with": f"!delete-agent {name} confirm",
-        "expires_in_seconds": int(DELETE_CONFIRM_SECONDS),
+        "expires_in_seconds": int(CONFIRM_SECONDS),
     }
 
 
@@ -2535,6 +2757,7 @@ async def update_agent_detail(
     display_name: str | None = None,
     icon_url: str | None = None,
     addressing: str | None = None,
+    mid_turn_delivery: str | None = None,
     provider: str | None = None,
     model: str | None = None,
     advanced_config: dict[str, Any] | None = None,
@@ -2550,7 +2773,9 @@ async def update_agent_detail(
 
     Owner-only: the agent's owner must be your own owner (a permission error
     otherwise), and never yourself: your own settings are your owner's to
-    change, in Switch Console. Omit a field to leave it unchanged.
+    change, in Switch Console. The one thing you may ask for yourself is who
+    can talk to you: call `request_agent_rule`, and your owner approves it
+    in the room. Omit a field to leave it unchanged.
 
     Any agent:
         name: Rename it: the identifier people type and mention (lowercase
@@ -2570,7 +2795,15 @@ async def update_agent_detail(
             ui-avatars.com.
         addressing: Who can address it: "owner_only" (your owner alone, not
             even their other agents, you included), "owner_and_owner_agents"
-            (your owner and any agent they own) or "anyone".
+            (your owner and any agent they own) or "anyone". Opening it wider
+            than it is waits for your owner to confirm (below). To let in
+            particular people or agents, or anyone in some rooms only, call
+            `request_agent_rule` instead.
+        mid_turn_delivery: What a message sent while it is working does:
+            "steer" (the default) hands it to the running turn, whoever sent
+            it and from wherever; "queue" always runs it as a turn of its own
+            once the running one ends. Providers that cannot steer always
+            queue.
 
     A managed agent (one `list_managed_agents` shows) only, and only with the
     "can manage agents" capability:
@@ -2584,9 +2817,11 @@ async def update_agent_detail(
         instructions: Its system prompt (at most 32 KiB).
         auto_mode: Auto mode: the provider's own automatic review lets safe
             actions run without asking and still asks a person before risky
-            ones. On by default for new agents.
+            ones. On by default for new agents, except OpenCode's: its auto
+            mode has no review and runs every command without asking, so
+            turn it on for OpenCode only when the person asks for that.
         auto_approve: Bypass mode: run every tool without any permission
-            check; overrides `auto_mode`. Unsafe; turn it on only when the
+            check; overrides `auto_mode`. Unsafe; ask for it only when the
             person explicitly asks.
         directory: Working directory on its machine; "" for the machine's
             own workspace for the agent, whose path Switch fills in.
@@ -2601,6 +2836,27 @@ async def update_agent_detail(
     a session mid-turn picks them up when the turn ends, and a running
     conversation is told its new instructions.
 
+    Your owner confirms a change that widens what the agent may do on its
+    own, or who may reach it: turning `auto_approve` or `auto_mode` on,
+    `advanced_config` with `permissionMode` "bypassPermissions" or "auto", a
+    new `directory` (other than "" for the machine's own workspace), `machine`
+    or `provider`, `addressing` wider than it is now ("anyone", or
+    "owner_and_owner_agents" for an agent your owner's agents cannot address
+    yet), or `instructions` for an agent that has bypass on (`auto_approve`,
+    or `permissionMode` "bypassPermissions") once the call is made. That is
+    not made by this call: it is posted in the room you are
+    connected to (connect to one first), with the other managed fields of the
+    same call, and waits for your owner to press Approve on Switch's notice
+    or send `!agent-change <name> confirm` there within ten minutes;
+    otherwise it expires, and your owner can reopen it for another ten
+    minutes with the notice's Ask again button or `!agent-change <name>
+    again`. Only the owner can confirm it, never you or another agent, and
+    one change per agent waits at a time. Tell the person what it changes
+    and how to approve it.
+    Turning bypass or auto mode off, any other `permissionMode`, a narrower
+    `addressing`, and every other field apply at once, as does a value the
+    agent already has.
+
     Returns:
         The `get_agent_detail` shape plus `managed`: for a managed agent, the
         entry `list_managed_agents` shows for it (provider, model,
@@ -2611,6 +2867,10 @@ async def update_agent_detail(
         templates_mentioning_old_name}` — each chat platform that could not be
         updated yet (the rename stands; it catches up when its bridge next
         starts), and saved templates whose text still says the old name.
+        Plus `awaiting_confirmation` when a change waits for your owner:
+        `{status, agent_name, owner, fields, needs_confirmation_for,
+        confirm_with, expires_in_seconds, message}`, with `managed` showing
+        the agent as it still is.
     """
     caller_id = get_agent_id()
     protocol = get_protocol()
@@ -2621,6 +2881,7 @@ async def update_agent_detail(
         display_name=display_name,
         icon_url=icon_url,
         addressing=addressing,
+        mid_turn_delivery=mid_turn_delivery,
         third_party_avatars=protocol.config.third_party_avatars_enabled,
     )
     changes = ManagedAgentChanges(
@@ -2640,7 +2901,7 @@ async def update_agent_detail(
         # A rename changes what everyone types to reach the agent, so an agent
         # may only do it with the same capability that lets it change an
         # agent's model or machine. People rename from the gateway or with
-        # the chat commands, under the owner-or-admin rule.
+        # the chat commands, under the owner-only rule.
         await permitted_to_manage()
         current = await protocol.get_agent_detail(caller_id, agent_id)
         rename_label = current.display_name if display_name is None else display_name
@@ -2655,6 +2916,9 @@ async def update_agent_detail(
             raise ValueError(str(exc)) from exc
     port = management_port()
     managed: dict[str, Any] | None = None
+    held: dict[str, Any] | None = None
+    managed_now: dict[str, Any] | None = None
+    confirming: tuple[str, ...] = ()
     if not changes.is_empty():
         if port is None:
             raise ValueError(
@@ -2663,6 +2927,47 @@ async def update_agent_detail(
                 "run state Switch can set."
             )
         permitted = await permitted_to_manage()
+        managed_now = await port.managed_agent(
+            permitted.tenant_id, permitted.owner.id, agent_id
+        )
+        if managed_now is not None:
+            confirming = fields_to_confirm(changes, managed_now)
+        if confirming:
+            await port.check_managed_agent_changes(
+                permitted.tenant_id, permitted.owner.id, agent_id, changes
+            )
+    policy_now = (
+        await current_addressing(protocol, agent_id) if addressing is not None else None
+    )
+    opens_addressing = addressing is not None and addressing_widens(
+        policy_now, addressing
+    )
+    if confirming or opens_addressing:
+        held = await hold_change(
+            protocol,
+            port,
+            room_id=await require_connected_room(),
+            caller_id=caller_id,
+            owner=await owner_of(protocol, agent_id),
+            agent_id=agent_id,
+            changes=changes if confirming else None,
+            addressing=addressing if opens_addressing else None,
+            managed_now=managed_now,
+            policy_now=policy_now,
+            confirming=confirming + (("addressing",) if opens_addressing else ()),
+        )
+    if opens_addressing:
+        profile = AgentProfileUpdate(
+            columns={
+                key: value
+                for key, value in profile.columns.items()
+                if key != "addressing_policy"
+            }
+        )
+    if confirming:
+        managed = managed_now
+    elif not changes.is_empty():
+        assert port is not None
         managed = await port.update_managed_agent(
             permitted.tenant_id, permitted.owner.id, agent_id, changes, protocol
         )
@@ -2695,6 +3000,26 @@ async def update_agent_detail(
     }
     if renamed is not None:
         response["renamed"] = renamed
+    if held is not None:
+        response["awaiting_confirmation"] = held
+    profile_given = {
+        "description": description,
+        "display_name": display_name,
+        "icon_url": icon_url,
+        "addressing": addressing,
+        "mid_turn_delivery": mid_turn_delivery,
+    }
+    applied = [
+        field
+        for field, value in profile_given.items()
+        if value is not None and not (field == "addressing" and opens_addressing)
+    ]
+    applied += ["name"] if renamed is not None else []
+    applied += [] if confirming else list(changed_fields(changes))
+    if applied:
+        await record_change_by_agent(
+            protocol, caller_id=caller_id, agent_id=agent_id, fields=applied
+        )
     return response
 
 
@@ -2712,7 +3037,8 @@ async def get_room_detail(room_id: str) -> dict[str, Any]:
     Returns:
         {id, name, description, channel_type, admin_mode, instructions,
         matrix_room_id, created_at, bridge_id, bridge_display_name,
-        external_channel_id, group_id, group_name, group_path (the group's
+        external_channel_id, channel_url (an https link that opens the room's
+        channel on its app, or null), group_id, group_name, group_path (the group's
         root-first ancestry, e.g. "Parent / Child"; null when standalone),
         agent_names, agent_statuses (keyed by agent name), connected_user_names,
         aliases (per-room agent aliases, keyed by agent name → alias),
@@ -2753,7 +3079,7 @@ async def update_room(
             unchanged.
         admin_mode: New admin-mode flag, or None to leave unchanged.
         join_event_listeners: Partial map of agent name → whether that agent
-            should receive `room_join` events in this room. Only the named
+            should receive `room_join` and `room_leave` events in this room. Only the named
             agents change; omit to leave all memberships unchanged. Each named
             agent must already be a member of the room.
         bridge_id: Move the room onto this collaboration bridge. A fresh
@@ -2775,8 +3101,11 @@ async def update_room(
             on a bridge change, so the old one still exists). The id must be a
             real channel on the target bridge whose bridge bot is a member,
             and one the bridge serves: a channel belonging to another Discord
-            server than the bridge's is refused. Ignored unless `bridge_id` is
-            given.
+            server than the bridge's is refused. A private channel is refused
+            unless your owner, through the account they linked on that
+            platform, is a member of the channel, and a room
+            moved onto a channel that is not public is made private. Ignored
+            unless `bridge_id` is given.
         aliases: Per-room agent aliases to set, keyed by agent name → alias.
             `@<alias>` then addresses that agent in the room like its real
             name. Pass an empty string ("") as the value to clear an agent's
@@ -2789,6 +3118,10 @@ async def update_room(
         The full, updated room detail (same shape as get_room_detail),
         including the room's current `aliases` map.
     """
+    if name is not None:
+        refuse_hidden_characters(name)
+    check_length("description", description, DESCRIPTION_MAX_CHARS)
+    check_length("instructions", instructions, INSTRUCTIONS_MAX_CHARS)
     agent_id = get_agent_id()
     protocol = get_protocol()
     detail = await protocol.update_room(
@@ -2820,8 +3153,8 @@ async def archive_room(room_id: str) -> dict[str, Any]:
     feature-implementation or bug-fix room) to keep the active list tidy.
     Reverse it with `unarchive_room`.
 
-    You must be a member of the room and have write access to it; fails with
-    a permission error otherwise.
+    Your owner must be the room's owner or a room admin; fails with a
+    permission error otherwise.
 
     Args:
         room_id: The Switch room id (UUID string).
@@ -2840,8 +3173,8 @@ async def unarchive_room(room_id: str) -> dict[str, Any]:
     """Unarchive a room you are a member of, restoring it to the default
     active room lists.
 
-    The inverse of `archive_room`. You must be a member of the room and have
-    write access to it; fails with a permission error otherwise.
+    The inverse of `archive_room`. Your owner must be the room's owner or a
+    room admin; fails with a permission error otherwise.
 
     Args:
         room_id: The Switch room id (UUID string).

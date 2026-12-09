@@ -1,3 +1,4 @@
+import { agentFetch, RelayNotProvenError } from '@sandboxaq/switch-agent-runtime';
 import { z } from 'zod';
 import { validServiceToken } from './service-github';
 
@@ -79,6 +80,20 @@ export const serviceGrantSchema = z.object({
   access: z.enum(['read', 'write']),
   tool_mode: z.enum(['allow', 'deny']),
   tools: z.array(z.string()),
+  /**
+   * The only tools of the vendor's MCP servers the session may list and call,
+   * for a service Switch lists by level; null where the vendor's tools pass
+   * through as it lists them, and from a Switch that predates the lists.
+   */
+  listed_tools: z.array(z.string()).nullable().default(null),
+  /**
+   * True where the session may list and call only the tools the vendor's own
+   * annotations mark read-only (`readOnlyHint`): a read grant on a service
+   * whose levels follow the vendor's labels. False from a Switch from before it.
+   */
+  vendor_read_only: z.boolean().default(false),
+  /** Tools of the vendor's MCP servers no grant is offered, whatever their label. */
+  withheld_tools: z.array(z.string()).default([]),
   resources: z.record(z.string(), z.unknown()),
   /** Moves on every change to the grant. Absent from a Switch from before it. */
   revision: z.number().int().optional(),
@@ -143,12 +158,18 @@ export async function readServiceGrants(
   if ((noGrantsRoute.get(url) ?? 0) > Date.now()) return [];
   let response: Response;
   try {
-    response = await fetchImpl(url, {
-      headers: { Authorization: `Bearer ${switchEndpoint.token}` },
-      redirect: 'error',
-      signal: AbortSignal.timeout(15_000),
-    });
+    response = await agentFetch(
+      switchEndpoint,
+      url,
+      {
+        redirect: 'error',
+        signal: AbortSignal.timeout(15_000),
+      },
+      fetchImpl
+    );
   } catch (error) {
+    if (error instanceof RelayNotProvenError)
+      throw new Error(`This agent's service grants were not read: ${error.message}`);
     throw new Error(
       `Switch could not be reached for this agent's service grants: ${error instanceof Error ? error.message : String(error)}`
     );
@@ -190,9 +211,22 @@ export function endsServiceUse(code: string): boolean {
   );
 }
 
+/** A repository the grant chose that the token does not reach now, and why. */
+const missingRepositorySchema = z.object({
+  name: z.string().nullable(),
+  reason: z.string().nullable(),
+});
+export type MissingRepository = z.infer<typeof missingRepositorySchema>;
+
 /** What a session host is answered when it asks for a service token. */
 export const serviceTokenAnswerSchema = z.discriminatedUnion('kind', [
-  z.object({ kind: z.literal('token'), token: z.string().min(1), expiresAt: z.string() }),
+  z.object({
+    kind: z.literal('token'),
+    token: z.string().min(1),
+    expiresAt: z.string(),
+    /** Absent from a host from before it. */
+    missing: z.array(missingRepositorySchema).optional(),
+  }),
   z.object({
     kind: z.literal('refused'),
     code: z.string(),
@@ -207,25 +241,32 @@ export type ServiceTokenAnswer = z.infer<typeof serviceTokenAnswerSchema>;
  * A token as this machine holds it, both times on this machine's clock:
  * `expiresAt` when the vendor stops taking it, and `useUntil` when Switch
  * must be asked again (at most an hour after the issue, so its checks run
- * at least hourly whatever the vendor's lifetime). `grantRevision` is the
- * grant's revision it was issued under, or null from a Switch from before it,
- * whose tokens are kept until `useUntil`.
+ * at least hourly whatever the vendor's lifetime). A credential its owner
+ * pasted has no expiry Switch knows, so it is held as expiring at
+ * `useUntil`. `grantRevision` is the grant's revision it was issued under, or
+ * null from a Switch from before it, whose tokens are kept until `useUntil`.
  */
 export type IssuedServiceToken = {
   token: string;
   expiresAt: number;
   useUntil: number;
   grantRevision: number | null;
+  /** The repositories the grant chose that the token does not reach now. */
+  missingRepositories: MissingRepository[];
 };
 export type ServiceRefusal = { code: string; message: string; retryable: boolean };
 
 const issuedSchema = z.object({
   token: z.string(),
-  expires_at: z.string(),
+  // Null, with `expires_in`, for a credential its owner pasted, which its
+  // vendor ends on a date Switch is not told; `use_until` then comes with it.
+  expires_at: z.string().nullable(),
   // Additive in contract §5; absent from a Switch that predates them.
-  expires_in: z.number().int().nonnegative().optional(),
+  expires_in: z.number().int().nonnegative().nullable().optional(),
   use_until: z.string().optional(),
   grant_revision: z.number().int().optional(),
+  // Additive; absent from a Switch that predates it.
+  missing_repositories: z.array(missingRepositorySchema).optional(),
 });
 const refusalSchema = z.object({
   error: z.object({ code: z.string(), message: z.string(), retryable: z.boolean() }),
@@ -243,16 +284,21 @@ export async function issueServiceToken(
 ): Promise<IssuedServiceToken | ServiceRefusal> {
   const url =
     switchEndpoint.endpoint.replace(/\/$/, '') +
-    `/agents/${encodeURIComponent(switchEndpoint.agentId)}/service-tokens/${encodeURIComponent(service)}`;
+    `/agents/${encodeURIComponent(switchEndpoint.agentId)}/service-tokens/${encodeURIComponent(service)}` +
+    // This host offers a grant only its level's vendor tools (`VendorServer`),
+    // which Switch asks of a host before it hands out a Stripe token.
+    '?tool_levels=true';
   let response: Response;
   try {
-    response = await fetchImpl(url, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${switchEndpoint.token}` },
-      redirect: 'error',
-      signal: AbortSignal.timeout(60_000),
-    });
+    response = await agentFetch(
+      switchEndpoint,
+      url,
+      { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(60_000) },
+      fetchImpl
+    );
   } catch (error) {
+    if (error instanceof RelayNotProvenError)
+      throw new Error(`The answer to a ${service} token request was not read: ${error.message}`);
     throw new Error(
       `Switch could not be reached for a ${service} token: ${error instanceof Error ? error.message : String(error)}`
     );
@@ -267,23 +313,31 @@ export async function issueServiceToken(
     };
   }
   const issued = issuedSchema.safeParse(await response.json().catch(() => null));
-  const expiresAt = issued.success ? Date.parse(issued.data.expires_at) : Number.NaN;
+  const notOne = new Error(
+    `Switch answered a ${service} token request with something that is not one.`
+  );
+  if (!issued.success || !validServiceToken(issued.data.token)) throw notOne;
+  if (issued.data.expires_at === null) {
+    const useUntil = Date.parse(issued.data.use_until ?? '');
+    if (!Number.isFinite(useUntil)) throw notOne;
+    const localUseUntil = onLocalClock(useUntil, response);
+    return {
+      token: issued.data.token,
+      expiresAt: localUseUntil,
+      useUntil: localUseUntil,
+      grantRevision: issued.data.grant_revision ?? null,
+      missingRepositories: issued.data.missing_repositories ?? [],
+    };
+  }
+  const expiresAt = Date.parse(issued.data.expires_at);
   const useUntil =
-    issued.success && issued.data.use_until !== undefined
-      ? Date.parse(issued.data.use_until)
-      : expiresAt;
-  if (
-    !issued.success ||
-    !validServiceToken(issued.data.token) ||
-    !Number.isFinite(expiresAt) ||
-    !Number.isFinite(useUntil) ||
-    useUntil > expiresAt
-  )
-    throw new Error(`Switch answered a ${service} token request with something that is not one.`);
+    issued.data.use_until !== undefined ? Date.parse(issued.data.use_until) : expiresAt;
+  if (!Number.isFinite(expiresAt) || !Number.isFinite(useUntil) || useUntil > expiresAt)
+    throw notOne;
   // Timed from when the answer arrived, by Switch's own count, so this
   // machine's clock is never compared with Switch's.
   const localExpiry =
-    issued.data.expires_in !== undefined
+    typeof issued.data.expires_in === 'number'
       ? Date.now() + issued.data.expires_in * 1000 - 1000
       : onLocalClock(expiresAt, response);
   return {
@@ -291,6 +345,7 @@ export async function issueServiceToken(
     expiresAt: localExpiry,
     useUntil: localExpiry - (expiresAt - useUntil),
     grantRevision: issued.data.grant_revision ?? null,
+    missingRepositories: issued.data.missing_repositories ?? [],
   };
 }
 

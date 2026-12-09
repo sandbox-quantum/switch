@@ -116,7 +116,11 @@ async def test_the_owner_hands_a_reference_to_a_member_and_it_is_audited(
         await session.commit()
 
         await _transfer(
-            session, "reference", reference.id, member, Principal(owner.id, False)
+            session,
+            "reference",
+            reference.id,
+            member,
+            Principal(owner.id, is_admin=False, is_operator=False),
         )
         await session.commit()
 
@@ -149,13 +153,17 @@ async def test_a_writer_who_is_not_the_owner_is_refused(
 
         with pytest.raises(TransferRefused) as refused:
             await _transfer(
-                session, "reference", reference.id, member, Principal(member.id, False)
+                session,
+                "reference",
+                reference.id,
+                member,
+                Principal(member.id, is_admin=False, is_operator=False),
             )
         assert refused.value.status == 403
-        assert "owner or a workspace admin" in str(refused.value)
+        assert "owner can transfer it" in str(refused.value)
 
 
-async def test_an_admin_may_hand_over_someone_elses_package(
+async def test_the_operator_may_hand_over_someone_elses_package(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     async with session_factory() as session:
@@ -170,16 +178,32 @@ async def test_an_admin_may_hand_over_someone_elses_package(
         )
         session.add(package)
         await session.commit()
+        package_id, admin_id, member_id = package.id, admin.id, member.id
+
+        with pytest.raises(TransferRefused) as refused:
+            await _transfer(
+                session,
+                "package",
+                package_id,
+                member,
+                Principal(admin_id, is_admin=True, is_operator=False),
+            )
+        assert refused.value.status == 403
+        await session.rollback()
 
         await _transfer(
-            session, "package", package.id, member, Principal(admin.id, True)
+            session,
+            "package",
+            package_id,
+            await session.get_one(User, member_id),
+            Principal(admin_id, is_admin=True, is_operator=True),
         )
         await session.commit()
         assert (
             await session.scalar(
-                select(Package.owner_id).where(Package.id == package.id)
+                select(Package.owner_id).where(Package.id == package_id)
             )
-        ) == member.id
+        ) == member_id
 
 
 async def test_someone_outside_the_workspace_cannot_receive_it(
@@ -194,7 +218,11 @@ async def test_someone_outside_the_workspace_cannot_receive_it(
 
         with pytest.raises(TransferRefused) as refused:
             await _transfer(
-                session, "reference", reference.id, outsider, Principal(owner.id, False)
+                session,
+                "reference",
+                reference.id,
+                outsider,
+                Principal(owner.id, is_admin=False, is_operator=False),
             )
         assert refused.value.status == 400
         assert "current member of this workspace" in str(refused.value)
@@ -217,7 +245,7 @@ async def test_an_agent_moves_with_a_new_key_its_new_owner_holds(
             kind="agent",
             resource_id=agent.id,
             new_owner_id=member.id,
-            caller=Principal(owner.id, False),
+            caller=Principal(owner.id, is_admin=False, is_operator=False),
             keyring=TEST_KEYRING,
         )
         await session.commit()
@@ -272,7 +300,11 @@ async def test_an_agent_using_its_owners_connections_is_refused(
 
         with pytest.raises(TransferRefused) as refused:
             await _transfer(
-                session, "agent", agent.id, member, Principal(owner.id, False)
+                session,
+                "agent",
+                agent.id,
+                member,
+                Principal(owner.id, is_admin=False, is_operator=False),
             )
         assert refused.value.status == 409
         assert "github" in str(refused.value)
@@ -286,8 +318,8 @@ async def test_an_agent_using_its_owners_connections_is_refused(
 async def test_only_its_owner_is_told_which_services_an_agent_uses(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
-    """The grants are made on the owner's own connections, which an admin is
-    not shown either (`gateway/service_connections.py`)."""
+    """The grants are made on the owner's own connections, which the operator
+    is not shown either (`gateway/service_connections.py`)."""
     async with session_factory() as session:
         owner, member, admin = await _people(session)
         agent = await _agent(session, TENANT_ZERO_ID, owner, "helper")
@@ -295,7 +327,11 @@ async def test_only_its_owner_is_told_which_services_an_agent_uses(
 
         with pytest.raises(TransferRefused) as refused:
             await _transfer(
-                session, "agent", agent.id, member, Principal(admin.id, True)
+                session,
+                "agent",
+                agent.id,
+                member,
+                Principal(admin.id, is_admin=True, is_operator=True),
             )
         assert refused.value.status == 409
         assert "service access" in str(refused.value)
@@ -313,7 +349,11 @@ async def test_an_agent_that_may_manage_agents_is_refused(
 
         with pytest.raises(TransferRefused) as refused:
             await _transfer(
-                session, "agent", agent.id, member, Principal(owner.id, False)
+                session,
+                "agent",
+                agent.id,
+                member,
+                Principal(owner.id, is_admin=False, is_operator=False),
             )
         assert "manage its owner's agents" in str(refused.value)
 
@@ -334,7 +374,11 @@ async def test_a_template_name_the_new_owner_already_uses_is_refused(
 
         with pytest.raises(TransferRefused) as refused:
             await _transfer(
-                session, "template", mine.id, member, Principal(owner.id, False)
+                session,
+                "template",
+                mine.id,
+                member,
+                Principal(owner.id, is_admin=False, is_operator=False),
             )
         assert refused.value.status == 409
         assert "already has a template named same" in str(refused.value)
@@ -370,12 +414,20 @@ async def test_a_room_document_and_a_chat_are_refused(
 
         with pytest.raises(TransferRefused) as chat_refused:
             await _transfer(
-                session, "room", chat.id, member, Principal(owner.id, False)
+                session,
+                "room",
+                chat.id,
+                member,
+                Principal(owner.id, is_admin=False, is_operator=False),
             )
         assert "chat can't be transferred" in str(chat_refused.value)
         with pytest.raises(TransferRefused) as document_refused:
             await _transfer(
-                session, "document", document.id, member, Principal(owner.id, False)
+                session,
+                "document",
+                document.id,
+                member,
+                Principal(owner.id, is_admin=False, is_operator=False),
             )
         assert "Only library documents" in str(document_refused.value)
 
@@ -388,13 +440,13 @@ async def test_an_unknown_kind_is_refused() -> None:
             kind="workspace",
             resource_id="x",
             new_owner_id="y",
-            caller=Principal("z", True),
+            caller=Principal("z", is_admin=True, is_operator=False),
             keyring=TEST_KEYRING,
         )
     assert refused.value.status == 400
 
 
-async def test_an_admin_may_not_take_someone_elses_package_for_themselves(
+async def test_the_operator_may_not_take_someone_elses_package_for_themselves(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     async with session_factory() as session:
@@ -412,26 +464,29 @@ async def test_an_admin_may_not_take_someone_elses_package_for_themselves(
 
         with pytest.raises(TransferRefused) as refused:
             await _transfer(
-                session, "package", package.id, admin, Principal(admin.id, True)
+                session,
+                "package",
+                package.id,
+                admin,
+                Principal(admin.id, is_admin=True, is_operator=True),
             )
         assert "to yourself" in str(refused.value)
 
 
-async def test_a_server_connectors_agent_is_refused(
+async def test_an_agent_a_server_connector_registered_can_change_owner(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
+    """Nothing registers it again any more, so the connector's id left in its
+    metadata ties it to nobody."""
     async with session_factory() as session:
         owner, member, _ = await _people(session)
         agent = await _agent(session, TENANT_ZERO_ID, owner, "connector-agent")
         agent.metadata_ = {"server_connector_id": "connector-1"}
         await session.commit()
 
-        with pytest.raises(TransferRefused) as refused:
-            await _transfer(
-                session, "agent", agent.id, member, Principal(owner.id, False)
-            )
-        assert refused.value.status == 409
-        assert "run by Switch itself" in str(refused.value)
+        facts = await agent_transfer_facts(session, TENANT_ZERO_ID, [agent.id])
+
+        assert agent_transfer_refusal(facts[agent.id], to_owner=True) is None
 
 
 async def test_an_agents_connection_rows_go_with_its_old_key(
@@ -456,7 +511,13 @@ async def test_an_agents_connection_rows_go_with_its_old_key(
         )
         await session.commit()
 
-        await _transfer(session, "agent", agent.id, member, Principal(owner.id, False))
+        await _transfer(
+            session,
+            "agent",
+            agent.id,
+            member,
+            Principal(owner.id, is_admin=False, is_operator=False),
+        )
         await session.commit()
 
         assert (
@@ -477,12 +538,12 @@ def _ownership_app(
         async with session_factory() as session:
             yield session
 
-    async def _sync_room(_tenant_id: str, _room_id: str) -> None:
+    async def _sync_rooms(_tenant_id: str, _room_ids: list[str]) -> None:
         pass
 
     app = FastAPI()
     app.include_router(ownership_router)
-    app.state.chat_service = SimpleNamespace(sync_room=_sync_room)
+    app.state.chat_service = SimpleNamespace(sync_rooms=_sync_rooms)
     overrides = app.dependency_overrides
     overrides[gw_deps.get_session] = _session_dep
     overrides[get_current_user] = lambda: caller
@@ -548,9 +609,21 @@ async def test_two_transfers_of_one_agent_take_turns(
         owner_id, first_id, agent_id = owner.id, first.id, agent.id
 
     async with session_factory() as one, session_factory() as two:
-        await _transfer(one, "agent", agent_id, first, Principal(owner_id, False))
+        await _transfer(
+            one,
+            "agent",
+            agent_id,
+            first,
+            Principal(owner_id, is_admin=False, is_operator=False),
+        )
         racing = asyncio.create_task(
-            _transfer(two, "agent", agent_id, second, Principal(owner_id, False))
+            _transfer(
+                two,
+                "agent",
+                agent_id,
+                second,
+                Principal(owner_id, is_admin=False, is_operator=False),
+            )
         )
         await asyncio.sleep(_BLOCKED_SECONDS)
         assert not racing.done()
@@ -583,7 +656,13 @@ async def test_a_transfer_waits_for_a_removal_of_its_new_owner(
         await removal.delete(membership)
         await removal.flush()
         racing = asyncio.create_task(
-            _transfer(session, "agent", agent_id, member, Principal(owner_id, False))
+            _transfer(
+                session,
+                "agent",
+                agent_id,
+                member,
+                Principal(owner_id, is_admin=False, is_operator=False),
+            )
         )
         await asyncio.sleep(_BLOCKED_SECONDS)
         assert not racing.done()
@@ -617,7 +696,7 @@ async def test_a_removal_waits_for_a_transfer_to_the_member(
             kind="agent",
             resource_id=agent_id,
             new_owner_id=member_id,
-            caller=Principal(owner_id, False),
+            caller=Principal(owner_id, is_admin=False, is_operator=False),
             keyring=TEST_KEYRING,
         )
         token = _token(owner_id, "giver@example.invalid", TENANT_A)
@@ -641,7 +720,6 @@ _TIED_BY_NOTHING_ELSE = AgentTransferFacts(
     may_manage_agents=False,
     in_family=False,
     has_oauth_client=False,
-    run_by_server_connector=False,
 )
 
 
@@ -657,7 +735,6 @@ class TestAgentTransferRefusal:
             ("may_manage_agents", True, "manage its owner's agents"),
             ("in_family", True, "family of sub-agents"),
             ("has_oauth_client", True, "OAuth client of its own"),
-            ("run_by_server_connector", True, "run by Switch itself"),
         ],
     )
     def test_each_tie_to_its_owner_refuses_on_its_own(
@@ -687,12 +764,10 @@ async def test_the_transfer_facts_of_many_agents_are_read_together(
         manager = await _agent(session, TENANT_ZERO_ID, owner, "manager")
         parent = await _agent(session, TENANT_ZERO_ID, owner, "parent")
         child = await _agent(session, TENANT_ZERO_ID, owner, "parent-child")
-        connector = await _agent(session, TENANT_ZERO_ID, owner, "connector")
         oauth = await _agent(session, TENANT_ZERO_ID, owner, "oauth")
         manager.can_manage_agents = True
         oauth.oauth_client_id = "client-1"
         child.parent_agent_id = parent.id
-        connector.metadata_ = {"server_connector_id": "github"}
         session.add(
             AgentDefinition(
                 agent_id=managed.id,
@@ -704,7 +779,7 @@ async def test_the_transfer_facts_of_many_agents_are_read_together(
         )
         await session.flush()
         await _grant_github(session, owner, granted)
-        agents = [plain, granted, managed, manager, parent, child, connector, oauth]
+        agents = [plain, granted, managed, manager, parent, child, oauth]
 
         facts = await agent_transfer_facts(
             session, TENANT_ZERO_ID, [agent.id for agent in agents]
@@ -717,6 +792,5 @@ async def test_the_transfer_facts_of_many_agents_are_read_together(
             manager.id: replace(_TIED_BY_NOTHING_ELSE, may_manage_agents=True),
             parent.id: replace(_TIED_BY_NOTHING_ELSE, in_family=True),
             child.id: replace(_TIED_BY_NOTHING_ELSE, in_family=True),
-            connector.id: replace(_TIED_BY_NOTHING_ELSE, run_by_server_connector=True),
             oauth.id: replace(_TIED_BY_NOTHING_ELSE, has_oauth_client=True),
         }

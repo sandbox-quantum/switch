@@ -1,5 +1,3 @@
-import { IS_CANARY, IS_DEV } from '@shared/app-identity';
-
 /**
  * Feature flags Console knows about. Each Switch server sets its own at deploy
  * time and serves them at `GET /gateway/feature-flags`; Console reads every
@@ -19,6 +17,8 @@ export const CONSOLE_FEATURE_FLAGS = [
   'switch_buddy',
   'group_chats',
   'buddy_slack_handoff',
+  'additional_agent_providers',
+  'decision_routing',
 ] as const;
 
 export type FeatureFlagKey = (typeof CONSOLE_FEATURE_FLAGS)[number];
@@ -64,9 +64,10 @@ export function sameFeatureFlags(a: FeatureFlags, b: FeatureFlags): boolean {
  * What this build turns on before it has a server to ask.
  *
  * The first-run pages and the Switch Cloud choice are drawn before Console is
- * connected to anything, so no server's flags can decide them. A run from a
- * checkout and a canary have them on; a stable release has them off. Once
- * Console is connected, the server's own flags decide everything else.
+ * connected to anything, so no server's flags can decide them. Every build has
+ * the first-run pages on. The Switch Cloud choice is on in a run from a
+ * checkout and a canary, and off in a stable release. Once Console is
+ * connected, the server's own flags decide everything else.
  */
 export type BuildFeatureFlags = {
   /** The first-run pages. Without them a fresh install opens the app itself. */
@@ -77,5 +78,5 @@ export type BuildFeatureFlags = {
 
 export const BUILD_FEATURE_FLAGS: BuildFeatureFlags = {
   onboarding: true,
-  switch_cloud: IS_DEV || IS_CANARY,
+  switch_cloud: true,
 };

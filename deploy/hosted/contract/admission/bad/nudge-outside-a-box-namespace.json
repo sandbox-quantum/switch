@@ -1,0 +1,61 @@
+{
+  "as": "system:serviceaccount:switch-hosted:switch-hosted-controller",
+  "expect": "refuse",
+  "from_good": "good/scaler-a-waiting-box-nudged-patch-pod-box-0.json",
+  "group": "",
+  "message": "",
+  "name": "box-0",
+  "namespace": "contract-plain",
+  "object": null,
+  "operation": "UPDATE",
+  "policies": [],
+  "refused_by": "rbac",
+  "request": {
+    "body": {
+      "metadata": {
+        "annotations": {
+          "switch.dev/nudge": "1800000000"
+        }
+      }
+    },
+    "content_type": "application/merge-patch+json",
+    "method": "PATCH",
+    "path": "/api/v1/namespaces/contract-plain/pods/box-0"
+  },
+  "resource": "pods",
+  "setup": [
+    {
+      "object": {
+        "apiVersion": "v1",
+        "kind": "Namespace",
+        "metadata": {
+          "labels": {},
+          "name": "contract-plain"
+        }
+      },
+      "path": "/api/v1/namespaces/contract-plain"
+    },
+    {
+      "object": {
+        "apiVersion": "v1",
+        "kind": "Pod",
+        "metadata": {
+          "name": "box-0",
+          "namespace": "contract-plain"
+        },
+        "spec": {
+          "containers": [
+            {
+              "image": "registry.example/pause@sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+              "name": "c"
+            }
+          ]
+        }
+      },
+      "path": "/api/v1/namespaces/contract-plain/pods/box-0"
+    }
+  ],
+  "subresource": "",
+  "version": "v1",
+  "what": "refused: nudge outside a box namespace"
+}

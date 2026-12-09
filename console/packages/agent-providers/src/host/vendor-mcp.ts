@@ -10,15 +10,42 @@ import {
   type ToolResult,
 } from '@sandboxaq/switch-agent-runtime/hosted';
 import type { HttpMcpServerSpec } from '../adapter';
+import type { DescribeTools } from './mcp-tool-descriptions';
 import type { Redactions } from './redaction';
 import { type ServiceGrant, serviceTokenAnswerSchema } from './service-access';
 import { redactServiceToken, type ServiceCredential } from './service-credential';
+import { serviceFallbackNotice, type ServiceNotices } from './service-notices';
 import type { HostAsk } from './session-channel';
 
 /** How long a vendor has to list its tools before the session goes on without them. */
 export const LIST_TIMEOUT_MS = 20_000;
 /** How long one tool call at a vendor may take. */
 export const CALL_TIMEOUT_MS = 120_000;
+
+// One DNS label, never an internationalized one (`xn--`), which can spell a
+// look-alike of another name.
+const HOST_LABEL = /^(?!xn--)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+
+/**
+ * Why Switch may not call a vendor at `address`, or null where it may: it
+ * must be HTTPS, on the default port, name no user, and be a host name of two
+ * or more DNS labels, not an IP address. Core renders an account a vendor's
+ * app pins into the address, and checks it there; it is checked again here,
+ * where it is called.
+ */
+export function vendorAddressProblem(address: URL): string | null {
+  if (address.protocol !== 'https:') return 'is not served over HTTPS';
+  if (address.port !== '' || address.username !== '' || address.password !== '')
+    return 'names a port or a user';
+  const labels = address.hostname.split('.');
+  if (
+    labels.length < 2 ||
+    !labels.every((label) => HOST_LABEL.test(label)) ||
+    /^[0-9]+$/.test(labels[labels.length - 1] ?? '')
+  )
+    return 'is not a host name Switch calls';
+  return null;
+}
 
 export type VendorServers = {
   /** By MCP server name, as the coding tool is given them. */
@@ -43,30 +70,49 @@ type VendorMcpServer = ServiceGrant['mcp_servers'][number];
  * on every connection and refused unless HTTPS. A 401 asks again, naming the
  * refused token, and retries once.
  *
- * Tools pass through as the vendor lists them, until they are classified by
- * access level. Only text reaches the CLI: anything else a tool answers is
+ * Tools pass through as the vendor lists them, unless Switch lists the
+ * service's tools by level: then only the grant's `listed_tools` are listed,
+ * and a call to any other is refused here, never sent to the vendor. Only text reaches the CLI: anything else a tool answers is
  * replaced by a line saying what was left out.
  */
 export async function startVendorServers(input: {
   grants: ServiceGrant[];
   ask: (ask: HostAsk) => Promise<unknown>;
   redactions: Redactions;
+  /** Where a token Switch refuses is said, once per reason. */
+  notices: ServiceNotices;
   listTimeoutMs: number;
   callTimeoutMs: number;
   /** How the vendor is reached: `fetch`, but for tests. */
   fetch: typeof fetch;
+  /** How the session's CLI is told about the vendor's tools. */
+  describe: DescribeTools;
 }): Promise<VendorServers> {
   const specs: Record<string, HttpMcpServerSpec> = {};
   const closers: (() => Promise<void>)[] = [];
   try {
     for (const grant of input.grants) {
       for (const server of grant.mcp_servers) {
-        if (new URL(server.url).protocol !== 'https:')
-          throw new Error(`${grant.service}'s MCP server ${server.name} is not served over HTTPS.`);
-        const vendor = new VendorServer(grant.service, server, input);
+        // An address that names a token's field is checked once it is filled in.
+        const address = new URL(server.url);
+        const problem = server.url.includes('{')
+          ? address.protocol === 'https:'
+            ? null
+            : 'is not served over HTTPS'
+          : vendorAddressProblem(address);
+        if (problem !== null)
+          throw new Error(`${grant.service}'s MCP server ${server.name} ${problem}.`);
+        const vendor = new VendorServer(
+          grant.service,
+          server,
+          grant.listed_tools,
+          grant.vendor_read_only,
+          grant.withheld_tools,
+          input
+        );
         const bearer = randomBytes(32).toString('hex');
         const served = await serveMcpOverHttp(bearer, {
-          listTools: () => vendor.listTools(),
+          listTools: async () => input.describe(await vendor.listTools()),
           callTool: (name, args) => vendor.callTool(name, args),
         });
         closers.push(served.close);
@@ -84,41 +130,99 @@ export async function startVendorServers(input: {
   return { specs, close: async () => void (await Promise.all(closers.map((close) => close()))) };
 }
 
+/** Withheld tool names a vendor was seen not to list, said once per host. */
+const missingWithheldSaid = new Set<string>();
+
 class VendorServer {
   constructor(
     private readonly service: string,
     private readonly server: VendorMcpServer,
+    /** The only tools offered, where Switch lists them by level; null for all. */
+    private readonly listed: readonly string[] | null,
+    /** Offer only the tools the vendor annotates `readOnlyHint: true`. */
+    private readonly vendorReadOnly: boolean,
+    /** Never offered, whatever the vendor's label says. */
+    private readonly withheld: readonly string[],
     private readonly deps: {
       ask: (ask: HostAsk) => Promise<unknown>;
       redactions: Redactions;
+      notices: ServiceNotices;
       listTimeoutMs: number;
       callTimeoutMs: number;
       fetch: typeof fetch;
     }
   ) {}
 
+  /** The vendor's read-only tools as it last listed them, while `vendorReadOnly`. */
+  private readOnlyNames: Set<string> | null = null;
+
   async listTools(): Promise<ToolDefinition[]> {
     return this.withVendor(this.deps.listTimeoutMs, 'list its tools', async (client) => {
       const tools: ToolDefinition[] = [];
       let cursor: string | undefined;
+      const readOnly = new Set<string>();
+      const listed = new Set<string>();
       do {
         const page = await client.listTools(cursor === undefined ? {} : { cursor });
-        for (const tool of page.tools)
+        for (const tool of page.tools) {
+          listed.add(tool.name);
+          if (tool.annotations?.readOnlyHint === true) readOnly.add(tool.name);
+          if (!this.offers(tool.name, readOnly)) continue;
           tools.push({
             name: tool.name,
             description: tool.description ?? '',
             inputSchema: tool.inputSchema as Record<string, unknown>,
           });
+        }
         cursor = page.nextCursor;
       } while (cursor !== undefined);
+      this.readOnlyNames = readOnly;
+      this.sayMissingWithheld(listed);
       return tools;
     });
   }
 
   async callTool(name: string, args: Record<string, unknown>): Promise<ToolResult> {
+    if (this.vendorReadOnly && this.readOnlyNames === null) await this.listTools();
+    if (!this.offers(name, this.readOnlyNames))
+      return {
+        isError: true,
+        content: [
+          {
+            type: 'text',
+            text: `${name} is not one of the ${this.service} tools this agent's grant offers. Its owner can change the grant in Switch Console.`,
+          },
+        ],
+      };
     return this.withVendor(this.deps.callTimeoutMs, `answer ${name}`, async (client) =>
       textResult(this.service, await client.callTool({ name, arguments: args }))
     );
+  }
+
+  /**
+   * A withheld tool the vendor no longer lists may have been renamed, and a
+   * renamed one is offered to write grants until the entry names it again.
+   * The vendor may also not offer it to this account, so this is a warning,
+   * said once per host for each set of names.
+   */
+  private sayMissingWithheld(listed: ReadonlySet<string>): void {
+    const missing = this.withheld.filter((name) => !listed.has(name));
+    if (missing.length === 0) return;
+    const key = `${this.service}/${this.server.name}/${missing.join(',')}`;
+    if (missingWithheldSaid.has(key)) return;
+    missingWithheldSaid.add(key);
+    console.warn(
+      `${this.service}'s MCP server ${this.server.name} does not list ${missing.join(', ')}, ` +
+        'which Switch withholds from every grant. It may not be offered to this account, or ' +
+        `${this.service} may have renamed it: a renamed tool is offered to write grants until ` +
+        "the entry's never list names it."
+    );
+  }
+
+  private offers(name: string, readOnly: ReadonlySet<string> | null): boolean {
+    if (this.withheld.includes(name)) return false;
+    if (this.listed !== null && !this.listed.includes(name)) return false;
+    return !this.vendorReadOnly || (readOnly !== null && readOnly.has(name));
   }
 
   /** One exchange with the vendor, on a token asked for now, retried once on a 401. */
@@ -154,7 +258,11 @@ class VendorServer {
     const answer = serviceTokenAnswerSchema.parse(
       await this.deps.ask({ type: 'service-token', service: this.service, rejected })
     );
-    if (answer.kind === 'refused') throw new Error(answer.message);
+    if (answer.kind === 'refused') {
+      // The CLI shows the server with no tools and no reason; the session says why.
+      this.deps.notices.raise(serviceFallbackNotice(this.service, answer.message, false));
+      throw new Error(answer.message);
+    }
     return redactServiceToken(this.deps.redactions, answer.token);
   }
 
@@ -164,9 +272,10 @@ class VendorServer {
     exchange: (client: Client) => Promise<T>
   ): Promise<T> {
     const url = new URL(credential.render(this.server.url));
-    if (url.protocol !== 'https:')
+    const problem = vendorAddressProblem(url);
+    if (problem !== null)
       throw new Error(
-        `${this.service}'s MCP server ${this.server.name} is not served over HTTPS once its address is filled in.`
+        `${this.service}'s MCP server ${this.server.name} ${problem} once its address is filled in.`
       );
     const headers = Object.fromEntries(
       Object.entries(this.server.headers).map(([name, template]) => [

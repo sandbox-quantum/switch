@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { lstat, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import type { ModelChoice } from '@switch-console/shared/session-v1';
 import {
   type ModelSelection,
@@ -25,9 +25,11 @@ import type {
   TokenUsage,
   TurnOutcome,
 } from '../events';
+import { withinDirectory } from '../host/device-policy';
 import { mcpApprovalContent, toolInputDetail } from '../mcp-approval';
 import { noopLogger, type ProviderLogger } from '../transport/stdio-json-rpc';
 import { mergeUsage } from '../usage';
+import { type PathScope, pathScope } from '../workspace-scope';
 import {
   assertNoShadowingServers,
   PI_EXTENSION_SOURCE,
@@ -73,8 +75,14 @@ const READ_ONLY_TOOLS = new Set([
   'list_mcp_resources',
   'list_mcp_resource_templates',
 ]);
+/** The read-only tools that name a file or folder in `path`, the working directory when absent. */
+const PATH_READ_TOOLS = new Set(['read', 'grep', 'find', 'ls']);
 const READ_RESOURCE_TOOL = 'read_mcp_resource';
 const COMMAND_TOOLS = new Set(['bash', 'powershell']);
+/** What `pathScope` reads from the session's environment. */
+const PATH_ENV = ['HOME', 'USERPROFILE', 'LOCALAPPDATA', 'APPDATA'];
+const UNICODE_SPACES = /[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g;
+const SCOPE_RANK: Record<PathScope, number> = { workspace: 0, protected: 1, outside: 2 };
 const EDIT_TOOLS = new Set(['edit', 'write']);
 
 const APPROVAL_OPTIONS: ApprovalOption[] = [
@@ -156,9 +164,15 @@ interface State {
   nativeId: string;
   client: PiRpcClient;
   dir: string;
+  /** The one removal of `dir`; on Windows a second one running beside it fails with EPERM. */
+  removal: Promise<void> | null;
   /** The Switch extension's path, as Pi names the extension in its errors. */
   extension: string;
   cwd: string;
+  /** Where an attachment may be read from, symbolic links resolved: the working directory and the host's staging directory. */
+  attachmentRoots: string[];
+  /** The variables naming the home and application data folders, which `pathScope` reads. */
+  pathEnv: Record<string, string>;
   runtimeMode: RuntimeMode;
   servers: SessionServer[];
   turn: string | null;
@@ -178,7 +192,11 @@ interface State {
   declined: Set<string>;
   usage: TokenUsage[];
   approvals: Map<string, PendingApproval>;
-  /** What "Approve for this session" allowed: `edits`, `command:<command>`, `tool:<name>`. */
+  /**
+   * What "Approve for this session" allowed: `edits` (in the workspace),
+   * `edit:<path>` and `read:<path>` (one path beyond it), `command:<command>`,
+   * `tool:<name>`.
+   */
   allowed: Set<string>;
 }
 
@@ -222,6 +240,35 @@ function mcpParts(toolName: string): { server: string; tool: string } {
     : { server: rest, tool: rest };
 }
 
+/** A path runs through a symbolic link whose target does not exist, so where it leads cannot be told. */
+class DanglingLinkError extends Error {}
+
+/**
+ * `path` with every symbolic link resolved, as far as it exists: the real path
+ * of its nearest existing ancestor, with the missing rest joined on. A link
+ * whose target is missing is refused rather than taken for a missing file,
+ * since its target could be created anywhere.
+ */
+async function realpathOfNearest(path: string): Promise<string> {
+  const missing: string[] = [];
+  let current = path;
+  for (;;) {
+    try {
+      return join(await realpath(current), ...missing.reverse());
+    } catch (error) {
+      const parent = dirname(current);
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || parent === current) throw error;
+      const entry = await lstat(current).catch((statError: NodeJS.ErrnoException) => {
+        if (statError.code === 'ENOENT') return null;
+        throw statError;
+      });
+      if (entry) throw new DanglingLinkError(`${current} is a symbolic link to nothing.`);
+      missing.push(basename(current));
+      current = parent;
+    }
+  }
+}
+
 /**
  * Pi's own coding agent, driven over its RPC mode (`pi --mode rpc`) with a
  * Switch extension loaded for the session alone. Pi never asks before a tool
@@ -262,6 +309,9 @@ export class PiAdapter implements ProviderAdapter {
     if (this.sessions.has(input.sessionId))
       throw new ProviderSessionError(PROVIDER, input.sessionId, 'session already started');
     const cwd = await realpath(input.cwd);
+    const attachmentRoots = [cwd];
+    if (input.attachmentRoot)
+      attachmentRoots.push(await realpathOfNearest(resolve(input.attachmentRoot)));
     let mcpServers: ReturnType<typeof piMcpServers>;
     try {
       mcpServers = piMcpServers(input.mcpServers);
@@ -304,8 +354,13 @@ export class PiAdapter implements ProviderAdapter {
       nativeId: '',
       client,
       dir,
+      removal: null,
       extension,
       cwd,
+      attachmentRoots,
+      pathEnv: Object.fromEntries(
+        PATH_ENV.flatMap((name) => (input.env[name] ? [[name, input.env[name]]] : []))
+      ),
       runtimeMode: input.runtimeMode,
       // Longest prefix first, so `mcp__a__b__` is not taken for server `a`.
       servers: Object.keys(input.mcpServers)
@@ -351,7 +406,7 @@ export class PiAdapter implements ProviderAdapter {
     } catch (cause) {
       this.sessions.delete(state.id);
       await client.dispose();
-      await rm(dir, { recursive: true, force: true });
+      await this.removeDir(state);
       if (cause instanceof ProviderSessionError) throw cause;
       throw new ProviderSessionError(
         PROVIDER,
@@ -367,6 +422,9 @@ export class PiAdapter implements ProviderAdapter {
 
   async sendTurn(input: ProviderSendTurnInput): Promise<ProviderTurnStartResult> {
     const state = this.require(input.sessionId);
+    for (const attachment of input.attachments ?? []) {
+      await this.resolveAttachmentPath(state, attachment.path);
+    }
     state.queue.push(input);
     if (!state.turn) this.drain(state);
     return { turnId: input.turnId };
@@ -464,7 +522,7 @@ export class PiAdapter implements ProviderAdapter {
       await state.client.dispose();
     } finally {
       this.exited(id, 'Session stopped');
-      await rm(state.dir, { recursive: true, force: true });
+      await this.removeDir(state);
     }
   }
 
@@ -510,18 +568,49 @@ export class PiAdapter implements ProviderAdapter {
     });
   }
 
+  private async resolveAttachmentPath(state: State, attachmentPath: string): Promise<string> {
+    if (!attachmentPath || typeof attachmentPath !== 'string' || attachmentPath.includes('\0')) {
+      throw new ProviderSessionError(
+        this.provider,
+        state.id,
+        `Invalid attachment path: ${String(attachmentPath)}`
+      );
+    }
+    let real: string;
+    try {
+      real = await realpathOfNearest(resolve(state.cwd, attachmentPath));
+    } catch (error) {
+      if (!(error instanceof DanglingLinkError)) throw error;
+      throw new ProviderSessionError(
+        this.provider,
+        state.id,
+        `Attachment path '${attachmentPath}' leads through a symbolic link to nothing.`,
+        { cause: error }
+      );
+    }
+    if (!state.attachmentRoots.some((root) => withinDirectory(root, real))) {
+      throw new ProviderSessionError(
+        this.provider,
+        state.id,
+        `Attachment path '${attachmentPath}' is outside the session workspace and its staged attachments.`
+      );
+    }
+    return real;
+  }
+
   private async prompt(state: State, input: ProviderSendTurnInput): Promise<void> {
     if (input.model) await this.selectModel(state, input.model);
     const images: Array<{ type: 'image'; data: string; mimeType: string }> = [];
     const files: string[] = [];
     for (const attachment of input.attachments ?? []) {
+      const path = await this.resolveAttachmentPath(state, attachment.path);
       if (attachment.mimeType.startsWith('image/'))
         images.push({
           type: 'image',
-          data: (await readFile(attachment.path)).toString('base64'),
+          data: (await readFile(path)).toString('base64'),
           mimeType: attachment.mimeType,
         });
-      else files.push(attachment.path);
+      else files.push(path);
     }
     const message = files.length
       ? `${input.text}\n\nAttached files:\n${files.map((path) => `- ${path}`).join('\n')}`
@@ -898,16 +987,36 @@ export class PiAdapter implements ProviderAdapter {
 
   /**
    * Whether a tool call needs a person, and how to ask. A tool on one of the
-   * session's own MCP servers runs in every mode, as do tools that only read
-   * and reading a resource of one of those servers; full access runs
-   * everything. Auto mode allows edits and asks before commands, as
-   * accept-edits does: Pi has no automatic review of its own.
+   * session's own MCP servers runs in every mode, as does reading a resource
+   * of one of those servers; full access runs everything. Auto mode allows
+   * edits in the workspace and asks before commands, as accept-edits does: Pi
+   * has no automatic review of its own.
+   *
+   * Pi enforces no workspace of its own, so that is decided here, on the
+   * path's real location (`pathScope`, which counts a file with more than
+   * one hard link as outside): reading outside the working directory asks,
+   * and so does changing a file outside it or in a part of it where a change
+   * runs code or widens the agent's own permissions (git's directory, the
+   * home directory's dot entries, Switch's state), in every mode but full
+   * access.
    */
   private gate(state: State, call: PiToolCall): Ask | null {
     const { toolName, input } = call;
     const server = this.serverOf(state, toolName);
     if (server && !server.connector) return null;
-    if (state.runtimeMode === 'full-access' || READ_ONLY_TOOLS.has(toolName)) return null;
+    if (state.runtimeMode === 'full-access') return null;
+    if (READ_ONLY_TOOLS.has(toolName)) {
+      const path = text(input.path);
+      if (!PATH_READ_TOOLS.has(toolName) || !path) return null;
+      const { scope, real } = this.scopeOf(state, path);
+      if (scope !== 'outside' || state.allowed.has(`read:${real}`)) return null;
+      return {
+        requestType: 'directory_access_approval',
+        title: `Read outside ${state.cwd}`,
+        detail: path,
+        allows: `read:${real}`,
+      };
+    }
     if (toolName === READ_RESOURCE_TOOL) {
       const name = text(input.server);
       const own = state.servers.find((other) => other.name === name);
@@ -922,13 +1031,28 @@ export class PiAdapter implements ProviderAdapter {
       };
     }
     if (EDIT_TOOLS.has(toolName)) {
-      if (state.runtimeMode !== 'approval-required' || state.allowed.has('edits')) return null;
       const path = text(input.path);
+      const { scope, real } = path
+        ? this.scopeOf(state, path)
+        : { scope: 'outside' as const, real: '' };
+      if (scope === 'workspace') {
+        if (state.runtimeMode !== 'approval-required' || state.allowed.has('edits')) return null;
+        return {
+          requestType: 'file_change_approval',
+          title: 'Apply file changes',
+          detail: path,
+          allows: 'edits',
+        };
+      }
+      if (real && state.allowed.has(`edit:${real}`)) return null;
       return {
         requestType: 'file_change_approval',
-        title: 'Apply file changes',
+        title:
+          scope === 'outside'
+            ? `Change a file outside ${state.cwd}`
+            : 'Change a file that can run code or change permissions',
         ...(path ? { detail: path } : {}),
-        allows: 'edits',
+        allows: `edit:${real}`,
       };
     }
     if (COMMAND_TOOLS.has(toolName)) {
@@ -960,6 +1084,22 @@ export class PiAdapter implements ProviderAdapter {
       ...(detail ? { detail } : {}),
       allows: `tool:${toolName}`,
     };
+  }
+
+  /**
+   * Where a path Pi names lies: the worse of the path as written and as Pi
+   * reads it, which drops a leading `@` and turns Unicode spaces into plain
+   * ones (`expandPath` in Pi's tools).
+   */
+  private scopeOf(state: State, path: string): { scope: PathScope; real: string } {
+    const spaced = path.replace(UNICODE_SPACES, ' ');
+    const candidates = [path, spaced, path.replace(/^@/, ''), spaced.replace(/^@/, '')];
+    let worst: { scope: PathScope; real: string } | null = null;
+    for (const candidate of new Set(candidates)) {
+      const placed = pathScope(candidate, { cwd: state.cwd, env: state.pathEnv });
+      if (worst === null || SCOPE_RANK[placed.scope] > SCOPE_RANK[worst.scope]) worst = placed;
+    }
+    return worst!;
   }
 
   private serverOf(state: State, toolName: string): SessionServer | undefined {
@@ -1063,9 +1203,14 @@ export class PiAdapter implements ProviderAdapter {
     this.emit(state, { type: 'session.state.changed', status: 'stopped' });
     this.emit(state, { type: 'session.exited', reason: why });
     if (!stopping)
-      rm(state.dir, { recursive: true, force: true }).catch((error: unknown) =>
+      this.removeDir(state).catch((error: unknown) =>
         this.logger.error('Could not remove a Pi session directory', { error: messageOf(error) })
       );
+  }
+
+  private removeDir(state: State): Promise<void> {
+    state.removal ??= rm(state.dir, { recursive: true, force: true });
+    return state.removal;
   }
 
   private command<T>(

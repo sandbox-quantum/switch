@@ -11,6 +11,7 @@ import {
   type ProviderSendTurnInput,
   type ProviderSession,
   ProviderSessionError,
+  SteerNotSentError,
   ProviderConversationUnavailableError,
   type ProviderSessionStartInput,
   type ProviderTurnStartResult,
@@ -76,7 +77,7 @@ const PROVIDER = 'codex';
 const CLIENT_NAME = 'switch-console';
 const CLIENT_VERSION = '0.1.0';
 
-export const CODEX_SIGN_IN_REQUIRED = 'Sign in on the execution machine with codex login.';
+export const CODEX_SIGN_IN_REQUIRED = 'Run codex login on this device to sign in.';
 
 /**
  * Signed out with no auth.json on the machine: Codex reads a keyring login as
@@ -129,6 +130,12 @@ interface CodexSessionState {
   effort?: string;
   /** A warning about the session's setup to say again once its first turn is running. */
   firstTurnNotice?: string;
+  /**
+   * The model the agent was given that this sign-in can't use, which the
+   * session runs another in place of (`usableModelFor`): asking for it again
+   * on a turn keeps the stand-in, while any other model is taken as asked.
+   */
+  refusedModel?: string;
   compaction?: { resolve: () => void; reject: (error: Error) => void };
   activeNativeTurnId?: string;
   /** Caller turn ids handed to `turn/start` but not yet bound to a native id. */
@@ -246,16 +253,18 @@ async function configuredModel(codexHome: string | undefined): Promise<string | 
 }
 
 /**
- * The model a thread left on its default should run: the configuration's when
- * the signed-in account can use it, otherwise the account's own default, with
- * why. A configuration written for another account (or an API key) names a
- * model this sign-in is refused, and every turn would fail on it.
+ * The model a thread should run: the one chosen for the agent, or else the
+ * configuration's, when the signed-in account can use it; otherwise the
+ * account's own default, with why. A model chosen for another kind of sign-in
+ * (an API-only model with a ChatGPT plan, say), or a configuration written for
+ * another account, names a model this sign-in is refused, and every turn
+ * would fail on it.
  */
-async function defaultModelFor(
+async function usableModelFor(
   client: StdioJsonRpcClient,
-  configured: string | null
+  wanted: { model: string; from: 'agent' | 'configuration' } | null
 ): Promise<{ model: string; warning: string } | null> {
-  if (configured === null) return null;
+  if (wanted === null) return null;
   const offered: { model: string; isDefault?: boolean }[] = [];
   let cursor: string | null = null;
   do {
@@ -264,16 +273,22 @@ async function defaultModelFor(
     offered.push(...page.data);
     cursor = page.nextCursor;
   } while (cursor);
-  if (offered.length === 0 || offered.some((each) => each.model === configured)) return null;
+  if (offered.length === 0 || offered.some((each) => each.model === wanted.model)) return null;
   const fallback = offered.find((each) => each.isDefault) ?? offered[0]!;
+  const named =
+    wanted.from === 'agent'
+      ? 'the model chosen for this agent'
+      : 'the model its configuration names';
   return {
     model: fallback.model,
-    warning: `This Codex sign-in cannot use ${configured}, the model its configuration names, so this session runs ${fallback.model}. Pick a model in the agent's settings to choose another.`,
+    warning: `This Codex sign-in cannot use ${wanted.model}, ${named}, so this session runs ${fallback.model}. Pick a model in the agent's settings to choose another.`,
   };
 }
 
 /**
- * The sandbox a thread runs in. Auto mode never runs unsandboxed: in
+ * The sandbox a thread runs in: the configured one (the host's own, else the
+ * agent's or a managed default, `prepareCodexSessionHome`), only ever
+ * tightened. Auto mode never runs unsandboxed: in
  * `danger-full-access` nothing asks for approval, so Codex's automatic review
  * would never see a request and auto would quietly be full access.
  */
@@ -499,20 +514,23 @@ export class CodexAdapter implements ProviderAdapter {
 
       const configured = await configuredSandbox(input.env.CODEX_HOME);
       const sandbox = sandboxFor(input.runtimeMode, configured);
-      const fallback = input.model?.id
-        ? null
-        : await defaultModelFor(client, await configuredModel(input.env.CODEX_HOME)).catch(
-            (error: unknown) => {
-              // The session still starts on whatever the configuration names, as it always did.
-              this.logger.warn('Could not check the configured model against this sign-in', {
-                sessionId: input.sessionId,
-                error: String(error),
-              });
-              return null;
-            }
-          );
+      const configuredName = input.model?.id ? null : await configuredModel(input.env.CODEX_HOME);
+      const wanted = input.model?.id
+        ? { model: input.model.id, from: 'agent' as const }
+        : configuredName
+          ? { model: configuredName, from: 'configuration' as const }
+          : null;
+      const fallback = await usableModelFor(client, wanted).catch((error: unknown) => {
+        // The session still starts on the model it was given, as it always did.
+        this.logger.warn('Could not check the model against this sign-in', {
+          sessionId: input.sessionId,
+          error: String(error),
+        });
+        return null;
+      });
       if (fallback) {
         state.model = fallback.model;
+        if (wanted?.from === 'agent') state.refusedModel = wanted.model;
         modelWarning = fallback.warning;
         state.firstTurnNotice = fallback.warning;
       }
@@ -523,10 +541,10 @@ export class CodexAdapter implements ProviderAdapter {
         ...(mode.approvalPolicy ? { approvalPolicy: mode.approvalPolicy } : {}),
         ...(sandbox ? { sandbox } : {}),
         approvalsReviewer: mode.approvalsReviewer,
-        ...(input.model?.id
-          ? { model: input.model.id }
-          : fallback
-            ? { model: fallback.model }
+        ...(fallback
+          ? { model: fallback.model }
+          : input.model?.id
+            ? { model: input.model.id }
             : {}),
         ...(input.systemContext ? { developerInstructions: input.systemContext } : {}),
       };
@@ -571,18 +589,26 @@ export class CodexAdapter implements ProviderAdapter {
 
   async sendTurn(input: ProviderSendTurnInput): Promise<ProviderTurnStartResult> {
     const state = this.requireSession(input.sessionId);
-    if (input.model?.id) {
+    if (input.model?.id && input.model.id !== state.refusedModel) {
       state.model = input.model.id;
       state.effort = input.model.options?.effort;
     }
     const codexInput = toCodexInput(input.text, input.attachments);
 
     const active = state.activeNativeTurnId;
+    if (
+      input.expectedTurnId &&
+      (!active || state.turnIdByNative.get(active) !== input.expectedTurnId)
+    )
+      throw new SteerNotSentError('The authorized turn is no longer running.');
     if (active) {
       const steered = await this.trySteer(state, active, codexInput);
       if (steered) {
         return { turnId: input.turnId, steeredInto: state.turnIdByNative.get(steered) ?? steered };
       }
+      // A steer is for one turn only: the host queues it rather than have
+      // Codex start it as a turn the host is not tracking.
+      if (input.expectedTurnId) throw new SteerNotSentError('Codex refused to steer the turn.');
     }
 
     state.unboundTurnIds.push(input.turnId);

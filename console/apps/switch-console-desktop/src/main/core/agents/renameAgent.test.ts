@@ -172,6 +172,36 @@ describe('renameLocalAgent', () => {
     expect(h.updatedRows).toEqual([]);
   });
 
+  it('refuses an invalid or path-traversing name before changing anything', async () => {
+    const fs = fakeFs({ [agentSettingsRelativePath('notes-taker')]: OURS });
+    h.state.fs = fs;
+
+    for (const invalidName of [
+      '../../escaped_agent',
+      '../../../../tmp/compromised_creds',
+      '..\\..\\win_escaped',
+      'foo/bar',
+      '..',
+      '.hidden',
+      '',
+      'Invalid Name',
+      'UppercaseAgent',
+    ]) {
+      await expect(
+        renameLocalAgent({ agentId: 'agent-1', newName: invalidName })
+      ).rejects.toSatisfy((err) => {
+        return (
+          err instanceof RenameLocalAgentFailed &&
+          err.reason.type === 'invalid-name' &&
+          err.reason.name === invalidName
+        );
+      });
+    }
+
+    expect(h.updatedRows).toEqual([]);
+    expect(fs.files.has(agentSettingsRelativePath('notes-taker'))).toBe(true);
+  });
+
   it('says the agent is gone when it no longer exists', async () => {
     h.state.agent = null;
     h.state.fs = fakeFs();
@@ -179,5 +209,35 @@ describe('renameLocalAgent', () => {
     await expect(
       renameLocalAgent({ agentId: 'agent-1', newName: 'meeting-scribe' })
     ).rejects.toThrow(/no longer exists/);
+  });
+
+  it.each([
+    ['../../../tmp/pwned_agent'],
+    ['../../package'],
+    ['../package'],
+    ['/etc/passwd'],
+    ['foo/bar'],
+    ['foo\\bar'],
+    ['..'],
+    ['.'],
+    [''],
+    ['   '],
+    ['-starts-with-dash'],
+    ['_starts-with-underscore'],
+    ['.starts-with-dot'],
+    ['UpperCaseAgent'],
+    ['invalid char!'],
+    ['null\0byte'],
+  ])('rejects path traversal and invalid newName %s before changing anything', async (newName) => {
+    const fs = fakeFs({ [agentSettingsRelativePath('notes-taker')]: OURS });
+    h.state.fs = fs;
+
+    await expect(renameLocalAgent({ agentId: 'agent-1', newName })).rejects.toBeInstanceOf(
+      RenameLocalAgentFailed
+    );
+
+    expect(h.updatedRows).toEqual([]);
+    expect(fs.files.get(agentSettingsRelativePath('notes-taker'))).toBe(OURS);
+    expect(fs.files.size).toBe(1);
   });
 });

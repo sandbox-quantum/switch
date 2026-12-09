@@ -5,6 +5,7 @@
  * `build/acceptance/buddy-onboarding/`.
  */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { observable, runInAction } from 'mobx';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -21,16 +22,28 @@ const listRooms = vi.hoisted(() => vi.fn());
 const followConsoleLink = vi.hoisted(() => vi.fn());
 const createChat = vi.hoisted(() => vi.fn());
 const openRoomChannel = vi.hoisted(() => vi.fn());
+const listBridgePeople = vi.hoisted(() => vi.fn());
+const claimBridgeIdentity = vi.hoisted(() => vi.fn());
 const shown = vi.hoisted(
-  () => [] as { id: string; args: { onClosed?: () => void; bridgeId?: string } }[]
+  () =>
+    [] as {
+      id: string;
+      args: {
+        onClosed?: () => void;
+        bridgeId?: string;
+        confirm?: { identityId: string };
+        workspaceId?: string;
+        platform?: string;
+      };
+    }[]
 );
 const listBridgeTypes = vi.hoisted(() => vi.fn());
 const listMessagingApps = vi.hoisted(() => vi.fn());
-const administersWorkspaceInScope = vi.hoisted(() => vi.fn());
+const mayConnectMessagingApp = vi.hoisted(() => vi.fn());
 const timeline = vi.hoisted(() => ({
   messages: [] as { sender: { kind: string }; body: string }[],
   pending: [] as { body: string }[],
-  send: () => {},
+  send: vi.fn(),
 }));
 
 vi.hoisted(() => {
@@ -52,6 +65,8 @@ vi.mock('@renderer/lib/ipc', () => ({
       listRooms,
       listBridgeTypes,
       listMessagingApps,
+      listBridgePeople,
+      claimBridgeIdentity,
     },
     chats: { create: createChat },
     switchRooms: { openRoomChannel },
@@ -73,7 +88,7 @@ vi.mock('@renderer/features/chats/stores/chats', () => ({
   chatTitler: { created: () => {} },
 }));
 vi.mock('@renderer/features/deeplinks/console-link-handler', () => ({ followConsoleLink }));
-vi.mock('@renderer/features/chats/components/chat-composer', () => ({
+vi.mock('@switch-console/chat-ui/components/chat-composer', () => ({
   focusComposerWhenOpened: () => {},
 }));
 vi.mock('@renderer/features/switch-servers/switch-servers-store', () => ({
@@ -84,13 +99,13 @@ vi.mock('@renderer/features/switch-servers/switch-servers-store', () => ({
   },
 }));
 vi.mock('@renderer/features/switch-servers/workspace-admin', () => ({
-  administersWorkspaceInScope,
+  mayConnectMessagingApp,
 }));
 
+import { Dialog } from '@switch-console/chat-ui/primitives/dialog';
 import { BuddySetupCards } from '@renderer/features/switch-buddy/buddy-setup-cards';
 import { ConnectMessagingAppModal } from '@renderer/features/switch-servers/ConnectMessagingAppModal';
 import { appState } from '@renderer/lib/stores/app-state';
-import { Dialog } from '@renderer/lib/ui/dialog';
 import '@renderer/index.css';
 
 /** Relative to this file; it must stay inside the workspace for Vite to write it. */
@@ -110,7 +125,12 @@ function bridge(id: string, type: string, displayName: string): RemoteBridge {
 const acme = bridge('b-1', 'slack', 'Acme Slack');
 const globex = bridge('b-2', 'slack', 'Globex Slack');
 const teams = bridge('b-3', 'teams', 'Acme Teams');
-const telegram = bridge('b-4', 'telegram', 'example_bot');
+const telegram = {
+  ...bridge('b-4', 'telegram', 'example_bot'),
+  homeUrl: 'https://t.me/example_bot',
+  directorySearchSupported: false,
+  commands: { 'invite-agent': '/invite_agent @{agent}', 'link-account': '/link_account {code}' },
+} as RemoteBridge;
 const discord = bridge('b-5', 'discord', 'Acme Discord');
 const linked = (bridgeId: string) => ({ bridgeId }) as LinkedIdentity;
 
@@ -155,6 +175,9 @@ beforeEach(async () => {
   made = new Set();
   listBridges.mockReset().mockResolvedValue([]);
   listMyIdentities.mockReset().mockResolvedValue([]);
+  listBridgePeople.mockReset().mockResolvedValue([]);
+  window.localStorage.clear();
+  claimBridgeIdentity.mockReset();
   getRoomDetail.mockReset().mockResolvedValue({
     linkedChannelName: '#buddy-ada',
     externalChannelUrl: 'https://slack.example/archives/C123',
@@ -178,10 +201,11 @@ beforeEach(async () => {
       { key: 'slack', fields: [], channelCreationSupported: true, directorySearchSupported: true },
     ]);
   listMessagingApps.mockReset().mockResolvedValue({ installable: ['slack'], claimable: [] });
-  administersWorkspaceInScope.mockReset().mockReturnValue(true);
+  mayConnectMessagingApp.mockReset().mockReturnValue(true);
   shown.length = 0;
   timeline.messages = [];
   timeline.pending = [];
+  timeline.send.mockReset();
   await page.viewport(760, 900);
 });
 
@@ -192,9 +216,9 @@ afterEach(async () => {
   root = null;
 });
 
-async function render(): Promise<HTMLElement> {
+async function render(width = 720): Promise<HTMLElement> {
   container = document.createElement('div');
-  container.style.width = '720px';
+  container.style.width = `${width}px`;
   container.style.padding = '16px';
   document.body.appendChild(container);
   root = createRoot(container);
@@ -214,6 +238,15 @@ async function render(): Promise<HTMLElement> {
   );
   await settle();
   return container;
+}
+
+/** The tiles on each row of the cards, by name, the Switch Console tile included. */
+function tileRows(el: HTMLElement): string[][] {
+  return [...el.querySelectorAll('[data-testid="buddy-setup-cards"] .grid')].map((grid) =>
+    [...grid.querySelectorAll<HTMLButtonElement>(':scope > button')].map(
+      (tile) => tile.querySelector('.font-semibold')?.textContent ?? ''
+    )
+  );
 }
 
 async function settle(): Promise<void> {
@@ -278,7 +311,6 @@ describe('switch-buddy setup cards', () => {
     expect(el.textContent).toContain('#buddy-ada ready');
     await click(el, 'Open Slack');
     expect(openRoomChannel).toHaveBeenCalledWith({
-      serverId: 'srv-1',
       channelUrl: 'https://slack.example/archives/C123',
     });
     expect(handoffCalls()).toHaveLength(0);
@@ -329,7 +361,11 @@ describe('switch-buddy setup cards', () => {
 
     const summary = el.querySelector<HTMLElement>('[data-testid="buddy-created-since"]')!;
     expect(summary.textContent).toBe('Created since: Order Planner · bakery-orders room');
-    expect(listAgentRooms).toHaveBeenCalledTimes(1);
+    // Once for the agent made since; the buddy's own rooms are read to see
+    // whether it has been talked to in its channel.
+    expect(
+      listAgentRooms.mock.calls.filter(([params]) => params.agentId === 'agent-op')
+    ).toHaveLength(1);
     await click(summary, 'Order Planner');
     expect(followConsoleLink).toHaveBeenLastCalledWith('switchdash://open/agent/agent-op');
     await click(summary, 'bakery-orders');
@@ -369,12 +405,12 @@ describe('switch-buddy setup cards', () => {
     expect(el.textContent).toContain('Slack connected');
     expect(el.textContent).toContain('Link your Slack account');
     expect(findButton(el, 'Link account')).toBeDefined();
-    expect(findButton(el, 'Continue here in Switch Console')).toBeDefined();
+    expect(findButton(el, 'Switch Console')).toBeDefined();
     await shot(el, 'c-linking-skipped');
   });
 
   it('(d) non-admin: the connect dialog explains admin rights are needed', async () => {
-    administersWorkspaceInScope.mockReturnValue(false);
+    mayConnectMessagingApp.mockReturnValue(false);
     const modalContainer = document.createElement('div');
     document.body.appendChild(modalContainer);
     const modalRoot = createRoot(modalContainer);
@@ -597,15 +633,59 @@ describe('switch-buddy setup cards', () => {
     await shot(el, 'i-retry-done');
   });
 
-  it('(k) Console only: continuing here, with the chat apps one click away', async () => {
+  it('(k0) the Switch Console tile comes last, after every messaging app', async () => {
+    const el = await render();
+    const grid = el.querySelector('[data-testid="buddy-setup-cards"] .grid');
+    const tiles = [...grid!.querySelectorAll<HTMLButtonElement>(':scope > button')];
+
+    expect(tiles.map((tile) => tile.querySelector('.font-semibold')?.textContent)).toEqual([
+      'Slack',
+      'Microsoft Teams',
+      'Discord',
+      'Telegram',
+      'Switch Console',
+    ]);
+    expect(tiles[4].textContent).toContain('Connect an app later');
+    expect(el.textContent).not.toContain('Chat right here');
+    expect(tiles.some((tile) => tile.getAttribute('aria-pressed') === 'true')).toBe(false);
+  });
+
+  it.each([
+    ['narrow', 720],
+    ['wide', 1200],
+  ] as const)(
+    '(k0) %s: Switch Console is one of the cards, and no taller than the others',
+    async (label, width) => {
+      await page.viewport(width + 40, 900);
+      const el = await render(width);
+      const grid = el.querySelector<HTMLElement>('[data-testid="buddy-setup-cards"] .grid')!;
+      const tiles = [...grid.querySelectorAll<HTMLButtonElement>(':scope > button')];
+      const consoleTile = tiles[4];
+
+      expect(consoleTile.offsetWidth).toBe(tiles[0].offsetWidth);
+      expect(consoleTile.offsetHeight).toBeLessThanOrEqual(tiles[0].offsetHeight);
+      if (width >= 1200) expect(new Set(tiles.map((tile) => tile.offsetTop)).size).toBe(1);
+      await shot(el, `k0-console-card-${label}`);
+    }
+  );
+
+  it('(k) the Switch Console tile says in the chat that the person is staying', async () => {
+    const el = await render();
+
+    await click(el, 'Switch Console');
+
+    expect(timeline.send).toHaveBeenCalledWith(
+      expect.objectContaining({ body: 'I’ll stay in Switch Console for now.' })
+    );
+  });
+
+  it('(k) Console only: setup cards are hidden after staying', async () => {
     timeline.messages = [
       { sender: { kind: 'human' }, body: 'I’ll stay in Switch Console for now.' },
     ];
     const el = await render();
 
-    expect(el.textContent).toContain('Continuing here in Switch Console.');
-    expect(findButton(el, 'Connect a chat app')).toBeDefined();
-    expect(el.textContent).not.toContain('Where does your team chat?');
+    expect(el.querySelector('[data-testid="buddy-setup-cards"]')).toBeNull();
     await shot(el, 'k-console-only');
   });
 
@@ -636,17 +716,243 @@ describe('switch-buddy setup cards', () => {
     await shot(el, 'x-teams-guide');
   });
 
-  it('(n) Telegram linked: guides inviting the buddy in the group', async () => {
+  it('(n) Telegram connected: one checklist, waiting for a hello to the bot', async () => {
     listBridges.mockResolvedValue([telegram]);
-    listMyIdentities.mockResolvedValue([linked('b-4')]);
     const el = await render();
 
-    expect(el.textContent).toContain('Continue in Telegram');
-    expect(el.textContent).toContain('/invite_agent @switch-buddy');
-    expect(el.textContent).toContain("reply to the bot's message");
-    expect(el.textContent).toContain('mention switch-buddy in that reply');
-    expect(el.textContent).not.toContain('I’ll answer');
-    await shot(el, 'x-telegram-guide');
+    const list = el.querySelector('[data-testid="chat-app-checklist"]');
+    expect(list?.textContent).toContain('Say hello to the example_bot bot');
+    expect(list?.textContent).toContain('press Start');
+    expect(list?.textContent).toContain('Waiting for your hello');
+    expect(list?.textContent).toContain('/invite_agent @switch-buddy');
+    await click(el, 'Open in Telegram');
+    expect(openRoomChannel).toHaveBeenCalledWith(
+      expect.objectContaining({ channelUrl: 'https://t.me/example_bot?start=hello' })
+    );
+    await shot(el, 'n-telegram-checklist-hello');
+  });
+
+  it('(n) Telegram: once the bot has seen them, asks "is this you?" and links', async () => {
+    listBridges.mockResolvedValue([telegram]);
+    listBridgePeople.mockResolvedValue([
+      {
+        username: 'old',
+        externalUserId: '1',
+        linkedUserIds: [],
+        linkedName: null,
+        firstSeenAt: '2026-11-01T00:00:00Z',
+      },
+      {
+        username: 'ada',
+        externalUserId: '2',
+        linkedUserIds: [],
+        linkedName: null,
+        firstSeenAt: '2026-11-17T10:00:00Z',
+      },
+    ]);
+    claimBridgeIdentity.mockResolvedValue({
+      kind: 'pending',
+      pending: { id: 'ext-2', externalUsername: 'ada' },
+      alreadyLinked: false,
+      code: { code: 'K7Q2' },
+    });
+    const el = await render();
+
+    await vi.waitFor(() => expect(el.textContent).toContain('Seen you as @ada.'));
+    expect(el.textContent).toContain('Is this you?');
+    await shot(el, 'n-telegram-checklist-is-this-you');
+    const first = [...el.querySelectorAll('button')].find((b) => b.textContent === 'That’s me');
+    await act(async () => first?.click());
+
+    expect(claimBridgeIdentity).toHaveBeenCalledWith(
+      expect.objectContaining({ bridgeId: 'b-4', externalUserId: '2' })
+    );
+    expect(shown.at(-1)).toMatchObject({
+      id: 'claimIdentityModal',
+      args: { bridgeId: 'b-4', confirm: { identityId: 'ext-2' }, confirmCode: { code: 'K7Q2' } },
+    });
+  });
+
+  it('(n) Telegram linked: hello and link are ticked, the invite is next with a copy button', async () => {
+    listBridges.mockResolvedValue([telegram]);
+    listMyIdentities.mockResolvedValue([
+      { bridgeId: 'b-4', externalUsername: 'ada', verified: true } as LinkedIdentity,
+    ]);
+    const el = await render();
+
+    await vi.waitFor(() => expect(el.textContent).toContain('Linked as @ada.'));
+    const done = el.querySelectorAll('[data-done="true"]');
+    expect(done).toHaveLength(2);
+    expect(el.querySelector('[aria-current="step"]')?.textContent).toContain(
+      'Make a group with switch-buddy'
+    );
+    expect(
+      el.querySelector('button[aria-label="Copy /invite_agent @switch-buddy"]')
+    ).not.toBeNull();
+    expect(el.textContent).toContain("reply to switch-buddy's message and say what you work on");
+    // A mention alone never reaches the bot in a group with Group Privacy on.
+    expect(el.textContent).not.toContain('mention switch-buddy and say');
+    await shot(el, 'n-telegram-checklist-linked');
+  });
+
+  it('(n) Telegram: ticks the group once buddy is in a room there, and moves on', async () => {
+    listBridges.mockResolvedValue([telegram]);
+    listMyIdentities.mockResolvedValue([
+      { bridgeId: 'b-4', externalUsername: 'ada', verified: true } as LinkedIdentity,
+    ]);
+    listAgentRooms.mockResolvedValue([{ roomId: 'r-tg', roomName: 'Ada & bot', archived: false }]);
+    listRooms.mockResolvedValue([
+      { id: 'r-tg', bridgeType: 'telegram', channelType: 'channel_private', createdAt: '' },
+    ]);
+    const el = await render();
+
+    await vi.waitFor(() =>
+      expect(el.textContent).toContain('switch-buddy is in a Telegram group with you.')
+    );
+    expect(el.querySelectorAll('[data-done="true"]')).toHaveLength(3);
+    expect(el.querySelector('[aria-current="step"]')?.textContent).toContain(
+      'Tell switch-buddy what you work on'
+    );
+    await shot(el, 'n-telegram-checklist-in-group');
+  });
+
+  it('(n) Telegram: once buddy has answered in the group, folds into a Connect another app bar', async () => {
+    listBridges.mockResolvedValue([telegram]);
+    listMyIdentities.mockResolvedValue([
+      { bridgeId: 'b-4', externalUsername: 'ada', verified: true } as LinkedIdentity,
+    ]);
+    listAgentRooms.mockResolvedValue([
+      { roomId: 'r-tg', roomName: 'Ada & bot', archived: false, answeredHere: true },
+    ]);
+    listRooms.mockResolvedValue([
+      { id: 'r-tg', bridgeType: 'telegram', channelType: 'channel_private', createdAt: '' },
+    ]);
+    const el = await render();
+
+    await vi.waitFor(() => expect(el.textContent).toContain('Telegram is set up.'));
+    expect(el.textContent).toContain('You’re talking to switch-buddy there.');
+    expect(el.textContent).not.toContain('Where does your team chat?');
+    await shot(el, 'n-telegram-settled');
+
+    await click(el, 'Connect another app');
+    expect(el.textContent).toContain('Where does your team chat?');
+  });
+
+  it('(l) Slack: once buddy has answered in its channel, folds into a bar that still opens Slack', async () => {
+    listBridges.mockResolvedValue([acme]);
+    listMyIdentities.mockResolvedValue([linked('b-1')]);
+    made.add('b-1');
+    listAgentRooms.mockResolvedValue([
+      { roomId: 'room-b-1', roomName: '#buddy-ada', archived: false, answeredHere: true },
+    ]);
+    const el = await render();
+
+    await vi.waitFor(() => expect(el.textContent).toContain('Slack is set up.'));
+    expect(el.textContent).not.toContain('Where does your team chat?');
+    expect(findButton(el, 'Open Slack')).toBeDefined();
+    expect(findButton(el, 'Connect another app')).toBeDefined();
+    await shot(el, 'l-slack-settled');
+  });
+
+  it('(n) shared Switch Telegram app: starts from a connected group, since its private chat reaches no one', async () => {
+    const shared = {
+      ...telegram,
+      channelIdsRefused: 'Chats connect with a link or code.',
+    } as RemoteBridge;
+    listBridges.mockResolvedValue([shared]);
+    const el = await render();
+
+    await vi.waitFor(() => expect(el.textContent).toContain('Connect a Telegram group'));
+    expect(el.textContent).not.toContain('Say hello to the');
+    await click(el, 'Connect a group');
+    expect(shown.at(-1)).toMatchObject({
+      id: 'connectChatModal',
+      args: { workspaceId: 'ws-1', platform: 'telegram' },
+    });
+    await shot(el, 'n-telegram-shared-group-first');
+  });
+
+  it('(n) shared Switch Telegram app, as a member: Connect a group opens the claim a member may make', async () => {
+    mayConnectMessagingApp.mockReturnValue(false);
+    const shared = {
+      ...telegram,
+      channelIdsRefused: 'Chats connect with a link or code.',
+    } as RemoteBridge;
+    listBridges.mockResolvedValue([shared]);
+    const el = await render();
+
+    await vi.waitFor(() => expect(el.textContent).toContain('Connect a Telegram group'));
+    await click(el, 'Connect a group');
+    expect(shown.at(-1)).toMatchObject({
+      id: 'connectChatModal',
+      args: { workspaceId: 'ws-1', platform: 'telegram' },
+    });
+    expect(shown.some((each) => each.id === 'connectMessagingAppModal')).toBe(false);
+    expect(shown.at(-1)!.args.onClosed).toBeTypeOf('function');
+  });
+
+  it('(n) shared Switch Telegram app: with a group connected, linking is next', async () => {
+    const shared = {
+      ...telegram,
+      channelIdsRefused: 'Chats connect with a link or code.',
+    } as RemoteBridge;
+    listBridges.mockResolvedValue([shared]);
+    listRooms.mockResolvedValue([
+      { id: 'r-tg', bridgeType: 'telegram', channelType: 'channel_private', createdAt: '' },
+    ]);
+    const el = await render();
+
+    await vi.waitFor(() =>
+      expect(el.textContent).toContain('A Telegram group is connected to Switch.')
+    );
+    expect(el.querySelector('[aria-current="step"]')?.textContent).toContain('Is this you?');
+  });
+
+  it('(m) Teams: once buddy has answered there, folds into the set-up bar too', async () => {
+    listBridges.mockResolvedValue([teams]);
+    listMyIdentities.mockResolvedValue([linked('b-3')]);
+    listAgentRooms.mockResolvedValue([
+      { roomId: 'r-teams', roomName: 'Ada & buddy', archived: false, answeredHere: true },
+    ]);
+    listRooms.mockResolvedValue([
+      { id: 'r-teams', bridgeType: 'teams', channelType: 'channel_private', createdAt: '' },
+    ]);
+    const el = await render();
+
+    await vi.waitFor(() => expect(el.textContent).toContain('Microsoft Teams is set up.'));
+  });
+
+  it('(n) Telegram: someone with no username is named by their name, not a made-up handle', async () => {
+    listBridges.mockResolvedValue([telegram]);
+    listBridgePeople.mockResolvedValue([
+      {
+        username: 'MM_8270654669',
+        externalUserId: '8270654669',
+        linkedUserIds: [],
+        linkedName: null,
+        firstSeenAt: '2026-11-17T10:00:00Z',
+        displayName: 'M M',
+        hasHandle: false,
+      },
+    ]);
+    const el = await render();
+
+    await vi.waitFor(() => expect(el.textContent).toContain('Seen you as M M.'));
+    expect(el.textContent).not.toContain('MM_8270654669');
+    await shot(el, 'n-telegram-no-username');
+  });
+
+  it('(n) Telegram: the one-tap add says to make the group first, since the picker cannot', async () => {
+    listBridges.mockResolvedValue([telegram]);
+    listMyIdentities.mockResolvedValue([
+      { bridgeId: 'b-4', externalUsername: 'ada', verified: true } as LinkedIdentity,
+    ]);
+    const el = await render();
+
+    await vi.waitFor(() =>
+      expect(el.textContent).toContain('First make a Telegram group with just you in it')
+    );
+    expect(findButton(el, 'Add the bot to a group')).toBeDefined();
   });
 
   it('(o) Discord linked: continues in a private Discord channel, then opens it', async () => {
@@ -670,7 +976,6 @@ describe('switch-buddy setup cards', () => {
     expect(el.textContent).toContain('#dm-ada-switch-buddy ready');
     await click(el, 'Open Discord');
     expect(openRoomChannel).toHaveBeenCalledWith({
-      serverId: 'srv-1',
       channelUrl: 'https://discord.com/channels/1/2',
     });
     await shot(el, 'x-discord-done');
@@ -722,11 +1027,11 @@ describe('switch-buddy setup cards', () => {
     expect(findButton(el, 'Create channel and continue')).toBeDefined();
   });
 
-  it('(q) a failed first read of the chat apps: says so, and Retry reads them again', async () => {
+  it('(q) a failed first read of the messaging apps: says so, and Retry reads them again', async () => {
     listBridges.mockReset().mockRejectedValueOnce(new Error('down')).mockResolvedValue([]);
     const el = await render();
 
-    expect(el.textContent).toContain('Couldn’t check your chat apps');
+    expect(el.textContent).toContain('Couldn’t check your messaging apps');
     await shot(el, 'x-apps-check-failed');
     await click(el, 'Retry');
 
@@ -806,5 +1111,180 @@ describe('switch-buddy setup cards', () => {
     expect(handoffCalls()).toHaveLength(1);
     expect(handoffCalls()[0]).toMatchObject({ bridgeId: 'b-1', requestId: restartId });
     expect(el.textContent).toContain('#buddy-ada ready');
+  });
+});
+
+describe('switch-buddy setup cards for who may connect an app', () => {
+  it('(t) an admin with apps connected: those beside Switch Console, the rest on a row to connect', async () => {
+    listBridges.mockResolvedValue([discord, telegram]);
+    const el = await render();
+
+    expect(tileRows(el)).toEqual([
+      ['Discord', 'Telegram', 'Switch Console'],
+      ['Slack', 'Microsoft Teams'],
+    ]);
+    expect(el.textContent).toContain('Or connect another app');
+    await shot(el, 't-admin-some-connected');
+
+    await click(el, 'Channels & DMs');
+    expect(findButton(el, 'Connect Slack')).toBeDefined();
+  });
+
+  it('(t) an admin with nothing connected: one row, as before', async () => {
+    const el = await render();
+
+    expect(tileRows(el)).toEqual([
+      ['Slack', 'Microsoft Teams', 'Discord', 'Telegram', 'Switch Console'],
+    ]);
+    expect(el.textContent).not.toContain('Or connect another app');
+    expect(el.textContent).toContain('Connect an app later');
+  });
+
+  it('(t) a member with apps connected: only those, and nothing to connect', async () => {
+    mayConnectMessagingApp.mockReturnValue(false);
+    listBridges.mockResolvedValue([discord, telegram]);
+    const el = await render();
+
+    expect(tileRows(el)).toEqual([['Discord', 'Telegram', 'Switch Console']]);
+    expect(el.textContent).not.toContain('Or connect another app');
+    expect(el.textContent).not.toContain('Connect an app later');
+    expect(el.textContent).toContain('Use an app later');
+    expect(el.textContent).not.toContain('No messaging app is connected');
+    expect(findButton(el, 'Connect ')).toBeUndefined();
+    await shot(el, 't-member-some-connected');
+  });
+
+  it('(t) a member with nothing connected: Switch Console, and who to ask', async () => {
+    mayConnectMessagingApp.mockReturnValue(false);
+    const el = await render();
+
+    expect(tileRows(el)).toEqual([['Switch Console']]);
+    expect(el.textContent).toContain(
+      'No messaging app is connected to this workspace yet. Ask a workspace admin to connect one.'
+    );
+    expect(findButton(el, 'Connect ')).toBeUndefined();
+    await shot(el, 't-member-none-connected');
+  });
+
+  it('(t) a member whose only app is not working: says so, rather than nothing connected', async () => {
+    mayConnectMessagingApp.mockReturnValue(false);
+    listBridges.mockResolvedValue([{ ...acme, status: 'error' }]);
+    const el = await render();
+
+    expect(tileRows(el)).toEqual([['Switch Console']]);
+    expect(el.textContent).toContain(
+      'Slack is connected to this workspace but isn’t working right now. Ask a workspace admin to check it.'
+    );
+    expect(el.textContent).not.toContain('No messaging app is connected');
+  });
+
+  it('(t) a member none of whose apps is working: names every one of them', async () => {
+    mayConnectMessagingApp.mockReturnValue(false);
+    listBridges.mockResolvedValue([
+      { ...acme, status: 'error' },
+      { ...discord, status: 'stopped' },
+    ]);
+    const el = await render();
+
+    expect(tileRows(el)).toEqual([['Switch Console']]);
+    expect(el.textContent).toContain(
+      'Slack and Discord are connected to this workspace but aren’t working right now. Ask a workspace admin to check them.'
+    );
+  });
+
+  it('(t) a member with only Mattermost connected: names it, and what setup here covers', async () => {
+    mayConnectMessagingApp.mockReturnValue(false);
+    listBridges.mockResolvedValue([bridge('b-6', 'mattermost', 'Acme Mattermost')]);
+    const el = await render();
+
+    expect(tileRows(el)).toEqual([['Switch Console']]);
+    expect(el.textContent).toContain(
+      'Mattermost is connected to this workspace, but switch-buddy’s setup here covers Slack, Microsoft Teams, Discord and Telegram. Ask a workspace admin to connect one of those.'
+    );
+    expect(el.textContent).not.toContain('No messaging app is connected');
+    expect(findButton(el, 'Connect ')).toBeUndefined();
+    await shot(el, 't-member-mattermost-only');
+  });
+
+  it('(t) an admin with only Mattermost connected: the same words, over every app to connect', async () => {
+    listBridges.mockResolvedValue([bridge('b-6', 'mattermost', 'Acme Mattermost')]);
+    const el = await render();
+
+    expect(tileRows(el)).toEqual([
+      ['Slack', 'Microsoft Teams', 'Discord', 'Telegram', 'Switch Console'],
+    ]);
+    expect(el.textContent).toContain(
+      'Mattermost is connected to this workspace, but switch-buddy’s setup here covers Slack, Microsoft Teams, Discord and Telegram.'
+    );
+    expect(el.textContent).not.toContain('Ask a workspace admin');
+  });
+
+  it('(t) Mattermost beside an app with a tile: only that tile, and nothing said of Mattermost', async () => {
+    mayConnectMessagingApp.mockReturnValue(false);
+    listBridges.mockResolvedValue([bridge('b-6', 'mattermost', 'Acme Mattermost'), discord]);
+    const el = await render();
+
+    expect(tileRows(el)).toEqual([['Discord', 'Switch Console']]);
+    expect(el.textContent).not.toContain('Mattermost');
+  });
+
+  it('(t) a member whose apps could not be read: says so, never that nothing is connected', async () => {
+    mayConnectMessagingApp.mockReturnValue(false);
+    listBridges.mockReset().mockRejectedValue(new Error('down'));
+    const el = await render();
+
+    expect(el.textContent).toContain('Couldn’t check your messaging apps');
+    expect(el.textContent).not.toContain('No messaging app is connected');
+    expect(tileRows(el)).toEqual([['Switch Console']]);
+  });
+
+  it('(t) an admin made a member mid-setup: the Connect card goes, and the apps to connect with it', async () => {
+    // The workspaces store is observed, so a role it changes draws the cards again.
+    const admin = observable.box(true);
+    mayConnectMessagingApp.mockImplementation(() => admin.get());
+    listBridges.mockResolvedValue([discord]);
+    const el = await render();
+    await click(el, 'Teams & chats');
+    expect(findButton(el, 'Connect Microsoft Teams')).toBeDefined();
+
+    await act(async () => runInAction(() => admin.set(false)));
+    await settle();
+
+    expect(findButton(el, 'Connect Microsoft Teams')).toBeUndefined();
+    expect(tileRows(el)).toEqual([['Discord', 'Switch Console']]);
+    expect(button(el, 'Servers & channels').getAttribute('aria-pressed')).toBe('true');
+  });
+
+  it('(t) a member set up in Slack with no other app connected: no way to another app', async () => {
+    mayConnectMessagingApp.mockReturnValue(false);
+    listBridges.mockResolvedValue([acme]);
+    listMyIdentities.mockResolvedValue([linked('b-1')]);
+    made.add('b-1');
+    listAgentRooms.mockResolvedValue([
+      { roomId: 'room-b-1', roomName: '#buddy-ada', archived: false, answeredHere: true },
+    ]);
+    const el = await render();
+
+    await vi.waitFor(() => expect(el.textContent).toContain('Slack is set up.'));
+    expect(findButton(el, 'Connect another app')).toBeUndefined();
+    expect(findButton(el, 'Use another app')).toBeUndefined();
+  });
+
+  it('(t) a member set up in Slack with Discord connected too: Use another app reopens the cards', async () => {
+    mayConnectMessagingApp.mockReturnValue(false);
+    listBridges.mockResolvedValue([acme, discord]);
+    listMyIdentities.mockResolvedValue([linked('b-1')]);
+    made.add('b-1');
+    listAgentRooms.mockResolvedValue([
+      { roomId: 'room-b-1', roomName: '#buddy-ada', archived: false, answeredHere: true },
+    ]);
+    const el = await render();
+
+    await vi.waitFor(() => expect(el.textContent).toContain('Slack is set up.'));
+    expect(findButton(el, 'Connect another app')).toBeUndefined();
+    await shot(el, 't-member-settled-use-another');
+    await click(el, 'Use another app');
+
+    expect(tileRows(el)).toEqual([['Slack', 'Discord', 'Switch Console']]);
   });
 });

@@ -16,6 +16,9 @@ const grant = (service: string, overrides: Partial<ServiceGrant> = {}): ServiceG
   access: 'read',
   tool_mode: 'allow',
   tools: [],
+  listed_tools: null,
+  vendor_read_only: false,
+  withheld_tools: [],
   resources: {},
   revision: 1,
   skill: { name: service, content: `# ${service}` },
@@ -43,6 +46,23 @@ describe('the shape of a session’s grants', () => {
       revision: 2,
     });
     expect(servicesShape({ grants: [widened], unavailable: null })).toBe(before);
+  });
+
+  it('follows the tools a listed service’s level offers', () => {
+    const read = grant('stripe', { access: 'read', listed_tools: ['search'] });
+    const write = grant('stripe', { access: 'write', listed_tools: ['write', 'search'] });
+    const shape = (g: ServiceGrant) => servicesShape({ grants: [g], unavailable: null });
+    expect(shape(write)).not.toBe(shape(read));
+    expect(shape(grant('stripe', { listed_tools: ['search', 'write'] }))).toBe(shape(write));
+  });
+
+  it('follows a level that the vendor’s labels decide, and withheld tools', () => {
+    const shape = (g: ServiceGrant) => servicesShape({ grants: [g], unavailable: null });
+    const read = grant('stripe', { access: 'read', vendor_read_only: true });
+    const write = grant('stripe', { access: 'write' });
+    expect(shape(read)).not.toBe(shape(write));
+    expect(shape(grant('stripe', { withheld_tools: ['send_money'] }))).not.toBe(shape(write));
+    expect(shape(grant('stripe', { withheld_tools: [] }))).toBe(shape(write));
   });
 
   it('follows which tools may be called, whatever order the grants come in', () => {
@@ -104,9 +124,9 @@ describe('what a restarted session is told about its services', () => {
   });
   const shape = (...names: string[]) => servicesShape(services(...names));
   const REMOVED_DATADOG =
-    "Datadog was removed from this agent's tools: it was switched off for the workspace, or its grant was removed.";
+    "Datadog was removed from this agent's tools: it was switched off for the workspace, can no longer be used on this Switch server, or its grant was removed.";
 
-  it('names a service taken away, and both reasons it may have gone', () => {
+  it('names a service taken away, and each reason it may have gone', () => {
     expect(servicesChangeSince(shape('atlassian', 'datadog'), services('atlassian'))).toBe(
       REMOVED_DATADOG
     );
@@ -119,7 +139,7 @@ describe('what a restarted session is told about its services', () => {
     expect(
       servicesChangeSince(shape('datadog', 'github', 'google-workspace'), services('atlassian'))
     ).toBe(
-      "Datadog, GitHub and Google Workspace were removed from this agent's tools: each was switched off for the workspace, or its grant was removed. Atlassian was added to this agent's tools."
+      "Datadog, GitHub and Google Workspace were removed from this agent's tools: each was switched off for the workspace, can no longer be used on this Switch server, or had its grant removed. Atlassian was added to this agent's tools."
     );
   });
 

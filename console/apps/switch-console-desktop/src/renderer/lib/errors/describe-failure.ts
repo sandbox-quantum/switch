@@ -45,6 +45,10 @@ function describeGatewayFailure(error: RpcError, fallback: string): FailureDescr
         detail: null,
       };
     case 'network':
+      // The main process names the address and why it never answered ("Can't
+      // reach host: the address doesn't resolve."); older text is a bare
+      // `fetch failed`, which needs the generic sentence in front of it.
+      if (isSentence(error.message)) return { headline: error.message, detail: null };
       return {
         headline:
           'Could not reach the server. Check that it is running and that you are on its network.',
@@ -70,7 +74,9 @@ function describeHostUnreachable(error: RpcError, fallback: string): FailureDesc
   const headline =
     reachability.status === 'suspended'
       ? `Switch Console could not authenticate to ${host}. It will not keep retrying on its own — fix the host's SSH credentials, then retry.`
-      : `Switch Console cannot reach ${host} at the moment. It keeps probing in the background, so this clears on its own once the host answers.`;
+      : reachability.status === 'untrusted'
+        ? `Switch Console refused the SSH host key of ${host}, so it is not connecting. Review the key, then retry.`
+        : `Switch Console cannot reach ${host} at the moment. It keeps probing in the background, so this clears on its own once the host answers.`;
 
   return { headline, detail: reachability.lastError };
 }
@@ -91,15 +97,26 @@ export function describeFailure(error: unknown, fallback: string): FailureDescri
       case 'ServerBusyError':
       case 'MovedAgentsHereError':
       case 'NotTheServerAddressError':
+      case 'UnencryptedServerAddressError':
       case 'DuplicateServerUrlError':
       case 'NoDashboardError':
       case 'NoManagementApiError':
+      case 'RedirectedAddressError':
       case 'PasswordChangedSessionNotSavedError':
+      case 'DirectorySignInRequiredError':
         // Already a modeled, actionable sentence: the server and the page to
         // fix it on, who is changing the server and when to try again, which
-        // agents to bring back first, which address to enter instead, or that a
-        // password changed but its new session could not be kept.
+        // agents to bring back first, which address to enter instead (a
+        // redirect included), that a
+        // password changed but its new session could not be kept, or the
+        // server's own word that signing in again comes first.
         return { headline: error.message, detail: null };
+      case 'ChatApiError':
+        // A coded refusal from `/chats`: the server wrote its message for the
+        // person, often with what to change (a permission to turn on in the
+        // chat app), so it leads instead of a guess that Switch did not answer.
+        if (error.message.trim()) return { headline: error.message, detail: null };
+        break;
     }
   }
 
@@ -112,4 +129,20 @@ export function describeFailure(error: unknown, fallback: string): FailureDescri
 export function failureText(error: unknown, fallback: string): string {
   const { headline, detail } = describeFailure(error, fallback);
   return detail ? `${headline} (${detail})` : headline;
+}
+
+/**
+ * A failure as {@link failureText} words it, keeping the failure itself: for a
+ * shared component that shows what it catches by its message, so it says what
+ * this app would rather than the raw RPC failure, while a caller can still
+ * tell which failure it was.
+ */
+export class DescribedFailure extends Error {
+  constructor(
+    readonly failure: unknown,
+    fallback: string
+  ) {
+    super(failureText(failure, fallback));
+    this.name = 'DescribedFailure';
+  }
 }

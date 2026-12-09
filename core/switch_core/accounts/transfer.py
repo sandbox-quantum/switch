@@ -1,8 +1,10 @@
 """Handing something a person owns to another member of the same workspace.
 
-The current owner, or a workspace admin, may hand an agent, room, package,
+The current owner, or the operator, may hand an agent, room, package,
 reference, reference type, library document or template to anyone who is a
-member of the workspace now. Everything else about the thing stays as it was.
+member of the workspace now. Administering the workspace is not enough: that
+would be taking someone else's things and giving them away. Everything else
+about the thing stays as it was.
 
 An agent carries more than an owner id, so it is refused where the owner id is
 not the whole of what ties it to its owner, and the refusal says what to undo
@@ -16,9 +18,7 @@ first:
 - an agent with sub-agents, or a sub-agent, is one of a family registered
   together from one session;
 - an agent that signs in with an OAuth client of its own holds a credential
-  this module does not rotate;
-- an agent a server-side connector runs is registered again by that
-  connector, under its own owner, whenever the server starts.
+  this module does not rotate.
 
 What is left is the agent's API key, which its owner can reveal. It is
 re-issued to the new owner, so a copy the previous owner holds stops working.
@@ -45,7 +45,8 @@ from typing import TYPE_CHECKING, Literal, cast, get_args
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
-from switch_core.authz import Principal, can_manage, owns
+from switch_core import room_policy
+from switch_core.authz import Principal, can, can_manage, owns
 from switch_core.db.audit import AuditAction, record_audit_event
 from switch_core.db.models import (
     Agent,
@@ -59,8 +60,10 @@ from switch_core.db.models import (
     ServiceGrant,
     Template,
     TenantMember,
+    User,
 )
 from switch_core.db.stores.agent_connection_store import AgentConnectionStore
+from switch_core.db.stores.room_store import RoomStore, readable_by
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -88,7 +91,8 @@ _LABELS: dict[str, str] = {
     "template": "template",
 }
 
-Owned = Agent | Room | Package | Reference | ReferenceType | Document | Template
+HandedOver = Room | Package | Reference | ReferenceType | Document | Template
+Owned = Agent | HandedOver
 
 
 class TransferRefused(Exception):
@@ -143,6 +147,22 @@ async def _load(
     return row
 
 
+async def _seen_by(session: AsyncSession, caller: Principal, resource: Owned) -> bool:
+    """Whether `caller` may see `resource` at all, so that refusing to transfer
+    what they may not see answers as an unknown id does and confirms nothing.
+    Every agent in the workspace is listed to its members; a room is seen as
+    it is read (`readable_by`); a library item or template, by reading it."""
+    if isinstance(resource, Agent):
+        return True
+    if isinstance(resource, Room):
+        return (
+            await session.scalar(
+                select(Room.id).where(Room.id == resource.id, readable_by(caller))
+            )
+        ) is not None
+    return can(caller, "read", resource)
+
+
 @dataclass(frozen=True)
 class AgentTransferFacts:
     """What decides whether an agent can change owner, read for many agents
@@ -155,7 +175,6 @@ class AgentTransferFacts:
     # It is a sub-agent, or has sub-agents.
     in_family: bool
     has_oauth_client: bool
-    run_by_server_connector: bool
 
 
 async def agent_transfer_facts(
@@ -173,7 +192,6 @@ async def agent_transfer_facts(
                 Agent.can_manage_agents,
                 Agent.parent_agent_id,
                 Agent.oauth_client_id,
-                Agent.metadata_,
             ).where(Agent.tenant_id == tenant_id, Agent.id.in_(ids))
         )
     ).all()
@@ -206,10 +224,8 @@ async def agent_transfer_facts(
             may_manage_agents=may_manage_agents,
             in_family=parent_agent_id is not None or agent_id in parents,
             has_oauth_client=oauth_client_id is not None,
-            run_by_server_connector=isinstance(metadata, dict)
-            and bool(metadata.get("server_connector_id")),
         )
-        for agent_id, may_manage_agents, parent_agent_id, oauth_client_id, metadata in rows
+        for agent_id, may_manage_agents, parent_agent_id, oauth_client_id in rows
     }
 
 
@@ -243,12 +259,6 @@ def agent_transfer_refusal(facts: AgentTransferFacts, *, to_owner: bool) -> str 
     if facts.has_oauth_client:
         return (
             "This agent signs in with an OAuth client of its own and can't be "
-            "transferred."
-        )
-    if facts.run_by_server_connector:
-        return (
-            "This agent is run by Switch itself, which registers it again "
-            "under its own owner whenever Switch starts, so it can't be "
             "transferred."
         )
     return None
@@ -307,20 +317,32 @@ async def _refuse(
             )
 
 
-async def _reissue_agent_key(
-    session: AsyncSession, agent: Agent, new_owner_id: str, keyring: Keyring
-) -> str:
-    """Give the agent's key to `new_owner_id` as a new secret; return the
-    retired one's hash."""
-    key = await session.get(ApiKey, agent.api_key_id)
+@dataclass(frozen=True)
+class ReissuedKey:
+    """An agent's key given a new secret: its row, the retired secret's hash
+    for the caller to drop from the key cache, and the new secret."""
+
+    key: ApiKey
+    retired_hash: str
+    plaintext: str
+
+
+async def reissue_agent_key(
+    session: AsyncSession, agent: Agent, keyring: Keyring
+) -> ReissuedKey:
+    """Give the agent's key a new secret, on `session`. The row keeps its id,
+    so everything naming the key still does; the old secret matches nothing
+    once the caller commits. The caller also deletes the agent's connection
+    rows and, once committed, ends its connections
+    (`AgentConnectionRegistry.agent_key_reissued`)."""
+    key = await session.get(ApiKey, agent.api_key_id, with_for_update=True)
     if key is None:
         raise RuntimeError(f"Agent {agent.id} has no API key row {agent.api_key_id}")
     retired = key.key_hash
     plaintext = secrets.token_urlsafe(32)
     key.key_hash = hashlib.sha256(plaintext.encode()).hexdigest()
     key.encrypted_key = keyring.encrypt(plaintext)
-    key.user_id = new_owner_id
-    return retired
+    return ReissuedKey(key=key, retired_hash=retired, plaintext=plaintext)
 
 
 async def transfer_ownership(
@@ -348,9 +370,11 @@ async def transfer_ownership(
         raise TransferRefused(404, f"No such {label} in this workspace.")
     previous = resource.owner_id
     if not can_manage(caller, previous):
+        if not await _seen_by(session, caller, resource):
+            raise TransferRefused(404, f"No such {label} in this workspace.")
         raise TransferRefused(
             403,
-            f"Only the {label}'s owner or a workspace admin can transfer it.",
+            f"Only the {label}'s owner can transfer it.",
         )
     membership = await session.get(
         TenantMember,
@@ -364,8 +388,18 @@ async def transfer_ownership(
         )
     if previous == new_owner_id:
         raise TransferRefused(400, f"They already own this {label}.")
+    new_owner = await session.get(User, new_owner_id)
+    if new_owner is not None and new_owner.suspended_at is not None:
+        raise TransferRefused(409, "The new owner's account is suspended.")
+    if isinstance(resource, Agent) and resource.suspended_with_owner:
+        # Lifted with its owner's suspension, which would no longer reach it.
+        raise TransferRefused(
+            409,
+            "This agent is suspended because its owner is. Lift the owner's "
+            "suspension first.",
+        )
     if new_owner_id == caller.id:
-        # An admin taking someone's agent would also take its key.
+        # The operator taking someone's agent would also take its key.
         raise TransferRefused(
             403,
             f"You can't transfer someone else's {label} to yourself. "
@@ -375,12 +409,17 @@ async def transfer_ownership(
 
     retired: str | None = None
     if isinstance(resource, Agent):
-        retired = await _reissue_agent_key(session, resource, new_owner_id, keyring)
+        reissued = await reissue_agent_key(session, resource, keyring)
+        reissued.key.user_id = new_owner_id
+        retired = reissued.retired_hash
         await AgentConnectionStore().delete_agent(
             session, tenant_id=tenant_id, agent_id=resource.id
         )
     resource.owner_id = new_owner_id
     await session.flush()
+    if isinstance(resource, Room):
+        # The new owner has every right a room admin has, and more.
+        await RoomStore().remove_admin(session, resource.id, new_owner_id)
     await record_audit_event(
         session,
         tenant_id=tenant_id,
@@ -406,7 +445,7 @@ async def transfer_ownership(
 # What passes to an heir when its owner leaves the workspace, in the order
 # handed over. Agents are not here: removing a member who owns one is refused
 # until it is transferred or deleted with it in front of an admin.
-_HANDED_OVER: tuple[tuple[str, type[Owned]], ...] = (
+_HANDED_OVER: tuple[tuple[str, type[HandedOver]], ...] = (
     ("room", Room),
     ("package", Package),
     ("reference", Reference),
@@ -421,21 +460,28 @@ async def hand_over_everything(
     *,
     tenant_id: str,
     previous_owner_id: str,
-    heir_id: str,
+    heir_id: str | None,
     actor_id: str | None,
     reason: str,
 ) -> dict[str, int]:
-    """Make `heir_id` the owner of what `previous_owner_id` owns in the
-    workspace bound on `session`, each with its audit event, so nothing there
-    is left owned by someone who can no longer reach it. Returns how many of
-    each kind passed.
+    """Pass on what `previous_owner_id` owns in the workspace bound on
+    `session`, each with its audit event, so nothing there is left owned by
+    someone who can no longer reach it. Returns how many of each kind passed
+    to `heir_id`.
 
-    What a transfer refuses stays with them: a chat, which is one person's
+    What everyone in the workspace may see passes to `heir_id`; with no heir
+    it stays theirs. What they kept private never goes to the heir, who is an
+    admin, since administering the workspace shows nobody what someone else
+    keeps private: a private room passes to someone already in it, one of its
+    room admins first (`_room_successor`), and with nobody there it stays
+    theirs, for the operator to manage. A private library item stays theirs.
+
+    What a transfer refuses stays with them too: a chat, which is one person's
     conversation; a room's own document, which goes with its room; and a
     template whose name the heir already uses. The caller commits."""
     handed: dict[str, int] = {}
     for kind, model in _HANDED_OVER:
-        rows: list[Owned] = list(
+        rows: list[HandedOver] = list(
             await session.scalars(
                 select(model)
                 .where(
@@ -448,11 +494,16 @@ async def hand_over_everything(
         for row in rows:
             if isinstance(row, (Room, Document)) and kind_refusal(row) is not None:
                 continue
+            to = await _receiver(session, row, previous_owner_id, heir_id)
+            if to is None:
+                continue
             if isinstance(row, Template):
-                if not await _template_passes(session, row, heir_id):
+                if not await _template_passes(session, row, to):
                     continue
             else:
-                row.owner_id = heir_id
+                row.owner_id = to
+            if isinstance(row, Room):
+                await RoomStore().remove_admin(session, row.id, to)
             await record_audit_event(
                 session,
                 tenant_id=tenant_id,
@@ -462,14 +513,108 @@ async def hand_over_everything(
                 target_id=row.type if isinstance(row, ReferenceType) else row.id,
                 details={
                     "from": previous_owner_id,
-                    "to": heir_id,
+                    "to": to,
                     "reason": reason,
                     "agent_key_reissued": False,
                 },
             )
-            handed[kind] = handed.get(kind, 0) + 1
+            if to == heir_id:
+                handed[kind] = handed.get(kind, 0) + 1
     await session.flush()
     return handed
+
+
+async def count_handed_over(
+    session: AsyncSession, *, tenant_id: str, owner_id: str
+) -> dict[str, int]:
+    """How many of each kind `hand_over_everything` would hand to the heir
+    from `owner_id` in the workspace bound on `session` now, kinds with none
+    left out. What they kept private is not counted: it never goes to the
+    heir, and the admin removing them is not told it is there. A template
+    whose name the heir already uses is counted too: only trying the
+    hand-over finds those."""
+    counts: dict[str, int] = {}
+    for kind, model in _HANDED_OVER:
+        rows: list[HandedOver] = list(
+            await session.scalars(
+                select(model).where(
+                    model.tenant_id == tenant_id, model.owner_id == owner_id
+                )
+            )
+        )
+        passing = sum(
+            1
+            for row in rows
+            if _passes_to_heir(row)
+            and not (
+                isinstance(row, (Room, Document)) and kind_refusal(row) is not None
+            )
+        )
+        if passing:
+            counts[kind] = passing
+    return counts
+
+
+async def _receiver(
+    session: AsyncSession, row: HandedOver, previous_owner_id: str, heir_id: str | None
+) -> str | None:
+    """Who `row` passes to when its owner leaves (`hand_over_everything`), or
+    None when it stays theirs."""
+    if _passes_to_heir(row):
+        return heir_id
+    if isinstance(row, Room):
+        return await _room_successor(session, row, previous_owner_id)
+    return None
+
+
+def _passes_to_heir(row: HandedOver) -> bool:
+    """Whether `row` is the workspace's to see, and so passes to the heir when
+    its owner leaves: a room open to the workspace, or a public item."""
+    if isinstance(row, Room):
+        return room_policy.open_to_workspace(row)
+    return row.read_visibility == "public"
+
+
+async def _room_successor(
+    session: AsyncSession, room: Room, previous_owner_id: str
+) -> str | None:
+    """Who takes over a private room from its owner, who is leaving: the
+    longest-standing of its room admins, otherwise the first by name of the
+    workspace's members who take part in it. None when nobody else does.
+
+    As `removal_heir` does for the heir, the one chosen has their membership
+    locked until the caller commits, so a removal of them running at the same
+    time waits for this one and then finds the room handed to them, rather
+    than leaving it with someone already gone. Someone whose membership is
+    gone by the time it is locked is passed over for the next."""
+    store = RoomStore()
+    candidates = [
+        admin.user_id for admin in await store.list_admins(session, room.id)
+    ] + [user_id for user_id, _name in await store.people_in_room(session, room.id)]
+    for user_id in dict.fromkeys(candidates):
+        if user_id == previous_owner_id:
+            continue
+        membership = await session.get(
+            TenantMember,
+            (room.tenant_id, user_id),
+            with_for_update=True,
+            populate_existing=True,
+        )
+        if membership is not None:
+            return user_id
+    return None
+
+
+async def count_kept_rooms(
+    session: AsyncSession, *, tenant_id: str, owner_id: str
+) -> int:
+    """How many rooms `owner_id` owns in the workspace bound on `session` that
+    a hand-over leaves with them: chats, which stay with the people in them
+    (`kind_refusal`)."""
+    rooms = await session.scalars(
+        select(Room).where(Room.tenant_id == tenant_id, Room.owner_id == owner_id)
+    )
+    return sum(1 for room in rooms if kind_refusal(room) is not None)
 
 
 async def _template_passes(

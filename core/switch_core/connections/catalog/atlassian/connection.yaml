@@ -3,6 +3,11 @@ name: Atlassian
 category: Project management
 description: Read and update Jira issues and Confluence pages, as you.
 enabled: true
+publisher: Atlassian
+links:
+  documentation: https://support.atlassian.com/atlassian-ai-gateway/docs/get-started-with-the-atlassian-remote-mcp-server/
+  support: https://support.atlassian.com
+  privacy: https://www.atlassian.com/legal/privacy-policy
 adapter: oauth
 auth:
   type: oauth
@@ -10,11 +15,23 @@ auth:
   oauth:
     # Atlassian offers no client to configure: Core registers one itself.
     registration: dynamic
-    # It returns a sign-in to Core's own address only where a site admin has
-    # added it, so sign-ins come back to Switch Console, on a port registered
-    # with the client: Atlassian matches the port exactly.
-    redirect: [loopback]
+    # Console's sign-ins come back to its listener by default, on a port
+    # registered with the client: Atlassian matches the port exactly. Sign-ins
+    # started on the web come back to Core's own callback, which Atlassian
+    # accepts only from organizations whose admin has allowed the server's
+    # domain. A server may send Console's there too (SERVICE_SIGN_IN_REDIRECT
+    # names `core` for atlassian).
+    redirect: [loopback, core]
     loopback_ports: [39231, 39232, 39233, 39234, 39235]
+    # Where the organization's admin allows Core's callback, for sign-ins
+    # started on the web. Atlassian's own message names the admin's step.
+    allow_list:
+      admin: An Atlassian organization admin
+      steps: "In Atlassian Administration, open the Atlassian MCP server settings (under Rovo or Connectors), then Domain settings, and add Switch's callback address to the allowed domains."
+      docs: https://support.atlassian.com/security-and-access-policies/docs/control-atlassian-mcp-server-settings/
+    # The dashboard may sign in through the loopback address too, which
+    # needs no admin: the person pastes back the address it lands on.
+    manual_sign_in: true
     # Without it, consenting to the Jira scopes alone fails after Accept.
     prompt: consent
     revocation_discovered: true

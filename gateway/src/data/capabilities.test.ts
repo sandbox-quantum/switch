@@ -3,14 +3,16 @@ import type { CurrentTenant, Session, TenantMembership } from "./api";
 import {
   agentManagement,
   allOf,
+  buddySetup,
+  buddySetupOffered,
   capabilitiesOf,
+  connectorAppManagers,
   everyone,
-  operators,
   organizationAdmins,
-  serviceConnections,
   workspaceAdmins,
 } from "./capabilities";
 import { ALL_OFF, featureFlagsFrom } from "./featureFlags";
+import { accessTo } from "../routes/routeTable";
 
 const membership: TenantMembership = {
   id: "t1",
@@ -19,9 +21,14 @@ const membership: TenantMembership = {
   role: "member",
   organization_role: "member",
   organization_id: "o1",
+  archived_at: null,
 };
 
-function session(tenant: Partial<TenantMembership> = {}, isOperator = false): Session {
+function session(
+  tenant: Partial<TenantMembership> = {},
+  isOperator = false,
+  canManageConnectorApps = isOperator,
+): Session {
   const current = { ...membership, ...tenant };
   return {
     user: { id: "u1", name: "Ada", email: "ada@example.com", is_operator: isOperator },
@@ -31,25 +38,25 @@ function session(tenant: Partial<TenantMembership> = {}, isOperator = false): Se
     can_create_workspace: false,
     can_add_workspace: false,
     invite_email_enabled: false,
+    can_manage_connector_apps: canManageConnectorApps,
   };
 }
 
 function tenant(administers: boolean): CurrentTenant {
-  return { id: "t1", slug: "acme", name: "Acme", role: "member", administers, can_delete: false, can_manage_data_protection: false };
+  return { id: "t1", slug: "acme", name: "Acme", role: "member", administers, can_delete: false, can_manage_data_protection: false, members_from_directory: false };
 }
 
 describe("featureFlagsFrom", () => {
   it("keeps the flags the dashboard knows, and treats any it was not sent as off", () => {
     const flags = featureFlagsFrom([
       { key: "agent_management", enabled: true },
-      { key: "gateway_v2", enabled: false },
+      { key: "hosted_agents", enabled: false },
       { key: "something_newer", enabled: true },
     ]);
     expect(flags).toEqual({
       agent_management: true,
-      service_connections: false,
-      organization_connector_apps: false,
-      gateway_v2: false,
+      hosted_agents: false,
+      switch_cloud: false,
     });
   });
 });
@@ -64,11 +71,28 @@ describe("capabilitiesOf", () => {
     );
   });
 
+  it("says whether connector apps are set up in the dashboard only where the server does", () => {
+    for (const inDashboard of [true, false]) {
+      const told = { ...session(), connector_apps_in_dashboard: inDashboard };
+      expect(capabilitiesOf(told, tenant(false), ALL_OFF).connectorAppsInDashboard).toBe(inDashboard);
+    }
+    expect(capabilitiesOf(session(), tenant(false), ALL_OFF).connectorAppsInDashboard).toBeNull();
+    expect(capabilitiesOf(null, null, ALL_OFF).connectorAppsInDashboard).toBeNull();
+  });
+
   it("is no admin of anything with no workspace", () => {
     const caps = capabilitiesOf(null, null, ALL_OFF);
     expect(caps.administersWorkspace).toBe(false);
     expect(caps.administersOrganization).toBe(false);
     expect(caps.isOperator).toBe(false);
+    expect(caps.canManageConnectorApps).toBe(false);
+  });
+
+  it("takes managing connector apps from the session's answer, not the role", () => {
+    const onlyOrganization = session({ organization_role: "org_admin" }, false, true);
+    expect(capabilitiesOf(onlyOrganization, tenant(true), ALL_OFF).canManageConnectorApps).toBe(true);
+    const oneOfSeveral = session({ organization_role: "org_admin" }, false, false);
+    expect(capabilitiesOf(oneOfSeveral, tenant(true), ALL_OFF).canManageConnectorApps).toBe(false);
   });
 
   it("takes organization admin from the organization role, not the operator bit", () => {
@@ -102,11 +126,17 @@ describe("rules", () => {
     }
   });
 
-  it("lets only the operator into operator pages", () => {
+  it("lets whoever the session says may set up connector apps into their page", () => {
     for (const caps of [member, workspaceAdmin, orgAdmin]) {
-      expect(operators(caps).allowed).toBe(false);
+      expect(connectorAppManagers(caps)).toMatchObject({ allowed: false, reason: "not_permitted" });
     }
-    expect(operators(operator).allowed).toBe(true);
+    expect(connectorAppManagers(operator).allowed).toBe(true);
+    const onlyOrganizationAdmin = capabilitiesOf(
+      session({ organization_role: "org_admin" }, false, true),
+      tenant(true),
+      ALL_OFF,
+    );
+    expect(connectorAppManagers(onlyOrganizationAdmin).allowed).toBe(true);
   });
 
   it("lets organization admins and the operator into organization settings", () => {
@@ -135,9 +165,55 @@ describe("rules", () => {
   });
 
   it("answers with the first refusal when several rules apply", () => {
-    const rule = allOf(serviceConnections, workspaceAdmins);
-    expect(rule(member)).toMatchObject({ reason: "not_enabled", flag: "service_connections" });
-    const on = capabilitiesOf(session(), tenant(false), { ...ALL_OFF, service_connections: true });
+    const rule = allOf(agentManagement, workspaceAdmins);
+    expect(rule(member)).toMatchObject({ reason: "not_enabled", flag: "agent_management" });
+    const on = capabilitiesOf(session(), tenant(false), { ...ALL_OFF, agent_management: true });
     expect(rule(on)).toMatchObject({ reason: "not_permitted" });
   });
+});
+
+describe("buddySetupOffered", () => {
+  const combinations = [
+    { hosted_agents: false, agent_management: false, offered: false },
+    { hosted_agents: true, agent_management: false, offered: false },
+    { hosted_agents: false, agent_management: true, offered: false },
+    { hosted_agents: true, agent_management: true, offered: true },
+  ];
+
+  it.each(combinations)(
+    "with hosted_agents $hosted_agents and agent_management $agent_management: $offered",
+    ({ hosted_agents, agent_management, offered }) => {
+      const caps = capabilitiesOf(session(), tenant(false), { ...ALL_OFF, hosted_agents, agent_management });
+      expect(buddySetupOffered(caps)).toBe(offered);
+    },
+  );
+
+  it("does not depend on Switch Cloud's own flag", () => {
+    const flags = { ...ALL_OFF, switch_cloud: true };
+    expect(buddySetupOffered(capabilitiesOf(session(), tenant(false), flags))).toBe(false);
+    expect(
+      buddySetupOffered(
+        capabilitiesOf(session(), tenant(false), { ...flags, hosted_agents: true, agent_management: true }),
+      ),
+    ).toBe(true);
+  });
+
+  it("names the flag that is off", () => {
+    const caps = capabilitiesOf(session(), tenant(false), { ...ALL_OFF, agent_management: true });
+    expect(buddySetup(caps)).toMatchObject({ allowed: false, reason: "not_enabled", flag: "hosted_agents" });
+  });
+
+  it.each(combinations)(
+    "agrees with whether Get started opens (hosted_agents $hosted_agents, agent_management $agent_management)",
+    ({ hosted_agents, agent_management }) => {
+      for (const role of ["member", "admin"] as const) {
+        const caps = capabilitiesOf(session({ role }), tenant(role === "admin"), {
+          ...ALL_OFF,
+          hosted_agents,
+          agent_management,
+        });
+        expect(accessTo("/get-started", caps)?.allowed).toBe(buddySetupOffered(caps));
+      }
+    },
+  );
 });

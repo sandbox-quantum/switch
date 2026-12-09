@@ -581,17 +581,17 @@ it('keeps a background authentication failure visible without sending the first 
 
 it('fails as soon as the host stops on a recorded failure, without waiting to poll for it', async () => {
   mocks.snapshot.mockRejectedValue(
-    new SessionHostFailedError('Sign in on the execution machine with claude auth login.')
+    new SessionHostFailedError('Run claude auth login on this device to sign in.')
   );
   const agent = runtime();
   const started = Date.now();
   await expect(agent.start(session, false, 'Say hello')).rejects.toThrow(
-    'Shared SDK host failed: Sign in on the execution machine with claude auth login.'
+    'Shared SDK host failed: Run claude auth login on this device to sign in.'
   );
   expect(Date.now() - started).toBeLessThan(1000);
   expect(agent.startupStatus()).toEqual({
     status: 'error',
-    message: 'Shared SDK host failed: Sign in on the execution machine with claude auth login.',
+    message: 'Shared SDK host failed: Run claude auth login on this device to sign in.',
   });
   expect(mocks.submit).not.toHaveBeenCalled();
 });

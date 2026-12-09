@@ -1,5 +1,4 @@
 import type { CommandId } from '@shared/commands';
-import type { OnboardingStepId } from '@shared/core/onboarding/checklist';
 import type {
   AddServerChoiceName,
   AddServerStepName,
@@ -40,12 +39,6 @@ export type RendererTelemetryEvents = {
    * running window, because they fail differently.
    */
   deeplink_opened: { resolved: boolean; cold_start: boolean };
-  /** Someone began a step of the first-run checklist. */
-  onboarding_step_started: { step_id: OnboardingStepId };
-  /** The checklist was dismissed without finishing it. */
-  onboarding_checklist_dismissed: Record<never, never>;
-  /** Every step of the checklist is done. */
-  onboarding_completed: Record<never, never>;
   /**
    * The add-server wizard reached a step. Where people stop is the question.
    *
@@ -54,7 +47,13 @@ export type RendererTelemetryEvents = {
    * before you have any server at all is a different answer from giving up
    * adding your second, and one funnel covering both could not tell them apart.
    */
-  add_server_step: { step: AddServerStepName; choice: AddServerChoiceName; first_run: boolean };
+  add_server_step: {
+    step: AddServerStepName;
+    choice: AddServerChoiceName;
+    first_run: boolean;
+    /** A rehearsal of the first-run pages, not someone's first run (`onboardingStore.rehearsal`). */
+    rehearsal: boolean;
+  };
   /**
    * A page of the first-run flow opened. The last page an install reaches is
    * where it stopped; `path` is how it is running Switch, once chosen.
@@ -69,23 +68,83 @@ export type RendererTelemetryEvents = {
       | 'choose_workspace'
       | 'create_workspace'
       | 'meet_buddy'
-      | 'provider_setup';
+      | 'provider_setup'
+      | 'license'
+      | 'team_survey';
     path: 'none' | 'cloud' | 'local' | 'external';
+    rehearsal: boolean;
   };
-  /** Something done on the way to switch-buddy, and with which provider. */
+  /**
+   * Something done on the way through the first run, and whether it worked:
+   * the intro, how the flow ended, choosing between signing in and signing
+   * up, the workspace list, and the wizard steps a cloud server adds. Creating
+   * and joining a workspace are reported from the main process
+   * (`workspace_created`, `workspace_joined`), with why they failed.
+   */
+  onboarding_action: {
+    action:
+      | 'intro_played'
+      | 'intro_skipped'
+      | 'intro_failed'
+      | 'finished'
+      | 'finished_with_buddy'
+      | 'finished_without_buddy'
+      | 'finished_buddy_not_offered'
+      | 'finish_later'
+      | 'back_to_app'
+      | 'buddy_open_failed'
+      | 'sign_in_chosen'
+      | 'sign_up_chosen'
+      | 'workspaces_load_failed'
+      | 'workspaces_retry'
+      | 'workspace_opened'
+      | 'workspace_opened_automatically'
+      | 'sent_to_create_workspace'
+      | 'connections_skipped'
+      | 'agent_step_closed'
+      | 'license_accepted'
+      | 'survey_answered';
+    outcome: 'success' | 'failure';
+    rehearsal: boolean;
+  };
+  /**
+   * Something done on the way to switch-buddy, and with which provider: the
+   * buttons, whether the server's offer could be read, this computer being
+   * turned on or failing, signing a provider in and how that ended, and what
+   * checking again found.
+   */
   buddy_step: {
     action:
       | 'start'
+      | 'start_queued'
+      | 'start_dropped'
       | 'skip'
+      | 'back'
       | 'setup_opened'
       | 'install'
       | 'sign_in'
+      | 'sign_in_succeeded'
+      | 'sign_in_failed'
+      | 'sign_in_cancelled'
+      | 'sign_in_code_sent'
       | 'check_again'
-      | 'created'
+      | 'check_again_found'
+      | 'check_again_none'
+      | 'check_again_failed'
       | 'create_failed'
       | 'opened_existing'
       | 'intro_opened'
-      | 'intro_dismissed';
+      | 'intro_dismissed'
+      | 'flags_failed'
+      | 'flags_retry'
+      | 'not_offered'
+      | 'computer_consent_shown'
+      | 'computer_turned_on'
+      | 'computer_cancelled'
+      | 'computer_retry'
+      | 'computer_failed'
+      | 'providers_gave_up'
+      | 'no_provider_ready';
     provider:
       | 'claude'
       | 'codex'
@@ -103,9 +162,24 @@ export type RendererTelemetryEvents = {
       | 'cline'
       | 'junie'
       | 'none';
+    rehearsal: boolean;
   };
-  /** A message sent to the person's own switch-buddy: the how-manyth, from its chats. */
-  buddy_message_sent: { nth: '1' | '2' | '3' | '4' | '5' | '6+' };
+  /**
+   * Something done on a server's Home: a suggestion clicked (which one), Connect
+   * to AI pressed, or a message sent to switch-buddy from its box. Never the
+   * message.
+   */
+  home_action: {
+    action: 'chip' | 'connect_ai' | 'start_buddy' | 'message';
+    chip:
+      | 'connect_chat_app'
+      | 'first_agent'
+      | 'team_room'
+      | 'new_room'
+      | 'new_agent'
+      | 'room_instructions'
+      | 'none';
+  };
   /** A screen failed and the error boundary caught it. */
   renderer_crashed: Record<never, never>;
 };

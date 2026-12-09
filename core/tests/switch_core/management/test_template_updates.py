@@ -67,7 +67,7 @@ def harness(session_factory: async_sessionmaker[AsyncSession]) -> Iterator[Harne
     harness = build_harness(session_factory)
     harness.protocol.config.feature_flags = {  # type: ignore[attr-defined]
         "agent_management": True,
-        "switch_buddy": True,
+        "additional_agent_providers": True,
     }
     previous = op_context._protocol
     op_context.init_operations_protocol(harness.protocol)
@@ -108,7 +108,7 @@ def _released_as_served(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _buddy() -> OfficialTemplate:
-    buddy = official_template(BUDDY_ID, True, switch_buddy=True)
+    buddy = official_template(BUDDY_ID)
     assert buddy is not None
     return buddy
 
@@ -133,8 +133,6 @@ def _updates(harness: Harness) -> TemplateUpdates:
         session_factory=harness.session_factory,
         management=harness.management.service,
         protocol=harness.protocol,
-        agent_management=True,
-        switch_buddy=True,
     )
 
 
@@ -428,16 +426,10 @@ async def test_a_managed_agent_says_which_template_made_it(
     harness: Harness, client: httpx.AsyncClient
 ) -> None:
     owner = await add_member(harness.session_factory, "ada")
-    agent_id = await _create_buddy(harness, client, owner, "switch-buddy-ada")
-    await _create_buddy(harness, client, owner, "my-helper")
     await _forget_install(
-        harness,
-        next(
-            a["agent_id"]
-            for a in await _managed(harness, owner)
-            if a["name"] == "my-helper"
-        ),
+        harness, await _create_buddy(harness, client, owner, "my-helper")
     )
+    agent_id = await _create_buddy(harness, client, owner, "switch-buddy-ada")
 
     listed = {a["name"]: a for a in await _managed(harness, owner)}
 
@@ -504,9 +496,10 @@ async def test_a_tenant_another_server_is_updating_is_skipped(
 async def test_only_installs_behind_the_revision_are_read(
     harness: Harness, client: httpx.AsyncClient
 ) -> None:
-    owner = await add_member(harness.session_factory, "ada")
-    behind_id = await _create_buddy(harness, client, owner, "switch-buddy-ada")
-    current_id = await _create_buddy(harness, client, owner, "switch-buddy-ada-2")
+    ada = await add_member(harness.session_factory, "ada")
+    grace = await add_member(harness.session_factory, "grace")
+    behind_id = await _create_buddy(harness, client, ada, "switch-buddy-ada")
+    current_id = await _create_buddy(harness, client, grace, "switch-buddy-grace")
     await _set_install_revision(harness, behind_id, 1)
 
     async with harness.session_factory() as session:

@@ -41,7 +41,7 @@ from typing import Any, ClassVar
 import hypothesis.strategies as st
 import pytest
 from hypothesis.stateful import RuleBasedStateMachine, initialize, precondition, rule
-from sqlalchemy import insert, select, text
+from sqlalchemy import insert, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 from switch_core.bridges.collaboration.collaboration_core import answerer_name
@@ -180,19 +180,19 @@ KEPT["tenant_usage"] = (
 )
 # Known issues, each fixed in its own pull request; take an entry out when its
 # fix is merged. While one is here, the sweep cannot see that kind of leftover.
-KNOWN_ISSUES: dict[str, tuple[str, str]] = {
-    "bridge_message_map": (
-        "a card the person answered keeps their name on the agent's post "
-        "mapping (card_answer)",
-        "t.card_answer IS NOT NULL",
-    ),
-    "rooms": (
-        "a disconnected app's direct room keeps a former participant's name: "
-        "detaching clears the room's channel type, so erasure does not find it",
-        "t.bridge_id IS NULL AND t.channel_type IS NULL",
-    ),
-}
+KNOWN_ISSUES: dict[str, tuple[str, str]] = {}
+# Not a table of its own, so it joins `audit_events`' kept rows rather than
+# replacing them.
+_AUDIT_MEMBER_ADDED = (
+    "the audit log's record of the person joining a room names their client "
+    "and chat identity by internal id, and erasure leaves audit rows as they are",
+    "t.action = 'room.member_added'",
+)
 KEPT |= KNOWN_ISSUES
+KEPT["audit_events"] = (
+    f"{KEPT['audit_events'][0]}; and (a known issue) {_AUDIT_MEMBER_ADDED[0]}",
+    f"({KEPT['audit_events'][1]}) OR ({_AUDIT_MEMBER_ADDED[1]})",
+)
 
 # A member client and its memberships stay: the member is still a member.
 KEPT_FOR_A_MEMBER: dict[str, tuple[str, str]] = {
@@ -300,7 +300,6 @@ class Erasure(RuleBasedStateMachine):
                     description=f"Slack DM \u2014 {name} / helper" if direct else "",
                     channel_type="direct" if direct else "channel_public",
                     bridge_id=their_app.id if kind != "member" else None,
-                    archived_at=datetime.now(UTC) if room_name == "archive" else None,
                 )
                 session.add(room)
                 await session.flush()
@@ -680,6 +679,15 @@ class Erasure(RuleBasedStateMachine):
         if person.kind == "former" and not self.disconnected:
             await self._disconnect()
             self.disconnected = True
+        # Archived once everything is written, as an archived room takes no
+        # more posts: the erasure still reaches it.
+        async with tenant_session(self.factory, TENANT_ZERO_ID) as session:
+            await session.execute(
+                update(Room)
+                .where(Room.id == self.rooms["archive"].id)
+                .values(archived_at=datetime.now(UTC))
+            )
+            await session.commit()
         before = await self._others_things()
         async with tenant_session(self.factory, TENANT_ZERO_ID) as session:
             if person.kind == "former" and not await session.scalar(

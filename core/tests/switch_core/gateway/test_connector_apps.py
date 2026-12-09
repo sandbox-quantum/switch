@@ -1,6 +1,7 @@
-"""The operator's connector-app routes, against Postgres and fake vendors.
+"""The deployment's connector-app routes, against Postgres and fake vendors.
 
-Only the server's operator reaches them; a save is checked with the vendor
+Only the server's operator reaches them, and the admins of its only
+organization while it has one; a save is checked with the vendor
 and stored only when the vendor accepts it; it is in use at once; and no
 secret leaves in a response, an audit row or a log line beyond its last four
 characters.
@@ -32,16 +33,20 @@ from switch_core.connections.app_credentials import (
 from switch_core.connections.broker import ServiceBroker
 from switch_core.connections.flows import ServiceFlows
 from switch_core.connections.loader import CATALOG, Connection
+from switch_core.connections.oauth_clients import loopback_redirect
 from switch_core.connections.registry import ClientRegistration, build_adapters
 from switch_core.connections.sign_in_flows import SignInFlows
 from switch_core.db.models import (
+    TENANT_ZERO_ID,
+    Organization,
+    OrganizationMember,
     ServerAuditEvent,
     ServiceAppCredential,
     Tenant,
     TenantMember,
     User,
 )
-from switch_core.db.session_scope import tenant_session
+from switch_core.db.session_scope import organization_session, tenant_session
 from switch_core.db.stores.service_app_credential_store import (
     ServiceAppCredentialStore,
 )
@@ -59,15 +64,28 @@ from tests.switch_core.connections.fake_vendor import (
     STATIC_CLIENT_SECRET,
     FakeGoogle,
 )
+from tests.switch_core.connections.service_harness import agent_with_key, bound_to
+from tests.switch_core.connections.standing import read_only, reconnect_reason
 from tests.switch_core.management.harness import Harness, build_harness, cookies_for
 
 PUBLIC = "https://switch.example.com"
 HTTP_PUBLIC = "http://switch.example.com"
+# The address a server Switch Console runs has.
+LOOPBACK_PUBLIC = "http://127.0.0.1:8000"
 APPS = "/gateway/connector-apps"
 GOOGLE = "google-workspace"
 AIRTABLE = "airtable"
+SNOWFLAKE = "snowflake"
+SNOWFLAKE_PINS = {
+    "account": "myorg-myaccount",
+    "database": "SALES",
+    "schema": "PUBLIC",
+    "server": "SWITCH_MCP",
+}
 AIRTABLE_CALLBACK = f"{PUBLIC}/gateway/service-connections/{AIRTABLE}/flows/callback"
 AIRTABLE_SECRET = "example-airtable-secret-0000"
+BIGQUERY = "bigquery"
+BIGQUERY_CALLBACK = f"{PUBLIC}/gateway/service-connections/{BIGQUERY}/flows/callback"
 GITHUB_CLIENT_ID = "example-github-client-id"
 GITHUB_SECRET = "example-github-secret-0000"
 
@@ -80,6 +98,14 @@ class FakeGitHub:
         self.key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
         self.client_id = GITHUB_CLIENT_ID
         self.client_secret = GITHUB_SECRET
+        self.permissions = {
+            "contents": "write",
+            "pull_requests": "write",
+            "metadata": "read",
+        }
+        self.conversions = 0
+        # GitHub turning the App's own key away, as for an App deleted since.
+        self.refuses_key = False
 
     def pem(self, key: rsa.RSAPrivateKey | None = None) -> str:
         return (
@@ -92,8 +118,31 @@ class FakeGitHub:
             .decode()
         )
 
+    # The one code GitHub would trade for this App, as from a manifest.
+    MANIFEST_CODE = "example-manifest-code"
+
     def handle(self, request: httpx.Request) -> httpx.Response:
+        if request.url.path.startswith("/app-manifests/") and request.method == "POST":
+            self.conversions += 1
+            if request.url.path != f"/app-manifests/{self.MANIFEST_CODE}/conversions":
+                return httpx.Response(404, json={"message": "Not Found"})
+            return httpx.Response(
+                201,
+                json={
+                    "id": 1,
+                    "slug": "example-app",
+                    "name": "Switch (switch.example.com)",
+                    "client_id": self.client_id,
+                    "client_secret": self.client_secret,
+                    "pem": self.pem(),
+                    "webhook_secret": None,
+                    "owner": {"login": "example-org"},
+                    "html_url": "https://github.com/apps/example-app",
+                },
+            )
         if request.url.path == "/app" and request.method == "GET":
+            if self.refuses_key:
+                return httpx.Response(401, json={"message": "Integration not found"})
             token = request.headers.get("authorization", "").removeprefix("Bearer ")
             try:
                 claims = jwt.decode(token, self.key.public_key(), algorithms=["RS256"])
@@ -104,7 +153,12 @@ class FakeGitHub:
             if claims.get("iss") != self.client_id:
                 return httpx.Response(401, json={"message": "Integration not found"})
             return httpx.Response(
-                200, json={"slug": "example-app", "client_id": self.client_id}
+                200,
+                json={
+                    "slug": "example-app",
+                    "client_id": self.client_id,
+                    "permissions": self.permissions,
+                },
             )
         if request.url.path == "/login/oauth/access_token":
             form = {k: v[0] for k, v in parse_qs(request.content.decode()).items()}
@@ -178,6 +232,22 @@ class FakeAirtable:
         return httpx.Response(404)
 
 
+class FakeSnowflake:
+    """One account's token endpoint, as an app check asks it."""
+
+    def __init__(self) -> None:
+        self.token_requests: list[httpx.Request] = []
+
+    def handle(self, request: httpx.Request) -> httpx.Response:
+        if request.url.path != "/oauth/token-request":
+            return httpx.Response(404)
+        self.token_requests.append(request)
+        form = parse_qs(request.content.decode())
+        if form.get("client_secret") != [STATIC_CLIENT_SECRET]:
+            return httpx.Response(401, json={"error": "invalid_client"})
+        return httpx.Response(400, json={"error": "invalid_grant"})
+
+
 class World:
     def __init__(
         self, session_factory: async_sessionmaker[AsyncSession], public_url: str | None
@@ -185,6 +255,7 @@ class World:
         self.google = FakeGoogle()
         self.github = FakeGitHub()
         self.airtable = FakeAirtable()
+        self.snowflake = FakeSnowflake()
         self.unreachable = False
         self.vendor_calls: list[str] = []
         self.public_url = public_url
@@ -203,10 +274,13 @@ class World:
             return self.github.handle(request)
         if request.url.host in ("mcp.airtable.com", "airtable.com"):
             return self.airtable.handle(request)
+        if request.url.host.endswith(".snowflakecomputing.com"):
+            return self.snowflake.handle(request)
         return self.google.handle(request)
 
     async def install(self, environ: dict[str, str] | None = None) -> ConnectorApps:
         http = httpx.AsyncClient(transport=httpx.MockTransport(self.handle))
+        config = _config(gateway_public_url=self.public_url, **self.config)
         registration = ClientRegistration(
             session_factory=self.session_factory,
             keyring=TEST_KEYRING,
@@ -215,7 +289,7 @@ class World:
         )
         apps = ConnectorApps(
             catalog=self.catalog,
-            config=_config(gateway_public_url=self.public_url, **self.config),
+            config=config,
             environ=environ or {},
             session_factory=self.session_factory,
             store=ServiceAppCredentialStore(TEST_KEYRING),
@@ -241,13 +315,18 @@ class World:
             workspace_services=WorkspaceServiceStore(),
             workspace_gate=False,
             public_url=self.public_url,
+            allow_non_expiring_keys=False,
         )
         app = self.harness.gateway_app
         app.state.service_broker = broker
         app.state.connector_apps = apps
         app.state.github_connections = None
         app.state.service_flows = ServiceFlows(
-            self.public_url, SignInFlows(self.session_factory, TEST_KEYRING)
+            self.public_url,
+            config.service_sign_in_redirect,
+            SignInFlows(self.session_factory, TEST_KEYRING),
+            "auto",
+            frozenset(),
         )
         app.include_router(connector_apps_router)
         app.include_router(service_connections_router)
@@ -323,6 +402,11 @@ async def http_world(session_factory) -> World:
 
 
 @pytest.fixture
+async def loopback_world(session_factory) -> World:
+    return World(session_factory, LOOPBACK_PUBLIC)
+
+
+@pytest.fixture
 async def local_world(session_factory) -> World:
     """A server with no public address, as a local one runs."""
     return World(session_factory, None)
@@ -331,6 +415,76 @@ async def local_world(session_factory) -> World:
 @pytest.fixture
 async def operator(session_factory) -> User:
     return await _user(session_factory, "operator", role="admin")
+
+
+async def _org_admin(session_factory: async_sessionmaker[AsyncSession]) -> User:
+    """An `org_admin` of the default workspace's organization, the only one
+    the test database starts with, and a plain member of the workspace."""
+    user = await _user(session_factory, "org-admin")
+    async with organization_session(session_factory, TENANT_ZERO_ID) as session:
+        session.add(
+            OrganizationMember(
+                organization_id=TENANT_ZERO_ID, user_id=user.id, role="org_admin"
+            )
+        )
+        await session.commit()
+    return user
+
+
+class TestTheOnlyOrganizationsAdmins:
+    """On a deployment with one organization, its `org_admin`s manage the
+    deployment's apps, asked again on every request: once a second
+    organization exists, they are refused at once."""
+
+    async def test_they_read_and_save_and_the_audit_log_says_how(
+        self, world: World, session_factory
+    ) -> None:
+        await world.install()
+        admin = await _org_admin(session_factory)
+        async with world.harness.client() as client:
+            cookies = cookies_for(admin)
+            listed = await client.get(APPS, cookies=cookies)
+            saved = await client.put(
+                f"{APPS}/{GOOGLE}", json=_google_body(), cookies=cookies
+            )
+        assert listed.status_code == 200, listed.text
+        assert saved.status_code == 200, saved.text
+        [event] = await _audit(session_factory)
+        assert event.action == "connector_app.saved"
+        assert event.actor_user_id == admin.id
+        assert event.details is not None
+        assert event.details["as_admin_of_only_organization"] == TENANT_ZERO_ID
+
+    async def test_a_second_organization_refuses_them_on_every_route(
+        self, world: World, session_factory
+    ) -> None:
+        await world.install()
+        admin = await _org_admin(session_factory)
+        async with world.harness.client() as client:
+            cookies = cookies_for(admin)
+            before = await client.get(APPS, cookies=cookies)
+            async with organization_session(session_factory, "org-second") as session:
+                session.add(
+                    Organization(id="org-second", slug="org-second", name="Second")
+                )
+                await session.commit()
+            answers = [
+                await client.get(APPS, cookies=cookies),
+                await client.put(
+                    f"{APPS}/{GOOGLE}", json=_google_body(), cookies=cookies
+                ),
+                await client.post(f"{APPS}/{GOOGLE}/import", cookies=cookies),
+                await client.post(f"{APPS}/{GOOGLE}/check", cookies=cookies),
+                await client.get(
+                    f"{APPS}/{GOOGLE}/impact",
+                    params={"client_id": "x"},
+                    cookies=cookies,
+                ),
+                await client.delete(f"{APPS}/{GOOGLE}", cookies=cookies),
+            ]
+        assert before.status_code == 200, before.text
+        assert [answer.status_code for answer in answers] == [403] * 6
+        assert await _rows(session_factory) == []
 
 
 class TestOnlyTheOperator:
@@ -367,7 +521,17 @@ class TestOnlyTheOperator:
         body = listed.json()
         assert body["public_url"] == PUBLIC
         apps = {entry["slug"]: entry for entry in body["apps"]}
-        assert set(apps) == {"github", GOOGLE, AIRTABLE}
+        assert set(apps) == {
+            "github",
+            GOOGLE,
+            AIRTABLE,
+            BIGQUERY,
+            "gitlab",
+            "salesforce",
+            "asana",
+            SNOWFLAKE,
+        }
+        assert apps["salesforce"]["needs_public_url"] is True
         assert apps[GOOGLE]["source"] == "none"
         google = f"{PUBLIC}/gateway/service-connections/{GOOGLE}/flows/callback"
         assert apps[GOOGLE]["redirect_uri"] == google
@@ -383,6 +547,21 @@ class TestOnlyTheOperator:
         assert apps[AIRTABLE]["redirect_uris"] == [AIRTABLE_CALLBACK]
         assert apps[AIRTABLE]["redirect_uri"] == AIRTABLE_CALLBACK
         assert apps[AIRTABLE]["needs_public_url"] is True
+        # GitLab's application lists the scopes a sign-in asks for, which
+        # the operator ticks when creating it.
+        gitlab = f"{PUBLIC}/gateway/service-connections/gitlab/flows/callback"
+        assert apps["gitlab"]["redirect_uris"] == [gitlab]
+        assert apps["gitlab"]["needs_public_url"] is True
+        assert apps["gitlab"]["scopes"] == ["mcp", "api", "read_user"]
+        # Asana matches a loopback port exactly, so its MCP app lists one
+        # redirect per port beside Core's callback, and has no scopes.
+        assert apps["asana"]["redirect_uris"] == [
+            "http://127.0.0.1:39231/switch-services/callback",
+            "http://127.0.0.1:39232/switch-services/callback",
+            "http://127.0.0.1:39233/switch-services/callback",
+            f"{PUBLIC}/gateway/service-connections/asana/flows/callback",
+        ]
+        assert apps["asana"]["scopes"] == []
         assert apps[AIRTABLE]["scopes"] == [
             "data.records:read",
             "schema.bases:read",
@@ -391,11 +570,28 @@ class TestOnlyTheOperator:
             "data.records:write",
             "data.recordComments:write",
         ]
-        assert [entry["slug"] for entry in body["registered"]] == [
+        # BigQuery has its own Google client, so it has its own callback; its
+        # Web client also lists Switch Console's listener on each fixed port,
+        # for a server without a public URL.
+        assert apps[BIGQUERY]["source"] == "none"
+        assert apps[BIGQUERY]["redirect_uris"] == [
+            *(loopback_redirect(port) for port in range(39231, 39236)),
+            BIGQUERY_CALLBACK,
+        ]
+        assert apps[BIGQUERY]["needs_public_url"] is True
+        # A client Core registers itself is nothing for the operator to set up.
+        assert not {
+            "amplitude",
             "atlassian",
+            "bitbucket",
+            "cloudflare",
+            "linear",
             "notion",
             "sentry",
-        ]
+            "supabase",
+            "trello",
+        } & set(apps)
+        assert set(body) == {"public_url", "apps"}
 
     async def test_an_unknown_service_is_not_found(
         self, world: World, operator
@@ -608,6 +804,229 @@ class TestGitHub:
         assert answer.json()["field"] == "private_key"
         assert await _rows(session_factory) == []
 
+    async def test_an_app_short_of_a_read_permission_is_refused_saying_which(
+        self, world: World, operator, session_factory
+    ) -> None:
+        """Saved, it would fail at the first token any grant asks for."""
+        await world.install()
+        world.github.permissions = {"contents": "write", "metadata": "read"}
+        async with world.harness.client() as client:
+            answer = await client.put(
+                f"{APPS}/github",
+                json={
+                    "client_id": GITHUB_CLIENT_ID,
+                    "client_secret": GITHUB_SECRET,
+                    "private_key": world.github.pem(),
+                    "replace": False,
+                },
+                cookies=cookies_for(operator),
+            )
+        assert answer.status_code == 422, answer.text
+        assert answer.json()["detail"].startswith(
+            "The App lacks repository permissions agents need to read: Pull "
+            "requests needs Read-only, and it has no access."
+        )
+        checks = {check["name"]: check["ok"] for check in answer.json()["checks"]}
+        assert checks == {
+            "private_key": True,
+            "permissions": False,
+            "client_secret": True,
+        }
+        assert await _rows(session_factory) == []
+
+
+READ_ONLY = (
+    "Switch's GitHub App lets agents read only, so GitHub can't be granted "
+    "for writing. Whoever runs Switch can change that in Switch Console, under "
+    "Settings → Connector apps."
+)
+
+
+def _github_body(world: World) -> dict[str, object]:
+    return {
+        "client_id": GITHUB_CLIENT_ID,
+        "client_secret": GITHUB_SECRET,
+        "private_key": world.github.pem(),
+        "replace": False,
+    }
+
+
+async def _github_entry(world: World, operator: User) -> dict[str, object]:
+    async with world.harness.client() as client:
+        listed = await client.get(APPS, cookies=cookies_for(operator))
+    assert listed.status_code == 200, listed.text
+    [entry] = [app for app in listed.json()["apps"] if app["slug"] == "github"]
+    return entry
+
+
+async def _github_service(world: World, operator: User) -> dict[str, object]:
+    async with world.harness.client() as client:
+        listed = await client.get(
+            "/gateway/service-connections", cookies=cookies_for(operator)
+        )
+    assert listed.status_code == 200, listed.text
+    [entry] = [c for c in listed.json()["connections"] if c["slug"] == "github"]
+    return entry
+
+
+class TestGitHubReadOnly:
+    """An App with the read permissions and not the write ones is saved, and
+    lets agents read only, until GitHub says otherwise."""
+
+    async def test_an_app_that_can_only_read_is_saved_read_only(
+        self, world: World, operator, session_factory
+    ) -> None:
+        await world.install()
+        world.github.permissions = {
+            "contents": "read",
+            "pull_requests": "read",
+            "metadata": "read",
+        }
+        async with world.harness.client() as client:
+            saved = await client.put(
+                f"{APPS}/github",
+                json=_github_body(world),
+                cookies=cookies_for(operator),
+            )
+        assert saved.status_code == 200, saved.text
+        entry = saved.json()
+        assert (entry["read_only"], entry["lacks_write"]) == (
+            True,
+            ["Contents", "Pull requests"],
+        )
+        checks = {check["name"]: check for check in entry["checks"]}
+        assert checks["permissions"]["ok"] is True
+        assert "Agents can only read through it" in checks["permissions"]["message"]
+        [row] = await _rows(session_factory)
+        assert row.settings == {
+            "slug": "example-app",
+            "permissions": world.github.permissions,
+        }
+        broker = world.harness.gateway_app.state.service_broker
+        assert await read_only(broker, "github") == READ_ONLY
+        assert (await _github_service(world, operator))["read_only_reason"] == (
+            READ_ONLY
+        )
+
+    async def test_an_app_that_can_write_is_not(
+        self, world: World, operator, session_factory
+    ) -> None:
+        await world.install()
+        async with world.harness.client() as client:
+            saved = await client.put(
+                f"{APPS}/github",
+                json=_github_body(world),
+                cookies=cookies_for(operator),
+            )
+        assert saved.status_code == 200, saved.text
+        assert (saved.json()["read_only"], saved.json()["lacks_write"]) == (False, [])
+        assert (await _github_service(world, operator))["read_only_reason"] is None
+
+    async def test_a_check_keeps_what_github_says_and_follows_a_change(
+        self, world: World, operator, session_factory
+    ) -> None:
+        await world.install()
+        world.github.permissions = {"contents": "read", "pull_requests": "read"}
+        broker = world.harness.gateway_app.state.service_broker
+        async with world.harness.client() as client:
+            cookies = cookies_for(operator)
+            saved = await client.put(
+                f"{APPS}/github", json=_github_body(world), cookies=cookies
+            )
+            assert saved.status_code == 200, saved.text
+            [before] = await _rows(session_factory)
+            # Checked again unchanged, it stays read-only, and nothing is written.
+            again = await client.post(f"{APPS}/github/check", cookies=cookies)
+            assert again.status_code == 200, again.text
+            assert again.json()["ok"] is True
+            [unchanged] = await _rows(session_factory)
+            assert unchanged.updated_at == before.updated_at
+            assert (await _github_entry(world, operator))["read_only"] is True
+            assert await read_only(broker, "github") == READ_ONLY
+            assert len(await _audit(session_factory)) == 1
+
+            # The App is given write at GitHub: the next check says so, and
+            # agents can be granted writing at once.
+            world.github.permissions = {"contents": "write", "pull_requests": "write"}
+            granted = await client.post(f"{APPS}/github/check", cookies=cookies)
+            assert granted.status_code == 200, granted.text
+            assert (await _github_entry(world, operator))["read_only"] is False
+            assert await read_only(broker, "github") is None
+
+            # And taken away again.
+            world.github.permissions = {"contents": "read", "pull_requests": "write"}
+            await client.post(f"{APPS}/github/check", cookies=cookies)
+        entry = await _github_entry(world, operator)
+        assert (entry["read_only"], entry["lacks_write"]) == (True, ["Contents"])
+        assert await read_only(broker, "github") == READ_ONLY
+        [row] = await _rows(session_factory)
+        assert row.settings["permissions"] == world.github.permissions
+        assert row.updated_by == operator.id
+        # The save, then one event for each check that stored a change.
+        events = await _audit(session_factory)
+        assert [event.action for event in events] == ["connector_app.saved"] * 3
+        for event in events[1:]:
+            assert event.actor_user_id == operator.id
+            assert event.details["fields_changed"] == ["permissions"]
+
+    async def test_a_check_that_fails_the_read_level_stores_nothing(
+        self, world: World, operator, session_factory
+    ) -> None:
+        """A save would have refused those permissions, so a check keeps
+        what was saved rather than store them."""
+        await world.install()
+        world.github.permissions = {"contents": "read", "pull_requests": "read"}
+        async with world.harness.client() as client:
+            cookies = cookies_for(operator)
+            saved = await client.put(
+                f"{APPS}/github", json=_github_body(world), cookies=cookies
+            )
+            assert saved.status_code == 200, saved.text
+            [before] = await _rows(session_factory)
+            world.github.permissions = {"contents": "write"}
+            checked = await client.post(f"{APPS}/github/check", cookies=cookies)
+        assert checked.status_code == 200, checked.text
+        assert checked.json()["ok"] is False
+        [after] = await _rows(session_factory)
+        assert (after.settings, after.updated_at) == (
+            before.settings,
+            before.updated_at,
+        )
+
+    async def test_an_app_from_configuration_is_taken_to_write(
+        self, world: World, operator, session_factory, tmp_path: Path
+    ) -> None:
+        """Switch never asks about a configured App before using it."""
+        config = tmp_path / "github.json"
+        config.write_text(
+            json.dumps(
+                {
+                    "client_id": GITHUB_CLIENT_ID,
+                    "client_secret": GITHUB_SECRET,
+                    "slug": "example-app",
+                    "origin": PUBLIC,
+                }
+            )
+        )
+        key = tmp_path / "github.pem"
+        key.write_text(world.github.pem())
+        world.config = {
+            "github_app_config_path": str(config),
+            "github_app_private_key_path": str(key),
+        }
+        await world.install()
+        world.github.permissions = {"contents": "read", "pull_requests": "read"}
+        async with world.harness.client() as client:
+            checked = await client.post(
+                f"{APPS}/github/check", cookies=cookies_for(operator)
+            )
+        assert checked.status_code == 200, checked.text
+        assert checked.json()["ok"] is True
+        assert (await _github_entry(world, operator))["read_only"] is False
+        broker = world.harness.gateway_app.state.service_broker
+        assert await read_only(broker, "github") is None
+        assert await _rows(session_factory) == []
+
 
 class TestGitHubNeedsHttps:
     def _body(self, world: World) -> dict[str, object]:
@@ -645,11 +1064,16 @@ class TestGitHubNeedsHttps:
             )
         assert listed.status_code == 200, listed.text
         services = {entry["slug"]: entry for entry in listed.json()["connections"]}
-        assert services["github"]["unavailable_code"] == "needs_https"
-        assert services["github"]["unavailable_reason"] == (
-            "GitHub can't be used here: it needs Switch to have an https address."
+        # Its App can't work here, but a pasted token still connects it.
+        github = services["github"]
+        assert github["unavailable_code"] is None
+        assert github["connectable"] is True
+        assert github["web_sign_in"] is False
+        assert github["sign_in_unavailable_reason"] == (
+            "GitHub can't be used here: it needs Switch to have an https address, "
+            "or an http one on your own computer (localhost or 127.0.0.1)."
         )
-        assert services["github"]["server_setup_needed"] is False
+        assert github["server_setup_needed"] is False
         assert services[GOOGLE]["unavailable_code"] == "app_not_set_up"
         assert services[GOOGLE]["server_setup_needed"] is True
 
@@ -715,6 +1139,58 @@ class TestGitHubNeedsHttps:
         assert len(await _rows(session_factory)) == 1
 
 
+class TestGitHubOnThisComputer:
+    """A server only this computer reaches, as Switch Console runs one, is
+    called back over plain http on the loopback address, which GitHub takes."""
+
+    CALLBACK = f"{LOOPBACK_PUBLIC}/gateway/provider-connections/github/callback"
+
+    async def test_the_list_offers_github_with_its_callback(
+        self, loopback_world: World, operator
+    ) -> None:
+        await loopback_world.install()
+        async with loopback_world.harness.client() as client:
+            listed = await client.get(APPS, cookies=cookies_for(operator))
+            catalog = await client.get(
+                "/gateway/service-connections", cookies=cookies_for(operator)
+            )
+        assert listed.status_code == 200, listed.text
+        apps = {entry["slug"]: entry for entry in listed.json()["apps"]}
+        assert apps["github"]["setup_blocked"] is None
+        assert apps["github"]["redirect_uris"] == [self.CALLBACK]
+        services = {entry["slug"]: entry for entry in catalog.json()["connections"]}
+        github = services["github"]
+        assert github["unavailable_code"] is None
+        assert github["connectable"] is True
+        assert github["sign_in_unavailable_reason"] == (
+            "GitHub's connector app isn't set up on this server yet. "
+            "Whoever runs Switch can set it up."
+        )
+        assert github["server_setup_needed"] is True
+
+    async def test_a_github_app_is_saved_and_called_back_there(
+        self, loopback_world: World, operator, session_factory
+    ) -> None:
+        apps = await loopback_world.install()
+        async with loopback_world.harness.client() as client:
+            saved = await client.put(
+                f"{APPS}/github",
+                json={
+                    "client_id": GITHUB_CLIENT_ID,
+                    "client_secret": GITHUB_SECRET,
+                    "private_key": loopback_world.github.pem(),
+                    "replace": False,
+                },
+                cookies=cookies_for(operator),
+            )
+        assert saved.status_code == 200, saved.text
+        assert saved.json()["load_error"] is None
+        assert saved.json()["redirect_uris"] == [self.CALLBACK]
+        app = apps.github_app()
+        assert app is not None and app.connections.callback == self.CALLBACK
+        assert len(await _rows(session_factory)) == 1
+
+
 class TestAirtable:
     async def test_airtable_is_checked_on_its_server_callback(
         self, world: World, operator, session_factory
@@ -775,6 +1251,163 @@ class TestAirtable:
         assert await _rows(session_factory) == []
 
 
+class TestPinnedAccount:
+    async def test_the_list_asks_for_the_account_snowflake_pins(
+        self, world: World, operator
+    ) -> None:
+        await world.install()
+        async with world.harness.client() as client:
+            listed = await client.get(APPS, cookies=cookies_for(operator))
+        apps = {entry["slug"]: entry for entry in listed.json()["apps"]}
+        assert [field["name"] for field in apps[SNOWFLAKE]["choice_fields"]] == [
+            "account",
+            "database",
+            "schema",
+            "server",
+        ]
+        assert (
+            apps[SNOWFLAKE]["choice_fields"][0]["pattern"] == "[a-z0-9]+(-[a-z0-9]+)+"
+        )
+        assert apps[SNOWFLAKE]["choices"] == {}
+        # Every other app pins nothing.
+        assert apps[GOOGLE]["choice_fields"] == []
+
+    async def test_an_app_is_checked_at_its_own_account_and_kept_with_it(
+        self, world: World, operator, session_factory
+    ) -> None:
+        await world.install()
+        async with world.harness.client() as client:
+            cookies = cookies_for(operator)
+            saved = await client.put(
+                f"{APPS}/{SNOWFLAKE}",
+                json=_google_body(choices=SNOWFLAKE_PINS),
+                cookies=cookies,
+            )
+            # A later save that leaves the account out keeps it.
+            again = await client.put(
+                f"{APPS}/{SNOWFLAKE}", json=_google_body(), cookies=cookies
+            )
+            listed = await client.get(APPS, cookies=cookies)
+        assert saved.status_code == 200, saved.text
+        assert again.status_code == 200, again.text
+        assert {str(request.url) for request in world.snowflake.token_requests} == {
+            "https://myorg-myaccount.snowflakecomputing.com/oauth/token-request"
+        }
+        [row] = await _rows(session_factory)
+        assert row.settings == {"choices": SNOWFLAKE_PINS}
+        apps = {entry["slug"]: entry for entry in listed.json()["apps"]}
+        assert apps[SNOWFLAKE]["choices"] == SNOWFLAKE_PINS
+
+    @pytest.mark.parametrize(
+        ("choices", "says"),
+        [
+            (None, "Enter the Account."),
+            ({**SNOWFLAKE_PINS, "account": "evil.test"}, "Account is not in the form"),
+            ({**SNOWFLAKE_PINS, "server": "../x"}, "MCP server is not in the form"),
+            ({**SNOWFLAKE_PINS, "region": "eu"}, "Snowflake has no setting region."),
+        ],
+    )
+    async def test_an_account_not_in_snowflakes_form_asks_no_one(
+        self, world: World, operator, session_factory, choices, says
+    ) -> None:
+        await world.install()
+        body = _google_body() if choices is None else _google_body(choices=choices)
+        async with world.harness.client() as client:
+            refused = await client.put(
+                f"{APPS}/{SNOWFLAKE}", json=body, cookies=cookies_for(operator)
+            )
+        assert refused.status_code == 422, refused.text
+        assert refused.json()["field"] == "choices"
+        assert says in refused.json()["detail"]
+        assert world.snowflake.token_requests == []
+        assert world.vendor_calls == []
+        assert await _rows(session_factory) == []
+
+    async def test_another_account_is_saved_only_on_purpose_and_ends_connections(
+        self, world: World, operator, session_factory
+    ) -> None:
+        await world.install()
+        store = ServiceConnectionStore()
+        moved = {**SNOWFLAKE_PINS, "server": "OTHER_MCP"}
+        async with world.harness.client() as client:
+            cookies = cookies_for(operator)
+            first = await client.put(
+                f"{APPS}/{SNOWFLAKE}",
+                json=_google_body(choices=SNOWFLAKE_PINS),
+                cookies=cookies,
+            )
+            assert first.status_code == 200, first.text
+            user = await _user(session_factory, "ada")
+            async with session_factory() as session:
+                tenant_id = await _tenant_id(session, "default")
+            async with tenant_session(session_factory, tenant_id) as session:
+                await store.save_connection(
+                    session,
+                    user_id=user.id,
+                    service=SNOWFLAKE,
+                    consent="write",
+                    granted_scopes=[],
+                    account_id="myorg-myaccount.snowflakecomputing.com:ADA",
+                    external_identity="ADA",
+                    encrypted_secret=TEST_KEYRING.encrypt("{}"),
+                    oauth_client_id=STATIC_CLIENT_ID,
+                    method="oauth",
+                    choices=SNOWFLAKE_PINS,
+                )
+                await session.commit()
+            same_pins = await client.get(
+                f"{APPS}/{SNOWFLAKE}/impact",
+                params={"client_id": STATIC_CLIENT_ID},
+                cookies=cookies,
+            )
+            new_pins = await client.get(
+                f"{APPS}/{SNOWFLAKE}/impact",
+                params={"client_id": STATIC_CLIENT_ID, "new_pins": "true"},
+                cookies=cookies,
+            )
+            refused = await client.put(
+                f"{APPS}/{SNOWFLAKE}",
+                json=_google_body(choices=moved),
+                cookies=cookies,
+            )
+            [row] = await _rows(session_factory)
+            assert row.settings == {"choices": SNOWFLAKE_PINS}
+            replaced = await client.put(
+                f"{APPS}/{SNOWFLAKE}",
+                json=_google_body(choices=moved, replace=True),
+                cookies=cookies,
+            )
+        assert same_pins.json()["connected_members"] == 0
+        assert new_pins.json()["connected_members"] == 1
+        assert refused.status_code == 409, refused.text
+        assert "would have to reconnect" in refused.json()["detail"]
+        assert replaced.status_code == 200, replaced.text
+        [row] = await _rows(session_factory)
+        assert row.settings == {"choices": moved}
+        async with tenant_session(session_factory, tenant_id) as session:
+            connection = await store.get_connection(session, user.id, SNOWFLAKE)
+        assert connection is not None
+        broker = world.harness.gateway_app.state.service_broker
+        assert await reconnect_reason(broker, connection) == (
+            "choices_changed",
+            "Snowflake was connected for another account or server than its app "
+            "now uses. Connect it again.",
+        )
+
+    async def test_the_saved_account_is_held_to_a_size(
+        self, world: World, operator
+    ) -> None:
+        await world.install()
+        async with world.harness.client() as client:
+            refused = await client.put(
+                f"{APPS}/{SNOWFLAKE}",
+                json=_google_body(choices={**SNOWFLAKE_PINS, "server": "x" * 256}),
+                cookies=cookies_for(operator),
+            )
+        assert refused.status_code == 422, refused.text
+        assert world.snowflake.token_requests == []
+
+
 class TestImportAndRemove:
     async def test_copying_configuration_in_needs_nothing_retyped(
         self, world: World, operator, session_factory, tmp_path: Path
@@ -818,14 +1451,20 @@ class TestImportAndRemove:
             listed = await client.get("/gateway/service-connections", cookies=cookies)
             gone = await client.delete(f"{APPS}/{GOOGLE}", cookies=cookies)
         assert removed.status_code == 200, removed.text
-        assert removed.json() == {"connected_members": 0, "workspaces": 0}
+        assert removed.json() == {
+            "connected_members": 0,
+            "workspaces": 0,
+            "agent_grants": 0,
+            "grant_accounts": [],
+        }
         assert gone.status_code == 404
         assert await _rows(session_factory) == []
         [google] = [c for c in listed.json()["connections"] if c["slug"] == GOOGLE]
         assert google["server_setup_needed"] is True
         assert google["unavailable_code"] == "app_not_set_up"
-        assert google["unavailable_reason"].startswith(
-            "Google Workspace is not set up here."
+        assert google["unavailable_reason"] == (
+            "Google Workspace's connector app isn't set up on this server yet. "
+            "Whoever runs Switch can set it up."
         )
         assert [event.action for event in await _audit(session_factory)] == [
             "connector_app.saved",
@@ -870,25 +1509,61 @@ class TestCheckAndImpact:
     async def test_the_impact_counts_people_across_workspaces(
         self, world: World, operator, session_factory
     ) -> None:
+        """Ada is connected in both workspaces, and counted once."""
         await world.install()
         store = ServiceConnectionStore()
-        for name, tenant in (("ada", "default"), ("bo", "default"), ("cy", "other")):
-            user = await _user(session_factory, name, tenant_id=tenant)
-            async with session_factory() as session:
-                tenant_id = await _tenant_id(session, tenant)
-            async with tenant_session(session_factory, tenant_id) as session:
-                await store.save_connection(
-                    session,
-                    user_id=user.id,
-                    service=GOOGLE,
-                    consent="read",
-                    granted_scopes=[],
-                    account_id=f"account-{name}",
-                    external_identity=f"{name}@example.invalid",
-                    encrypted_secret=TEST_KEYRING.encrypt("{}"),
-                    oauth_client_id=STATIC_CLIENT_ID,
-                )
-                await session.commit()
+        for name, tenants in (
+            ("ada", ("default", "other")),
+            ("bo", ("default",)),
+            ("cy", ("other",)),
+        ):
+            user = await _user(session_factory, name, tenant_id=tenants[0])
+            for tenant in tenants:
+                async with session_factory() as session:
+                    tenant_id = await _tenant_id(session, tenant)
+                    if tenant != tenants[0]:
+                        session.add(
+                            TenantMember(
+                                tenant_id=tenant_id, user_id=user.id, role="member"
+                            )
+                        )
+                    await session.commit()
+                async with tenant_session(session_factory, tenant_id) as session:
+                    await store.save_connection(
+                        session,
+                        user_id=user.id,
+                        service=GOOGLE,
+                        consent="read",
+                        granted_scopes=[],
+                        account_id=f"account-{name}-{tenant}",
+                        external_identity=f"{name}@example.invalid",
+                        encrypted_secret=TEST_KEYRING.encrypt("{}"),
+                        oauth_client_id=STATIC_CLIENT_ID,
+                        method="oauth",
+                        choices={},
+                    )
+                    await session.commit()
+                if name == "ada" and tenant == "default":
+                    bound = bound_to(session_factory, tenant_id)
+                    for agent_name in ("builder", "planner"):
+                        agent_id, _ = await agent_with_key(bound, user, agent_name)
+                        async with tenant_session(
+                            session_factory, tenant_id
+                        ) as session:
+                            await store.save_grant(
+                                session,
+                                agent_id=agent_id,
+                                owner_id=user.id,
+                                service=GOOGLE,
+                                access="read",
+                                tool_mode="deny",
+                                tools=[],
+                                resources={},
+                                chosen_resources={},
+                                account_id="account-ada-default",
+                                created_by=user.id,
+                            )
+                            await session.commit()
         async with world.harness.client() as client:
             cookies = cookies_for(operator)
             await client.put(f"{APPS}/{GOOGLE}", json=_google_body(), cookies=cookies)
@@ -903,10 +1578,25 @@ class TestCheckAndImpact:
                 cookies=cookies,
             )
             listed = await client.get(APPS, cookies=cookies)
-        assert other.json() == {"connected_members": 3, "workspaces": 2}
-        assert same.json() == {"connected_members": 0, "workspaces": 0}
+        assert other.json() == {
+            "connected_members": 3,
+            "workspaces": 2,
+            "agent_grants": 2,
+            "grant_accounts": [],
+        }
+        assert same.json() == {
+            "connected_members": 0,
+            "workspaces": 0,
+            "agent_grants": 0,
+            "grant_accounts": [],
+        }
         [google] = [a for a in listed.json()["apps"] if a["slug"] == GOOGLE]
-        assert (google["connected_members"], google["workspaces"]) == (3, 2)
+        assert (
+            google["connected_members"],
+            google["workspaces"],
+            google["agent_grants"],
+        ) == (3, 2, 2)
+        assert google["created_at"] is not None
         assert google["stale_connections"] == 0
 
 
@@ -949,3 +1639,185 @@ class TestNoSecretLeaves:
             for text in [r.text for r in responses] + [audit, logged]:
                 assert secret not in text
         assert STATIC_CLIENT_SECRET[-4:] in responses[2].text
+
+
+class TestGitHubManifest:
+    """GitHub's App made from Switch's manifest, its keys traded for the code
+    GitHub sends back, nothing typed."""
+
+    async def test_the_manifest_is_the_app_the_steps_describe(
+        self, world: World, operator
+    ) -> None:
+        await world.install()
+        async with world.harness.client() as client:
+            started = await client.post(
+                f"{APPS}/github/manifest",
+                json={
+                    "redirect_url": "http://127.0.0.1:4100/created",
+                    "organization": "example-org",
+                    "only_owner": True,
+                    "name_tag": "a1b2c3",
+                },
+                cookies=cookies_for(operator),
+            )
+        assert started.status_code == 200, started.text
+        body = started.json()
+        assert body["action"] == (
+            "https://github.com/organizations/example-org/settings/apps/new"
+        )
+        manifest = body["manifest"]
+        assert manifest["redirect_url"] == "http://127.0.0.1:4100/created"
+        assert manifest["callback_urls"] == [
+            f"{PUBLIC}/gateway/provider-connections/github/callback"
+        ]
+        assert manifest["default_permissions"] == {
+            "contents": "write",
+            "pull_requests": "write",
+        }
+        assert "hook_attributes" not in manifest
+        assert manifest["description"].startswith("Lets AI agents in Switch")
+        assert manifest["public"] is False
+
+    async def test_the_code_saves_the_app_github_made(
+        self, world: World, operator, session_factory
+    ) -> None:
+        await world.install()
+        async with world.harness.client() as client:
+            converted = await client.post(
+                f"{APPS}/github/manifest/conversion",
+                json={"code": FakeGitHub.MANIFEST_CODE, "replace": False},
+                cookies=cookies_for(operator),
+            )
+        assert converted.status_code == 200, converted.text
+        body = converted.json()
+        assert body["created"] == {
+            "name": "Switch (switch.example.com)",
+            "owner": "example-org",
+            "html_url": "https://github.com/apps/example-app",
+        }
+        assert all(check["ok"] for check in body["checks"])
+        assert GITHUB_SECRET not in converted.text
+        [row] = await _rows(session_factory)
+        assert row.client_id == GITHUB_CLIENT_ID
+
+    async def test_a_saved_app_is_refused_before_the_code_is_spent(
+        self, world: World, operator, session_factory
+    ) -> None:
+        await world.install()
+        async with world.harness.client() as client:
+            cookies = cookies_for(operator)
+            saved = await client.put(
+                f"{APPS}/github", json=_github_body(world), cookies=cookies
+            )
+            assert saved.status_code == 200, saved.text
+            started = await client.post(
+                f"{APPS}/github/manifest",
+                json={
+                    "redirect_url": f"{PUBLIC}/connector-apps",
+                    "only_owner": False,
+                    "name_tag": "a1b2c3",
+                },
+                cookies=cookies,
+            )
+            converted = await client.post(
+                f"{APPS}/github/manifest/conversion",
+                json={"code": FakeGitHub.MANIFEST_CODE, "replace": False},
+                cookies=cookies,
+            )
+        assert started.status_code == 409
+        assert converted.status_code == 409
+        assert "already saved" in converted.json()["detail"]
+        assert world.github.conversions == 0
+
+    async def test_a_refused_save_says_where_the_app_github_made_is(
+        self, world: World, operator, session_factory
+    ) -> None:
+        await world.install()
+        world.github.refuses_key = True
+        async with world.harness.client() as client:
+            converted = await client.post(
+                f"{APPS}/github/manifest/conversion",
+                json={"code": FakeGitHub.MANIFEST_CODE, "replace": False},
+                cookies=cookies_for(operator),
+            )
+        assert converted.status_code == 422, converted.text
+        body = converted.json()
+        assert "https://github.com/apps/example-app" in body["detail"]
+        assert body["created"]["html_url"] == "https://github.com/apps/example-app"
+        assert GITHUB_SECRET not in converted.text
+        assert await _rows(session_factory) == []
+
+    async def test_github_sends_the_code_only_to_switch_or_this_computer(
+        self, world: World, operator
+    ) -> None:
+        await world.install()
+        async with world.harness.client() as client:
+            cookies = cookies_for(operator)
+            answers = [
+                (
+                    await client.post(
+                        f"{APPS}/github/manifest",
+                        json={
+                            "redirect_url": url,
+                            "only_owner": False,
+                            "name_tag": "a1b2c3",
+                        },
+                        cookies=cookies,
+                    )
+                ).status_code
+                for url in (
+                    f"{PUBLIC}/connector-apps",
+                    "http://127.0.0.1:4100/created",
+                    "http://localhost:5173/connector-apps",
+                    "https://elsewhere.example.net/created",
+                    "https://127.0.0.1:4100/created",
+                )
+            ]
+        assert answers == [200, 200, 200, 422, 422]
+
+    async def test_an_app_anyone_may_install_is_public(
+        self, world: World, operator
+    ) -> None:
+        await world.install()
+        async with world.harness.client() as client:
+            started = await client.post(
+                f"{APPS}/github/manifest",
+                json={
+                    "redirect_url": f"{PUBLIC}/connector-apps",
+                    "only_owner": False,
+                    "name_tag": "a1b2c3",
+                },
+                cookies=cookies_for(operator),
+            )
+        assert started.status_code == 200, started.text
+        assert started.json()["manifest"]["public"] is True
+
+    async def test_a_spent_code_is_refused_and_nothing_saved(
+        self, world: World, operator, session_factory
+    ) -> None:
+        await world.install()
+        async with world.harness.client() as client:
+            converted = await client.post(
+                f"{APPS}/github/manifest/conversion",
+                json={"code": "spent", "replace": False},
+                cookies=cookies_for(operator),
+            )
+        assert converted.status_code == 422
+        assert "create the App again" in converted.json()["detail"]
+        assert await _rows(session_factory) == []
+
+    async def test_only_a_github_app_has_a_manifest(
+        self, world: World, operator
+    ) -> None:
+        await world.install()
+        async with world.harness.client() as client:
+            started = await client.post(
+                f"{APPS}/{GOOGLE}/manifest",
+                json={
+                    "redirect_url": "http://127.0.0.1:4100/created",
+                    "only_owner": False,
+                    "name_tag": "a1b2c3",
+                },
+                cookies=cookies_for(operator),
+            )
+        assert started.status_code == 404

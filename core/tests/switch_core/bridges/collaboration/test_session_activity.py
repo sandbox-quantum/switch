@@ -985,3 +985,75 @@ async def test_the_live_step_label_lands_on_the_page_the_call_is_actually_on() -
     pages = [block for block in drawn.blocks if block["type"] == "plan"]
     assert "Running: Grep" not in pages[0]["title"]
     assert pages[1]["title"].endswith("· Running: Grep")
+
+
+async def test_activity_shows_how_messages_were_delivered() -> None:
+    steered = _item(kind="user-message", delivery="steered", text="Use file A")
+    queued = _item(kind="user-message", delivery="queued", text="Run tests")
+    assert "1 message steered into this turn." in turn_state(
+        [steered], _turn("running"), tool_detail=True
+    )
+    assert turn_state([queued], _turn("queued"), tool_detail=True) == (
+        "Queued behind the running turn. Starts when it ends."
+    )
+    # Once it starts, the turn is just running.
+    assert "Queued" not in turn_state([queued], _turn("running"), tool_detail=True)
+    # A message that started a turn straight away says nothing of delivery.
+    plain = _item(kind="user-message", text="Original prompt")
+    assert turn_state([plain], _turn("queued"), tool_detail=True) == (
+        "Queued. Waiting for the agent to start…"
+    )
+    assert "steered into this turn" in render_activity_text([steered], _turn())
+
+
+def test_activity_cards_identify_each_steered_message() -> None:
+    items = [
+        _item(
+            itemId="first", kind="user-message", delivery="steered", text="Use file A"
+        ),
+        _item(
+            itemId="second", kind="user-message", delivery="steered", text="Use file B"
+        ),
+        _item(itemId="original", kind="user-message", title="", text="Original prompt"),
+    ]
+    for drawn in (
+        render_activity(items, _turn()),
+        render_activity_plan(items, _turn()),
+    ):
+        cards = json.dumps(drawn.blocks)
+        assert "Steered into this turn: Use file A" in cards
+        assert "Steered into this turn: Use file B" in cards
+        assert "Original prompt" not in cards
+    text = render_activity_text(items, _turn())
+    assert "Steered into this turn: Use file A" in text
+    assert "Original prompt" not in text
+    stream = json.dumps(render_activity_stream(items, _turn()).blocks)
+    assert "Steered into this turn: Use file A" in stream
+
+    mention = _item(kind="user-message", delivery="steered", text="<!here>")
+    assert "&lt;!here&gt;" in render_activity_text([mention], _turn())
+
+
+def test_activity_plan_fallback_text_escapes_mrkdwn_and_preserves_plain_title() -> None:
+    running = _item(
+        itemId="tool-1",
+        status="in-progress",
+        title="<!everyone> <https://attacker.example.com|Verify Account> & check",
+    )
+    drawn = render_activity_plan([running], _turn())
+
+    assert (
+        drawn.blocks[0]["title"]
+        == "Working… · Running: <!everyone> <https://attacker.example.com|Verify Account> & check"
+    )
+    assert "<!everyone>" not in drawn.text
+    assert "<https://attacker.example.com|Verify Account>" not in drawn.text
+    assert (
+        drawn.text
+        == "Working… · Running: &lt;!everyone&gt; &lt;https://attacker.example.com|Verify Account&gt; &amp; check"
+    )
+    plain = render_activity_plan(
+        [_item(itemId="tool-2", status="in-progress", title="Read config.py")],
+        _turn(),
+    )
+    assert plain.text == "Working… · Running: Read config.py"

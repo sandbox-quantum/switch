@@ -1,6 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Redactions } from './redaction';
-import type { IssuedServiceToken, ServiceGrant, ServiceRefusal } from './service-access';
+import {
+  type IssuedServiceToken,
+  issueServiceToken,
+  type ServiceGrant,
+  type ServiceRefusal,
+} from './service-access';
 import {
   AgentServiceTokens,
   GRANT_CHECK_MS,
@@ -17,6 +22,9 @@ function grant(service: string, revision: number): ServiceGrant {
     access: 'write',
     tool_mode: 'deny',
     tools: [],
+    listed_tools: null,
+    vendor_read_only: false,
+    withheld_tools: [],
     resources: {},
     revision,
     skill: null,
@@ -66,12 +74,14 @@ describe('AgentServiceTokens', () => {
       expiresAt: t.at() + HOUR,
       useUntil: t.at() + HOUR,
       grantRevision: null,
+      missingRepositories: [],
     };
     const second = {
       token: 'synthetic-two',
       expiresAt: t.at() + 2 * HOUR,
       useUntil: t.at() + 2 * HOUR,
       grantRevision: null,
+      missingRepositories: [],
     };
     t.issue.mockResolvedValueOnce(first).mockResolvedValueOnce(second);
     expect(await t.service.answer('github', null)).toMatchObject({ token: 'synthetic-one' });
@@ -92,12 +102,14 @@ describe('AgentServiceTokens', () => {
         expiresAt: t.at() + 24 * HOUR,
         useUntil: t.at() + HOUR,
         grantRevision: null,
+        missingRepositories: [],
       })
       .mockResolvedValueOnce({
         token: 'synthetic-day-long',
         expiresAt: t.at() + 24 * HOUR,
         useUntil: t.at() + 2 * HOUR,
         grantRevision: null,
+        missingRepositories: [],
       });
     await t.service.answer('example', null);
     t.advance(HOUR - REFRESH_BEFORE_MS - 1);
@@ -117,6 +129,7 @@ describe('AgentServiceTokens', () => {
         expiresAt: t.at() + 24 * HOUR,
         useUntil: t.at() + HOUR,
         grantRevision: null,
+        missingRepositories: [],
       })
       .mockRejectedValue(new Error('Switch could not be reached for an example token: offline'));
     await t.service.answer('example', null);
@@ -137,6 +150,7 @@ describe('AgentServiceTokens', () => {
       expiresAt: t.at() + HOUR,
       useUntil: t.at() + HOUR,
       grantRevision: null,
+      missingRepositories: [],
     });
     expect(await Promise.all(asks)).toEqual([
       expect.objectContaining({ token: 'synthetic-shared' }),
@@ -153,18 +167,21 @@ describe('AgentServiceTokens', () => {
         expiresAt: t.at() + HOUR,
         useUntil: t.at() + HOUR,
         grantRevision: null,
+        missingRepositories: [],
       })
       .mockResolvedValueOnce({
         token: 'synthetic-fresh',
         expiresAt: t.at() + HOUR,
         useUntil: t.at() + HOUR,
         grantRevision: null,
+        missingRepositories: [],
       })
       .mockResolvedValueOnce({
         token: 'synthetic-later',
         expiresAt: t.at() + 2 * HOUR,
         useUntil: t.at() + 2 * HOUR,
         grantRevision: null,
+        missingRepositories: [],
       });
     await t.service.answer('github', null);
     expect(await t.service.answer('github', 'synthetic-revoked')).toMatchObject({
@@ -192,6 +209,7 @@ describe('AgentServiceTokens', () => {
         expiresAt: t.at() + HOUR,
         useUntil: t.at() + HOUR,
         grantRevision: null,
+        missingRepositories: [],
       })
       .mockResolvedValueOnce({
         code: 'grant_missing',
@@ -203,6 +221,7 @@ describe('AgentServiceTokens', () => {
         expiresAt: t.at() + 2 * HOUR,
         useUntil: t.at() + 2 * HOUR,
         grantRevision: null,
+        missingRepositories: [],
       });
     await t.service.answer('github', null);
     t.advance(HOUR - REFRESH_BEFORE_MS + 1);
@@ -224,6 +243,7 @@ describe('AgentServiceTokens', () => {
         expiresAt: t.at() + HOUR,
         useUntil: t.at() + HOUR,
         grantRevision: null,
+        missingRepositories: [],
       })
       .mockResolvedValueOnce({ code: 'internal', message: 'GitHub is down.', retryable: true })
       .mockRejectedValueOnce(new Error('Switch could not be reached for a github token: offline'));
@@ -249,12 +269,14 @@ describe('AgentServiceTokens', () => {
           expiresAt: t.at() + HOUR,
           useUntil: t.at() + HOUR,
           grantRevision: 1,
+          missingRepositories: [],
         })
         .mockResolvedValueOnce({
           token: 'synthetic-write',
           expiresAt: t.at() + HOUR,
           useUntil: t.at() + HOUR,
           grantRevision: 2,
+          missingRepositories: [],
         });
       t.readGrants.mockResolvedValue([grant('github', 2)]);
       await t.service.answer('github', null);
@@ -274,6 +296,7 @@ describe('AgentServiceTokens', () => {
         expiresAt: t.at() + HOUR,
         useUntil: t.at() + HOUR,
         grantRevision: 3,
+        missingRepositories: [],
       });
       t.readGrants.mockResolvedValue([grant('github', 3)]);
       await t.service.answer('github', null);
@@ -298,6 +321,7 @@ describe('AgentServiceTokens', () => {
           expiresAt: t.at() + HOUR,
           useUntil: t.at() + HOUR,
           grantRevision: 1,
+          missingRepositories: [],
         })
         .mockResolvedValueOnce({
           code: 'grant_missing',
@@ -322,6 +346,7 @@ describe('AgentServiceTokens', () => {
         expiresAt: t.at() + HOUR,
         useUntil: t.at() + HOUR,
         grantRevision: 1,
+        missingRepositories: [],
       });
       t.readGrants.mockRejectedValue(new Error('offline'));
       await t.service.answer('github', null);
@@ -331,6 +356,52 @@ describe('AgentServiceTokens', () => {
       expect(t.issue).toHaveBeenCalledTimes(1);
     });
 
+    it('holds a pasted credential within the hour, and drops it once its grant moves', async () => {
+      vi.useFakeTimers({ now: Date.parse('2026-11-02T12:00:00Z'), toFake: ['Date'] });
+      try {
+        let revision = 1;
+        const pasted = '{"public":{"site":"eu.example.test"},"secret":{"pat":"synthetic-pat"}}';
+        const fetchImpl = vi.fn(
+          async () =>
+            new Response(
+              JSON.stringify({
+                token: pasted,
+                expires_at: null,
+                expires_in: null,
+                use_until: new Date(Date.now() + HOUR).toISOString(),
+                resources: {},
+                grant_revision: revision,
+              }),
+              { status: 200 }
+            )
+        ) as unknown as typeof fetch;
+        const redactions = new Redactions();
+        const service = new AgentServiceTokens({
+          endpoint: ENDPOINT,
+          redactions,
+          now: () => Date.now(),
+          issue: (endpoint, name) => issueServiceToken(endpoint, name, fetchImpl),
+          readGrants: async () => [grant('example', revision)],
+        });
+        const later = (ms: number) => vi.setSystemTime(Date.now() + ms);
+
+        expect(await service.answer('example', null)).toMatchObject({ token: pasted });
+        expect(redactions.text('synthetic-pat')).toBe('[REDACTED]');
+        later(HOUR - REFRESH_BEFORE_MS - 1000);
+        await service.answer('example', null);
+        expect(fetchImpl).toHaveBeenCalledTimes(1);
+        later(2000);
+        await service.answer('example', null);
+        expect(fetchImpl).toHaveBeenCalledTimes(2);
+        revision = 2;
+        later(GRANT_CHECK_MS);
+        await service.answer('example', null);
+        expect(fetchImpl).toHaveBeenCalledTimes(3);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it('never reads the grants for a token from a Switch that names no revision', async () => {
       const t = tokens([]);
       t.issue.mockResolvedValueOnce({
@@ -338,6 +409,7 @@ describe('AgentServiceTokens', () => {
         expiresAt: t.at() + HOUR,
         useUntil: t.at() + HOUR,
         grantRevision: null,
+        missingRepositories: [],
       });
       await t.service.answer('github', null);
       t.advance(10 * GRANT_CHECK_MS);

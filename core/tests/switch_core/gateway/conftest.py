@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
+from datetime import timedelta
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
@@ -43,6 +44,7 @@ from switch_core.gateway.chats import (
     chat_error_response,
     router,
 )
+from switch_core.gateway.dependencies import get_config
 from switch_core.process_identity import new_process_id
 from switch_core.process_lease import ProcessLease
 from switch_core.provisioning.postgres import PostgresProvisioning
@@ -52,13 +54,24 @@ from switch_core.session_activity.listener import (
     Change,
 )
 from switch_core.signals import SignalBus
+from switch_core.telemetry import TelemetryService
 from switch_core.transport.invites import InviteBus
+from switch_core.transport.observer import (
+    IgnoreParticipantMessages,
+    ParticipantMessage,
+    ParticipantMessageObserver,
+)
 from switch_core.trust.client import NullTrustClient
 from tests.conftest import TEST_KEYRING
 from tests.routing import router_on
 from tests.switch_core.gateway.agent_route_harness import add_agent
+from tests.telemetry_records import RecordingSink, recording_telemetry
 
 _MESSAGE_STORE = MessageStore()
+
+# What one person may have staged and not sent in the chats under test.
+STAGED_UPLOAD_MAX_FILES = 6
+STAGED_UPLOAD_MAX_BYTES = 4096
 
 # How long `two_processes` waits for each process's signal bus to connect.
 _CONNECT_SECONDS = 10.0
@@ -70,7 +83,7 @@ class _FakeLifecycle:
     def __init__(self) -> None:
         self.agents: dict[str, SimpleNamespace] = {}
 
-    def get_by_agent_id(self, agent_id: str) -> SimpleNamespace | None:
+    def get_tenant_agent(self, agent_id: str, tenant_id: str) -> SimpleNamespace | None:
         return self.agents.get(agent_id)
 
     def get_by_type(self, client_type: str, tenant_id: str) -> list[Any]:
@@ -176,6 +189,8 @@ class _Harness(SimpleNamespace):
     activity: _FakeActivityListener
     lifecycle: _FakeLifecycle
     connections: AgentConnectionRegistry
+    observer: _RecordingObserver
+    telemetry_sink: RecordingSink
     alice: User
     bob: User
     carol: User
@@ -265,6 +280,16 @@ async def _user(session: AsyncSession, name: str, role: str | None) -> User:
     return user
 
 
+class _RecordingObserver:
+    """Keeps every participant message it is told about."""
+
+    def __init__(self) -> None:
+        self.observed: list[ParticipantMessage] = []
+
+    def observe(self, message: ParticipantMessage) -> None:
+        self.observed.append(message)
+
+
 def _chat_service(
     session_factory: async_sessionmaker[AsyncSession],
     *,
@@ -272,6 +297,8 @@ def _chat_service(
     listener: _FakeListener,
     activity: _FakeActivityListener,
     connections: AgentConnectionRegistry,
+    message_observer: ParticipantMessageObserver,
+    telemetry: TelemetryService | None,
 ) -> tuple[ChatService, RoomService]:
     """A chat service and the room service it works through, built as one
     switch-core process builds them."""
@@ -306,17 +333,21 @@ def _chat_service(
         user_store=UserStore(),
         message_store=_MESSAGE_STORE,
         router=message_router,
+        collab_lifecycle=None,  # type: ignore[arg-type]
         media_store=MediaStore(),
         usage_store=UsageStore(),
         id_server_name="switch.test",
         media_max_bytes=1024,
-        agent_chats_enabled=True,
-        group_chats_enabled=True,
-        buddy_slack_handoff_enabled=True,
+        staged_upload_max_files=STAGED_UPLOAD_MAX_FILES,
+        staged_upload_max_bytes=STAGED_UPLOAD_MAX_BYTES,
+        staged_upload_ttl=timedelta(days=1),
         connections=connections,
         trust_client=NullTrustClient(),
+        message_observer=message_observer,
+        telemetry=telemetry,
     )
-    room_service.on_room_agents_changed(service.sync_room)
+    room_service.use_chats(service)
+    room_service.on_room_agents_changed(service.sync_rooms)
     return service, room_service
 
 
@@ -335,12 +366,16 @@ async def chats(
     listener = _FakeListener()
     activity = _FakeActivityListener()
     connections = AgentConnectionRegistry()
+    observer = _RecordingObserver()
+    telemetry, telemetry_sink = recording_telemetry()
     service, room_service = _chat_service(
         session_factory,
         lifecycle=lifecycle,
         listener=listener,
         activity=activity,
         connections=connections,
+        message_observer=observer,
+        telemetry=telemetry,
     )
 
     app = FastAPI()
@@ -355,6 +390,8 @@ async def chats(
             return user
 
     app.dependency_overrides[get_current_user] = user_from_header
+    # No feature flags: the commands every server has.
+    app.dependency_overrides[get_config] = lambda: SimpleNamespace(feature_flags={})
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://switch.test"
     ) as client:
@@ -367,6 +404,8 @@ async def chats(
             activity=activity,
             lifecycle=lifecycle,
             connections=connections,
+            observer=observer,
+            telemetry_sink=telemetry_sink,
             alice=alice,
             bob=bob,
             carol=carol,
@@ -405,6 +444,7 @@ def _process(
         session_factory=session_factory,
         processes=SwitchCoreProcessStore(),
         key_ids=[key.id for key in TEST_KEYRING.keys],
+        booting=False,
     )
     return _Process(
         service=service,
@@ -437,6 +477,8 @@ async def two_processes(
         listener=_FakeListener(),
         activity=_FakeActivityListener(),
         connections=connections,
+        message_observer=IgnoreParticipantMessages(),
+        telemetry=None,
     )
     processes = [
         _process(chats.factory, postgres_url, chats.service, chats.connections),

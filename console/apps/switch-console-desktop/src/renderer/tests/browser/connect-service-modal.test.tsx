@@ -20,6 +20,7 @@ const workspaces = vi.hoisted(() => ({
   setServiceGrant: vi.fn(),
   startServiceConnection: vi.fn(),
   getServiceFlow: vi.fn(),
+  connectServiceWithPaste: vi.fn(),
 }));
 
 vi.mock('@renderer/lib/ipc', () => ({
@@ -31,8 +32,8 @@ vi.mock('@renderer/lib/modal/modal-provider', () => ({
   useModalContext: () => ({ setCloseGuard: () => {} }),
 }));
 
+import { Dialog, DialogContent } from '@switch-console/chat-ui/primitives/dialog';
 import { ConnectServiceModal } from '@renderer/features/connectors/connect-service-modal';
-import { Dialog, DialogContent } from '@renderer/lib/ui/dialog';
 
 function entry(overrides: Partial<ConnectionCatalogEntry>): ConnectionCatalogEntry {
   return {
@@ -40,20 +41,35 @@ function entry(overrides: Partial<ConnectionCatalogEntry>): ConnectionCatalogEnt
     name: 'Example',
     category: 'Development',
     description: 'Example access',
+    publisher: null,
+    links: null,
     enabled: true,
     auth_type: 'oauth',
     connectable: true,
     status: 'not_connected',
     unavailable_reason: null,
     unavailable_code: null,
+    sign_in_unavailable_reason: null,
+    server_setup_needed: false,
+    read_only_reason: null,
     pass_through: true,
+    grant_levels: false,
+    levels_from_vendor: false,
     token_lifetime: 3600,
     agent_access_note: null,
     loopback_ports: null,
     key: null,
+    sign_in_choices: null,
+    paste: [],
+    method: null,
+    access_note: null,
+    reconnect_code: null,
+    reconnect_reason: null,
     external_identity: null,
+    choices: null,
     consent: null,
     workspace_enabled: true,
+    organization_locked: false,
     ...overrides,
   };
 }
@@ -151,7 +167,7 @@ it('opens any other service on the sign-in', async () => {
 
 /** Signs in through the browser; the flow then reads whatever `getServiceFlow` answers. */
 async function signIn(modal: HTMLElement): Promise<void> {
-  workspaces.startServiceConnection.mockResolvedValue('flow-1');
+  workspaces.startServiceConnection.mockResolvedValue({ id: 'flow-1', callbackUrl: null });
   await act(async () => button(/^connect example/i, modal)!.click());
 }
 
@@ -170,6 +186,62 @@ it('closes as soon as the server has kept the sign-in, handing the warning on', 
   await vi.waitFor(() => expect(onConnected).toHaveBeenCalledWith('Access stays a while.'));
   expect(onClose).toHaveBeenCalledOnce();
   expect(workspaces.setServiceGrant).not.toHaveBeenCalled();
+});
+
+const PASTABLE = entry({
+  paste: [
+    {
+      method: 'token',
+      label: 'Personal access token',
+      fields: [
+        { name: 'pat', label: 'Personal access token', secret: true, help: null, choices: null },
+      ],
+      help_url: null,
+      create_url: null,
+      tip: null,
+      expires: 'vendor',
+      access_note: 'Reaches what your token allows.',
+    },
+  ],
+});
+
+async function type(target: HTMLInputElement, value: string) {
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+  await act(async () => {
+    setter.call(target, value);
+    target.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+}
+
+it('closes as soon as the server has kept a pasted token, handing the warning on', async () => {
+  workspaces.connectServiceWithPaste.mockResolvedValue({
+    warning: 'Some access may remain.',
+    external_identity: 'ada@example.test',
+    method: 'token',
+    choices: {},
+  });
+  const onConnected = vi.fn();
+  const onClose = vi.fn();
+  const modal = await render(PASTABLE, onConnected, onClose);
+  await act(async () =>
+    [...modal.querySelectorAll<HTMLButtonElement>('[role="radio"]')]
+      .find((row) => row.textContent?.includes('Personal access token'))!
+      .click()
+  );
+  await act(async () => button(/^continue$/i, modal)!.click());
+  await type(modal.querySelector<HTMLInputElement>('input[type="password"]')!, 'SYNTHETIC');
+  await act(async () => button(/^connect example/i, modal)!.click());
+
+  await vi.waitFor(() => expect(onConnected).toHaveBeenCalledWith('Some access may remain.'));
+  expect(workspaces.connectServiceWithPaste).toHaveBeenCalledWith({
+    workspaceId: 'workspace',
+    service: 'example',
+    method: 'token',
+    fields: { pat: 'SYNTHETIC' },
+    choices: {},
+  });
+  expect(onClose).toHaveBeenCalledOnce();
+  expect(workspaces.startServiceConnection).not.toHaveBeenCalled();
 });
 
 it('stays open with the reason when the server refuses the sign-in', async () => {

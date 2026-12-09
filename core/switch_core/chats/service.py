@@ -4,9 +4,10 @@ Membership is the only read authority. A person sees a room when their
 `member` client has a `client_rooms` row for it and they still hold a role in
 the tenant; a room's visibility and any claimed platform account do not count.
 Membership is granted by creating a chat, by a room manager (the room's owner
-or a tenant admin) adding a tenant member, or by a manager adding themselves.
-With the `agent_chats` feature flag on, it is also granted to a person in each
-chat they started that holds an agent they own, for as long as it does:
+or the operator; administering the workspace is not enough) adding a tenant
+member, or by a manager adding themselves.
+It is also granted to a person in each chat they started that holds an agent
+they own, for as long as it does:
 `sync_owned_rooms` puts them in and takes back what was held only for that.
 Other people's chats and rooms set up elsewhere never gain an agent's owner.
 
@@ -24,14 +25,15 @@ import logging
 import re
 import uuid
 import weakref
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Collection
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Literal
+from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 import markdown
 from sqlalchemy import (
+    BigInteger,
     ColumnElement,
     and_,
     delete,
@@ -40,27 +42,35 @@ from sqlalchemy import (
     func,
     or_,
     select,
+    text,
     update,
 )
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from switch_core import messaging_platforms
 from switch_core.addressing import allows_on_behalf_of, parse_policy
 from switch_core.authz import (
     ORGANIZATION_ADMIN_ROLE,
+    Principal,
     administers_tenant,
     validate_visibility_pair,
 )
 from switch_core.bridges.agent.protocol.agent_connections import AgentConnectionRegistry
 from switch_core.bridges.agent.registration_bootstrap import is_bootstrap_owner
-from switch_core.chats import MEMBER_CLIENT_TYPE
+from switch_core.bridges.collaboration.models import BridgeOperationError
+from switch_core.channel_links import channel_web_url
+from switch_core.chats import MEMBER_CLIENT_TYPE, is_console_chat
+from switch_core.chats.stream_reads import StreamReads
 from switch_core.chats.views import (
     COMMAND_EVENT_TYPE,
     MESSAGE_EVENT_TYPE,
     SHOWN_EVENT_TYPES,
     ChatMention,
 )
-from switch_core.clients.mentions import mention_regex, strip_emphasis
+from switch_core.clients.mentions import mention_regex, mentionable_text
+from switch_core.db.audit import AuditAction, record_audit_event
+from switch_core.db.id_lists import any_of
 from switch_core.db.models import (
     Agent,
     AgentSessionActivityItem,
@@ -90,7 +100,11 @@ from switch_core.db.stores.external_user_store import ExternalUserStore
 from switch_core.db.stores.media_store import MediaStore
 from switch_core.db.stores.message_store import MessageStore
 from switch_core.db.stores.room_role_store import RoomRoleStore
-from switch_core.db.stores.room_store import RoomStore
+from switch_core.db.stores.room_store import (
+    LINKED_CHANNEL_NAME_KEY,
+    RoomStore,
+    readable_by,
+)
 from switch_core.db.stores.session_activity_store import (
     RETRYABLE_TURN_STATUSES,
     AgentSessionActivityStore,
@@ -99,17 +113,34 @@ from switch_core.db.stores.session_activity_store import (
 from switch_core.db.stores.usage_store import UsageStore
 from switch_core.db.stores.user_store import UserStore
 from switch_core.delivery.addressing import MENTIONS_KEY, AddressingResolver
+from switch_core.delivery.fan_out import ReachRefused
+from switch_core.delivery.media_limits import (
+    MediaPostTooLarge,
+    MediaRateLimited,
+    WorkspaceMediaFull,
+)
+from switch_core.delivery.send_limits import MessageTooLong, SendRateLimited
 from switch_core.messages.notify import MessageListener
 from switch_core.messages.row import attachments_in, message_row, new_event_id
 from switch_core.observability.catalogue import MESSAGES_SENT
 from switch_core.observability.metrics import metrics
 from switch_core.provisioning import Provisioning
+from switch_core.quotas import QuotaExceeded
+from switch_core.room_read_only import read_only_state, refusal_text
 from switch_core.room_service import RoomCreateConfig, RoomService
 from switch_core.session_activity.listener import AgentSessionActivityListener
 from switch_core.session_activity.maintenance import ACTIVITY_RETENTION
 from switch_core.sessions.attachments import normalise_mime_type
+from switch_core.telemetry import TelemetryService, emit_after_commit, emit_safely
+from switch_core.telemetry.ages import age_days
+from switch_core.telemetry.snapshot import normalise_channel_type
 from switch_core.tenant_context import tenant_scope
 from switch_core.transport.content import media_content, message_content
+from switch_core.transport.observer import (
+    ParticipantMessage,
+    ParticipantMessageObserver,
+    observe_safely,
+)
 from switch_core.transport.types import MessageFormat
 from switch_core.trust.attachments import AttachmentsVerdict, check_attachments
 from switch_core.trust.client import (
@@ -121,6 +152,11 @@ from switch_core.trust.client import (
 )
 
 if TYPE_CHECKING:
+    from sqlalchemy.engine import CursorResult
+
+    from switch_core.bridges.collaboration.lifecycle_service import (
+        CollaborationBridgeLifecycleService,
+    )
     from switch_core.chats.signals import ChatSignals
     from switch_core.delivery.router import MessageRouter, Routed
 
@@ -141,6 +177,24 @@ class ChatError(Exception):
         self.status = status
         self.code = code
         self.message = message
+
+
+@dataclass(frozen=True)
+class MemberRoom:
+    """A room the caller is in, and whether it is one of their chats."""
+
+    id: str
+    listed: bool
+
+
+def _is_chat() -> ColumnElement[bool]:
+    """Whether a room is a chat: holding an agent, started in Switch Console,
+    or on no messaging app."""
+    return or_(
+        exists().where(room_agents.c.room_id == Room.id),
+        Room.metadata_.has_key("chat_operation_id"),
+        Room.bridge_id.is_(None),
+    )
 
 
 @dataclass(frozen=True)
@@ -165,6 +219,28 @@ def _hash(payload: dict[str, object]) -> str:
     ).hexdigest()
 
 
+def _sent_kind(command: tuple[str, str] | None, content: dict[str, object]) -> str:
+    """What a post was, as `MESSAGES_SENT` labels it. A command is an event,
+    as the transport labels one a platform's bridge writes."""
+    if command is not None:
+        return "event"
+    return "media" if "url" in content else "message"
+
+
+#: The longest request id or upload id a Console client may name.
+CLIENT_ID_MAX_CHARS = 128
+
+
+def _require_client_id(field: str, value: str) -> None:
+    if len(value) > CLIENT_ID_MAX_CHARS:
+        raise ChatError(
+            422,
+            "ID_TOO_LONG",
+            f"{field} is {len(value)} characters long; Switch accepts at most "
+            f"{CLIENT_ID_MAX_CHARS}.",
+        )
+
+
 def _upload_key(upload_id: str) -> str:
     # Uploads share the per-user key space with requests; the prefix keeps a
     # client's upload id from ever colliding with one of its request ids.
@@ -185,22 +261,34 @@ class ChatService:
         user_store: UserStore,
         message_store: MessageStore,
         router: MessageRouter,
+        collab_lifecycle: CollaborationBridgeLifecycleService,
         media_store: MediaStore,
         usage_store: UsageStore,
         id_server_name: str,
         media_max_bytes: int,
-        agent_chats_enabled: bool,
-        group_chats_enabled: bool,
-        buddy_slack_handoff_enabled: bool,
+        staged_upload_max_files: int,
+        staged_upload_max_bytes: int,
+        staged_upload_ttl: timedelta,
         connections: AgentConnectionRegistry,
         trust_client: TrustClient,
+        message_observer: ParticipantMessageObserver,
+        telemetry: TelemetryService | None,
+        stream_slots: int | None = None,
+        first_pass_slots: int | None = None,
     ) -> None:
         self.session_factory = session_factory
+        # What this process's Console streams share: the slots their passes
+        # hold a connection in (`stream_slots` and, for first passes,
+        # `first_pass_slots`; None for no limit) and the pages of rooms' new
+        # rows they read (`chats/stream_reads.py`).
+        self.stream_reads = StreamReads(stream_slots, first_pass_slots)
         self._trust_client = trust_client
+        # A post is stored straight through the router rather than sent by a
+        # transport, so it is told to the observer here, as the transport
+        # tells it of everything else said in a room.
+        self._message_observer = message_observer
+        self._telemetry = telemetry
         self._connections = connections
-        self.agent_chats_enabled = agent_chats_enabled
-        self.group_chats_enabled = group_chats_enabled
-        self.buddy_slack_handoff_enabled = buddy_slack_handoff_enabled
         self.listener = listener
         self.activity_listener = activity_listener
         self._activity_store = AgentSessionActivityStore()
@@ -212,16 +300,24 @@ class ChatService:
         self._user_store = user_store
         self._message_store = message_store
         self._router = router
+        self._collab_lifecycle = collab_lifecycle
         self._media_store = media_store
         self._usage_store = usage_store
         self._id_server_name = id_server_name
         self._media_max_bytes = media_max_bytes
+        self._staged_upload_max_files = staged_upload_max_files
+        self._staged_upload_max_bytes = staged_upload_max_bytes
+        self._staged_upload_ttl = staged_upload_ttl
         self._locks: weakref.WeakValueDictionary[tuple[str, ...], asyncio.Lock] = (
             weakref.WeakValueDictionary()
         )
         self._membership_watchers: dict[tuple[str, str], set[MembershipWatcher]] = {}
         self._agent_room_listeners: tuple[Callable[[str, list[str]], None], ...] = ()
         self._tasks: set[asyncio.Task[None]] = set()
+        # Rooms whose people's streams are still to be woken, per tenant, and
+        # the one task per tenant waking them (`rooms_changed`).
+        self._changed_rooms: dict[str, dict[str, None]] = {}
+        self._room_wakers: dict[str, asyncio.Task[None]] = {}
         # Where a change to people's chats made here is announced to the
         # other processes, once wired (`use_signals`).
         self._signals: ChatSignals | None = None
@@ -234,6 +330,11 @@ class ChatService:
             # Only role mentions consult liveness; a permission check never does.
             live_connection_ids=set,
         )
+
+    @property
+    def media_max_bytes(self) -> int:
+        """The largest file a person may stage for a send."""
+        return self._media_max_bytes
 
     # ── Membership signals ───────────────────────────────────────────────────
 
@@ -278,6 +379,13 @@ class ChatService:
             for callback in list(watchers):
                 callback(None)
 
+    def memberships_changed(
+        self, tenant_id: str, user_ids: list[str], room_ids: list[str]
+    ) -> None:
+        """`_memberships_changed`, for a membership changed outside this
+        service (an account taken out of every room, `room_moderation.py`)."""
+        self._memberships_changed(tenant_id, user_ids, room_ids)
+
     def _memberships_changed(
         self, tenant_id: str, user_ids: list[str], room_ids: list[str]
     ) -> None:
@@ -289,14 +397,6 @@ class ChatService:
         self.wake_membership_watchers(tenant_id, user_ids, room_ids)
         if self._signals is not None:
             self._signals.memberships_changed(tenant_id, user_ids, room_ids)
-
-    def _require_group_chats(self) -> None:
-        """Refuse a group-only request while `group_chats` is off, so a fleet
-        that turned it off (or never on) says so rather than half-serving it."""
-        if not self.group_chats_enabled:
-            raise ChatError(
-                409, "GROUP_CHATS_OFF", "Group chats are not turned on here."
-            )
 
     def _lock(self, *key: str) -> asyncio.Lock:
         lock = self._locks.get(key)
@@ -371,6 +471,28 @@ class ChatService:
             raise ChatError(404, "ROOM_NOT_FOUND", "Room not found.")
         return room
 
+    async def _visible_room(
+        self, session: AsyncSession, tenant_id: str, user: User, room_id: str
+    ) -> Room:
+        """The room, when `user` may see it: the operator sees every room, and
+        anyone else who stands in the tenant sees one open to the workspace or
+        one they take part in (`readable_by`). Any other room is not found,
+        exactly as an unknown id is, so a refusal never confirms that a
+        private room exists. A caller who may see the room but not do what
+        they asked is refused after this, naming why."""
+        room = await self._room(session, tenant_id, room_id)
+        if user.role == "admin":
+            return room
+        # Administering the workspace adds nothing to what a person may read.
+        reader = Principal(user.id, is_admin=False, is_operator=False)
+        if await self.has_tenant_role(
+            session, tenant_id, user.id
+        ) and await self._room_store.visible_room_ids(
+            session, [room.id], readable_by(reader)
+        ):
+            return room
+        raise ChatError(404, "ROOM_NOT_FOUND", "Room not found.")
+
     async def _is_in_room(
         self, session: AsyncSession, client_id: str, room_id: str
     ) -> bool:
@@ -392,7 +514,7 @@ class ChatService:
         Checked on every read and write, and again when a retried request
         resumes, so removal from the room or the tenant takes effect at once.
         """
-        room = await self._room(session, tenant_id, room_id)
+        room = await self._visible_room(session, tenant_id, user, room_id)
         refusal = ChatError(403, "NOT_A_MEMBER", "You are not a member of this chat.")
         if not await self.has_tenant_role(session, tenant_id, user.id):
             raise refusal
@@ -410,17 +532,19 @@ class ChatService:
                 return room, client
         raise refusal
 
-    async def can_manage(
-        self, session: AsyncSession, tenant_id: str, user: User, room: Room
-    ) -> bool:
-        if room.owner_id is not None and room.owner_id == user.id:
-            return True
-        return await self.administers(session, tenant_id, user)
+    @staticmethod
+    def can_manage(user: User, room: Room) -> bool:
+        """Whether `user` may manage the chat: its owner, or the operator.
+        Administering the workspace is not enough: a chat is its people's."""
+        return user.role == "admin" or (
+            room.owner_id is not None and room.owner_id == user.id
+        )
 
     async def administers(
         self, session: AsyncSession, tenant_id: str, user: User
     ) -> bool:
-        """Whether the user manages every room in the tenant (`can_manage`)."""
+        """Whether the user administers the tenant, which filing a chat in a
+        room group takes. It reaches nobody's chat (`can_manage`)."""
         return administers_tenant(
             is_operator=user.role == "admin",
             tenant_role=await self._user_store.tenant_role(session, tenant_id, user.id),
@@ -434,14 +558,12 @@ class ChatService:
     ) -> dict[str, int]:
         return await self._message_store.head_seqs(session, room_ids)
 
-    async def _require_manager(
-        self, session: AsyncSession, tenant_id: str, user: User, room: Room
-    ) -> None:
-        if not await self.can_manage(session, tenant_id, user, room):
+    def _require_manager(self, user: User, room: Room) -> None:
+        if not self.can_manage(user, room):
             raise ChatError(
                 403,
                 "NOT_A_MANAGER",
-                "Only the room's owner or a workspace admin can do that.",
+                "Only the room's owner can do that.",
             )
 
     # ── Agent owners ─────────────────────────────────────────────────────────
@@ -450,8 +572,6 @@ class ChatService:
         self, session: AsyncSession, user_id: str, room_id: str
     ) -> bool:
         """True when `sync_owned_rooms` keeps the user in this room."""
-        if not self.agent_chats_enabled:
-            return False
         return bool(
             await session.scalar(
                 select(exists().where(Room.id == room_id, _owner_joins(user_id)))
@@ -461,15 +581,14 @@ class ChatService:
     async def sync_owned_rooms(self, tenant_id: str, user_id: str) -> None:
         """Put the user in every live chat they started that holds an agent
         they own, and take back each membership held only for that once it no
-        longer satisfies that rule. With `agent_chats` off nothing satisfies
-        it: no one joins, and every such membership is taken back.
+        longer satisfies that rule.
 
         Such a membership is marked by a `ChatOwnerGrant`; being invited,
         creating the chat or joining as a manager removes the mark, and the
         membership then stays when the agent goes. Cheap when nothing changed:
         two queries.
         """
-        kept = _owner_joins(user_id) if self.agent_chats_enabled else false()
+        kept = _owner_joins(user_id)
         async with self._lock("owned", tenant_id, user_id):
             async with tenant_session(self.session_factory, tenant_id) as session:
                 if not await self.has_tenant_role(session, tenant_id, user_id):
@@ -567,13 +686,13 @@ class ChatService:
             tenant_id, [user_id], [room.id for room in [*to_join, *to_drop]]
         )
 
-    async def sync_room(self, tenant_id: str, room_id: str) -> None:
-        """`sync_owned_rooms` for everyone a change to this room's agents may
-        concern: the owners of its agents and the holders of owner grants.
-        The room's other members are told too, as gaining or losing its
-        agents can move it into or out of their list. Does nothing with
-        `agent_chats` off."""
-        if not self.agent_chats_enabled:
+    async def sync_rooms(self, tenant_id: str, room_ids: list[str]) -> None:
+        """`sync_owned_rooms` for everyone a change to these rooms' agents may
+        concern: the owners of their agents and the holders of owner grants,
+        each once however many of the rooms concern them. The rooms' other
+        members are told too, as gaining or losing their agents can move a
+        room into or out of their list."""
+        if not room_ids:
             return
         async with tenant_session(self.session_factory, tenant_id) as session:
             owners = set(
@@ -582,7 +701,7 @@ class ChatService:
                         select(Agent.owner_id)
                         .join(room_agents, room_agents.c.agent_id == Agent.id)
                         .where(
-                            room_agents.c.room_id == room_id,
+                            room_agents.c.room_id.in_(room_ids),
                             Agent.owner_id.is_not(None),
                         )
                     )
@@ -592,7 +711,7 @@ class ChatService:
                 (
                     await session.execute(
                         select(ChatOwnerGrant.user_id).where(
-                            ChatOwnerGrant.room_id == room_id
+                            ChatOwnerGrant.room_id.in_(room_ids)
                         )
                     )
                 ).scalars()
@@ -603,22 +722,31 @@ class ChatService:
                         select(Client.user_id)
                         .join(ClientRoom, ClientRoom.client_id == Client.id)
                         .where(
-                            ClientRoom.room_id == room_id,
+                            ClientRoom.room_id.in_(room_ids),
                             Client.type == MEMBER_CLIENT_TYPE,
                             Client.user_id.is_not(None),
                         )
                     )
                 ).scalars()
             )
+        # One person's sync failing leaves the others' to run and the rooms'
+        # members told; the first failure is raised after.
+        failure: Exception | None = None
         for user_id in sorted(
             user_id for user_id in owners | holders if user_id is not None
         ):
-            await self.sync_owned_rooms(tenant_id, user_id)
+            try:
+                await self.sync_owned_rooms(tenant_id, user_id)
+            except Exception as error:
+                logger.exception("Could not sync the chats of user %s", user_id)
+                failure = failure or error
         self._memberships_changed(
             tenant_id,
             sorted(user_id for user_id in members if user_id is not None),
-            [room_id],
+            room_ids,
         )
+        if failure is not None:
+            raise failure
 
     def on_agent_room_changed(self, listener: Callable[[str, list[str]], None]) -> None:
         """Call `listener(tenant_id, room_ids)` with every room an agent is in
@@ -629,39 +757,61 @@ class ChatService:
     def room_changed(self, tenant_id: str, room_id: str, client_ids: list[str]) -> None:
         """A room's own details changed (its name, say): wake the streams of
         the people in it, from a task of its own, so they re-send its summary."""
-        task = asyncio.create_task(self._room_details_changed(tenant_id, room_id))
+        self.rooms_changed(tenant_id, [room_id])
+
+    def rooms_changed(self, tenant_id: str, room_ids: list[str]) -> None:
+        """`room_changed` for many rooms at once.
+
+        One task per tenant reads the people of every room changed so far, in
+        one session and one query; rooms changed while it reads are read
+        together next. A burst of changes, one call per room or one call for
+        them all, holds one connection per tenant rather than one per room."""
+        if not room_ids:
+            return
+        self._changed_rooms.setdefault(tenant_id, {}).update(dict.fromkeys(room_ids))
+        if tenant_id in self._room_wakers:
+            return
+        task = asyncio.create_task(self._wake_changed_rooms(tenant_id))
+        self._room_wakers[tenant_id] = task
         self._tasks.add(task)
-        task.add_done_callback(self._task_done)
+        task.add_done_callback(self._tasks.discard)
 
-    def _task_done(self, task: asyncio.Task[None]) -> None:
-        self._tasks.discard(task)
-        if not task.cancelled() and task.exception() is not None:
-            logger.error(
-                "Could not wake the streams of a changed room's people; they "
-                "re-read it on their next recheck",
-                exc_info=task.exception(),
-            )
+    async def _wake_changed_rooms(self, tenant_id: str) -> None:
+        try:
+            while room_ids := list(self._changed_rooms.pop(tenant_id, {})):
+                try:
+                    await self._room_details_changed(tenant_id, room_ids)
+                except Exception:
+                    logger.error(
+                        "Could not wake the streams of the people of %d changed "
+                        "room(s); they re-read them on their next recheck",
+                        len(room_ids),
+                        exc_info=True,
+                    )
+        finally:
+            del self._room_wakers[tenant_id]
 
-    async def _room_details_changed(self, tenant_id: str, room_id: str) -> None:
+    async def _room_details_changed(self, tenant_id: str, room_ids: list[str]) -> None:
         async with tenant_session(self.session_factory, tenant_id) as session:
             user_ids = (
                 await session.execute(
                     select(Client.user_id)
+                    .distinct()
                     .join(ClientRoom, ClientRoom.client_id == Client.id)
                     .where(
-                        ClientRoom.room_id == room_id,
+                        ClientRoom.room_id.in_(room_ids),
                         Client.type == MEMBER_CLIENT_TYPE,
                         Client.user_id.is_not(None),
                     )
                 )
             ).scalars()
             members = sorted(user_id for user_id in user_ids if user_id is not None)
-        self._memberships_changed(tenant_id, members, [room_id])
+        self._memberships_changed(tenant_id, members, room_ids)
 
     async def agent_changed(self, tenant_id: str, agent_id: str) -> None:
         """Tell everyone who sees a room with this agent that it changed, and
-        with `agent_chats` on, wake the streams of everyone in a chat with it
-        so they re-send its summaries."""
+        wake the streams of everyone in a chat with it so they re-send its
+        summaries."""
         async with tenant_session(self.session_factory, tenant_id) as session:
             room_ids = list(
                 (
@@ -677,8 +827,6 @@ class ChatService:
                 listener(tenant_id, room_ids)
             except Exception:
                 logger.exception("Agent room listener failed for agent %s", agent_id)
-        if not self.agent_chats_enabled:
-            return
         async with tenant_session(self.session_factory, tenant_id) as session:
             members = (
                 await session.execute(
@@ -724,8 +872,8 @@ class ChatService:
         return list(result.scalars().all())
 
     async def stream_rooms(self, session: AsyncSession, user_id: str) -> list[Room]:
-        """The caller's member rooms that are chats: unarchived, and either
-        holding an agent or started in Switch Console (which may have none)."""
+        """The caller's member rooms that are chats: unarchived, and holding an
+        agent, started in Switch Console, or on no messaging app."""
         return [
             room
             for room, listed in await self.readable_and_listed(session, user_id)
@@ -739,36 +887,82 @@ class ChatService:
         it is one of `stream_rooms`, in one query."""
         return [
             (room, is_chat and room.archived_at is None)
-            for room, is_chat in await self._member_rooms(session, user_id)
+            for room, is_chat in await self._member_rooms(session, user_id, None)
         ]
+
+    async def readable_and_listed_among(
+        self, session: AsyncSession, user_id: str, room_ids: Collection[str]
+    ) -> list[tuple[Room, bool]]:
+        """`readable_and_listed` for `room_ids` only: what a stream woken by
+        those rooms checks, at a cost that does not grow with the caller's
+        other rooms."""
+        return [
+            (room, is_chat and room.archived_at is None)
+            for room, is_chat in await self._member_rooms(session, user_id, room_ids)
+        ]
+
+    async def member_rooms(
+        self,
+        session: AsyncSession,
+        user_id: str,
+        among: Collection[str] | None = None,
+    ) -> list[MemberRoom]:
+        """The caller's member rooms, archived ones included, oldest first,
+        each with whether it is one of `stream_rooms`: ids and one flag, in
+        one query, whatever their number. `among` keeps it to those rooms:
+        what a stream woken by them checks, at a cost that does not grow with
+        the caller's other rooms."""
+        client = await self.member_client(session, user_id)
+        if client is None:
+            return []
+        listed = and_(Room.archived_at.is_(None), _is_chat())
+        query = (
+            select(Room.id, listed)
+            .join(ClientRoom, ClientRoom.room_id == Room.id)
+            .where(ClientRoom.client_id == client.id)
+            .order_by(Room.created_at, Room.id)
+        )
+        if among is not None:
+            query = query.where(any_of(Room.id, among))
+        result = await session.execute(query)
+        return [MemberRoom(room_id, bool(is_listed)) for room_id, is_listed in result]
+
+    async def rooms_by_id(
+        self, session: AsyncSession, room_ids: set[str]
+    ) -> dict[str, Room]:
+        """The rooms named, in one query; none asked for, none read."""
+        if not room_ids:
+            return {}
+        result = await session.execute(select(Room).where(Room.id.in_(room_ids)))
+        return {room.id: room for room in result.scalars()}
 
     async def archived_chats(self, session: AsyncSession, user_id: str) -> list[Room]:
         """The caller's member rooms that would be in `stream_rooms` but for
         being archived."""
         return [
             room
-            for room, is_chat in await self._member_rooms(session, user_id)
+            for room, is_chat in await self._member_rooms(session, user_id, None)
             if is_chat and room.archived_at is not None
         ]
 
     async def _member_rooms(
-        self, session: AsyncSession, user_id: str
+        self, session: AsyncSession, user_id: str, among: Collection[str] | None
     ) -> list[tuple[Room, bool]]:
-        """Every room the caller's member client is in, each with whether it
-        is a chat: holding an agent or started in Switch Console."""
+        """Every room the caller's member client is in, or those of `among`,
+        each with whether it is a chat: holding an agent, started in Switch
+        Console, or on no messaging app."""
         client = await self.member_client(session, user_id)
         if client is None:
             return []
-        is_chat = or_(
-            exists().where(room_agents.c.room_id == Room.id),
-            Room.metadata_.has_key("chat_operation_id"),
-        )
-        result = await session.execute(
-            select(Room, is_chat)
+        query = (
+            select(Room, _is_chat())
             .join(ClientRoom, ClientRoom.room_id == Room.id)
             .where(ClientRoom.client_id == client.id)
             .order_by(Room.created_at)
         )
+        if among is not None:
+            query = query.where(any_of(Room.id, among))
+        result = await session.execute(query)
         return [(room, bool(chat)) for room, chat in result.all()]
 
     async def moved_rooms(
@@ -849,38 +1043,69 @@ class ChatService:
             return "access"
         return "unlisted"
 
-    async def list_chats(self, session: AsyncSession, user_id: str) -> list[Room]:
-        """`stream_rooms` less the ones the caller hid with nothing said since."""
-        rooms = await self.stream_rooms(session, user_id)
-        hidden = {
-            row.room_id: row.hidden_through_seq
-            for row in (
-                await session.execute(
-                    select(ChatHidden).where(ChatHidden.user_id == user_id)
+    async def page_chats(
+        self,
+        session: AsyncSession,
+        user_id: str,
+        *,
+        after: tuple[datetime, str] | None,
+        limit: int,
+    ) -> list[Room]:
+        """`stream_rooms`, oldest first, past `after` (a room's creation and
+        id): `limit` rooms and one more, so the caller knows whether a page
+        follows. The ones the caller hid are still in it
+        (`hidden_with_nothing_since`)."""
+        client = await self.member_client(session, user_id)
+        if client is None:
+            return []
+        stmt = (
+            select(Room)
+            .join(ClientRoom, ClientRoom.room_id == Room.id)
+            .where(
+                ClientRoom.client_id == client.id,
+                Room.archived_at.is_(None),
+                _is_chat(),
+            )
+        )
+        if after is not None:
+            created, room_id = after
+            stmt = stmt.where(
+                or_(
+                    Room.created_at > created,
+                    and_(Room.created_at == created, Room.id > room_id),
                 )
-            ).scalars()
-        }
-        shown: list[Room] = []
-        for room in rooms:
-            through = hidden.get(room.id)
-            if (
-                through is not None
-                and await self._last_message_seq(session, room.id) <= through
-            ):
-                continue
-            shown.append(room)
-        return shown
+            )
+        result = await session.execute(
+            stmt.order_by(Room.created_at, Room.id).limit(limit + 1)
+        )
+        return list(result.scalars().all())
 
-    async def _last_message_seq(self, session: AsyncSession, room_id: str) -> int:
-        seq = await session.scalar(
+    async def hidden_with_nothing_since(
+        self, session: AsyncSession, user_id: str, room_ids: list[str]
+    ) -> set[str]:
+        """Of `room_ids`, the ones the caller hid with nothing said since, in
+        one query whatever their number."""
+        if not room_ids:
+            return set()
+        last_shown = (
             select(Message.seq)
             .where(
-                Message.room_id == room_id, Message.event_type.in_(SHOWN_EVENT_TYPES)
+                Message.room_id == ChatHidden.room_id,
+                Message.event_type.in_(SHOWN_EVENT_TYPES),
             )
             .order_by(Message.seq.desc())
             .limit(1)
+            .correlate(ChatHidden)
+            .scalar_subquery()
         )
-        return seq if seq is not None else 0
+        result = await session.execute(
+            select(ChatHidden.room_id).where(
+                ChatHidden.user_id == user_id,
+                ChatHidden.room_id.in_(room_ids),
+                func.coalesce(last_shown, 0) <= ChatHidden.hidden_through_seq,
+            )
+        )
+        return set(result.scalars().all())
 
     async def page(
         self, session: AsyncSession, room_id: str, before_seq: int | None, limit: int
@@ -1022,7 +1247,12 @@ class ChatService:
         async with tenant_session(self.session_factory, tenant_id) as session:
             await self._require_tenant_member(session, tenant_id, user_id)
 
-    async def _make_group(self, session: AsyncSession, room: Room) -> None:
+    async def _make_group(
+        self,
+        session: AsyncSession,
+        room: Room,
+        trigger: Literal["person_added", "agent_added"],
+    ) -> None:
         """Turn a Switch Console direct chat into a group, for good.
 
         Written in the transaction that adds the person or agent, with the
@@ -1040,22 +1270,106 @@ class ChatService:
             .values(channel_type="channel_private")
         )
         room.channel_type = "channel_private"
+        emit_after_commit(
+            session,
+            self._telemetry,
+            "console_chat_became_group",
+            {"trigger": trigger, "age_days": age_days(room.created_at)},
+        )
+
+    @staticmethod
+    def _member_properties(
+        room: Room, member_kind: Literal["person", "agent"]
+    ) -> dict[str, str | bool]:
+        """What `console_member_added` and `console_member_removed` share."""
+        return {
+            "member_kind": member_kind,
+            "channel_type": normalise_channel_type(room.channel_type),
+            "console_chat": is_console_chat(room),
+        }
+
+    @staticmethod
+    def _list_properties(room: Room) -> dict[str, str | bool | float | None]:
+        """What `console_room_hidden` and `console_room_shown` carry."""
+        return {
+            "channel_type": normalise_channel_type(room.channel_type),
+            "age_days": age_days(room.created_at),
+            "console_chat": is_console_chat(room),
+        }
 
     async def add_member(
         self, tenant_id: str, actor: User, room_id: str, target_user_id: str
     ) -> Room:
+        """Switch Console's Add: `admit_member`, reported as a Console add,
+        and told in the room unless they added themselves."""
+        room, newly = await self._admit(
+            tenant_id,
+            actor,
+            room_id,
+            target_user_id,
+            announce=actor.id != target_user_id,
+        )
+        if newly:
+            emit_safely(
+                self._telemetry,
+                "console_member_added",
+                self._member_properties(room, "person"),
+            )
+        return room
+
+    async def admit_member(
+        self, tenant_id: str, actor: User, room_id: str, target_user_id: str
+    ) -> Room:
+        """Put a tenant member in a room for a manager, with the checks
+        Console's Add makes, but not reported as one: a template or an agent's
+        tool putting the person a room was made for in it."""
+        room, _ = await self._admit(
+            tenant_id, actor, room_id, target_user_id, announce=False
+        )
+        return room
+
+    async def _admit(
+        self,
+        tenant_id: str,
+        actor: User,
+        room_id: str,
+        target_user_id: str,
+        *,
+        announce: bool,
+    ) -> tuple[Room, bool]:
         async with tenant_session(self.session_factory, tenant_id) as session:
-            room = await self._room(session, tenant_id, room_id)
-            await self._require_manager(session, tenant_id, actor, room)
+            room = await self._visible_room(session, tenant_id, actor, room_id)
+            self._require_manager(actor, room)
             target = await self._require_tenant_member(
                 session, tenant_id, target_user_id
             )
+        return await self._join_person(tenant_id, room.id, target, announce=announce)
+
+    async def join_member(
+        self, tenant_id: str, room_id: str, target: User, *, announce: bool
+    ) -> Room:
+        """Put a tenant member's member client in the room, with no check on
+        who asks: the caller has already authorised the join."""
+        room, _ = await self._join_person(tenant_id, room_id, target, announce=announce)
+        return room
+
+    async def _join_person(
+        self, tenant_id: str, room_id: str, target: User, *, announce: bool
+    ) -> tuple[Room, bool]:
+        """`join_member`, and whether the person was not in the room before.
+        Only an add from Console is a `console_member_added`; people named when
+        a room is made elsewhere are only a `room_users_added`. With
+        `announce`, the room is told of someone new to it
+        (`RoomService.tell_added`), after they start reading, so the line is
+        unread to them too."""
+        target_user_id = target.id
         client = await self.member_actor(tenant_id, target)
         async with tenant_session(self.session_factory, tenant_id) as session:
-            room = await self._locked_room(session, room.id)
+            room = await self._locked_room(session, room_id)
+            already_in = await self._is_in_room(session, client.id, room.id)
             # The creator is the direct chat's own person; anyone else makes a group.
             if target_user_id not in (room.created_by, room.owner_id):
-                await self._make_group(session, room)
+                await self._make_group(session, room, "person_added")
             with tenant_scope(tenant_id):
                 joined = await self._provisioning.record_join(
                     session, room.transport_room_id, client.transport_user_id
@@ -1063,11 +1377,108 @@ class ChatService:
             await self._start_reading(session, room.id, [target_user_id])
             await session.commit()
         joined()
+        if not already_in:
+            emit_safely(self._telemetry, "room_users_added", {"user_count": 1})
         await self._make_lasting(tenant_id, target_user_id, room.id)
         async with tenant_session(self.session_factory, tenant_id) as session:
             member_ids = [member.id for member, _ in await self.members(session, room)]
         self._memberships_changed(tenant_id, member_ids, [room.id])
-        return room
+        if announce and not already_in:
+            await self._room_service.tell_added(room, [target.name])
+        return room, not already_in
+
+    async def join_people(
+        self,
+        tenant_id: str,
+        room_id: str,
+        *,
+        user_names: list[str],
+        user_ids: list[str],
+        announce: bool,
+    ) -> list[str]:
+        """Put people in a room that has no messaging app, for a caller already
+        authorised to say who is in it. Returns the names that did not make it.
+        `announce` tells the room of each one new to it.
+
+        A name is a tenant member's Switch name or email, exactly; one that
+        matches nobody, or more than one person, is returned rather than
+        guessed. `user_ids` are people the room is for without being named —
+        its creator — and are skipped when they are not a person in the tenant.
+        """
+        async with tenant_session(self.session_factory, tenant_id) as session:
+            members = [
+                user
+                for user in (
+                    await session.execute(
+                        select(User)
+                        .join(TenantMember, TenantMember.user_id == User.id)
+                        .where(TenantMember.tenant_id == tenant_id)
+                    )
+                ).scalars()
+                if not is_bootstrap_owner(user)
+            ]
+        targets = {user.id: user for user in members if user.id in user_ids}
+        unresolved: list[str] = []
+        for name in user_names:
+            matches = [
+                user
+                for user in members
+                if user.name == name or user.email.lower() == name.lower()
+            ]
+            if len(matches) == 1:
+                targets[matches[0].id] = matches[0]
+            else:
+                unresolved.append(name)
+        for user in targets.values():
+            await self.join_member(tenant_id, room_id, user, announce=announce)
+        return unresolved
+
+    async def remove_people(
+        self, tenant_id: str, room_id: str, *, user_names: list[str], removed_by: str
+    ) -> list[str]:
+        """Take people out of a room that has no messaging app, for a caller
+        already authorised to. Each is one of the room's people, named by
+        their Switch name or email in any case. Returns the names nobody in
+        the room goes by, or more than one person does.
+
+        Raises ValueError, taking nobody out, when someone named owns an
+        agent in the room: they stay in it while the agent does."""
+        async with tenant_session(self.session_factory, tenant_id) as session:
+            room = await self._room(session, tenant_id, room_id)
+            people = [person for person, _ in await self.members(session, room)]
+            leaving: dict[str, tuple[User, Client]] = {}
+            missed: list[str] = []
+            for name in dict.fromkeys(user_names):
+                wanted = name.strip().removeprefix("@").casefold()
+                named = [
+                    person
+                    for person in people
+                    if wanted in (person.name.casefold(), person.email.casefold())
+                ]
+                client = (
+                    await self.member_client(session, named[0].id)
+                    if len(named) == 1
+                    else None
+                )
+                if client is None:
+                    missed.append(name)
+                    continue
+                if await self.joins_as_owner(session, named[0].id, room.id):
+                    raise ValueError(
+                        f"{named[0].name} owns an agent in this room, so they "
+                        "stay in it while the agent does. Nobody was removed."
+                    )
+                leaving[named[0].id] = (named[0], client)
+        for _person, client in leaving.values():
+            with tenant_scope(tenant_id):
+                removed = await self._provisioning.kick_user(
+                    room.transport_room_id,
+                    client.transport_user_id,
+                    removed_by=removed_by,
+                )
+            if removed is not False:
+                emit_safely(self._telemetry, "room_users_removed", {"user_count": 1})
+        return missed
 
     async def remove_member(
         self, tenant_id: str, actor: User, room_id: str, target_user_id: str
@@ -1078,8 +1489,8 @@ class ChatService:
                     session, tenant_id, actor, room_id
                 )
             else:
-                room = await self._room(session, tenant_id, room_id)
-                await self._require_manager(session, tenant_id, actor, room)
+                room = await self._visible_room(session, tenant_id, actor, room_id)
+                self._require_manager(actor, room)
                 found = await self.member_client(session, target_user_id)
                 if found is None or not await self._is_in_room(
                     session, found.id, room.id
@@ -1101,8 +1512,24 @@ class ChatService:
                     ),
                 )
         with tenant_scope(tenant_id):
-            await self._provisioning.kick_user(
+            removed = await self._provisioning.kick_user(
                 room.transport_room_id, client.transport_user_id
+            )
+        # Two overlapping requests both pass the membership check above; only
+        # the one whose kick took the person out reports it.
+        if removed is not False:
+            emit_safely(
+                self._telemetry,
+                "console_member_removed",
+                {
+                    **self._member_properties(room, "person"),
+                    "left": actor.id == target_user_id,
+                },
+            )
+            emit_safely(
+                self._telemetry,
+                "room_users_removed",
+                {"user_count": 1, "removed_by_kind": "user"},
             )
         await self._make_lasting(tenant_id, target_user_id, room.id)
         async with tenant_session(self.session_factory, tenant_id) as session:
@@ -1114,10 +1541,9 @@ class ChatService:
     ) -> Room:
         """Manager only, and only an agent the manager may use in this room.
         Already in is success. A second agent makes a direct chat a group."""
-        self._require_group_chats()
         async with tenant_session(self.session_factory, tenant_id) as session:
-            room = await self._room(session, tenant_id, room_id)
-            await self._require_manager(session, tenant_id, actor, room)
+            room = await self._visible_room(session, tenant_id, actor, room_id)
+            self._require_manager(actor, room)
             await self._require_may_use_agent(
                 session,
                 tenant_id,
@@ -1128,13 +1554,22 @@ class ChatService:
             )
             if agent_id in await self._room_store.get_agent_ids(session, room.id):
                 return room
-        await self._room_service.add_agents_to_room(
-            room.id,
-            agent_ids=[agent_id],
-            with_agents=lambda session: self._group_if_several_agents(session, room),
-        )
+        with tenant_scope(tenant_id):
+            added = await self._room_service.add_agents_to_room(
+                room.id,
+                agent_ids=[agent_id],
+                with_agents=lambda session: self.group_if_several_agents(session, room),
+            )
         async with tenant_session(self.session_factory, tenant_id) as session:
-            return await self._room(session, tenant_id, room_id)
+            room = await self._room(session, tenant_id, room_id)
+        # Of two overlapping adds of the agent, only the one that put it in.
+        if added:
+            emit_safely(
+                self._telemetry,
+                "console_member_added",
+                self._member_properties(room, "agent"),
+            )
+        return room
 
     async def _locked_room(self, session: AsyncSession, room_id: str) -> Room:
         """The room row, locked against another membership change until this
@@ -1149,41 +1584,59 @@ class ChatService:
         assert locked is not None
         return locked
 
-    async def _group_if_several_agents(self, session: AsyncSession, room: Room) -> None:
+    async def group_if_several_agents(self, session: AsyncSession, room: Room) -> None:
         """`_make_group` once the room holds more than one agent, in the
         transaction that added the agent. The room row is locked before counting, so a
         concurrent add counts this one's agent once this one commits."""
         locked = await self._locked_room(session, room.id)
         if len(await self._room_store.get_agent_ids(session, room.id)) > 1:
-            await self._make_group(session, locked)
+            await self._make_group(session, locked, "agent_added")
 
     async def remove_agent(
         self, tenant_id: str, actor: User, room_id: str, agent_id: str
     ) -> None:
         """Manager only, with no check on using the agent, so an unwanted
         agent can always be taken out. Already gone is success."""
-        self._require_group_chats()
         async with tenant_session(self.session_factory, tenant_id) as session:
-            room = await self._room(session, tenant_id, room_id)
-            await self._require_manager(session, tenant_id, actor, room)
+            room = await self._visible_room(session, tenant_id, actor, room_id)
+            self._require_manager(actor, room)
             if agent_id not in await self._room_store.get_agent_ids(session, room.id):
                 return
-        await self._room_service.remove_agents_from_room(room.id, [agent_id])
+        with tenant_scope(tenant_id):
+            removed = await self._room_service.remove_agents_from_room(
+                room.id, [agent_id]
+            )
+        # Of two overlapping removals, only the one that took it out.
+        if removed:
+            emit_safely(
+                self._telemetry,
+                "console_member_removed",
+                {**self._member_properties(room, "agent"), "left": False},
+            )
 
     async def archive(self, tenant_id: str, user: User, room_id: str) -> None:
         async with tenant_session(self.session_factory, tenant_id) as session:
             room, _ = await self.require_member(session, tenant_id, user, room_id)
-            await self._require_manager(session, tenant_id, user, room)
+            self._require_manager(user, room)
             member_ids = [member.id for member, _ in await self.members(session, room)]
-        await self._room_service.set_room_archived(room.id, True)
+        with tenant_scope(tenant_id):
+            await self._room_service.set_room_archived(
+                room.id, True, acting_user_id=user.id
+            )
         self._memberships_changed(tenant_id, member_ids, [room.id])
 
     async def unarchive(self, tenant_id: str, user: User, room_id: str) -> None:
         async with tenant_session(self.session_factory, tenant_id) as session:
             room, _ = await self.require_member(session, tenant_id, user, room_id)
-            await self._require_manager(session, tenant_id, user, room)
+            self._require_manager(user, room)
             member_ids = [member.id for member, _ in await self.members(session, room)]
-        await self._room_service.set_room_archived(room.id, False)
+        try:
+            with tenant_scope(tenant_id):
+                await self._room_service.set_room_archived(
+                    room.id, False, acting_user_id=user.id
+                )
+        except QuotaExceeded as exc:
+            raise ChatError(422, "CHAT_NOT_UNARCHIVED", str(exc)) from exc
         self._memberships_changed(tenant_id, member_ids, [room.id])
 
     async def _start_reading(
@@ -1246,8 +1699,31 @@ class ChatService:
     ) -> None:
         async with tenant_session(self.session_factory, tenant_id) as session:
             room, _ = await self.require_member(session, tenant_id, user, room_id)
+            head = await self._message_store.head_seq(session, room.id)
+            # Hidden until something new is said: a row behind the head is a
+            # chat already back on the list.
+            hidden_through = await session.scalar(
+                select(ChatHidden.hidden_through_seq).where(
+                    ChatHidden.user_id == user.id, ChatHidden.room_id == room.id
+                )
+            )
+            was_hidden = hidden_through is not None and hidden_through >= head
+            if hidden and not was_hidden:
+                emit_after_commit(
+                    session,
+                    self._telemetry,
+                    "console_room_hidden",
+                    self._list_properties(room),
+                )
+            elif was_hidden and not hidden:
+                emit_after_commit(
+                    session,
+                    self._telemetry,
+                    "console_room_shown",
+                    self._list_properties(room),
+                )
             if hidden:
-                through = await self._message_store.head_seq(session, room.id)
+                through = head
                 await session.execute(
                     pg_insert(ChatHidden)
                     .values(
@@ -1360,12 +1836,11 @@ class ChatService:
         `room_id` is None, filed in `new_group_id` if given, else to that
         room, which they must manage, less the agents already in it. The rule
         `_require_may_use_agent` applies."""
-        self._require_group_chats()
         target_room_id, present = "", set[str]()
         group_id = new_group_id if room_id is None else None
         if room_id is not None:
-            room = await self._room(session, tenant_id, room_id)
-            await self._require_manager(session, tenant_id, user, room)
+            room = await self._visible_room(session, tenant_id, user, room_id)
+            self._require_manager(user, room)
             target_room_id, group_id = room.id, room.group_id
             present = set(await self._room_store.get_agent_ids(session, room.id))
         agents = (
@@ -1396,6 +1871,7 @@ class ChatService:
         kind: Literal["group"] | None,
         bridge_id: str | None,
         resume_only: bool,
+        announce_room_id: str | None,
         description: str | None = None,
         instructions: str | None = None,
         group_id: str | None = None,
@@ -1425,6 +1901,10 @@ class ChatService:
         `resume_only` only finishes a create this request id already started;
         when it started none, nothing is made and the chat is 404.
 
+        `announce_room_id`, with a `bridge_id`, is the caller's direct chat
+        with the agent in Switch (switch-buddy's Welcome chat): once the
+        channel is made, the agent posts a link to it there.
+
         `description` and `instructions` are the room's own, as a room made
         on a messaging app takes them; none leaves the description naming who
         is in the chat. `group_id` files the room in a room group, which only
@@ -1432,6 +1912,7 @@ class ChatService:
         that group. `read_visibility` and `write_visibility`, given together,
         say who may see and change the room; none leaves it private.
         """
+        _require_client_id("requestId", request_id)
         member_user_ids = sorted(set(member_user_ids) - {user.id})
         description = (description or "").strip() or None
         instructions = (instructions or "").strip() or None
@@ -1447,20 +1928,18 @@ class ChatService:
             except ValueError as exc:
                 raise ChatError(422, "BAD_ACCESS", str(exc)) from exc
         direct = kind != "group" and len(agent_ids) == 1 and not member_user_ids
-        if bridge_id is not None and not self.buddy_slack_handoff_enabled:
-            raise ChatError(
-                409,
-                "BUDDY_SLACK_HANDOFF_OFF",
-                "Chats on a messaging app are not turned on here.",
-            )
         if bridge_id is not None and not direct:
             raise ChatError(
                 422,
                 "BRIDGED_CHAT_NEEDS_ONE_AGENT",
                 "A chat on a bridge is a direct chat with one agent and nobody else.",
             )
-        if member_user_ids or kind == "group" or not agent_ids:
-            self._require_group_chats()
+        if announce_room_id is not None and bridge_id is None:
+            raise ChatError(
+                422,
+                "ANNOUNCE_NEEDS_BRIDGE",
+                "Only a chat on a bridge is announced in another chat.",
+            )
         if greeting is not None:
             if len(agent_ids) != 1 or kind == "group":
                 raise ChatError(
@@ -1548,6 +2027,10 @@ class ChatService:
                     await self._require_tenant_member(session, tenant_id, member_id)
                     for member_id in member_user_ids
                 ]
+                if announce_room_id is not None:
+                    await self._require_announce_room(
+                        session, tenant_id, user, announce_room_id, agents[0].id
+                    )
                 if greeting is not None and agents[0].owner_id != user.id:
                     raise ChatError(
                         403,
@@ -1559,10 +2042,22 @@ class ChatService:
                     if bridge_id is not None
                     else None
                 )
-                if bridge_id is not None and name is None:
+                bridged_description: str | None = None
+                if bridge_id is not None:
                     bridge = await session.get(CollaborationBridge, bridge_id)
                     assert bridge is not None  # _linked_account found it
-                    name = f"{agents[0].display_name or agents[0].name} · {bridge.display_name}"
+                    agent_label = agents[0].display_name or agents[0].name
+                    if name is None:
+                        name = f"{agent_label} · {bridge.display_name}"
+                    # What the room is, for Console's room details and for
+                    # the run trace a later kickoff repeats: a channel on the
+                    # platform, not a Switch Console chat.
+                    platform = messaging_platforms.lookup(bridge.type)
+                    bridged_description = (
+                        f"Private "
+                        f"{platform.display_name if platform else bridge.display_name}"
+                        f" channel with {agent_label}"
+                    )
                 if operation is None:
                     claimed = await self._claim(
                         session,
@@ -1601,6 +2096,7 @@ class ChatService:
                             RoomCreateConfig(
                                 name=name or "New Chat",
                                 description=description
+                                or bridged_description
                                 or (
                                     f"Switch Console chat with {names}"
                                     if names
@@ -1618,7 +2114,6 @@ class ChatService:
                                 created_by=user.id,
                                 owner_id=user.id,
                                 read_visibility=read_visibility or "private",
-                                write_visibility=write_visibility or "private",
                                 acting_user_id=user.id,
                                 created_by_kind="user",
                                 chat_operation_id=operation_id,
@@ -1631,6 +2126,11 @@ class ChatService:
                         )
                     except ValueError as exc:
                         raise ChatError(422, "CHAT_NOT_CREATED", str(exc)) from exc
+                    except BridgeOperationError as exc:
+                        # The platform refused the chat's channel and said why
+                        # (a permission to turn on, a member missing from the
+                        # server): pass that on, as room creation does.
+                        raise ChatError(502, "CHAT_NOT_CREATED", str(exc)) from exc
                     room = created.room
                 else:
                     room = found
@@ -1653,20 +2153,124 @@ class ChatService:
                 await self._start_reading(
                     session, room.id, [joiner.id for joiner in [user, *members]]
                 )
-                await session.execute(
+                finished = await session.execute(
                     update(ChatOperation)
                     .where(
                         ChatOperation.tenant_id == tenant_id,
                         ChatOperation.user_id == user.id,
                         ChatOperation.request_id == request_id,
+                        ChatOperation.state != "done",
                     )
                     .values(state="done", room_id=room.id, result={"roomId": room.id})
                 )
                 await session.commit()
         self._memberships_changed(tenant_id, [user.id, *member_user_ids], [room.id])
+        # The people the creator named, never the creator: once, by the
+        # attempt whose update finished the chat. A retry on another replica
+        # can get this far while the first is still provisioning, but only
+        # one of them moves the operation to done.
+        if members and cast("CursorResult[Any]", finished).rowcount == 1:
+            emit_safely(
+                self._telemetry, "room_users_added", {"user_count": len(members)}
+            )
+            # The people named were not there to see it made: the line is
+            # what makes the room unread for them.
+            await self._room_service.tell_created(
+                room,
+                user.name,
+                [
+                    *(member.name for member in members),
+                    *(agent.display_name or agent.name for agent in agents),
+                ],
+            )
+        if (
+            announce_room_id is not None
+            and cast("CursorResult[Any]", finished).rowcount == 1
+        ):
+            await self._announce_channel(
+                tenant_id, agents[0].id, announce_room_id, room, operation_id
+            )
         if len(agents) == 1:
             self._start_session(agents[0].id, room.id)
         return room
+
+    async def _require_announce_room(
+        self,
+        session: AsyncSession,
+        tenant_id: str,
+        user: User,
+        room_id: str,
+        agent_id: str,
+    ) -> None:
+        """The caller's own direct chat in Switch with the agent, or a refusal."""
+        room, _ = await self.require_member(session, tenant_id, user, room_id)
+        if (
+            room.channel_type != "direct"
+            or room.bridge_id is not None
+            or await self._room_store.get_agent_ids(session, room.id) != [agent_id]
+        ):
+            raise ChatError(
+                422,
+                "ANNOUNCE_ROOM_NOT_DIRECT",
+                "A new channel is announced only in your direct chat with its agent.",
+            )
+
+    async def _announce_channel(
+        self,
+        tenant_id: str,
+        agent_id: str,
+        announce_room_id: str,
+        room: Room,
+        operation_id: str,
+    ) -> None:
+        """The agent posts a link to the channel just made in `announce_room_id`.
+
+        The channel is made by then, so a failure here is logged rather than
+        failing the chat; keyed by the operation, so it is said once."""
+        assert room.bridge_id is not None  # only a bridged chat is announced
+        async with tenant_session(self.session_factory, tenant_id) as session:
+            channel = await session.get(Room, room.id)
+            bridge = await session.get(CollaborationBridge, room.bridge_id)
+        assert channel is not None and bridge is not None
+        platform = messaging_platforms.lookup(bridge.type)
+        label = platform.display_name if platform else bridge.display_name
+        name = (channel.metadata_ or {}).get(LINKED_CHANNEL_NAME_KEY)
+        url = await channel_web_url(self._collab_lifecycle, channel)
+        if url is None:
+            logger.warning(
+                "No web link to channel of room %s; announcing it without one",
+                channel.id,
+            )
+            body = (
+                f"Your private {label} channel is ready — find it in {label}, "
+                f"and let’s continue there."
+            )
+        else:
+            text = f"#{name}" if name else f"your private {label} channel"
+            body = f"Your private {label} channel is ready: [{text}]({url}) — let’s continue there."
+        try:
+            posted = await self._router.post_as_agent(
+                tenant_id,
+                agent_id,
+                announce_room_id,
+                body,
+                thread_root_id=None,
+                client_txn_id=f"handoff-announce:{operation_id}",
+            )
+        except Exception:
+            logger.exception(
+                "Could not announce channel of room %s in room %s",
+                channel.id,
+                announce_room_id,
+            )
+            return
+        if posted is None:
+            logger.warning(
+                "Agent %s is not in room %s; channel of room %s not announced there",
+                agent_id,
+                announce_room_id,
+                channel.id,
+            )
 
     @asynccontextmanager
     async def _provisioning_one_at_a_time(
@@ -1738,7 +2342,14 @@ class ChatService:
         filename: str,
         mimetype: str,
     ) -> StagedUpload:
-        """Store a file for a later send, keyed by the caller's upload id."""
+        """Store a file for a later send, keyed by the caller's upload id.
+
+        A file no message uses within `staged_upload_ttl` is deleted by the
+        data retention pass. One person may have at most
+        `staged_upload_max_files` files, of `staged_upload_max_bytes` in all,
+        staged and not yet sent in the workspace.
+        """
+        _require_client_id("uploadId", upload_id)
         mimetype = normalise_mime_type(mimetype) or "application/octet-stream"
         if not data:
             raise ChatError(422, "ATTACHMENT_REFUSED", f"'{filename}' is empty.")
@@ -1770,7 +2381,11 @@ class ChatService:
                 state="done",
                 room_id=room.id,
             ):
+                await self._require_room_to_stage(
+                    session, tenant_id, user.id, key, filename, len(data)
+                )
                 uri = f"switch-media://{uuid.uuid4().hex}"
+                await self._admit_media(session, user.id, [len(data)])
                 await self._media_store.put(
                     session,
                     MediaBlob(
@@ -1812,6 +2427,7 @@ class ChatService:
         mention_agent_ids: list[str],
         mention_user_ids: list[str],
         mention_spans: list[ChatMention],
+        command: tuple[str, str] | None,
     ) -> tuple[Room, list[Message]]:
         """Post the user's message, every part of it in one transaction.
 
@@ -1829,12 +2445,18 @@ class ChatService:
 
         Switch Trust checks the text and each file first, as it does a
         message from any other platform, and a refusal of either raises
-        ChatError TRUST_BLOCKED with nothing posted.
+        ChatError TRUST_BLOCKED with nothing posted. Before that, a message
+        longer than any may be raises MESSAGE_TOO_LONG, and one sent faster
+        than one sender's allowance RATE_LIMITED (`send_limits.py`). The
+        length is of `body` as typed: the notes and mentions Switch adds to it
+        below do not count against the person. A retry of a send already
+        posted is neither charged nor checked again (`_admitted_and_checked`).
         """
+        _require_client_id("requestId", request_id)
+        for upload_id in upload_ids:
+            _require_client_id("uploadId", upload_id)
         mentions = sorted(set(mention_agent_ids))
         people = sorted(set(mention_user_ids))
-        if people or mention_spans:
-            self._require_group_chats()
         typed = _span_texts(body, mention_spans)
         request: dict[str, object] = {
             "roomId": room_id,
@@ -1858,13 +2480,14 @@ class ChatService:
         people = sorted(
             {*people, *(span.id for span in mention_spans if span.kind == "user")}
         )
-        body = await self._checked_by_trust(
+        body = await self._admitted_and_checked(
             tenant_id,
             user,
             room_id,
             request_id=request_id,
             body=body,
             upload_ids=upload_ids,
+            command=None if command is None else command[0],
         )
         async with tenant_session(self.session_factory, tenant_id) as session:
             room, client = await self.require_member(session, tenant_id, user, room_id)
@@ -1873,13 +2496,15 @@ class ChatService:
                 self._require_same(operation, "send", payload_hash)
                 return room, await self._posted(session, room, operation)
 
+            if room.frozen_at is not None:
+                raise ChatError(409, "ROOM_FROZEN", refusal_text(room.name, "frozen"))
             unarchive = room.archived_at is not None
-            if unarchive and not await self.can_manage(session, tenant_id, user, room):
+            if unarchive and not self.can_manage(user, room):
                 raise ChatError(
                     403,
                     "NOT_A_MANAGER",
-                    "This chat is archived. Only its owner or a workspace admin "
-                    "can bring it back by writing in it.",
+                    "This chat is archived. Only its owner can bring it back by "
+                    "writing in it.",
                 )
             if not body.strip() and not upload_ids:
                 raise ChatError(422, "EMPTY_MESSAGE", "There is nothing to send.")
@@ -1887,7 +2512,17 @@ class ChatService:
                 await self._staged_upload(session, user.id, room.id, upload_id)
                 for upload_id in upload_ids
             ]
+            try:
+                self._router.media_limits.check_post([u.size for u in uploads])
+            except MediaPostTooLarge as error:
+                raise ChatError(422, "ATTACHMENT_REFUSED", str(error)) from error
             root = await self._thread_root(session, room, thread_root_id)
+            # `!set-alias @helper @h`, typed here as on any platform, is a room
+            # command: written as the command event a bridge writes for it, so
+            # the room's command handling runs it, rather than as a message the
+            # agents read. Its mentions are its arguments, written as typed.
+            if command is not None:
+                mentions, people, mention_spans, typed = [], [], [], []
             shift = 0
             if mentions:
                 written = body
@@ -1939,8 +2574,40 @@ class ChatService:
             )
             if named_people is not None:
                 contents[0][MENTIONS_KEY] = named_people
+            if unarchive:
+                try:
+                    await self._room_service.require_unarchive(session, user.id, 1)
+                except QuotaExceeded as exc:
+                    raise ChatError(422, "CHAT_NOT_UNARCHIVED", str(exc)) from exc
+                # Before the rows: an archived room takes no posts
+                # (`room_read_only.py`), and writing in it is what brings it back.
+                await self._room_store.set_archived(session, room.id, False)
+                await record_audit_event(
+                    session,
+                    tenant_id=tenant_id,
+                    actor_user_id=user.id,
+                    action=AuditAction.ROOM_UNARCHIVED,
+                    target_type="room",
+                    target_id=room.id,
+                    details={"name": room.name, "via": "message"},
+                )
             posted: list[Message] = []
             routed: list[Routed] = []
+            if command is not None:
+                name, args = command
+                contents = [
+                    {
+                        "command": name,
+                        "args": args,
+                        "user_id": client.transport_user_id,
+                        "user_name": user.name,
+                        **(
+                            {"m.relates_to": contents[0]["m.relates_to"]}
+                            if "m.relates_to" in contents[0]
+                            else {}
+                        ),
+                    }
+                ]
             for index, content in enumerate(contents):
                 message = message_row(
                     room_id=room.id,
@@ -1948,12 +2615,14 @@ class ChatService:
                     sender_id=client.transport_user_id,
                     sender_client_id=client.id,
                     sender_name=user.name,
-                    event_type=MESSAGE_EVENT_TYPE,
+                    event_type=MESSAGE_EVENT_TYPE
+                    if command is None
+                    else COMMAND_EVENT_TYPE,
                     content=content,
                     client_txn_id=f"{request_id}:{index}",
                 )
-                routed.append(
-                    await self._router.store(
+                try:
+                    stored = await self._router.store(
                         session,
                         tenant_id=tenant_id,
                         room_id=room.id,
@@ -1961,16 +2630,26 @@ class ChatService:
                         message=message,
                         attachments=attachments_in(content),
                     )
-                )
+                except MessageTooLong as error:
+                    # Within the limit as typed (`_admitted_and_checked`),
+                    # and past even the room a row keeps for the notes and
+                    # mentions Switch wrote into it (`SWITCH_ADDITIONS_MAX_CHARS`).
+                    raise ChatError(422, "MESSAGE_TOO_LONG", str(error)) from error
+                except ReachRefused as error:
+                    raise ChatError(422, error.reason.upper(), str(error)) from error
+                routed.append(stored)
                 posted.append(message)
-            await self._usage_store.record(
-                session,
-                tenant_id=tenant_id,
-                metric=UsageMetric.MESSAGES,
-                client_id=client.id,
-                model="",
-                amount=len(posted),
-            )
+            # A command is not something said, so it is neither metered nor
+            # reported as a message, as one typed on a platform is not.
+            if command is None:
+                await self._usage_store.record(
+                    session,
+                    tenant_id=tenant_id,
+                    metric=UsageMetric.MESSAGES,
+                    client_id=client.id,
+                    model="",
+                    amount=len(posted),
+                )
             await session.execute(
                 update(ChatOperation)
                 .where(
@@ -1980,19 +2659,42 @@ class ChatService:
                 )
                 .values(result={"messageIds": [m.transport_event_id for m in posted]})
             )
-            if unarchive:
-                await self._room_store.set_archived(session, room.id, False)
             await session.commit()
         if unarchive:
             self._room_service.room_changed(tenant_id, room.id)
         for each in routed:
             each.committed()
+        if command is None:
+            self._observe(tenant_id, room.id, client.id, uploads, root)
         for content in contents:
             metrics().increment(
                 MESSAGES_SENT,
-                {"kind": "media" if "url" in content else "message", "actor": "human"},
+                {"kind": _sent_kind(command, content), "actor": "human"},
             )
         return room, posted
+
+    def _observe(
+        self,
+        tenant_id: str,
+        room_id: str,
+        client_id: str,
+        uploads: list[StagedUpload],
+        thread_root: str | None,
+    ) -> None:
+        """Tell the observer a person said something, once per post however
+        many files it carried. After the commit, so guarded."""
+        observe_safely(
+            self._message_observer,
+            ParticipantMessage(
+                tenant_id=tenant_id,
+                room_id=room_id,
+                sender_client_id=client_id,
+                sender_role=MEMBER_CLIENT_TYPE,
+                sender_is_app=False,
+                has_attachment=bool(uploads),
+                in_thread=thread_root is not None,
+            ),
+        )
 
     async def control(
         self,
@@ -2015,7 +2717,12 @@ class ChatService:
         a typed `!interrupt`, so the agents' own command handling, addressing
         gate and in-room acknowledgement apply unchanged. The addressing check
         here only turns a refusal into an answer instead of a room message.
+        Drawn from the user's message allowance as the same command typed is
+        (`_admit`): a retry, reset or compact sets the agent to work, and only
+        an interrupt draws nothing, so the agent can always be stopped. A
+        retry of a request already made is not charged again.
         """
+        _require_client_id("requestId", request_id)
         if (command == "retry") != (message_id is not None):
             raise ChatError(
                 422,
@@ -2037,6 +2744,11 @@ class ChatService:
                 self._require_same(operation, "control", payload_hash)
                 return str((operation.result or {})["commandId"])
 
+            state = read_only_state(room)
+            if state is not None:
+                raise ChatError(
+                    409, f"ROOM_{state.upper()}", refusal_text(room.name, state)
+                )
             if agent_id not in await self._room_store.get_agent_ids(session, room.id):
                 raise ChatError(
                     422, "AGENT_NOT_IN_CHAT", "That agent is not in this chat."
@@ -2062,6 +2774,10 @@ class ChatService:
                         "NOTHING_RUNNING_HERE",
                         f"{agent.name}'s current turn is not in this chat.",
                     )
+            args = f"@{agent.name}" + (
+                f" {message_id}" if message_id is not None else ""
+            )
+            self._admit_into_room(tenant_id, room, user.id, args, command)
 
             if not await self._claim(
                 session,
@@ -2093,8 +2809,7 @@ class ChatService:
                     event_type=COMMAND_EVENT_TYPE,
                     content={
                         "command": command,
-                        "args": f"@{agent.name}"
-                        + (f" {message_id}" if message_id is not None else ""),
+                        "args": args,
                         "user_id": client.transport_user_id,
                         "user_name": user.name,
                     },
@@ -2139,9 +2854,7 @@ class ChatService:
             raise ChatError(
                 404, "MESSAGE_NOT_FOUND", "That message is not in this chat."
             )
-        if message.sender_client_id != client.id and not await self.can_manage(
-            session, tenant_id, user, room
-        ):
+        if message.sender_client_id != client.id and not self.can_manage(user, room):
             raise ChatError(
                 403,
                 "NOT_YOUR_MESSAGE",
@@ -2208,7 +2921,35 @@ class ChatService:
         )
         return sorted(rows, key=lambda m: m.seq)
 
-    async def _checked_by_trust(
+    def _admit_into_room(
+        self,
+        tenant_id: str,
+        room: Room,
+        user_id: str,
+        body: str,
+        command: str | None,
+    ) -> None:
+        """Admit a message, or the room command `command`: the sender's own
+        limits (`_admit_message`) together with the room's and the
+        workspace's ceilings (`send_ceilings.py`), all asked before any is
+        drawn on, each refusal as a ChatError."""
+        ceilings = self._router.send_ceilings
+        if ceilings is None:
+            self._admit_message(user_id, body, command)
+            return
+        try:
+            ceilings.admit(
+                tenant_id,
+                room.transport_room_id,
+                user_id,
+                command=command,
+                actor="human",
+                own=lambda: self._admit_message(user_id, body, command),
+            )
+        except SendRateLimited as error:
+            raise ChatError(429, "RATE_LIMITED", str(error)) from error
+
+    async def _admitted_and_checked(
         self,
         tenant_id: str,
         user: User,
@@ -2217,17 +2958,24 @@ class ChatService:
         request_id: str,
         body: str,
         upload_ids: list[str],
+        command: str | None,
     ) -> str:
-        """The body to post once Switch Trust has checked it and the files
+        """The body to post once the sender's allowance has let it in
+        (`_admit`) and Switch Trust has checked it and the files
         (`trust/attachments.py`): redacted if it redacted the text, with a
-        note for anything flagged or not checked. Runs before the send's own
-        transaction, so no database work waits on Switch Trust."""
-        if not await trust_is_active(self._trust_client):
-            return body
+        note for anything flagged or not checked. A retry of a send already
+        posted is neither: `send` answers it with what was posted the first
+        time, so it is never refused for a pace the first attempt used up.
+        Admitted before Switch Trust is asked, so a refusal costs no check,
+        and run before the send's own transaction, so no database work waits
+        on Switch Trust."""
+        active = await trust_is_active(self._trust_client, tenant_id)
         async with tenant_session(self.session_factory, tenant_id) as session:
             room, _ = await self.require_member(session, tenant_id, user, room_id)
             if await self._operation(session, user.id, request_id) is not None:
-                # A retry: `send` answers it with what was posted the first time.
+                return body
+            self._admit_into_room(tenant_id, room, user.id, body, command)
+            if not active:
                 return body
             files: list[tuple[bytes, str, str]] = []
             for upload_id in upload_ids:
@@ -2246,19 +2994,39 @@ class ChatService:
         if body.strip() and files:
             text_check, files_check = await asyncio.gather(
                 check_message(
-                    self._trust_client, role="user", content=body, room_id=room.id
+                    self._trust_client,
+                    self.session_factory,
+                    tenant_id=tenant_id,
+                    role="user",
+                    content=body,
+                    room_id=room.id,
                 ),
                 check_attachments(
-                    self._trust_client, role="user", files=files, room_id=room.id
+                    self._trust_client,
+                    self.session_factory,
+                    tenant_id=tenant_id,
+                    role="user",
+                    files=files,
+                    room_id=room.id,
                 ),
             )
         elif body.strip():
             text_check = await check_message(
-                self._trust_client, role="user", content=body, room_id=room.id
+                self._trust_client,
+                self.session_factory,
+                tenant_id=tenant_id,
+                role="user",
+                content=body,
+                room_id=room.id,
             )
         elif files:
             files_check = await check_attachments(
-                self._trust_client, role="user", files=files, room_id=room.id
+                self._trust_client,
+                self.session_factory,
+                tenant_id=tenant_id,
+                role="user",
+                files=files,
+                room_id=room.id,
             )
 
         if text_check is not None and (
@@ -2306,6 +3074,94 @@ class ChatService:
             notes_text = "\n".join(notes)
             body = f"{body}\n\n{notes_text}" if body.strip() else notes_text
         return body
+
+    async def _admit_media(
+        self, session: AsyncSession, user_id: str, sizes: list[int]
+    ) -> None:
+        """Refuse files past the limits on one post, one person's bytes or
+        the workspace's stored total (`media_limits.py`), as a ChatError."""
+        try:
+            await self._router.media_limits.admit(
+                session, user_id, sizes, actor="human"
+            )
+        except MediaRateLimited as error:
+            raise ChatError(429, "RATE_LIMITED", str(error)) from error
+        except WorkspaceMediaFull as error:
+            raise ChatError(422, "MEDIA_QUOTA_FULL", str(error)) from error
+        except MediaPostTooLarge as error:
+            raise ChatError(422, "ATTACHMENT_REFUSED", str(error)) from error
+
+    def _admit_message(self, user_id: str, body: str, command: str | None) -> None:
+        """Refuse a message too long or sent too fast, as a ChatError. A
+        typed room command is held to the same allowance, except one that
+        stops an agent (`SendLimits.admit_command`)."""
+        limits = self._router.send_limits
+        try:
+            if command is None:
+                limits.admit(user_id, body, actor="human")
+            else:
+                limits.admit_command(user_id, command, body, actor="human")
+        except MessageTooLong as error:
+            raise ChatError(422, "MESSAGE_TOO_LONG", str(error)) from error
+        except SendRateLimited as error:
+            raise ChatError(429, "RATE_LIMITED", str(error)) from error
+
+    async def _require_room_to_stage(
+        self,
+        session: AsyncSession,
+        tenant_id: str,
+        user_id: str,
+        key: str,
+        filename: str,
+        size: int,
+    ) -> None:
+        """Refuse a new file past the person's allowance of staged, unsent
+        files. Their uploads are counted one at a time, so two at once cannot
+        both slip under it."""
+        await session.execute(
+            text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+            {"key": f"chat-staged-uploads:{tenant_id}:{user_id}"},
+        )
+        count, total = (
+            await session.execute(
+                select(
+                    func.count(),
+                    func.coalesce(
+                        func.sum(ChatOperation.result["size"].astext.cast(BigInteger)),
+                        0,
+                    ),
+                ).where(
+                    ChatOperation.tenant_id == tenant_id,
+                    ChatOperation.user_id == user_id,
+                    ChatOperation.kind == "upload",
+                    ChatOperation.request_id != key,
+                    ~exists().where(
+                        MessageAttachment.tenant_id == ChatOperation.tenant_id,
+                        MessageAttachment.uri == ChatOperation.result["uri"].astext,
+                    ),
+                )
+            )
+        ).one()
+        expiry = _duration(self._staged_upload_ttl)
+        if count >= self._staged_upload_max_files:
+            raise ChatError(
+                422,
+                "ATTACHMENT_REFUSED",
+                f"'{filename}' was not uploaded: you already have {count} files "
+                "uploaded to your chats and not sent, the most Switch keeps for "
+                "you at once. Send them in a message, or wait: a file no message "
+                f"uses is deleted {expiry} after it was uploaded.",
+            )
+        if total + size > self._staged_upload_max_bytes:
+            raise ChatError(
+                422,
+                "ATTACHMENT_REFUSED",
+                f"'{filename}' was not uploaded: your files uploaded to your chats "
+                f"and not sent come to {total} bytes, and with this one's {size} "
+                f"they would pass the {self._staged_upload_max_bytes}-byte limit. "
+                "Send them in a message, or wait: a file no message uses is "
+                f"deleted {expiry} after it was uploaded.",
+            )
 
     async def _staged_upload(
         self, session: AsyncSession, user_id: str, room_id: str, upload_id: str
@@ -2401,7 +3257,7 @@ class ChatService:
         if any(agent_id not in in_room for agent_id in agent_ids):
             raise ChatError(422, "AGENT_NOT_IN_CHAT", "That agent is not in this chat.")
         aliases = await self._room_store.list_aliases(session, room.id)
-        text = strip_emphasis(body)
+        text = mentionable_text(body)
         missing: list[str] = []
         for agent_id in agent_ids:
             agent = await self._agent_store.get(session, agent_id)
@@ -2478,6 +3334,16 @@ def _owner_joins(user_id: str) -> ColumnElement[bool]:
         Room.metadata_.has_key("chat_operation_id"),
         _owns_agent_in_room(user_id),
     )
+
+
+def _duration(span: timedelta) -> str:
+    """A span in the largest whole unit it fills, for a refusal's words."""
+    seconds = int(span.total_seconds())
+    for unit, size in (("day", 86400), ("hour", 3600), ("minute", 60)):
+        if seconds >= size and seconds % size == 0:
+            count = seconds // size
+            return f"{count} {unit}{'' if count == 1 else 's'}"
+    return f"{seconds} seconds"
 
 
 def _staged_result(staged: StagedUpload) -> dict[str, object]:

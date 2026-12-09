@@ -17,23 +17,26 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.accounts.transfer import hand_over_everything
+from switch_core.authz import ORGANIZATION_ADMIN_ROLE
 from switch_core.bridges.agent.protocol.agent_core import AgentCore
 from switch_core.connections.broker import ServiceBroker
 from switch_core.connections.sign_in_flows import SignInFlows
 from switch_core.db.audit import AuditAction, record_audit_event
-from switch_core.db.models import Tenant, TenantMember
+from switch_core.db.models import OrganizationMember, RoomAdmin, Tenant, TenantMember
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.agent_store import AgentStore
 from switch_core.db.stores.api_key_store import ApiKeyStore
+from switch_core.db.stores.user_store import UserStore
 from switch_core.gateway.workspace_access import (
     RevokedAccess,
     finish_revocation,
     revoke_workspace_access,
 )
+from switch_core.invitation_revocation import revoke_invitations_made_by
 
 
 @dataclass(frozen=True)
@@ -82,6 +85,40 @@ async def workspaces_where_they_own_agents(
     return found
 
 
+async def lock_membership_for_removal(
+    session: AsyncSession, user_store: UserStore, tenant_id: str, user_id: str
+) -> tuple[int, TenantMember | None]:
+    """Lock the bound workspace's admin rows, then `user_id`'s membership,
+    until commit. Returns the admin count and the membership, or None.
+
+    The fixed order keeps two removals from deadlocking. The member lock
+    keeps an agent from reaching them after the caller checks
+    (`accounts/transfer.py`)."""
+    admins = await user_store.lock_admins(session)
+    membership = await session.get(
+        TenantMember,
+        (tenant_id, user_id),
+        with_for_update=True,
+        populate_existing=True,
+    )
+    return admins, membership
+
+
+async def lock_organization_member(
+    session: AsyncSession, organization_id: str, user_id: str
+) -> OrganizationMember | None:
+    """Lock `user_id`'s organization row until commit, and return it.
+
+    `UserStore.add_organization_members` reads it `FOR SHARE`, so no
+    workspace row is added for them while they are being removed."""
+    return await session.get(
+        OrganizationMember,
+        (organization_id, user_id),
+        with_for_update=True,
+        populate_existing=True,
+    )
+
+
 async def end_organization_admin_access(
     session: AsyncSession,
     revocation: AccessRevocation,
@@ -91,15 +128,17 @@ async def end_organization_admin_access(
     actor_id: str | None,
     details: dict[str, Any],
     keep_agent_keys: bool,
+    organization_heir: str | None,
 ) -> RevokedAccess:
     """In workspace `tenant_id`, bound on `session`, where `user_id` stands
     only as their organization's `org_admin`: remove their keys, service
-    connections and sign-ins under way, recorded in its audit log with
+    connections and sign-ins under way, and revoke the invitations they made
+    there (`invitation_revocation.py`), recorded in its audit log with
     `details`; `keep_agent_keys` as `revoke_workspace_access` has it.
 
     What they own there passes to an heir, as `remove_membership` does it,
-    since they can no longer reach it either. Raises `ServiceError` when a
-    connection is busy."""
+    `organization_heir` included, since they can no longer reach it either.
+    Raises `ServiceError` when a connection is busy."""
     revoked = await revoke_workspace_access(
         session,
         user_id,
@@ -109,6 +148,14 @@ async def end_organization_admin_access(
         keep_agent_keys=keep_agent_keys,
     )
     heir, handed = await _hand_over_to_heir(
+        session,
+        tenant_id=tenant_id,
+        user_id=user_id,
+        actor_id=actor_id,
+        reason="organization_admin_access_ended",
+        organization_heir=organization_heir,
+    )
+    invitations = await revoke_invitations_made_by(
         session,
         tenant_id=tenant_id,
         user_id=user_id,
@@ -126,6 +173,7 @@ async def end_organization_admin_access(
             **details,
             "api_keys_deleted": len(revoked.key_hashes),
             "service_connections_deleted": len(revoked.removed_services),
+            "invitations_revoked": invitations,
             "handed_over_to": heir,
             "handed_over": handed,
         },
@@ -141,15 +189,20 @@ async def remove_membership(
     actor_id: str | None,
     details: dict[str, Any],
     keep_agent_keys: bool,
+    organization_heir: str | None,
 ) -> MembershipRemoval:
     """Remove `membership` from its workspace, bound on `session`, with the
-    member's keys, service connections and sign-ins under way there, recorded
-    in its audit log with `details`; `keep_agent_keys` as
-    `revoke_workspace_access` has it.
+    member's keys, service connections and sign-ins under way there and the
+    invitations they made there (`invitation_revocation.py`), recorded in its
+    audit log with `details`; `keep_agent_keys` as `revoke_workspace_access`
+    has it.
 
-    What they own there passes to an heir (`removal_heir`), so the workspace
-    is not left with rooms, packages and the like owned by someone who can no
-    longer reach them. Agents they own are left as they are: the callers
+    What they own there passes on (`hand_over_everything`): what the
+    workspace may see to an heir (`removal_heir`, or `organization_heir`
+    where it finds nobody), a private room to someone in it, so the
+    workspace is not left with rooms, packages and the like owned by someone
+    who can no longer reach them. A private library item, or a private room
+    nobody else is in, stays theirs. Agents they own are left as they are: the callers
     refuse, or record a conflict, while there are any. Raises `ServiceError`
     when a connection is busy, before anything is removed."""
     revoked = await revoke_workspace_access(
@@ -161,6 +214,14 @@ async def remove_membership(
         keep_agent_keys=keep_agent_keys,
     )
     heir, handed = await _hand_over_to_heir(
+        session,
+        tenant_id=membership.tenant_id,
+        user_id=membership.user_id,
+        actor_id=actor_id,
+        reason="member_removed",
+        organization_heir=organization_heir,
+    )
+    invitations = await revoke_invitations_made_by(
         session,
         tenant_id=membership.tenant_id,
         user_id=membership.user_id,
@@ -179,9 +240,18 @@ async def remove_membership(
             "role": membership.role,
             "api_keys_deleted": len(revoked.key_hashes),
             "service_connections_deleted": len(revoked.removed_services),
+            "invitations_revoked": invitations,
             "handed_over_to": heir,
             "handed_over": handed,
         },
+    )
+    # Room admin goes with the workspace: someone still in a channel through
+    # a claimed account must not keep changing its room.
+    await session.execute(
+        delete(RoomAdmin).where(
+            RoomAdmin.tenant_id == membership.tenant_id,
+            RoomAdmin.user_id == membership.user_id,
+        )
     )
     await session.delete(membership)
     return MembershipRemoval(revoked=revoked, heir=heir, handed=handed)
@@ -194,13 +264,17 @@ async def _hand_over_to_heir(
     user_id: str,
     actor_id: str | None,
     reason: str,
+    organization_heir: str | None,
 ) -> tuple[str | None, dict[str, int]]:
-    """Hand what `user_id` owns in `tenant_id` to their `removal_heir`, for
-    `reason`. Returns the heir, or None when there is none and nothing moved,
-    and how many of each kind passed."""
-    heir = await removal_heir(session, tenant_id, user_id, actor_id, lock=True)
-    if heir is None:
-        return None, {}
+    """Pass on what `user_id` owns in `tenant_id` (`hand_over_everything`):
+    what the workspace may see to their `removal_heir`, or to
+    `organization_heir` where it finds nobody, for `reason`. Returns the
+    heir, or None when there is none, and how many of each kind passed to
+    them. With no heir, a private room still passes to someone in it."""
+    heir = (
+        await removal_heir(session, tenant_id, user_id, actor_id, lock=True)
+        or organization_heir
+    )
     handed = await hand_over_everything(
         session,
         tenant_id=tenant_id,
@@ -220,12 +294,13 @@ async def removal_heir(
     *,
     lock: bool,
 ) -> str | None:
-    """Who takes over what `user_id` owns in `tenant_id` when they lose access
-    to it: the person removing them, when they are a member of the workspace
-    themselves; otherwise, as for a removal the organization's directory made
-    or the server's operator made from outside, the longest-standing other
-    admin, then the lowest id. None when the workspace has no other admin, and
-    what they own stays theirs.
+    """Who takes over what `user_id` owns in `tenant_id` that the workspace
+    may see, when they lose access to it (`hand_over_everything`): the person
+    removing them, when they are a member of the workspace themselves;
+    otherwise, as for a removal the organization's directory made or the
+    server's operator made from outside, the longest-standing other admin,
+    then the lowest id. None when the workspace has no other admin, and what
+    the workspace may see of theirs stays theirs.
 
     With `lock`, as for the removal itself, the heir's membership is locked
     until the caller commits, so a removal of the heir running at the same
@@ -252,6 +327,41 @@ async def removal_heir(
     return heir
 
 
+async def organization_heir(
+    session: AsyncSession, organization_id: str, user_id: str, *, lock: bool
+) -> str | None:
+    """Who takes over what `user_id` owns in a workspace of `organization_id`
+    where `removal_heir` finds nobody, as when they leave the organization
+    or one of its admins removes them: its longest-standing other
+    `org_admin`, then the lowest id. They reach every workspace of it through
+    the organization, holding a membership row there or not, as the Org
+    Admins of a linked organization's workspace hold none. None when it has
+    no other.
+
+    With `lock`, every other `org_admin` row is locked for share until the
+    caller commits, in user order as `OrganizationStore.lock_admins` takes
+    them, so a removal of the heir at the same time waits for this one and
+    then finds what was handed to them. Taken on the session that holds the
+    organization's own locks, never on a workspace's session, which would
+    wait on that one."""
+    query = (
+        select(OrganizationMember.user_id, OrganizationMember.created_at)
+        .where(
+            OrganizationMember.organization_id == organization_id,
+            OrganizationMember.role == ORGANIZATION_ADMIN_ROLE,
+            OrganizationMember.user_id != user_id,
+        )
+        .order_by(OrganizationMember.user_id)
+    )
+    rows = (
+        await session.execute(query.with_for_update(read=True) if lock else query)
+    ).all()
+    if not rows:
+        return None
+    heir: str = min(rows, key=lambda row: (row.created_at, row.user_id)).user_id
+    return heir
+
+
 async def end_access_through_organization(
     session_factory: async_sessionmaker[AsyncSession],
     revocation: AccessRevocation,
@@ -260,6 +370,7 @@ async def end_access_through_organization(
     reached: list[Tenant],
     actor_id: str,
     details: dict[str, Any],
+    organization_heir: str | None,
 ) -> str | None:
     """`end_organization_admin_access` in each of `reached`, one workspace at
     a time, each committed on its own, for a route that has refused already
@@ -276,6 +387,7 @@ async def end_access_through_organization(
                 actor_id=actor_id,
                 details=details,
                 keep_agent_keys=False,
+                organization_heir=organization_heir,
             )
             await session.commit()
             warning = await revocation.finish(session, user_id, revoked)

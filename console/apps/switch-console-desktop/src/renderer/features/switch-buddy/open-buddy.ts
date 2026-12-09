@@ -1,29 +1,49 @@
-import { focusComposerWhenOpened } from '@renderer/features/chats/components/chat-composer';
+import { focusComposerWhenOpened } from '@switch-console/chat-ui/components/chat-composer';
+import { introduceChat } from '@switch-console/chat-ui/components/chat-entrance';
+import type { ChatSummary } from '@switch-console/chat-ui/contracts/chats';
+import {
+  buddyHandoffRequestId,
+  buddyRestartedHandoffRequestId,
+} from '@switch-console/chat-ui/model/buddy-setup-step';
+import {
+  BUDDY_PRESET_CHATS,
+  BUDDY_WELCOME_CHAT_NAME,
+  buddyChannelOpener,
+  buddyPresetChatGreeting,
+  buddyPresetChatRequestId,
+  buddyWelcomeMessage,
+  isBuddyWelcomeChatName,
+} from '@switch-console/chat-ui/model/buddy-welcome-message';
 import { chatsStore, chatTitler } from '@renderer/features/chats/stores/chats';
 import { bridgePlatformLabel } from '@renderer/lib/components/bridge-platform';
 import { failureText } from '@renderer/lib/errors/describe-failure';
 import { toast } from '@renderer/lib/hooks/use-toast';
 import { rpc } from '@renderer/lib/ipc';
 import { appState } from '@renderer/lib/stores/app-state';
-import type { ChatSummary } from '@shared/core/chats/chats';
 import type { RemoteBridge } from '@shared/core/switch-servers/switch-servers';
 import { RpcError } from '@shared/lib/ipc/rpc-error';
+import { rememberBuddyChat } from './buddy-chat';
 import { firstNameOf } from './buddy-identity';
 import { buddyIntroStore } from './buddy-intro-store';
 import { buddyPerson } from './buddy-person';
-import { buddyChannelOpener, buddyWelcomeMessage } from './buddy-welcome-message';
 
 /** What the buddy's first chat is called, as on the board; it keeps it. */
-export const BUDDY_CHAT_NAME = 'Welcome';
+export const BUDDY_CHAT_NAME = BUDDY_WELCOME_CHAT_NAME;
+
+export { buddyHandoffRequestId, buddyRestartedHandoffRequestId };
+
+/** The buddy's chat, and whether this open made it rather than found it. */
+type FoundBuddyChat = { chat: ChatSummary; made: boolean };
 
 /** The buddy chats being found or made, by server and agent: one at a time each. */
-const finding = new Map<string, Promise<ChatSummary>>();
+const finding = new Map<string, Promise<FoundBuddyChat>>();
 
 /**
- * The buddy's chat to open: the one named Welcome, else its newest direct
- * chat; a new Welcome chat only when it has none. Opening the buddy again —
- * replaying onboarding, a second Start — lands in the same chat rather than
- * adding one each time.
+ * The buddy's chat to open: the one named Welcome! (or legacy Welcome), else
+ * its newest direct chat; a new Welcome! chat (along with the four preset
+ * topic chats seeded beneath it) only when it has none. Opening the buddy
+ * again — replaying onboarding, a second Start — lands in the same chat
+ * rather than adding one each time, and never resurrects a deleted preset.
  *
  * Two opens at once share one look, so they cannot each find no chat and
  * each make one: the setup dialog's success and the buddy's page noticing it
@@ -32,7 +52,7 @@ const finding = new Map<string, Promise<ChatSummary>>();
 function buddyChat(
   serverId: string,
   agent: { agentId: string; name: string }
-): Promise<ChatSummary> {
+): Promise<FoundBuddyChat> {
   const key = `${serverId}\u0000${agent.agentId}`;
   const running = finding.get(key);
   if (running) return running;
@@ -41,10 +61,35 @@ function buddyChat(
   return found;
 }
 
+async function seedBuddyPresetChats(
+  serverId: string,
+  agent: { agentId: string; name: string }
+): Promise<void> {
+  // Seed in reverse sidebar order before Welcome! so the newest-first list
+  // places Welcome! at the top followed by the presets in display order.
+  for (const preset of [...BUDDY_PRESET_CHATS].reverse()) {
+    try {
+      const chat = await rpc.chats.create({
+        serverId,
+        agentIds: [agent.agentId],
+        name: preset.name,
+        requestId: buddyPresetChatRequestId(agent.agentId, preset.key),
+        greeting: buddyPresetChatGreeting(preset, { agentName: agent.name }),
+        preset: true,
+      });
+      rememberBuddyChat(serverId, chat.roomId, agent.agentId, Date.now());
+      chatsStore.add(serverId, chat);
+      chatTitler.created(chat, true);
+    } catch {
+      // A preset seeding hiccup should never block opening Welcome!.
+    }
+  }
+}
+
 async function findOrMakeBuddyChat(
   serverId: string,
   agent: { agentId: string; name: string }
-): Promise<ChatSummary> {
+): Promise<FoundBuddyChat> {
   const agentId = agent.agentId;
   const direct = (await rpc.chats.list(serverId)).filter(
     (chat) =>
@@ -53,12 +98,18 @@ async function findOrMakeBuddyChat(
       chat.bridgeType === null &&
       chat.agents.some((member) => member.id === agentId)
   );
-  const existing = direct.find((chat) => chat.name === BUDDY_CHAT_NAME) ?? direct[0];
-  if (existing) return existing;
+  const existing = direct.find((chat) => isBuddyWelcomeChatName(chat.name)) ?? direct[0];
+  if (existing) {
+    rememberBuddyChat(serverId, existing.roomId, agentId, Date.now());
+    return { chat: existing, made: false };
+  }
+  await seedBuddyPresetChats(serverId, agent);
   const chat = await rpc.chats.create({
     serverId,
     agentIds: [agentId],
     name: BUDDY_CHAT_NAME,
+    // Fresh id each time: if the person deleted an earlier Welcome! chat, a
+    // fixed id would collide with it and be refused (403).
     requestId: crypto.randomUUID(),
     // Said by the buddy as it joins the chat, in place of its usual line.
     greeting: buddyWelcomeMessage({
@@ -66,24 +117,38 @@ async function findOrMakeBuddyChat(
       agentName: agent.name,
     }),
   });
+  rememberBuddyChat(serverId, chat.roomId, agentId, Date.now());
   chatsStore.add(serverId, chat);
   // Named here, so its first message does not rename it.
   chatTitler.created(chat, true);
-  return chat;
+  return { chat, made: true };
 }
 
 /**
  * Opens the person's buddy's page, in its chat. When the chat cannot
  * be had the agent's page still opens, and a toast says why.
+ *
+ * `entrance` is how its first message appears: said a paragraph at a time on
+ * arriving from first run, as the dashboard brings buddy's welcome in (held
+ * while the Free Beta notice that may open then is up); sliding in when the
+ * chat is arrived at from elsewhere; at once where it is already on screen
+ * (the buddy's page before it existed draws the same message). Only a chat
+ * made by this open has an entrance: one found already holds messages the
+ * person may have read elsewhere (the dashboard's Welcome! chat), and they
+ * are drawn at once rather than said again.
  */
 export async function openBuddyChat(
   serverId: string,
-  agent: { agentId: string; name: string }
+  agent: { agentId: string; name: string },
+  entrance: 'typed' | 'slide-in' | 'in-place'
 ): Promise<void> {
   let roomId: string | null = null;
   try {
-    roomId = (await buddyChat(serverId, agent)).roomId;
+    const { chat, made } = await buddyChat(serverId, agent);
+    roomId = chat.roomId;
     focusComposerWhenOpened(roomId);
+    if (made && entrance === 'typed') introduceChat(roomId, 'agent-typed');
+    if (made && entrance === 'slide-in') introduceChat(roomId, 'agent');
   } catch (cause) {
     toast({
       title: 'Could not open the chat with switch-buddy',
@@ -100,6 +165,54 @@ export async function openBuddyChat(
 }
 
 /**
+ * Starts a new chat with the buddy, `text` its first message, as if typed
+ * there, and opens it. The chat is named from that message. The message goes
+ * through the chat's own timeline, which holds it until the server takes it:
+ * it shows there as sending, and a send that fails stays in the chat with
+ * Retry, as one typed there would. A buddy that is starting or offline reads
+ * it when it is up.
+ *
+ * Raises when the chat cannot be made, before anything is sent or opened, so
+ * the caller can keep the text rather than lose it.
+ */
+export async function askBuddy(
+  serverId: string,
+  agent: { agentId: string; name: string },
+  text: string
+): Promise<void> {
+  const chat = await rpc.chats.create({
+    serverId,
+    agentIds: [agent.agentId],
+    name: null,
+    requestId: crypto.randomUUID(),
+    greeting: null,
+  });
+  rememberBuddyChat(serverId, chat.roomId, agent.agentId, Date.now());
+  chatsStore.add(serverId, chat);
+  chatTitler.created(chat, false);
+  const roomId = chat.roomId;
+  chatsStore.timelines.get(serverId, roomId).send({
+    body: text,
+    threadRootId: null,
+    mentionAgentIds: [],
+    mentionUserIds: [],
+    mentionSpans: [],
+    files: [],
+    requestId: null,
+  });
+  void chatTitler.sent(serverId, roomId, text);
+  focusComposerWhenOpened(roomId);
+  // Your message slides in as the chat opens, and the buddy's answer when it comes.
+  introduceChat(roomId, 'own-and-agent');
+  appState.navigation.navigate('managedAgent', {
+    serverId,
+    agentId: agent.agentId,
+    name: agent.name,
+    roomId,
+  });
+}
+
+/**
  * Where the first run ends: the buddy's chat once it exists, else its page,
  * which waits for an AI provider. Skipping the buddy there also keeps its
  * pop-up away for the rest of this launch: it was just declined.
@@ -109,34 +222,11 @@ export async function openBuddyAfterOnboarding(
   agent: { agentId: string; name: string } | null
 ): Promise<void> {
   if (agent) {
-    await openBuddyChat(serverId, agent);
+    await openBuddyChat(serverId, agent, 'typed');
     return;
   }
   buddyIntroStore.skipped();
   appState.navigation.navigate('switchBuddy', { serverId });
-}
-
-/**
- * The same for every attempt to continue with the buddy on one
- * connection, so a double click, a second window or a reopened Console all
- * land on the one chat the server made for the first.
- */
-export function buddyHandoffRequestId(agentId: string, bridgeId: string): string {
-  return `buddy-handoff:${agentId}:${bridgeId}`;
-}
-
-/**
- * A hand-off started again, deliberately, after the person linked a different
- * account than the first one was made for: a new room for that account, never
- * the old one. Fixed by the account too, so a double click or a restart still
- * lands on the one room made for it.
- */
-export function buddyRestartedHandoffRequestId(
-  agentId: string,
-  bridgeId: string,
-  externalAccountId: string
-): string {
-  return `${buddyHandoffRequestId(agentId, bridgeId)}:${externalAccountId}`;
 }
 
 /** The handoffs under way, by request id: one at a time each. */

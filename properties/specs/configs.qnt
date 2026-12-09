@@ -314,3 +314,78 @@ module mutant_skips_if_changed_since {
     MAX_CONN = 2, MAX_CLOCK = 4, BUGS = Set("skips-if-changed-since")
   ).* from "./signals"
 }
+
+
+// The bind of a warm-pool box: two people, two operators, one fault. Both
+// people can claim, so one gets the pool box and the other a box made from
+// scratch; two operators let a lapsed lease be claimed by the other while
+// its first holder still works.
+module hosted_bind_check {
+  import hosted_bind(
+    PEOPLE = Set(1, 2), OPERATORS = Set(1, 2), MAX_FAULTS = 1, BUGS = Set()
+  ).* from "./hosted_bind"
+}
+
+// The same bounds for `ClaimSettles`, over every run (`--temporal`).
+module hosted_bind_eventual {
+  import hosted_bind(
+    PEOPLE = Set(1, 2), OPERATORS = Set(1, 2), MAX_FAULTS = 1, BUGS = Set()
+  ).* from "./hosted_bind"
+}
+
+module mutant_claim_without_lock {
+  import hosted_bind(
+    PEOPLE = Set(1, 2), OPERATORS = Set(1, 2), MAX_FAULTS = 1,
+    BUGS = Set("claim-without-lock")
+  ).* from "./hosted_bind"
+}
+
+module mutant_pool_claim_ignores_state {
+  import hosted_bind(
+    PEOPLE = Set(1, 2), OPERATORS = Set(1, 2), MAX_FAULTS = 1,
+    BUGS = Set("pool-claim-ignores-state")
+  ).* from "./hosted_bind"
+}
+
+module mutant_owner_without_asking {
+  import hosted_bind(
+    PEOPLE = Set(1, 2), OPERATORS = Set(1, 2), MAX_FAULTS = 1,
+    BUGS = Set("owner-without-asking")
+  ).* from "./hosted_bind"
+}
+
+module mutant_fail_bind_ignores_owner {
+  import hosted_bind(
+    PEOPLE = Set(1, 2), OPERATORS = Set(1, 2), MAX_FAULTS = 1,
+    BUGS = Set("fail-bind-ignores-owner")
+  ).* from "./hosted_bind"
+}
+
+module mutant_egress_before_owner {
+  import hosted_bind(
+    PEOPLE = Set(1, 2), OPERATORS = Set(1, 2), MAX_FAULTS = 1,
+    BUGS = Set("egress-before-owner")
+  ).* from "./hosted_bind"
+}
+
+module mutant_prepare_skips_owner_written {
+  import hosted_bind(
+    PEOPLE = Set(1, 2), OPERATORS = Set(1, 2), MAX_FAULTS = 1,
+    BUGS = Set("prepare-skips-owner-written")
+  ).* from "./hosted_bind"
+}
+
+module mutant_fail_bind_keeps_pool {
+  import hosted_bind(
+    PEOPLE = Set(1, 2), OPERATORS = Set(1, 2), MAX_FAULTS = 1,
+    BUGS = Set("fail-bind-keeps-pool")
+  ).* from "./hosted_bind"
+}
+
+module mutant_deleted_box_never_named {
+  import hosted_bind(
+    PEOPLE = Set(1, 2), OPERATORS = Set(1, 2), MAX_FAULTS = 1,
+    BUGS = Set("deleted-box-never-named")
+  ).* from "./hosted_bind"
+}
+

@@ -1,0 +1,327 @@
+properties:
+  - id: hosted.box-serves-its-owner
+    title: A box serves one workspace member and no one else
+    statement: >
+      A hosted box's owner entry, enrollment code, controller credential and
+      egress belong to the one person and workspace it was claimed for. A
+      warm-pool box that nobody has claimed can reach nothing and cannot be
+      enrolled on, and no enrollment code is handed out for a box before its
+      owner is recorded.
+    kind: safety
+    formality: semi-formal
+    levels: [model, code, system]
+    owner: platform
+    status: proposed
+    notes: >
+      Security-relevant: a box another person can enroll on or reach runs
+      their agents with someone else's logins. Core takes the tenant from the
+      request (`CloudMachineStore.claim`); the box operator adds the owner to
+      the add-only `box-owners` list, refusing a different existing owner, and
+      gives the box its `agent-egress` policy only once bound
+      (`box_operator.py`); `prepare` refuses a code until the owner is written
+      (`gateway/hosted_controller.py`, `visibility/box_provision.py`). Much of
+      it rests on admission policies kept with the deployment, so the code
+      level checks what Core and the operator decide, and the system level
+      what the cluster lets through. `hosted_claim_machine.py` checks Core's
+      half through its routes: a box serves the workspace it was claimed in,
+      its bind names its owner, and the scaler gets no code for a pool box
+      before the operator said it is writing the owner (or reported the bind
+      done). It was seen to fail with `prepare` skipping `owner_written`, and
+      with a bind naming another person. The operator's half is in
+      `hosted_cluster_machine.py`: a live machine's box carries that
+      machine's id, and a box-keyed one names the machine's owner in
+      `box-owners`. The model (`specs/hosted_bind.qnt`) checks the bind with
+      lapsed leases, a stale operator and Core's timeout: the owner entry
+      names the bind's person, egress only follows it, and a code only
+      follows `owner_writing`.
+      The system level, in the hosted lane (see `hosted.one-live-box`):
+      `history/hosted.py` checks that a live box's namespace carries its
+      machine's id and names its owner in `box-owners`, that a box nobody
+      claimed holds no code, proxy login, way out or owner, that no box
+      holds a code or login without its owner recorded, that each
+      workspace's controller on a machine is the owner's in that workspace,
+      and that every box Core asked for a person names its owner.
+  - id: hosted.deleted-account-leaves-no-box
+    title: A deleted account keeps no box and no credential
+    statement: >
+      Once an account's deletion has begun, no claim for it succeeds, every
+      box it had reaches deleted, and every controller credential those boxes
+      held is revoked.
+    kind: safety
+    formality: semi-formal
+    levels: [code, system]
+    owner: platform
+    status: proposed
+    notes: >
+      `users.hosted_deleting_at` is set under the claims lock
+      (`accounts/deletion.py`), and every claim refuses an owner being deleted
+      (`refuse_if_deleting`). The teardown revokes a box's controllers after
+      the commit that wants it deleted, and only on the ask that first wanted
+      it so, catching and logging a failure; the box scaler's report that the
+      box is at 0 revokes them again before the box counts deleted
+      (`observe`, then `box_deleted`), and a revoke that fails there fails the
+      report, which the scaler repeats. So a credential lost to a crash stays
+      live at most until the box is at 0, and never past its disk's removal.
+      `hosted_deletion_machine.py` deletes a person with boxes in two
+      workspaces while they click (alone, and racing the deletion's start),
+      the operator makes and binds boxes, boxes enrol, the scaler and the
+      removal step work, and the deleting process fails to revoke or dies
+      after its commit; it found the teardown finishing with a controller
+      never revoked, fixed by the revoke in `observe`. It fails on the
+      planted bugs: that revoke removed (also pinned by a fixed scenario for
+      each way the first revoke is lost), claims not refusing an owner being
+      deleted, and the deletion's mark set outside the claims lock.
+      The system level, in the hosted lane: the `faults` scenario deletes an
+      account through `DELETE /gateway/auth/me` while a second session of
+      it keeps asking for a box. The driver fails if an ask is granted;
+      `history/hosted.py` checks that no box was asked for and no machine
+      made for the account after its deletion began, that once it finished
+      none of its machines is live, mapped or left in the cluster, and that
+      each controller it still owns is revoked.
+  - id: hosted.one-live-box
+    title: One live box per person and workspace
+    statement: >
+      A person has at most one live box in a workspace, a warm-pool box is
+      claimed at most once, and a box's name is never given to another box
+      once it has been retired.
+    kind: safety
+    formality: semi-formal
+    levels: [model, code, system]
+    owner: platform
+    status: proposed
+    notes: >
+      Held by the partial unique indexes on `cloud_machines`
+      (`uq_cloud_machine_owner_box`, `uq_cloud_machine_owner_vm`), by the pool
+      claim's `FOR UPDATE SKIP LOCKED` and conditional update under the claims
+      lock (`hosted_pool_store.pick_waiting`, `mark_claimed`), and by the
+      operator's add-only `box-removals` list. The window to cover: Core may
+      fail a bind (its timeout, 90 seconds) while the operator, still inside
+      its 120-second lease, writes the box's map entry, so the box is mapped
+      for a machine already wanted deleted and must go down the removal path,
+      never be handed to anyone else. `hosted_claim_machine.py` checks Core's
+      side, with claims one at a time and two at once, an operator that dies
+      holding actions, bind timeouts and limit changes: one live box per
+      person and workspace, a machine never changing hands, and a pool box
+      moving only forward, claimed only from waiting. It was seen to fail
+      with the claims lock taken out of `ensure_machine` (a person's second
+      box, refused only by the unique index). `mark_claimed` ignoring the
+      box's state was not seen: under the claims lock `pick_waiting` returns
+      only a waiting box, so that check is a second guard. The cluster's
+      half: `hosted_cluster_machine.py` runs the real box operator, reaper and remover against Core's routes and an API server in memory (`deploy/hosted/controller/tests/fake_cluster.py`), with any service cutting into another's step just before one of its Core or cluster calls; a namespace is the live box of at most one
+      machine, and no service asks for what the pool lists' add-only and the
+      box map's re-map policies refuse. The bind timing out mid-bind, its
+      window, is driven there, and the box goes down the removal path. The
+      operator skipping its re-check before the box-map entry was not seen
+      to break anything, as designed: such a box is mapped for a machine
+      already wanted deleted and is removed.
+      The system level: the hosted lane (`deploy/hosted/system-lane`) runs
+      Core, the box operator, scaler, reaper, remover, egress-lists and squid
+      from their real images on kind, each on the RBAC the cluster contract
+      records. Its `people` scenario has two people each make two workspaces
+      and ask for a box in each twice at once; both answers must name one
+      machine. `history/hosted.py` then reads Core's machines and pool boxes
+      and the cluster's lists: one live box per person and workspace, no
+      namespace mapped to two machines (a retired one included), and no pool
+      box namespace shared. `test_history_hosted.py` plants each violation.
+  - id: hosted.reaper-spares-owned
+    title: Clean-up never deletes a box someone owns
+    statement: >
+      The reaper deletes only warm-pool boxes that no one owns or has mapped,
+      and the remover only boxes whose removal Core has claimed and not
+      cancelled; neither deletes the namespace of a box a person owns.
+    kind: safety
+    formality: semi-formal
+    levels: [model, code, system]
+    owner: platform
+    status: proposed
+    notes: >
+      `reaper.reapable` reads the pool, box and owner lists and the
+      namespace's annotation; the remover checks the annotation and Core's
+      claim (`remover.py`). Both read and then delete, but a bind can't land
+      in between on a box the reaper was given: Core retires a pool box only
+      before the bind's `owner_writing` step, which a closed bind refuses, and
+      the operator asks again before the box-map entry.
+      `hosted_cluster_machine.py` runs the real box operator, reaper and remover against Core's routes and an API server in memory (`deploy/hosted/controller/tests/fake_cluster.py`), with any service cutting into another's step just before one of its Core or cluster calls. Its admission policies record and never refuse, so a
+      service leaning on the backstop is seen. It checks that a live
+      machine's box is never deleted, that a box with an owner is deleted
+      only once listed in `box-removals`, that a pool box Core retires has no
+      owner, and that what Core counts gone (a pool box, a removal) is gone
+      from the cluster. No violation was found. It fails on the planted bugs:
+      the reaper telling Core gone as soon as it deletes, the operator
+      confirming a removal before the namespace and its volumes are gone, and
+      a bind writing the owner after Core refused `owner_writing` (also pinned
+      by a fixed scenario). The model (`specs/hosted_bind.qnt`,
+      `OwnedNeverReaped`) shows Core's rule alone is enough: a pool box is
+      retired as reapable only before `owner_writing`, so the reaper's own
+      check of `box-owners` is a second guard.
+      The system level, in the hosted lane (see `hosted.one-live-box`): the
+      `faults` scenario kills the box operator twice while two people race
+      for the warm pool's box, and deletes an account, so the remover and
+      the reaper both work. `history/hosted.py` checks that every namespace
+      `box-owners` names (it is add-only, so it names every box that ever had
+      an owner) is still there or listed in `box-removals`, that a live
+      machine's box is not being deleted, that a pool box Core retired has no
+      owner, and that one Core counts gone is gone.
+  - id: hosted.capacity-bounded
+    title: Boxes stay within capacity under concurrent claims
+    statement: >
+      Live boxes and warm-pool boxes together never exceed the deployment's
+      capacity, and no person or workspace holds more boxes than its limit,
+      however claims, pool fills and limit changes interleave.
+    kind: safety
+    formality: semi-formal
+    levels: [code]
+    owner: platform
+    status: checked
+    notes: >
+      Counted under the claims advisory lock (`capacity_used`) by everything
+      that adds a box, a claim (`CloudMachineStore.claim`) and a pool refill
+      (`refill_pool`); no database constraint holds it, so a path that adds a
+      box without the lock would break it silently. `hosted_claim_machine.py`
+      checks that a step adding a box leaves none of the three limits
+      exceeded. It found the refill asking for pool boxes past the launch
+      capacity (bounded only by the ceiling), kept as the fixed scenario
+      `test_a_refill_stops_at_the_launch_capacity`, which fails with that
+      check taken out; the machine also fails with the claims lock taken out
+      of `ensure_machine`.
+  - id: hosted.state-fenced
+    title: A stale observation never moves a machine forward
+    statement: >
+      A scaler observation for an older revision of a machine never moves the
+      machine to ready, stopped or deleted; at most it records the box as
+      failed, and not in the states where a stale failure is ignored.
+    kind: safety
+    formality: semi-formal
+    levels: [code]
+    owner: platform
+    status: checked
+    notes: >
+      Core bumps a machine's revision on every change it wants
+      (`bump_revision`) and judges an observation against it
+      (`gateway/hosted_controller.py`). An older observation that reports an
+      error still counts, by design, outside `STALE_ERROR_IGNORED_STATES` and
+      for a box that was made; the scaler also suppresses repeated reports, so
+      correctness rests on the fence alone. `hosted_fence_machine.py` queues
+      the scaler's reports with the revision each read and delivers them late,
+      out of order, repeatedly and from ahead of Core, between the owner's
+      clicks, and judges each delivery against the machine just before it.
+      It fails with the fence checking only reports from ahead, with stale
+      errors counted in any state, and (through its fixed scenario) with a
+      stale `box_missing` counted as an error.
+  - id: hosted.rollout-spares-running
+    title: An image update never moves a running box
+    statement: >
+      A box's image changes only while the box is scaled to zero, and Core
+      stops a box for an update without cutting into a turn, unless the
+      update's deadline and cut-in grace have passed.
+    kind: safety
+    formality: semi-formal
+    levels: [code, system]
+    owner: platform
+    status: proposed
+    notes: >
+      `hosted_update_machine.py` drives Core's half: messages starting turns
+      the controller reports only later, the update sweep's stops, and the
+      deadlines and critical grace. It found a critical stop cutting a turn
+      begun after the last report (`controller_machine_idle` now wants every
+      report newer than the last message). `hosted_rollout_machine.py` drives
+      the cluster's half: the real box scaler and two box operators (one
+      replica is a convention, not an election) on the fake cluster, with a
+      wake or the other operator's pass cut in between an operator's read and
+      its image patch. The patch's `resourceVersion` precondition is what
+      holds: the pass's re-read before it only spares the 409. The model
+      (`specs/hosted_bind.qnt`) checks the bind's window exhaustively in its
+      bounds: one live box per person, the pool box claimed once. In the
+      system lane, `drive.py rollout` makes a critical update past its
+      deadline while one box holds a turn, and `history/hosted.py` reads the
+      API server's audit log of every box StatefulSet write: an image may
+      change only in a write that finds the box at zero replicas and leaves
+      it there. Core's update stops are held against the turns the run
+      recorded, allowed during one only for a critical update past its
+      deadline's 15-minute cut-in.
+  - id: hosted.claim-settles
+    title: A wanted box becomes ready or fails
+    statement: >
+      A machine wanted running reaches ready or error within the sweep's
+      timeouts, and a bind either completes or fails and its warm-pool box
+      retires; nothing is left waiting forever.
+    kind: liveness
+    formality: semi-formal
+    levels: [model, system]
+    owner: platform
+    status: proposed
+    notes: >
+      The lifecycle sweep (`gateway/hosted_sweep.py`) is owned work on one
+      Core process at a time, so it rests on `replica.ownership-eventual`.
+      Bind timeouts and leases are in `visibility/box_provision.py`; the
+      operator's steps are create-or-match, and a restart loses its claim
+      token, so Core offers the action again once the lease lapses. The
+      model (`specs/hosted_bind.qnt`, `ClaimSettles`) checks the bind's part
+      under fairness, through crashes and lapsed leases; the sweep's own
+      pickup is `replica.ownership-eventual`'s.
+      The system level, in the hosted lane: the `faults` scenario kills the
+      box operator mid-claim, and the driver fails unless every machine
+      settles at ready or error and nothing is left provisioning, no bind
+      open and no pool box retiring, within its timeout. `history/hosted.py`
+      checks the end state against a settle limit: a machine wanted running
+      not at ready or error, an undecided bind, or a pool box still asked for
+      or retiring, older than the limit, is waiting forever.
+  - id: hosted.migration-all-or-back
+    title: A move to a box finishes or puts everything back
+    statement: >
+      A person's move from a v1 machine to a box ends either done, with their
+      agents' ids kept, or rolled back, with the v1 disk restored and the box
+      named for removal; at most one move per person runs at a time, and no
+      claim is granted while one is under way.
+    kind: safety
+    formality: semi-formal
+    levels: [code, system]
+    owner: platform
+    status: proposed
+    notes: >
+      `visibility/hosted_migration.py`: freeze, snapshot, flip, hold, copy,
+      release, with a row lock and an advisory lock per person and two
+      retries, each with a new box generation; agent ids are kept through
+      `moving_from_controller_id`. The flip, the release and the rollback
+      revoke controllers and set or lift that hold in each workspace's own
+      commit before the step's own, so a run that dies leaves them done
+      under a step not yet recorded. `hosted_migration_machine.py` drives
+      runs, good and failed copies, rollbacks, retries and the clean-up, one
+      run at a time or two at once, an operator that dies at a revoke or
+      just before a step commits, the machine converging and enrolling, the
+      removal step and the person clicking in either workspace, and checks
+      the step's edges, the hold, that a claim mid-move changes nothing, and
+      what a move done, released or rolled back leaves. It found a rollback
+      after a flip that died leaving the agent held on the revoked v1
+      controller, fixed by the rollback lifting the hold
+      (`lift_move_hold`; pinned by a fixed scenario). It fails on the
+      planted bugs: that lift removed (the fixed scenario only), claims not
+      refusing a person mid-move, a rollback past the flip naming no box for
+      removal, the release keeping the hold, and the freeze not stopping
+      the machine. At system level, `deploy/hosted/migration-e2e` moves a
+      person with Core's real CLI and the copy on kind, done, trapped or
+      rolled back from a chosen step, asks for the person's box mid-move
+      (frozen, held; it must be refused), and on the way out runs
+      `history/hosted_migration.py` on Core's database: the audited steps
+      follow the move's edges and end at the record's step, each step
+      leaves what it should, the seeded agents keep their ids and sit on
+      their workspace's controller, and the person has one machine.
+  - id: hosted.wake-respects-stop-and-deletion
+    title: Automatic wakes never override an owner, admin, pause, or deletion stop
+    statement: >
+      Automatic wake triggers (`message`, `agent_placed`, `returned`,
+      `provider_setup`) wake an idle-sleeping box and never wake a box that is
+      owner-stopped, admin-stopped, paused, suspended, migrating, retained, or
+      deleted; and lower-precedence stops never overwrite higher-precedence
+      stops.
+    kind: safety
+    formality: semi-formal
+    levels: [code]
+    owner: platform
+    status: checked
+    notes: >
+      `db/stores/hosted_machine_store.py` (`CloudMachineStore.start`,
+      `CloudMachineStore.stop`, `idle_sleeping`) and
+      `gateway/cloud_controllers.py` (`wake_controller_machine`). Checked by
+      `test_hosted_wake.py` over generated stop-reason sequences and across
+      all automatic wake triggers against Postgres.

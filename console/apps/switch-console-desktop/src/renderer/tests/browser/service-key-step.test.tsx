@@ -28,33 +28,51 @@ vi.mock('@renderer/lib/modal/modal-provider', () => ({
 
 vi.mock('@renderer/lib/open-external', () => ({ openExternalUrl }));
 
+import { Dialog, DialogContent } from '@switch-console/chat-ui/primitives/dialog';
 import { serverServiceCalls } from '@renderer/features/switch-servers/service-calls';
 import { ServiceKeyStep } from '@renderer/features/switch-servers/service-key-step';
-import { Dialog, DialogContent } from '@renderer/lib/ui/dialog';
 
 const API_KEY = 'synthetic-datadog-api-key';
 const APP_KEY = 'synthetic-datadog-application-key';
 
-/** A service connected with a key, as the catalog describes Datadog's. */
-function keyed(status: ConnectionCatalogEntry['status']): ConnectionCatalogEntry {
+/** A service connected with a key, as the catalog describes Datadog's keys. */
+function keyed(
+  status: ConnectionCatalogEntry['status'],
+  overrides: Partial<ConnectionCatalogEntry>
+): ConnectionCatalogEntry {
   return {
     slug: 'datadog',
     name: 'Datadog',
     category: 'Observability',
     description: 'Datadog access',
+    publisher: null,
+    links: null,
     enabled: true,
-    auth_type: 'api_key',
+    auth_type: 'oauth',
     connectable: true,
     status,
     unavailable_reason: null,
     unavailable_code: null,
+    sign_in_unavailable_reason: null,
+    server_setup_needed: false,
+    read_only_reason: null,
     pass_through: true,
+    grant_levels: false,
+    levels_from_vendor: false,
     token_lifetime: 3600,
     agent_access_note: null,
     loopback_ports: null,
+    sign_in_choices: null,
+    paste: [],
+    method: null,
+    access_note: null,
+    reconnect_code: null,
+    reconnect_reason: null,
     external_identity: status === 'connected' ? 'Datadog key · datadoghq.eu' : null,
+    choices: null,
     consent: null,
     workspace_enabled: null,
+    organization_locked: false,
     key: {
       fields: [
         {
@@ -81,6 +99,7 @@ function keyed(status: ConnectionCatalogEntry['status']): ConnectionCatalogEntry
       ],
       help_url: 'https://docs.datadoghq.com/account_management/api-app-keys/',
     },
+    ...overrides,
   };
 }
 
@@ -102,12 +121,13 @@ afterEach(async () => {
 async function render(
   status: ConnectionCatalogEntry['status'] = 'not_connected',
   replacing = false,
-  onBack: () => void = () => {}
+  onBack: () => void = () => {},
+  overrides: Partial<ConnectionCatalogEntry> = {}
 ): Promise<HTMLElement> {
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
-  const connection = keyed(status);
+  const connection = keyed(status, overrides);
   await act(async () =>
     root!.render(
       <Dialog open>
@@ -169,6 +189,15 @@ async function fillKey(step: HTMLElement) {
   await type(input(step, 'Application key'), APP_KEY);
   await pick(step, 'Datadog site', 'datadoghq.eu');
 }
+
+it('says keys handed to agents never expire and stay hidden from the agent', async () => {
+  const step = await render('not_connected', false, () => {}, { auth_type: 'api_key' });
+
+  expect(step.textContent).toContain(
+    'Datadog credentials do not expire. Switch passes them to the device running each granted agent, hidden from the agent. You can revoke them in Datadog.'
+  );
+  expect(step.textContent).not.toContain('revoke it there too');
+});
 
 it('is a form built from the catalog entry, not the sign-in', async () => {
   const step = await render();
