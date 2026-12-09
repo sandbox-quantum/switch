@@ -196,6 +196,7 @@ KNOWN_RUNTIMES = (
     "droid",
     "cline",
     "junie",
+    "hermes",
 )
 
 # The runtime behind an agent, from `known_agent_type` in its metadata.
@@ -339,6 +340,7 @@ PROVIDER = one_of(
     "droid",
     "cline",
     "junie",
+    "hermes",
     "other",
 )
 

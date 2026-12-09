@@ -26,6 +26,7 @@ const PROVIDER_NAMES: Readonly<Record<string, string>> = {
   'deepseek-harness': 'DeepSeek Harness',
   droid: 'Factory Droid',
   goose: 'Goose',
+  hermes: 'Hermes Agent',
   junie: 'Junie',
   kiro: 'Kiro',
   'mistral-vibe': 'Mistral Vibe',

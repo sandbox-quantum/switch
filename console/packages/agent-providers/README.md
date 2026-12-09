@@ -43,6 +43,7 @@ Every provider here but `opencode`, `claude`, `codex`, `antigravity` and
 | `droid` | `droid exec --output-format acp` (Factory Droid), ACP over stdio, on the generic ACP adapter | Native sessions, resume, MCP registration, and approvals; the runtime modes map to Droid's autonomy levels. |
 | `cline` | `cline --acp`, ACP over stdio, on the generic ACP adapter | Native sessions, resume, model selection and approvals. Its ACP mode ignores the MCP servers sent in `session/new`, so they go in a per-session settings file named by `CLINE_MCP_SETTINGS_PATH` (`mcpServersAtLaunch`). |
 | `junie` | `junie --acp=true`, ACP over stdio, on the generic ACP adapter | Native sessions, resume through `session/load`, model selection through a `model` config option, MCP registration and approvals; its brave mode is set from the runtime mode. |
+| `hermes` | `hermes acp` (Nous Research's Hermes Agent), ACP over stdio, on the generic ACP adapter | Native sessions kept by Hermes' gateway daemon, resume through `session/load`, model selection through a `model` config option, MCP registration, and edit approvals through its modes. Its ACP toolset leaves out its question tool. |
 | any new ACP CLI | ACP over stdio, on the generic ACP adapter | Write hooks, not an adapter: see [Add an agent provider](../../docs/add-an-agent-provider.md). |
 
 ## Rules for an adapter
@@ -107,11 +108,12 @@ reported as not run.
 | cline (ACP) | 3.0.76 | 9/10 on Amazon Bedrock (2026-12-09; 8/10 on the first of two full runs) | Cline's ACP mode starts a session only with a Cline account, ClinePass, a ChatGPT subscription or a non-empty `CLINE_API_KEY`, and with `CLINE_PROVIDER=bedrock` it sends that key to Bedrock as a bearer token unless the saved Bedrock settings say `"aws": {"authentication": "iam"}`. Run with that saved setting, `CLINE_PROVIDER=bedrock`, a placeholder `CLINE_API_KEY`, short-lived AWS credentials and `AWS_REGION`, and `CLINE_TEST_MODEL=eu.anthropic.claude-sonnet-5`. A host now passes `CLINE_PROVIDER` and `CLINE_MODEL` on to Cline; without them an agent on a controller started on Cline's own provider and refused the Bedrock model (`Unavailable model`). `approval-declined` timed out in two of four runs: Sonnet 5 sometimes answers "declined" without trying the command, so no approval is raised. A real Bedrock API key as `CLINE_API_KEY` (the bearer route) hung with no answer on 3.0.76, though the same key worked against Bedrock directly. `user-input` is skipped as above. |
 | junie (ACP) | 26.11.3 (3959.5) | 8/10 (2026-11-07) | Run with `JUNIE_ANTHROPIC_API_KEY` and `JUNIE_LLM_PROVIDER=anthropic` (Claude Sonnet 5). `user-input` is skipped: Junie asks through ACP elicitation, which the generic adapter does not implement. `approval-declined` is skipped: told it may not be allowed to run the command, Junie in Safe mode answers "declined" without attempting it, so no approval is raised; declining is covered by the unit tests. A JetBrains account without a Junie licence (Junie's log: `NoLicense detected after login`) offers no model and refuses every prompt with `model_not_available`, and a Junie API key from such an account reports `api_key` with the full catalogue but every model call fails with `NO_LICENSE`; the sign-in check reports the former as unusable. |
 | droid (ACP) | not recorded | not recorded | No run is recorded yet. The suite skips `user-input` (over headless ACP Droid cancels its own AskUser tool), `steer-mid-turn` (a prompt sent during a running turn is refused with -32600) and `subagent` (not offered over ACP). It runs on `custom:gemini-flash-lite-latest-0` unless `DROID_MODEL` names another model, with `FACTORY_API_KEY` or a saved `droid` sign-in. The sign-in check recognises signed out by droid 1.5.0's wording. |
+| hermes (ACP) | 1.0.0 | 6/10 (2026-12-09), on a local model, not a vendor's | **Run without any account:** Hermes ran Qwen3 8B through Ollama on the same Mac, as a custom OpenAI-compatible endpoint with a 64k context, and with `tools.tool_search.enabled: off` (with Tool Search on, the 8B model kept calling its `tool_call` bridge wrongly and every tool scenario timed out). Passed: `simple-turn`, `file-write-full-access`, `interrupt`, `steer-mid-turn`, `resume`, `mcp-registered` (`mcp-registered` failed once when Hermes' gateway, busy with the earlier scenarios' turns, answered `session/new` with an internal error, and passed alone). `approval-required` and `approval-declined` are skipped: Hermes asks only before the commands its patterns flag, and runs `echo … > file` unasked in every mode. `user-input` is skipped: Hermes' ACP toolset leaves out `clarify`. `subagent` failed: the model passed `delegate_task` its `context` as an object and Hermes raised on it, so the subagent item, typed correctly, ended failed. Set `HERMES_TEST_MODEL` and `HERMES_TEST_TIMEOUT_MS` for a slow model; the test passes `HERMES_HOME` and the common provider keys through. |
 | antigravity (retired `agy` adapter, kept for history) | 1.2.4 | 7/10 | Headless `agy` has no prompt channel at all: a tool that needs permission is auto-denied, so `approval-required` and `approval-declined` are skipped and the mode emits a `runtime.warning` at session start. `ask_question` is skipped by the CLI, so `user-input` is skipped. No steering — a mid-turn message queues as its own turn. No in-process cancel: an interrupt kills the process and the next turn respawns on `--conversation`. File tools run in the CLI's own scratch workspace unless `--add-dir <cwd>` is passed. Attachments are passed as file paths in the prompt text: the stream-json input accepts `text` blocks only and rejects `image`. Outside `full-access` a staged attachment is unreadable until its directory is passed as another `--add-dir`, which only takes effect at launch, so such a turn respawns first. A file the `download_attachment` Switch tool fetches lands under `~/.switch/sessions/<runtime pid>/media`, a directory named after a process the adapter never sees and created mid-turn, so outside `full-access` the session is given `~/.switch/sessions` at spawn and those downloads are readable without a respawn. |
 
 ## ACP providers
 
-Cursor, Antigravity, DeepSeek Harness, GitHub Copilot, Kiro, Mistral Vibe, Goose, Qwen Code, Factory Droid, Cline and Junie run on one adapter, `src/acp/acp-adapter.ts`, which
+Cursor, Antigravity, DeepSeek Harness, GitHub Copilot, Kiro, Mistral Vibe, Goose, Qwen Code, Factory Droid, Cline, Junie and Hermes run on one adapter, `src/acp/acp-adapter.ts`, which
 covers the protocol and chooses behaviour from what the agent advertises in
 `initialize` and `session/new`:
 
@@ -126,7 +128,7 @@ covers the protocol and chooses behaviour from what the agent advertises in
 
 Everything else that differs between CLIs is in its hooks file
 (`src/cursor/cursor-adapter.ts`, `src/antigravity/antigravity-adapter.ts`,
-`src/deepseek-harness/deepseek-harness-acp.ts`, `src/copilot/copilot-acp.ts`, `src/kiro/kiro-acp.ts`, `src/mistral-vibe/mistral-vibe-acp.ts`, `src/goose/goose-adapter.ts`, `src/qwen/qwen-acp.ts`, `src/droid/droid-adapter.ts`, `src/cline/cline-adapter.ts`, `src/junie/junie-adapter.ts`):
+`src/deepseek-harness/deepseek-harness-acp.ts`, `src/copilot/copilot-acp.ts`, `src/kiro/kiro-acp.ts`, `src/mistral-vibe/mistral-vibe-acp.ts`, `src/goose/goose-adapter.ts`, `src/qwen/qwen-acp.ts`, `src/droid/droid-adapter.ts`, `src/cline/cline-adapter.ts`, `src/junie/junie-adapter.ts`, `src/hermes/hermes-acp.ts`):
 binary and arguments, the `authenticate` method, the mode for each runtime
 mode, how a tool call names its MCP server, sign-in checks, and vendor
 extensions.
@@ -359,3 +361,29 @@ key (or `JUNIE_LITELLM_URL`), a sign-in check that finds no account reports
 Junie as signed in, naming the variable; the key itself is tried the same way
 when it is given or rechecked. Junie 26.9.7 publishes no `_auth/status_update`
 at all, so its check reports the sign-in as unknown.
+
+**Hermes** runs as `hermes acp`, which is a viewer of Hermes' gateway daemon
+for its `HERMES_HOME`: it starts the daemon when none is running (the daemon
+exits once idle), and the session runs in the daemon, with the MCP servers
+sent in `session/new`. A daemon already running, such as the person's own
+background service, is used as it is. The daemon loses a cancel the viewer has
+not passed on yet, and runs the turn to its end, so stopping a session waits
+up to 10 s for its cancelled turn to end before stopping the process
+(`stopWaitsForCancelMs`). `HERMES_HOME` holds the install's
+dependency environment as well as its config and credentials, so it is passed
+through only as the machine sets it. Its ACP modes are edit-approval policies:
+`default` (ask before every edit) for approval-required and auto mode,
+`accept_edits` for auto-accept-edits and `dont_ask` for full access. No mode
+changes which commands ask: Hermes asks, or has its own reviewer judge, only
+the commands its patterns flag as dangerous (its `approvals.mode`), and runs
+any other command unasked in every mode, so a new agent does not start in
+auto mode. Hermes takes HTTP and SSE MCP servers without declaring them. A
+tool call is titled with the tool's name, then `: ` and a preview of its
+arguments; a tool on a server sent in `session/new` is named
+`mcp__editor_<server>_<tag>__<tool>`, the tag 8 hex digits, and `delegate_task`
+is shown as a subagent. Its ACP toolset leaves out its `clarify` question tool;
+a person who adds it to `platform_toolsets.acp` gets its questions as form
+elicitations, which the adapter answers. Its `initialize` always lists the `hermes-setup`
+terminal method, and lists the configured provider beside it only when that
+provider's credentials resolve, which is what its sign-in check reads; the key
+is not tried, so a wrong one fails the first turn.

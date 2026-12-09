@@ -12,7 +12,8 @@ connection to Switch, so you never talk to the Switch server directly. If the
 Switch tools are missing entirely, say so rather than guessing.
 
 Hosts show the tools under the server's name rather than bare: Claude Code as
-`mcp__switch__<tool>` (as do DeepSeek Harness, Pi and Qwen Code), Codex and
+`mcp__switch__<tool>` (as do DeepSeek Harness, Pi and Qwen Code; Hermes as
+`mcp__editor_switch_<tag>__<tool>`), Codex and
 OpenCode under the `switch` server. Antigravity and Junie show them as
 `mcp_switch_<tool>`; call them directly. Other hosts join the server's name to
 the tool's in their own way; the part after the server's name is the tool's
@@ -1289,8 +1290,8 @@ does not manage agents, so say so rather than looking for another way.
   machines: `name`, `description`, `machine` (its id, or its exact name),
   `provider` (`claude`, `codex`, `opencode`, `antigravity`, `cursor`, and,
   on a server that turns on its experimental providers, `deepseek-harness`,
-  `pi`, `copilot`, `kiro`, `mistral-vibe`, `goose`, `qwen`, `droid`, `cline`
-  and `junie`; a server that does not refuses them, naming the feature flag
+  `pi`, `copilot`, `kiro`, `mistral-vibe`, `goose`, `qwen`, `droid`, `cline`,
+  `junie` and `hermes`; a server that does not refuses them, naming the feature flag
   they need, `additional_agent_providers`), and
   optionally `model`, `advanced_config` (e.g. `{"effort": "high"}`; keys from
   `get_advanced_config`), `instructions`, `directory`, `auto_mode` (the

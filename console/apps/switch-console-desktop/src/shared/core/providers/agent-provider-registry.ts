@@ -108,6 +108,7 @@ export const PROVIDER_FLAGS: Readonly<Partial<Record<AgentProviderId, FeatureFla
   droid: 'additional_agent_providers',
   cline: 'additional_agent_providers',
   junie: 'additional_agent_providers',
+  hermes: 'additional_agent_providers',
 };
 
 /**

@@ -108,6 +108,7 @@ export const WEB_EVENTS = {
       "droid",
       "cline",
       "junie",
+      "hermes",
       "none"
     ],
     path: ["cloud", "local", "none"],
