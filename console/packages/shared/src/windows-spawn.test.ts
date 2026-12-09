@@ -85,6 +85,7 @@ describe('escapeCmdExeArgument', () => {
       '%0%',
       '%20%',
       '%-VAR%',
+      '%.VAR%',
       '% up 10%',
       'https://host/a%20b%20c',
     ])
@@ -321,6 +322,8 @@ describe('resolveExecFileSpawn', () => {
       ['%=C:%'],
       ['%=ExitCode%'],
       ['%1%'],
+      ['%', 'PATH%'],
+      ['foo%', 'bar%'],
       ['%PATH:~0,1', '%'],
       ['%COMSPEC', '~0,1%'],
       ['100%', '200%'],
