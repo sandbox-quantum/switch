@@ -2,7 +2,7 @@
 
 ## Toolchain
 
-- Node: `24.14.0` from `.nvmrc`
+- Node: `24.24.0` from `.nvmrc`
 - Package manager: `pnpm@10.28.2`
 - Workspace layout: pnpm monorepo; the Electron app lives in `apps/switch-console-desktop/`
 

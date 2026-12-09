@@ -253,7 +253,7 @@ pnpm run reset
 
 ## Code Style & Conventions
 
-- Use Node `24.14.0` from `.nvmrc` and `pnpm@10.28.2`.
+- Use Node `24.24.0` from `.nvmrc` and `pnpm@10.28.2`.
 - Use `pnpm` for root project work; do not introduce npm or yarn lockfile churn.
 - Format with `oxfmt`; config is `.oxfmtrc.json`.
 - Keep formatted lines near the configured `printWidth` of 100 characters.
