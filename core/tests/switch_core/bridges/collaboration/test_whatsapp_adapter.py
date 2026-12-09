@@ -23,6 +23,8 @@ from switch_core.bridges.collaboration.adapter import (
     MessagePartlySent,
     PrivateNoticeRefused,
     RequestCard,
+    RichContentFailed,
+    RichContentThrottled,
     TurnActivity,
 )
 from switch_core.bridges.collaboration.agent_marks import agent_marker
@@ -40,15 +42,16 @@ from switch_core.bridges.collaboration.models import (
     InboundMessage,
     InboundMessageDeleted,
     InboundMessageEdited,
+    InboundPostRefused,
     InboundReaction,
     PendingFile,
 )
 from switch_core.bridges.collaboration.platforms import PLATFORMS
 from switch_core.bridges.collaboration.session.renderers import RequestReference
+from switch_core.bridges.collaboration.whatsapp import adapter as whatsapp_adapter
 from switch_core.bridges.collaboration.whatsapp.adapter import (
     MAX_VIDEO_BYTES,
     SIGNATURE_HEADER,
-    WINDOW_CLOSED,
     WhatsAppAdapter,
     WhatsAppConnectionConfig,
     sign,
@@ -57,6 +60,11 @@ from switch_core.bridges.collaboration.whatsapp.client import (
     GRAPH_API_VERSION,
     WhatsAppGraphError,
     graph_error,
+)
+from switch_core.bridges.collaboration.whatsapp.errors import (
+    WINDOW_CLOSED,
+    WhatsAppRefused,
+    WhatsAppStillBusy,
 )
 from switch_core.db.models import ApprovalRequest
 from switch_core.outbound import OutboundPolicy
@@ -275,6 +283,36 @@ async def deliver(adapter: WhatsAppAdapter, payload: dict[str, Any]) -> None:
 
 
 # ── Registration and declarations ─────────────────────────────────────────────
+
+
+def failed_status(wamid: str, code: int, message: str = "refused") -> dict[str, Any]:
+    """A status saying WhatsApp gave up on a message it had accepted."""
+    return envelope(
+        {
+            "statuses": [
+                {
+                    "id": wamid,
+                    "status": "failed",
+                    "timestamp": "1761700000",
+                    "recipient_id": PERSON,
+                    "recipient_user_id": PERSON_ID,
+                    "errors": [{"code": code, "title": message, "message": message}],
+                }
+            ]
+        }
+    )
+
+
+@pytest.fixture
+def waits(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """Every wait the adapter asks for, in order, none of them waited."""
+    waited: list[float] = []
+
+    async def sleep(delay: float) -> None:
+        waited.append(delay)
+
+    monkeypatch.setattr(whatsapp_adapter.asyncio, "sleep", sleep)
+    return waited
 
 
 class TestTheAdapterDeclaresItself:
@@ -685,9 +723,9 @@ class TestWebhooksAreRead:
         assert first.external_event_id == again.external_event_id == "wamid.in1"
         assert first.answers_inline is False
 
-    def test_a_status_is_identified_by_its_message_and_state(
-        self, adapter: WhatsAppAdapter
-    ) -> None:
+    def test_a_status_keeps_no_receipt(self, adapter: WhatsAppAdapter) -> None:
+        """Every message going out is followed by statuses; a receipt row for
+        each would be written for nothing a repeat could change."""
         event = adapter.parse_webhook(
             post(
                 envelope(
@@ -705,7 +743,7 @@ class TestWebhooksAreRead:
             )
         )
         assert event.envelope_type == "status"
-        assert event.external_event_id == "wamid.out1:delivered"
+        assert event.external_event_id is None
 
     def test_a_batch_is_identified_by_every_message_it_carries(
         self, adapter: WhatsAppAdapter
@@ -1177,38 +1215,108 @@ class TestInboundMessages:
         assert heard.messages == [] and heard.commands == []
         assert graph.requests == []
 
-    async def test_a_send_refused_later_for_the_window_is_said_loudly(
+    async def test_a_send_failed_later_is_told_to_the_room(
+        self, adapter: WhatsAppAdapter, heard: Heard
+    ) -> None:
+        refused: list[InboundPostRefused] = []
+
+        async def told(event: InboundPostRefused) -> None:
+            refused.append(event)
+
+        adapter.set_post_refused_handler(told)
+        await deliver(adapter, failed_status("wamid.out2", 131047))
+
+        assert refused == [
+            InboundPostRefused(
+                channel_id=PERSON_ID, message_ref="wamid.out2", reason=WINDOW_CLOSED
+            )
+        ]
+        assert heard.messages == []
+
+    async def test_a_failure_meta_would_retry_at_send_is_final_in_a_status(
+        self, adapter: WhatsAppAdapter, heard: Heard
+    ) -> None:
+        refused: list[InboundPostRefused] = []
+
+        async def told(event: InboundPostRefused) -> None:
+            refused.append(event)
+
+        adapter.set_post_refused_handler(told)
+        await deliver(
+            adapter, failed_status("wamid.out2", 131000, "Something went wrong")
+        )
+
+        (event,) = refused
+        assert event.reason == (
+            "WhatsApp couldn't deliver it (Something went wrong, code 131000)."
+        )
+
+    async def test_a_failed_reaction_is_logged_not_looked_for_in_a_room(
         self,
         adapter: WhatsAppAdapter,
         heard: Heard,
+        graph: FakeGraph,
         caplog: pytest.LogCaptureFixture,
     ) -> None:
+        refused: list[InboundPostRefused] = []
+
+        async def told(event: InboundPostRefused) -> None:
+            refused.append(event)
+
+        adapter.set_post_refused_handler(told)
+        await adapter.mark_activity(
+            PERSON_ID, "wamid.in1", agent_name="helper", mark="working", on=True
+        )
+        (reaction,) = graph.sends()
         with caplog.at_level(logging.ERROR):
-            await deliver(
-                adapter,
-                envelope(
-                    {
-                        "statuses": [
-                            {
-                                "id": "wamid.out2",
-                                "status": "failed",
-                                "timestamp": "1761700000",
-                                "recipient_id": PERSON,
-                                "errors": [
-                                    {
-                                        "code": 131047,
-                                        "title": "Re-engagement message",
-                                        "message": "Re-engagement message",
-                                    }
-                                ],
-                            }
-                        ]
-                    }
-                ),
-            )
-        assert heard.messages == []
-        assert WINDOW_CLOSED in caplog.text
-        assert "wamid.out2" in caplog.text
+            await deliver(adapter, failed_status("wamid.out1", 131047))
+
+        assert reaction["type"] == "reaction"
+        assert refused == []
+        assert "wamid.out1" in caplog.text and "no room message" in caplog.text
+
+    async def test_a_status_naming_no_user_id_is_logged(
+        self, adapter: WhatsAppAdapter, heard: Heard, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        refused: list[InboundPostRefused] = []
+
+        async def told(event: InboundPostRefused) -> None:
+            refused.append(event)
+
+        adapter.set_post_refused_handler(told)
+        payload = failed_status("wamid.out2", 131026)
+        status = payload["entry"][0]["changes"][0]["value"]["statuses"][0]
+        del status["recipient_user_id"]
+        with caplog.at_level(logging.ERROR):
+            await deliver(adapter, payload)
+
+        assert refused == []
+        assert "wamid.out2" in caplog.text and "couldn't deliver it" in caplog.text
+
+    async def test_a_message_in_the_same_body_is_not_held_behind_a_failure(
+        self, adapter: WhatsAppAdapter
+    ) -> None:
+        order: list[str] = []
+
+        async def told(event: InboundPostRefused) -> None:
+            order.append(f"refused {event.message_ref}")
+
+        async def message(message: InboundMessage) -> None:
+            order.append(f"message {message.message_ref}")
+
+        async def ignore(_: Any) -> None:
+            return None
+
+        await adapter.start(message, ignore, ignore, ignore, ignore)
+        adapter.set_post_refused_handler(told)
+        payload = text("wamid.in9", "still there?")
+        value = payload["entry"][0]["changes"][0]["value"]
+        value["statuses"] = failed_status("wamid.out2", 131047)["entry"][0]["changes"][
+            0
+        ]["value"]["statuses"]
+        await deliver(adapter, payload)
+
+        assert order == ["message wamid.in9", "refused wamid.out2"]
 
     async def test_the_business_numbers_own_message_is_ignored(
         self, adapter: WhatsAppAdapter, heard: Heard
@@ -1441,7 +1549,7 @@ class TestOutboundMessages:
         assert caught.value.delivered == 1
         assert "Only 1 of" in json.loads(graph.requests[-1].content)["text"]["body"]
 
-    async def test_outside_the_24_hour_window_the_send_fails_saying_why(
+    async def test_outside_the_24_hour_window_the_send_is_refused_saying_why(
         self, adapter: WhatsAppAdapter, graph: FakeGraph
     ) -> None:
         graph.on(
@@ -1450,23 +1558,29 @@ class TestOutboundMessages:
             lambda r: graph_refusal(400, 131047, "(#131047) Re-engagement message"),
         )
 
-        with pytest.raises(BridgeOperationError) as caught:
+        with pytest.raises(WhatsAppRefused) as caught:
             await adapter.send_message(PERSON, "helper", "late reply")
 
-        assert str(caught.value) == WINDOW_CLOSED
+        assert caught.value.reason == WINDOW_CLOSED
+        assert caught.value.channel_reachable is False
         assert "24 hours" in WINDOW_CLOSED and "template" in WINDOW_CLOSED
+        assert len(graph.sends()) == 1
 
-    async def test_any_other_refusal_is_raised_as_whatsapps(
+    async def test_a_refusal_of_the_message_alone_leaves_the_chat_open(
         self, adapter: WhatsAppAdapter, graph: FakeGraph
     ) -> None:
         graph.on(
             "POST",
             f"{API}/{PHONE_NUMBER_ID}/messages",
-            lambda r: graph_refusal(400, 131026, "Message undeliverable"),
+            lambda r: graph_refusal(400, 131009, "Parameter value is not valid"),
         )
-        with pytest.raises(WhatsAppGraphError) as caught:
+        with pytest.raises(WhatsAppRefused) as caught:
             await adapter.send_message(PERSON, "helper", "hi")
-        assert caught.value.code == 131026
+        assert caught.value.channel_reachable is True
+        assert caught.value.reason == (
+            "WhatsApp refused it: Parameter value is not valid (code 131009): "
+            "Parameter value is not valid."
+        )
 
     async def test_an_edit_or_a_delete_is_refused_loudly(
         self, adapter: WhatsAppAdapter, graph: FakeGraph
@@ -1604,6 +1718,336 @@ class TestOutboundFiles:
         (notice,) = graph.sends()
         assert "clip.mp4" in notice["text"]["body"]
         assert "Media upload error" in notice["text"]["body"]
+
+
+MESSAGES = f"{API}/{PHONE_NUMBER_ID}/messages"
+LONG_REPLY = "\n\n".join([("word " * 500).strip()] * 4)
+
+
+#: In `answers`: Meta accepts the message, as `wamid.ok1`, `wamid.ok2`, ….
+OK = "ok"
+
+
+def answers(*replies: Handler | str) -> Handler:
+    """Answer each request with the next of `replies`, the last for the rest."""
+    calls = 0
+    accepted = 0
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        nonlocal calls, accepted
+        calls += 1
+        reply = replies[min(calls, len(replies)) - 1]
+        if isinstance(reply, str):
+            accepted += 1
+            return httpx.Response(
+                200, json={"messages": [{"id": f"wamid.{reply}{accepted}"}]}
+            )
+        return reply(request)
+
+    return answer
+
+
+def refusing(status: int, code: int, message: str = "refused") -> Handler:
+    return lambda r: graph_refusal(status, code, message)
+
+
+def pending_card() -> RequestCard:
+    row = ApprovalRequest(
+        agent_id="agent",
+        session_id="session",
+        request_id="req-1",
+        turn_id="turn-1",
+        kind="approval",
+        title="Write the file?",
+        detail=None,
+        options=[{"id": "allow", "label": "Allow", "decision": "accept"}],
+        questions=[],
+        state="open",
+        answer=None,
+        answers=None,
+        expires_at=None,
+    )
+    return RequestCard(
+        approval_request(row, None), RequestReference(token="tok", handle="A1")
+    )
+
+
+class TestFailuresAreNeverSilent:
+    """Every way a send can fail ends in a retry, a deferral, or a refusal the
+    bridge tells the room about: none is only a log line."""
+
+    @pytest.mark.parametrize(
+        ("status", "code", "chat_shut"),
+        [
+            (400, 131047, True),
+            (400, 131026, True),
+            (400, 130403, True),
+            (400, 131042, True),
+            (400, 131030, True),
+            (400, 131048, True),
+            (400, 131049, True),
+            (400, 131064, True),
+            (400, 368, True),
+            (400, 131031, True),
+            (400, 130497, True),
+            (400, 131045, True),
+            (401, 190, True),
+            (403, 10, True),
+            (400, 200, True),
+            (400, 131053, False),
+            (400, 131051, False),
+            (400, 100, False),
+            (400, 131009, False),
+            (400, 135000, False),
+        ],
+    )
+    async def test_a_refusal_is_raised_for_the_room_and_never_retried(
+        self,
+        adapter: WhatsAppAdapter,
+        graph: FakeGraph,
+        waits: list[float],
+        status: int,
+        code: int,
+        chat_shut: bool,
+    ) -> None:
+        graph.on("POST", MESSAGES, refusing(status, code))
+
+        with pytest.raises(WhatsAppRefused) as caught:
+            await adapter.send_message(PERSON_ID, "helper", "hi")
+
+        assert caught.value.channel_reachable is not chat_shut
+        assert caught.value.code == code
+        assert caught.value.reason.endswith(".")
+        assert len(graph.sends()) == 1
+        assert waits == []
+
+    async def test_a_rejected_token_says_what_to_do(
+        self, adapter: WhatsAppAdapter, graph: FakeGraph
+    ) -> None:
+        graph.on("POST", MESSAGES, refusing(401, 190, "Session has expired"))
+        with pytest.raises(WhatsAppRefused) as caught:
+            await adapter.send_message(PERSON_ID, "helper", "hi")
+        assert "access token" in caught.value.reason
+        assert "connection's settings in Switch" in caught.value.reason
+
+    @pytest.mark.parametrize(
+        ("answer", "kind"),
+        [
+            (refusing(400, 130429, "Rate limit hit"), "wait"),
+            (refusing(400, 131056, "Pair rate limit hit"), "wait"),
+            (refusing(429, 9999, "Slow down"), "wait"),
+            (refusing(500, 131000, "Something went wrong"), "outage"),
+            (refusing(503, 131016, "Service unavailable"), "outage"),
+            (refusing(400, 133004, "Server temporarily unavailable"), "outage"),
+            (refusing(400, 131057, "Account in maintenance mode"), "outage"),
+            (refusing(400, 2494100, "Account in maintenance mode"), "outage"),
+            (lambda r: httpx.Response(502), "outage"),
+        ],
+    )
+    async def test_a_throttle_or_an_outage_is_waited_out_then_handed_back(
+        self,
+        adapter: WhatsAppAdapter,
+        graph: FakeGraph,
+        waits: list[float],
+        answer: Handler,
+        kind: str,
+    ) -> None:
+        graph.on("POST", MESSAGES, answer)
+
+        with pytest.raises(WhatsAppStillBusy) as caught:
+            await adapter.send_message(PERSON_ID, "helper", "hi")
+
+        assert caught.value.kind == kind
+        assert caught.value.retry_after == 30.0
+        assert waits == [1.0, 2.0, 4.0, 8.0, 15.0]
+        assert sum(waits) <= 30.0
+        assert len(graph.sends()) == 6
+
+    @pytest.mark.parametrize("code", [80007, 4, 17, 341])
+    async def test_an_account_rate_limit_is_handed_back_at_once(
+        self, adapter: WhatsAppAdapter, graph: FakeGraph, waits: list[float], code: int
+    ) -> None:
+        graph.on("POST", MESSAGES, refusing(400, code, "Rate limit hit"))
+
+        with pytest.raises(WhatsAppStillBusy) as caught:
+            await adapter.send_message(PERSON_ID, "helper", "hi")
+
+        assert caught.value.kind == "defer"
+        assert caught.value.retry_after == 60.0
+        assert waits == []
+        assert len(graph.sends()) == 1
+
+    async def test_a_throttle_that_passes_is_sent_in_place(
+        self, adapter: WhatsAppAdapter, graph: FakeGraph, waits: list[float]
+    ) -> None:
+        throttled = refusing(400, 130429, "Rate limit hit")
+        graph.on("POST", MESSAGES, answers(throttled, throttled, OK))
+
+        ref = await adapter.send_message(PERSON_ID, "helper", "hi")
+
+        assert ref == "wamid.ok1"
+        assert waits == [1.0, 2.0]
+        assert len(graph.sends()) == 3
+
+    async def test_a_request_that_never_reached_meta_is_sent_again(
+        self, adapter: WhatsAppAdapter, graph: FakeGraph, waits: list[float]
+    ) -> None:
+        def unreachable(request: httpx.Request) -> httpx.Response:
+            raise httpx.ConnectError("refused", request=request)
+
+        graph.on("POST", MESSAGES, answers(unreachable, OK))
+
+        assert await adapter.send_message(PERSON_ID, "helper", "hi") == "wamid.ok1"
+        assert waits == [1.0]
+
+    async def test_a_lost_answer_is_never_sent_again(
+        self, adapter: WhatsAppAdapter, graph: FakeGraph, waits: list[float]
+    ) -> None:
+        """The message may be in the chat: sending it again could show it
+        twice, so the error goes up as it is."""
+
+        def no_answer(request: httpx.Request) -> httpx.Response:
+            raise httpx.ReadTimeout("no answer", request=request)
+
+        graph.on("POST", MESSAGES, no_answer)
+
+        with pytest.raises(httpx.ReadTimeout):
+            await adapter.send_message(PERSON_ID, "helper", "hi")
+        assert len(graph.sends()) == 1
+        assert waits == []
+
+    async def test_a_later_part_is_waited_for_and_never_handed_back(
+        self, adapter: WhatsAppAdapter, graph: FakeGraph, waits: list[float]
+    ) -> None:
+        throttled = refusing(400, 130429, "Rate limit hit")
+        graph.on("POST", MESSAGES, answers(OK, *[throttled] * 6, OK))
+
+        with pytest.raises(MessagePartlySent) as caught:
+            await adapter.send_message(PERSON_ID, "helper", LONG_REPLY)
+
+        assert caught.value.first_ref == "wamid.ok1"
+        assert caught.value.delivered == 1
+        assert waits == [1.0, 2.0, 4.0, 8.0, 15.0]
+        note = graph.sends()[-1]["text"]["body"]
+        assert note.startswith(f"⚠️ Only 1 of {caught.value.total} parts")
+
+    async def test_every_later_part_is_kept_for_the_bridge_once(
+        self, adapter: WhatsAppAdapter, graph: FakeGraph
+    ) -> None:
+        ref = await adapter.send_message(PERSON_ID, "helper", LONG_REPLY)
+
+        total = len(graph.sends())
+        assert ref == "wamid.out1"
+        assert adapter.take_further_refs(ref) == [
+            f"wamid.out{n}" for n in range(2, total + 1)
+        ]
+        assert adapter.take_further_refs(ref) == []
+
+    async def test_a_file_outside_the_window_is_refused_like_a_reply(
+        self, adapter: WhatsAppAdapter, graph: FakeGraph
+    ) -> None:
+        graph.on(
+            "POST",
+            f"{API}/{PHONE_NUMBER_ID}/media",
+            lambda r: httpx.Response(200, json={"id": "up-1"}),
+        )
+        graph.on("POST", MESSAGES, refusing(400, 131047))
+
+        with pytest.raises(WhatsAppRefused) as caught:
+            await adapter.send_attachment(
+                PERSON_ID, "helper", "notes.txt", "text/plain", b"hi", "here"
+            )
+
+        assert caught.value.reason == WINDOW_CLOSED
+        assert len(graph.sends()) == 1
+
+    async def test_a_throttled_upload_is_handed_back_with_nothing_sent(
+        self, adapter: WhatsAppAdapter, graph: FakeGraph, waits: list[float]
+    ) -> None:
+        graph.on(
+            "POST",
+            f"{API}/{PHONE_NUMBER_ID}/media",
+            refusing(400, 130429, "Rate limit hit"),
+        )
+
+        with pytest.raises(WhatsAppStillBusy):
+            await adapter.send_attachment(
+                PERSON_ID, "helper", "notes.txt", "text/plain", b"hi", "here"
+            )
+
+        assert graph.sends() == []
+        assert len(waits) == 5
+
+    async def test_a_file_failing_after_its_own_caption_is_partly_sent(
+        self, adapter: WhatsAppAdapter, graph: FakeGraph
+    ) -> None:
+        graph.on(
+            "POST",
+            f"{API}/{PHONE_NUMBER_ID}/media",
+            lambda r: httpx.Response(200, json={"id": "up-1"}),
+        )
+        graph.on("POST", MESSAGES, answers(OK, refusing(400, 131047)))
+
+        with pytest.raises(MessagePartlySent) as caught:
+            await adapter.send_attachment(
+                PERSON_ID, "helper", "memo.mp3", "audio/mpeg", b"ID3", "listen"
+            )
+
+        assert (caught.value.first_ref, caught.value.delivered, caught.value.total) == (
+            "wamid.ok1",
+            1,
+            2,
+        )
+
+    async def test_a_file_after_its_own_caption_is_a_later_part_of_it(
+        self, adapter: WhatsAppAdapter, graph: FakeGraph
+    ) -> None:
+        graph.on(
+            "POST",
+            f"{API}/{PHONE_NUMBER_ID}/media",
+            lambda r: httpx.Response(200, json={"id": "up-1"}),
+        )
+
+        ref = await adapter.send_attachment(
+            PERSON_ID, "helper", "memo.mp3", "audio/mpeg", b"ID3", "listen"
+        )
+
+        assert ref == "wamid.out1"
+        assert adapter.take_further_refs("wamid.out1") == ["wamid.out2"]
+
+    async def test_a_refused_card_fails_and_a_throttled_one_waits(
+        self, adapter: WhatsAppAdapter, graph: FakeGraph, waits: list[float]
+    ) -> None:
+        graph.on("POST", MESSAGES, refusing(400, 131047))
+        with pytest.raises(RichContentFailed) as refused:
+            await adapter.post_rich(PERSON_ID, "helper", pending_card())
+        assert not isinstance(refused.value, RichContentThrottled)
+        assert WhatsAppAdapter.classify_refusal(refused.value) == "bounded"
+
+        graph.on("POST", MESSAGES, refusing(400, 130429, "Rate limit hit"))
+        with pytest.raises(RichContentThrottled) as throttled:
+            await adapter.post_rich(PERSON_ID, "helper", pending_card())
+        assert throttled.value.retry_after == 30.0
+        assert WhatsAppAdapter.classify_refusal(throttled.value) == "transient"
+
+        graph.on(
+            "POST", MESSAGES, refusing(400, 131009, "Parameter value is not valid")
+        )
+        with pytest.raises(RichContentFailed) as malformed:
+            await adapter.post_rich(PERSON_ID, "helper", pending_card())
+        assert WhatsAppAdapter.classify_refusal(malformed.value) == "permanent"
+
+    async def test_a_card_whose_answer_never_came_is_not_failed(
+        self, adapter: WhatsAppAdapter, graph: FakeGraph
+    ) -> None:
+        """Failing it would post the card again, asking the question twice."""
+
+        def no_answer(request: httpx.Request) -> httpx.Response:
+            raise httpx.ReadTimeout("no answer", request=request)
+
+        graph.on("POST", MESSAGES, no_answer)
+        with pytest.raises(httpx.ReadTimeout):
+            await adapter.post_rich(PERSON_ID, "helper", pending_card())
 
 
 class TestWorkingState:
@@ -1808,14 +2252,14 @@ class TestEveryChatIsTheLobby:
             )
 
     async def test_a_throttled_private_notice_is_not_called_refused(
-        self, adapter: WhatsAppAdapter, graph: FakeGraph
+        self, adapter: WhatsAppAdapter, graph: FakeGraph, waits: list[float]
     ) -> None:
         graph.on(
             "POST",
             f"{API}/{PHONE_NUMBER_ID}/messages",
             lambda r: graph_refusal(429, 130429, "Rate limit hit"),
         )
-        with pytest.raises(WhatsAppGraphError):
+        with pytest.raises(WhatsAppStillBusy):
             await adapter.notify_privately(
                 channel_id=PERSON_ID,
                 channel_name=None,
@@ -1864,6 +2308,48 @@ class TestEveryChatIsTheLobby:
         assert refusal is not None and "switch-buddy" in refusal
         with pytest.raises(ChannelNotBindable, match="cannot be linked"):
             await adapter.require_bindable_channel(PERSON_ID)
+
+
+class TestPeopleAreNamedInReplies:
+    """WhatsApp has no mentions, so an agent naming the person shows their
+    name, never the handle Switch made from it."""
+
+    async def test_a_person_who_wrote_is_named_as_their_profile_says(
+        self, adapter: WhatsAppAdapter, heard: Heard, graph: FakeGraph
+    ) -> None:
+        await deliver(adapter, text("wamid.in1", "hi"))
+        (message,) = heard.messages
+
+        await adapter.send_message(
+            PERSON_ID,
+            "helper",
+            adapter.translate_outbound(f"@{message.sender_name} on it"),
+        )
+
+        assert graph.sends()[-1]["text"]["body"] == f"{HELPER}: Ada Lovelace on it"
+
+    async def test_a_person_known_from_before_is_named_without_their_id(
+        self, adapter: WhatsAppAdapter, graph: FakeGraph
+    ) -> None:
+        adapter.prime_mention_targets(
+            {
+                f"AdaLovelace_{PERSON_ID}": PERSON_ID,
+                "grace": "US.2222",
+                "US.3333": "US.3333",
+            }
+        )
+
+        await adapter.send_message(
+            PERSON_ID,
+            "helper",
+            adapter.translate_outbound(
+                f"@AdaLovelace_{PERSON_ID}, @grace and @US.3333"
+            ),
+        )
+
+        assert graph.sends()[-1]["text"]["body"] == (
+            f"{HELPER}: AdaLovelace, @grace and WhatsApp user"
+        )
 
 
 class TestAgentsAreToldApart:

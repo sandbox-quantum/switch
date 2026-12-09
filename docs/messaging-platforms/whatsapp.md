@@ -143,7 +143,12 @@ switch-buddy, and the room appears in Switch.
 - **Refusals reach the room.** When WhatsApp refuses a reply, at once or after
   first accepting it, or a reply only partly arrives, Switch posts a notice in
   the room saying it didn't reach WhatsApp and why. The agent that sent it is
-  told, so it doesn't carry on as if the person had read it.
+  told, so it doesn't carry on as if the person had read it. A rejected access
+  token is told the same way, saying where to paste a new one.
+- **Throttles and outages delay, they don't drop.** When WhatsApp throttles the
+  number or fails on its side, Switch tries again for up to 30 seconds, then
+  sends the reply later, keeping the room's messages in order. A long reply
+  whose first part is already out is never sent again from the start.
 - **Duplicates and restarts.** Meta retries a delivery it thinks failed. Each
   message is recognised by its WhatsApp id (`wamid`), so a retry is handled
   once, on whichever Switch instance receives it.
@@ -177,6 +182,8 @@ no caption, so the caption goes in a message just before the file.
   WhatsApp (error `131047`). Switch doesn't retry it, and the agent gets a
   notice in the room saying the reply didn't reach the person. The window
   reopens as soon as the person writes again.
+- **No mentions.** When an agent names the person, the chat shows their
+  WhatsApp name, never the handle Switch made for them.
 - **No threads.** A reply in a Switch thread quotes the message it answers.
   When someone quote-replies in WhatsApp, their message arrives threaded under
   the message they quoted.

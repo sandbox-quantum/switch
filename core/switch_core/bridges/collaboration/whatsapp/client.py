@@ -24,25 +24,14 @@ from switch_core.bridges.collaboration.inbound_files import read_capped
 GRAPH_API_VERSION = "v26.0"
 GRAPH_API_URL = f"https://graph.facebook.com/{GRAPH_API_VERSION}"
 
-#: The access token was rejected: expired, revoked or never valid.
-TOKEN_INVALID = 190
-#: The person last wrote more than 24 hours ago, so only an approved template
-#: may be sent until they write again.
-REENGAGEMENT_REQUIRED = 131047
-
-#: Codes Meta documents as temporary — throttling and its own outages — which
-#: come back as HTTP 400 like any refusal, so the status alone cannot tell.
-TRANSIENT_CODES = frozenset(
-    {1, 2, 4, 17, 341, 80007, 130429, 131000, 131016, 131048, 131056, 133004}
-)
-
 
 class WhatsAppGraphError(Exception):
     """Meta refused a Graph API call, in its own words.
 
-    `code` is Meta's error code, which is what Meta says to branch on; `message`
-    and `details` are its explanation, carried so an operator reads what the
-    platform said rather than a status line.
+    `code` is Meta's error code, which is what Meta says to branch on
+    (`errors.send_failure`); `message` and `details` are its explanation,
+    carried so an operator reads what the platform said rather than a status
+    line.
     """
 
     def __init__(
@@ -60,17 +49,6 @@ class WhatsAppGraphError(Exception):
         self.error_type = error_type
         self.message = message
         self.details = details
-
-    @property
-    def transient(self) -> bool:
-        """Whether the same call might succeed later: a server error, a
-        throttle, or a bad token someone may yet replace."""
-        return (
-            self.status >= 500
-            or self.status in (401, 429)
-            or self.code == TOKEN_INVALID
-            or self.code in TRANSIENT_CODES
-        )
 
 
 def graph_error(response: httpx.Response) -> WhatsAppGraphError:

@@ -61,6 +61,13 @@ from switch_core.bridges.collaboration.teams.connector import (
 )
 from switch_core.bridges.collaboration.teams.graph import GraphError
 from switch_core.bridges.collaboration.telegram.adapter import TelegramAdapter
+from switch_core.bridges.collaboration.whatsapp.adapter import WhatsAppAdapter
+from switch_core.bridges.collaboration.whatsapp.client import WhatsAppGraphError
+from switch_core.bridges.collaboration.whatsapp.errors import (
+    WhatsAppRefused,
+    WhatsAppStillBusy,
+    send_failure,
+)
 
 _VOCABULARY = {
     "auth",
@@ -99,6 +106,17 @@ def _requests_status(status: int) -> requests.HTTPError:
     response = requests.Response()
     response.status_code = status
     return requests.HTTPError("refused", response=response)
+
+
+def _meta(status: int, code: int) -> WhatsAppGraphError:
+    return WhatsAppGraphError(
+        status=status, code=code, error_type=None, message="refused", details=None
+    )
+
+
+def _whatsapp_refused(status: int, code: int) -> WhatsAppRefused:
+    error = _meta(status, code)
+    return WhatsAppRefused(error, send_failure(error))
 
 
 def _caused_by(cause: BaseException) -> RichContentFailed:
@@ -198,6 +216,29 @@ def _caused_by(cause: BaseException) -> RichContentFailed:
             "other",
         ),
         (TeamsAdapter, _httpx_status(429), "rate_limited"),
+        # WhatsApp: Meta's code, since nearly every refusal is a 400.
+        (WhatsAppAdapter, _meta(401, 190), "auth"),
+        (WhatsAppAdapter, _meta(400, 190), "auth"),
+        (WhatsAppAdapter, _meta(400, 131047), "forbidden"),
+        (WhatsAppAdapter, _meta(400, 130429), "rate_limited"),
+        (WhatsAppAdapter, _meta(400, 80007), "rate_limited"),
+        (WhatsAppAdapter, _meta(400, 131000), "platform_error"),
+        (WhatsAppAdapter, _meta(400, 131009), "other"),
+        (WhatsAppAdapter, _whatsapp_refused(400, 131026), "forbidden"),
+        (WhatsAppAdapter, _whatsapp_refused(401, 190), "auth"),
+        (WhatsAppAdapter, _whatsapp_refused(400, 131053), "other"),
+        (WhatsAppAdapter, _caused_by(_whatsapp_refused(400, 131047)), "forbidden"),
+        (
+            WhatsAppAdapter,
+            WhatsAppStillBusy("busy", kind="wait", retry_after=30.0),
+            "rate_limited",
+        ),
+        (
+            WhatsAppAdapter,
+            WhatsAppStillBusy("down", kind="outage", retry_after=30.0),
+            "platform_error",
+        ),
+        (WhatsAppAdapter, httpx.ConnectError("refused"), "network"),
     ],
 )
 def test_each_platform_s_errors_read_as_their_kind(

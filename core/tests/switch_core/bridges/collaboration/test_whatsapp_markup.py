@@ -42,10 +42,10 @@ class TestOutbound:
     def test_markdown_renders_in_whatsapps_markup(
         self, markdown: str, whatsapp: str
     ) -> None:
-        assert to_whatsapp(markdown) == whatsapp
+        assert to_whatsapp(markdown, {}) == whatsapp
 
     def test_a_link_inside_bold_keeps_its_address_intact(self) -> None:
-        assert to_whatsapp("**see [a_b](https://x.y/a_b_c)**") == (
+        assert to_whatsapp("**see [a_b](https://x.y/a_b_c)**", {}) == (
             "*see a_b (https://x.y/a_b_c)*"
         )
 
@@ -66,11 +66,29 @@ class TestOutbound:
         assert "switchdash://" not in rendered
         assert "https://gw.example" in rendered
 
+    @pytest.mark.parametrize(
+        ("markdown", "whatsapp"),
+        [
+            ("@AdaLovelace_US.1349 can you look?", "Ada Lovelace can you look?"),
+            ("thanks @AdaLovelace_US.1349.", "thanks Ada Lovelace."),
+            ("ask @GraceHopper_US.2222", "ask GraceHopper"),
+            ("ask @US.3333", "ask WhatsApp user"),
+            ("ask @switch-buddy", "ask @switch-buddy"),
+            ("mail ada@example.com", "mail ada@example.com"),
+            ("`@AdaLovelace_US.1349`", "`@AdaLovelace_US.1349`"),
+        ],
+    )
+    def test_a_person_is_named_never_by_the_id_switch_gave_them(
+        self, markdown: str, whatsapp: str
+    ) -> None:
+        people = {"AdaLovelace_US.1349": "Ada Lovelace"}
+        assert to_whatsapp(markdown, people) == whatsapp
+
     def test_nested_placeholders_do_not_expand_exponentially(self) -> None:
         blocks = ["```\n" + f"\x00{i}\x00" * 10 + "\n```" for i in range(1, 16)]
         blocks.append("```\nATTACK\n```")
         payload = "\n".join(blocks)
-        result = to_whatsapp(payload)
+        result = to_whatsapp(payload, {})
         assert len(result) < 10000
         assert "ATTACK" in result
 
@@ -97,6 +115,24 @@ class TestInbound:
     def test_markup_inside_code_is_left_alone(self) -> None:
         assert to_markdown("```*not bold*```") == "`*not bold*`"
 
+    @pytest.mark.parametrize(
+        ("markdown", "whatsapp"),
+        [
+            ("@AdaLovelace_US.1349 can you look?", "Ada Lovelace can you look?"),
+            ("thanks @AdaLovelace_US.1349.", "thanks Ada Lovelace."),
+            ("ask @GraceHopper_US.2222", "ask GraceHopper"),
+            ("ask @US.3333", "ask WhatsApp user"),
+            ("ask @switch-buddy", "ask @switch-buddy"),
+            ("mail ada@example.com", "mail ada@example.com"),
+            ("`@AdaLovelace_US.1349`", "`@AdaLovelace_US.1349`"),
+        ],
+    )
+    def test_a_person_is_named_never_by_the_id_switch_gave_them(
+        self, markdown: str, whatsapp: str
+    ) -> None:
+        people = {"AdaLovelace_US.1349": "Ada Lovelace"}
+        assert to_whatsapp(markdown, people) == whatsapp
+
     def test_nested_placeholders_do_not_expand_exponentially(self) -> None:
         blocks = [
             f"```{chr(10)}" + f"\x00{i}\x00" * 10 + f"{chr(10)}```"
@@ -120,7 +156,7 @@ class TestRoundTrip:
         ],
     )
     def test_markdown_survives_the_trip_through_whatsapp(self, markdown: str) -> None:
-        assert to_markdown(to_whatsapp(markdown)) == markdown
+        assert to_markdown(to_whatsapp(markdown, {})) == markdown
 
 
 class TestChunking:

@@ -17,6 +17,12 @@ time, and makes no room either. A person who links their WhatsApp account
 from the chat and has a switch-buddy gets a direct room owned by them with
 only the buddy in it, and what they write lands there. Nobody's message is
 marked read just for arriving.
+
+And what the buddy's room is told when WhatsApp will not carry a reply: a
+refusal once, however many replies it refuses, until one gets through; a
+message WhatsApp accepted and failed later, once, however often Meta repeats
+the status; and nothing at all for an account rate limit, which only delays
+the reply.
 """
 
 from __future__ import annotations
@@ -42,12 +48,14 @@ from switch_core.bridges.collaboration.webhooks import (
     create_bridge_webhook_router,
     webhook_path,
 )
+from switch_core.bridges.collaboration.whatsapp import adapter as whatsapp_adapter
 from switch_core.bridges.collaboration.whatsapp.adapter import (
     SIGNATURE_HEADER,
     WhatsAppAdapter,
     WhatsAppConnectionConfig,
     sign,
 )
+from switch_core.bridges.collaboration.whatsapp.errors import WINDOW_CLOSED
 from switch_core.db.models import (
     TENANT_ZERO_ID,
     ExternalUser,
@@ -68,17 +76,21 @@ from switch_core.db.stores.messaging_event_store import MessagingEventReceiptSto
 from switch_core.db.stores.room_store import RoomStore
 from switch_core.telemetry.buddies import BUDDY_KEY, BUDDY_TEMPLATE_ID
 from switch_core.tenant_context import no_tenant, tenant_scope
-from tests.integration.conftest import Harness, SessionEnv
+from tests.integration.conftest import Harness, SessionEnv, wire_admin_client
 from tests.switch_core.bridges.collaboration.test_whatsapp_adapter import (
     API,
     CONFIG,
+    OK,
     PERSON,
     PERSON_ID,
     PHONE_NUMBER_ID,
     FakeGraph,
+    answers,
+    failed_status,
     graph,
     inbound,
     phone_number_read,
+    refusing,
     token_described,
 )
 
@@ -132,9 +144,9 @@ class _Connection:
         self.tenant_id = tenant_id
         self.bridge_id = bridge_id
 
-    async def deliver(self, wamid: str, payload: dict[str, Any]) -> None:
+    async def post(self, payload: dict[str, Any]) -> None:
         """Post `payload` as Meta does, signed with the app secret and with
-        nothing bound, and return once the bridge has handled it."""
+        nothing bound."""
         body = json.dumps(payload).encode()
         with no_tenant():
             response = await self.client.post(
@@ -143,6 +155,11 @@ class _Connection:
                 headers={SIGNATURE_HEADER: sign(CONFIG["app_secret"], body)},
             )
         assert response.status_code == 200, response.text
+
+    async def deliver(self, wamid: str, payload: dict[str, Any]) -> None:
+        """Post a message as Meta does, and return once the bridge has
+        handled it."""
+        await self.post(payload)
 
         async def handled() -> bool:
             receipts = await self.scoped(
@@ -340,6 +357,57 @@ async def _link_code(wa: _Connection, person: _Person, user_id: str) -> str:
     return code
 
 
+async def _linked_with_a_buddy(
+    wa: _Connection, session_env: SessionEnv
+) -> tuple[str, Room]:
+    """Ada linked from the chat, her switch-buddy running, and the room her
+    first message made: the buddy's id and the room. Switch's own client runs
+    too, as it does in production, since it is what tells a room a message
+    never reached WhatsApp."""
+    ada_id = await _member(wa.harness, wa.tenant_id, "ada")
+    buddy_id = await _buddy(wa.harness, wa.tenant_id, ada_id, "switch-buddy-ada")
+    await wa.open_chat(ADA, "wamid.welcome")
+    code = await _link_code(wa, ADA, ada_id)
+    await wa.say(ADA, "wamid.link", f"!link-account {code}")
+    await wa.say(ADA, "wamid.hi", "hi buddy")
+    (room,) = await wa.rooms()
+
+    await wire_admin_client(wa.harness, session_env)
+    await wa.harness.client_lifecycle.start_all()
+
+    async def running() -> bool:
+        return (
+            wa.harness.client_lifecycle.get_tenant_agent(buddy_id, wa.tenant_id)
+            is not None
+        )
+
+    await _eventually(running, "the buddy's client to start")
+    buddy = wa.harness.client_lifecycle.get_tenant_agent(buddy_id, wa.tenant_id)
+    assert buddy is not None
+    await buddy.wait_ready()
+    return buddy_id, room
+
+
+async def _reply(wa: _Connection, buddy_id: str, room: Room, text: str) -> None:
+    """The buddy answering in its room, as its session would."""
+    with tenant_scope(wa.tenant_id):
+        await wa.harness.protocol.send_message(buddy_id, room.id, text)
+
+
+async def _notices(wa: _Connection, room: Room) -> list[str]:
+    """What the room was told about replies that never reached WhatsApp."""
+    bodies = await wa.scoped(select(Message.body).where(Message.room_id == room.id))
+    return [b for b in bodies if b is not None and "reach WhatsApp" in b]
+
+
+def _bodies_sent(wa: _Connection, text: str) -> list[dict[str, Any]]:
+    return [
+        sent
+        for sent in wa.sends_to(ADA)
+        if text in sent.get("text", {}).get("body", "")
+    ]
+
+
 @pytest_asyncio.fixture(loop_scope="session")
 async def whatsapp(
     harness: Harness,
@@ -494,11 +562,75 @@ async def test_a_linked_person_with_a_buddy_gets_a_room_with_only_the_buddy(
         return "hi buddy" in bodies
 
     await _eventually(in_the_room, "her message to land in the buddy's room")
-    # Nothing answers her message in the chat: the stranger's notice quotes
-    # the message it answers, and she is no stranger now.
-    assert [
-        sent
+    # She is no stranger now: nothing answering her message tells her to link.
+    assert not any(
+        "isn't linked" in sent["text"]["body"]
         for sent in wa.sends_to(ADA)
         if sent.get("context") == {"message_id": "wamid.hi"}
-    ] == []
+    )
     assert wa.graph.receipts() == []
+
+
+async def test_what_whatsapp_will_not_carry_is_told_in_the_room_once(
+    whatsapp: _Connection, session_env: SessionEnv, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    wa = whatsapp
+    buddy_id, room = await _linked_with_a_buddy(wa, session_env)
+    messages = f"{API}/{PHONE_NUMBER_ID}/messages"
+
+    def told(count: int) -> Callable[[], Awaitable[bool]]:
+        async def check() -> bool:
+            return len(await _notices(wa, room)) == count
+
+        return check
+
+    def sent(text: str) -> Callable[[], Awaitable[bool]]:
+        async def check() -> bool:
+            return bool(_bodies_sent(wa, text))
+
+        return check
+
+    # The window has closed: the room is told, and nothing stands in for the
+    # reply in a chat that takes nothing.
+    wa.graph.on("POST", messages, refusing(400, 131047))
+    await _reply(wa, buddy_id, room, "first reply")
+    await _eventually(told(1), "the room to be told the reply was refused")
+    (refused,) = await _notices(wa, room)
+    assert "switch-buddy-ada's message didn't reach WhatsApp" in refused
+    assert WINDOW_CLOSED in refused
+
+    # A second refusal tells the room nothing more. The room's messages go
+    # out in order, so once the third reply is sent the second has settled.
+    await _reply(wa, buddy_id, room, "second reply")
+    await _eventually(sent("second reply"), "the second reply to be tried")
+    wa.graph.on("POST", messages, answers(OK))
+    await _reply(wa, buddy_id, room, "third reply")
+    await _eventually(sent("third reply"), "the third reply to be sent")
+    assert len(await _notices(wa, room)) == 1
+
+    # A reply WhatsApp took and failed later is told once, however often
+    # Meta repeats the status.
+    await wa.post(failed_status("wamid.ok1", 131026))
+    await _eventually(told(2), "the room to be told it failed after all")
+    await wa.post(failed_status("wamid.ok1", 131026))
+    later = (await _notices(wa, room))[-1]
+    assert "didn't reach WhatsApp after all" in later
+    assert "couldn't deliver it to this person" in later
+
+    # An account rate limit only delays a reply: it is sent again after the
+    # wait, and the room is told nothing.
+    monkeypatch.setattr(
+        whatsapp_adapter,
+        "_SEND_AGAIN_AFTER",
+        {**whatsapp_adapter._SEND_AGAIN_AFTER, "defer": 0.2},
+    )
+    wa.graph.on(
+        "POST", messages, answers(refusing(400, 80007, "Rate limit hit"), "late")
+    )
+    await _reply(wa, buddy_id, room, "fourth reply")
+
+    async def delivered_late() -> bool:
+        return len(_bodies_sent(wa, "fourth reply")) == 2
+
+    await _eventually(delivered_late, "the fourth reply to be sent after the wait")
+    assert len(await _notices(wa, room)) == 2
