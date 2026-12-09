@@ -5,9 +5,9 @@
  * palette are built on.
  */
 import { observable, onBecomeObserved, onBecomeUnobserved, runInAction } from 'mobx';
-import { act, StrictMode, useLayoutEffect, useState } from 'react';
+import { act, Component, type ReactNode, StrictMode, useLayoutEffect, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useObserved } from '@renderer/lib/hooks/use-observed';
 
 let container: HTMLDivElement;
@@ -176,5 +176,40 @@ describe('useObserved', () => {
       runInAction(() => (store.view = 'rooms'));
     });
     expect(container.textContent).toBe('rooms');
+  });
+
+  it('throws what the read throws, so an error boundary catches it', () => {
+    const store = observable({ ok: true });
+    class Boundary extends Component<{ children: ReactNode }, { error: string | null }> {
+      state = { error: null as string | null };
+      static getDerivedStateFromError(error: Error) {
+        return { error: error.message };
+      }
+      render() {
+        return this.state.error ?? this.props.children;
+      }
+    }
+    function View() {
+      const ok = useObserved(() => {
+        if (!store.ok) throw new Error('broken');
+        return store.ok;
+      });
+      return <span>{String(ok)}</span>;
+    }
+
+    act(() =>
+      root.render(
+        <Boundary>
+          <View />
+        </Boundary>
+      )
+    );
+    expect(container.textContent).toBe('true');
+    const quiet = vi.spyOn(console, 'error').mockImplementation(() => {});
+    act(() => {
+      runInAction(() => (store.ok = false));
+    });
+    quiet.mockRestore();
+    expect(container.textContent).toBe('broken');
   });
 });

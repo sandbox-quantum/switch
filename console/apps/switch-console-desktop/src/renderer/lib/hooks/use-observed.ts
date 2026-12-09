@@ -43,9 +43,19 @@ export function useObserved<T>(read: () => T): T {
   }
 
   let value!: T;
+  let threw = false;
+  let error: unknown;
+  // A reaction logs what its tracked function throws and carries on, so take
+  // the error out and throw it here, where an error boundary can catch it.
   watch.reaction.track(() => {
-    value = read();
+    try {
+      value = read();
+    } catch (caught) {
+      threw = true;
+      error = caught;
+    }
   });
+  if (threw) throw error;
 
   useLayoutEffect(() => {
     const watch = ref.current!;
