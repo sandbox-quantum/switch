@@ -218,7 +218,7 @@ export function ConnectorProfile({
               ))}{' '}
               instead, each for reading or for reading and writing.
               {hasConnection &&
-                ` Your ${connection.name} connection keeps working until you disconnect it.`}
+                ` Your ${connection.name} sign-in keeps working until you disconnect it.`}
             </p>
           </AlertDescription>
         </Alert>

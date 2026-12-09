@@ -632,7 +632,7 @@ export default function ConnectorPage() {
                 </span>
               ))}{" "}
               instead, each for reading or for reading and writing.
-              {connected && ` Your ${connection.name} connection keeps working until you disconnect it.`}
+              {connected && ` Your ${connection.name} sign-in keeps working until you disconnect it.`}
             </p>
           </AlertDescription>
         </Alert>

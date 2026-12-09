@@ -936,7 +936,7 @@ it('points a connection others replace at them, offering only to disconnect it',
   const notice = page.querySelector<HTMLElement>('[data-testid="replaced-by-notice"]')!;
   expect(notice.textContent).toContain('Atlassian is now separate connectors');
   expect(notice.textContent).toContain(
-    'Your Atlassian connection keeps working until you disconnect it.'
+    'Your Atlassian sign-in keeps working until you disconnect it.'
   );
   expect(button(/^(Connect Atlassian|Reconnect)/, page)).toBeUndefined();
   expect(button(/^Disconnect$/, page)).toBeDefined();

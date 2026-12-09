@@ -1196,7 +1196,7 @@ describe("a connector's page", () => {
     const notice = await screen.findByTestId("replaced-by-notice");
     expect(within(notice).getByRole("link", { name: "Drive" }).getAttribute("href")).toBe("/connectors/drive");
     expect(within(notice).getByRole("link", { name: "Docs" }).getAttribute("href")).toBe("/connectors/docs");
-    expect(notice.textContent).toContain("Your Workspace connection keeps working until you disconnect it.");
+    expect(notice.textContent).toContain("Your Workspace sign-in keeps working until you disconnect it.");
     expect(screen.queryByRole("button", { name: /^(Connect Workspace|Reconnect)/ })).toBeNull();
     expect(screen.getByRole("button", { name: "Disconnect" })).toBeTruthy();
   });
