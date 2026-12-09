@@ -75,7 +75,7 @@ const LINE_BREAK = /[\r\n]/;
  * substitutes isn't expanded again, so a lone `%` (`50%`, `%20`,
  * `--format=%s`, `%1`) is fine.
  */
-const PERCENT_EXPANSION = /%[A-Za-z_=][^%]*%/;
+const PERCENT_EXPANSION = /%[^%]*%/;
 
 /** Thrown for a value that cannot be put on a cmd.exe command line safely. */
 export class CmdExeLineBreakError extends Error {
@@ -97,11 +97,15 @@ export class CmdExePercentExpansionError extends Error {
   }
 }
 
-/** A program path for a cmd.exe command line: each metacharacter caret-escaped. */
+/**
+ * A program path for a cmd.exe command line: quoted so spaces cannot split the
+ * executable token, then each metacharacter caret-escaped.
+ */
 export function escapeCmdExeCommand(command: string): string {
   if (LINE_BREAK.test(command)) throw new CmdExeLineBreakError('program path');
   if (PERCENT_EXPANSION.test(command)) throw new CmdExePercentExpansionError('program path');
-  return command.replace(CMD_EXE_META, '^$1');
+  const quoted = `"${command.replace(/(\\*)"/g, '$1$1""').replace(/(\\*)$/, '$1$1')}"`;
+  return quoted.replace(CMD_EXE_META, '^$1');
 }
 
 /**
@@ -227,7 +231,7 @@ export function resolveExecFileSpawn({
   const commandLine = [escapeCmdExeCommand(resolved), ...args.map(escapeCmdExeArgument)].join(' ');
   // cmd.exe reads one line, so a `%` in one argument and a `%` in a later one
   // still delimit a variable reference.
-  if (PERCENT_EXPANSION.test(args.join(' '))) {
+  if (PERCENT_EXPANSION.test([resolved, ...args].join(' '))) {
     throw new CmdExePercentExpansionError('arguments');
   }
   return {

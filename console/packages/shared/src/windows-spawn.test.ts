@@ -31,12 +31,12 @@ describe('getWindowsEnvValue', () => {
 });
 
 describe('escapeCmdExeCommand', () => {
-  it('caret-escapes a space and other metacharacters in a program path', () => {
+  it('quotes and caret-escapes a space and other metacharacters in a program path', () => {
     expect(escapeCmdExeCommand('C:\\Program Files (x86)\\npm.cmd')).toBe(
-      'C:\\Program^ Files^ ^(x86^)\\npm.cmd'
+      '^"C:\\Program^ Files^ ^(x86^)\\npm.cmd^"'
     );
     expect(escapeCmdExeCommand('C:\\dir\twith=delim\\npm.cmd')).toBe(
-      'C:\\dir^\twith^=delim\\npm.cmd'
+      '^"C:\\dir^\twith^=delim\\npm.cmd^"'
     );
   });
 
@@ -50,6 +50,8 @@ describe('escapeCmdExeCommand', () => {
       'C:\\%USERNAME%\\npm.cmd',
       'C:\\%LOCALAPPDATA:~0,2%\\npm.cmd',
       '%=C:%\\npm.cmd',
+      'C:\\%1%\\npm.cmd',
+      'C:\\%0%\\npm.cmd',
     ])
       expect(() => escapeCmdExeCommand(command)).toThrow(CmdExePercentExpansionError);
   });
@@ -79,6 +81,9 @@ describe('escapeCmdExeArgument', () => {
       '%=C:%',
       '%=C:%\\..\\..\\windows\\system32\\calc.exe',
       '%=ExitCode%',
+      '%1%',
+      '% up 10%',
+      'https://host/a%20b%20c',
     ])
       expect(() => escapeCmdExeArgument(argument)).toThrow(CmdExePercentExpansionError);
   });
@@ -87,10 +92,8 @@ describe('escapeCmdExeArgument', () => {
     for (const argument of [
       '50%',
       'https://host/pkg%20name.tgz',
-      'https://host/a%20b%20c',
       '--format=%s',
       '%1',
-      '%1%',
       '%*',
       '%~dp0',
     ])
@@ -213,7 +216,7 @@ describe('resolveExecFileSpawn', () => {
       '/d',
       '/s',
       '/c',
-      '"C:\\Program^ Files\\nodejs\\npm.CMD ^^^"root^^^" ^^^"-g^^^""',
+      '"^"C:\\Program^ Files\\nodejs\\npm.CMD^" ^^^"root^^^" ^^^"-g^^^""',
     ]);
     expect(spawn.windowsVerbatimArguments).toBe(true);
   });
@@ -232,7 +235,7 @@ describe('resolveExecFileSpawn', () => {
       '/d',
       '/s',
       '/c',
-      '"C:\\Program^ Files\\nodejs\\npm.cmd ^^^"--version^^^""',
+      '"^"C:\\Program^ Files\\nodejs\\npm.cmd^" ^^^"--version^^^""',
     ]);
     expect(spawn.windowsVerbatimArguments).toBe(true);
   });
@@ -263,7 +266,7 @@ describe('resolveExecFileSpawn', () => {
     });
 
     expect(spawn.command).toBe('C:\\Windows\\System32\\cmd.exe');
-    expect(spawn.args).toEqual(['/d', '/s', '/c', '"scripts\\build.cmd"']);
+    expect(spawn.args).toEqual(['/d', '/s', '/c', '"^"scripts\\build.cmd^""']);
     expect(spawn.windowsVerbatimArguments).toBe(true);
   });
 
@@ -293,7 +296,7 @@ describe('resolveExecFileSpawn', () => {
     });
 
     expect(spawn.command).toBe('C:\\Windows\\System32\\cmd.exe');
-    expect(spawn.args[3]).toBe('"D:\\tools\\claude.cmd ^^^"--version^^^""');
+    expect(spawn.args[3]).toBe('"^"D:\\tools\\claude.cmd^" ^^^"--version^^^""');
   });
 
   it('refuses to build a batch command line from an argument with a line break', () => {
@@ -314,8 +317,10 @@ describe('resolveExecFileSpawn', () => {
       ['%FOO:~0,5%'],
       ['%=C:%'],
       ['%=ExitCode%'],
+      ['%1%'],
       ['%PATH:~0,1', '%'],
       ['%COMSPEC', '~0,1%'],
+      ['100%', '200%'],
     ]) {
       expect(() =>
         resolveExecFileSpawn({
