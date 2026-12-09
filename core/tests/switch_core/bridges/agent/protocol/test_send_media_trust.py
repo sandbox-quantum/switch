@@ -51,6 +51,8 @@ class _ContentTrustClient:
             return TrustCheckResult("blocked", "p", "policy", _FINDING)
         if "nothing-to-cut" in content:
             return TrustCheckResult("redacted", "p", "policy", _FINDING, content)
+        if "suspicious" in content:
+            return TrustCheckResult("alerted", "p", "policy", _FINDING)
         if "token-123" in content:
             return TrustCheckResult(
                 "redacted",
@@ -214,9 +216,11 @@ async def test_image_is_sent_without_a_notice(
     assert "trust" not in result
 
 
-async def test_unreadable_document_is_sent_with_a_not_checked_notice(
+async def test_an_unreadable_documents_note_is_said_once_in_its_caption(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
+    """The caption reaches the room's people and every platform, so a notice
+    under the file saying the same again would tell them twice."""
     svc, client, notices = _build(session_factory, _ContentTrustClient())
 
     result = await svc.send_media(
@@ -224,10 +228,29 @@ async def test_unreadable_document_is_sent_with_a_not_checked_notice(
     )
 
     assert client.uploads == ["scan.pdf"]
+    assert notices == []
+    note = client.sends[0]["caption"]
+    assert "did not check scan.pdf" in note
+    assert result["trust"] == {"outcome": "errored", "note": note}
+
+
+async def test_a_flagged_caption_still_gets_its_notice_beside_the_file_notes(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    svc, client, notices = _build(session_factory, _ContentTrustClient())
+
+    result = await svc.send_media(
+        "agent-1",
+        "room-1",
+        [(_BROKEN_PDF, "scan.pdf", "application/pdf")],
+        caption="something suspicious",
+    )
+
     [(kind, event_id, annotation, outcome)] = notices
-    assert (kind, event_id, outcome) == ("alert", "$media-event-1", "errored")
-    assert "did not check scan.pdf" in annotation
-    assert result["trust"] == {"outcome": "errored", "note": annotation}
+    assert (kind, event_id, outcome) == ("alert", "$media-event-1", "alerted")
+    assert "scan.pdf" not in annotation
+    assert "did not check scan.pdf" in client.sends[0]["caption"]
+    assert result["trust"]["outcome"] == "alerted"
 
 
 async def test_a_notice_that_could_not_be_posted_is_reported_as_such(
@@ -240,13 +263,16 @@ async def test_a_notice_that_could_not_be_posted_is_reported_as_such(
     )
 
     result = await svc.send_media(
-        "agent-1", "room-1", [(_BROKEN_PDF, "scan.pdf", "application/pdf")]
+        "agent-1",
+        "room-1",
+        [(_PNG, "cat.png", "image/png")],
+        caption="something suspicious",
     )
 
-    assert client.uploads == ["scan.pdf"]
+    assert client.uploads == ["cat.png"]
     assert len(notices) == 1
     assert result["trust"] == {
-        "outcome": "errored",
+        "outcome": "alerted",
         "notice_error": "no admin client is running to post it",
     }
 
@@ -287,13 +313,13 @@ async def test_a_later_failed_upload_still_posts_the_notice_for_files_sent(
                 (_BROKEN_PDF, "scan.pdf", "application/pdf"),
                 (b"fine", "unsendable.txt", "text/plain"),
             ],
+            caption="something suspicious",
         )
 
     assert client.uploads == ["scan.pdf"]
     assert "did not check scan.pdf" in client.sends[0]["caption"]
-    [(kind, event_id, annotation, _outcome)] = notices
-    assert (kind, event_id) == ("alert", "$media-event-1")
-    assert "did not check scan.pdf" in annotation
+    [(kind, event_id, _annotation, outcome)] = notices
+    assert (kind, event_id, outcome) == ("alert", "$media-event-1", "alerted")
 
 
 async def test_with_trust_off_nothing_is_checked(

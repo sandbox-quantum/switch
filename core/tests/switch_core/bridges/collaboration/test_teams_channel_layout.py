@@ -47,7 +47,7 @@ class _Connector:
         activity: dict[str, Any],
     ) -> tuple[str, str]:
         self.new_posts.append(channel_id)
-        return f"{channel_id};messageid=new", "msg-new"
+        return f"{channel_id};messageid=msg-new", "msg-new"
 
     async def send_to_conversation(
         self, *, service_url: str, conversation_id: str, activity: dict[str, Any]
@@ -111,6 +111,8 @@ async def _seen(adapter: TeamsAdapter, *, root_id: str | None, ref: str) -> None
         message_ref=ref,
         root_id=root_id,
         channel_name="general",
+        pending_files=[],
+        attachment_failures=[],
         addressed=False,
     )
 

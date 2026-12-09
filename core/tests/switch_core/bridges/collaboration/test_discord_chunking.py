@@ -3,7 +3,12 @@ from __future__ import annotations
 import pytest
 
 from switch_core.bridges.agent.commands import COMMANDS
-from switch_core.bridges.collaboration.chunking import _hard_wrap, split_markdown
+from switch_core.bridges.collaboration.chunking import (
+    FencedCode,
+    _hard_wrap,
+    split_fenced_code,
+    split_markdown,
+)
 from switch_core.bridges.collaboration.discord.chunking import (
     MAX_MESSAGE,
     chunk_message,
@@ -418,3 +423,58 @@ def test_a_fence_too_long_to_reopen_is_split_as_plain_text(marker: str) -> None:
         "\n", ""
     ).replace(" ", "")
     assert not any(_render(c)[0] or _render(c)[2] for c in chunks)
+
+
+# ── split_fenced_code: the same fences, read for what is code ────────────────
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "no fences here",
+        "a\n```py\nx\n```\nb",
+        "```\nleft open\n\nto the end",
+        "  ```js\n  indented\n    more\n  ```",
+        "~~~\n```\n~~~\n````\n``\n````",
+        "    ```\nnot a fence",
+    ],
+)
+def test_the_parts_join_back_into_the_text(content: str) -> None:
+    parts = split_fenced_code(content)
+
+    assert "\n".join(p.source if isinstance(p, FencedCode) else p for p in parts) == (
+        content
+    )
+
+
+def test_a_block_carries_its_info_and_its_code() -> None:
+    assert split_fenced_code("say:\n```python title\nprint(1)\n```\ndone") == [
+        "say:",
+        FencedCode(
+            source="```python title\nprint(1)\n```",
+            info="python title",
+            code="print(1)",
+        ),
+        "done",
+    ]
+
+
+def test_an_indented_fence_takes_its_indentation_off_the_code() -> None:
+    [block] = split_fenced_code("  ```\n  a\n    b\nc\n  ```")
+
+    assert isinstance(block, FencedCode)
+    assert block.code == "a\n  b\nc"
+
+
+def test_a_fence_left_open_is_code_to_the_end() -> None:
+    [prose, block] = split_fenced_code("x\n~~~\ncode\n```\nmore")
+
+    assert prose == "x"
+    assert isinstance(block, FencedCode)
+    assert block.code == "code\n```\nmore"
+
+
+def test_a_one_line_span_and_an_indented_run_open_nothing() -> None:
+    assert split_fenced_code("```npm test```\n    ```\nplain") == [
+        "```npm test```\n    ```\nplain"
+    ]

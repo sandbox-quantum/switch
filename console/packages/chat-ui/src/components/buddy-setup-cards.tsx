@@ -4,6 +4,7 @@ import { type ReactNode, useEffect, useRef, useState } from 'react';
 import type { ChatSummary } from '../contracts/chats';
 import {
   BUDDY_PLATFORMS,
+  type BuddyHandoffSpace,
   type BuddyPlatform,
   type BuddyRefusal,
   type BuddyResume,
@@ -11,6 +12,7 @@ import {
   type BuddyTiles,
   buddyHandedOffPlatform,
   buddyHandoffRequestId,
+  buddyHandoffSpace,
   buddyPlatform,
   buddyRestartedHandoffRequestId,
   buddyResumeBridges,
@@ -21,6 +23,7 @@ import {
 } from '../model/buddy-setup-step';
 import { cn } from '../model/cn';
 import { wordList } from '../model/word-list';
+import { Alert, AlertAction, AlertDescription } from '../primitives/alert';
 import { Button } from '../primitives/button';
 import {
   Dialog,
@@ -60,9 +63,15 @@ export type BuddySetupServices<B extends RemoteBridge = RemoteBridge> = {
     error: unknown;
     refresh: () => void;
   };
-  /** The buddy's channel on `bridge` when a hand-off was started there, finished; null when none was. */
+  /**
+   * The buddy's channel (on Teams, chat) on `bridge` when a hand-off was
+   * started there, finished; null when none was.
+   */
   resume: (bridge: B, accountIds: string[]) => Promise<ChatSummary | null>;
-  /** Makes the person's private channel with the buddy on `bridge`. */
+  /**
+   * Makes the person's private channel with the buddy on `bridge`; on Teams,
+   * opens their chat with the Switch app.
+   */
   handOff: (bridge: B, requestId: string) => Promise<ChatSummary>;
   /** The linked-account refusal in a failed hand-off, else null. */
   refusalOf: (cause: unknown) => BuddyRefusal | null;
@@ -100,6 +109,11 @@ export type BuddySetupServices<B extends RemoteBridge = RemoteBridge> = {
   info: ReactNode;
   /** The command to invite the buddy into a chat on `bridge`, ready to copy. */
   inviteCommand: (bridge: B, agentName: string) => ReactNode;
+  /**
+   * Opens where an admin chooses which Microsoft Teams teams Switch is in;
+   * null when the person may not, who is told to ask an admin instead.
+   */
+  manageTeams: ((bridge: B) => void) | null;
   /**
    * The app's step-by-step list for a chat app with no directory (Telegram),
    * from saying hello to the bot to talking to the buddy; null where the app
@@ -176,9 +190,9 @@ export type BuddySetupAction =
 /**
  * The setup cards under the greeting in the buddy's Welcome chat: pick a chat
  * app, connect it, link your account, then continue with the buddy there — in
- * a private channel made for them on Slack or Discord, by their own invite
- * elsewhere. Or stay in this app's chat, which says so in the chat for the
- * buddy to pick up.
+ * a private channel made for them on Slack or Discord, their chat with the
+ * Switch app on Teams, by their own invite elsewhere. Or stay in this app's
+ * chat, which says so in the chat for the buddy to pick up.
  */
 export function BuddySetupCards<B extends RemoteBridge>({
   services,
@@ -249,7 +263,19 @@ export function BuddySetupCards<B extends RemoteBridge>({
     ? null
     : buddyPlatform(picked ?? handedOff ?? null, bridgesQuery.data, services.canConnect);
   const label = platform ? PLATFORM_NAMES[platform] : '';
+  const words = handoffWords(buddyHandoffSpace(platform ?? ''), label);
   const failed = bridgesQuery.isError || ids.error != null;
+  // A hand-off that failed again as it was resumed says why: on Teams, say,
+  // that Switch is in no team the person is in.
+  const resumeFailure = resumeQueries.find(
+    (query, index) =>
+      resumeBridges[index]?.type === platform &&
+      query.isError &&
+      services.refusalOf(query.error) === null
+  );
+  const unknownReason = resumeFailure
+    ? services.failureText(resumeFailure.error, 'Switch did not answer.')
+    : 'Switch did not answer.';
   const step: BuddySetupStep<B> =
     waiting && !failed
       ? { kind: 'resuming' }
@@ -269,6 +295,7 @@ export function BuddySetupCards<B extends RemoteBridge>({
     (bridge) => bridge.type === platform && bridge.status === 'active'
   );
   const told = (action: BuddySetupAction) => services.report?.(action, step.kind, platform);
+  const manageTeams = services.manageTeams;
   const shown = useRef<string | null>(null);
   useEffect(() => {
     const card = `${step.kind}:${platform ?? ''}`;
@@ -286,7 +313,8 @@ export function BuddySetupCards<B extends RemoteBridge>({
 
   // Set up and talking to the buddy there: the cards fold into one line, and
   // open again for connecting another app.
-  // Teams is guided the same way, by an invite the person sends, so it folds too.
+  // A guide step (Teams with no default team, say) is an invite the person
+  // sends, the same way, so it folds too.
   const checklistBridge = step.kind === 'checklist' || step.kind === 'guide' ? step.bridge : null;
   const [connectAnother, setConnectAnother] = useState(false);
   const doneRoomId = step.kind === 'done' ? step.chat.roomId : null;
@@ -379,6 +407,7 @@ export function BuddySetupCards<B extends RemoteBridge>({
             steps={services.steps}
             step={advancing ? { kind: 'resuming' } : step}
             label={label}
+            words={words}
             agentName={agentName}
             services={services}
             connectedBridges={connectedBridges}
@@ -399,6 +428,7 @@ export function BuddySetupCards<B extends RemoteBridge>({
             }}
             onOpenChannelInBrowser={() => told('opened_app')}
             onRetry={retry}
+            unknownReason={unknownReason}
             setGuarded={setWalkGuarded}
             onClose={closeWalk}
           />
@@ -439,7 +469,7 @@ export function BuddySetupCards<B extends RemoteBridge>({
             </span>
           ) : (
             <span className="min-w-0 flex-1 truncate text-foreground-success">
-              {roomQuery.data?.channelName ?? `Private ${label} channel`} ready
+              {roomQuery.data?.channelName ?? words.unnamed} ready
             </span>
           )}
           {doneRoomId && channelUrl ? (
@@ -455,9 +485,7 @@ export function BuddySetupCards<B extends RemoteBridge>({
             />
           ) : doneRoomId && !settled ? (
             <span className="text-foreground-muted">
-              {roomQuery.isPending
-                ? `Looking up the ${label} channel…`
-                : `Couldn’t get a link to the ${label} channel. Find it in ${label}.`}
+              {roomQuery.isPending ? words.lookingUp : words.noLink}
             </span>
           ) : null}
           {(services.canConnect || anotherConnected) && (
@@ -476,8 +504,8 @@ export function BuddySetupCards<B extends RemoteBridge>({
         </StatusRow>
         {doneRoomId && !settled && (
           <div className="self-start rounded-full border bg-background-1 px-3 py-1 text-sm text-foreground-muted">
-            💡 <span className="font-semibold text-foreground">Private channel</span> — only you and{' '}
-            {agentName} can see it. Just reply, no @ needed.
+            💡 <span className="font-semibold text-foreground">{words.tipLead}</span> —{' '}
+            {words.tip(agentName)}
           </div>
         )}
         {doneRoomId && roomQuery.data?.createdAt && services.createdSince(roomQuery.data.createdAt)}
@@ -557,7 +585,7 @@ export function BuddySetupCards<B extends RemoteBridge>({
         <StatusRow className="border-border-destructive text-foreground-destructive">
           <div className="min-w-0 flex-1">
             <div className="font-semibold">Couldn’t check {label || 'your messaging apps'}</div>
-            <div>Switch did not answer.</div>
+            <div>{unknownReason}</div>
           </div>
           <Button size="sm" variant="outline" onClick={retry}>
             Retry
@@ -571,17 +599,25 @@ export function BuddySetupCards<B extends RemoteBridge>({
           title={
             step.refusal.code === 'ACCOUNTS_AMBIGUOUS'
               ? `More than one ${label} account is linked`
-              : `Your linked ${label} account changed`
+              : step.refusal.code === 'CHAT_IN_USE'
+                ? `Your ${label} chat with the Switch app is already a room`
+                : `Your linked ${label} account changed`
           }
           description={
             step.refusal.code === 'ACCOUNTS_AMBIGUOUS'
               ? `Unlink the ${label} account you no longer use, then retry.`
-              : `Your first channel was made for the account linked before. I can start again in a new channel with the account linked now.`
+              : step.refusal.code === 'CHAT_IN_USE'
+                ? 'Continue there as it says, then retry.'
+                : words.restart
           }
           error={step.refusal.message}
           footer={
             <div className="flex flex-wrap items-center gap-3">
-              {step.refusal.code === 'ACCOUNTS_AMBIGUOUS' ? (
+              {step.refusal.code === 'CHAT_IN_USE' ? (
+                <Button variant="outline" onClick={retry}>
+                  Retry
+                </Button>
+              ) : step.refusal.code === 'ACCOUNTS_AMBIGUOUS' ? (
                 <>
                   <Button onClick={services.manageLinkedAccounts}>Manage linked accounts</Button>
                   <Button variant="outline" onClick={retry}>
@@ -590,6 +626,7 @@ export function BuddySetupCards<B extends RemoteBridge>({
                 </>
               ) : (
                 <RestartButton
+                  making={words.making}
                   creating={creating}
                   accountIds={accountIds(step.bridge.id)}
                   onRestart={(accountId) =>
@@ -720,8 +757,8 @@ export function BuddySetupCards<B extends RemoteBridge>({
           </div>
           <PlatformCard
             icon={services.bridgeIcon(step.bridge.type, 20)}
-            title={`Continue in a private ${label} channel`}
-            description="I’ll create a private channel just for us and continue there."
+            title={words.title}
+            description={words.offer}
             error={createError}
             footer={
               <div className="flex flex-col items-start gap-3">
@@ -741,13 +778,13 @@ export function BuddySetupCards<B extends RemoteBridge>({
                   {creating ? (
                     <>
                       <Spinner size="sm" />
-                      Creating channel…
+                      {words.making}
                     </>
                   ) : createError ? (
                     'Try again'
                   ) : (
                     <>
-                      Create channel and continue
+                      {words.make}
                       <ArrowRight />
                     </>
                   )}
@@ -770,7 +807,7 @@ export function BuddySetupCards<B extends RemoteBridge>({
           <PlatformCard
             icon={services.bridgeIcon(step.bridge.type, 20)}
             title={`Continue in ${label}`}
-            description={`Add the Switch app to a ${label} chat or channel and send this there. Then mention ${agentName} with a short note on what you work on.`}
+            description={guideDescription(step.bridge.type, label, agentName)}
             footer={
               <div className="flex flex-col items-start gap-3">
                 <BridgeChoice
@@ -779,6 +816,10 @@ export function BuddySetupCards<B extends RemoteBridge>({
                   chosenId={step.bridge.id}
                   disabled={false}
                   onChoose={setChosenBridgeId}
+                />
+                <TeamPlacementNotice
+                  bridge={step.bridge}
+                  manage={manageTeams === null ? null : () => manageTeams(step.bridge)}
                 />
                 {services.inviteCommand(step.bridge, agentName)}
               </div>
@@ -799,7 +840,7 @@ export function BuddySetupCards<B extends RemoteBridge>({
           <StatusRow>
             <CheckCircle2 className="size-4 shrink-0 text-foreground-success" />
             <span className="min-w-0 flex-1 truncate text-foreground-success">
-              {roomQuery.data?.channelName ?? `Private ${label} channel`} ready
+              {roomQuery.data?.channelName ?? words.unnamed} ready
             </span>
             {channelUrl ? (
               <OpenChannel
@@ -814,15 +855,13 @@ export function BuddySetupCards<B extends RemoteBridge>({
               />
             ) : (
               <span className="text-foreground-muted">
-                {roomQuery.isPending
-                  ? `Looking up the ${label} channel…`
-                  : `Couldn’t get a link to the ${label} channel. Find it in ${label}.`}
+                {roomQuery.isPending ? words.lookingUp : words.noLink}
               </span>
             )}
           </StatusRow>
           <div className="self-start rounded-full border bg-background-1 px-3 py-1 text-sm text-foreground-muted">
-            💡 <span className="font-semibold text-foreground">Private channel</span> — only you and
-            buddy can see it. Just reply, no @ needed.
+            💡 <span className="font-semibold text-foreground">{words.tipLead}</span> —{' '}
+            {words.tip('buddy')}
           </div>
           {roomQuery.data?.createdAt && services.createdSince(roomQuery.data.createdAt)}
         </>
@@ -833,10 +872,12 @@ export function BuddySetupCards<B extends RemoteBridge>({
 
 /** Starts a new hand-off for the one account linked now; with none or several there is no one to start it for. */
 function RestartButton({
+  making,
   creating,
   accountIds,
   onRestart,
 }: {
+  making: string;
   creating: boolean;
   accountIds: string[];
   onRestart: (accountId: string) => void;
@@ -848,7 +889,7 @@ function RestartButton({
       {creating ? (
         <>
           <Spinner size="sm" />
-          Creating channel…
+          {making}
         </>
       ) : (
         <>
@@ -866,6 +907,76 @@ const PLATFORM_NAMES: Record<BuddyPlatform, string> = {
   discord: 'Discord',
   telegram: 'Telegram',
 };
+
+/**
+ * How the cards speak of what the hand-off opens in the app called `label`: a
+ * private channel, or (Teams) the person's chat with the Switch app.
+ */
+type HandoffWords = {
+  title: string;
+  offer: string;
+  /** The same offer, after saying the app is connected and the account linked. */
+  offerLinked: string;
+  making: string;
+  make: string;
+  /** Its name until the app gives one. */
+  unnamed: string;
+  /** The walk-through's title once it is made, when it has no name. */
+  ready: string;
+  lookingUp: string;
+  noLink: string;
+  tipLead: string;
+  tip: (who: string) => string;
+  /** The walk-through's line once it is made. */
+  readyNote: (who: string) => string;
+  restart: string;
+};
+
+/**
+ * What the invite step says to do. On Teams a group chat, and a channel Switch
+ * does not read in full, hands Switch only messages that mention its app, so
+ * the command and the note after it both mention the app.
+ */
+function guideDescription(platform: string, label: string, agentName: string): string {
+  if (platform === 'teams')
+    return `Add the Switch app to a ${label} chat or channel, then send this there with the Switch app @mentioned first (in a group chat, ${label} hands Switch only messages that mention it). Then mention the Switch app and ${agentName} together, with a short note on what you work on.`;
+  return `Add the Switch app to a ${label} chat or channel and send this there. Then mention ${agentName} with a short note on what you work on.`;
+}
+
+function handoffWords(space: BuddyHandoffSpace, label: string): HandoffWords {
+  if (space === 'chat')
+    return {
+      title: `Continue in a ${label} chat`,
+      offer: `I’ll open a chat with you in ${label}, through the Switch app, and continue there.`,
+      offerLinked: `${label} is connected and your account is linked. I’ll open a chat with you there, through the Switch app, and continue there.`,
+      making: 'Opening chat…',
+      make: 'Open chat and continue',
+      unnamed: `${label} chat`,
+      ready: `Your ${label} chat`,
+      lookingUp: `Looking up the ${label} chat…`,
+      noLink: `Couldn’t get a link to the ${label} chat. Find it with the Switch app in your ${label} chats.`,
+      tipLead: 'Chat with the Switch app',
+      tip: (who) => `only you and ${who} are in it. Just reply, no @ needed.`,
+      readyNote: (who) =>
+        `It’s your chat with the Switch app, where only you and ${who} are. Just reply there, no @ needed.`,
+      restart: `Your first chat was opened for the account linked before. I can start again in a chat with the account linked now.`,
+    };
+  return {
+    title: `Continue in a private ${label} channel`,
+    offer: 'I’ll create a private channel just for us and continue there.',
+    offerLinked: `${label} is connected and your account is linked. I’ll create a private channel just for us and continue there.`,
+    making: 'Creating channel…',
+    make: 'Create channel and continue',
+    unnamed: `Private ${label} channel`,
+    ready: `Your private ${label} channel`,
+    lookingUp: `Looking up the ${label} channel…`,
+    noLink: `Couldn’t get a link to the ${label} channel. Find it in ${label}.`,
+    tipLead: 'Private channel',
+    tip: (who) => `only you and ${who} can see it. Just reply, no @ needed.`,
+    readyNote: (who) => `Only you and ${who} can see it. Just reply there, no @ needed.`,
+    restart: `Your first channel was made for the account linked before. I can start again in a new channel with the account linked now.`,
+  };
+}
 
 /**
  * What the tiles leave unsaid when none of them is an app connected and
@@ -1015,6 +1126,36 @@ function OpenChannel({
   );
 }
 
+/**
+ * Why Switch cannot make channels on a Teams connection yet (it is in no
+ * team), with the way to fix it for an admin and who to ask for anyone else.
+ * Nothing while there is nothing to say.
+ */
+function TeamPlacementNotice({
+  bridge,
+  manage,
+}: {
+  bridge: RemoteBridge;
+  manage: (() => void) | null;
+}) {
+  if (!bridge.teamPlacementSupported || bridge.channelCreationBlocker === null) return null;
+  return (
+    <Alert variant="info">
+      <AlertDescription className="text-foreground">
+        <p>{bridge.channelCreationBlocker}</p>
+        {manage === null && <p>Ask a workspace admin to add Switch to a team.</p>}
+      </AlertDescription>
+      {manage !== null && (
+        <AlertAction>
+          <Button size="sm" variant="outline" onClick={manage}>
+            Manage Microsoft Teams…
+          </Button>
+        </AlertAction>
+      )}
+    </Alert>
+  );
+}
+
 function PlatformCard({
   icon,
   title,
@@ -1054,6 +1195,7 @@ function WalkThroughStep<B extends RemoteBridge>({
   steps,
   step,
   label,
+  words,
   agentName,
   services,
   connectedBridges,
@@ -1067,12 +1209,14 @@ function WalkThroughStep<B extends RemoteBridge>({
   onOpenChannel,
   onOpenChannelInBrowser,
   onRetry,
+  unknownReason,
   setGuarded,
   onClose,
 }: {
   steps: Extract<BuddySetupSteps<B>, { kind: 'dialog' }>;
   step: BuddySetupStep<B>;
   label: string;
+  words: HandoffWords;
   agentName: string;
   services: BuddySetupServices<B>;
   connectedBridges: B[];
@@ -1086,9 +1230,11 @@ function WalkThroughStep<B extends RemoteBridge>({
   onOpenChannel: (url: string) => void;
   onOpenChannelInBrowser: () => void;
   onRetry: () => void;
+  unknownReason: string;
   setGuarded: (guarded: boolean) => void;
   onClose: () => void;
 }) {
+  const manageTeams = services.manageTeams;
   switch (step.kind) {
     case 'connect':
       return steps.renderConnect({
@@ -1130,8 +1276,8 @@ function WalkThroughStep<B extends RemoteBridge>({
     case 'create':
       return (
         <WalkThroughFrame
-          title={`Continue in a private ${label} channel`}
-          description={`${label} is connected and your account is linked. I’ll create a private channel just for us and continue there.`}
+          title={words.title}
+          description={words.offerLinked}
           closeLabel="Not now"
           onClose={onClose}
         >
@@ -1147,13 +1293,13 @@ function WalkThroughStep<B extends RemoteBridge>({
             {creating ? (
               <>
                 <Spinner size="sm" />
-                Creating channel…
+                {words.making}
               </>
             ) : createError ? (
               'Try again'
             ) : (
               <>
-                Create channel and continue
+                {words.make}
                 <ArrowRight />
               </>
             )}
@@ -1164,7 +1310,7 @@ function WalkThroughStep<B extends RemoteBridge>({
       return (
         <WalkThroughFrame
           title={`Continue in ${label}`}
-          description={`Add the Switch app to a ${label} chat or channel and send this there. Then mention ${agentName} with a short note on what you work on.`}
+          description={guideDescription(step.bridge.type, label, agentName)}
           closeLabel="Done"
           onClose={onClose}
         >
@@ -1175,14 +1321,26 @@ function WalkThroughStep<B extends RemoteBridge>({
             disabled={false}
             onChoose={onChooseBridge}
           />
+          <TeamPlacementNotice
+            bridge={step.bridge}
+            manage={
+              manageTeams === null
+                ? null
+                : () => {
+                    // One dialog at a time: the app's own opens once this one is gone.
+                    onClose();
+                    manageTeams(step.bridge);
+                  }
+            }
+          />
           {services.inviteCommand(step.bridge, agentName)}
         </WalkThroughFrame>
       );
     case 'done':
       return (
         <WalkThroughFrame
-          title={`${channel.name ?? `Your private ${label} channel`} is ready`}
-          description={`Only you and ${agentName} can see it. Just reply there, no @ needed.`}
+          title={`${channel.name ?? words.ready} is ready`}
+          description={words.readyNote(agentName)}
           closeLabel="Close"
           onClose={onClose}
         >
@@ -1197,9 +1355,7 @@ function WalkThroughStep<B extends RemoteBridge>({
             />
           ) : (
             <p className="text-sm text-foreground-muted">
-              {channel.pending
-                ? `Looking up the ${label} channel…`
-                : `Couldn’t get a link to the ${label} channel. Find it in ${label}.`}
+              {channel.pending ? words.lookingUp : words.noLink}
             </p>
           )}
         </WalkThroughFrame>
@@ -1221,7 +1377,7 @@ function WalkThroughStep<B extends RemoteBridge>({
       return (
         <WalkThroughFrame
           title={`Couldn’t check ${label}`}
-          description="Switch did not answer."
+          description={unknownReason}
           closeLabel="Close"
           onClose={onClose}
         >

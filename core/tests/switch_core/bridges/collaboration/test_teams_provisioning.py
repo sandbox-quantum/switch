@@ -210,6 +210,33 @@ def test_channel_deeplink_is_built_from_ids() -> None:
     assert "tenantId=tenant-9" in link
 
 
+def test_a_group_chats_deeplink_opens_the_chat() -> None:
+    link = _run(_adapter().channel_deeplink("19:grp@thread.v2"))
+
+    assert link == (
+        "https://teams.microsoft.com/l/chat/19%3Agrp%40thread.v2/conversations"
+        "?tenantId=tenant-9"
+    )
+
+
+def test_a_chat_between_people_opens_as_a_chat_too() -> None:
+    link = _run(_adapter().channel_deeplink("19:a_b@unq.gbl.spaces"))
+
+    assert link is not None
+    assert link.startswith(
+        "https://teams.microsoft.com/l/chat/19%3Aa_b%40unq.gbl.spaces/"
+    )
+
+
+def test_the_bots_own_one_to_one_chat_links_to_the_chat_with_the_app() -> None:
+    # Teams' chat links take a `19:` chat id; the bot's 1:1 chat is an `a:` id,
+    # so its link is the one that opens the chat with the bot.
+    link = _run(_adapter().channel_deeplink("a:1personal"))
+
+    assert link is not None
+    assert link.startswith("https://teams.microsoft.com/l/chat/0/0?users=28:")
+
+
 # ── add_users_to_channel ─────────────────────────────────────────────────────
 
 

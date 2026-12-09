@@ -3764,6 +3764,44 @@ class MessageAttachment(TenantScoped, Base):
     )
 
 
+class CardAnswer(TenantScoped, Base):
+    """The press that answered an agent's card (`ui_spec`) from Switch's own
+    chats: which button, and who pressed it. A card takes one answer, so the
+    card's message is the key and of two presses at once only one is written
+    (`ChatService.press_card`). Written in the transaction that posts the
+    press, so a card is answered exactly when its press was posted. A card
+    pressed on a messaging app records its answer on that bridge's mapping of
+    the post instead (`BridgeMessageMap.card_answer`).
+
+    Goes with the card's message; the person's id is cleared when their
+    account is deleted, which leaves the card answered by a former member.
+    """
+
+    __tablename__ = "card_answers"
+    __table_args__ = (
+        Index("ix_card_answers_tenant_id", "tenant_id"),
+        ForeignKeyConstraint(
+            ["tenant_id", "card_message_id"],
+            ["messages.tenant_id", "messages.id"],
+            name="fk_card_answers_message",
+            ondelete="CASCADE",
+        ),
+    )
+
+    card_message_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    answered_by_user_id: Mapped[str | None] = mapped_column(
+        Text,
+        ForeignKey("users.id", name="fk_card_answers_user", ondelete="SET NULL"),
+        nullable=True,
+    )
+    # The pressed Button's id and label, as the card drew it.
+    action: Mapped[str] = mapped_column(Text, nullable=False)
+    label: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[str] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+
 class DeliveryCursor(TenantScoped, Base):
     """How far one client's consumer has handled one room it is a member of.
 

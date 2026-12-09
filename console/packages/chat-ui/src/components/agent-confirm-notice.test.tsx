@@ -26,6 +26,7 @@ function makeApi(sent: { body: string; threadRootId: string | null }[] = []): Ti
       sent.push({ body: request.body, threadRootId: request.threadRootId });
       return [];
     },
+    press: async () => [],
     newId: () => 'req-1',
   };
 }
@@ -51,6 +52,9 @@ function systemNotice(seq: number, body: string, sentAt = new Date().toISOString
     kickoff: null,
     agentChange: null,
     agentChangeSettled: null,
+    ui: null,
+    uiAnswer: null,
+    uiPress: null,
   };
 }
 

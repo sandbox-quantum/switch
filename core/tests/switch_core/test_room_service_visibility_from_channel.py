@@ -50,6 +50,7 @@ class _Adapter(_RecordingAdapter):
     private_channel_needs_owner = False
     adds_creator_to_public_channel = True
     platform_name = "Test"
+    checks_channel_membership = False
 
     async def check_channel_usable(self, channel_id: str) -> None:
         return None
@@ -277,7 +278,9 @@ async def test_a_private_channel_room_cannot_be_updated_to_public(
         existing_type=channel_type,
         bridge_id=bridge,
         external_channel_id=f"chan-{channel_type}",
-        acting_is_admin=True,
+        # Who may bind a private channel is another test's subject
+        # (`test_room_service_channel_checks`).
+        acting_is_operator=True,
     )
     with tenant_scope(room.tenant_id):
         with pytest.raises(ValueError, match="cannot be public"):

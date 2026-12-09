@@ -1913,7 +1913,7 @@ async def test_provision_kickoff_posts_as_platform_on_behalf_of_creator(env):
     assert admin.sent == [
         {
             "room_id": ANY_ROOM,
-            "body": "Template kickoff on behalf of @alice",
+            "body": "Template kickoff on behalf of alice",
             "on_behalf_of": person,
             "thread_root_id": None,
             "reply_in_channel": False,

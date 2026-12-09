@@ -281,6 +281,45 @@ class TestEntries:
         assert root["sender"] == "@bob:s"
 
     @pytest.mark.parametrize(
+        ("args", "body"),
+        [("@helper", "!invite-agent @helper"), ("", "!invite-agent")],
+    )
+    async def test_a_command_reads_as_what_was_typed(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        args: str,
+        body: str,
+    ) -> None:
+        """A command row stores no body; the reader sees the command typed."""
+        async with session_factory() as session:
+            room_id, client_id = await _make_room(session)
+            await _write(
+                session,
+                room_id,
+                client_id,
+                "$cmd",
+                body=None,
+                msgtype=None,
+                event_type="com.switch.command",
+                sender="@bob:s",
+                sender_name="Bob",
+                content={
+                    "command": "invite-agent",
+                    "args": args,
+                    "user_id": "@bob:s",
+                    "user_name": "Bob",
+                },
+            )
+            await session.commit()
+
+        result = await _service(session_factory).read_context("agent-1", room_id)
+
+        root = result["threads"][0]["root"]
+        assert root["kind"] == "message"
+        assert root["body"] == body
+        assert root["sender_name"] == "Bob"
+
+    @pytest.mark.parametrize(
         ("content", "body"),
         [
             ({"membership": "leave"}, "Bob left the room"),

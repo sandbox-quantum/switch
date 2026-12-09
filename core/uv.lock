@@ -2698,7 +2698,7 @@ wheels = [
 
 [[package]]
 name = "switch-core"
-version = "0.33.2"
+version = "0.33.3"
 source = { editable = "." }
 dependencies = [
     { name = "aiohttp" },
@@ -2734,6 +2734,7 @@ dependencies = [
 
 [package.dev-dependencies]
 dev = [
+    { name = "jsonschema" },
     { name = "mypy" },
     { name = "pre-commit" },
     { name = "pytest" },
@@ -2781,6 +2782,7 @@ requires-dist = [
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "jsonschema", specifier = ">=4.23" },
     { name = "mypy", specifier = ">=1.15" },
     { name = "pre-commit", specifier = ">=4.5" },
     { name = "pytest", specifier = ">=8" },

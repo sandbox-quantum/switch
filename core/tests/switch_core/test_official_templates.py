@@ -474,10 +474,7 @@ def test_every_playbook_section_switch_buddy_is_pointed_at_exists():
         "A request made earlier in the chat is not a yes for granting a service"
         in agent_text
     )
-    assert (
-        "On a messaging app, don't assume Switch Console: use a web URL if any."
-        in agent_text
-    )
+    assert "on a messaging app Switch turns them into web links." in agent_text
     # Every `.switch/skills/<name>/SKILL.md` reference resolves to a real skill.
     shipped = {p.parent.name for p in _buddy_skill_files()}
     assert len(shipped) == 7
@@ -580,9 +577,7 @@ def test_switch_buddy_joins_introduces_and_links_the_rooms_it_creates():
     assert "switchdash://open/room/<room-id>" in text
     assert "Come back to this chat any time to tweak it or ask about Switch." in text
     assert "confirm their time zone rather than assuming UTC" in text
-    assert (
-        "On a messaging app, don't assume Switch Console: use a web URL if any." in text
-    )
+    assert "on a messaging app Switch turns them into web links." in text
     assert "this might take a few minutes." in text
     assert "Friendly, like a buddy." in text
     assert "Very concise." in text

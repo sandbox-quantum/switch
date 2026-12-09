@@ -570,20 +570,22 @@ async def test_adding_an_agent_needs_its_permission_in_this_room(
     assert await _agent_ids(chats, allowed_room) == {helper.id, scoped.id}
 
 
-async def test_only_a_manager_adds_or_removes_an_agent(chats: _Harness) -> None:
+async def test_anyone_in_the_chat_adds_an_agent_only_a_manager_removes_one(
+    chats: _Harness,
+) -> None:
     helper = await chats.agent("helper", owner=chats.alice)
     other = await chats.agent("other", owner=chats.bob)
     room_id = await chats.new_chat(chats.alice, helper, "c1")
     assert (await chats.invite(chats.alice, room_id, chats.bob)).status_code == 200
 
     added = await _add_agent(chats, chats.bob.id, room_id, other)
-    assert added.status_code == 403
-    assert _code(added) == "NOT_A_MANAGER"
+    assert added.status_code == 200, added.text
+    assert await _agent_ids(chats, room_id) == {helper.id, other.id}
     removed = await chats.client.delete(
         f"/chats/{room_id}/agents/{helper.id}", headers=chats.as_user(chats.bob)
     )
     assert removed.status_code == 403
-    assert await _agent_ids(chats, room_id) == {helper.id}
+    assert await _agent_ids(chats, room_id) == {helper.id, other.id}
 
 
 async def test_adding_and_removing_an_agent_are_idempotent(chats: _Harness) -> None:

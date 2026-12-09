@@ -79,9 +79,28 @@ class _FakeClient:
         return f"$media-event-{len(self.sends)}"
 
 
-def _build_service(client: _FakeClient, *, max_bytes: int = 100) -> AgentCore:
+def _build_service(
+    client: _FakeClient, *, max_bytes: int = 100, bridge_type: str | None = None
+) -> AgentCore:
+    """`bridge_type` is the platform the room is bridged to; None for an
+    internal-only room."""
+
     async def _require(agent_id: str, room_id: str):
-        return SimpleNamespace(id=room_id, transport_room_id="!room", bridge_id=None)
+        return SimpleNamespace(
+            id=room_id,
+            transport_room_id="!room",
+            bridge_id=None if bridge_type is None else "bridge-1",
+        )
+
+    @asynccontextmanager
+    async def _session_factory():
+        yield SimpleNamespace()
+
+    async def _get_bridge(session: Any, bridge_id: str):
+        assert bridge_id == "bridge-1"
+        return SimpleNamespace(type=bridge_type)
+
+    gaps = {"teams": "Microsoft Teams"}
 
     async def _resolve_thread_root(
         client_: Any, transport_room_id: str, thread_id: str
@@ -98,6 +117,11 @@ def _build_service(client: _FakeClient, *, max_bytes: int = 100) -> AgentCore:
     )
     svc.config = SimpleNamespace(agent_media_max_bytes=max_bytes)  # type: ignore[assignment]
     svc._resolve_thread_root = _resolve_thread_root  # type: ignore[assignment]
+    svc.session_factory = _session_factory  # type: ignore[assignment]
+    svc.bridge_store = SimpleNamespace(get=_get_bridge)  # type: ignore[assignment]
+    svc.collab_lifecycle = SimpleNamespace(  # type: ignore[assignment]
+        file_relay_gap=lambda bridge_type: gaps.get(bridge_type)
+    )
     return svc
 
 
@@ -144,6 +168,38 @@ async def test_send_media_caption_and_thread() -> None:
     sent = client.sends[0]
     assert sent["caption"] == "look"
     assert sent["thread_root_id"] == "root-of-$mid-thread"
+
+
+async def test_a_send_into_a_teams_room_says_teams_gets_no_files() -> None:
+    """Teams shows a notice in place of the files, and the bridge relays later
+    and reports to nobody, so the agent is told now rather than told "sent"."""
+    client = _FakeClient()
+    svc = _build_service(client, bridge_type="teams")
+
+    result = await svc.send_media(
+        "agent-1",
+        "room-1",
+        [(b"a,b", "data.csv", "text/csv"), (b"png", "chart.png", "image/png")],
+    )
+
+    assert len(client.sends) == 2, "the files are still posted to the room"
+    [entry] = result["not_delivered"]
+    assert entry["platform"] == "Microsoft Teams"
+    assert "Switch can't send files to Microsoft Teams" in entry["reason"]
+
+
+@pytest.mark.parametrize("bridge_type", [None, "slack"])
+async def test_a_send_that_reaches_its_platform_reports_nothing_undelivered(
+    bridge_type: str | None,
+) -> None:
+    client = _FakeClient()
+    svc = _build_service(client, bridge_type=bridge_type)
+
+    result = await svc.send_media(
+        "agent-1", "room-1", [(b"png", "chart.png", "image/png")]
+    )
+
+    assert "not_delivered" not in result
 
 
 async def test_send_media_empty_raises() -> None:

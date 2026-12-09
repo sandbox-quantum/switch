@@ -138,10 +138,12 @@ class CommandConsumer(Consumer[SystemActor]):
         format: Literal["text", "markdown"] = "markdown",
         thread_root_id: str | None = None,
         extra_content: dict[str, object] | None = None,
+        message_type: AdminMessageType = AdminMessageType.COMMAND_RESULT,
     ) -> None:
         """Post a command result as an admin/system message (renders natively
         per bridge via the admin rail), with `extra_content` beside its
-        marker."""
+        marker. `message_type` is `ROOM_CHANGE` for a result that changed the
+        room, and an ordinary command result otherwise."""
         await self.actor.send_message(
             room_id,
             body,
@@ -149,7 +151,7 @@ class CommandConsumer(Consumer[SystemActor]):
             thread_root_id=thread_root_id,
             extra_content={
                 **(extra_content or {}),
-                **admin_extra_content(AdminMessageType.COMMAND_RESULT),
+                **admin_extra_content(message_type),
             },
             metered=False,
         )

@@ -141,6 +141,11 @@ from switch_core.db.tenant_lookup import tenants_with_active_runtime_states
 from switch_core.deeplinks import deeplink_for_platform
 from switch_core.delivery.addressing import MENTIONS_KEY
 from switch_core.events import (
+    COMMAND_EVENT_TYPE,
+    CommandEvent,
+    typed_command,
+)
+from switch_core.events import (
     LlmCallReport as RoomLlmCallReport,
 )
 from switch_core.events import (
@@ -2397,10 +2402,17 @@ class AgentCore:
         one post, one sender's bytes or the workspace's stored total
         (`media_limits.py`). Raises GuardrailBlockedError if
         Switch Trust blocks the caption or any file's text; a notice is
-        posted to the room and nothing is sent. A
-        file Switch Trust cannot read is sent with a notice saying so. When it
-        redacted the caption or noted anything, the result also carries
-        `trust` (`TrustFeedback.to_result`).
+        posted to the room and nothing is sent. What Switch Trust notes about
+        a file (one it could not read, say) rides in the first file's caption,
+        which people and agents both receive, and nowhere else; a notice under
+        the files is posted only for the caption's own verdict, as for any
+        message. When it redacted the caption or noted anything, the result
+        also carries `trust` (`TrustFeedback.to_result`).
+
+        When the room's platform takes no files from Switch, the result also
+        carries `not_delivered`, one `{platform, reason}` per platform that
+        shows a notice naming the files instead: the agent learns it as it
+        sends, since the bridge relays later and reports to nobody.
         """
         if not files:
             raise ValueError("no attachments provided")
@@ -2434,6 +2446,7 @@ class AgentCore:
         # anything is uploaded, so a refusal leaves nothing in the room.
         caption_text = caption if caption and caption.strip() else None
         caption_verdict: TrustOutcome | None = None
+        caption_alert: tuple[str, TrustOutcome] | None = None
         trust_notes: list[str] = []
         file_notes: tuple[str, ...] = ()
         flagged = False
@@ -2467,6 +2480,7 @@ class AgentCore:
                     room, caption_text, caption_check, thread_root_id, client
                 )
                 if pending_alert is not None:
+                    caption_alert = pending_alert
                     annotation, outcome = pending_alert
                     trust_notes.append(annotation)
                     flagged = outcome == "alerted"
@@ -2481,11 +2495,14 @@ class AgentCore:
             trust_notes.extend(file_notes)
             flagged = flagged or files_check.flagged
         # What Switch Trust says about the files rides in the first file's
-        # caption, so every agent that receives them receives it too.
+        # caption, so every agent that receives them receives it too. Every
+        # platform relays the caption, so a notice repeating it would tell the
+        # people there twice.
         first_caption = (
             "\n\n".join(p for p in (caption_text, "\n".join(file_notes)) if p) or None
         )
 
+        not_delivered = await self._files_not_delivered(room)
         total = len(files)
         group_id = str(uuid.uuid4()) if total > 1 else None
         posted: list[dict[str, str]] = []
@@ -2534,11 +2551,11 @@ class AgentCore:
                     {"event_id": event_id, "mxc": media_uri, "filename": filename}
                 )
         finally:
-            # Also told as a notice to the room's people, even when a later
-            # file failed to send after the first was posted.
-            if media_alert is not None and posted:
+            # Told even when a later file failed to send after the first was
+            # posted.
+            if caption_alert is not None and posted:
                 notice_error = await self._post_trust_alert_notice(
-                    room, posted[0]["event_id"], *media_alert
+                    room, posted[0]["event_id"], *caption_alert
                 )
         try:
             await self._set_typing(agent_id, room, False)
@@ -2566,7 +2583,32 @@ class AgentCore:
         )
         if feedback is not None:
             result["trust"] = feedback.to_result()
+        if not_delivered:
+            result["not_delivered"] = not_delivered
         return result
+
+    async def _files_not_delivered(self, room: RoomDescriptor) -> list[dict[str, str]]:
+        """Where an agent's files posted in `room` will not arrive as files,
+        and why: one `{platform, reason}` for a room whose platform takes none
+        from Switch, and none for an internal-only room or one whose platform
+        relays them."""
+        if room.bridge_id is None:
+            return []
+        async with self.session_factory() as session:
+            bridge = await self.bridge_store.get(session, room.bridge_id)
+        if bridge is None:
+            return []
+        platform = self.collab_lifecycle.file_relay_gap(bridge.type)
+        if platform is None:
+            return []
+        return [
+            {
+                "platform": platform,
+                "reason": f"Switch can't send files to {platform} yet: people "
+                "there see a notice naming each file instead, and the files "
+                "stay in the Switch room.",
+            }
+        ]
 
     async def _can_address(
         self,
@@ -3192,7 +3234,8 @@ class AgentCore:
 
         An arrival is stored with no body — how it reads is this function's to
         decide, not the writer's — so the sentence is composed here and can be
-        changed without rewriting history.
+        changed without rewriting history. A command is stored with no body
+        too, and reads as what was typed.
 
         ``sender_kinds`` is an optional pre-resolved map of sender mxid to
         kind ("user", "agent", "platform"). When absent, ``sender_kind`` is
@@ -3247,6 +3290,9 @@ class AgentCore:
                 for attachment in attachments
             ],
         }
+        if message.event_type == COMMAND_EVENT_TYPE:
+            command = CommandEvent.model_validate(message.content)
+            entry["body"] = typed_command(command.command, command.args)
         if sender_kind is not None:
             entry["sender_kind"] = sender_kind
         person = platform_on_behalf_of(message.content or {})
