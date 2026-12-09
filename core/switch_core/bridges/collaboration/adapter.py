@@ -1999,6 +1999,13 @@ class PlatformAdapter(ABC):
         """
         return thread_root_id or message_ref
 
+    def responder_label(self, channel_id: str, external_user_id: str) -> str | None:
+        """How `post_request_outcome` names `external_user_id`, who answered
+        a request from this platform, in `channel_id`. None names them by their
+        Switch identity. Default: None, as this base cannot turn a platform id
+        into a name."""
+        return None
+
     async def post_request_outcome(
         self,
         channel_id: str,
@@ -2016,9 +2023,8 @@ class PlatformAdapter(ABC):
         are. `card.request` is settled (resolved or closed); an open one has no
         outcome and raises `ValueError`.
 
-        The person who answered is named by their Switch identity: this base
-        cannot turn `responder_external_id` into a name. An adapter that can,
-        or that says it differently, overrides this.
+        The person who answered here is named as `responder_label` says, and
+        by their Switch identity where it says nothing.
 
         Raises `RichContentFailed` when nothing reached the platform, as
         `post_rich` does, and `RichContentThrottled` where the platform asked
@@ -2026,13 +2032,16 @@ class PlatformAdapter(ABC):
         through: part of the reply is there, and sending it again would repeat
         that part.
         """
+        responder = card.responder_external_id
         text = request_record(
             card.request,
             card.reference,
             escape=self._rich_escape,
             limit=self.rich_fallback_limit(),
             markup=self.rich_markup(),
-            responder=None,
+            responder=self.responder_label(channel_id, responder)
+            if responder
+            else None,
         )
         try:
             ref = await self.send_message(

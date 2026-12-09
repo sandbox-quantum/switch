@@ -2133,6 +2133,12 @@ class WhatsAppAdapter(PlatformAdapter):
         theirs alone already and needs no name on it."""
         await self._reply_quietly(channel_id, self._rich_escape(text), thread_ref)
 
+    def responder_label(self, channel_id: str, external_user_id: str) -> str | None:
+        """ "you" for the person whose chat it is. Every chat here is one person
+        and the business number, so they are the only one who can answer a
+        card in it from WhatsApp."""
+        return "you" if external_user_id == channel_id else None
+
     async def update_rich(
         self,
         channel_id: str,

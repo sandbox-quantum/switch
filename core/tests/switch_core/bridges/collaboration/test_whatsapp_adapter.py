@@ -1686,6 +1686,54 @@ class TestOutboundMessages:
         assert sent["text"]["body"].startswith(f"{HELPER}: Approved by Ada")
         assert "Allow" in sent["text"]["body"]
 
+    @pytest.mark.parametrize(
+        ("answered_by", "named"),
+        [
+            (PERSON_ID, "you ·"),
+            (
+                "US.99999999999999999999",
+                "@\u200bswitch-wa-other:localhost from WhatsApp",
+            ),
+        ],
+    )
+    async def test_the_reply_names_the_person_whose_chat_it_is_you(
+        self, adapter: WhatsAppAdapter, graph: FakeGraph, answered_by: str, named: str
+    ) -> None:
+        row = ApprovalRequest(
+            agent_id="agent",
+            session_id="session",
+            request_id="req-1",
+            turn_id="turn-1",
+            kind="approval",
+            title="Write the file?",
+            detail=None,
+            options=[{"id": "allow", "label": "Allow", "decision": "accept"}],
+            questions=[],
+            state="answered",
+            answer="allow",
+            answers=None,
+            expires_at=None,
+        )
+        card = RequestCard(
+            approval_request(
+                row,
+                DecidedBy(
+                    actor_id="@switch-wa-other:localhost",
+                    surface="whatsapp",
+                    command_id="c-1",
+                ),
+            ),
+            RequestReference(token="tok", handle="A1"),
+            responder_external_id=answered_by,
+        )
+
+        await adapter.post_request_outcome(
+            PERSON_ID, "helper", card, "wamid.card1", None
+        )
+
+        (sent,) = graph.sends()
+        assert sent["text"]["body"].startswith(f"{HELPER}: Approved by {named}")
+
 
 class TestOutboundFiles:
     def _upload_answers(self, graph: FakeGraph) -> None:
