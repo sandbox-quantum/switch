@@ -4,6 +4,7 @@ import {
   Box,
   Button,
   Checkbox,
+  Chip,
   CircularProgress,
   DialogActions,
   DialogContent,
@@ -364,6 +365,18 @@ export default function SetupDialog({
               <Typography variant="subtitle1" sx={{ fontWeight: 600 }}>
                 Step 1 of 3 · {createStepTitle(app)}
               </Typography>
+              {(app.serves ?? []).length > 0 && (
+                <Box data-testid="setup-serves">
+                  <Typography variant="body2" color="text.secondary">
+                    This app also signs people in to these connectors, so setting it up here sets up all of them:
+                  </Typography>
+                  <Stack direction="row" useFlexGap spacing={0.75} sx={{ flexWrap: "wrap", mt: 0.75 }}>
+                    {(app.serves ?? []).map((name) => (
+                      <Chip key={name} size="small" variant="outlined" label={name} />
+                    ))}
+                  </Stack>
+                </Box>
+              )}
               {asksWhoConnects(app) && (
                 <Box>
                   <Typography variant="body1" fontWeight={600}>

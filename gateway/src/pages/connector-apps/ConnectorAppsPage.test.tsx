@@ -88,6 +88,18 @@ describe("ConnectorAppsPage", () => {
     expect(screen.getByText(/People are sent back to https:\/\/switch\.example\.test\./)).toBeTruthy();
   });
 
+  it("names the other connectors an app serves when it is set up", async () => {
+    window.history.pushState({}, "", "/settings/org/connector-apps?set_up=google-workspace");
+    serve(listOf(GITHUB, { ...NONE_GOOGLE, serves: ["Google Calendar", "Google Docs"] }));
+    render(<ConnectorAppsPage />);
+    const serves = within(await screen.findByRole("dialog")).getByTestId("setup-serves");
+    expect(within(serves).getAllByText(/^Google /).map((chip) => chip.textContent)).toEqual([
+      "Google Calendar",
+      "Google Docs",
+    ]);
+    window.history.pushState({}, "", "/");
+  });
+
   it("names the other connectors that sign in through an app on its panel", async () => {
     window.history.pushState({}, "", "/settings/org/connector-apps?set_up=google-workspace");
     serve(listOf(app({ serves: ["Google Calendar", "Google Docs", "Google Drive"] }), GITHUB));
