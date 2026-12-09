@@ -289,7 +289,7 @@ export class HostControllerService {
           workspaceId,
           name: prepared.hostname,
           supervision: prepared.systemd ? 'systemd' : 'detached',
-          dataDir,
+          dataDir: outcome.dataDir,
           bundle,
           sharedHost: await this.deps.bundles.sharedHost(sshHost),
           node: prepared.execPath,
