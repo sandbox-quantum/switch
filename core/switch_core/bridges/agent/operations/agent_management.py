@@ -41,7 +41,10 @@ from switch_core.bridges.agent.protocol.agent_management import (
 )
 from switch_core.bridges.agent.registration_bootstrap import acting_owner_id
 from switch_core.db.models import User, require_tenant_id
-from switch_core.providers.registry import agent_provider, new_agent_auto_mode
+from switch_core.providers.registry import (
+    new_agent_auto_approve,
+    new_agent_auto_mode,
+)
 from switch_core.tenant_context import current_tenant_id
 
 AGENT_MANAGEMENT_OPERATIONS = "agent_management"
@@ -311,13 +314,14 @@ async def create_agent(
             there, and waits for your owner to confirm it.
         auto_mode: Auto mode: the provider's own automatic review lets safe
             actions run without asking and still asks a person before risky
-            ones. Null for the provider's default: on for every provider but
-            two. OpenCode's auto mode has no review and runs every command
-            without asking, so a new OpenCode agent asks its owner before
-            each action; pass true for OpenCode only when the person asks for
-            that after being told commands will then run unreviewed. Cursor's
-            ACP interface has no auto mode, so Cursor defaults to false.
-            False with `auto_approve` also false asks for every action.
+            ones. Null for the provider's default: on where the provider has
+            such a review. OpenCode's and Factory Droid's auto modes have none
+            and run commands without asking, so a new agent on either asks its
+            owner before each action; pass true for one only when the person
+            asks for that after being told commands will then run unreviewed.
+            Cursor, Pi, Kiro, Cline and DeepSeek Harness have no auto mode, so
+            they default to false. False with `auto_approve` also false asks
+            for every action.
         auto_approve: Bypass permissions: the agent runs every tool without
             any permission check, and this overrides `auto_mode`. Defaults to
             true for Cursor, which has no automatic review over ACP, and false
@@ -344,7 +348,6 @@ async def create_agent(
         message}, and nothing exists yet.
     """
     permitted = await permitted_to_manage()
-    supports_auto_mode = agent_provider(provider).supports_auto_mode
     port = _management()
     protocol = get_protocol()
     spec = NewManagedAgent(
@@ -360,7 +363,7 @@ async def create_agent(
         directory=directory,
         auto_mode=new_agent_auto_mode(provider) if auto_mode is None else auto_mode,
         auto_approve=(
-            (not supports_auto_mode and auto_mode is None)
+            (new_agent_auto_approve(provider) and auto_mode is None)
             if auto_approve is None
             else auto_approve
         ),

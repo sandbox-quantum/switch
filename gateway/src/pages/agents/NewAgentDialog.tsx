@@ -30,6 +30,7 @@ import {
   createManagedAgent,
   fetchProviders,
   providerAutoModeUnreviewed,
+  providerNewAgentAutoApprove,
   providerSupport,
   providerHasAutoMode,
 } from "../../data/management";
@@ -229,7 +230,7 @@ function NewAgent({
       const supportsAutoMode = providerHasAutoMode(info);
       const unreviewed = providerAutoModeUnreviewed(info);
       return {
-        autoApprove: !supportsAutoMode,
+        autoApprove: providerNewAgentAutoApprove(info),
         autoMode: supportsAutoMode && !unreviewed,
         supportsAutoMode,
         unreviewedAutoMode: unreviewed ? providerName(provider) : null,

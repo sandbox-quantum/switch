@@ -43,8 +43,10 @@ export interface ProviderInfo extends ServedProviderSupport {
   advanced_fields: AdvancedField[];
   /** Whether its CLI reviews each action itself, so an agent of it can run in auto mode. */
   supports_auto_mode: boolean;
-  /** Whether a new agent of it starts in auto mode: false where its auto mode reviews nothing. */
+  /** Whether a new agent of it starts in auto mode, where it has one: false where its auto mode reviews nothing. */
   new_agent_auto_mode: boolean;
+  /** Whether a new agent of it starts with bypass permissions on: only Cursor, which has no auto mode. */
+  new_agent_auto_approve: boolean;
 }
 
 export type DesiredState = "running" | "stopped";
@@ -334,19 +336,28 @@ export function providerSupport(providers: readonly ProviderInfo[], provider: Pr
  * Whether the provider reviews each action itself, so an agent of it can run
  * in auto mode, as the server's providers list says (`supports_auto_mode`).
  * One the list does not name (its flag is off, or the list is still loading)
- * is taken to, as every provider but Cursor does.
+ * is taken to, as most providers do.
  */
 export function providerHasAutoMode(provider: ProviderInfo | null | undefined): boolean {
   return provider?.supports_auto_mode ?? true;
 }
 
 /**
- * Whether auto mode on the provider runs every action unreviewed, so a new
- * agent starts with it off (`new_agent_auto_mode` false, as for OpenCode).
- * False for one the list does not name.
+ * Whether auto mode on the provider runs commands unreviewed, so a new agent
+ * starts with it off (`new_agent_auto_mode` false, as for OpenCode and Factory
+ * Droid). False for one with no auto mode, and for one the list does not name.
  */
 export function providerAutoModeUnreviewed(provider: ProviderInfo | null | undefined): boolean {
-  return provider ? !provider.new_agent_auto_mode : false;
+  return provider ? provider.supports_auto_mode && !provider.new_agent_auto_mode : false;
+}
+
+/**
+ * Whether a new agent of the provider starts with bypass permissions on, as
+ * the server's providers list says (`new_agent_auto_approve`: Cursor alone).
+ * False for one the list does not name.
+ */
+export function providerNewAgentAutoApprove(provider: ProviderInfo | null | undefined): boolean {
+  return provider?.new_agent_auto_approve ?? false;
 }
 
 export function fetchManagedAgents(): Promise<ManagedAgent[]> {

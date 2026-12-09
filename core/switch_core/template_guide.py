@@ -69,10 +69,12 @@ A condition reads one param: "{param}" (true when it has a value) or
   model: text | "{param}"        # optional; the provider's default if absent
   advanced_config: {key: value}  # optional; see get_advanced_config(provider)
   isolation: shared | isolated   # optional; default shared
-  auto_mode: true | false        # optional; default true (false for opencode,
-                                 # whose auto mode has no review, and for
-                                 # cursor, which has none). The provider's
-                                 # own review: safe actions run, risky ones ask
+  auto_mode: true | false        # optional; default true (false for opencode
+                                 # and droid, whose auto modes have no review,
+                                 # and for cursor, pi, kiro, cline and
+                                 # deepseek-harness, which have none). The
+                                 # provider's own review: safe actions run,
+                                 # risky ones ask
   auto_approve: true | false     # optional; default false (true for cursor). Bypass: no
                                  # permission checks at all; overrides auto_mode
   can_manage_agents: true | false  # optional; default false. It may create

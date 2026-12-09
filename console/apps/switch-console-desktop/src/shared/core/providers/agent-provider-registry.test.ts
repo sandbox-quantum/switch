@@ -17,6 +17,7 @@ const provider = (id: string, name: string) => ({
   knownAgentType: id,
   supportsAutoMode: true,
   newAgentAutoMode: true,
+  newAgentAutoApprove: false,
   support: { id, loginKinds: [], localSignIn: false, browserSignIn: null, cloud: null },
 });
 

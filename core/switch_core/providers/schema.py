@@ -40,6 +40,17 @@ def capabilities_wire(provider: AgentProvider) -> dict[str, Any]:
     }
 
 
+def auto_mode_wire(provider: AgentProvider) -> dict[str, bool]:
+    """How auto mode stands for `provider`, as clients read it: whether it has
+    an auto mode to offer, and the permissions a new agent on it starts with
+    when its creator does not say."""
+    return {
+        "supports_auto_mode": provider.supports_auto_mode,
+        "new_agent_auto_mode": provider.new_agent_auto_mode,
+        "new_agent_auto_approve": provider.new_agent_auto_approve,
+    }
+
+
 def advanced_config_schema() -> dict[str, Any]:
     """Every provider's fields, as `GET /gateway/management/advanced-config`
     serves them."""
@@ -62,8 +73,7 @@ def providers_schema(flags: Mapping[str, bool]) -> dict[str, Any]:
                 "id": provider.id,
                 "label": provider.label,
                 "advanced_fields": [field.wire() for field in provider.advanced_fields],
-                "supports_auto_mode": provider.supports_auto_mode,
-                "new_agent_auto_mode": provider.new_agent_auto_mode,
+                **auto_mode_wire(provider),
                 **capabilities_wire(provider),
             }
             for provider in offered_providers(flags)

@@ -6,7 +6,6 @@ const plugin = (metadata: {
   cliLabel?: string;
   shortName?: string;
   knownAgentType?: string;
-  supportsAutoMode?: boolean;
 }) => ({
   metadata: {
     name: `${metadata.id} name`,
@@ -16,10 +15,13 @@ const plugin = (metadata: {
   },
 });
 
-const runtime = (id: string, newAgentAutoMode = true) => ({
+const runtime = (
+  id: string,
+  autoMode = { supportsAutoMode: true, newAgentAutoMode: true, newAgentAutoApprove: false }
+) => ({
   id,
   loginCommand: `${id} login`,
-  newAgentAutoMode,
+  ...autoMode,
   loginKinds: [],
   localSignIn: false,
   browserSignIn: null,
@@ -45,6 +47,7 @@ describe('buildAgentProviderCatalogue', () => {
         knownAgentType: 'beta',
         supportsAutoMode: true,
         newAgentAutoMode: true,
+        newAgentAutoApprove: false,
         support: {
           id: 'beta',
           loginKinds: [],
@@ -77,16 +80,31 @@ describe('buildAgentProviderCatalogue', () => {
     });
   });
 
-  it('preserves a provider runtime without Auto mode', () => {
+  it("takes the provider's auto mode from its runtime", () => {
     const [entry] = buildAgentProviderCatalogue(
-      [plugin({ id: 'cursor', supportsAutoMode: false })],
-      [runtime('cursor')]
+      [plugin({ id: 'cursor' })],
+      [
+        runtime('cursor', {
+          supportsAutoMode: false,
+          newAgentAutoMode: true,
+          newAgentAutoApprove: true,
+        }),
+      ]
     );
-    expect(entry.supportsAutoMode).toBe(false);
+    expect(entry).toMatchObject({ supportsAutoMode: false, newAgentAutoApprove: true });
   });
 
   it("takes whether a new agent starts in auto mode from the provider's runtime", () => {
-    const [entry] = buildAgentProviderCatalogue([plugin({ id: 'acme' })], [runtime('acme', false)]);
+    const [entry] = buildAgentProviderCatalogue(
+      [plugin({ id: 'acme' })],
+      [
+        runtime('acme', {
+          supportsAutoMode: true,
+          newAgentAutoMode: false,
+          newAgentAutoApprove: false,
+        }),
+      ]
+    );
 
     expect(entry?.newAgentAutoMode).toBe(false);
   });

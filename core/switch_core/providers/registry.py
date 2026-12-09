@@ -109,7 +109,13 @@ class AgentProvider:
     it, but an agent already defined on it keeps running."""
 
     supports_auto_mode: bool = True
-    """Whether the session interface exposes automatic permission review."""
+    """Whether it has an automatic review of its own that auto mode turns on:
+    one that lets safe actions run and asks before risky ones. False where
+    nothing of the provider's reviews an action (Pi, Kiro, Cline, DeepSeek
+    Harness) or its interface has no such mode (Cursor over ACP): clients do
+    not offer auto mode for it, and a new agent on it starts as
+    `new_agent_auto_approve` says. Switch Console's `supportsAutoMode` on the
+    provider's runtime is the same, which a test holds this to."""
 
     known_agent_type: str = ""
     """The known-agent spec its agents register through, stored on each agent
@@ -154,7 +160,20 @@ class AgentProvider:
     Console's `newAgentAutoMode` on the provider's runtime is the same, which
     a test holds this to."""
 
+    new_agent_auto_approve: bool = False
+    """Whether a new agent on it starts with bypass permissions on when whoever
+    creates it does not say. Only for a provider with no auto mode
+    (`supports_auto_mode` False) whose agents would otherwise ask before every
+    action (Cursor); one with no review of its own starts asking instead.
+    Switch Console's `newAgentAutoApprove` on the provider's runtime is the
+    same, which a test holds this to."""
+
     def __post_init__(self) -> None:
+        if self.new_agent_auto_approve and self.supports_auto_mode:
+            raise ValueError(
+                f"{self.id}: only a provider with no auto mode starts new agents "
+                "with bypass on"
+            )
         if not self.known_agent_type:
             object.__setattr__(self, "known_agent_type", self.id)
         if not self.connector_type:
@@ -295,6 +314,7 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
     AgentProvider(
         id="cursor",
         supports_auto_mode=False,
+        new_agent_auto_approve=True,
         label="Cursor CLI",
         sign_in_command="agent login",
         flag=None,
@@ -329,6 +349,9 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
         label="DeepSeek Harness",
         sign_in_command="dsh web",
         flag=ADDITIONAL_AGENT_PROVIDERS,
+        # Its `auto` permission preset is reserved, not built: Switch's own
+        # gate asks before every tool that does more than read.
+        supports_auto_mode=False,
         tools=(
             ToolSpec(name="bash", description="Executes shell commands"),
             ToolSpec(name="pwsh", description="Executes PowerShell commands"),
@@ -348,6 +371,8 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
         label="Pi",
         sign_in_command="pi",
         flag=ADDITIONAL_AGENT_PROVIDERS,
+        # Pi never asks before a tool runs; only Switch's own gate does.
+        supports_auto_mode=False,
         tools=(
             ToolSpec(name="read", description="Reads file contents"),
             ToolSpec(name="bash", description="Executes shell commands"),
@@ -360,6 +385,8 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
         label="GitHub Copilot",
         sign_in_command="copilot login",
         flag=ADDITIONAL_AGENT_PROVIDERS,
+        # Auto mode is its Assisted permissions: an LLM review approves what
+        # it judges safe and asks about the rest.
         connector_type="GitHub Copilot CLI",
         tools=(
             ToolSpec(name="bash", description="Executes shell commands"),
@@ -376,6 +403,8 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
         label="Kiro CLI",
         sign_in_command="kiro-cli login",
         flag=ADDITIONAL_AGENT_PROVIDERS,
+        # Kiro trusts tools by list or not at all; nothing reviews a call.
+        supports_auto_mode=False,
     ),
     AgentProvider(
         id="mistral-vibe",
@@ -418,12 +447,18 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
         sign_in_command="droid",
         flag=ADDITIONAL_AGENT_PROVIDERS,
         connector_type="Droid CLI",
+        # Auto mode is Droid's medium autonomy level: edits, installs, builds,
+        # tests and git pushes run without asking, by the risk Droid gives each
+        # command rather than a review of it.
+        new_agent_auto_mode=False,
     ),
     AgentProvider(
         id="cline",
         label="Cline CLI",
         sign_in_command="cline auth",
         flag=ADDITIONAL_AGENT_PROVIDERS,
+        # Its CLI approves every tool or none; nothing reviews a call.
+        supports_auto_mode=False,
         tools=(
             ToolSpec(name="run_commands", description="Executes shell commands"),
             ToolSpec(name="read_files", description="Reads file contents"),
@@ -532,6 +567,13 @@ def new_agent_auto_mode(provider_id: str) -> bool:
     does not run."""
     provider = agent_provider(provider_id)
     return provider.supports_auto_mode and provider.new_agent_auto_mode
+
+
+def new_agent_auto_approve(provider_id: str) -> bool:
+    """Whether a new agent on `provider_id` starts with bypass permissions on
+    when its creator does not say (`AgentProvider.new_agent_auto_approve`).
+    Raises UnknownProvider for a provider Switch does not run."""
+    return agent_provider(provider_id).new_agent_auto_approve
 
 
 def browser_sign_in_offered(provider_id: str, cloud: bool) -> bool:

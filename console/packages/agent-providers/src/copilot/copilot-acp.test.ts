@@ -10,6 +10,21 @@ const servers: FakeAppServer[] = [];
 const spawned: Array<{ command: string; args: string[]; env: Record<string, string> }> = [];
 /** Whether `session/new` is refused the way Copilot refuses it with no usable sign-in. */
 let signedOut = false;
+/** Copilot CLI 1.0.124's permission level, as `session/new` offers it. */
+const ALLOW_ALL = {
+  type: 'select',
+  id: 'allow_all',
+  name: 'Permissions',
+  category: 'permissions',
+  currentValue: 'off',
+  options: [
+    { value: 'off', name: 'Manual' },
+    { value: 'auto', name: 'Assisted' },
+    { value: 'on', name: 'Allow All' },
+  ],
+};
+/** The `allow_all` option `session/new` offers, or null for none. */
+let allowAll: typeof ALLOW_ALL | null = ALLOW_ALL;
 vi.mock('node:child_process', () => ({
   spawn: (command: string, args: string[], options: { env: Record<string, string> }) => {
     spawned.push({ command, args, env: options.env });
@@ -29,10 +44,14 @@ vi.mock('node:child_process', () => ({
       server.send(
         signedOut
           ? { id: message.id, error: { code: -32000, message: 'Authentication required' } }
-          : { id: message.id, result: { sessionId: 'native' } }
+          : {
+              id: message.id,
+              result: { sessionId: 'native', configOptions: allowAll ? [allowAll] : [] },
+            }
       );
     });
     server.replyAlways('session/set_model', () => ({}));
+    server.replyAlways('session/set_config_option', () => ({}));
     servers.push(server);
     return server;
   },
@@ -46,6 +65,7 @@ beforeEach(async () => {
   servers.length = 0;
   spawned.length = 0;
   signedOut = false;
+  allowAll = ALLOW_ALL;
   home = await mkdtemp(join(tmpdir(), 'copilot-acp-test-'));
 });
 afterEach(async () => {
@@ -341,6 +361,51 @@ it('answers commands itself in full access and edits in auto-accept-edits', asyn
   expect(edits.events.filter((event) => event.type === 'request.opened')).toMatchObject([
     { requestType: 'command_execution_approval', title: 'Write approved.txt' },
   ]);
+});
+
+const permissionLevelSet = (server: FakeAppServer) =>
+  server.received
+    .filter((message) => message.method === 'session/set_config_option')
+    .map((message) => message.params);
+
+it("runs auto mode on Copilot's Assisted review, and every other mode on Manual", async () => {
+  const auto = await session('auto');
+  expect(permissionLevelSet(auto.server)).toEqual([
+    { sessionId: 'native', configId: 'allow_all', value: 'auto' },
+  ]);
+  // A request that reaches Switch is one Assisted did not approve: a person decides.
+  auto.ask(111, { toolCallId: 'call_11', title: 'rm -rf junk', kind: 'execute' });
+  await flush();
+  expect(auto.answer(111)).toBeUndefined();
+  expect(auto.events.filter((event) => event.type === 'request.opened')).toMatchObject([
+    { requestType: 'command_execution_approval', title: 'rm -rf junk' },
+  ]);
+  for (const mode of ['approval-required', 'auto-accept-edits', 'full-access'] as const) {
+    const { server } = await session(mode);
+    // Manual already, so nothing is set.
+    expect(permissionLevelSet(server), mode).toEqual([]);
+  }
+});
+
+it('puts a session that comes back Assisted on Manual outside auto mode', async () => {
+  allowAll = { ...ALLOW_ALL, currentValue: 'auto' };
+  const { server } = await session('approval-required');
+  expect(permissionLevelSet(server)).toEqual([
+    { sessionId: 'native', configId: 'allow_all', value: 'off' },
+  ]);
+});
+
+it('does not start auto mode where Copilot offers no Assisted review', async () => {
+  // As an organization policy that turns Assisted off leaves it.
+  allowAll = { ...ALLOW_ALL, options: ALLOW_ALL.options.filter((o) => o.value !== 'auto') };
+  await expect(session('auto')).rejects.toThrow(
+    'Copilot CLI offers no Assisted permissions in this session, so auto mode has no review to run with.'
+  );
+  allowAll = null;
+  await expect(session('auto')).rejects.toThrow('offers no Assisted permissions');
+  // Other modes keep the level Copilot starts with, which asks.
+  const { server } = await session('approval-required');
+  expect(permissionLevelSet(server)).toEqual([]);
 });
 
 it('shows the task tool as a subagent, through to its result', async () => {

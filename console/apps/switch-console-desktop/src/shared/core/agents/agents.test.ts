@@ -8,3 +8,19 @@ it('uses bypass for new Cursor agents because ACP has no Auto mode', () => {
   expect(newAgentPermissions('claude')).toEqual({ autoMode: true, autoApprove: false });
   expect(() => newAgentPermissions('unknown-provider')).toThrow('unknown agent provider');
 });
+
+it('starts new agents asking where the provider has no review of its own', () => {
+  // No auto mode to offer: it asks, rather than bypassing as Cursor does.
+  for (const provider of ['pi', 'kiro', 'cline', 'deepseek-harness']) {
+    expect(providerSupportsAutoMode(provider), provider).toBe(false);
+    expect(newAgentPermissions(provider), provider).toEqual({
+      autoMode: false,
+      autoApprove: false,
+    });
+  }
+  // Auto mode that runs commands no review has seen starts off.
+  expect(newAgentPermissions('droid')).toEqual({ autoMode: false, autoApprove: false });
+  // Auto mode that is the provider's own review starts on.
+  for (const provider of ['copilot', 'goose', 'qwen', 'junie', 'mistral-vibe'])
+    expect(newAgentPermissions(provider), provider).toEqual({ autoMode: true, autoApprove: false });
+});

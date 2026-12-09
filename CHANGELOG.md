@@ -53,6 +53,14 @@ version of their own to them without also giving them a release of their own.
 ### [Unreleased]
 
 #### Changed
+- **Auto mode is offered only where the coding agent reviews actions itself.**
+  On the experimental providers, a new agent created without a mode now starts
+  asking its owner before acting on Factory Droid, whose auto mode runs edits,
+  installs, builds and git pushes by a risk level rather than a review, and on
+  Pi, Kiro, Cline and DeepSeek Harness, which have no review of their own and
+  no longer offer auto mode. GitHub Copilot's auto mode is its Assisted
+  permissions review. The providers list serves `new_agent_auto_approve`, true
+  for Cursor alone, which starts new agents with bypass on.
 - **The template guide agents read names every coding agent.** Kiro, Goose,
   Qwen Code, Factory Droid and Cline were missing from `get_template_guide`;
   it now lists the five every server offers, then the ten experimental ones a
@@ -6806,6 +6814,16 @@ version of their own to them without also giving them a release of their own.
 ## switch-console
 
 ### [Unreleased]
+
+#### Changed
+- **Auto mode is offered only where the coding agent reviews actions itself.**
+  GitHub Copilot's auto mode now runs on Copilot's own Assisted permissions:
+  its review lets safe requests run and asks about the rest, where before it
+  asked about everything. A new Factory Droid agent starts with auto mode off,
+  as OpenCode's does. Pi, Kiro, Cline and DeepSeek Harness have no review of
+  their own, so New agent no longer offers auto mode for them, and their new
+  agents ask before acting. The auto mode warning says commands can run
+  without asking, in place of every action.
 
 ### [0.42.1] - 2026-12-09
 

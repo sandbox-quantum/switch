@@ -71,6 +71,27 @@ describe('a new agent’s permission switches', () => {
     expect(form().autoMode).toBe(true);
   });
 
+  it('start with auto mode off for Factory Droid, and warn what it does', async () => {
+    const { form } = await renderForm('droid');
+    expect([form().autoMode, form().autoApprove]).toEqual([false, false]);
+    expect([form().supportsAutoMode, form().unreviewedAutoMode]).toEqual([true, 'Factory Droid']);
+  });
+
+  it('offer no auto mode for Pi, which has no review of its own, and start asking', async () => {
+    const { form } = await renderForm('pi');
+    expect([form().autoMode, form().autoApprove]).toEqual([false, false]);
+    expect([form().supportsAutoMode, form().unreviewedAutoMode]).toEqual([false, null]);
+  });
+
+  it('start in auto mode for Copilot, whose auto mode is its own review', async () => {
+    const { form } = await renderForm('copilot');
+    expect([form().autoMode, form().autoApprove, form().supportsAutoMode]).toEqual([
+      true,
+      false,
+      true,
+    ]);
+  });
+
   it('do not carry auto mode chosen for another provider over to OpenCode', async () => {
     const { form, switchProvider } = await renderForm('claude');
     await act(async () => form().setAutoMode(true));
@@ -82,7 +103,7 @@ describe('a new agent’s permission switches', () => {
 describe('the auto mode description', () => {
   it('warns for OpenCode that commands then run without review', () => {
     expect(autoModeDescription(['OpenCode'], false)).toBe(
-      'OpenCode has no automatic review: with this on, every action runs without asking, commands included.'
+      'OpenCode has no automatic review: with this on, commands can run without asking.'
     );
   });
 
