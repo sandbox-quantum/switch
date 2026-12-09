@@ -217,6 +217,44 @@ describe('MachineProvidersTable', () => {
     expect(screen.queryByRole('button', { name: 'the login form' })).toBeNull();
   });
 
+  it('says Checking… after a removal until the machine reports a check made since', async () => {
+    const before = { label: '5 min ago', title: 'earlier', at: '2026-01-01T00:00:00Z' };
+    const signedIn = row({
+      signIn: { tone: 'ok', label: 'Signed in', detail: null },
+      canRemove: true,
+      checked: before,
+    });
+    const app = host({ removeLogin: vi.fn(async () => {}) });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const table = (rows: MachineProviderRow[]) => (
+      <QueryClientProvider client={client}>
+        <MachineProvidersTable access={ONLINE} machineName="laptop" rows={rows} host={app} />
+      </QueryClientProvider>
+    );
+    const view = render(table([signedIn]));
+    await userEvent.click(
+      screen.getByRole('button', { name: "Remove Claude's login from laptop" })
+    );
+    await userEvent.click(screen.getByRole('button', { name: 'Remove login' }));
+    // The machine's report is still the one from before the removal.
+    expect(await screen.findByText('Checking…')).toBeInTheDocument();
+    expect(screen.queryByText('Signed in')).toBeNull();
+    view.rerender(
+      table([
+        row({
+          signIn: { tone: 'warning', label: 'Not signed in', detail: null },
+          checked: {
+            label: 'Just now',
+            title: 'now',
+            at: new Date(Date.now() + 1000).toISOString(),
+          },
+        }),
+      ])
+    );
+    expect(await screen.findByText('Not signed in')).toBeInTheDocument();
+    expect(screen.queryByText('Checking…')).toBeNull();
+  });
+
   it('removes a login Switch gave, only once confirmed, then reads the machines again', async () => {
     const removeLogin = vi.fn(async () => {});
     const read = renderWith(
