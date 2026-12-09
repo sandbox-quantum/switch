@@ -324,6 +324,19 @@ class TestTheAdditionalProvidersFlag:
         assert known_agents()["goose"].connector_type == "Goose CLI"
 
 
+def test_mistral_vibe_lists_its_native_tools() -> None:
+    assert [tool.name for tool in known_agents()["mistral-vibe"].tools] == [
+        "bash",
+        "read_file",
+        "write_file",
+        "edit",
+        "grep",
+        "web_fetch",
+        "task",
+        "todo",
+    ]
+
+
 _CONSOLE_PROVIDER_REGISTRY = (
     Path(__file__).resolve().parents[4]
     / "console/apps/switch-console-desktop/src/shared/core/providers/agent-provider-registry.ts"

@@ -1,9 +1,12 @@
+import { readFileSync } from 'node:fs';
 import type * as fs from 'node:fs/promises';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { checkAcpSignIn } from '../acp/acp-adapter';
 import type { McpServerSpec, RuntimeMode } from '../adapter';
 import { FakeAppServer } from '../codex/fake-app-server';
 import type { ProviderRuntimeEvent } from '../events';
+import * as providerProcess from '../provider-process';
 
 vi.mock('node:fs/promises', async (original) => ({
   ...(await original<typeof fs>()),
@@ -38,8 +41,13 @@ vi.mock('node:child_process', () => ({
     return server;
   },
 }));
-const { createMistralVibeAdapter, mistralVibeAcp, mistralVibeSessionMode } =
-  await import('./mistral-vibe-acp');
+const {
+  createMistralVibeAdapter,
+  mistralVibeAcp,
+  mistralVibeSessionMode,
+  vibeBesideAcp,
+  verifyVibeSignIn,
+} = await import('./mistral-vibe-acp');
 beforeEach(() => {
   servers.length = 0;
   vibe.authenticated = true;
@@ -139,13 +147,86 @@ it('answers sign-in from _auth/status, never from authMethods or authenticate', 
     expect(server.received.map((m) => m.method)).toEqual(['initialize', '_auth/status']);
 });
 
-it('launches without the keyring bus, which sessions are never given', async () => {
-  const launch = await mistralVibeAcp.launch({
-    binaryPath: 'vibe-acp',
-    cwd: '/work',
-    env: { PATH: '/usr/bin', DBUS_SESSION_BUS_ADDRESS: 'unix:path=/run/user/1000/bus' },
+describe('the environment Vibe runs with', () => {
+  const platform = process.platform;
+  const onPlatform = (value: NodeJS.Platform) =>
+    Object.defineProperty(process, 'platform', { value, configurable: true });
+  afterEach(() => onPlatform(platform));
+  const launchEnv = async (env: Record<string, string>) =>
+    (await mistralVibeAcp.launch({ binaryPath: 'vibe-acp', cwd: '/work', env })).env;
+
+  it('has no keyring bus, which sessions are never given, and telemetry off', async () => {
+    onPlatform('darwin');
+    expect(
+      await launchEnv({
+        PATH: '/usr/bin',
+        DBUS_SESSION_BUS_ADDRESS: 'unix:path=/run/user/1000/bus',
+      })
+    ).toEqual({ PATH: '/usr/bin', VIBE_ENABLE_TELEMETRY: 'false' });
   });
-  expect(launch.env).toEqual({ PATH: '/usr/bin' });
+
+  it('keeps sign-in tokens in a file on Linux, unless the machine names a store', async () => {
+    onPlatform('linux');
+    expect(await launchEnv({ PATH: '/usr/bin' })).toEqual({
+      PATH: '/usr/bin',
+      VIBE_ENABLE_TELEMETRY: 'false',
+      VIBE_TOKEN_STORE: 'file',
+    });
+    expect((await launchEnv({ VIBE_TOKEN_STORE: 'memory' })).VIBE_TOKEN_STORE).toBe('memory');
+    expect(mistralVibeAcp.inheritEnv).toContain('VIBE_TOKEN_STORE');
+  });
+});
+
+describe('trying a login with one prompt', () => {
+  const FIXTURES = join(
+    import.meta.dirname,
+    '..',
+    'testing',
+    'fixtures',
+    'sign-in',
+    'mistral-vibe',
+    '3.2.2'
+  );
+  const input = {
+    binaryPath: '/home/user/.local/bin/vibe-acp',
+    cwd: '/work',
+    env: { MISTRAL_API_KEY: 'placeholder', DBUS_SESSION_BUS_ADDRESS: 'unix:path=/bus' },
+  };
+  afterEach(() => vi.restoreAllMocks());
+
+  it("runs Vibe's own vibe once, unsaved, and reads the model's answer as signed in", async () => {
+    const execProvider = vi.spyOn(providerProcess, 'execProvider').mockResolvedValue({
+      stdout: readFileSync(join(FIXTURES, 'prompt-ok.stdout'), 'utf8'),
+      stderr: '',
+    });
+    expect(await verifyVibeSignIn(input)).toMatchObject({ status: 'authenticated' });
+    const [command, args, options] = execProvider.mock.calls[0]!;
+    expect(command).toBe('/home/user/.local/bin/vibe');
+    expect(args).toEqual(expect.arrayContaining(['-p', '--max-turns', '1', '--output', 'json']));
+    expect(options.env).toMatchObject({
+      MISTRAL_API_KEY: 'placeholder',
+      VIBE_ENABLE_TELEMETRY: 'false',
+      VIBE_SESSION_LOGGING: '{"enabled":false}',
+    });
+    expect(options.env).not.toHaveProperty('DBUS_SESSION_BUS_ADDRESS');
+  });
+
+  it('reads a refused key as signed out, with what Vibe said', async () => {
+    vi.spyOn(providerProcess, 'execProvider').mockRejectedValue(
+      Object.assign(new Error('exit 1'), {
+        stdout: '',
+        stderr: readFileSync(join(FIXTURES, 'prompt-bad-key.stderr'), 'utf8'),
+      })
+    );
+    const refused = await verifyVibeSignIn(input);
+    expect(refused.status).toBe('unauthenticated');
+    expect(refused.message).toContain('Invalid API key (from env var MISTRAL_API_KEY)');
+  });
+
+  it('finds vibe beside vibe-acp, wherever it is', () => {
+    expect(vibeBesideAcp('vibe-acp')).toBe('vibe');
+    expect(vibeBesideAcp('/opt/uv/bin/vibe-acp')).toBe('/opt/uv/bin/vibe');
+  });
 });
 
 it('registers HTTP MCP servers, which vibe-acp takes without declaring', async () => {

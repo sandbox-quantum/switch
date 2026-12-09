@@ -1,9 +1,20 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { basename, dirname, join } from 'node:path';
 import { createAcpAdapter, type AcpAdapter } from '../acp/acp-adapter';
 import { answerFormElicitations, FORM_ELICITATION_CAPABILITIES } from '../acp/elicitation';
 import type { AcpAdapterOptions, AcpProviderHooks } from '../acp/hooks';
 import type { AcpSessionModes, AcpToolCall } from '../acp/protocol';
 import type { RuntimeMode } from '../adapter';
-import { readiness, signInWith, type ProviderReadiness } from '../readiness';
+import { execProvider } from '../provider-process';
+import {
+  commandOutputs,
+  lastLine,
+  readiness,
+  signInWith,
+  type ProviderReadiness,
+  type SignInCheckInput,
+} from '../readiness';
 
 const MISTRAL_VIBE_LOGIN = 'vibe-acp --setup';
 
@@ -55,7 +66,16 @@ function mcpAliasOf(toolCall: AcpToolCall): string | undefined {
   return typeof name === 'string' ? /^(mcp_[^.]+)\./.exec(name)?.[1] : undefined;
 }
 
-const VIBE_SIGN_IN = `${signInWith(MISTRAL_VIBE_LOGIN)} On Linux, keep the key in MISTRAL_API_KEY or $VIBE_HOME/.env: sessions cannot reach the desktop keyring.`;
+const VIBE_SIGN_IN = `${signInWith(MISTRAL_VIBE_LOGIN)} On Linux, keep the key in MISTRAL_API_KEY or $VIBE_HOME/.env, or sign in with VIBE_TOKEN_STORE=file set: sessions cannot reach the desktop keyring.`;
+
+/** What signs Vibe in, by the `authState` its `_auth/status` names. */
+const AUTHENTICATED_BY: Record<string, string> = {
+  process_env: 'Signs in with the MISTRAL_API_KEY it was given.',
+  // The active model is on a provider of Vibe's config other than Mistral, and
+  // the key variable that provider names is set.
+  unsupported_provider: "Runs on a model provider from Vibe's config, with its key.",
+  auth_not_required: "Runs on a model provider from Vibe's config that needs no key.",
+};
 
 /**
  * Reads Vibe's `_auth/status` answer: `authenticated`, and since 3.2 where
@@ -71,15 +91,111 @@ export function parseVibeAuthStatus(answer: unknown): ProviderReadiness {
   if (authenticated === true)
     return readiness(
       'authenticated',
-      authState === 'process_env'
-        ? 'Signs in with the MISTRAL_API_KEY it was given.'
-        : 'Signed in to Mistral Vibe.'
+      AUTHENTICATED_BY[String(authState)] ?? 'Signed in to Mistral Vibe.'
     );
   if (authenticated === false) return readiness('unauthenticated', VIBE_SIGN_IN);
   return readiness(
     'unknown',
     'Mistral Vibe did not say whether it is signed in as this check expects. It may be a version this check does not know.'
   );
+}
+
+const VIBE_TEST_PROMPT = 'Reply with the word OK and nothing else.';
+const VIBE_TEST_PROMPT_TIMEOUT_MS = 60_000;
+/** The line `vibe -p` exits 1 with when the provider refuses its key. */
+const KEY_REFUSED = /Invalid API key|\b401\b|Unauthori[sz]ed/i;
+
+/** Vibe's own `vibe`, installed beside `vibe-acp` by every install of it. */
+export function vibeBesideAcp(binaryPath: string): string {
+  return join(dirname(binaryPath), basename(binaryPath).replace(/^vibe-acp/i, 'vibe'));
+}
+
+/**
+ * Reads what `vibe -p … --output json` did: exit 0 and the conversation as a
+ * JSON array once the model answered, or exit 1 with an `Error:` line, which
+ * for a refused key names it and the variable it came from.
+ */
+export function parseVibeTestReply(
+  answered: boolean,
+  stdout: string,
+  stderr: string
+): ProviderReadiness {
+  const said = lastLine(stderr) || lastLine(stdout);
+  if (answered) {
+    try {
+      const messages = JSON.parse(stdout) as Array<{ role?: unknown }>;
+      if (Array.isArray(messages) && messages.some((message) => message.role === 'assistant'))
+        return readiness('authenticated', 'Signed in, and answered a test prompt.');
+    } catch {
+      // Answered as this check does not expect: said so below.
+    }
+    return readiness(
+      'unknown',
+      'Mistral Vibe did not answer the test prompt as this check expects. It may be a version this check does not know.'
+    );
+  }
+  if (KEY_REFUSED.test(said))
+    return readiness(
+      'unauthenticated',
+      `Mistral Vibe could not answer a test prompt (${said.replace(/^Error:\s*/u, '').slice(0, 200)}). ${VIBE_SIGN_IN}`
+    );
+  return readiness(
+    'unknown',
+    `Mistral Vibe could not answer a test prompt${said ? ` ("${said.slice(0, 200)}")` : ''}.`
+  );
+}
+
+/**
+ * Sends Vibe one short prompt with the login its check found, in an empty
+ * folder of its own, and reads whether the model answered: `_auth/status`
+ * takes a key in the environment as given, so a mistyped one reads signed in
+ * until a turn fails. It costs a request, so it is for a login given or
+ * rechecked, never a periodic check.
+ */
+export async function verifyVibeSignIn(input: SignInCheckInput): Promise<ProviderReadiness> {
+  const dir = await mkdtemp(join(tmpdir(), 'vibe-test-prompt-'));
+  try {
+    let stdout: string;
+    let stderr: string;
+    let answered = true;
+    try {
+      ({ stdout, stderr } = await execProvider(
+        vibeBesideAcp(input.binaryPath),
+        ['-p', VIBE_TEST_PROMPT, '--max-turns', '1', '--output', 'json', '--workdir', dir],
+        {
+          cwd: dir,
+          // Not kept as a session, which Vibe would list beside the person's own.
+          env: { ...vibeEnvironment(input.env), VIBE_SESSION_LOGGING: '{"enabled":false}' },
+          timeout: VIBE_TEST_PROMPT_TIMEOUT_MS,
+          maxBuffer: 4 * 1024 * 1024,
+        }
+      ));
+    } catch (error) {
+      answered = false;
+      ({ stdout, stderr } = commandOutputs(error));
+    }
+    return parseVibeTestReply(answered, stdout, stderr);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+/**
+ * The environment every Vibe process runs with, sessions and checks alike.
+ * Without the keyring bus, which sessions are never given, so a check does not
+ * read a key in the desktop keyring that no session can; with Vibe's telemetry
+ * off (`enable_telemetry`); and on Linux with its sign-in tokens in a file
+ * under `$VIBE_HOME` (`VIBE_TOKEN_STORE=file`) unless the machine names a
+ * store, since a keyring store is one no session there can reach.
+ */
+export function vibeEnvironment(env: Record<string, string>): Record<string, string> {
+  return {
+    ...Object.fromEntries(
+      Object.entries(env).filter(([name]) => name !== 'DBUS_SESSION_BUS_ADDRESS')
+    ),
+    VIBE_ENABLE_TELEMETRY: 'false',
+    ...(process.platform === 'linux' && !env.VIBE_TOKEN_STORE ? { VIBE_TOKEN_STORE: 'file' } : {}),
+  };
 }
 
 /** Mistral Vibe's `vibe-acp`. */
@@ -94,22 +210,15 @@ export const mistralVibeAcp: AcpProviderHooks = {
     approvals: true,
     userInput: true,
   },
-  // Sessions are given no keyring bus, so a sign-in check that ran with one
-  // would read a key in the desktop keyring that no session can.
-  launch: ({ binaryPath, env }) => ({
-    command: binaryPath,
-    args: [],
-    env: Object.fromEntries(
-      Object.entries(env).filter(([name]) => name !== 'DBUS_SESSION_BUS_ADDRESS')
-    ),
-  }),
+  launch: ({ binaryPath, env }) => ({ command: binaryPath, args: [], env: vibeEnvironment(env) }),
   loginCommand: MISTRAL_VIBE_LOGIN,
   terminalLogin: true,
-  // Where Vibe keeps its `.env` key, its config and the sessions it resumes.
   // Vibe's `enable_update_checks` and `enable_auto_update`, through its
   // `VIBE_` settings variables.
   selfUpdateOffEnv: { VIBE_ENABLE_UPDATE_CHECKS: 'false', VIBE_ENABLE_AUTO_UPDATE: 'false' },
-  inheritEnv: ['VIBE_HOME'],
+  // Where Vibe keeps its `.env` key, its config and the sessions it resumes,
+  // and where it keeps sign-in tokens.
+  inheritEnv: ['VIBE_HOME', 'VIBE_TOKEN_STORE'],
   // `authMethods` offers browser sign-in whether or not a key is saved, and
   // `authenticate` would open the browser. `_auth/status` is Vibe's read-only
   // answer, covering a key in the environment, in `.env` or in the keyring.
@@ -117,6 +226,7 @@ export const mistralVibeAcp: AcpProviderHooks = {
     await handshake();
     return parseVibeAuthStatus(await request<unknown>('_auth/status', {}));
   },
+  verifySignIn: verifyVibeSignIn,
   // vibe-acp 3.1 takes HTTP MCP servers without declaring `mcpCapabilities.http`.
   mcpCapabilities: { http: true },
   sessionMode: mistralVibeSessionMode,

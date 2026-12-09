@@ -21,7 +21,7 @@
  * | Qwen Code | 0.29.7 | ACP `initialize` then `session/new` |
  * | Cline CLI | 3.0.76 | `~/.cline/data/settings/providers.json`; `cline --json --auto-approve false …` |
  * | Junie | 26.12.1 (4289.3), and 26.9.7 (3110.7) | ACP `session/new` and its notifications; `junie --output-format json --task …` |
- * | Mistral Vibe | 3.2.2 | ACP `_auth/status` |
+ * | Mistral Vibe | 3.2.2 | ACP `_auth/status`; `vibe -p … --max-turns 1 --output json` (as `verifyVibeSignIn`; the answered prompt went to Devstral 2 on a Bedrock endpoint named in Vibe's config, the refused key to Mistral's API) |
  * | DeepSeek Harness | 0.2.2-rc.5 and 0.2.1-rc.5 | `dsh --profile headless --json …` |
  *
  * A capture from a version a check does not know must never read as signed
@@ -38,7 +38,7 @@ import { parseDroidDoctor } from './droid/droid-adapter';
 import { gooseKeyReadiness, parseGooseInfo, parseGooseRunReply } from './goose/sign-in';
 import { junieReadiness, junieSessionReport, parseJunieTaskReply } from './junie/junie-adapter';
 import { kiroKeyTestReadiness, parseKiroWhoami } from './kiro/kiro-acp';
-import { parseVibeAuthStatus } from './mistral-vibe/mistral-vibe-acp';
+import { parseVibeAuthStatus, parseVibeTestReply } from './mistral-vibe/mistral-vibe-acp';
 import { parsePiAuthCheck, parsePiModelList, piAuthReadiness } from './pi/sign-in';
 import { parseQwenSessionNew, QWEN_OAUTH_ENDED, QWEN_SIGN_IN } from './qwen/qwen-acp';
 import type { ProviderReadiness } from './readiness';
@@ -352,6 +352,25 @@ describe('Mistral Vibe 3.2.2', () => {
       status: 'authenticated',
       message: 'Signs in with the MISTRAL_API_KEY it was given.',
     });
+    expect(
+      parseVibeAuthStatus(message('mistral-vibe/3.2.2/auth-status-other-provider.stdout', 2).result)
+    ).toMatchObject({
+      status: 'authenticated',
+      message: "Runs on a model provider from Vibe's config, with its key.",
+    });
+  });
+
+  it('reads a test prompt answered and one refused for its key', () => {
+    expect(
+      parseVibeTestReply(true, fixture('mistral-vibe/3.2.2/prompt-ok.stdout'), '')
+    ).toMatchObject({ status: 'authenticated' });
+    const refused = parseVibeTestReply(
+      false,
+      '',
+      fixture('mistral-vibe/3.2.2/prompt-bad-key.stderr')
+    );
+    expect(refused.status).toBe('unauthenticated');
+    expect(refused.message).toContain('Invalid API key (from env var MISTRAL_API_KEY)');
   });
 });
 
@@ -392,6 +411,7 @@ describe('a capture a reader does not know', () => {
       'cline/3.0.76/providers-openai-compatible.txt',
       'junie/26.12.1/acp-signed-out.jsonl',
       'mistral-vibe/3.2.2/auth-status-api-key.stdout',
+      'mistral-vibe/3.2.2/prompt-ok.stdout',
       'deepseek-harness/0.2.2-rc.5/headless-ok.stdout',
     ].map((path) => [path, fixture(path)])
   );
@@ -453,6 +473,11 @@ describe('a capture a reader does not know', () => {
           return parseVibeAuthStatus(undefined);
         }
       },
+    },
+    {
+      name: 'Vibe test prompt',
+      own: 'mistral-vibe/3.2.2/prompt',
+      read: (text) => parseVibeTestReply(true, text, ''),
     },
     {
       name: 'DeepSeek Harness test prompt',

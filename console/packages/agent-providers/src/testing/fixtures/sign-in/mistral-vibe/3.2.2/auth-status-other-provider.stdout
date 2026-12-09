@@ -1,0 +1,1 @@
+{"jsonrpc":"2.0","id":2,"result":{"authenticated":true,"authState":"unsupported_provider","signOutAvailable":false,"customDomain":null,"customDomainLocked":false,"configError":null}}

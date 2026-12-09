@@ -503,6 +503,16 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
         sign_in_command="vibe-acp --setup",
         flag=ADDITIONAL_AGENT_PROVIDERS,
         login_kinds=("api-key",),
+        tools=(
+            ToolSpec(name="bash", description="Executes shell commands"),
+            ToolSpec(name="read_file", description="Reads file contents"),
+            ToolSpec(name="write_file", description="Creates or overwrites files"),
+            ToolSpec(name="edit", description="Makes targeted edits to files"),
+            ToolSpec(name="grep", description="Searches file contents"),
+            ToolSpec(name="web_fetch", description="Fetches a web page"),
+            ToolSpec(name="task", description="Delegates to a subagent"),
+            ToolSpec(name="todo", description="Keeps a task list"),
+        ),
     ),
     AgentProvider(
         id="goose",

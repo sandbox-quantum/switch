@@ -1,16 +1,17 @@
 import { spawnSync } from 'node:child_process';
 import { homedir, tmpdir } from 'node:os';
 import { checkAcpSignIn } from '../acp/acp-adapter';
+import { PROVIDER_ENV_VARS } from '../host/agent-env';
 import { describeConformance, echoMcpServerSpec } from '../testing/index';
 import { createMistralVibeAdapter, mistralVibeAcp } from './mistral-vibe-acp';
 
-// The harness hands the CLI a minimal environment, so a key or a Vibe home
-// set in the shell would not reach it otherwise.
+/**
+ * The provider variables a session host passes on (a Mistral key, `VIBE_HOME`,
+ * the key of a provider Vibe's config names), passed on here too because the
+ * harness gives the CLI a minimal environment.
+ */
 const env = Object.fromEntries(
-  ['MISTRAL_API_KEY', 'VIBE_HOME'].flatMap((key) => {
-    const value = process.env[key];
-    return value ? [[key, value]] : [];
-  })
+  PROVIDER_ENV_VARS.flatMap((key) => (process.env[key] ? [[key, process.env[key]!]] : []))
 );
 
 describeConformance('mistral-vibe', {
