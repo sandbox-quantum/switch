@@ -86,7 +86,9 @@ def test_setting_none_of_them_is_the_ordinary_case() -> None:
 
 
 def test_a_complete_secret_configuration_is_accepted() -> None:
-    assert _config(**_APP).teams_app_client_secret == "secret"
+    config = _config(**_APP)
+    assert config.teams_app_client_secret == "secret"
+    assert config.teams_app_name == "Switch Rooms"
 
 
 def test_a_certificate_credential_is_accepted() -> None:
@@ -157,23 +159,30 @@ def test_a_tenant_that_is_not_a_directory_id_raises(tenant: str) -> None:
         _config(**_without(teams_app_tenant_id=tenant))
 
 
-def test_a_notification_key_that_is_not_the_certificates_raises() -> None:
-    """Graph would encrypt every captured message to a key Switch does not hold."""
-    _, other_key = _keypair()
+@pytest.mark.parametrize(
+    ("removed", "overrides"),
+    [
+        # Graph would encrypt every captured message to a key Switch does not hold.
+        pytest.param(
+            (),
+            {"teams_app_notification_private_key": _CREDENTIAL_KEY},
+            id="notification-key",
+        ),
+        pytest.param(
+            ("teams_app_client_secret",),
+            {
+                "teams_app_certificate": _CREDENTIAL_CERT,
+                "teams_app_certificate_private_key": _NOTIFICATION_KEY,
+            },
+            id="credential-key",
+        ),
+    ],
+)
+def test_a_key_that_is_not_the_certificates_raises(
+    removed: tuple[str, ...], overrides: dict[str, str]
+) -> None:
     with pytest.raises(ValueError, match="are not a pair"):
-        _config(**_without(teams_app_notification_private_key=other_key))
-
-
-def test_a_credential_key_that_is_not_the_certificates_raises() -> None:
-    _, other_key = _keypair()
-    with pytest.raises(ValueError, match="are not a pair"):
-        _config(
-            **_without(
-                "teams_app_client_secret",
-                teams_app_certificate=_CREDENTIAL_CERT,
-                teams_app_certificate_private_key=other_key,
-            )
-        )
+        _config(**_without(*removed, **overrides))
 
 
 def test_a_non_rsa_notification_key_raises() -> None:
@@ -188,14 +197,26 @@ def test_a_non_rsa_notification_key_raises() -> None:
         _config(**_without(teams_app_notification_previous_private_key=pem))
 
 
-def test_a_garbled_key_names_its_setting() -> None:
-    with pytest.raises(ValueError, match="TEAMS_APP_NOTIFICATION_PRIVATE_KEY"):
-        _config(**_without(teams_app_notification_private_key="not a key"))
-
-
-def test_a_garbled_certificate_names_its_setting() -> None:
-    with pytest.raises(ValueError, match="TEAMS_APP_NOTIFICATION_CERTIFICATE"):
-        _config(**_without(teams_app_notification_certificate="not a certificate"))
+@pytest.mark.parametrize(
+    ("setting", "value", "match"),
+    [
+        pytest.param(
+            "teams_app_notification_private_key",
+            "not a key",
+            "TEAMS_APP_NOTIFICATION_PRIVATE_KEY",
+            id="key",
+        ),
+        pytest.param(
+            "teams_app_notification_certificate",
+            "not a certificate",
+            "TEAMS_APP_NOTIFICATION_CERTIFICATE",
+            id="certificate",
+        ),
+    ],
+)
+def test_a_garbled_pem_names_its_setting(setting: str, value: str, match: str) -> None:
+    with pytest.raises(ValueError, match=match):
+        _config(**_without(**{setting: value}))
 
 
 def test_a_missing_federated_token_file_raises(tmp_path: Path) -> None:
@@ -216,10 +237,6 @@ def test_an_app_with_no_public_origin_raises() -> None:
 def test_a_privacy_page_that_is_not_https_raises() -> None:
     with pytest.raises(ValueError, match="TEAMS_APP_PRIVACY_URL must be an https"):
         _config(**_without(teams_app_privacy_url="http://switch.example/privacy"))
-
-
-def test_the_app_is_called_switch_rooms_unless_named() -> None:
-    assert _config(**_APP).teams_app_name == "Switch Rooms"
 
 
 def test_an_environment_can_name_its_app() -> None:

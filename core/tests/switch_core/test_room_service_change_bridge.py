@@ -868,25 +868,32 @@ class TestChangeBridge:
         assert not any(e[0] == "add_users" for e in events)
         assert ("ensure_in_room", "room-1", ["owner-account"]) in events
 
-    async def test_the_owner_is_put_in_a_new_private_channel_elsewhere(
-        self,
+    @pytest.mark.parametrize(
+        ("channel_type", "owner_setup"),
+        [
+            pytest.param("channel_private", _owner_linked, id="private"),
+            pytest.param("channel_public", _owner_account, id="public"),
+        ],
+    )
+    async def test_the_owner_is_put_in_a_new_channel_on_a_move(
+        self, channel_type: str, owner_setup: Callable[[RoomService], None]
     ) -> None:
         # The one person a move carries over: without them a new private
         # channel would be one nobody can get into.
         events: list[Any] = []
         svc, _, new_bridge = self._moving(events)
         new_bridge.adapter._new_channel_id = "chan-new"
-        _owner_linked(svc)
+        owner_setup(svc)
 
         await svc.change_bridge(
             "room-1",
             bridge_id="bridge-new",
-            channel_type="channel_private",
+            channel_type=channel_type,
             acting_user_id=None,
             acting_is_admin=True,
         )
 
-        assert ("create_channel", "Work", "A room", "channel_private") in events
+        assert ("create_channel", "Work", "A room", channel_type) in events
         assert ("add_users", "chan-new", ["owner-account"]) in events
         assert ("ensure_in_room", "room-1", ["owner-account"]) in events
 
@@ -933,43 +940,30 @@ class TestChangeBridge:
                 acting_is_admin=True,
             )
 
-    async def test_the_owner_is_put_in_a_private_channel_given_to_a_room(
-        self,
+    @pytest.mark.parametrize(
+        ("channel_type", "owner_setup"),
+        [
+            pytest.param("channel_private", _owner_linked, id="private"),
+            pytest.param("channel_public", _owner_account, id="public"),
+        ],
+    )
+    async def test_the_owner_is_put_in_a_channel_given_to_a_room(
+        self, channel_type: str, owner_setup: Callable[[RoomService], None]
     ) -> None:
         events: list[Any] = []
         svc, _, new_bridge = self._moving(events)
         new_bridge.adapter._new_channel_id = "chan-new"
-        _owner_linked(svc)
+        owner_setup(svc)
         svc._require_tenant_bridge = _no_check  # type: ignore[method-assign]
 
         await svc.link_bridge_to_room(
             "room-1",
             "bridge-new",
-            "channel_private",
+            channel_type,
             acting_user_id=None,
             acting_is_admin=True,
         )
 
-        assert ("add_users", "chan-new", ["owner-account"]) in events
-        assert ("ensure_in_room", "room-1", ["owner-account"]) in events
-
-    async def test_the_owner_is_put_in_a_new_public_channel_on_a_move(
-        self,
-    ) -> None:
-        events: list[Any] = []
-        svc, _, new_bridge = self._moving(events)
-        new_bridge.adapter._new_channel_id = "chan-new"
-        _owner_account(svc)
-
-        await svc.change_bridge(
-            "room-1",
-            bridge_id="bridge-new",
-            channel_type="channel_public",
-            acting_user_id=None,
-            acting_is_admin=True,
-        )
-
-        assert ("create_channel", "Work", "A room", "channel_public") in events
         assert ("add_users", "chan-new", ["owner-account"]) in events
         assert ("ensure_in_room", "room-1", ["owner-account"]) in events
 
@@ -1012,26 +1006,6 @@ class TestChangeBridge:
 
         assert room_store.update_bridge_calls[0]["external_channel_id"] == "chan-new"
         assert ("remove_room_mapping", "room-1") in events
-
-    async def test_the_owner_is_put_in_a_public_channel_given_to_a_room(
-        self,
-    ) -> None:
-        events: list[Any] = []
-        svc, _, new_bridge = self._moving(events)
-        new_bridge.adapter._new_channel_id = "chan-new"
-        _owner_account(svc)
-        svc._require_tenant_bridge = _no_check  # type: ignore[method-assign]
-
-        await svc.link_bridge_to_room(
-            "room-1",
-            "bridge-new",
-            "channel_public",
-            acting_user_id=None,
-            acting_is_admin=True,
-        )
-
-        assert ("add_users", "chan-new", ["owner-account"]) in events
-        assert ("ensure_in_room", "room-1", ["owner-account"]) in events
 
     async def test_linking_a_public_channel_is_not_failed_when_the_owner_is_refused(
         self,

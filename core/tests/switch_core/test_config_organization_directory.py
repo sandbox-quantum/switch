@@ -21,16 +21,9 @@ CONNECT = dict(
 
 
 def test_a_server_keeps_its_own_organizations_by_default() -> None:
-    assert _config().organization_directory == "local"
-
-
-def test_workos_with_its_key_and_sign_in_is_accepted() -> None:
-    config: SwitchConfig = _config(
-        organization_directory="workos",
-        workos_api_key="sk_test_example",  # gitleaks:allow
-        **OIDC,
-    )
-    assert config.organization_directory == "workos"
+    config: SwitchConfig = _config()
+    assert config.organization_directory == "local"
+    assert config.gateway_password_login_enabled
 
 
 def test_workos_without_its_key_is_refused() -> None:
@@ -72,10 +65,6 @@ def test_workos_keeps_the_password_form_a_deployment_turns_on() -> None:
         **OIDC,
     )
     assert config.gateway_password_login_enabled
-
-
-def test_the_local_directory_keeps_the_password_form_by_default() -> None:
-    assert _config().gateway_password_login_enabled
 
 
 def test_workos_with_open_sign_up_is_accepted() -> None:
@@ -120,6 +109,7 @@ def test_workos_with_authkit_sign_in_is_accepted() -> None:
         workos_client_id="client_EXAMPLE",
         gateway_oidc_redirect_url="https://switch.example.test/gateway/auth/oidc/callback",
     )
+    assert config.organization_directory == "workos"
     assert config.identity_issuer == "https://api.workos.com/user_management"
 
 

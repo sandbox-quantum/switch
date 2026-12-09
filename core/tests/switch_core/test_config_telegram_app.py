@@ -58,22 +58,21 @@ def test_an_app_with_no_public_origin_raises() -> None:
 
 
 @pytest.mark.parametrize(
-    "secret", ["has space" * 4, "has/slash" * 4, "x" * 257, "ümlaut" * 6]
+    ("secret", "match"),
+    [
+        pytest.param("has space" * 4, "TELEGRAM_APP_WEBHOOK_SECRET", id="space"),
+        pytest.param("has/slash" * 4, "TELEGRAM_APP_WEBHOOK_SECRET", id="slash"),
+        pytest.param("x" * 257, "TELEGRAM_APP_WEBHOOK_SECRET", id="too-long"),
+        pytest.param("ümlaut" * 6, "TELEGRAM_APP_WEBHOOK_SECRET", id="non-ascii"),
+        # Telegram would take one character; this deployment holds the secret to
+        # the same 32-character floor as the others it chooses.
+        pytest.param("x" * 31, "at least 32 characters", id="too-short"),
+    ],
 )
-def test_a_secret_telegram_would_refuse_raises(secret: str) -> None:
-    with pytest.raises(ValueError, match="TELEGRAM_APP_WEBHOOK_SECRET"):
+def test_a_secret_telegram_would_refuse_raises(secret: str, match: str) -> None:
+    with pytest.raises(ValueError, match=match):
         _config(
             **{**_APP, "telegram_app_webhook_secret": secret},
-            messaging_public_url=_ORIGIN,
-        )
-
-
-def test_a_short_secret_raises() -> None:
-    """Telegram would take one character; this deployment holds the secret to
-    the same 32-character floor as the others it chooses."""
-    with pytest.raises(ValueError, match="at least 32 characters"):
-        _config(
-            **{**_APP, "telegram_app_webhook_secret": "x" * 31},
             messaging_public_url=_ORIGIN,
         )
 

@@ -23,7 +23,7 @@ _TENANT_ZERO_ID = "00000000-0000-0000-0000-000000000000"
 
 
 async def test_owners_become_admins_and_owner_is_refused(postgres_url: str) -> None:
-    engine = await _fixture_engine(postgres_url)
+    engine = await _fixture_engine(postgres_url, _PRE_MIGRATION_REVISION)
     try:
         async with engine.begin() as connection:
             await connection.run_sync(_upgrade_to(_PRE_MIGRATION_REVISION))

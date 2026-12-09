@@ -1,7 +1,7 @@
 """switch_core.bridges.agent.operations.callctx: the finalisation edge of
 `call_context`.
 
-Mirrors `test_logging_context.py`'s case for `log_context`, but for the call
+Mirrors `test_request_context.py`'s finalisation case for `log_context`, but for the call
 context: it restores a call token *and* a log token together, so both must be
 skipped consistently when the block is unwound by `GeneratorExit` rather than
 resumed.

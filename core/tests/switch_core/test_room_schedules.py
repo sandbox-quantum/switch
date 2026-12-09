@@ -355,37 +355,40 @@ async def test_an_agent_that_left_the_room_is_no_longer_addressed(
     assert body == "@triage Summarise the new issues."
 
 
-async def test_a_schedule_with_none_of_its_agents_left_is_paused_and_the_room_told(
+@pytest.mark.parametrize(
+    ("setup", "told_of"),
+    [
+        pytest.param(
+            {"agents": ("repro",), "in_room": ("triage",)},
+            "Paused a schedule",
+            id="none-of-its-agents-left",
+        ),
+        pytest.param(
+            {"author_owns_room": False},
+            "Priya, who it speaks for, may no longer manage",
+            id="its-author-lost-the-room",
+        ),
+        pytest.param(
+            {"setter": "minder"},
+            "the agent that set it up is no longer",
+            id="its-agent-left-the-room",
+        ),
+    ],
+)
+async def test_a_schedule_that_can_no_longer_run_is_paused_and_the_room_told(
     session_factory: async_sessionmaker[AsyncSession],
+    setup: dict[str, Any],
+    told_of: str,
 ) -> None:
     due = _utc(2026, 11, 4, 9, 0)
-    room, schedule_id, _ = await _schedule(
-        session_factory, agents=("repro",), in_room=("triage",), due_at=due
-    )
+    room, schedule_id, _ = await _schedule(session_factory, due_at=due, **setup)
     admin = _Admin()
 
     await _scheduler(session_factory, admin).fire_due(due)
 
     assert admin.posts == []
     [(told, notice)] = admin.notices
-    assert told == room and "Paused a schedule" in notice
-    assert (await _stored(session_factory, schedule_id)).paused is True
-
-
-async def test_a_schedule_whose_author_lost_the_room_is_paused_and_the_room_told(
-    session_factory: async_sessionmaker[AsyncSession],
-) -> None:
-    due = _utc(2026, 11, 4, 9, 0)
-    room, schedule_id, _ = await _schedule(
-        session_factory, due_at=due, author_owns_room=False
-    )
-    admin = _Admin()
-
-    await _scheduler(session_factory, admin).fire_due(due)
-
-    assert admin.posts == []
-    [(told, notice)] = admin.notices
-    assert told == room and "Priya, who it speaks for, may no longer manage" in notice
+    assert told == room and told_of in notice
     assert (await _stored(session_factory, schedule_id)).paused is True
 
 
@@ -405,21 +408,6 @@ async def test_a_schedule_an_agent_set_up_is_posted_as_that_agent(
     assert speaker is not None
     assert (speaker.user_id, speaker.name) == (author, "minder")
     assert speaker.agent_id is not None
-
-
-async def test_a_schedule_whose_agent_left_the_room_is_paused_and_the_room_told(
-    session_factory: async_sessionmaker[AsyncSession],
-) -> None:
-    due = _utc(2026, 11, 4, 9, 0)
-    room, schedule_id, _ = await _schedule(session_factory, setter="minder", due_at=due)
-    admin = _Admin()
-
-    await _scheduler(session_factory, admin).fire_due(due)
-
-    assert admin.posts == []
-    [(told, notice)] = admin.notices
-    assert told == room and "the agent that set it up is no longer" in notice
-    assert (await _stored(session_factory, schedule_id)).paused is True
 
 
 async def test_a_process_that_cannot_post_leaves_the_run_for_one_that_can(
@@ -544,18 +532,28 @@ async def test_the_loop_reads_the_time_off_the_database_every_pod_shares(
 # ── Limits ───────────────────────────────────────────────────────────────────
 
 
-def test_a_rule_that_runs_closer_than_the_minimum_is_refused() -> None:
-    with pytest.raises(ScheduleError, match="1 minute apart.*once every 5 minutes"):
-        require_spacing(
-            "* * * * *", LONDON, _utc(2026, 11, 4, 9, 0), timedelta(minutes=5)
-        )
-
-
-def test_a_rule_whose_runs_bunch_once_a_day_is_refused() -> None:
-    with pytest.raises(ScheduleError, match="2 minutes apart"):
-        require_spacing(
-            "0,2 9 * * *", LONDON, _utc(2026, 11, 4, 12, 0), timedelta(minutes=5)
-        )
+@pytest.mark.parametrize(
+    ("cron", "after", "match"),
+    [
+        pytest.param(
+            "* * * * *",
+            _utc(2026, 11, 4, 9, 0),
+            "1 minute apart.*once every 5 minutes",
+            id="closer-than-the-minimum",
+        ),
+        pytest.param(
+            "0,2 9 * * *",
+            _utc(2026, 11, 4, 12, 0),
+            "2 minutes apart",
+            id="runs-bunch-once-a-day",
+        ),
+    ],
+)
+def test_a_rule_whose_runs_are_too_close_is_refused(
+    cron: str, after: datetime, match: str
+) -> None:
+    with pytest.raises(ScheduleError, match=match):
+        require_spacing(cron, LONDON, after, timedelta(minutes=5))
 
 
 def test_a_rule_spaced_at_the_minimum_is_kept() -> None:

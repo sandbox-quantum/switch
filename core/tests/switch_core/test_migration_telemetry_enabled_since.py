@@ -18,6 +18,7 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 
+from tests.migration_templates import database_at
 from tests.switch_core.test_migration_oidc_identities_backfill import _upgrade_to
 
 _DB = "migration_telemetry_enabled_since"
@@ -31,15 +32,9 @@ _LAST_SNAPSHOT = datetime(2026, 11, 8, tzinfo=UTC)
 
 @pytest.fixture
 async def migration_url(postgres_url: str) -> Any:
-    admin = create_async_engine(postgres_url, isolation_level="AUTOCOMMIT")
-    async with admin.connect() as connection:
-        await connection.execute(text(f'DROP DATABASE IF EXISTS "{_DB}"'))
-        await connection.execute(text(f'CREATE DATABASE "{_DB}"'))
-    await admin.dispose()
-
-    base, _, _ = postgres_url.rpartition("/")
+    url = await database_at(postgres_url, _DB, _PRE_MIGRATION_REVISION, ())
     try:
-        yield f"{base}/{_DB}"
+        yield url
     finally:
         admin = create_async_engine(postgres_url, isolation_level="AUTOCOMMIT")
         async with admin.connect() as connection:

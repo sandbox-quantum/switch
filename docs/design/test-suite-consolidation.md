@@ -1,6 +1,6 @@
 # Test suite consolidation: from unit tests to properties
 
-Status: in progress. Phase 0 (measurement and tooling) is built. Phases 1 to 8 are done without the property checkers, which are still on an open branch.
+Status: in progress. Phase 0 (measurement and tooling) is built. Phases 1 to 9 are done without the property checkers, which are still on an open branch.
 
 Switch's core test suite has grown one unit test at a time. Property-based
 testing (`docs/design/property-testing-v1.md`, the `testing` skill) now checks
@@ -559,6 +559,54 @@ were left out of the review.
   of parity runs about 30 had piled up and Docker stopped answering for an
   hour. Remove stale ones between long runs.
 
+## Phase 9: top-level files and config (done)
+
+The files directly under `core/tests/switch_core/` and `core/tests/`: the
+`test_config_*` files, logging, rooms and room service, schedules, and the
+data-migration tests. Three reviewers split them, and a fourth looked only at
+where the time goes.
+
+- **What went.** 12 test functions and one whole file
+  (`test_logging_context.py`, which `test_request_context.py` and two
+  agent-bridge tests repeat), and near-identical tests merged into
+  parametrized ones, each keeping every case:
+  - per-setting config tests became one table per settings group;
+  - room, alias and channel tests that asked the same question with a
+    different value;
+  - six "this migration only adds" checks became one parametrized test in
+    `test_migration_chain.py`, and the operator, OIDC and upstream-merge
+    scenarios one test each.
+  Collected tests in the touched files went from 820 to 802.
+- **The parity check.** 4,894 mutants on lines a dropped test runs; the
+  dropped tests kill 495, and the remaining tests kill all 495. The tool
+  cannot mutate migration scripts, because Alembic loads them by path rather
+  than by import (2,579 "not-loaded" mutants). So no migration test was
+  deleted on parity alone: the migration changes are merges, which keep
+  every case. `test_migration_upstream_merge.py::test_a_database_at_the_twelfth_merge_runs_ours_after_it`
+  stays because the tool cannot check it.
+- **A test that could not fail properly.** "Running it twice is a no-op" in
+  `test_migration_operator_owns_tenant_zero.py` ran the upgrade once, so the
+  second run was never tested. It now stamps back to the revision before the
+  migration and upgrades again. A planted bug that only shows on a second
+  run (the update turning an owner back into a member) fails this test and
+  no other.
+- **Time.** The migration tests spent about 83% of their time building an
+  empty database up to their starting revision. `core/tests/migration_templates.py`
+  does that climb once per revision and process: it upgrades from the
+  nearest template already built and keeps the result as a Postgres
+  template, so each later test starts with a `CREATE DATABASE ... TEMPLATE`.
+  The steps a test checks still run for real. Two tests keep the straight
+  upgrade from an empty database, so the order a merge is applied in is
+  still covered: `test_migration_parity.py` and
+  `test_a_fresh_database_upgrades_to_the_head`. The `postgres_url` fixture
+  drops the templates when the session ends, and a run that died first
+  leaves them for the next run to drop. Tests whose first step is under test
+  now start at the parent revision.
+- **What it bought.** About 410 fewer test lines, and a 181-line helper. On
+  the touched files, run the same way before and after, summed test time went
+  from 444 to 286 seconds and wall time from 63 to 45 on a quiet run. A noisier
+  run gave 449 to 392 and 65 to 60.
+
 ## Steps for each area
 
 1. Run the inventory for the area and group its tests by claim.
@@ -595,3 +643,4 @@ measured when a phase starts.
 | gateway | 80,143 | 79,339 | 1,777 | about 1,558 (measured; the route cache and cheap bcrypt) | not measured | parity: 18 of the 2,021 mutants the dropped tests killed were missed; 8 caught again by folds, 9 caught by kept tests the tool does not credit, 1 flaky; 1 weak test fixed |
 | connections | 15,230 | 14,877 | 89 | about 86 (89 less the dropped tests) | not measured | parity: 0 failures over the 1,095 mutants the dropped tests killed |
 | phase 8 areas (db, management, telemetry and the rest) | 101,247 | about 100,240 | about 808 | measured on the same suites: 2,575 to 2,269 summed, with gateway | not measured | parity: 16 of the 1,555 mutants the dropped tests killed were missed; 11 caught by kept tests when planted, 2 by a fold, 3 put 2 tests back |
+| top-level files and config | 49,302 | 48,893 (and a 181-line migration template helper) | 444 (measured on the touched files) | about 286 (the migration template cache) | not measured | parity: 0 failures over the 495 mutants the dropped tests killed; migration scripts can't be mutated, so migration tests were only merged; 1 test that could not fail fixed |

@@ -1,6 +1,6 @@
 """BearerAuthMiddleware's log-context restore on the agent-authenticated path.
 
-Mirrors `test_logging_context.py`'s finalisation case for the raw
+Mirrors `test_request_context.py`'s finalisation case for the raw
 `bind_log_context`/`unbind_log_context` pair the middleware used to carry in a
 `try`/`finally`: a downstream app coroutine dropped while suspended and
 finalised by the garbage collector runs its `finally` in whatever context the

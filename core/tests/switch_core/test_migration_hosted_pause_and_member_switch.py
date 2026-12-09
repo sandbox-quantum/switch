@@ -15,6 +15,8 @@ from alembic.script import ScriptDirectory
 from sqlalchemy import Connection, text
 from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
 
+from tests.migration_templates import database_at
+
 _CORE = Path(__file__).resolve().parents[2]
 _DB = "migration_hosted_pause_and_member_switch"
 
@@ -47,15 +49,9 @@ def _migrate(revision: str, *, downgrade: bool) -> Any:
 
 @pytest.fixture
 async def database_url(postgres_url: str) -> Any:
-    admin = create_async_engine(postgres_url, isolation_level="AUTOCOMMIT")
-    async with admin.connect() as connection:
-        await connection.execute(text(f'DROP DATABASE IF EXISTS "{_DB}"'))
-        await connection.execute(text(f'CREATE DATABASE "{_DB}"'))
-    await admin.dispose()
-
-    base, _, _ = postgres_url.rpartition("/")
+    url = await database_at(postgres_url, _DB, _BEFORE, ())
     try:
-        yield f"{base}/{_DB}"
+        yield url
     finally:
         admin = create_async_engine(postgres_url, isolation_level="AUTOCOMMIT")
         async with admin.connect() as connection:

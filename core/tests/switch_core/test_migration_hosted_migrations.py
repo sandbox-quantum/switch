@@ -10,28 +10,17 @@ needs; with none, it restores the old check and drops the table.
 from __future__ import annotations
 
 import pytest
-from alembic.config import Config
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from tests.switch_core.test_migration_cloud_machine_backend import (
-    _CORE,
     _drop,
     _engine,
     _move,
-    _script,
 )
 
 _BEFORE = "d9e4b7a2c615"  # the twelfth merge
 _UNDER_TEST = "c118ea00053c"
-
-
-def test_the_revision_is_expand_only() -> None:
-    """An older Core may serve a database at this revision."""
-    revision = _script(Config(str(_CORE / "alembic.ini"))).get_revision(_UNDER_TEST)
-    assert revision is not None
-    assert revision.module.expand_only is True
-    assert revision.down_revision == _BEFORE
 
 
 async def _shape(engine: AsyncEngine) -> tuple[bool, str]:
@@ -68,7 +57,7 @@ _SEED = (
 
 
 async def test_up_down_up(postgres_url: str) -> None:
-    engine = await _engine(postgres_url)
+    engine = await _engine(postgres_url, _BEFORE)
     try:
         async with engine.begin() as connection:
             await connection.run_sync(_move(_BEFORE))
@@ -96,7 +85,7 @@ async def test_up_down_up(postgres_url: str) -> None:
 async def test_the_downgrade_refuses_while_a_machine_is_frozen_for_a_move(
     postgres_url: str,
 ) -> None:
-    engine = await _engine(postgres_url)
+    engine = await _engine(postgres_url, _BEFORE)
     try:
         async with engine.begin() as connection:
             await connection.run_sync(_move(_UNDER_TEST))

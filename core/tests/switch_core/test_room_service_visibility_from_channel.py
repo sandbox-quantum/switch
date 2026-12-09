@@ -100,30 +100,49 @@ def test_visibility_for_channel(channel_type: str, expected: str) -> None:
     assert visibility_for_channel(channel_type) == expected
 
 
-async def test_a_new_private_channel_makes_a_private_room(world: Any) -> None:
+@pytest.mark.parametrize(
+    ("config", "channel_type", "read", "write"),
+    [
+        pytest.param(
+            {"channel_type": "channel_private"},
+            "channel_private",
+            "private",
+            "private",
+            id="a-new-private-channel-makes-a-private-room",
+        ),
+        pytest.param(
+            {"channel_type": "channel_public"},
+            "channel_public",
+            "public",
+            "private",
+            id="a-new-public-channel-makes-a-public-room",
+        ),
+        pytest.param(
+            {},
+            "channel_private",
+            "private",
+            "private",
+            id="a-new-channel-is-private-unless-told",
+        ),
+        pytest.param(
+            {"read_visibility": "public"},
+            "channel_public",
+            "public",
+            "private",
+            id="asking-for-a-public-room-makes-a-public-channel",
+        ),
+    ],
+)
+async def test_a_new_channel_and_its_room_agree(
+    world: Any, config: dict[str, str], channel_type: str, read: str, write: str
+) -> None:
     make, bridge = world
-    room = await make(bridge_id=bridge, channel_type="channel_private")
-    assert (room.read_visibility, room.write_visibility) == ("private", "private")
-
-
-async def test_a_new_public_channel_makes_a_public_room(world: Any) -> None:
-    make, bridge = world
-    room = await make(bridge_id=bridge, channel_type="channel_public")
-    assert (room.read_visibility, room.write_visibility) == ("public", "private")
-
-
-async def test_an_existing_channel_is_asked_what_it_is(world: Any) -> None:
-    make, bridge = world
-    room = await make(
-        existing_type="channel_private",
-        bridge_id=bridge,
-        external_channel_id="chan-existing",
-        # Who may bind a private channel is another test's subject
-        # (`test_room_service_channel_checks`).
-        acting_is_admin=True,
+    room = await make(bridge_id=bridge, **config)
+    assert (room.channel_type, room.read_visibility, room.write_visibility) == (
+        channel_type,
+        read,
+        write,
     )
-    assert room.channel_type == "channel_private"
-    assert room.read_visibility == "private"
 
 
 @pytest.mark.parametrize("existing_type", ["channel_private", "lobby"])
@@ -177,18 +196,6 @@ async def test_a_private_room_with_no_channel_needs_no_linked_account(
     make.svc._private_channel_creator = _refuse
     room = await make(internal_only=True)
     assert (room.channel_type, room.read_visibility) == ("channel_private", "private")
-
-
-async def test_a_new_channel_is_private_unless_told(world: Any) -> None:
-    make, bridge = world
-    room = await make(bridge_id=bridge)
-    assert (room.channel_type, room.read_visibility) == ("channel_private", "private")
-
-
-async def test_asking_for_a_public_room_makes_a_public_channel(world: Any) -> None:
-    make, bridge = world
-    room = await make(bridge_id=bridge, read_visibility="public")
-    assert (room.channel_type, room.read_visibility) == ("channel_public", "public")
 
 
 @pytest.mark.parametrize("channel_type", ["channel_private", "direct"])

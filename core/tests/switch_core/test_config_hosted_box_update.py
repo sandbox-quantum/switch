@@ -41,35 +41,22 @@ def test_none_set_means_no_update(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.parametrize(
-    "image",
+    ("field", "value"),
     [
-        "registry.example/box:1.4.2",
-        "registry.example/box:latest",
-        "registry.example/box",
+        pytest.param("image", "registry.example/box:1.4.2", id="image-by-version-tag"),
+        pytest.param("image", "registry.example/box:latest", id="image-by-latest-tag"),
+        pytest.param("image", "registry.example/box", id="image-with-no-digest"),
+        pytest.param("severity", "urgent", id="unknown-severity"),
+        pytest.param("severity", "CRITICAL", id="upper-case-severity"),
+        pytest.param("severity", "", id="empty-severity"),
+        pytest.param(
+            "published_at", "2026-12-01T12:00:00", id="published-time-without-a-zone"
+        ),
     ],
 )
-def test_an_image_by_tag_fails_at_start(
-    monkeypatch: pytest.MonkeyPatch, image: str
+def test_a_setting_that_would_misread_the_update_fails_at_start(
+    monkeypatch: pytest.MonkeyPatch, field: str, value: str
 ) -> None:
-    monkeypatch.setenv("HOSTED_BOX_UPDATE", _setting(image=image))
-    with pytest.raises(ValidationError, match="hosted_box_update"):
-        _config()
-
-
-@pytest.mark.parametrize("severity", ["urgent", "CRITICAL", ""])
-def test_an_unknown_severity_fails_at_start(
-    monkeypatch: pytest.MonkeyPatch, severity: str
-) -> None:
-    monkeypatch.setenv("HOSTED_BOX_UPDATE", _setting(severity=severity))
-    with pytest.raises(ValidationError, match="hosted_box_update"):
-        _config()
-
-
-def test_a_published_time_without_a_zone_fails_at_start(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setenv(
-        "HOSTED_BOX_UPDATE", _setting(published_at="2026-12-01T12:00:00")
-    )
+    monkeypatch.setenv("HOSTED_BOX_UPDATE", _setting(**{field: value}))
     with pytest.raises(ValidationError, match="hosted_box_update"):
         _config()

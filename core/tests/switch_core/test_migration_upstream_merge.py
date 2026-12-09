@@ -49,6 +49,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 from switch_core.db.schema_version import record_expand_only
+from tests.migration_templates import database_at
 
 _CORE = Path(__file__).resolve().parents[2]
 _MIGRATION_DB = "migration_upstream_merge"
@@ -427,7 +428,15 @@ def _without_main_thirteenth(ran: list[str]) -> list[str]:
     return [r for r in body if r != _MAIN_THIRTEENTH]
 
 
-async def _engine(postgres_url: str) -> AsyncEngine:
+async def _engine(postgres_url: str, revision: str) -> AsyncEngine:
+    """An engine on this module's database, already at `revision`, as
+    `_upgrade` would have left it."""
+    return create_async_engine(
+        await database_at(postgres_url, _MIGRATION_DB, revision, (record_expand_only,))
+    )
+
+
+async def _empty_engine(postgres_url: str) -> AsyncEngine:
     admin = create_async_engine(postgres_url, isolation_level="AUTOCOMMIT")
     async with admin.connect() as connection:
         await connection.execute(text(f'DROP DATABASE IF EXISTS "{_MIGRATION_DB}"'))
@@ -585,7 +594,7 @@ def test_only_a_revision_with_one_parent_is_marked_expand_only() -> None:
 
 
 async def test_a_fresh_database_upgrades_to_the_head(postgres_url: str) -> None:
-    engine = await _engine(postgres_url)
+    engine = await _empty_engine(postgres_url)
     try:
         async with engine.begin() as connection:
             await connection.run_sync(_upgrade(_HEAD))
@@ -605,7 +614,7 @@ async def test_the_test_servers_database_upgrades_through_both_chains(
     merge with main, main's next 10 and the second merge, main's
     `95b5d17f4519` and the third merge, main's next 6 and the fourth merge,
     main's next 3 and the head, and nothing else."""
-    engine = await _engine(postgres_url)
+    engine = await _engine(postgres_url, _TEST_SERVER)
     try:
         async with engine.begin() as connection:
             await connection.run_sync(_upgrade(_TEST_SERVER))
@@ -667,7 +676,7 @@ async def test_a_database_at_the_first_merge_runs_mains_ten_then_the_merges(
     upgrade runs main's ten revisions and the second merge, then main's
     `95b5d17f4519`, the third merge, main's next 6, the fourth merge, main's
     next 3 and the head, and nothing else."""
-    engine = await _engine(postgres_url)
+    engine = await _engine(postgres_url, _FIRST_MAIN_MERGE)
     try:
         async with engine.begin() as connection:
             await connection.run_sync(_upgrade(_FIRST_MAIN_MERGE))
@@ -719,7 +728,7 @@ async def test_a_database_at_the_second_merge_runs_mains_index_then_the_head(
     """At `31ab60609360`: the next upgrade runs main's `95b5d17f4519`, the
     third merge and main's next 6, the fourth merge and main's next 3, then
     the head, and nothing else."""
-    engine = await _engine(postgres_url)
+    engine = await _engine(postgres_url, _SECOND_MAIN_MERGE)
     try:
         async with engine.begin() as connection:
             await connection.run_sync(_upgrade(_SECOND_MAIN_MERGE))
@@ -759,7 +768,7 @@ async def test_a_database_at_the_third_merge_runs_mains_six_then_the_head(
     next upgrade runs main's six revisions in order, then the fourth merge and
     main's next 3, then the head, and the stop-reason check then allows both
     chains' values."""
-    engine = await _engine(postgres_url)
+    engine = await _engine(postgres_url, _THIRD_MAIN_MERGE)
     try:
         async with engine.begin() as connection:
             await connection.run_sync(_upgrade(_THIRD_MAIN_MERGE))
@@ -799,7 +808,7 @@ async def test_a_database_at_the_fourth_merge_runs_mains_three_then_the_head(
     next upgrade runs main's three revisions in order, then the fifth merge and
     main's `c8e4a1f7d392`, then the head, and nothing else, leaving main's new
     `cloud_machines.first_ready_at`."""
-    engine = await _engine(postgres_url)
+    engine = await _engine(postgres_url, _FOURTH_MAIN_MERGE)
     try:
         async with engine.begin() as connection:
             await connection.run_sync(_upgrade(_FOURTH_MAIN_MERGE))
@@ -840,81 +849,58 @@ async def test_a_database_at_the_fourth_merge_runs_mains_three_then_the_head(
         await _drop(postgres_url)
 
 
-async def test_a_database_at_the_fifth_merge_runs_mains_link_prompts_then_the_head(
-    postgres_url: str,
-) -> None:
-    """At `abc98bfaa469`, the hosted-agents v2 head before the sixth merge: the
-    next upgrade runs main's `c8e4a1f7d392`, then the sixth merge and main's
-    `b7e2c4a9d1f6`, then the head, and nothing else."""
-    engine = await _engine(postgres_url)
-    try:
-        async with engine.begin() as connection:
-            await connection.run_sync(_upgrade(_FIFTH_MAIN_MERGE))
-        assert await _version(engine) == [_FIFTH_MAIN_MERGE]
-        ran: list[str] = []
-        async with engine.begin() as connection:
-            await connection.run_sync(_upgrade(_NINTH_MERGE, ran))
-        assert ran[0] == _SIXTH_MAIN_HEAD
-        assert set(ran[1:-1]) == {
+@pytest.mark.parametrize(
+    ("start", "first", "middle"),
+    [
+        # At the hosted-agents v2 head before the sixth merge: main's
+        # `c8e4a1f7d392`, then the sixth merge and main's `b7e2c4a9d1f6`.
+        pytest.param(
+            _FIFTH_MAIN_MERGE,
+            _SIXTH_MAIN_HEAD,
+            {
+                _SIXTH_MAIN_MERGE,
+                _SEVENTH_MAIN_HEAD,
+                _SEVENTH_MAIN_MERGE,
+                _EIGHTH_MAIN_HEAD,
+                _EIGHTH_MAIN_MERGE,
+                *_MAIN_NINTH,
+            },
+            id="fifth-merge-runs-mains-link-prompts",
+        ),
+        # At the head before the seventh merge: main's `b7e2c4a9d1f6`, then
+        # the seventh merge and main's `c5d1e8f3a6b2`.
+        pytest.param(
             _SIXTH_MAIN_MERGE,
             _SEVENTH_MAIN_HEAD,
+            {_SEVENTH_MAIN_MERGE, _EIGHTH_MAIN_HEAD, _EIGHTH_MAIN_MERGE, *_MAIN_NINTH},
+            id="sixth-merge-runs-mains-room-visibility",
+        ),
+        # At the head before the eighth merge: main's `c5d1e8f3a6b2`, then
+        # the eighth merge and main's next five.
+        pytest.param(
             _SEVENTH_MAIN_MERGE,
             _EIGHTH_MAIN_HEAD,
-            _EIGHTH_MAIN_MERGE,
-            *_MAIN_NINTH,
-        }
-        assert ran[-1] == _NINTH_MERGE
-        assert await _version(engine) == [_NINTH_MERGE]
-    finally:
-        await engine.dispose()
-        await _drop(postgres_url)
-
-
-async def test_a_database_at_the_sixth_merge_runs_mains_room_visibility_then_the_head(
-    postgres_url: str,
+            {_EIGHTH_MAIN_MERGE, *_MAIN_NINTH},
+            id="seventh-merge-runs-mains-grant-revisions",
+        ),
+    ],
+)
+async def test_a_database_at_a_merge_runs_mains_next_then_the_head(
+    postgres_url: str, start: str, first: str, middle: set[str]
 ) -> None:
-    """At `7578dcab9d39`, the hosted-agents v2 head before the seventh merge:
-    the next upgrade runs main's `b7e2c4a9d1f6`, then the seventh merge and
-    main's `c5d1e8f3a6b2`, then the head, and nothing else."""
-    engine = await _engine(postgres_url)
+    """At a hosted-agents v2 head before a later merge: the next upgrade runs
+    main's revision that merge joins first, then the revisions after it (main's
+    five in their order), then the head, and nothing else."""
+    engine = await _engine(postgres_url, start)
     try:
         async with engine.begin() as connection:
-            await connection.run_sync(_upgrade(_SIXTH_MAIN_MERGE))
-        assert await _version(engine) == [_SIXTH_MAIN_MERGE]
+            await connection.run_sync(_upgrade(start))
+        assert await _version(engine) == [start]
         ran: list[str] = []
         async with engine.begin() as connection:
             await connection.run_sync(_upgrade(_NINTH_MERGE, ran))
-        assert ran[0] == _SEVENTH_MAIN_HEAD
-        assert set(ran[1:-1]) == {
-            _SEVENTH_MAIN_MERGE,
-            _EIGHTH_MAIN_HEAD,
-            _EIGHTH_MAIN_MERGE,
-            *_MAIN_NINTH,
-        }
-        assert [r for r in ran if r in _MAIN_NINTH] == list(_MAIN_NINTH)
-        assert ran[-1] == _NINTH_MERGE
-        assert await _version(engine) == [_NINTH_MERGE]
-    finally:
-        await engine.dispose()
-        await _drop(postgres_url)
-
-
-async def test_a_database_at_the_seventh_merge_runs_mains_grant_revisions_then_the_head(
-    postgres_url: str,
-) -> None:
-    """At `0c3b39b59766`, the hosted-agents v2 head before the eighth merge:
-    the next upgrade runs main's `c5d1e8f3a6b2`, then the eighth merge and
-    main's next five, then the head, and nothing else."""
-    engine = await _engine(postgres_url)
-    try:
-        async with engine.begin() as connection:
-            await connection.run_sync(_upgrade(_SEVENTH_MAIN_MERGE))
-        assert await _version(engine) == [_SEVENTH_MAIN_MERGE]
-        ran: list[str] = []
-        async with engine.begin() as connection:
-            await connection.run_sync(_upgrade(_NINTH_MERGE, ran))
-        assert ran[0] == _EIGHTH_MAIN_HEAD
-        assert set(ran[1:-1]) == {_EIGHTH_MAIN_MERGE, *_MAIN_NINTH}
+        assert ran[0] == first
+        assert set(ran[1:-1]) == middle
         assert [r for r in ran if r in _MAIN_NINTH] == list(_MAIN_NINTH)
         assert ran[-1] == _NINTH_MERGE
         assert await _version(engine) == [_NINTH_MERGE]
@@ -929,7 +915,7 @@ async def test_a_database_at_the_eighth_merge_runs_mains_five_then_the_head(
     """At `97c1c62e3ca3`, the hosted-agents v2 head the test servers are stamped
     at: the next upgrade runs main's five revisions in order, then the head,
     and nothing else."""
-    engine = await _engine(postgres_url)
+    engine = await _engine(postgres_url, _EIGHTH_MAIN_MERGE)
     try:
         async with engine.begin() as connection:
             await connection.run_sync(_upgrade(_EIGHTH_MAIN_MERGE))
@@ -950,7 +936,7 @@ async def test_a_database_at_mains_head_takes_hosted_v2_then_the_head(
     """At main's own head `e2c7a94f1b38`, as a server on main is: the next
     upgrade runs the hosted-agents v2 chain and the merges, ends at the head,
     and leaves v2's columns and the stop-reason check's values in place."""
-    engine = await _engine(postgres_url)
+    engine = await _engine(postgres_url, _MAIN_ARCHIVE_HEAD)
     try:
         async with engine.begin() as connection:
             await connection.run_sync(_upgrade(_MAIN_ARCHIVE_HEAD))
@@ -997,7 +983,7 @@ async def test_a_database_at_the_ninth_merge_runs_mains_seven_then_the_head(
     neither depends on the other), then the eleventh merge and main's three
     (which follow its device hash), then the twelfth merge and ours after it,
     and nothing else."""
-    engine = await _engine(postgres_url)
+    engine = await _engine(postgres_url, _NINTH_MERGE)
     try:
         async with engine.begin() as connection:
             await connection.run_sync(_upgrade(_NINTH_MERGE))
@@ -1030,7 +1016,7 @@ async def test_a_database_at_mains_new_head_takes_hosted_v2_then_the_head(
     """At main's `e5b2c8d4f1a7`, as a server on main is: the next upgrade runs
     the hosted agents v2 chain and its merges, none of main's revisions again,
     and the head last."""
-    engine = await _engine(postgres_url)
+    engine = await _engine(postgres_url, _TENTH_MAIN_HEAD)
     try:
         async with engine.begin() as connection:
             await connection.run_sync(_upgrade(_TENTH_MAIN_HEAD))
@@ -1054,7 +1040,7 @@ async def test_a_database_at_the_twelfth_merge_runs_ours_after_it(
     """At `d9e4b7a2c615`: the next upgrade runs our revisions after it, in
     order, and nothing else, and the stop-reason check then also allows the
     move's hold and a suspended owner's stop."""
-    engine = await _engine(postgres_url)
+    engine = await _engine(postgres_url, _TWELFTH_MERGE)
     try:
         async with engine.begin() as connection:
             await connection.run_sync(_upgrade(_TWELFTH_MERGE))
@@ -1079,7 +1065,7 @@ async def test_a_database_at_the_tenth_merge_runs_mains_device_hash_then_the_hea
 ) -> None:
     """At `efd7dfbd0bb7`: an upgrade to the eleventh merge runs main's
     `f3a9c1d7e2b4`, then that merge, and nothing else."""
-    engine = await _engine(postgres_url)
+    engine = await _engine(postgres_url, _TENTH_MERGE)
     try:
         async with engine.begin() as connection:
             await connection.run_sync(_upgrade(_TENTH_MERGE))
@@ -1100,7 +1086,7 @@ async def test_a_database_at_mains_device_hash_head_takes_hosted_v2_then_the_hea
     """At main's `f3a9c1d7e2b4`, as a server on main is now: the next upgrade
     runs the hosted agents v2 chain and its merges, none of main's revisions
     again, and the head last, with nothing missing."""
-    engine = await _engine(postgres_url)
+    engine = await _engine(postgres_url, _ELEVENTH_MAIN_HEAD)
     try:
         async with engine.begin() as connection:
             await connection.run_sync(_upgrade(_ELEVENTH_MAIN_HEAD))
@@ -1127,7 +1113,7 @@ async def test_a_v2_box_still_held_refuses_the_upgrade_until_it_is_lifted(
     database that ran hosted agents v2 and still has a box paused or turned off
     refuses the upgrade, and stays where it was. Once the box is resumed or
     turned on (it sleeps as `idle`), the same upgrade goes through."""
-    engine = await _engine(postgres_url)
+    engine = await _engine(postgres_url, _THIRD_MAIN_MERGE)
     try:
         async with engine.begin() as connection:
             await connection.run_sync(_upgrade(_THIRD_MAIN_MERGE))
@@ -1219,7 +1205,7 @@ async def test_rows_already_there_come_through_upstreams_data_changes(
     """The test server's database holds rows, so the upgrade from
     `a90e3df4fe3f` is checked with some in place, for the two upstream revisions
     that act on existing data."""
-    engine = await _engine(postgres_url)
+    engine = await _engine(postgres_url, _TEST_SERVER)
     try:
         async with engine.begin() as connection:
             await connection.run_sync(_upgrade(_TEST_SERVER))
@@ -1266,7 +1252,7 @@ async def test_a_database_at_the_eleventh_merge_runs_mains_three_then_ours(
 ) -> None:
     """At `850587725db3`: the next upgrade runs main's three, the twelfth
     merge, then ours after it, and nothing else."""
-    engine = await _engine(postgres_url)
+    engine = await _engine(postgres_url, _ELEVENTH_MERGE)
     try:
         async with engine.begin() as connection:
             await connection.run_sync(_upgrade(_ELEVENTH_MERGE))

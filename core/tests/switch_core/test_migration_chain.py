@@ -13,6 +13,7 @@ import re
 from collections import defaultdict
 from pathlib import Path
 
+import pytest
 from alembic.config import Config
 from alembic.script import ScriptDirectory
 
@@ -84,6 +85,29 @@ def test_filename_matches_revision_id() -> None:
     assert not mismatched, (
         f"migration filenames disagree with their revision ids: {mismatched}"
     )
+
+
+@pytest.mark.parametrize(
+    ("revision_id", "down_revision"),
+    [
+        pytest.param("c118ea00053c", "d9e4b7a2c615", id="hosted-migrations"),
+        pytest.param("b3e7d1a9c4f2", "3f7ef60b3c12", id="server-settings"),
+        pytest.param("8e3f1a6c2d94", "5c50c7ae76dd", id="organizations-created"),
+        pytest.param("e11b7c3d9a2f", "a90e3df4fe3f", id="controller-revoked-by"),
+        pytest.param("a90e3df4fe3f", None, id="cloud-machine-backend"),
+        pytest.param("eb7e622cf3b0", None, id="hosted-usage-metrics"),
+    ],
+)
+def test_the_revision_is_expand_only(
+    revision_id: str, down_revision: str | None
+) -> None:
+    """An older Core may serve a database at this revision. Where a parent
+    is given, the revision still sits directly on it."""
+    revision = _script_directory().get_revision(revision_id)
+    assert revision is not None
+    assert revision.module.expand_only is True
+    if down_revision is not None:
+        assert revision.down_revision == down_revision
 
 
 _HOT_TABLES = frozenset({"messages", "agent_events"})

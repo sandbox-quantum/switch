@@ -69,7 +69,6 @@ from switch_core.rooms_yaml import (
     PARAM_PATTERN_VALUE_MAX_LENGTH,
     ConsoleRooms,
     ExistingPackageById,
-    ExistingPackageByName,
     ExistingReferenceById,
     GroupSpec,
     ParamSpec,
@@ -302,30 +301,6 @@ def test_parse_minimal(env):
     # Left unset, so the room is made private (`RoomService.create_room`).
     assert spec.channel_type is None
     assert spec.references == []
-
-
-def test_parse_returns_kickoff(env):
-    spec, kickoff = _svc(env).parse(
-        """
-        room:
-          name: "Room K"
-          description: "desc"
-        kickoff: "Start working now."
-        """
-    )
-    assert spec.name == "Room K"
-    assert kickoff == "Start working now."
-
-
-def test_parse_no_kickoff_returns_none(env):
-    _, kickoff = _svc(env).parse(
-        """
-        room:
-          name: "Room N"
-          description: "desc"
-        """
-    )
-    assert kickoff is None
 
 
 def test_parse_kickoff_interpolates_builtins(env):
@@ -562,32 +537,29 @@ async def test_provision_no_agents_or_users(env):
 
 
 @pytest.mark.asyncio
-async def test_a_room_that_names_no_channel_type_leaves_it_to_the_server(env):
-    """The server makes such a room private (`RoomService.create_room`); the
-    template passes no channel type rather than a public one."""
+@pytest.mark.parametrize(
+    ("channel_type_line", "expected"),
+    [
+        pytest.param("", None, id="names-none-leaves-it-to-the-server"),
+        pytest.param(
+            "channel_type: channel_public", "channel_public", id="asks-for-public"
+        ),
+    ],
+)
+async def test_a_room_gets_the_channel_type_it_names(env, channel_type_line, expected):
+    """A room that names none leaves it to the server, which makes it private
+    (`RoomService.create_room`): the template passes no channel type rather
+    than a public one."""
     spec, _ = _svc(env).parse(
-        """
+        f"""
         room:
-          name: "Unsaid"
-          description: "no channel type"
+          name: "Room"
+          description: "d"
+          {channel_type_line}
         """
     )
     await _svc(env).provision(spec, user_id=env["user_id"], is_admin=False)
-    assert env["rooms"].configs[-1].channel_type is None
-
-
-@pytest.mark.asyncio
-async def test_a_room_that_asks_for_a_public_channel_gets_one(env):
-    spec, _ = _svc(env).parse(
-        """
-        room:
-          name: "Open"
-          description: "asked for public"
-          channel_type: channel_public
-        """
-    )
-    await _svc(env).provision(spec, user_id=env["user_id"], is_admin=False)
-    assert env["rooms"].configs[-1].channel_type == "channel_public"
+    assert env["rooms"].configs[-1].channel_type == expected
 
 
 @pytest.mark.asyncio
@@ -829,23 +801,6 @@ async def _other_user(env) -> str:
         session.add(other)
         await session.commit()
         return other.id
-
-
-def test_parse_packages_by_id_and_by_name(env):
-    spec, _ = _svc(env).parse(
-        """
-        room:
-          name: "R"
-          description: "d"
-          packages:
-            - { id: "pkg-1" }
-            - { name: "Payments context" }
-        """
-    )
-    assert spec.packages == [
-        ExistingPackageById(id="pkg-1"),
-        ExistingPackageByName(name="Payments context"),
-    ]
 
 
 def test_parse_package_entry_refuses_an_inline_definition(env):
@@ -1317,85 +1272,113 @@ async def test_export_includes_users_from_bridge(env):
 # ── resolve_params ──────────────────────────────────────────────────────────
 
 
-def test_resolve_params_defaults_only():
-    declared = {
-        "owner": ParamSpec(type="string"),
-        "repo": ParamSpec(type="string", default="sandbox-quantum/switch"),
-    }
-    values = resolve_params(declared, {"owner": "alice"})
-    assert values == {"owner": "alice", "repo": "sandbox-quantum/switch"}
+_VIS = ParamSpec(type="enum", enum=["channel_public", "channel_private"])
 
 
-def test_resolve_params_override_default():
-    declared = {
-        "repo": ParamSpec(type="string", default="sandbox-quantum/switch"),
-    }
-    values = resolve_params(declared, {"repo": "other/repo"})
-    assert values == {"repo": "other/repo"}
+@pytest.mark.parametrize(
+    ("declared", "inputs", "expected"),
+    [
+        pytest.param(
+            {
+                "owner": ParamSpec(type="string"),
+                "repo": ParamSpec(type="string", default="sandbox-quantum/switch"),
+            },
+            {"owner": "alice"},
+            {"owner": "alice", "repo": "sandbox-quantum/switch"},
+            id="defaults_only",
+        ),
+        pytest.param(
+            {"repo": ParamSpec(type="string", default="sandbox-quantum/switch")},
+            {"repo": "other/repo"},
+            {"repo": "other/repo"},
+            id="override_default",
+        ),
+        pytest.param(
+            {"vis": _VIS},
+            {"vis": "channel_public"},
+            {"vis": "channel_public"},
+            id="enum_valid",
+        ),
+        pytest.param(
+            {"flag": ParamSpec(type="boolean")},
+            {"flag": True},
+            {"flag": True},
+            id="boolean_coercion-bool",
+        ),
+        pytest.param(
+            {"flag": ParamSpec(type="boolean")},
+            {"flag": "false"},
+            {"flag": False},
+            id="boolean_coercion-string",
+        ),
+        pytest.param(
+            {"count": ParamSpec(type="number")},
+            {"count": "42"},
+            {"count": 42},
+            id="number_coercion-string",
+        ),
+        pytest.param(
+            {"count": ParamSpec(type="number")},
+            {"count": 3.14},
+            {"count": 3.14},
+            id="number_coercion-float",
+        ),
+        # Loses precision if routed through float.
+        pytest.param(
+            {"n": ParamSpec(type="number")},
+            {"n": 10**18 + 1},
+            {"n": 10**18 + 1},
+            id="number_preserves_large_int",
+        ),
+    ],
+)
+def test_resolve_params_resolves(
+    declared: dict[str, ParamSpec], inputs: dict[str, Any], expected: dict[str, Any]
+):
+    assert resolve_params(declared, inputs) == expected
 
 
-def test_resolve_params_missing_required():
-    declared = {"owner": ParamSpec(type="string")}
-    with pytest.raises(ValueError, match="Missing required param.*owner"):
-        resolve_params(declared, {})
-
-
-def test_resolve_params_undeclared_input():
-    declared = {"owner": ParamSpec(type="string")}
-    with pytest.raises(ValueError, match="Undeclared input.*extra"):
-        resolve_params(declared, {"owner": "a", "extra": "b"})
-
-
-def test_resolve_params_enum_valid():
-    declared = {
-        "vis": ParamSpec(type="enum", enum=["channel_public", "channel_private"]),
-    }
-    values = resolve_params(declared, {"vis": "channel_public"})
-    assert values == {"vis": "channel_public"}
-
-
-def test_resolve_params_enum_invalid():
-    declared = {
-        "vis": ParamSpec(type="enum", enum=["channel_public", "channel_private"]),
-    }
-    with pytest.raises(ValueError, match="not one of"):
-        resolve_params(declared, {"vis": "direct"})
-
-
-def test_resolve_params_boolean_coercion():
-    declared = {"flag": ParamSpec(type="boolean")}
-    assert resolve_params(declared, {"flag": True}) == {"flag": True}
-    assert resolve_params(declared, {"flag": "false"}) == {"flag": False}
-
-
-def test_resolve_params_number_coercion():
-    declared = {"count": ParamSpec(type="number")}
-    assert resolve_params(declared, {"count": "42"}) == {"count": 42}
-    assert resolve_params(declared, {"count": 3.14}) == {"count": 3.14}
-
-
-def test_resolve_params_number_bad():
-    declared = {"count": ParamSpec(type="number")}
-    with pytest.raises(ValueError, match="expected a number"):
-        resolve_params(declared, {"count": "abc"})
-
-
-def test_resolve_params_number_rejects_bool():
-    declared = {"count": ParamSpec(type="number")}
-    with pytest.raises(ValueError, match="expected a number"):
-        resolve_params(declared, {"count": True})
-
-
-def test_resolve_params_number_preserves_large_int():
-    declared = {"n": ParamSpec(type="number")}
-    big = 10**18 + 1  # loses precision if routed through float
-    assert resolve_params(declared, {"n": big}) == {"n": big}
-
-
-def test_resolve_params_rejects_non_dict_inputs():
-    declared = {"owner": ParamSpec(type="string")}
-    with pytest.raises(ValueError, match="'inputs' must be a mapping"):
-        resolve_params(declared, [1, 2, 3])
+@pytest.mark.parametrize(
+    ("declared", "inputs", "match"),
+    [
+        pytest.param(
+            {"owner": ParamSpec(type="string")},
+            {},
+            "Missing required param.*owner",
+            id="missing_required",
+        ),
+        pytest.param(
+            {"owner": ParamSpec(type="string")},
+            {"owner": "a", "extra": "b"},
+            "Undeclared input.*extra",
+            id="undeclared_input",
+        ),
+        pytest.param({"vis": _VIS}, {"vis": "direct"}, "not one of", id="enum_invalid"),
+        pytest.param(
+            {"count": ParamSpec(type="number")},
+            {"count": "abc"},
+            "expected a number",
+            id="number_bad",
+        ),
+        pytest.param(
+            {"count": ParamSpec(type="number")},
+            {"count": True},
+            "expected a number",
+            id="number_rejects_bool",
+        ),
+        pytest.param(
+            {"owner": ParamSpec(type="string")},
+            [1, 2, 3],
+            "'inputs' must be a mapping",
+            id="rejects_non_dict_inputs",
+        ),
+    ],
+)
+def test_resolve_params_refuses(
+    declared: dict[str, ParamSpec], inputs: Any, match: str
+):
+    with pytest.raises(ValueError, match=match):
+        resolve_params(declared, inputs)
 
 
 # ── interpolate ─────────────────────────────────────────────────────────────
@@ -1675,27 +1658,6 @@ async def test_provision_template_two_owners(env):
     assert "{owner}" not in yaml2
     assert "alice" in yaml1
     assert "bob" in yaml2
-
-
-@pytest.mark.asyncio
-async def test_provision_template_missing_required_400(env):
-    """A required param left blank raises before any room is created."""
-    svc = _svc(env)
-    with pytest.raises(ValueError, match="Missing required param.*owner"):
-        svc.parse(TEMPLATE, inputs={"deploy_agent": "claude-code.alice"})
-
-    # Verify no room was created.
-    async with env["session_factory"]() as session:
-        rooms = (
-            (
-                await session.execute(
-                    select(Room).where(Room.name.like("%local-deploy%"))
-                )
-            )
-            .scalars()
-            .all()
-        )
-    assert rooms == []
 
 
 # ── endpoint test (JSON body) ──────────────────────────────────────────────

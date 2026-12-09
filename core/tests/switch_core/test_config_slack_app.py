@@ -74,12 +74,6 @@ def test_the_gateway_url_does_not_stand_in_for_it() -> None:
         _config(**_APP, gateway_public_url="https://gateway.example")
 
 
-def test_a_path_on_the_origin_is_refused() -> None:
-    """Slack compares the redirect byte for byte and says only that it failed."""
-    with pytest.raises(ValueError, match=r"scheme \+ host only"):
-        _config(**_APP, messaging_public_url="https://switch.example/messaging")
-
-
 def test_a_trailing_slash_is_allowed() -> None:
     """The one path that is harmless: joining it with a rooted path is the same
     string either way, and an operator who pastes a host with one should not be
@@ -88,7 +82,17 @@ def test_a_trailing_slash_is_allowed() -> None:
     assert config.messaging_public_url == "https://switch.example/"
 
 
-def test_an_http_origin_is_refused() -> None:
-    """Slack will not register one, so accepting it only defers the failure."""
-    with pytest.raises(ValueError, match="must be https"):
-        _config(**_APP, messaging_public_url="http://switch.example")
+@pytest.mark.parametrize(
+    ("url", "match"),
+    [
+        # Slack compares the redirect byte for byte and says only that it failed.
+        pytest.param(
+            "https://switch.example/messaging", r"scheme \+ host only", id="a-path"
+        ),
+        # Slack will not register one, so accepting it only defers the failure.
+        pytest.param("http://switch.example", "must be https", id="http"),
+    ],
+)
+def test_an_origin_slack_would_not_accept_is_refused(url: str, match: str) -> None:
+    with pytest.raises(ValueError, match=match):
+        _config(**_APP, messaging_public_url=url)
