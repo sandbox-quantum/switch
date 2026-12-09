@@ -440,6 +440,7 @@ async def start(
         "url": url,
         "mode": flow.mode,
         "callback_url": flow.callback_url,
+        "callback_service": flow.callback_service,
     }
 
 
