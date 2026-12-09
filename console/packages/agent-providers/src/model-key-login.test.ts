@@ -7,6 +7,7 @@ import {
   modelKeyRefusal,
   parseModelKeyLogin,
 } from './model-key-login';
+import { PI_BASE_URL_ENV } from './pi/extension';
 import { PI_LOGIN_MODEL } from './pi/sign-in';
 import { providerRuntime } from './providers/registry';
 import { providerLoginSchema } from './sealed-login';
@@ -92,8 +93,9 @@ describe('a model provider key (`model-key`)', () => {
     // Goose will not start without a model.
     expect(accepted('goose', { provider: 'anthropic', key: KEY })).toBe(false);
     expect(accepted('qwen', { provider: 'openrouter', key: KEY })).toBe(false);
+    // Pi's endpoint goes to the Switch extension, which registers it as the provider's base URL.
     expect(accepted('pi', { provider: 'openai', key: KEY, baseUrl: 'https://x.test/v1' })).toBe(
-      false
+      true
     );
     // A provider with no model-key support at all.
     expect(accepted('droid', { provider: 'openai', key: KEY })).toBe(false);
@@ -135,7 +137,19 @@ describe("each CLI's variables for a model provider key", () => {
       GEMINI_API_KEY: '',
       OPENROUTER_API_KEY: '',
       AWS_BEARER_TOKEN_BEDROCK: '',
+      [PI_BASE_URL_ENV.anthropic]: '',
+      [PI_BASE_URL_ENV.openai]: '',
       [PI_LOGIN_MODEL]: 'openai/gpt-5.6',
+    });
+    expect(
+      providerLoginEnvironment(
+        '/root',
+        given('pi', { provider: 'anthropic', key: KEY, baseUrl: 'https://llm.example.test' })
+      )
+    ).toMatchObject({
+      ANTHROPIC_API_KEY: KEY,
+      [PI_BASE_URL_ENV.anthropic]: 'https://llm.example.test',
+      [PI_BASE_URL_ENV.openai]: '',
     });
     expect(
       providerLoginEnvironment(

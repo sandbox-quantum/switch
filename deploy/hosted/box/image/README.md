@@ -24,8 +24,7 @@ the image's `ENV`, as each runtime's `selfUpdateOffEnv`, which the same test hol
 statistics (`QWEN_USAGE_STATISTICS_ENABLED=false`), which also stops its models.dev catalogue refresh: the egress would
 refuse both, and with it off Qwen calls only its model endpoint. `junie` is a small wrapper that
 keeps Junie's state in the agents' home (`JUNIE_HOME`): Junie otherwise follows the home `/etc/passwd` names, not
-`$HOME`. Pi is in the image ahead of its Switch Cloud login: it reads no endpoint from its environment, so the box's
-gateway can't front its key yet. Kiro and Mistral Vibe stay out until their terms allow running them for people on Switch Cloud, and DeepSeek
+`$HOME`. Pi is installed without its packages' install scripts, as Switch Console installs it. Kiro and Mistral Vibe stay out until their terms allow running them for people on Switch Cloud, and DeepSeek
 Harness while it is a 0.x preview. These add about 780 MB to the image (arm64: 806 MB before, 1.59 GB after, as
 `docker image inspect` sizes it).
 

@@ -44,14 +44,16 @@ Each item below is gated on box mode, with a test for box on and one showing box
   agents are deleted after two checks; controller and agent host messages are capped at 1 MiB; a recorded process
   id that answers EPERM counts as alive; no device id is sent.
 - Only the providers the box image carries are offered: Claude Code, Codex, OpenCode, Cursor and Antigravity, and
-  GitHub Copilot, Factory Droid, Cline, Junie, Goose and Qwen Code (`providersFor` in `providers.ts`, from each
-  runtime's `box`). Every other provider stays registered, for desktop and self-installed machines. The image also
-  carries Pi, not offered yet: it reads no endpoint from its environment, so the gateway can't front its key.
-- Goose and Qwen Code sign in on a box with the person's own Anthropic or OpenAI key (`model-key`, with
+  GitHub Copilot, Factory Droid, Cline, Junie, Goose, Qwen Code and Pi (`providersFor` in `providers.ts`, from each
+  runtime's `box`). Every other provider stays registered, for desktop and self-installed machines.
+- Goose, Qwen Code and Pi sign in on a box with the person's own Anthropic or OpenAI key (`model-key`, with
   `box.modelProviders`), never with an endpoint of their own. The gateway holds the key and calls Anthropic or OpenAI
   with it (`modelKeyPlan` in `gateway-logins.ts`); the CLI is given what its own `loginEnvironment` makes of the
   gateway as the endpoint and the agent's opaque token as the key (Goose's `ANTHROPIC_HOST` or `OPENAI_HOST`, Qwen
-  Code's `ANTHROPIC_BASE_URL` or `OPENAI_BASE_URL`), so the key never reaches the agents.
+  Code's `ANTHROPIC_BASE_URL` or `OPENAI_BASE_URL`, Pi's `SWITCH_PI_ANTHROPIC_BASE_URL` or `SWITCH_PI_OPENAI_BASE_URL`,
+  which the Switch extension its sessions load registers as that provider's base URL, as Pi reads no endpoint from its
+  environment), so the key never reaches the agents. Pi's other model providers (Google, OpenRouter, Bedrock) are not
+  offered on a box.
 - Copilot, Droid, Cline and Junie sign in on a box only with the person's own API key, given like any pasted login
   (`box.login` of `kept`, with `box.loginKinds`): never a subscription, a shared login or a sign-in file. The gateway
   doesn't speak their APIs, so the key goes in their agents' environment (`keptLoginEnvironment` in

@@ -175,13 +175,19 @@ describe('modelKeyOn', () => {
       baseUrl: false,
     });
     expect(modelKeyOn(s('qwen'), true)?.providers).toEqual(['openai', 'anthropic']);
-    // Pi and Junie take model keys on a device, but not on a box.
-    expect(modelKeyOn(s('pi'), true)).toBeNull();
+    expect(modelKeyOn(s('pi'), true)).toEqual({
+      providers: ['anthropic', 'openai'],
+      model: 'optional',
+      baseUrl: false,
+    });
+    // Junie takes model keys on a device, but not on a box.
     expect(modelKeyOn(s('junie'), true)).toBeNull();
     expect(providerLoginKinds(s('goose'), false, true).map((kind) => kind.value)).toEqual([
       'model-key',
     ]);
-    expect(providerLoginKinds(s('pi'), false, true)).toEqual([]);
+    expect(providerLoginKinds(s('pi'), false, true).map((kind) => kind.value)).toEqual([
+      'model-key',
+    ]);
   });
 });
 

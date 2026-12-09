@@ -417,7 +417,17 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
         model_key=ModelKeySupport(
             providers=("anthropic", "openai", "google", "openrouter", "amazon-bedrock"),
             model="optional",
-            base_url=False,
+            base_url=True,
+        ),
+        cloud=CloudSupport(
+            login="gateway",
+            browser_sign_in=False,
+            login_kinds=("model-key",),
+            # The gateway holds the person's Anthropic or OpenAI key, and Pi
+            # gets the gateway as that provider's base URL (through the Switch
+            # extension its sessions load) and an opaque token.
+            egress_hosts=("api.anthropic.com", "api.openai.com"),
+            model_providers=("anthropic", "openai"),
         ),
         tools=(
             ToolSpec(name="read", description="Reads file contents"),

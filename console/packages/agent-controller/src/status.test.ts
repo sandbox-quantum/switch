@@ -369,7 +369,7 @@ describe('ProviderStatuses', () => {
     statuses.seed([
       {
         status: {
-          provider: 'pi',
+          provider: 'kiro',
           installed: false,
           version: null,
           auth: 'missing',
@@ -379,7 +379,7 @@ describe('ProviderStatuses', () => {
         path: null,
       },
     ]);
-    expect(statuses.snapshot().some((s) => s.provider === 'pi')).toBe(false);
+    expect(statuses.snapshot().some((s) => s.provider === 'kiro')).toBe(false);
   });
 
   it('checks each provider at most once per TTL, and reports changes', async () => {

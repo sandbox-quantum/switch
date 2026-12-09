@@ -509,7 +509,7 @@ describe('GiveMachineLogin', () => {
     expect(screen.queryByRole('combobox', { name: 'Model provider' })).toBeNull();
   });
 
-  it('never offers Pi a Claude subscription, and asks for no endpoint', () => {
+  it('never offers Pi a Claude subscription, and takes an endpoint for Anthropic or OpenAI', () => {
     const pi = registeredSupport('pi');
     renderWith(
       <GiveMachineLogin
@@ -522,7 +522,7 @@ describe('GiveMachineLogin', () => {
       />
     );
     expect(screen.getByText(/Claude Free, Pro and Max subscriptions cannot be used/)).toBeVisible();
-    expect(screen.queryByLabelText('Endpoint')).toBeNull();
+    expect(screen.getByLabelText('Endpoint')).toBeVisible();
     expect(screen.getByText('Model (optional)')).toBeVisible();
   });
 

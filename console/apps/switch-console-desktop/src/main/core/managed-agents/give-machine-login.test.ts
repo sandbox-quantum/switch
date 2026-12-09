@@ -167,12 +167,12 @@ describe('giving a machine a provider login', () => {
       model: 'gpt-5.6',
       baseUrl: 'https://llm.example.test/v1',
     });
-    // Refused before anything is sent: Goose needs a model, and Pi takes no endpoint.
+    // Refused before anything is sent: Goose needs a model, and Junie takes no endpoint.
     await expect(give('goose', '')).rejects.toThrow(
       'Goose needs the model to use with the OpenAI key.'
     );
-    await expect(give('pi', 'gpt-5.6')).rejects.toThrow(
-      'Pi cannot be pointed at another OpenAI endpoint.'
+    await expect(give('junie', 'gpt-5.6')).rejects.toThrow(
+      'Junie cannot be pointed at another OpenAI endpoint.'
     );
     expect(mocks.giveMachineLogin).toHaveBeenCalledOnce();
   });

@@ -349,6 +349,35 @@ describe('each login', () => {
     });
   });
 
+  it('a Pi model key: the gateway calls Anthropic or OpenAI, and Pi gets the gateway as that provider’s base URL through the Switch extension', async () => {
+    const piLogin = (provider: 'anthropic' | 'openai', key: string) =>
+      login({
+        provider: 'pi',
+        kind: 'model-key',
+        credential: modelKeyLoginCredential({ provider, key, model: 'some-model' }),
+      });
+    const anthropic = gatewayPlanFor(piLogin('anthropic', 'sk-ant-api03-REAL'), quietCache())!;
+    expect(await anthropic.route.credential()).toEqual({
+      header: 'x-api-key',
+      value: 'sk-ant-api03-REAL',
+    });
+    expect(anthropic.env(ENDPOINT, TOKEN)).toMatchObject({
+      ANTHROPIC_API_KEY: TOKEN,
+      OPENAI_API_KEY: '',
+      SWITCH_PI_ANTHROPIC_BASE_URL: ENDPOINT,
+      SWITCH_PI_OPENAI_BASE_URL: '',
+      SWITCH_PI_LOGIN_MODEL: 'anthropic/some-model',
+    });
+    const openai = gatewayPlanFor(piLogin('openai', 'sk-proj-REAL'), quietCache())!;
+    expect(openai.route.provider).toBe('openai');
+    expect(openai.env(ENDPOINT, TOKEN)).toMatchObject({
+      OPENAI_API_KEY: TOKEN,
+      SWITCH_PI_OPENAI_BASE_URL: `${ENDPOINT}/v1`,
+    });
+    for (const plan of [anthropic, openai])
+      expect(JSON.stringify(plan.env(ENDPOINT, TOKEN))).not.toContain('REAL');
+  });
+
   it('a model key the gateway does not front: another model provider, an endpoint of its own, a CLI it cannot point', () => {
     const modelKey = (provider: string, fields: Record<string, string>) =>
       login({
@@ -363,8 +392,12 @@ describe('each login', () => {
         quietCache()
       )
     ).toBeNull();
-    // Pi reads no endpoint from its environment, so it is not on Switch Cloud yet.
-    expect(gatewayPlanFor(modelKey('pi', { provider: 'anthropic' }), quietCache())).toBeNull();
+    expect(
+      gatewayPlanFor(
+        modelKey('pi', { provider: 'amazon-bedrock', region: 'eu-central-1' }),
+        quietCache()
+      )
+    ).toBeNull();
   });
 
   it('a login the gateway can’t front is not gateway-backed', () => {

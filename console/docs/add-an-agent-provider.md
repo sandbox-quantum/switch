@@ -490,8 +490,10 @@ of these are needed:
      `box.modelProviders` to the model providers the gateway fronts
      (Anthropic, OpenAI), and the gateway hands the CLI what its own
      `loginEnvironment` makes of the gateway as the endpoint and the agent's
-     token as the key, as for Goose and Qwen Code. Check first that the CLI
-     really calls that endpoint (Pi, for one, ignores the variable). A test in `gateway-logins.test.ts` holds each of those
+     token as the key, as for Goose, Qwen Code and Pi. Check first that the CLI
+     really calls that endpoint: Pi reads none from its environment, so its
+     `loginEnvironment` names one for the Switch extension its sessions load,
+     which registers it as the provider's base URL. A test in `gateway-logins.test.ts` holds each of those
      kinds to a plan, and every provider that is not `gateway` to none. Add
      words for a login the box can't use, and for a key the provider refused,
      to `unusableLoginMessage` and `loginRejected` in

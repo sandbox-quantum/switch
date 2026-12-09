@@ -597,12 +597,12 @@ describe('planReconcile', () => {
 
 describe('the providers offered', () => {
   it('refuses an agent of a provider this controller does not offer, as box mode does', () => {
-    const pi = agent({}, { provider: 'pi' });
+    const kiro = agent({}, { provider: 'kiro' });
     const base = { dataDir: join(dir, 'data'), workspaces: '/data/workspaces', policy };
-    expect(definitionProblem(pi, base)).toBeNull();
-    expect(definitionProblem(pi, { ...base, offered: PROVIDERS })).toBeNull();
-    expect(definitionProblem(pi, { ...base, offered: BOX_PROVIDERS })).toBe(
-      "This controller does not run the provider 'pi'."
+    expect(definitionProblem(kiro, base)).toBeNull();
+    expect(definitionProblem(kiro, { ...base, offered: PROVIDERS })).toBeNull();
+    expect(definitionProblem(kiro, { ...base, offered: BOX_PROVIDERS })).toBe(
+      "This controller does not run the provider 'kiro'."
     );
     expect(definitionProblem(agent(), { ...base, offered: BOX_PROVIDERS })).toBeNull();
   });

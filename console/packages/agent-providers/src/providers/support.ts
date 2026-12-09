@@ -5,6 +5,7 @@ import {
   type ModelProvider,
   parseModelKeyLogin,
 } from '../model-key-login';
+import { PI_BASE_URL_ENV } from '../pi/extension';
 import { PI_LOGIN_MODEL } from '../pi/sign-in';
 import { parseVertexLogin, VERTEX_CREDENTIALS_FILE, vertexEnvironment } from '../vertex-login';
 
@@ -316,7 +317,11 @@ const PI_KEYS: Readonly<Record<ModelProvider, string>> = {
 
 /**
  * Pi signs in to a model provider with that provider's own key, never with a
- * Claude subscription. Its model provider ids are Switch's.
+ * Claude subscription. Its model provider ids are Switch's. Pi reads no
+ * endpoint from its environment, so an Anthropic or OpenAI endpoint goes to
+ * the Switch extension every session loads (`PI_BASE_URL_ENV`), which
+ * registers it as that provider's base URL. On a Switch Cloud box that is how
+ * the provider gateway fronts an Anthropic or OpenAI key.
  */
 export const PI_SUPPORT: ProviderSupport = {
   ...NO_SUPPORT,
@@ -324,11 +329,17 @@ export const PI_SUPPORT: ProviderSupport = {
   modelKey: {
     providers: ['anthropic', 'openai', 'google', 'openrouter', 'amazon-bedrock'],
     model: 'optional',
-    baseUrl: false,
+    baseUrl: true,
   },
+  box: MODEL_KEY_GATEWAY_BOX,
   loginEnvironment: (_root, given) => {
     const login = modelKeyOf(given);
+    const endpoint =
+      login.baseUrl && (login.provider === 'anthropic' || login.provider === 'openai')
+        ? { [PI_BASE_URL_ENV[login.provider]]: login.baseUrl }
+        : {};
     return only(PI_KEYS, {
+      ...only(PI_BASE_URL_ENV, endpoint),
       ...(login.provider === 'amazon-bedrock'
         ? bedrock(login)
         : { [PI_KEYS[login.provider]]: login.key }),
@@ -561,6 +572,7 @@ export const GIVEN_LOGIN_VARIABLES: readonly string[] = [
   'OPENAI_MODEL',
   'OPENROUTER_API_KEY',
   PI_LOGIN_MODEL,
+  ...Object.values(PI_BASE_URL_ENV),
 ];
 
 /**

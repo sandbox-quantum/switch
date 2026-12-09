@@ -102,7 +102,13 @@
   "pi": {
     "login_kinds": ["model-key"],
     "browser_sign_in": null,
-    "cloud": null,
+    "cloud": {
+      "login": "gateway",
+      "browser_sign_in": false,
+      "login_kinds": ["model-key"],
+      "model_providers": ["anthropic", "openai"],
+      "sign_in_proxy_host": null
+    },
     "local_sign_in": false,
     "supports_auto_mode": false,
     "new_agent_auto_mode": true,
@@ -110,7 +116,7 @@
     "model_key": {
       "providers": ["anthropic", "openai", "google", "openrouter", "amazon-bedrock"],
       "model": "optional",
-      "base_url": false
+      "base_url": true
     }
   },
   "copilot": {

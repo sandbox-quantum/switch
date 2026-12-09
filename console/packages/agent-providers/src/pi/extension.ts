@@ -13,10 +13,23 @@ export const PI_SESSION_ENV = 'SWITCH_PI_SESSION';
 export const PI_SESSION_KEY = 'switch.pi.session';
 
 /**
+ * The variables naming another endpoint for Pi's built-in Anthropic and
+ * OpenAI providers, as their SDKs take a base URL: a `model-key` login's
+ * `baseUrl`, or a Switch Cloud box's provider gateway. Pi reads none of its
+ * own from the environment (only its `models.json`), so the Switch extension
+ * registers each as the provider's `baseUrl`, keeping its models.
+ */
+export const PI_BASE_URL_ENV = {
+  anthropic: 'SWITCH_PI_ANTHROPIC_BASE_URL',
+  openai: 'SWITCH_PI_OPENAI_BASE_URL',
+} as const;
+
+/**
  * The Pi extension every Switch session loads with `-e`, as ESM source. It
- * registers the session's MCP servers and asks the adapter about every tool
- * call through an extension dialog, which RPC mode forwards as an
- * `extension_ui_request`. Anything but a yes blocks the call: a dismissed
+ * registers the session's MCP servers, points Pi's Anthropic and OpenAI
+ * providers at the endpoints a login names (`PI_BASE_URL_ENV`), and asks the
+ * adapter about every tool call through an extension dialog, which RPC mode
+ * forwards as an `extension_ui_request`. Anything but a yes blocks the call: a dismissed
  * dialog, an aborted turn (the dialog is tied to the turn's signal) and a
  * handler that throws all do. When the session file cannot be read the
  * extension fails to load, and Pi refuses to start.
@@ -44,6 +57,10 @@ export default function switchSession(pi) {
   globalThis[SESSION] ??= readSession();
   const { mcpServers } = globalThis[SESSION];
   for (const [name, config] of Object.entries(mcpServers)) pi.registerMcpServer(name, config);
+  for (const [provider, name] of Object.entries(${JSON.stringify(PI_BASE_URL_ENV)})) {
+    const baseUrl = process.env[name];
+    if (baseUrl) pi.registerProvider(provider, { baseUrl });
+  }
   pi.on('tool_call', async (event, ctx) => {
     const call = { toolCallId: event.toolCallId, toolName: event.toolName, input: event.input };
     const allowed = await ctx.ui.confirm('${PI_TOOL_CALL_DIALOG}', JSON.stringify(call), {
