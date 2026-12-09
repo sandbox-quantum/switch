@@ -27,6 +27,7 @@ export interface OpencodeServerHandle {
 export interface OpencodeSkill {
   name: string;
   content: string;
+  files?: Record<string, string>;
 }
 
 export interface StartServerInput {

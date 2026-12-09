@@ -332,9 +332,10 @@ export class Launcher {
             if (!inside(this.deps.workspacesRoot) && !inside(this.deps.dataRoot))
               return this.reply(order.id, false, 'bad_directory');
             if (inside(this.deps.workspacesRoot)) await mkdir(wanted, { recursive: true });
-            // The agent reads its skills from its own folder, which only this
-            // side of the box can write.
-            if (order.skills !== undefined) await syncDefinitionSkills(wanted, order.skills);
+            // Skills now travel in `SharedHostConfig.execution.skills` and are
+            // installed only into Switch's session-isolated provider directories;
+            // prune any legacy `.switch/skills` left by earlier builds.
+            if (order.skills !== undefined) await syncDefinitionSkills(wanted, []);
           }
           this.markers.set(order.agentId, order.marker);
           this.launches.set(order.agentId, order.launchId);

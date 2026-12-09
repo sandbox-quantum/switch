@@ -681,10 +681,10 @@ describe('skills on a split box', () => {
     expect(existsSync(join(folder, '.switch'))).toBe(false);
   });
 
-  it('elsewhere writes the skills itself and sends none with the launch', async () => {
+  it('elsewhere carries skills in the session template, leaves <cwd> untouched, and prunes legacy .switch/skills', async () => {
     const skills = [{ name: 'switch-buddy-onboarding', content: '# Onboarding\n' }];
     const folder = join(dir, 'ws-here');
-    mkdirSync(folder);
+    mkdirSync(join(folder, '.switch', 'skills', 'stale'), { recursive: true });
     policy = allowInPolicy(policy!, 'agent-1', { bypass: false, directory: folder });
     await reconcile(assignment(agent({}, { name: 'buddy', skills, directory: folder })), deps());
     const launch = runtime.calls.find((call) => call.kind === 'launch') as Extract<
@@ -692,9 +692,9 @@ describe('skills on a split box', () => {
       { kind: 'launch' }
     >;
     expect(launch.options.skills).toBeUndefined();
-    expect(
-      existsSync(join(folder, '.switch', 'skills', 'switch-buddy-onboarding', 'SKILL.md'))
-    ).toBe(true);
+    expect(launch.template.execution?.skills).toEqual(skills);
+    expect(existsSync(join(folder, '.switch', 'skills', 'switch-buddy-onboarding'))).toBe(false);
+    expect(existsSync(join(folder, '.switch', 'skills', 'stale'))).toBe(false);
   });
 });
 

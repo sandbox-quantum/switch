@@ -252,9 +252,10 @@ describe('Launcher', () => {
     expect(sent).toContainEqual({ kind: 'reply', id: 3, ok: false, code: 'bad_directory' });
   });
 
-  it('writes a launch’s skills into the agent’s own folder, where the agent reads them, and prunes dropped ones', async () => {
+  it('prunes legacy .switch/skills in the agent folder instead of writing skills into <cwd>', async () => {
     const l = launcher();
     const folder = join(dir, 'workspaces', 'buddy');
+    mkdirSync(join(folder, '.switch', 'skills', 'legacy-skill'), { recursive: true });
     const skills = [
       { name: 'switch-buddy', content: '# Router\n' },
       { name: 'switch-buddy-onboarding', content: '# Onboarding\n' },
@@ -262,18 +263,8 @@ describe('Launcher', () => {
     l.feed(Buffer.from(encodeLine({ ...launchOrder(X, MX, 1), directory: folder, skills })));
     await answered(1);
     expect(sent).toContainEqual({ kind: 'reply', id: 1, ok: true });
-    expect(
-      readFileSync(join(folder, '.switch', 'skills', 'switch-buddy-onboarding', 'SKILL.md'), 'utf8')
-    ).toBe('# Onboarding\n');
-    expect(readFileSync(join(folder, '.switch', '.gitignore'), 'utf8')).toBe('*\n');
-    l.feed(
-      Buffer.from(
-        encodeLine({ ...launchOrder(X, MX, 2), directory: folder, skills: skills.slice(0, 1) })
-      )
-    );
-    await answered(2);
+    expect(existsSync(join(folder, '.switch', 'skills', 'legacy-skill'))).toBe(false);
     expect(existsSync(join(folder, '.switch', 'skills', 'switch-buddy-onboarding'))).toBe(false);
-    expect(existsSync(join(folder, '.switch', 'skills', 'switch-buddy', 'SKILL.md'))).toBe(true);
   });
 
   it('refuses a launch whose skills are past Core’s limits, before anything starts', async () => {
@@ -307,9 +298,8 @@ describe('Launcher', () => {
     }));
     l.feed(Buffer.from(encodeLine({ ...launchOrder(X, MX, 1), directory: folder, skills })));
     await answered(1);
-    expect(
-      existsSync(join(folder, '.switch', 'skills', `s${LAUNCH_SKILLS_MAX - 1}`, 'SKILL.md'))
-    ).toBe(true);
+    expect(sent).toContainEqual({ kind: 'reply', id: 1, ok: true });
+    expect(existsSync(join(folder, '.switch'))).toBe(false);
   });
 
   it('warms a room through the host, only for an agent it launched', async () => {

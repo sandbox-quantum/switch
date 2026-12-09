@@ -139,10 +139,13 @@ MAX_SKILL_BYTES = 64 * 1024
 
 
 class SkillV1(_GatewayBody):
-    """A template/agent skill installed as `<name>/SKILL.md`."""
+    """A Switch-managed skill (system or attached Library skill) installed as
+    `<name>/SKILL.md` (with optional companion files) inside the session's
+    isolated provider directory."""
 
     name: str
     content: str
+    files: dict[str, str] | None = None
 
     @field_validator("name")
     @classmethod
@@ -159,6 +162,23 @@ class SkillV1(_GatewayBody):
     def _content_fits(cls, value: str) -> str:
         if len(value.encode()) > MAX_SKILL_BYTES:
             raise ValueError(f"skill content must be at most {MAX_SKILL_BYTES} bytes")
+        return value
+
+    @field_validator("files")
+    @classmethod
+    def _files_are_safe(cls, value: dict[str, str] | None) -> dict[str, str] | None:
+        if value is None:
+            return None
+        for rel_path in value:
+            if (
+                not rel_path
+                or rel_path.startswith("/")
+                or "\\" in rel_path
+                or "\x00" in rel_path
+                or ".." in rel_path.split("/")
+                or rel_path.lower() == "skill.md"
+            ):
+                raise ValueError(f"invalid skill file path: {rel_path!r}")
         return value
 
 

@@ -27,7 +27,7 @@ room, before introducing multi-agent workflows.
 2. **Create what they pick**, after a yes to one **tight** proposal: 3–5 short lines
    (~50 words), sent as two short messages if it runs longer — never a dense wall of
    prose, and don't repeat back every rule the person just gave you. Cover: what the agent does in one crisp line, where it runs
-   (`.switch/skills/switch-buddy-hosting/SKILL.md`), its AI provider (default to yours; if
+   (`switch-buddy-hosting`), its AI provider (default to yours; if
    `list_machines` shows other ready providers on that machine, name them briefly in a
    clause so they can swap before creation), defaults for its folder and asking before risky actions in plain words ("it'll ask you before anything risky", never
    a parameter's name or "bypass" / "auto mode"), **the private room you'll create for it**
@@ -40,7 +40,7 @@ room, before introducing multi-agent workflows.
    exists). Before proposing, check the services its job needs (Jira, GitHub, Google…)
    against `get_my_context`: offer to grant connected ones with `set_agent_service` after
    creation; for a missing one, say so and link where to connect it
-   (`.switch/skills/switch-buddy-connectors/SKILL.md`; read it only if you need more). A
+   (`switch-buddy-connectors`; read it only if you need more). A
    project name alone leaves the agent guessing: if they haven't said what the product or
    project actually is, ask for one line (what it is, who it's for) and put it in the
    agent's instructions.
@@ -62,15 +62,15 @@ room, before introducing multi-agent workflows.
    - **Telegram:** they make a group with the bot, link their account if it isn't linked,
      then send `/invite_agent @<agent-name>` and `/invite_agent @<your-name>`, and talk to
      the agent there by name (in a mention-only group, by replying to the bot's message).
-     Read `.switch/skills/switch-buddy-channels/SKILL.md` § "Telegram private channel"
+     Read `switch-buddy-channels` § "Telegram private channel"
      first.
    - **Teams:** they may send `!invite-agent @<agent-name>` and
-     `!invite-agent @<your-name>`. Read `.switch/skills/switch-buddy-channels/SKILL.md`
+     `!invite-agent @<your-name>`. Read `switch-buddy-channels`
      § "Teams private channel" first.
    - **Otherwise:** `create_room` with the chat's `bridge_id` (`get_room_detail` of the
      room `list_rooms` marks `connected`), `channel_type` "channel_private",
      `read_visibility` and `write_visibility` "private", their username in `user_names`
-     (`.switch/skills/switch-buddy-channels/SKILL.md` § "Adding people to a room").
+     (`switch-buddy-channels` § "Adding people to a room").
 5. **Join, introduce the room briefly, and have the agent say hello.** Stay in the first rooms
    you create so you can help steer them. For a room from `run_template`, its room does
    not include you: right after `run_template`, add yourself with `invite_agent_to_room`
@@ -98,7 +98,7 @@ room, before introducing multi-agent workflows.
    with the people they work with in the same channel, so suggest bringing them in and
    offer to do it ("Works best with your team in here. Tell me who to add and I'll
    bring them in."). When they name people, add them with `add_users_to_room`
-   (`.switch/skills/switch-buddy-channels/SKILL.md` § "Adding people to a room"). If
+   (`switch-buddy-channels` § "Adding people to a room"). If
    they also want them in the Switch workspace, invite them with `invite_to_workspace`
    (same file, § "Inviting people to the workspace"). Say it once; don't repeat it if
    they ignore it.

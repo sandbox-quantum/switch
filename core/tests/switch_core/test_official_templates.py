@@ -454,18 +454,20 @@ def test_switch_buddy_offers_choices_in_its_question_form():
 
 def test_every_playbook_section_switch_buddy_is_pointed_at_exists():
     """switch-buddy keeps AGENT.md focused on soul, voice, and always-on
-    guardrails, and routes to version-matched skill files under
-    `.switch/skills/<name>/SKILL.md` delivered via `definition.skills`."""
+    guardrails, and routes to version-matched system skills delivered natively
+    per provider."""
     agent_text = _buddy_words()
     all_text = _buddy_and_playbook_words()
     skills_text = "\n".join(
         path.read_text(encoding="utf-8")
         for path in sorted((_BUDDY_DIR / "skills").glob("*/SKILL.md"))
     )
-    assert "raw.githubusercontent.com" not in skills_text
+    assert "raw.githubusercontent.com" not in all_text
+    assert ".switch/skills" not in all_text
     assert "PLAYBOOK.md" not in agent_text
     assert len((_BUDDY_DIR / "AGENT.md").read_bytes()) <= 8_000
-    assert ".switch/skills/switch-buddy/SKILL.md" in agent_text
+    assert "`switch-buddy`" in agent_text
+    assert "`switch-buddy-onboarding`" in agent_text
     # Core safety guardrails stay always-loaded in AGENT.md.
     assert "Never turn bypass (`auto_approve`) on" in agent_text
     assert "Never ask them to paste a token into this chat" in agent_text
@@ -478,10 +480,10 @@ def test_every_playbook_section_switch_buddy_is_pointed_at_exists():
         "On a messaging app, don't assume Switch Console: use a web URL if any."
         in agent_text
     )
-    # Every `.switch/skills/<name>/SKILL.md` reference resolves to a real skill.
+    # Every `switch-buddy*` skill name referenced resolves to a real shipped skill.
     shipped = {p.parent.name for p in _buddy_skill_files()}
     assert len(shipped) == 7
-    referenced = set(re.findall(r"\.switch/skills/([a-z0-9_-]+)/SKILL\.md", all_text))
+    referenced = set(re.findall(r"`(switch-buddy(?:-[a-z0-9-]+)?)`", all_text))
     assert referenced == shipped, (referenced - shipped, shipped - referenced)
     # The compiled switch-buddy template ships all 7 skills on the agent resource.
     buddy_doc = yaml.safe_load(

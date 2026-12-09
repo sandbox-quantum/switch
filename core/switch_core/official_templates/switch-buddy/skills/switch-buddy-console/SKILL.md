@@ -47,7 +47,7 @@ use the web address when there is one, and say plainly where a link opens.
   (`switchdash://open/server`), and deleting an agent
   (`switchdash://open/agent/<agent-id>?tab=settings`).
 - **Inviting people** to the workspace you can do yourself with `invite_to_workspace`
-  (`.switch/skills/switch-buddy-channels/SKILL.md` § "Inviting people to the workspace").
+  (`switch-buddy-channels` § "Inviting people to the workspace").
   Link [Invite people](switchdash://open/invite) to see or revoke invitations, or where
   the tool refuses and says to use it.
 
@@ -89,7 +89,7 @@ use the web address when there is one, and say plainly where a link opens.
   `suggest_agent_rule` takes the same arguments and returns a `link` to the agent's
   settings, in Switch Console or the web dashboard, with the rule filled in to save.
 - **"Put you (or an agent) in a channel":** read
-  `.switch/skills/switch-buddy-channels/SKILL.md` § "Putting an agent in a channel".
+  `switch-buddy-channels` § "Putting an agent in a channel".
 - **"How does one agent ask another to do something?":** a targeted message in a room they
   are both in. That is the whole answer.
 

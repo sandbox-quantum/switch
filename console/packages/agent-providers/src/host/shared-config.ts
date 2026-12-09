@@ -9,6 +9,11 @@ import type { CodexKeyringLogin, HttpMcpServerSpec, ProviderSessionStartInput } 
 import { codexSourceHome, managedCodexSandbox, prepareCodexSessionHome } from '../codex/home';
 import { codexKeyringReaderEnvironment } from './agent-env';
 import { agentHasOwnUser } from './host-permissions';
+import {
+  managedSkillSchema,
+  prepareClaudeSkillsPlugin,
+  prepareFallbackSkillsDirectory,
+} from './managed-skills';
 import { type HostedCredential, hostedCredentialSchema } from './provider-login';
 import { roomConnectionSchema } from './room-inbox';
 import { startSchema } from './server';
@@ -70,6 +75,8 @@ export const sharedConfigSchema = z.strictObject({
        */
       defaultCodexSandbox: z.boolean().optional(),
       skill: z.string(),
+      /** Switch-managed skills (system & attached Library skills) installed only for this session. */
+      skills: z.array(managedSkillSchema).optional(),
       context: z.string(),
       /**
        * The agent's own instructions, alone (they are also part of
@@ -168,8 +175,10 @@ export async function prepareSharedConfig(
   let token = process.env.SWITCH_API_TOKEN;
   const input = structuredClone(config.start.input);
   let codexKeyringLogin: CodexKeyringLogin | undefined;
+  let pluginDirs: string[] | undefined;
   if (config.execution) {
     const execution = config.execution;
+    const agentSkills = execution.skills ?? [];
     if (execution.agentDefinition) {
       try {
         if (!(await stat(join(input.cwd, execution.agentDefinition.path))).isFile())
@@ -200,6 +209,7 @@ export async function prepareSharedConfig(
           ? managedCodexSandbox(input.runtimeMode)
           : null,
         sandboxNetwork: box !== undefined,
+        skills: agentSkills,
       });
       if (prepared.keyringLogin)
         codexKeyringLogin = {
@@ -209,12 +219,21 @@ export async function prepareSharedConfig(
         };
       input.env.CODEX_HOME = prepared.home;
     }
+    let fallbackSkillsContext: string | null = null;
+    if (config.start.provider === 'claude') {
+      const pluginDir = await prepareClaudeSkillsPlugin(root, agentSkills);
+      if (pluginDir) pluginDirs = [pluginDir];
+    } else if (config.start.provider !== 'codex' && config.start.provider !== 'opencode') {
+      const fallback = await prepareFallbackSkillsDirectory(root, agentSkills);
+      if (fallback) fallbackSkillsContext = fallback.context;
+    }
     // The skills of the agent's grants join the context for every provider
     // but OpenCode, which loads them as files (`adapterFor`), as it does the
     // Switch skill. Added here rather than saved with the session, so a
     // resume takes the grants as they are then.
     input.systemContext = [
       execution.context,
+      ...(fallbackSkillsContext ? [fallbackSkillsContext] : []),
       ...(config.start.provider === 'opencode'
         ? []
         : grantedSkills(services.grants).map(skillContext)),
@@ -270,6 +289,7 @@ export async function prepareSharedConfig(
     ...input,
     attachmentRoot: join(root, 'attachments'),
     connectorMcpServers: Object.keys(vendors),
+    ...(pluginDirs ? { pluginDirs } : {}),
     ...(codexKeyringLogin ? { codexKeyringLogin } : {}),
   };
   return { agentApiUrl, token, input: started, notices };

@@ -192,12 +192,13 @@ export const agentDefinitionSchema = z.object({
     z.union([z.string(), z.number(), z.boolean(), z.array(z.string())])
   ),
   instructions: z.string(),
-  /** Template/agent skills (`{ name, content }`), installed as `<name>/SKILL.md`. */
+  /** Switch-managed skills (system & attached Library skills) installed only for Switch sessions. */
   skills: z
     .array(
       z.object({
         name: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/),
         content: z.string(),
+        files: z.record(z.string(), z.string()).optional(),
       })
     )
     .optional(),

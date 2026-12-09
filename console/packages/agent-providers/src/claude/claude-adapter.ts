@@ -547,6 +547,9 @@ export class ClaudeAdapter implements ProviderAdapter {
     const attachmentRoots = [cwd];
     if (input.attachmentRoot)
       attachmentRoots.push(await realpathOfNearest(resolve(input.attachmentRoot)));
+    for (const pluginDir of input.pluginDirs ?? []) {
+      attachmentRoots.push(await realpathOfNearest(resolve(pluginDir)));
+    }
 
     const prompt = new PromptQueue();
     const { mcpServers, env } = claudeMcpLaunch(input.mcpServers, input.env);
@@ -592,6 +595,9 @@ export class ClaudeAdapter implements ProviderAdapter {
       ...(effort ? { effort } : {}),
       ...(input.resume ? { resume: nativeSessionId } : { sessionId: nativeSessionId }),
       ...(Object.keys(mcpServers).length > 0 ? { mcpServers } : {}),
+      ...(input.pluginDirs?.length
+        ? { plugins: input.pluginDirs.map((path) => ({ type: 'local' as const, path })) }
+        : {}),
       // Never recorded: the agent's instructions can change between launches
       // of the same conversation, and a recorded prompt is replayed as-is on
       // every resume (recent Claude Code CLIs record one even with an append),

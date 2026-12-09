@@ -33,6 +33,8 @@ from functools import cache
 from pathlib import Path
 from typing import Any
 
+from switch_core.system_skills import load_template_system_skills
+
 import yaml
 
 from switch_core.template_use_cases import USE_CASES, UseCase, is_use_case
@@ -155,25 +157,7 @@ def document_in(folder: Path, agent_management: bool) -> str:
     text = path.read_text(encoding="utf-8")
     if not instructions.exists():
         return text
-    skills: list[dict[str, str]] = []
-    skills_dir = folder / "skills"
-    if skills_dir.is_dir():
-        for skill_md in sorted(skills_dir.glob("*/SKILL.md")):
-            skills.append(
-                {
-                    "name": skill_md.parent.name,
-                    "content": skill_md.read_text(encoding="utf-8"),
-                }
-            )
-    else:
-        playbook = folder / "PLAYBOOK.md"
-        if playbook.exists():
-            skills.append(
-                {
-                    "name": f"{folder.name}-playbook",
-                    "content": playbook.read_text(encoding="utf-8"),
-                }
-            )
+    skills = load_template_system_skills(folder)
     return _with_instructions(
         text,
         _strip_front_matter(instructions.read_text(encoding="utf-8")),

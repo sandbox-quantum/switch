@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
 import { parse, type ParseError } from 'jsonc-parser/lib/esm/main.js';
+import { writeSkillBundle } from '../host/managed-skills';
 import { linkHomeAsset, linkSkills, optionalText } from '../host/provider-home';
 import type { OpencodeConfigFile } from './config';
 import type { OpencodeSkill } from './server';
@@ -70,8 +71,7 @@ export async function prepareOpencodeHome(
       for (const skill of skills) {
         if (!/^[a-zA-Z0-9_-]+$/.test(skill.name)) throw new Error('Invalid managed skill name.');
         const dir = join(skillRoot, skill.name);
-        await mkdir(dir, { recursive: true });
-        await writeFile(join(dir, 'SKILL.md'), skill.content);
+        await writeSkillBundle(dir, skill);
       }
       settings.skills = {
         ...nativeSkills,

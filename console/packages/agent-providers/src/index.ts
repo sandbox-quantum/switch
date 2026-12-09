@@ -81,6 +81,15 @@ export { createJunieAdapter, junieAcp } from './junie/junie-adapter';
 export { ChatProjector } from './session-v1/chat-projector';
 export { EventOutbox } from './session-v1/event-outbox';
 export { HostConnection } from './host/client';
+export {
+  isSafeSkillFilePath,
+  managedSkillSchema,
+  parseSkillDescription,
+  prepareClaudeSkillsPlugin,
+  prepareFallbackSkillsDirectory,
+  writeSkillBundle,
+} from './host/managed-skills';
+export type { ManagedSkill } from './host/managed-skills';
 export { agentLaunchDefinitionSchema } from './host/server';
 export type { HostEndpoint, HostStartRequest } from './host/server';
 export { connectHost } from './host/launcher';
