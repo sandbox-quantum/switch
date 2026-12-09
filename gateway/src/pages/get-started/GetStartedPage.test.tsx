@@ -10,6 +10,7 @@ import { MANAGED_AGENTS_QUERY_KEY } from "./buddyPresence";
 import GetStartedPage, { startDecision } from "./GetStartedPage";
 import type { CloudSnapshot } from "./useCloudDevice";
 import { preferReducedMotion } from "../../test/reducedMotion";
+import { servedProvider } from "../../test/servedProviders";
 
 /** What buddy asks on the page getting started opens on. */
 const PROVIDER_ASK = "To start things off, let’s set up an AI provider for me!";
@@ -69,7 +70,7 @@ const SERVER_PROVIDERS = [
   ["antigravity", "Antigravity"],
   ["cursor", "Cursor CLI"],
   ["pi", "Pi"],
-].map(([id, label]) => ({ id, label, advanced_fields: [] }));
+].map(([id, label]) => servedProvider(id, label));
 vi.mock("../../data/management", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../data/management")>()),
   ...management,

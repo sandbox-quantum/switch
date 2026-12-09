@@ -30,6 +30,7 @@ import {
   createManagedAgent,
   fetchProviders,
   providerAutoModeUnreviewed,
+  providerSupport,
   providerHasAutoMode,
 } from "../../data/management";
 import {
@@ -224,8 +225,9 @@ function NewAgent({
     formRules: { namePattern: AGENT_NAME_PATTERN, slugify: slugifyAgentName },
     permissionsFor: (provider) => {
       if (provider === null) return NO_PROVIDER_PERMISSIONS;
-      const supportsAutoMode = providerHasAutoMode(provider);
-      const unreviewed = providerAutoModeUnreviewed(provider);
+      const info = providers.data?.find((each) => each.id === provider);
+      const supportsAutoMode = providerHasAutoMode(info);
+      const unreviewed = providerAutoModeUnreviewed(info);
       return {
         autoApprove: !supportsAutoMode,
         autoMode: supportsAutoMode && !unreviewed,
@@ -255,7 +257,7 @@ function NewAgent({
       />
     ),
     providerIcon: (provider) => <ProviderIcon provider={provider} size={22} />,
-    loginOffered,
+    loginOffered: (provider) => loginOffered(providerSupport(providers.data ?? [], provider)),
     giveLogin: (device, provider, close) => {
       const controller = controllers.find((each) => each.id === device.id);
       return (
@@ -264,6 +266,7 @@ function NewAgent({
             device={controller}
             provider={provider}
             providerName={providerName(provider)}
+            support={providerSupport(providers.data ?? [], provider)}
             onClose={close}
             ready={() => Promise.resolve()}
           />

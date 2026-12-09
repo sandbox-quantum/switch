@@ -5,6 +5,7 @@ import type { CloudMachine, Controller, ProviderStatus } from "../../data/manage
 import { answer } from "../../test/signedIn";
 import AIProvidersPage, { cloudRestLabel } from "./AIProvidersPage";
 import { providersQueryClient } from "./DeviceProviders";
+import { servedProvider } from "../../test/servedProviders";
 
 function report(provider: string, extra: Partial<ProviderStatus> = {}): ProviderStatus {
   return {
@@ -69,8 +70,8 @@ function cloudMachine(extra: Partial<CloudMachine> = {}): CloudMachine {
 
 const PROVIDERS = {
   providers: [
-    { id: "claude", label: "Claude Code", advanced_fields: [] },
-    { id: "codex", label: "Codex", advanced_fields: [] },
+    servedProvider("claude", "Claude Code"),
+    servedProvider("codex", "Codex"),
   ],
 };
 
@@ -291,8 +292,8 @@ describe("AIProvidersPage", () => {
         200,
         {
           providers: [
-            { id: "cursor", label: "Cursor CLI", advanced_fields: [] },
-            { id: "antigravity", label: "Antigravity", advanced_fields: [] },
+            servedProvider("cursor", "Cursor CLI"),
+            servedProvider("antigravity", "Antigravity"),
           ],
         },
       ],
@@ -375,8 +376,8 @@ describe("AIProvidersPage", () => {
         200,
         {
           providers: [
-            { id: "cursor", label: "Cursor CLI", advanced_fields: [] },
-            { id: "codex", label: "Codex", advanced_fields: [] },
+            servedProvider("cursor", "Cursor CLI"),
+            servedProvider("codex", "Codex"),
           ],
         },
       ],

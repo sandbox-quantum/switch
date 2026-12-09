@@ -48,6 +48,7 @@ export function GiveMachineLogin({
   machineName,
   provider,
   providerName,
+  account,
   kinds,
   thisComputer,
   browser,
@@ -62,6 +63,8 @@ export function GiveMachineLogin({
   machineName: string;
   provider: string;
   providerName: string;
+  /** Whose account its browser sign-in is with (`browserSignInAccount`). */
+  account: string;
   /** The ways the app can give this provider's login, the first picked at first. */
   kinds: LoginKindOption[];
   /** The app runs on a computer whose own Google sign-in it can send (Console), not in a browser. */
@@ -361,6 +364,7 @@ export function GiveMachineLogin({
               machineName={machineName}
               provider={provider}
               providerName={name}
+              account={account}
               state={signInState}
               sendCode={(code) => browser!.sendCode(signInId!, code)}
               openPage={browser!.openPage}

@@ -1,11 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { browserSignInAccount, CLOUD_BOX_PROVIDERS, providerChoices } from './buddy-setup';
+import { browserSignInAccount, providerChoices } from './buddy-setup';
 import {
   browserSignInKind,
   keptOnCloudDevice,
   machineProviderOptions,
   providerLoginKinds,
 } from './provider-catalogue';
+import { REGISTERED_SUPPORT, registeredSupport } from './registered-provider-support.testing';
 
 /**
  * What both apps offer for the five GA providers, as it was before the
@@ -25,7 +26,9 @@ const NAMES: Record<string, string> = {
 };
 
 const kinds = (provider: string, thisComputer: boolean, cloud: boolean) =>
-  providerLoginKinds(provider, thisComputer, cloud).map((kind) => `${kind.value}: ${kind.label}`);
+  providerLoginKinds(registeredSupport(provider), thisComputer, cloud).map(
+    (kind) => `${kind.value}: ${kind.label}`
+  );
 
 describe('the GA five, as before provider capabilities became data', () => {
   it('a machine is offered the same logins to be given', () => {
@@ -61,17 +64,26 @@ describe('the GA five, as before provider capabilities became data', () => {
 
   it('the same providers sign in through a browser, on a machine and on a box', () => {
     const browser = (cloud: boolean) =>
-      GA.filter((id) => browserSignInKind(id, cloud)?.value === 'browser').sort();
+      GA.filter(
+        (id) => browserSignInKind(registeredSupport(id), cloud)?.value === 'browser'
+      ).sort();
     expect(browser(false)).toEqual(['antigravity', 'claude', 'codex', 'cursor', 'opencode']);
     expect(browser(true)).toEqual(['antigravity', 'claude', 'codex', 'cursor']);
   });
 
   it('a box keeps the same providers’ sign-in itself', () => {
-    expect(GA.filter((id) => keptOnCloudDevice(id)).sort()).toEqual(['antigravity', 'cursor']);
+    expect(GA.filter((id) => keptOnCloudDevice(registeredSupport(id))).sort()).toEqual([
+      'antigravity',
+      'cursor',
+    ]);
   });
 
   it('a browser sign-in names the same account', () => {
-    expect(Object.fromEntries(GA.map((id) => [id, browserSignInAccount(id, NAMES[id]!)]))).toEqual({
+    expect(
+      Object.fromEntries(
+        GA.map((id) => [id, browserSignInAccount(registeredSupport(id), NAMES[id]!)])
+      )
+    ).toEqual({
       claude: 'Claude',
       codex: 'ChatGPT',
       opencode: 'ChatGPT',
@@ -81,7 +93,8 @@ describe('the GA five, as before provider capabilities became data', () => {
   });
 
   it('the same providers can be picked on a cloud box before it has reported', () => {
-    expect([...CLOUD_BOX_PROVIDERS].sort()).toEqual([
+    const onEveryCloudBox = REGISTERED_SUPPORT.filter((each) => each.cloud !== null);
+    expect(onEveryCloudBox.map((each) => each.id).sort()).toEqual([
       'antigravity',
       'claude',
       'codex',
@@ -101,6 +114,7 @@ describe('the GA five, as before provider capabilities became data', () => {
         kinds: [{ value: 'browser', label: 'Sign in with browser' }],
         browserNote: null,
       }),
+      support: registeredSupport,
     });
     expect(choices.filter((choice) => !choice.disabled).map((choice) => choice.id)).toEqual([
       ...GA,

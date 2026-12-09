@@ -20,6 +20,10 @@ const runtime = (id: string, newAgentAutoMode = true) => ({
   id,
   loginCommand: `${id} login`,
   newAgentAutoMode,
+  loginKinds: [],
+  localSignIn: false,
+  browserSignIn: null,
+  box: null,
 });
 
 describe('buildAgentProviderCatalogue', () => {
@@ -41,6 +45,13 @@ describe('buildAgentProviderCatalogue', () => {
         knownAgentType: 'beta',
         supportsAutoMode: true,
         newAgentAutoMode: true,
+        support: {
+          id: 'beta',
+          loginKinds: [],
+          localSignIn: false,
+          browserSignIn: null,
+          cloud: null,
+        },
       },
       expect.objectContaining({ id: 'alpha', loginCommand: 'alpha login' }),
     ]);
@@ -93,5 +104,33 @@ describe('buildAgentProviderCatalogue', () => {
     expect(() =>
       buildAgentProviderCatalogue([plugin({ id: 'beta' })], [runtime('beta'), runtime('acme')])
     ).toThrow('No plugin for: acme.');
+  });
+
+  it('takes what Switch can do for it from its runtime, as plain data', () => {
+    const [entry] = buildAgentProviderCatalogue(
+      [plugin({ id: 'acme' })],
+      [
+        {
+          ...runtime('acme'),
+          loginKinds: ['api-key', 'auth-json'],
+          localSignIn: true,
+          browserSignIn: { account: 'Acme' },
+          box: {
+            login: 'kept',
+            browserSignIn: true,
+            loginKinds: [],
+            signInProxyHost: 'auth.acme.example',
+          },
+        },
+      ]
+    );
+
+    expect(entry?.support).toEqual({
+      id: 'acme',
+      loginKinds: ['api-key', 'auth-json'],
+      localSignIn: true,
+      browserSignIn: { account: 'Acme' },
+      cloud: { login: 'kept', browserSignIn: true, loginKinds: [] },
+    });
   });
 });

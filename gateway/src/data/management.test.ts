@@ -8,6 +8,7 @@ import {
   providerLabel,
   shellQuote,
 } from "./management";
+import { servedProvider } from "../test/servedProviders";
 
 function respond(status: number, body: unknown) {
   const fetch = vi.fn(async () => new Response(JSON.stringify(body), { status }));
@@ -123,7 +124,7 @@ describe("fetchProviders", () => {
   afterEach(() => vi.unstubAllGlobals());
 
   it("reads the provider list the server serves", async () => {
-    const providers = [{ id: "codex", label: "Codex", advanced_fields: [] }];
+    const providers = [servedProvider("codex", "Codex")];
     const fetch = respond(200, { providers });
     await expect(fetchProviders()).resolves.toEqual(providers);
     expect(fetch).toHaveBeenCalledWith("/gateway/management/providers", expect.anything());
@@ -132,7 +133,7 @@ describe("fetchProviders", () => {
 
 describe("providerLabel", () => {
   it("is the listed label, else the id", () => {
-    const providers = [{ id: "codex", label: "Codex", advanced_fields: [] }];
+    const providers = [servedProvider("codex", "Codex")];
     expect(providerLabel(providers, "codex")).toBe("Codex");
     expect(providerLabel(providers, "newcli")).toBe("newcli");
   });

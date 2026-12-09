@@ -15,36 +15,77 @@ export type LoginKind =
   | 'vertex';
 export type LoginKindOption = { value: LoginKind; label: string };
 
-type LoginWay = 'setup-token' | 'api-key' | 'vertex' | 'sign-in-file';
+/** A kind of login Switch can give a machine, sealed to it: switch-core's `LoginKind`. */
+export type GivenLoginKind = 'setup-token' | 'api-key' | 'auth-json' | 'vertex';
 
 /**
- * The logins a machine's agent controller takes for each provider, as it
- * opens and applies a sealed one (`@switch-console/agent-providers`'
- * `hostedCredentialSchema` and `materializeHostedProvider`), in the order
- * they are offered. A provider not here takes none.
+ * What Switch can do for a provider beyond running it, as both apps read it:
+ * the web from the server's providers list (`providerSupportFromServer`),
+ * Console from its provider registry. switch-core's `providers/registry.py`
+ * and Console's runtime registry (`@switch-console/agent-providers`'
+ * `support.ts`) hold the same values, which a test on each side holds equal.
  */
-const LOGIN_WAYS: Record<string, readonly LoginWay[]> = {
-  claude: ['setup-token', 'api-key', 'vertex'],
-  codex: ['api-key', 'sign-in-file'],
-  cursor: ['api-key'],
-  opencode: ['api-key', 'sign-in-file'],
-  antigravity: ['sign-in-file', 'vertex'],
+export type ProviderSupport = {
+  id: string;
+  /**
+   * The logins a machine can be given for it, in the order offered, as its
+   * agent controller opens and applies a sealed one. Empty: none.
+   */
+  loginKinds: readonly GivenLoginKind[];
+  /** Whether Console can send a machine this computer's own sign-in for it (`auth-json`). */
+  localSignIn: boolean;
+  /** Its browser sign-in on a machine, with whose account it is; null where it has none. */
+  browserSignIn: { account: string } | null;
+  /**
+   * How it runs on a Switch Cloud box; null where a box does not run it.
+   * `login`: `gateway` where the box's provider gateway holds its login,
+   * `kept` where the box keeps it in its agents' home, signed out by
+   * removing it. `loginKinds`: the fewer logins a box takes, only those the
+   * gateway fronts, beside the browser sign-in.
+   */
+  cloud: {
+    login: 'gateway' | 'kept';
+    browserSignIn: boolean;
+    loginKinds: readonly GivenLoginKind[];
+  } | null;
 };
 
-/**
- * Where a Switch Cloud box takes fewer logins than other machines: only those
- * its provider gateway fronts (`agent-controller`'s `gatewayPlanFor`) beside
- * the browser sign-in. Codex's ChatGPT sign-in is given through the browser,
- * and Cursor and Antigravity take only theirs, which the box keeps where its
- * agents read it: their API key, sign-in file and Vertex AI login are not fronted.
- * OpenCode takes only an OpenCode Go API key there.
- */
-const CLOUD_LOGIN_WAYS: Record<string, readonly LoginWay[]> = {
-  codex: ['api-key'],
-  opencode: ['api-key'],
-  cursor: [],
-  antigravity: [],
+/** A provider's support as the server serves it (`GET /gateway/management/providers`). */
+export type ServedProviderSupport = {
+  id: string;
+  login_kinds: readonly GivenLoginKind[];
+  local_sign_in: boolean;
+  browser_sign_in: { account: string } | null;
+  cloud: {
+    login: 'gateway' | 'kept';
+    browser_sign_in: boolean;
+    login_kinds: readonly GivenLoginKind[];
+  } | null;
 };
+
+export function providerSupportFromServer(served: ServedProviderSupport): ProviderSupport {
+  return {
+    id: served.id,
+    loginKinds: served.login_kinds,
+    localSignIn: served.local_sign_in,
+    browserSignIn: served.browser_sign_in,
+    cloud: served.cloud && {
+      login: served.cloud.login,
+      browserSignIn: served.cloud.browser_sign_in,
+      loginKinds: served.cloud.login_kinds,
+    },
+  };
+}
+
+/** A provider Switch only runs, or one an app's list does not name: no login to give, no browser sign-in, not on Switch Cloud. */
+export function noProviderSupport(id: string): ProviderSupport {
+  return { id, loginKinds: [], localSignIn: false, browserSignIn: null, cloud: null };
+}
+
+/** The support `list` names for `id`, or none where it doesn't name it. */
+export function supportOf(list: readonly ProviderSupport[], id: string): ProviderSupport {
+  return list.find((each) => each.id === id) ?? noProviderSupport(id);
+}
 
 /** How to get each provider's sign-in file, for a browser that picks it. */
 const SIGN_IN_FILES: Record<string, string> = {
@@ -59,47 +100,40 @@ const SIGN_IN_FILES: Record<string, string> = {
 /**
  * The logins a machine can be given for `provider` from this app. A sign-in
  * file is read from this computer where the app runs on one (`thisComputer`,
- * Console), and picked by the person in a browser. A Switch Cloud box
- * (`cloud`) is offered only the logins it can use.
+ * Console) and the provider can send it (`localSignIn`), and picked by the
+ * person in a browser. A Switch Cloud box (`cloud`) is offered only the
+ * logins it can use.
  */
 export function providerLoginKinds(
-  provider: string,
+  provider: ProviderSupport,
   thisComputer: boolean,
   cloud = false
 ): LoginKindOption[] {
-  const ways = (cloud ? CLOUD_LOGIN_WAYS[provider] : undefined) ?? LOGIN_WAYS[provider] ?? [];
-  return ways.map((way) => {
-    if (way === 'setup-token') return { value: 'setup-token', label: 'Setup token' };
-    if (way === 'api-key')
-      return {
-        value: 'api-key',
-        label: provider === 'opencode' ? 'OpenCode Go API key' : 'API key',
-      };
-    if (way === 'vertex') return { value: 'vertex', label: 'Vertex AI' };
-    return thisComputer
-      ? { value: 'this-computer', label: "This computer's sign-in" }
-      : { value: 'auth-json', label: 'Sign-in file' };
+  const kinds = cloud ? (provider.cloud?.loginKinds ?? []) : provider.loginKinds;
+  return kinds.flatMap((kind): LoginKindOption[] => {
+    if (kind === 'setup-token') return [{ value: 'setup-token', label: 'Setup token' }];
+    if (kind === 'api-key')
+      return [
+        {
+          value: 'api-key',
+          label: provider.id === 'opencode' ? 'OpenCode Go API key' : 'API key',
+        },
+      ];
+    if (kind === 'vertex') return [{ value: 'vertex', label: 'Vertex AI' }];
+    if (!thisComputer) return [{ value: 'auth-json', label: 'Sign-in file' }];
+    return provider.localSignIn
+      ? [{ value: 'this-computer', label: "This computer's sign-in" }]
+      : [];
   });
 }
-
-/** The providers a machine's controller signs in through a browser. */
-const BROWSER_SIGN_IN = new Set(['claude', 'codex', 'cursor', 'antigravity', 'opencode']);
-/**
- * Those a Switch Cloud device signs in through a browser. The provider
- * gateway holds Claude Code's setup token and Codex's ChatGPT sign-in, so its
- * agents' CLIs never do. Cursor and Antigravity read a login only from their
- * own files, so theirs is kept on the device, where its agents read it.
- * OpenCode is given an OpenCode Go API key there instead.
- */
-const CLOUD_BROWSER_SIGN_IN = new Set(['claude', 'codex', 'cursor', 'antigravity']);
 
 /**
  * Whether a Switch Cloud device keeps the provider's sign-in itself (Cursor's
  * and Antigravity's, in its agents' home) rather than being given it through
  * Switch: removing it signs the provider out on the device.
  */
-export function keptOnCloudDevice(provider: string): boolean {
-  return provider === 'cursor' || provider === 'antigravity';
+export function keptOnCloudDevice(provider: ProviderSupport): boolean {
+  return provider.cloud?.login === 'kept';
 }
 
 /** What a browser sign-in asks of the person, by provider, once the machine shows its page. */
@@ -148,10 +182,17 @@ export function browserAlternative(
   return alternative && kinds.some((each) => each.value === alternative.kind) ? alternative : null;
 }
 
-/** Signing in through a browser, offered first where a machine can: null where it can't. */
-export function browserSignInKind(provider: string, cloud: boolean): LoginKindOption | null {
-  if (!(cloud ? CLOUD_BROWSER_SIGN_IN : BROWSER_SIGN_IN).has(provider)) return null;
-  return { value: 'browser', label: 'Sign in with browser' };
+/**
+ * Signing in through a browser, offered first where a machine can: null where
+ * it can't. A Switch Cloud device signs in through a browser only the
+ * providers whose login its gateway fronts or it keeps itself.
+ */
+export function browserSignInKind(
+  provider: ProviderSupport,
+  cloud: boolean
+): LoginKindOption | null {
+  const offered = cloud ? provider.cloud?.browserSignIn === true : provider.browserSignIn !== null;
+  return offered ? { value: 'browser', label: 'Sign in with browser' } : null;
 }
 
 /** Said where a machine's controller is too old to sign `provider` in through a browser. */
@@ -164,7 +205,7 @@ export const BROWSER_SIGN_IN_UPDATE_NOTE = 'Update this machine to sign in with 
  * Where only the controller stands in the way, `note` says to update it.
  */
 export function browserSignInOffer(
-  provider: string,
+  provider: ProviderSupport,
   cloud: boolean,
   machineCan: boolean
 ): { kind: LoginKindOption | null; note: string | null } {

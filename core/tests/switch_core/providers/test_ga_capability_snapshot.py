@@ -6,11 +6,13 @@ every one of them as it was."""
 
 from __future__ import annotations
 
+from switch_core.feature_flags import ADDITIONAL_AGENT_PROVIDERS
 from switch_core.providers.registry import (
     browser_sign_in_offered,
     kept_on_box,
     provider_ids,
 )
+from switch_core.providers.schema import providers_schema
 
 
 def test_the_providers_a_machine_signs_in_through_a_browser() -> None:
@@ -34,3 +36,16 @@ def test_the_providers_a_cloud_device_signs_in_through_a_browser() -> None:
 
 def test_the_providers_whose_login_a_box_keeps_itself() -> None:
     assert {p for p in provider_ids() if kept_on_box(p)} == {"cursor", "antigravity"}
+
+
+def test_the_web_is_served_the_auto_mode_its_shortcut_lists_named() -> None:
+    # The web's old `WITHOUT_AUTO_MODE` (Cursor) and `UNREVIEWED_AUTO_MODE`
+    # (OpenCode), now read from the served providers list.
+    served = {
+        p["id"]: p
+        for p in providers_schema({ADDITIONAL_AGENT_PROVIDERS: False})["providers"]
+    }
+    assert {i for i, p in served.items() if not p["supports_auto_mode"]} == {"cursor"}
+    assert {i for i, p in served.items() if not p["new_agent_auto_mode"]} == {
+        "opencode"
+    }
