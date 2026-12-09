@@ -1,28 +1,23 @@
 import { spawnSync } from 'node:child_process';
+import { AGENT_ENV_VARS } from '../host/agent-env';
 import { describeConformance, echoMcpServerSpec } from '../testing/index';
-import { createClineAdapter } from './cline-adapter';
+import { clineAcp, createClineAdapter } from './cline-adapter';
 
 /**
  * Passed through from the shell, since the harness hands the CLI a minimal
- * environment. Cline signs in with the sign-in it saved or with
- * `CLINE_API_KEY`; with that set, `CLINE_PROVIDER` and `CLINE_MODEL` pick
- * another provider, which reads its own key (`GROQ_API_KEY`, say). On
+ * environment: what a host passes Cline, and Groq's key. Cline signs in with
+ * the sign-in it saved or with `CLINE_API_KEY`; with that set,
+ * `CLINE_PROVIDER` and `CLINE_MODEL` pick another provider, which reads its
+ * own key (`GROQ_API_KEY`, say) or cloud credentials (AWS's for Bedrock). On
  * Windows, Node also needs the system variables to run at all.
  */
 const KEYS = [
+  ...AGENT_ENV_VARS,
+  ...(clineAcp.inheritEnv ?? []),
   ...(process.platform === 'win32'
     ? ['SystemRoot', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'TEMP', 'TMP', 'PATHEXT', 'COMSPEC']
     : []),
-  'CLINE_API_KEY',
-  'CLINE_PROVIDER',
-  'CLINE_MODEL',
-  'CLINE_DIR',
-  'CLINE_DATA_DIR',
-  'ANTHROPIC_API_KEY',
-  'OPENAI_API_KEY',
-  'GEMINI_API_KEY',
   'GROQ_API_KEY',
-  'OPENROUTER_API_KEY',
 ];
 
 describeConformance('cline', {
