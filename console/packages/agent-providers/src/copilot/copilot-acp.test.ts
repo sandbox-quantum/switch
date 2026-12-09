@@ -108,7 +108,11 @@ it('reads the saved login from COPILOT_HOME, else ~/.copilot, without starting C
       'Run copilot login on this device to sign in. Or give it a token in COPILOT_GITHUB_TOKEN, or a model provider of your own in COPILOT_PROVIDER_BASE_URL and COPILOT_MODEL.',
     models: [],
   });
-  await writeConfig(join(home, '.copilot'), { lastLoggedInUser: user, loggedInUsers: [user] });
+  await writeConfig(join(home, '.copilot'), {
+    lastLoggedInUser: user,
+    loggedInUsers: [user],
+    copilotTokens: { 'https://github.com:octocat': 'token-placeholder' },
+  });
   await expect(signIn({})).resolves.toMatchObject({
     status: 'authenticated',
     message: 'Signed in to https://github.com as octocat.',
@@ -118,7 +122,12 @@ it('reads the saved login from COPILOT_HOME, else ~/.copilot, without starting C
     status: 'unauthenticated',
   });
   const hubot = { ...user, login: 'hubot' };
-  await writeConfig(elsewhere, { lastLoggedInUser: hubot, loggedInUsers: [user, hubot] });
+  // The keys as Copilot also reads them, in snake case.
+  await writeConfig(elsewhere, {
+    last_logged_in_user: hubot,
+    logged_in_users: [user, hubot],
+    copilot_tokens: { 'https://github.com:hubot': 'token-placeholder' },
+  });
   await expect(signIn({ COPILOT_HOME: elsewhere })).resolves.toMatchObject({
     status: 'authenticated',
     message: 'Signed in to https://github.com as hubot.',
@@ -138,6 +147,23 @@ it('reads the saved login from COPILOT_HOME, else ~/.copilot, without starting C
   await expect(signIn({ COPILOT_HOME: elsewhere })).resolves.toMatchObject({
     status: 'unknown',
   });
+  expect(spawned).toEqual([]);
+});
+
+it('cannot confirm a saved login whose token is in the system keychain, and says so', async () => {
+  await writeConfig(join(home, '.copilot'), { lastLoggedInUser: user, loggedInUsers: [user] });
+  const result = await signIn({});
+  expect(result.status).toBe('unconfirmed');
+  expect(result.message).toBe(
+    "Copilot CLI is signed in to https://github.com as octocat, with its token in the system keychain, which this check can't read. Recheck tries it with one request. If its sessions fail, run copilot login on this device."
+  );
+  // A token for another account is not this one's.
+  await writeConfig(join(home, '.copilot'), {
+    lastLoggedInUser: user,
+    loggedInUsers: [user],
+    copilotTokens: { 'https://github.com:hubot': 'token-placeholder' },
+  });
+  await expect(signIn({})).resolves.toMatchObject({ status: 'unconfirmed' });
   expect(spawned).toEqual([]);
 });
 

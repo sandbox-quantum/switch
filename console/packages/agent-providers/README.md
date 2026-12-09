@@ -348,11 +348,14 @@ turn with `model_not_available`. `authenticate` is never sent, since for the
 account method it is the browser sign-in itself. A `JUNIE_API_KEY` in the
 environment counts as signed in; whether its account has an active JetBrains
 AI subscription only a model call can tell, and without one Junie cancels the
-turn after `NO_LICENSE` from every model. A provider key of one's own
+turn after `NO_LICENSE` from every model. So a key given or rechecked is tried
+with one task (`verifyJunieSignIn`, `--output-format json` in an empty folder):
+`junie list-models` lists the same catalogue whatever the key, and with none. A provider key of one's own
 (`JUNIE_ANTHROPIC_API_KEY`, `JUNIE_OPENAI_API_KEY`, …) needs no subscription,
 but Junie prefers its JetBrains provider whenever an account is logged in, so
 such a setup also sets `JUNIE_LLM_PROVIDER` (both are passed through to
 sessions) or chooses one of the provider's models for the agent. With only such a
 key (or `JUNIE_LITELLM_URL`), a sign-in check that finds no account reports
-Junie as signed in, naming the variable; the key itself is checked at the
-first turn.
+Junie as signed in, naming the variable; the key itself is tried the same way
+when it is given or rechecked. Junie 26.9.7 publishes no `_auth/status_update`
+at all, so its check reports the sign-in as unknown.

@@ -3,7 +3,7 @@ import { answerFormElicitations, FORM_ELICITATION_CAPABILITIES } from '../acp/el
 import type { AcpAdapterOptions, AcpProviderHooks } from '../acp/hooks';
 import type { AcpSessionModes, AcpToolCall } from '../acp/protocol';
 import type { RuntimeMode } from '../adapter';
-import { readiness, signInWith } from '../readiness';
+import { readiness, signInWith, type ProviderReadiness } from '../readiness';
 
 const MISTRAL_VIBE_LOGIN = 'vibe-acp --setup';
 
@@ -55,6 +55,33 @@ function mcpAliasOf(toolCall: AcpToolCall): string | undefined {
   return typeof name === 'string' ? /^(mcp_[^.]+)\./.exec(name)?.[1] : undefined;
 }
 
+const VIBE_SIGN_IN = `${signInWith(MISTRAL_VIBE_LOGIN)} On Linux, keep the key in MISTRAL_API_KEY or $VIBE_HOME/.env: sessions cannot reach the desktop keyring.`;
+
+/**
+ * Reads Vibe's `_auth/status` answer: `authenticated`, and since 3.2 where
+ * the login comes from (`authState`: `process_env`, `signed_out`, …) and a
+ * `configError` when its config cannot be read. Vibe itself reads the
+ * environment, `.env` and the keyring, so its answer is the whole check. An
+ * answer without `authenticated` is said so rather than read as either.
+ */
+export function parseVibeAuthStatus(answer: unknown): ProviderReadiness {
+  const { authenticated, authState, configError } = (answer ?? {}) as Record<string, unknown>;
+  if (typeof configError === 'string' && configError)
+    return readiness('unknown', `Mistral Vibe can't read its configuration: ${configError}`);
+  if (authenticated === true)
+    return readiness(
+      'authenticated',
+      authState === 'process_env'
+        ? 'Signs in with the MISTRAL_API_KEY it was given.'
+        : 'Signed in to Mistral Vibe.'
+    );
+  if (authenticated === false) return readiness('unauthenticated', VIBE_SIGN_IN);
+  return readiness(
+    'unknown',
+    'Mistral Vibe did not say whether it is signed in as this check expects. It may be a version this check does not know.'
+  );
+}
+
 /** Mistral Vibe's `vibe-acp`. */
 export const mistralVibeAcp: AcpProviderHooks = {
   provider: 'mistral-vibe',
@@ -87,13 +114,7 @@ export const mistralVibeAcp: AcpProviderHooks = {
   // answer, covering a key in the environment, in `.env` or in the keyring.
   checkSignIn: async ({ handshake, request }) => {
     await handshake();
-    const { authenticated } = await request<{ authenticated: boolean }>('_auth/status', {});
-    return authenticated
-      ? readiness('authenticated', 'Signed in to Mistral Vibe.')
-      : readiness(
-          'unauthenticated',
-          `${signInWith(MISTRAL_VIBE_LOGIN)} On Linux, keep the key in MISTRAL_API_KEY or $VIBE_HOME/.env: sessions cannot reach the desktop keyring.`
-        );
+    return parseVibeAuthStatus(await request<unknown>('_auth/status', {}));
   },
   // vibe-acp 3.1 takes HTTP MCP servers without declaring `mcpCapabilities.http`.
   mcpCapabilities: { http: true },

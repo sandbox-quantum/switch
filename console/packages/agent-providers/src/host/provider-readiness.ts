@@ -1,5 +1,11 @@
 import { providerRuntime, withSelfUpdateOff } from '../providers/registry';
-import { loginCommandOf, readiness, signInWith, type ProviderReadiness } from '../readiness';
+import {
+  loginCommandOf,
+  readiness,
+  signInWith,
+  worthTrying,
+  type ProviderReadiness,
+} from '../readiness';
 import { JsonRpcError } from '../transport/stdio-json-rpc';
 
 export { providerReadinessSchema, type ProviderReadiness } from '../readiness';
@@ -8,8 +14,9 @@ export { providerReadinessSchema, type ProviderReadiness } from '../readiness';
  * Whether a provider's CLI is signed in on this machine, asked of the CLI
  * itself through the provider's own check. A failure the check did not
  * recognise is reported as unknown, never as signed out. With `verify`, a
- * login the CLI says it has is also tried with one real request where the
- * provider has such a test (`verifySignIn`), and that answer stands.
+ * login the CLI says it has, or may have, is also tried with one real
+ * request where the provider has such a test (`verifySignIn`), and that
+ * answer stands.
  */
 export async function checkProviderReadiness(input: {
   provider: string;
@@ -38,15 +45,15 @@ export async function checkProviderReadiness(input: {
     }
   })();
   const tested =
-    input.verify && result.status === 'authenticated' && runtime.verifySignIn
-      ? await runtime
+    input.verify && worthTrying(result.status) && runtime.verifySignIn
+      ? ((await runtime
           .verifySignIn(check)
           .catch((error: unknown): ProviderReadiness =>
             readiness(
               'unknown',
               `Could not try the login with a test prompt. (${failureDetail(error)})`
             )
-          )
+          )) ?? result)
       : result;
   return loginCommand === runtime.loginCommand ? tested : { ...tested, loginCommand };
 }

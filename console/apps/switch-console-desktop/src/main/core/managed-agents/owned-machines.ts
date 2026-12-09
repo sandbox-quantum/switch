@@ -5,6 +5,7 @@ import {
   type MachineDetail,
   type MachineLocal,
   type MachineProvider,
+  LOGIN_NOT_CONFIRMED,
   type OwnedMachine,
   PROVIDER_NOT_INSTALLED,
   type ThisComputerReport,
@@ -26,9 +27,11 @@ export function machineProvider(report: ControllerProviderReport): MachineProvid
         ? 'not logged in'
         : report.auth === 'expired'
           ? 'login expired'
-          : report.problem
-            ? 'login could not be checked'
-            : 'login not checked yet';
+          : report.auth === 'unconfirmed'
+            ? LOGIN_NOT_CONFIRMED
+            : report.problem
+              ? 'login could not be checked'
+              : 'login not checked yet';
   return {
     provider: report.provider,
     ready: problem === null,

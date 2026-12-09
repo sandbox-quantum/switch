@@ -1,0 +1,3 @@
+Warning: No models available. Use /login to log into a provider via OAuth or API key. See:
+  /opt/node/lib/node_modules/@earendil-works/pi-coding-agent/docs/providers.md
+  /opt/node/lib/node_modules/@earendil-works/pi-coding-agent/docs/models.md

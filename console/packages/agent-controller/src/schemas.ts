@@ -246,7 +246,8 @@ export const providerStatusSchema = z.object({
   provider: z.string().refine(isProvider, { message: 'Not a provider this controller runs.' }),
   installed: z.boolean(),
   version: z.string().nullable(),
-  auth: z.enum(['ok', 'expired', 'missing', 'unknown']),
+  /** `unconfirmed`: the CLI keeps a login where its check cannot read it (the OS keychain). */
+  auth: z.enum(['ok', 'expired', 'missing', 'unconfirmed', 'unknown']),
   auth_source: z.enum(['local', 'sealed']).nullable(),
   checked_at: time,
   reason: reasonCode.optional(),

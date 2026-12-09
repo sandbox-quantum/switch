@@ -80,7 +80,7 @@ export interface ProviderStatus {
   provider: string;
   installed: boolean;
   version: string | null;
-  auth: "ok" | "expired" | "missing" | "unknown" | string;
+  auth: "ok" | "expired" | "missing" | "unconfirmed" | "unknown" | string;
   auth_source: string | null;
   checked_at: string;
   reason?: string | null;

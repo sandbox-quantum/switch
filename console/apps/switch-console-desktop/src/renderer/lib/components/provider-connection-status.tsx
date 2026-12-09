@@ -97,11 +97,13 @@ export function ProviderConnectionStatus({
             : 'Not signed in'
           : data?.status === 'unconfigured'
             ? 'No backend configured'
-            : ready
-              ? providerId === 'opencode'
-                ? 'Backend connected'
-                : 'Signed in'
-              : 'Sign-in not verified';
+            : data?.status === 'unconfirmed'
+              ? 'Sign-in not confirmed'
+              : ready
+                ? providerId === 'opencode'
+                  ? 'Backend connected'
+                  : 'Signed in'
+                : 'Sign-in not verified';
   const reason =
     checking || ready
       ? null

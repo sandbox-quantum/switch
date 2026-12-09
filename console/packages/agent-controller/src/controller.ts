@@ -143,7 +143,10 @@ export type ControllerDeps = {
     restartNotice?: (agentId: string) => RestartNotice
   ) => AgentRuntime;
   /** Tries a provider's own login with a test prompt; absent where agents run as other users. */
-  verifyLogin?: (provider: Provider, binaryPath: string) => Promise<ProviderReadiness> | null;
+  verifyLogin?: (
+    provider: Provider,
+    binaryPath: string
+  ) => Promise<ProviderReadiness | null> | null;
   locator: ProviderLocator;
   /**
    * Requests to check every provider again now, served while the controller

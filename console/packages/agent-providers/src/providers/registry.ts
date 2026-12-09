@@ -95,13 +95,15 @@ export interface ProviderRuntime extends ProviderSupport {
   /** Whether the CLI is signed in, answered without signing it in. */
   checkSignIn(input: SignInCheckInput): Promise<ProviderReadiness>;
   /**
-   * Whether a login the CLI says it has actually gets answers: one small real
-   * request, as an agent's first would make. Only for providers whose
-   * `checkSignIn` can't tell (Claude Code's says a login is there, not that
-   * it works). It costs a request, so it runs when a login is given or
-   * rechecked, never on a periodic check.
+   * Whether a login the CLI says it has, or may have (`unconfirmed`),
+   * actually gets answers: one small real request, as an agent's first would
+   * make. Only for providers whose `checkSignIn` can't tell (Claude Code's
+   * says a login is there, not that it works; a key in the environment is
+   * taken as given). It may cost a request, so it runs when a login is given
+   * or rechecked, never on a periodic check. Null when there is nothing to
+   * try for this login, and the check's answer stands.
    */
-  verifySignIn?(input: SignInCheckInput): Promise<ProviderReadiness>;
+  verifySignIn?(input: SignInCheckInput): Promise<ProviderReadiness | null>;
 }
 
 /** An ACP-speaking CLI's runtime, made entirely from its hooks and what Switch can do for it. */
@@ -120,6 +122,7 @@ export function acpProviderRuntime(
     newAgentAutoMode: true,
     createAdapter: ({ binaryPath, logger }) => createAcpAdapter(hooks, { binaryPath, logger }),
     checkSignIn: (input) => checkAcpSignIn(hooks, input),
+    ...(hooks.verifySignIn ? { verifySignIn: hooks.verifySignIn } : {}),
   };
 }
 

@@ -251,7 +251,7 @@ class TestPlacement:
         assert response.status_code == 409
         assert response.json()["error"]["code"] == code
 
-    @pytest.mark.parametrize("auth", ["unknown", "something-new"])
+    @pytest.mark.parametrize("auth", ["unknown", "unconfirmed", "something-new"])
     async def test_an_unknown_login_passes(self, harness: Harness, auth: str) -> None:
         owner = await add_member(harness.session_factory, "ada")
         async with harness.client() as client:

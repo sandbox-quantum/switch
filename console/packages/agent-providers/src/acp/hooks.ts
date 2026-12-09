@@ -182,6 +182,12 @@ export interface AcpProviderHooks {
    */
   checkSignIn?(input: AcpSignInInput): Promise<ProviderReadiness>;
   /**
+   * One small real request with the login `checkSignIn` found, for a CLI
+   * whose check cannot tell whether it works (`ProviderRuntime.verifySignIn`).
+   * Run only when a login is given or rechecked.
+   */
+  verifySignIn?(input: SignInCheckInput): Promise<ProviderReadiness | null>;
+  /**
    * `authenticate` method sent after `initialize` when a session starts with
    * this environment, which may open a browser; undefined sends none (the
    * session environment already signs it in, say). Omit for an agent that

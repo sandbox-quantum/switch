@@ -83,6 +83,7 @@ function signIn(report: ProviderStatus): { tone: Tone; label: string; detail: st
   if (report.auth === "ok") return { tone: "ok", label: "Signed in", detail: null };
   if (report.auth === "missing") return { tone: "warning", label: "Not signed in", detail };
   if (report.auth === "expired") return { tone: "warning", label: "Sign-in expired", detail };
+  if (report.auth === "unconfirmed") return { tone: "warning", label: "Sign-in not confirmed", detail };
   if (detail) return { tone: "warning", label: "Sign-in could not be checked", detail };
   return { tone: "idle", label: "Checking sign-in…", detail: null };
 }
@@ -159,7 +160,9 @@ export function providerReport(report: ProviderStatus) {
         ? "not signed in"
         : report.auth === "expired"
           ? "sign-in expired"
-          : report.auth_problem
+          : report.auth === "unconfirmed"
+            ? "sign-in not confirmed"
+            : report.auth_problem
             ? "sign-in could not be checked"
             : "sign-in not checked yet";
   return { provider: report.provider, ready: problem === null, problem };

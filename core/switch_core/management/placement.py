@@ -54,7 +54,9 @@ STALE_AFTER_INTERVALS = 3
 # when nothing in its report changed.
 ATTACHED_REPORT_INTERVALS = 10
 
-PROVIDER_AUTH_STATES = frozenset({"ok", "expired", "missing", "unknown"})
+# `unconfirmed`: the device keeps a login where its check can't read it (an OS
+# keychain). Placement is allowed, as for `unknown`.
+PROVIDER_AUTH_STATES = frozenset({"ok", "expired", "missing", "unconfirmed", "unknown"})
 
 
 def is_revoked(controller: AgentController) -> bool:

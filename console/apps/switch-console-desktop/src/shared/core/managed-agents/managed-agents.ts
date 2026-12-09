@@ -74,6 +74,13 @@ export function isCloudMachine(machine: Pick<ManagedMachine, 'kind'>): boolean {
 /** `MachineProvider.problem` for a provider whose CLI the machine did not find. */
 export const PROVIDER_NOT_INSTALLED = 'not installed';
 
+/**
+ * `MachineProvider.problem` for a login kept where the machine's check can't
+ * read it (an OS keychain): it may well work, and a Recheck tries it with one
+ * request, but it is not shown as signed in until then.
+ */
+export const LOGIN_NOT_CONFIRMED = 'login not confirmed';
+
 export type MachineProvider = {
   /** The Switch definition provider id (`claude`, `codex`, …). */
   provider: string;

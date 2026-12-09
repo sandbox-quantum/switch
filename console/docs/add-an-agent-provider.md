@@ -109,7 +109,8 @@ Add hooks only for what really differs:
 |---|---|
 | `launch` (required) | The binary, its arguments and its environment. It may prepare the host first, as Antigravity does with its profile directory. The environment is complete and not merged with anything, so add to `env`, never to `process.env`. It is told the session's runtime mode, for an agent whose permission policy is set at launch (DeepSeek Harness). |
 | `loginCommand` (required) | The command a person runs on the execution machine to sign in. It is shown whenever the CLI is signed out. |
-| `checkSignIn` | Answers "is this CLI signed in?" **without signing it in**. Use the `handshake()` it's given (and `request()` for a read-only call over the same connection, as Mistral Vibe does with `_auth/status`), the `connection()` that opened for anything more (Junie reads the account an empty session reports), or the CLI's own status command. Without it, the check runs the handshake and reports the sign-in as unknown. |
+| `checkSignIn` | Answers "is this CLI signed in?" **without signing it in**, or `unconfirmed` for a login it can't read. Use the `handshake()` it's given (and `request()` for a read-only call over the same connection, as Mistral Vibe does with `_auth/status`), the `connection()` that opened for anything more (Junie reads the account an empty session reports), or the CLI's own status command. Without it, the check runs the handshake and reports the sign-in as unknown. |
+| `verifySignIn` | One small real request with the login `checkSignIn` found, for a CLI whose check can't tell whether it works (see Sign-in checks). Run only when a login is given or rechecked. |
 | `mcpServersAtLaunch` | The agent ignores the MCP servers sent in `session/new` and reads its own configuration instead (Cline). `launch` is given the session's servers in `mcpServers` and writes them where the agent reads them, returning a `cleanup` that removes what it wrote; `session/new` is then sent an empty list. |
 | `inheritEnv` | Environment variables the CLI reads, such as its API key, that the session host should pass through from the machine. The common vendor keys (`OPENAI_API_KEY`, `GEMINI_API_KEY`, proxies…) are already passed through. |
 | `authMethodId` | The `authenticate` method to send when a session starts, given its environment; return undefined when that environment already signs the CLI in (Cursor with `CURSOR_API_KEY`). Omit it for an agent that needs none. |
@@ -144,6 +145,18 @@ A sign-in check must never be what changes its answer. Don't call
 `authenticate` from it: for most agents that's the sign-in itself, and it can
 open a browser on the machine. The check runs whenever Console or the agent
 controller asks about the provider, including on remote and headless machines.
+
+The check spends nothing, so it often can't tell whether a login works: a key
+in the environment is taken as given, and a login kept in the OS keychain
+can't be read at all. Report the second as `unconfirmed`, never as signed in.
+Where a login can be tried, add `verifySignIn`: one small real request (a
+one-word prompt, or a free status call such as `droid doctor` with its
+connectivity checks), parsed from the CLI's machine-readable output. The
+agent controller runs it only when a login is given or rechecked, never on its
+periodic check, and keeps its verdict until the CLI's own check says something
+different. Return null when there is nothing to try. Test each parser against
+output captured from the CLI's tested version, in
+`agent-providers/src/testing/fixtures/sign-in/` and `sign-in-fixtures.test.ts`.
 
 ## 2. The plugin
 

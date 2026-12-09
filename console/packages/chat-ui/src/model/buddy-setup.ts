@@ -107,6 +107,9 @@ export function providerChoices(input: {
             tone: 'plain',
             disabled: true,
           } as const);
+    // A login kept where the machine's check can't read it (an OS keychain).
+    if (problem === 'sign-in not confirmed' || problem === 'login not confirmed')
+      return { ...card, tag: 'Sign-in not confirmed', tone: 'plain', disabled: false } as const;
     if (logins.length === 0)
       return {
         ...card,

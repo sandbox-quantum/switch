@@ -1,6 +1,6 @@
 import { execProvider } from '../provider-process';
 import {
-  commandOutput,
+  commandOutputs,
   readiness,
   type ProviderReadiness,
   type SignInCheckInput,
@@ -75,15 +75,14 @@ export const PI_SIGN_IN_REQUIRED =
 const NO_MODELS = /No models available/;
 
 /**
- * Reads `pi --list-models`, which lists the models of every provider Pi has a
- * credential for, under a `provider  model …` header, or says there are none.
+ * The model providers `pi --list-models` lists models for, under its
+ * `provider  model …` header; null when it printed no such list.
  */
-export function parsePiModelList(stdout: string, stderr = ''): ProviderReadiness {
-  if (NO_MODELS.test(stdout) || NO_MODELS.test(stderr))
-    return readiness('unauthenticated', PI_SIGN_IN_REQUIRED);
+export function piModelProviders(stdout: string): string[] | null {
   const lines = stdout.split('\n').map((line) => line.trim());
   const header = lines.findIndex((line) => /^provider\s+model\b/.test(line));
-  const providers = [
+  if (header < 0) return null;
+  return [
     ...new Set(
       lines
         .slice(header + 1)
@@ -91,7 +90,17 @@ export function parsePiModelList(stdout: string, stderr = ''): ProviderReadiness
         .map((line) => line.split(/\s+/)[0] ?? '')
     ),
   ];
-  if (header < 0 || providers.length === 0) {
+}
+
+/**
+ * Reads `pi --list-models`, which lists the models of every provider Pi has a
+ * credential for, under a `provider  model …` header, or says there are none.
+ */
+export function parsePiModelList(stdout: string, stderr = ''): ProviderReadiness {
+  if (NO_MODELS.test(stdout) || NO_MODELS.test(stderr))
+    return readiness('unauthenticated', PI_SIGN_IN_REQUIRED);
+  const providers = piModelProviders(stdout);
+  if (!providers?.length) {
     const said = (stderr || stdout).trim().split('\n').filter(Boolean).at(-1)?.trim() ?? '';
     return readiness(
       'unknown',
@@ -101,25 +110,125 @@ export function parsePiModelList(stdout: string, stderr = ''): ProviderReadiness
   return readiness('authenticated', `Signed in to ${providers.join(', ')}.`);
 }
 
-/**
- * Whether Pi can run a model, asked without signing it in or reaching the
- * network: `--list-models` offline reads the credentials and catalogues Pi
- * already has.
- */
-export async function checkPiSignIn(input: SignInCheckInput): Promise<ProviderReadiness> {
-  let stdout: string;
-  let stderr = '';
+/** One provider's answer from `pi auth check --json` (Pi 0.99 to 1.8). */
+export interface PiAuthCheck {
+  status: 'ready' | 'not_ready' | 'invalid';
+  provider: string;
+  /** How a ready provider signs in: `api_key`, `oauth`, … */
+  authType?: string;
+  /** Why it is not ready: `credentials_not_configured`, `invalid_state`, … */
+  reason?: string;
+}
+
+/** Reads `pi auth check --json`; null when it is not the answer this check knows. */
+export function parsePiAuthCheck(stdout: string): PiAuthCheck | null {
+  let parsed: unknown;
   try {
-    ({ stdout, stderr } = await execProvider(input.binaryPath, ['--list-models'], {
+    parsed = JSON.parse(stdout.trim().split('\n').at(-1) ?? '');
+  } catch {
+    return null;
+  }
+  if (typeof parsed !== 'object' || parsed === null) return null;
+  const { status, provider, authType, reason } = parsed as Record<string, unknown>;
+  if (
+    (status !== 'ready' && status !== 'not_ready' && status !== 'invalid') ||
+    typeof provider !== 'string'
+  )
+    return null;
+  return {
+    status,
+    provider,
+    ...(typeof authType === 'string' ? { authType } : {}),
+    ...(typeof reason === 'string' ? { reason } : {}),
+  };
+}
+
+const AUTH_TYPES: Record<string, string> = { api_key: 'an API key', oauth: 'an account' };
+
+/**
+ * What Pi's own answers for each provider it lists models for say together:
+ * signed in when any is ready, naming each and how it signs in. An answer
+ * this check does not know is said so rather than read as either.
+ */
+export function piAuthReadiness(
+  answers: { provider: string; check: PiAuthCheck | null }[]
+): ProviderReadiness {
+  const unknown = answers.find((answer) => answer.check === null);
+  if (unknown)
+    return readiness(
+      'unknown',
+      `Pi's auth check did not answer for ${unknown.provider} as this check expects. It may be a version this check does not know.`
+    );
+  const checks = answers.map((answer) => answer.check!);
+  const ready = checks.filter((check) => check.status === 'ready');
+  if (ready.length)
+    return readiness(
+      'authenticated',
+      `Signed in to ${ready
+        .map(
+          (check) =>
+            `${check.provider}${check.authType ? ` with ${AUTH_TYPES[check.authType] ?? check.authType}` : ''}`
+        )
+        .join(', ')}.`
+    );
+  const invalid = checks.find((check) => check.status === 'invalid');
+  if (invalid)
+    return readiness(
+      'unauthenticated',
+      `Pi can't use its saved credentials for ${invalid.provider} (${invalid.reason ?? 'invalid'}): check ~/.pi/agent/auth.json, or sign in again. ${PI_SIGN_IN_REQUIRED}`
+    );
+  return readiness(
+    'unauthenticated',
+    `${PI_SIGN_IN_REQUIRED} (Pi: ${checks.map((check) => `${check.provider} ${check.reason ?? check.status}`).join(', ')}.)`
+  );
+}
+
+async function run(
+  input: SignInCheckInput,
+  args: string[]
+): Promise<{ stdout: string; stderr: string }> {
+  try {
+    return await execProvider(input.binaryPath, args, {
       cwd: input.cwd,
       env: { ...input.env, PI_OFFLINE: '1' },
       timeout: 20_000,
       maxBuffer: 4 * 1024 * 1024,
-    }));
+    });
   } catch (error) {
-    stdout = commandOutput(error);
-    const errorStderr = (error as { stderr?: unknown }).stderr;
-    if (typeof errorStderr === 'string') stderr = errorStderr;
+    return commandOutputs(error);
   }
-  return parsePiModelList(stdout, stderr);
+}
+
+/** How many providers Pi lists models for that are each asked about. */
+const MOST_ASKED = 8;
+
+/**
+ * Whether Pi can run a model, asked without signing it in or reaching the
+ * network: `--list-models` offline names the providers Pi has a credential
+ * for, and `pi auth check --no-refresh` asks Pi about each one's (exit 0
+ * ready, 1 not ready, 2 invalid). With none listed, one provider is still
+ * asked, since a credentials file Pi cannot read lists nothing either.
+ */
+export async function checkPiSignIn(input: SignInCheckInput): Promise<ProviderReadiness> {
+  const listed = await run(input, ['--list-models']);
+  const models = parsePiModelList(listed.stdout, listed.stderr);
+  if (models.status === 'unknown') return models;
+  const providers =
+    models.status === 'authenticated'
+      ? (piModelProviders(listed.stdout) ?? []).slice(0, MOST_ASKED)
+      : ['anthropic'];
+  const answers = await Promise.all(
+    providers.map(async (provider) => ({
+      provider,
+      check: parsePiAuthCheck(
+        (await run(input, ['auth', 'check', '--provider', provider, '--json', '--no-refresh']))
+          .stdout
+      ),
+    }))
+  );
+  if (models.status !== 'authenticated') {
+    const check = answers[0]?.check;
+    return check?.status === 'invalid' ? piAuthReadiness(answers) : models;
+  }
+  return piAuthReadiness(answers);
 }

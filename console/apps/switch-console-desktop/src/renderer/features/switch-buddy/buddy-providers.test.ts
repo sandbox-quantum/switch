@@ -81,6 +81,26 @@ describe('buddyProviders', () => {
     expect(claude).toMatchObject({ id: 'claude', state: 'sign-in', detail: 'It may be too old.' });
   });
 
+  it('has a state of its own for a login that could not be confirmed, with the reason', () => {
+    const [claude] = buddyProviders(
+      PROVIDERS,
+      machine([
+        {
+          provider: 'claude',
+          ready: false,
+          problem: 'login not confirmed',
+          detail: 'Its token is in the system keychain.',
+          loginHelps: true,
+        },
+      ])
+    );
+    expect(claude).toMatchObject({
+      id: 'claude',
+      state: 'unconfirmed',
+      detail: 'Its token is in the system keychain.',
+    });
+  });
+
   it('passes on that signing in would not make a provider ready', () => {
     const [, codex] = buddyProviders(
       PROVIDERS,

@@ -46,6 +46,20 @@ describe('the providers to pick for switch-buddy on a cloud box', () => {
     ]);
   });
 
+  it('says a sign-in the machine could not confirm is not confirmed, still to pick', () => {
+    const list = choices(
+      [
+        { provider: 'claude', ready: false, problem: 'sign-in not confirmed' },
+        { provider: 'codex', ready: false, problem: 'login not confirmed' },
+      ],
+      { settled: false, started: true }
+    );
+    expect(tags(list).slice(0, 2)).toEqual([
+      'claude: Sign-in not confirmed',
+      'codex: Sign-in not confirmed',
+    ]);
+  });
+
   it('says which are signed in there, and which the box does not run, once it reports', () => {
     const list = choices(
       [

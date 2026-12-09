@@ -56,6 +56,7 @@ export function ComputerNote({
 const TAG: Record<BuddyProvider['state'], string> = {
   ready: 'Signed in on this computer',
   'sign-in': 'Not signed in',
+  unconfirmed: 'Sign-in not confirmed',
   install: 'Not installed',
   checking: 'Checking…',
 };
@@ -271,6 +272,33 @@ export function SelectedPanel({
         </>
       );
     }
+    case 'unconfirmed':
+      return (
+        <>
+          <div className="space-y-1">
+            <p className="text-sm font-medium text-foreground">
+              {provider.name} may be signed in, but its sign-in couldn’t be confirmed
+            </p>
+            <p className="text-xs text-foreground-muted">
+              It keeps its login where Switch can’t read it. Check again tries it with one short
+              request.
+            </p>
+            {provider.detail && (
+              <p className="text-xs text-foreground-warning">{provider.detail}</p>
+            )}
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button onClick={onCheckAgain} disabled={busy !== null}>
+              {busy === 'check' && <Spinner className="size-3.5" />}
+              Check again
+            </Button>
+            <Button variant="ghost" onClick={onSignIn} disabled={busy !== null}>
+              Sign in again
+            </Button>
+          </div>
+          {checked && <p className="text-xs text-foreground-muted">{checked}</p>}
+        </>
+      );
     case 'checking':
       return (
         <p className="flex items-center gap-2 text-sm text-foreground-muted">

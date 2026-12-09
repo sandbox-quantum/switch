@@ -1110,7 +1110,7 @@ CATALOGUE: Mapping[str, Mapping[str, PropertyType]] = {
     # failure a person has to fix.
     "provider_login_changed": {
         "provider": PROVIDER,
-        "auth": one_of("ok", "missing", "expired", "unknown"),
+        "auth": one_of("ok", "missing", "expired", "unconfirmed", "unknown"),
         "placement": PLACEMENT,
     },
     # A reaction added to or taken off a message on a messaging app. The

@@ -338,7 +338,7 @@ it('is signed in with a key from each place the harness reads one, never reading
     const result = await checkDshSignIn({ cwd, env });
     expect(result).toMatchObject({
       status: 'authenticated',
-      message: `Signs in with the DeepSeek API key in ${where}; the first turn checks it.`,
+      message: `Signs in with the DeepSeek API key in ${where}; Recheck tries it with one request.`,
     });
     expect(result.message).not.toContain(KEY);
   }

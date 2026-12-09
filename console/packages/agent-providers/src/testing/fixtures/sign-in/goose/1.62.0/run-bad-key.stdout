@@ -1,0 +1,47 @@
+
+    __( O)>  ● new session · openai test-model
+   \____)    20261209_2 · /work
+     L L     goose is ready
+{
+  "messages": [
+    {
+      "id": null,
+      "role": "user",
+      "created": 1796839293,
+      "content": [
+        {
+          "type": "text",
+          "text": "Reply with the word OK and nothing else."
+        }
+      ],
+      "metadata": {
+        "userVisible": true,
+        "agentVisible": true
+      }
+    },
+    {
+      "id": "msg_c6a08719-4e89-4f67-83e5-de01b704a101",
+      "role": "assistant",
+      "created": 1796839293,
+      "content": [
+        {
+          "type": "error",
+          "kind": "authentication",
+          "message": "Ran into this error: Authentication error: Authentication failed for http://127.0.0.1:18555/v1/chat/completions. Status: 401 Unauthorized. Response: Incorrect API key provided.\n\nPlease retry if you think this is a transient or recoverable error."
+        }
+      ],
+      "metadata": {
+        "userVisible": true,
+        "agentVisible": false
+      }
+    }
+  ],
+  "metadata": {
+    "total_tokens": 0,
+    "input_tokens": 0,
+    "output_tokens": 0,
+    "cache_read_input_tokens": 0,
+    "cache_write_input_tokens": 0,
+    "status": "error"
+  }
+}
