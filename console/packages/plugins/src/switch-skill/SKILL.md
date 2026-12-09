@@ -909,7 +909,8 @@ by the bridge, that AI agents can read it and Switch stores its messages.
   never changes: it is only ever the person and their switch-buddy, so
   `!invite-agent`, `!remove-agent` and the other commands that change the
   room (aliases and the like) are refused there with "This chat is just you
-  and your buddy." They reach other agents through the buddy.
+  and your switch-buddy, so it can't take other agents or room changes."
+  They reach other agents through the buddy.
 - **`remove_agent_from_room`** — take an agent out of a room by name, the
   opposite of `invite_agent_to_room`; any session it had there is
   disconnected. You need not be in the room. Allowed when your owner is the
@@ -1643,8 +1644,8 @@ Your messages render on whatever platform the room is bridged to
   with its name in bold at the start of each message, so do not repeat your
   own name in the body.
   - **Nothing can be edited or deleted once sent.** When a card's state
-    changes, Switch posts a new short message ("✅ Approved by you · Allow ·
-    request A1") rather than updating the card.
+    changes, Switch posts a new short message ("Approved by Ada · Allow ·
+    request A1"), quoting the card, rather than updating the card.
   - **The 24-hour window.** WhatsApp accepts a business's messages only
     within 24 hours of the person's last message to it. Outside that window
     your replies are refused and you get a notice in the room saying so; it

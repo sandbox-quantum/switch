@@ -67,7 +67,7 @@ mention, and `!reset`, `!interrupt`, `!compact` and `!help` there act on you.
 What it can't do, so don't offer it:
 - **No groups, no other agents.** WhatsApp has no group chats in Switch, so there is no
   WhatsApp channel to make, and `!invite-agent`, `!remove-agent` and aliases are refused
-  there ("This chat is just you and your buddy."). Their other agents work in rooms in Switch
+  there ("This chat is just you and your switch-buddy, so it can't take other agents or room changes."). Their other agents work in rooms in Switch
   or on another app; from WhatsApp they reach them by asking you.
 - **The 24-hour window.** WhatsApp takes Switch's messages only within 24 hours of their last
   message to the number. After that nothing reaches them there until they write again, so put

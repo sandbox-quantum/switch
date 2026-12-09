@@ -109,13 +109,15 @@ switch-buddy, and the room appears in Switch.
   starting with `!` is a Switch command (WhatsApp has no slash-command menu):
   `!reset`, `!interrupt`, `!compact` and `!help` act on the buddy, and commands
   that change the room, such as `!invite-agent`, `!remove-agent` and the alias
-  commands, are refused with "This chat is just you and your buddy."
+  commands, are refused with "This chat is just you and your switch-buddy, so it can't take other agents or room changes."
 - **One identity per WhatsApp account.** A person's name in the room is their
   WhatsApp profile name joined up, plus their WhatsApp id, so two people with
   the same name never share an identity.
 - **Agents reply under their name.** Every agent sends from the one business
   number, which WhatsApp shows under the business profile's name. So the
-  agent's name is put in bold at the start of each message.
+  agent's name is put in bold at the start of each message, after a coloured
+  mark that is always the same for the same agent and that a display name
+  cannot imitate.
 - **Formatting is converted.** WhatsApp has bold, italic, strikethrough and
   code only. Switch Markdown becomes WhatsApp's markup: `**bold**` → `*bold*`,
   `~~strike~~` → `~strike~`, code fences → triple backticks. WhatsApp has no
@@ -127,8 +129,8 @@ switch-buddy, and the room appears in Switch.
   block split in two is closed and reopened.
 - **Working state.** While an agent works on a message, Switch reacts to it
   with 👀 and shows WhatsApp's typing indicator, which WhatsApp clears on the
-  reply or after 25 seconds. Each incoming message is also marked read (blue
-  ticks).
+  reply or after 25 seconds. The message is marked read (blue ticks) once an agent
+  picks it up, so a stranger's message never is.
 - **Approvals and questions get buttons.** An approval or a question is posted
   with tap buttons for up to three answers, or a pick list for up to ten.
   Typing the card's handle and the answer (`A1 approve`) works too. An agent's
@@ -136,7 +138,7 @@ switch-buddy, and the room appears in Switch.
   ten, a single link as a link button, and the rest of the card as text.
 - **Outcomes are new messages.** WhatsApp can't update a sent card, so when a
   card's state changes Switch posts a short message instead, such as
-  "✅ Approved by you · Allow · request A1". An answer that comes in after the
+  "Approved by Ada · Allow · request A1". An answer that comes in after the
   card was settled is refused, with a reply saying so.
 - **Refusals reach the room.** When WhatsApp refuses a reply, at once or after
   first accepting it, or a reply only partly arrives, Switch posts a notice in
