@@ -122,6 +122,14 @@ else
   # Mentions only on the controller lanes: there an agentic scenario's
   # unaddressed setup message would otherwise become a follow-up.
   printf 'DECISION_DEFAULT_ROUTING=mentions_only\n' >>"$ENV_FILE"
+  # The providers past the first five are offered only with this flag on
+  # (core's providers/registry.py), and the agent could not be created
+  # without it.
+  case "${SWITCH_E2E_AGENT_TYPE:-opencode}" in
+    opencode|claude-code|codex|antigravity|cursor) ;;
+    *) sed -i.bak -e "s|^FEATURE_FLAGS_ENABLED=.*|FEATURE_FLAGS_ENABLED=additional_agent_providers|" "$ENV_FILE"
+       rm -f "$ENV_FILE.bak" ;;
+  esac
 fi
 # The harness makes its own accounts by signing up, as people do: sign-up on,
 # landing in the default workspace (GATEWAY_SIGNUP_MODE's default), with an
@@ -151,9 +159,12 @@ remember_secrets() {
 while IFS='=' read -r key value; do
   case "$key" in *SECRET*|*PASSWORD*|*TOKEN*|*_KEY|*_KEYS) remember_secrets "$value" ;; esac
 done < <(grep -E '^[A-Z0-9_]+=' "$ENV_FILE")
+# The provider file's keys and tokens, but not its settings: a provider or
+# model name (GOOSE_PROVIDER=anthropic) is no secret, and the logs name it.
 if [ -n "${SWITCH_E2E_PROVIDER_ENV_FILE:-}" ] && [ -r "$SWITCH_E2E_PROVIDER_ENV_FILE" ]; then
-  while IFS='=' read -r _ value; do remember_secrets "$value"; done \
-    < <(grep -E '^[A-Za-z0-9_]+=' "$SWITCH_E2E_PROVIDER_ENV_FILE")
+  while IFS='=' read -r key value; do
+    case "$key" in *SECRET*|*PASSWORD*|*TOKEN*|*KEY*|*CREDENTIAL*|*AUTH*|*HEADER*) remember_secrets "$value" ;; esac
+  done < <(grep -E '^[A-Za-z0-9_]+=' "$SWITCH_E2E_PROVIDER_ENV_FILE")
 fi
 
 

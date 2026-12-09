@@ -6,8 +6,16 @@ import { AGENTIC_SCENARIO_DIR, loadAgenticScenarios } from '../agentic/scenario-
 import { BROWSER_SCENARIOS } from '../browser/index.ts';
 import { olderThanFrom, timestampMs } from '../cleanup.ts';
 import { FAST_SCENARIOS } from '../fast/index.ts';
+import { PROVIDER_BY_AGENT_TYPE, ROLE_BY_AGENT_TYPE } from '../provider/harness.ts';
 import { SCENARIOS as PROVIDER_SCENARIOS } from '../provider/scenarios.ts';
-import { laneFrom, loadEnv, MissingConfigError, strictFrom, type HarnessEnv } from './env.ts';
+import {
+  AGENT_TYPES,
+  laneFrom,
+  loadEnv,
+  MissingConfigError,
+  strictFrom,
+  type HarnessEnv,
+} from './env.ts';
 import { assertAllowed, ReadOnlyEnvironmentError } from './guard.ts';
 import { isHarnessArtifact, isValidMattermostUsername, RunContext } from './run.ts';
 import { admit, assertValidHeaders, headerProblems, type ScenarioHeader } from './scenario.ts';
@@ -73,6 +81,38 @@ describe('configuration', () => {
     expect(loadEnv('fast', BASE, { SWITCH_E2E_STRICT: '1' }).strict).toBe(true);
     expect(laneFrom({ SWITCH_E2E_LANE: 'provider' }, { SWITCH_E2E_LANE: 'fast' })).toBe('provider');
   });
+
+  it('takes every provider as the agent type, and refuses an unknown one', () => {
+    for (const type of AGENT_TYPES) {
+      const env = loadEnv('provider', { ...BASE, SWITCH_E2E_AGENT_TYPE: type }, {});
+      expect(env.provider.agentType).toBe(type);
+    }
+    expect(loadEnv('provider', BASE, {}).provider.agentType).toBe('opencode');
+    expect(() => loadEnv('provider', { ...BASE, SWITCH_E2E_AGENT_TYPE: 'gemini' }, {})).toThrow(
+      /gemini/
+    );
+  });
+
+  it('asks in prose by default only where the provider has no question tool', () => {
+    const mode = (type: string, override?: string) =>
+      loadEnv(
+        'provider',
+        {
+          ...BASE,
+          SWITCH_E2E_AGENT_TYPE: type,
+          ...(override ? { SWITCH_E2E_QUESTION_MODE: override } : {}),
+        },
+        {}
+      ).provider.questionMode;
+    for (const type of ['claude-code', 'codex', 'opencode', 'cursor', 'qwen', 'mistral-vibe']) {
+      expect(mode(type)).toBe('numbered');
+    }
+    for (const type of ['copilot', 'pi', 'droid', 'cline', 'goose', 'junie', 'kiro']) {
+      expect(mode(type)).toBe('prose');
+    }
+    expect(mode('kiro', 'numbered')).toBe('numbered');
+    expect(mode('qwen', 'prose')).toBe('prose');
+  });
 });
 
 describe('read-only guard', () => {
@@ -110,8 +150,14 @@ describe('run naming', () => {
   });
 
   it('fits every provider agent role', () => {
-    for (const role of ['opencode', 'antigrav', 'cursor', 'claude', 'codex', 'deepseek']) {
-      expect(isValidMattermostUsername(`e2e-abc123a-${role}`)).toBe(true);
+    for (const type of AGENT_TYPES) {
+      expect(isValidMattermostUsername(`e2e-abc123a-${ROLE_BY_AGENT_TYPE[type]}`)).toBe(true);
+    }
+  });
+
+  it('runs each agent type on its own provider, Claude Code on `claude`', () => {
+    for (const type of AGENT_TYPES) {
+      expect(PROVIDER_BY_AGENT_TYPE[type]).toBe(type === 'claude-code' ? 'claude' : type);
     }
   });
 });

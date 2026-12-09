@@ -72,6 +72,14 @@ The suite skips itself when the provider binary or login is missing and says
 why. It spends real tokens. Passing a path after `pnpm test:integration --`
 does not filter; use `pnpm exec vitest run <file>` for one provider.
 
+With `SWITCH_CONFORMANCE_STRICT=1` a missing binary or a sign-in check that
+does not pass fails the suite instead, with the check's own message. CI runs it
+that way: `.github/workflows/provider-conformance.yml` runs each provider past
+the first five nightly, on the version `scripts/install-pinned-cli.sh` pins,
+signed in from the repository secret `PROVIDER_ENV_<ID>` (the workflow's header
+says what each holds), and tables the scores. A provider without its secret is
+reported as not run.
+
 ## Known provider limits (verified 2026-09-05)
 
 | Provider | Version | Conformance | Limit |

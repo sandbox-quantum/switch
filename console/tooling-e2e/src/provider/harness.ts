@@ -62,13 +62,22 @@ export interface Harness {
  * `e2e-<runId><scope>-<role>` and becomes a Mattermost bot username, which caps
  * at 22 characters — so a role can be at most ten.
  */
-const ROLE_BY_AGENT_TYPE: Record<HarnessAgentType, string> = {
+export const ROLE_BY_AGENT_TYPE: Record<HarnessAgentType, string> = {
   opencode: 'opencode',
   antigravity: 'antigrav',
   cursor: 'cursor',
   'deepseek-harness': 'deepseek',
   'claude-code': 'claude',
   codex: 'codex',
+  copilot: 'copilot',
+  pi: 'pi',
+  droid: 'droid',
+  qwen: 'qwen',
+  cline: 'cline',
+  goose: 'goose',
+  junie: 'junie',
+  'mistral-vibe': 'vibe',
+  kiro: 'kiro',
 };
 
 // "Do exactly what you are asked" is load-bearing, and so is the second
@@ -92,6 +101,15 @@ export const PROVIDER_BY_AGENT_TYPE: Record<HarnessAgentType, string> = {
   antigravity: 'antigravity',
   cursor: 'cursor',
   'deepseek-harness': 'deepseek-harness',
+  copilot: 'copilot',
+  pi: 'pi',
+  droid: 'droid',
+  qwen: 'qwen',
+  cline: 'cline',
+  goose: 'goose',
+  junie: 'junie',
+  'mistral-vibe': 'mistral-vibe',
+  kiro: 'kiro',
 };
 
 /** How long to keep asking a controller to take the agent while it comes up. */
