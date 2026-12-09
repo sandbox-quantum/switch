@@ -29,15 +29,33 @@ function copilotHome(env: Record<string, string>): string {
 }
 
 /**
+ * The token `config.json` holds for the account named `<host>:<login>`, or
+ * null where it holds none (the token is in the system keychain, or was not
+ * saved at all).
+ */
+export function savedCopilotToken(config: Record<string, unknown>, account: string): string | null {
+  const entry = (camel: string, snake: string): unknown => {
+    const map = config[camel] ?? config[snake];
+    return map && typeof map === 'object' ? (map as Record<string, unknown>)[account] : undefined;
+  };
+  const current = entry('authTokens', 'auth_tokens');
+  const older = entry('copilotTokens', 'copilot_tokens');
+  const token =
+    current && typeof current === 'object' ? (current as { token?: unknown }).token : older;
+  return typeof token === 'string' && token.trim() ? token.trim() : null;
+}
+
+/**
  * Reads the login `copilot login` recorded in Copilot CLI's `config.json`:
  * the last account signed in, while it is still among the accounts signed
  * in. The file starts with `//` comments, and Copilot reads its keys in
  * either case (`lastLoggedInUser` or `last_logged_in_user`). The token is
  * kept in the system credential store (service `copilot-cli`, account
- * `<host>:<login>`), or in this file's `copilotTokens` under the same name
- * where there is no credential store or `storeTokenPlaintext` is set. A token
- * in the credential store cannot be read here, so that login is unconfirmed:
- * likely there, but only a request with it can tell.
+ * `<host>:<login>`), or in this file under the same name where
+ * `storeTokenPlaintext` is set in `settings.json` or the person agreed to it:
+ * `authTokens["<host>:<login>"].token` (1.0.124), or `copilotTokens` in
+ * older releases. A token in the credential store cannot be read here, so
+ * that login is unconfirmed: likely there, but only a request with it can tell.
  */
 export function parseCopilotConfig(text: string | null, path: string): ProviderReadiness {
   if (text === null) return readiness('unauthenticated', SIGN_IN_ELSEWHERE);
@@ -59,13 +77,8 @@ export function parseCopilotConfig(text: string | null, path: string): ProviderR
     )
   )
     return readiness('unauthenticated', SIGN_IN_ELSEWHERE);
-  const tokens = field('copilotTokens', 'copilot_tokens');
-  const token =
-    tokens && typeof tokens === 'object'
-      ? (tokens as Record<string, unknown>)[`${last.host}:${last.login}`]
-      : undefined;
-  if (typeof token === 'string' && token.trim())
-    return readiness('authenticated', `Signed in to ${last.host} as ${last.login}.`);
+  const token = savedCopilotToken(config as Record<string, unknown>, `${last.host}:${last.login}`);
+  if (token) return readiness('authenticated', `Signed in to ${last.host} as ${last.login}.`);
   return readiness(
     'unconfirmed',
     `Copilot CLI is signed in to ${last.host} as ${last.login}, with its token in the system keychain, which this check can't read. Recheck tries it with one request. If its sessions fail, run ${COPILOT_LOGIN} on this device.`

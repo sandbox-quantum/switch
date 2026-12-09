@@ -2,6 +2,7 @@ import { createAcpAdapter, type AcpAdapter } from '../acp/acp-adapter';
 import type { AcpAdapterOptions, AcpProviderHooks } from '../acp/hooks';
 import type { AcpConfigOption } from '../acp/protocol';
 import type { RuntimeMode } from '../adapter';
+import { explainCopilotFailure } from './org-policy';
 import { checkCopilotSignIn, COPILOT_LOGIN, verifyCopilotSignIn } from './sign-in';
 
 /**
@@ -91,6 +92,11 @@ export const copilotAcp: AcpProviderHooks = {
   // `allow_all` session option: auto mode is its Assisted review, and Switch
   // answers what reaches it by the runtime mode.
   sessionConfigOptions: copilotPermissions,
+  // A Business or Enterprise policy can turn off the CLI, MCP servers, a
+  // model or Allow All for a seat; the room then says to ask the org's admin.
+  explainFailure: explainCopilotFailure,
+  // It asks no trust of a folder over ACP: a session in a new folder runs
+  // its first turn without one (1.0.124), so no trust service is needed.
   // A tool on an MCP server is announced as `<server>-<tool>` and its
   // permission request names only `<tool>`; nothing else names the server.
   // The servers in Copilot's own configuration are named the same way, so a

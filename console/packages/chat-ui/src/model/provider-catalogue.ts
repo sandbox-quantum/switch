@@ -232,6 +232,8 @@ const BROWSER_HINTS: Record<string, string> = {
   antigravity:
     'Sign in with your Google account on a page that opens in a new tab, then paste back the code the page shows. The sign-in stays on the machine, where its agents use it.',
   kiro: 'Sign in with your AWS Builder ID on a page that opens in a new tab, and type in the code shown here. The sign-in stays on the machine, where its agents use it. A Kiro account made with Google, GitHub or IAM Identity Center signs in on the machine itself, or with a Kiro API key.',
+  copilot:
+    'Sign in with your GitHub account on a page that opens in a new tab, and type in the code shown here. Copilot then uses your own Copilot plan.',
 };
 
 /** What to paste back into a browser sign-in waiting for the code its page shows. */

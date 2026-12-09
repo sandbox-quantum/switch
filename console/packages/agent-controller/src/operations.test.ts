@@ -239,7 +239,7 @@ describe('executeOperation', () => {
     ).toMatchObject({ error: { code: 'validation_error' } });
   });
 
-  it('signs Claude Code, Codex, Cursor, Antigravity, OpenCode and Kiro in through a browser, and no other provider', async () => {
+  it('signs Claude Code, Codex, Cursor, Antigravity, OpenCode, Kiro and Copilot in through a browser, and no other provider', async () => {
     const started: string[] = [];
     const { deps: d } = deps({
       signInWithBrowser: async (operationId, provider) => {
@@ -257,7 +257,7 @@ describe('executeOperation', () => {
       outcome: 'succeeded',
       output: { provider: claudeStatus },
     });
-    for (const provider of ['cursor', 'antigravity', 'opencode', 'kiro'])
+    for (const provider of ['cursor', 'antigravity', 'opencode', 'kiro', 'copilot'])
       expect(await executeOperation(login(provider), d)).toMatchObject({ outcome: 'succeeded' });
     expect(await executeOperation(login('pi'), d)).toMatchObject({
       error: { code: 'operation_unsupported', message: expect.stringContaining('pi') },
@@ -268,6 +268,7 @@ describe('executeOperation', () => {
       'op-1:antigravity',
       'op-1:opencode',
       'op-1:kiro',
+      'op-1:copilot',
     ]);
   });
 

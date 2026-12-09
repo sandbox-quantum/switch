@@ -472,10 +472,12 @@ export class AcpAdapter implements ProviderAdapter {
         SIGNED_OUT_ERROR.test(cause.message)
           ? `. ${signInWith(loginCommandOf(hooks, binaryPath))}`
           : '';
+      const said = `${String(cause)}${details ? `: ${details}` : ''}`;
+      const explained = hooks.explainFailure?.(`${said}\n${client.stderr}`);
       throw new ProviderSessionError(
         hooks.provider,
         state.id,
-        `Could not start ${hooks.label}: ${String(cause)}${details ? `: ${details}` : ''}${signIn}${client.stderr ? `\n${client.stderr}` : ''}`,
+        `Could not start ${hooks.label}: ${said}${signIn}${explained ? `\n${explained}` : ''}${client.stderr ? `\n${client.stderr}` : ''}`,
         { cause }
       );
     }
@@ -689,11 +691,13 @@ export class AcpAdapter implements ProviderAdapter {
   /** Ends the running turn with the answer to its latest prompt. */
   private finish(state: State, answer: PromptAnswer): void {
     if ('error' in answer) {
-      this.complete(
-        state,
-        state.interrupted ? 'interrupted' : 'error',
-        state.interrupted ? 'Interrupted.' : String(answer.error)
-      );
+      if (state.interrupted) {
+        this.complete(state, 'interrupted', 'Interrupted.');
+        return;
+      }
+      const said = String(answer.error);
+      const explained = this.hooks.explainFailure?.(said);
+      this.complete(state, 'error', explained ? `${said}\n${explained}` : said);
       return;
     }
     const { reason } = answer;

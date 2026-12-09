@@ -64,7 +64,7 @@ describe('the GA five, as before provider capabilities became data', () => {
     expect(takes('forget-login')).toEqual(['antigravity', 'cursor']);
   });
 
-  it('a machine signs the same providers in through a browser', () => {
+  it('a machine signs the same providers in through a browser, and Copilot and Kiro by their device flows', () => {
     const ga = ['claude', 'codex', 'opencode', 'antigravity', 'cursor'];
     expect(BROWSER_SIGN_IN_PROVIDERS.filter((id) => ga.includes(id)).sort()).toEqual([
       'antigravity',
@@ -72,6 +72,11 @@ describe('the GA five, as before provider capabilities became data', () => {
       'codex',
       'cursor',
       'opencode',
+    ]);
+    // Flagged providers signed in through a browser since.
+    expect(BROWSER_SIGN_IN_PROVIDERS.filter((id) => !ga.includes(id)).sort()).toEqual([
+      'copilot',
+      'kiro',
     ]);
   });
 });

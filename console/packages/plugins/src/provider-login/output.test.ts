@@ -6,7 +6,9 @@ import {
   linesOf,
   linksIn,
   setupTokenIn,
+  signInSnag,
   terminalText,
+  tokenNotSavedMessage,
 } from './output';
 
 /** What `claude setup-token` 2.1 drew in a terminal, as captured (link shortened). */
@@ -190,5 +192,37 @@ describe('callsBackHere', () => {
       )
     ).toBe(false);
     expect(callsBackHere('https://auth.openai.com/codex/device')).toBe(false);
+  });
+});
+
+describe('what a sign-in said went wrong', () => {
+  // Copilot CLI 1.0.124, as it wrote them with stdin and stdout piped, the code replaced.
+  it('runs a refused request for a device code again', () => {
+    expect(
+      signInSnag(linesOf('Login failed: Error: Failed to request device code: Bad Request\n'))
+    ).toBe('retry');
+  });
+
+  it('reads a sign-in that kept no token as failed, though it exits 0', () => {
+    const lines = linesOf(
+      'To authenticate, visit https://github.com/login/device and enter code ABCD-1234\n' +
+        'Waiting for authorization...\n' +
+        'Login succeeded, but the token was not saved. Install a system keychain or rerun login and accept plaintext storage.\n'
+    );
+    expect(signInSnag(lines)).toBe('token-not-saved');
+    expect(tokenNotSavedMessage('Copilot CLI')).toMatch(
+      /^Copilot CLI signed you in but could not keep the login/
+    );
+  });
+
+  it('finds nothing wrong with a sign-in that kept its login', () => {
+    expect(
+      signInSnag(
+        linesOf(
+          'To authenticate, visit https://github.com/login/device and enter code ABCD-1234\n' +
+            'Waiting for authorization...\nSigned in successfully as octocat.\n'
+        )
+      )
+    ).toBeNull();
   });
 });

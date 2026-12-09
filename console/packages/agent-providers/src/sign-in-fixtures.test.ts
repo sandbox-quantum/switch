@@ -14,7 +14,7 @@
  * | Provider | Version | Captured with |
  * |---|---|---|
  * | Pi | 1.8.0 | `pi --list-models` (PI_OFFLINE=1), `pi auth check --provider <p> --json --no-refresh` |
- * | Copilot CLI | 1.0.124 | `copilot -p … --output-format json …` (as `verifyCopilotSignIn`) |
+ * | Copilot CLI | 1.0.124 | `copilot -p … --output-format json …` (as `verifyCopilotSignIn`); `config.json` after `copilot login --device-code` with `storeTokenPlaintext` |
  * | Kiro CLI | 3.10.0 | `kiro-cli whoami [--format json]`; `kiro-cli chat --list-models --format json` with a key |
  * | Factory Droid | 1.30.0 | `droid doctor --checks auth --json`, and `--checks connectivity,auth` |
  * | Goose | 1.62.0 | `goose info -v`; `goose run --no-session --no-profile --max-turns 1 --output-format json -t …` |
@@ -124,6 +124,17 @@ describe('Copilot CLI 1.0.124', () => {
     const config =
       '// User settings belong in settings.json.\n// This file is managed automatically.\n{\n  "firstLaunchAt": "2026-03-11T00:00:00.000Z"\n}\n';
     expect(parseCopilotConfig(config, 'config.json').status).toBe('unauthenticated');
+  });
+
+  it('reads a login saved in plain text (storeTokenPlaintext) as signed in, and without its token as unconfirmed', () => {
+    const config = fixture('copilot/1.0.124/config-plaintext.json');
+    expect(parseCopilotConfig(config, 'config.json')).toMatchObject({
+      status: 'authenticated',
+      message: 'Signed in to https://github.com as octocat.',
+    });
+    const withoutToken = config.replace(/"authTokens": \{[\s\S]*?\n {2}\},\n/, '');
+    expect(withoutToken).not.toContain('token-placeholder');
+    expect(parseCopilotConfig(withoutToken, 'config.json').status).toBe('unconfirmed');
   });
 });
 

@@ -115,7 +115,9 @@
   },
   "copilot": {
     "login_kinds": ["api-key"],
-    "browser_sign_in": null,
+    "browser_sign_in": {
+      "account": "GitHub"
+    },
     "cloud": {
       "login": "kept",
       "browser_sign_in": false,

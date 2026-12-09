@@ -92,6 +92,7 @@ reported as not run.
 | antigravity (ACP) | agy 1.5.17 | 3/3 run (2026-11-25) | Only `simple-turn`, `interrupt` and `steer-mid-turn` were run, after steering was turned on. `steer-mid-turn` now joins the running turn (`steeredInto`) rather than queueing. |
 | antigravity (legacy `antigravity-acp`) | antigravity-acp 1.1.1 | 9/10 (2026-10-11) | `subagent` is skipped: `invoke_subagent` runs past the 300 s deadline, on main's adapter as on the generic one. `mcp-registered` passes on the generic adapter and timed out on main's. |
 | copilot (ACP) | 1.0.105 | 9/10 (2026-11-05, Mistral's `mistral-medium-latest` through `COPILOT_PROVIDER_BASE_URL`) | `user-input` is skipped: `ask_user` is not among the tools Copilot gives the model over ACP, even when the client declares form elicitation. Copilot takes MCP servers over HTTP and SSE only, and drops a stdio one with a warning in its log; Switch serves its tools over HTTP. Mistral needs `COPILOT_PROVIDER_WIRE_API=responses` (on chat completions it refuses Copilot's sampling) and `copilot config effortLevel high` (without reasoning, the model wrote the `approval-declined` command out as text instead of running it). |
+| copilot (ACP) | 1.0.124 | 8/10 (2026-12-09, two full runs alike, on a test account's own Copilot seat, GitHub's models) | Signed in with `copilot login --device-code`, the token in `config.json` (`storeTokenPlaintext`). Passed: `simple-turn`, `file-write-full-access`, `approval-required`, `approval-declined`, `interrupt`, `steer-mid-turn`, `resume`, `mcp-registered`. `user-input` is skipped as on 1.0.105. `subagent` failed on the seat, not the adapter: the model delegated to Copilot's `explore` agent, whose default model (`gpt-6-luna`) the seat does not offer, so Copilot ended that subagent `400 The requested model is not supported` and the adapter reported it failed, as it should; the model then retried with a `general-purpose` subagent that ran. Setting the `explore` agent's model to `inherit` in Copilot's settings got the same refusal. A seat whose plan offers the agent's default model is expected to pass it, as the 2026-11-05 run did on BYOK. Each prompt spends a premium request. A run in a new folder was never asked to trust it. |
 | qwen (ACP) | qwen-code 0.26.1 | not recorded (2026-10-27) | No model account was signed in, so no real model turn ran. Against the real CLI with a scripted local OpenAI-compatible model in place of one, the suite passed 10/10. `subagent` passes only when the model calls `agent` directly: called through Qwen's deferred `tool_call` tool, the item starts as a tool call and is named `agent` only in a later update, so no `item.started` of type `subagent` arrives. |
 | qwen (ACP) | qwen-code 0.26.1 | 7/10 (2026-10-27) | Run on Google's free Gemini API (gemini-flash-lite-latest) as an OpenAI-compatible provider, through a local endpoint. Passed: `simple-turn`, `file-write-full-access`, `interrupt`, `steer-mid-turn`, `resume`, `user-input`, `mcp-registered`. `approval-required`, `approval-declined` and `subagent` did not pass, and Qwen's own chat history shows why: the model said it would run the command and stopped, answered "declined" without trying, and called `agent` without its required `description`. None of them reached a permission request. They are not skipped, because a stronger model is expected to pass them. |
 | qwen (ACP) | qwen-code 0.26.1 | 9/10 (2026-11-02) | Run on Google's free Gemini API as an OpenAI-compatible provider, through a local endpoint. Passed on 2026-10-27 with gemini-flash-lite-latest: `simple-turn`, `file-write-full-access`, `interrupt`, `steer-mid-turn`, `resume`, `user-input`, `mcp-registered`. Passed on 2026-11-02: `approval-required` and `approval-declined` (gemini-3.8-flash was asked for, but every answer came from gemini-3.6-flash after the endpoint fell back on busy errors). In `subagent` the model delegated correctly through Qwen's deferred `tool_call` and the subagent returned its answer, but the check timed out: the adapter emitted no `item.started` for a subagent that is named only in a later update. The generic ACP adapter now starts such an item again under its real type. With the real CLI and a scripted model replaying that run, `subagent` passes with the fix and times out without it. It has not been rerun on a real model since the fix. |
@@ -207,10 +208,30 @@ what Copilot would use, in Copilot's order: a model provider of one's own
 (`COPILOT_PROVIDER_BASE_URL`, which also needs `COPILOT_MODEL`), then
 `COPILOT_GITHUB_TOKEN`, then the account `copilot login` recorded in
 `config.json` under `COPILOT_HOME` or `~/.copilot`. The token itself is kept in
-the system credential store, which the check does not open. `GH_TOKEN` and
+the system credential store, which the check does not open, so such a login
+reads as unconfirmed until a test prompt (`verifySignIn`) tries it; with
+`storeTokenPlaintext` in `settings.json` it is in `config.json`
+(`authTokens`), and reads as signed in. `GH_TOKEN` and
 `GITHUB_TOKEN` are not passed to sessions: they are usually a git or gh token,
 and would outrank the saved login. Its session modes are workflows, so none is
-set, and auto mode asks the way approval-required does. An MCP tool is
+set; auto mode is its Assisted review (the `allow_all` session option). It
+asks no trust of a new folder over ACP (1.0.124), so it has no trust service.
+A failure an organization's Copilot policy causes (the CLI, MCP servers or a
+model turned off for the seat) ends with a line saying to ask the org's
+Copilot admin (`explainFailure`).
+
+Signing in without a terminal: Console runs `copilot login --device-code`
+(`deviceLoginCommand`), asks once more when GitHub refuses the first request
+for a code ("Failed to request device code: Bad Request", which 1.0.124 gets
+now and then), and fails a sign-in that ends "Login succeeded, but the token
+was not saved": Copilot found no keychain it could use (on macOS, its prompt
+was cancelled) and was not allowed plain text. Console leaves the person's own
+`~/.copilot/settings.json` alone; it says so, and offers the token form. A
+machine nobody sits at signs in through a browser with the same device flow in
+a `COPILOT_HOME` of its own whose `settings.json` sets `storeTokenPlaintext`,
+reads the OAuth token from its `config.json`, and is given it as
+`COPILOT_GITHUB_TOKEN`, which Copilot takes as it takes a fine-grained token.
+An MCP tool is
 announced as `<server>-<tool>` while its permission request names only
 `<tool>`, so a request is placed on a session server only when the two names
 agree exactly. The task tool, the only one whose input names an agent type, is

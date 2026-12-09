@@ -52,6 +52,11 @@ version of their own to them without also giving them a release of their own.
 
 ### [Unreleased]
 
+#### Added
+- **Sign in with browser is offered for GitHub Copilot on a device of your
+  own**, through GitHub's device flow, with your GitHub account. Not on a
+  Switch Cloud box, where Copilot still takes a GitHub token.
+
 #### Changed
 - **Auto mode is offered only where the coding agent reviews actions itself.**
   On the experimental providers, a new agent created without a mode now starts
@@ -6817,6 +6822,24 @@ version of their own to them without also giving them a release of their own.
 
 ### [Unreleased]
 
+#### Added
+- **GitHub Copilot signs in without a terminal, and says why when it can't.**
+  Sign in on its card runs Copilot's device flow (`copilot login
+  --device-code`); when GitHub refuses the first request for a code, as it now
+  and then does, it asks once more. A sign-in that ends with Copilot keeping no
+  token (no system keychain it could use, or its keychain prompt cancelled) is
+  shown as failed, with what to do, instead of looking done. Copilot also
+  takes a GitHub token in the key form.
+- **A failure an organization's Copilot policy causes says whom to ask.** When
+  a Business or Enterprise policy turns off Copilot CLI, MCP servers or a
+  model for a seat, the turn's error ends with a line pointing to the
+  organization's Copilot admin.
+
+#### Fixed
+- **Copilot's saved login reads as signed in when Copilot keeps its token in
+  its own `config.json`** (`storeTokenPlaintext`), where its sign-in check read
+  it as "could not confirm". Copilot CLI 1.0.124 keeps it under `authTokens`.
+
 #### Changed
 - **Auto mode is offered only where the coding agent reviews actions itself.**
   GitHub Copilot's auto mode now runs on Copilot's own Assisted permissions:
@@ -10086,6 +10109,13 @@ The headless agents controller, `switch-agent-controller`
 tags; see RELEASING.md.
 
 ### [Unreleased]
+
+#### Added
+- **Sign in with browser signs GitHub Copilot in on a machine nobody sits
+  at.** The controller runs Copilot's device flow in a Copilot home of its
+  own, set to keep the token in a file rather than a keychain the machine
+  hasn't got, and gives the machine the token it ends with, as a GitHub token
+  pasted would be. A request for a code GitHub refuses is asked once more.
 
 #### Security
 - **An agent id must be a plain file name before it names a directory.**

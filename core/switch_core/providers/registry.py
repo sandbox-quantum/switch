@@ -440,6 +440,9 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
         # A fine-grained token with the Copilot Requests permission
         # (`COPILOT_GITHUB_TOKEN`), the CLI's documented headless sign-in.
         login_kinds=("api-key",),
+        # GitHub's device flow, which ends with the OAuth token it kept,
+        # given to the machine as that same token.
+        browser_sign_in=BrowserSignIn(account="GitHub"),
         cloud=CloudSupport(
             login="kept",
             browser_sign_in=False,

@@ -123,3 +123,34 @@ export function setupTokenIn(text: string): string | null {
   const found = text.match(SETUP_TOKEN);
   return found ? found[found.length - 1]! : null;
 }
+
+/** GitHub refused the request for a device code: Copilot CLI 1.0.124's first try, now and then. */
+const DEVICE_CODE_REFUSED = /Failed to request device code: Bad Request/i;
+/** Copilot CLI signed in but kept no token: no keychain it could use, and plain text not allowed. */
+const TOKEN_NOT_SAVED = /Login succeeded, but the token was not saved/i;
+
+/**
+ * What a sign-in's output says went wrong that its exit code may not:
+ *
+ * - `retry`: GitHub refused the request for a device code ("Failed to
+ *   request device code: Bad Request"). Copilot CLI 1.0.124 gets this on a
+ *   first try now and then, and the same command run again works, so it is
+ *   run once more.
+ * - `token-not-saved`: the person signed in, but the CLI kept no token
+ *   ("Login succeeded, but the token was not saved"): Copilot CLI found no
+ *   system keychain it could use (the keychain prompt was cancelled, or there
+ *   is none, as on a headless Linux machine) and was not allowed to keep it
+ *   in plain text. It exits 0 all the same, and is still signed out.
+ *
+ * Null when it says neither.
+ */
+export function signInSnag(lines: readonly string[]): 'retry' | 'token-not-saved' | null {
+  if (lines.some((line) => TOKEN_NOT_SAVED.test(line))) return 'token-not-saved';
+  if (lines.some((line) => DEVICE_CODE_REFUSED.test(line))) return 'retry';
+  return null;
+}
+
+/** What a person is told when `name`'s sign-in kept no token (`signInSnag`'s `token-not-saved`). */
+export function tokenNotSavedMessage(name: string): string {
+  return `${name} signed you in but could not keep the login: it found no system keychain it could use. If a keychain prompt appeared, sign in again and allow it. Or give it a token instead.`;
+}

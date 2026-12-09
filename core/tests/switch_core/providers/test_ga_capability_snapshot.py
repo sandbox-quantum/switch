@@ -18,15 +18,17 @@ GA = {"claude", "codex", "cursor", "antigravity", "opencode"}
 
 
 def test_the_providers_a_machine_signs_in_through_a_browser() -> None:
-    assert {
-        p for p in provider_ids() if p in GA and browser_sign_in_offered(p, cloud=False)
-    } == {
+    offered = {p for p in provider_ids() if browser_sign_in_offered(p, cloud=False)}
+    assert {p for p in offered if p in GA} == {
         "claude",
         "codex",
         "cursor",
         "antigravity",
         "opencode",
     }
+    # Flagged providers signed in through a browser since: Copilot by GitHub's
+    # device flow, Kiro by its AWS Builder ID device flow.
+    assert offered - GA == {"copilot", "kiro"}
 
 
 def test_the_providers_a_cloud_device_signs_in_through_a_browser() -> None:

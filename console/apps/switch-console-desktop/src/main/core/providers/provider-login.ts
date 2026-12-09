@@ -7,6 +7,7 @@ import {
   opencodeV1DatabaseEnv,
   providerRuntime,
 } from '@switch-console/agent-providers';
+import { signInSnag, tokenNotSavedMessage } from '@switch-console/plugins/provider-login';
 import { events } from '@main/lib/events';
 import { log } from '@main/lib/logger';
 import { requireProvider } from '@shared/core/providers/agent-provider-registry';
@@ -21,12 +22,18 @@ import { localDependencyManager } from '../dependencies/dependency-managers';
  * find the CLI, so the CLI signed in is the one they will use. Stdin is kept
  * open rather than closed: a command that waits for its browser round trip
  * would read a closed stdin as being cancelled.
+ *
+ * What it writes can say more than its exit code (`signInSnag`): a request
+ * for a device code GitHub refused is run once more, and a sign-in that kept
+ * no token fails, though it exits 0. A keychain prompt it raises is the
+ * person's to answer: Switch does not let it keep the token in plain text in
+ * their own Copilot settings.
  */
 class ProviderLoginRunner {
   private current: { attemptId: string; child: ChildProcess } | null = null;
 
   start(providerId: string): { attemptId: string } {
-    requireProvider(providerId);
+    const provider = requireProvider(providerId);
     // The command for the CLI found here: an older runtime of a provider can
     // sign in with a command of its own, and one whose sign-in is a terminal
     // app is run by its device flow, where it has one.
@@ -37,23 +44,53 @@ class ProviderLoginRunner {
       providerId === 'opencode' && !(Number.parseInt(dependency?.version ?? '', 10) >= 2);
     this.cancel();
     const attemptId = randomUUID();
+    this.run({
+      attemptId,
+      providerId,
+      name: provider.cliLabel,
+      loginCommand,
+      env: opencode1 ? { ...process.env, ...opencodeV1DatabaseEnv(process.env) } : process.env,
+      retried: false,
+    });
+    return { attemptId };
+  }
+
+  /** Runs one try of an attempt's command, and once more where its output says to. */
+  private run(attempt: {
+    attemptId: string;
+    providerId: string;
+    name: string;
+    loginCommand: string;
+    env: NodeJS.ProcessEnv;
+    retried: boolean;
+  }): void {
+    const { attemptId, providerId, loginCommand } = attempt;
     const windows = process.platform === 'win32';
     const shell = windows
       ? (process.env.ComSpec ?? 'cmd.exe')
       : (process.env.SHELL ?? (process.platform === 'darwin' ? '/bin/zsh' : '/bin/bash'));
     const child = spawn(shell, windows ? ['/c', loginCommand] : ['-lc', loginCommand], {
       cwd: homedir(),
-      env: opencode1 ? { ...process.env, ...opencodeV1DatabaseEnv(process.env) } : process.env,
+      env: attempt.env,
       stdio: ['pipe', 'pipe', 'pipe'],
       detached: !windows,
       windowsHide: true,
     });
     this.current = { attemptId, child };
-    log.info('Running a provider sign-in command', { provider: providerId, attemptId });
+    log.info('Running a provider sign-in command', {
+      provider: providerId,
+      attemptId,
+      retried: attempt.retried,
+    });
+    /** What it wrote, for `signInSnag`: the last lines are enough. */
+    const written: string[] = [];
     const relay = (stream: NodeJS.ReadableStream | null) => {
       if (!stream) return;
       createInterface({ input: stream, crlfDelay: Infinity }).on('line', (line) => {
-        if (line.trim()) events.emit(providerLoginLineChannel, { attemptId, line });
+        if (!line.trim()) return;
+        written.push(line);
+        if (written.length > 50) written.shift();
+        events.emit(providerLoginLineChannel, { attemptId, line });
       });
     };
     relay(child.stdout);
@@ -62,15 +99,31 @@ class ProviderLoginRunner {
     const end = (exitCode: number | null, error: string | null) => {
       if (ended) return;
       ended = true;
-      if (this.current?.attemptId === attemptId) this.current = null;
+      if (this.current?.child === child) this.current = null;
       if (error) log.warn('A provider sign-in command failed', { provider: providerId, error });
       events.emit(providerLoginExitChannel, { attemptId, exitCode, error });
     };
     child.once('error', (error) => end(null, `Could not run ${loginCommand}: ${error.message}`));
-    child.once('exit', (code, signal) =>
-      end(code, signal ? `${loginCommand} was stopped (${signal}).` : null)
-    );
-    return { attemptId };
+    // `close`, not `exit`: its last lines are read once its output has ended.
+    child.once('close', (code, signal) => {
+      if (signal) return end(code, `${loginCommand} was stopped (${signal}).`);
+      const snag = signInSnag(written);
+      if (snag === 'retry' && !attempt.retried && this.current?.child === child) {
+        log.info('A provider sign-in was refused a device code; trying once more', {
+          provider: providerId,
+          attemptId,
+        });
+        ended = true;
+        events.emit(providerLoginLineChannel, {
+          attemptId,
+          line: 'GitHub refused the first request for a code. Trying once more…',
+        });
+        this.run({ ...attempt, retried: true });
+        return;
+      }
+      if (snag === 'token-not-saved') return end(code, tokenNotSavedMessage(attempt.name));
+      end(code, null);
+    });
   }
 
   /**
