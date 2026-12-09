@@ -445,7 +445,10 @@ const JUNIE_KEYS: Readonly<Partial<Record<ModelProvider, { key: string; provider
  * Junie signs in with a Junie API key, or runs on a model provider's key of
  * one's own (`JUNIE_<PROVIDER>_API_KEY`), named with `JUNIE_LLM_PROVIDER` so
  * it does not prefer its own. Always in the environment, never `--auth`,
- * which older builds wrote to their logs.
+ * which older builds wrote to their logs. A model named `custom:<profile>` is
+ * one of Junie's custom model profiles on the machine (any Anthropic- or
+ * OpenAI-compatible endpoint), which reads the key from that variable itself:
+ * Junie runs no custom model while `JUNIE_LLM_PROVIDER` names a provider.
  */
 export const JUNIE_SUPPORT: ProviderSupport = {
   ...NO_SUPPORT,
@@ -466,7 +469,7 @@ export const JUNIE_SUPPORT: ProviderSupport = {
     return {
       JUNIE_API_KEY: '',
       [names.key]: login.key,
-      JUNIE_LLM_PROVIDER: names.provider,
+      ...(login.model?.startsWith('custom:') ? {} : { JUNIE_LLM_PROVIDER: names.provider }),
       ...(login.model ? { JUNIE_MODEL: login.model } : {}),
     };
   },

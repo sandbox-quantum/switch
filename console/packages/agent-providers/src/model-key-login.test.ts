@@ -251,6 +251,17 @@ describe("each CLI's variables for a model provider key", () => {
         credential: KEY,
       })
     ).toEqual({ JUNIE_API_KEY: KEY });
+    // One of the machine's custom model profiles, which reads the key itself.
+    expect(
+      providerLoginEnvironment(
+        '/root',
+        given('junie', { provider: 'anthropic', key: KEY, model: 'custom:gateway-sonnet' })
+      )
+    ).toEqual({
+      JUNIE_API_KEY: '',
+      JUNIE_ANTHROPIC_API_KEY: KEY,
+      JUNIE_MODEL: 'custom:gateway-sonnet',
+    });
   });
 
   it('Factory Droid and Mistral Vibe: their API key', () => {
