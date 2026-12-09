@@ -52,7 +52,9 @@ from switch_core.bridges.collaboration.models import (
     ChannelMembers,
     ChannelType,
     CreatedChannel,
+    DirectMessageUnavailable,
     DirectoryUser,
+    DirectPrompt,
     InboundAgentJoin,
     InboundAppJoin,
     InboundCommand,
@@ -100,6 +102,7 @@ from switch_core.bridges.collaboration.teams.cards import (
     interrupt_action,
     notice_card,
     preview,
+    prompt_actions,
     read_press,
     settle_card,
     ui_spec_elements,
@@ -798,6 +801,26 @@ _NO_SHARED_TEAM = (
     "Switch can open a Microsoft Teams chat with you only once its app is in a "
     "team you are a member of, and it is in none of yours. Add the Switch app "
     "to a team you're in, in Microsoft Teams, then try again."
+)
+# Why a link prompt could not be sent, as the Switch app that asked shows it
+# after "Couldn't message <account> directly:".
+_PROMPT_NOT_CONNECTED = (
+    "Switch's Microsoft Teams app isn't connected right now, so use the code instead."
+)
+_PROMPT_NOT_HEARD = (
+    "Switch hasn't heard from Microsoft Teams in this organisation yet, so it "
+    "can't open a chat there. Use the code instead."
+)
+_PROMPT_NOT_IN_DIRECTORY = (
+    "Switch can message only work accounts in this organisation's directory on "
+    "Microsoft Teams, so use the code instead."
+)
+_PROMPT_NO_SHARED_TEAM = (
+    "Microsoft Teams lets Switch message someone only in a team the Switch app "
+    "is in, and this account isn't in one, so use the code instead."
+)
+_PROMPT_THROTTLED = (
+    "Microsoft Teams is limiting Switch's messages right now, so use the code instead."
 )
 # The least time between readings of Graph's subscriptions prompted by a
 # notification for one the bridge does not know.
@@ -4115,6 +4138,136 @@ class TeamsAdapter(PlatformAdapter):
             return str(member["id"])
         return None
 
+    def direct_prompt_unavailable(self) -> str | None:
+        if self._connector is None or self._graph is None:
+            return _PROMPT_NOT_CONNECTED
+        if self._on_interaction is None:
+            return (
+                "This Microsoft Teams connection takes no button presses, so "
+                "use the code instead."
+            )
+        return None
+
+    async def send_direct_prompt(
+        self, external_user_id: str, prompt: DirectPrompt
+    ) -> str:
+        """Message one person in their one-to-one chat with the Switch app,
+        opened as `create_dm_channel` opens it, with a button per number.
+
+        Teams lets a bot open that chat only with someone in a team the app
+        is in, or who installed the app for themselves; anyone else is told to
+        use the code. A press arrives as an option's press does
+        (`prompt_actions`), on the activity this returns the address of, which
+        is the reference `_dispatch_card_action` builds for it.
+        """
+        if self._connector is None or self._graph is None:
+            raise DirectMessageUnavailable(_PROMPT_NOT_CONNECTED)
+        try:
+            service_url = self._proactive_service_url()
+        except BridgeOperationError as error:
+            raise DirectMessageUnavailable(_PROMPT_NOT_HEARD) from error
+        try:
+            roster_id = await self._roster_id(service_url, external_user_id)
+        except ChannelCreationUnsupported as error:
+            raise DirectMessageUnavailable(_PROMPT_NOT_IN_DIRECTORY) from error
+        except (BridgeOperationError, GraphError) as error:
+            logger.warning(
+                "Could not find Teams account %s in a team for a link prompt: %s",
+                external_user_id,
+                error,
+            )
+            raise DirectMessageUnavailable(
+                "Microsoft Teams didn't say whether this account is in a team "
+                "with the Switch app, so use the code instead."
+            ) from error
+        body = self.translate_outbound(prompt.text)
+        activity = {
+            "type": "message",
+            "summary": preview(body),
+            "attachments": [
+                card_attachment(
+                    notice_card(
+                        body,
+                        body,
+                        [],
+                        None,
+                        prompt_actions(prompt.token, prompt.labels),
+                    )
+                )
+            ],
+        }
+        try:
+            conversation_id = await self._connector.create_personal_conversation(
+                service_url=service_url,
+                bot_id=f"28:{self._me.app_id}",
+                member_id=roster_id or external_user_id,
+                tenant_id=self._config.tenant_id,
+            )
+            async with self._writes_to(conversation_id):
+                activity_id = await self._connector.send_to_conversation(
+                    service_url=service_url,
+                    conversation_id=conversation_id,
+                    activity=activity,
+                )
+        except BotConnectorThrottled as error:
+            raise DirectMessageUnavailable(_PROMPT_THROTTLED) from error
+        except BotConnectorRefused as error:
+            if roster_id is None and error.status == 403:
+                raise DirectMessageUnavailable(_PROMPT_NO_SHARED_TEAM) from error
+            detail = _refusal_detail(error)
+            raise DirectMessageUnavailable(
+                "Microsoft Teams wouldn't let Switch message this account"
+                + (f" ({detail})" if detail else "")
+                + ", so use the code instead."
+            ) from error
+        self._channel_type[conversation_id] = "direct"
+        self._service_url[conversation_id] = service_url
+        return _publication_ref(service_url, conversation_id, activity_id)
+
+    def direct_prompt_link(self, message_ref: str) -> str | None:
+        """The person's chat with the Switch app, which is where the prompt
+        is: Teams links no single message in a chat."""
+        return self._chat_with_app_link()
+
+    async def settle_direct_prompt(self, message_ref: str, text: str) -> None:
+        """Replace the prompt's card with `text`, in a card with no buttons."""
+        located = _read_publication_ref(message_ref)
+        if self._connector is None or located is None:
+            logger.warning(
+                "Cannot replace Teams prompt %s: %s. It was answered: %s",
+                message_ref,
+                "the adapter is not started"
+                if self._connector is None
+                else "it names no conversation",
+                text,
+            )
+            return
+        service_url, conversation_id, activity_id = located
+        body = self.translate_outbound(text)
+        try:
+            async with self._writes_to(conversation_id):
+                await self._connector.update_activity(
+                    service_url=service_url,
+                    conversation_id=conversation_id,
+                    activity_id=activity_id,
+                    activity=self._notice_activity(body, body, None, None),
+                )
+        except Exception as error:
+            logger.warning(
+                "Could not replace Teams prompt %s: %s. It was answered: %s",
+                message_ref,
+                error,
+                text,
+            )
+
+    def _chat_with_app_link(self) -> str:
+        """Microsoft's link for starting a chat with a bot, `users=28:<bot
+        id>`, which opens a person's one-to-one chat with the Switch app."""
+        return (
+            f"https://teams.microsoft.com/l/chat/0/0"
+            f"?users=28:{self._me.app_id}&tenantId={self._config.tenant_id}"
+        )
+
     async def get_channel_type(self, channel_id: str) -> ChannelType:
         known = self._channel_type.get(channel_id)
         if known is not None:
@@ -4175,10 +4328,7 @@ class TeamsAdapter(PlatformAdapter):
         if not external_channel_id:
             return None
         if external_channel_id.startswith("a:"):
-            return (
-                f"https://teams.microsoft.com/l/chat/0/0"
-                f"?users=28:{self._me.app_id}&tenantId={self._config.tenant_id}"
-            )
+            return self._chat_with_app_link()
         if external_channel_id.endswith(_CHAT_ID_SUFFIXES):
             return (
                 f"https://teams.microsoft.com/l/chat/"

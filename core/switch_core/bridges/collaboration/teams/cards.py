@@ -653,6 +653,34 @@ def answer_actions(token: str, controls: list[Control]) -> list[dict[str, Any]]:
     ]
 
 
+def prompt_actions(token: str, labels: Sequence[str]) -> list[dict[str, Any]]:
+    """A link prompt's numbers and `Not me`, as `Action.Execute` buttons.
+
+    A press reads back as an option's does (`read_answer_action`), the
+    prompt's token and the button's position, which is what a tap on a link
+    prompt is read from on every platform. Titled with the label alone, not
+    numbered as an option is: the labels are numbers, and "1. 42" offers two.
+    The last, `Not me`, is `destructive`, as Slack and Discord draw it.
+    """
+    return [
+        {
+            "type": "ActionSet",
+            "spacing": "Medium",
+            "actions": [
+                {
+                    "type": "Action.Execute",
+                    "title": label,
+                    "verb": ANSWER_VERB,
+                    "data": {_ANSWER_DATA: {"token": token, "position": position}},
+                    **({"style": "destructive"} if position == len(labels) else {}),
+                    "fallback": "drop",
+                }
+                for position, label in enumerate(labels, start=1)
+            ],
+        }
+    ]
+
+
 def interrupt_action(turn_id: str) -> list[dict[str, Any]]:
     """A status card's stop control, as the one button it carries.
 

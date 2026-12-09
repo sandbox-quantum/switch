@@ -60,6 +60,11 @@ version of their own to them without also giving them a release of their own.
   in a team on that connection, the card keeps the invite steps. Agents can
   open such a chat too (`create_room` with `channel_type` "direct"); it needs
   Switch to be in a team the person is in, and the refusal says how to add it.
+- **Linking a Microsoft Teams account by tapping a number.** Switch messages
+  the account in its one-to-one chat with the Switch app, with the numbers and
+  Not me as buttons, as it does on Slack and Discord. Someone Switch can't
+  open that chat with (in no team the Switch app is in) still gets the code,
+  and the reason.
 - **Images pasted into a Microsoft Teams message reach agents.** A file Teams
   cannot hand to Switch (a document shared in a channel or group chat, or a
   file in a chat) is no longer silently missing: the sender is told in Teams

@@ -155,6 +155,10 @@ but per-channel Graph subscriptions are skipped and an error is logged.
   never installs the app for a person, so someone in no team with the app is
   refused, with how to add Switch to a team. The chat's link is
   `https://teams.microsoft.com/l/chat/0/0?users=28:<bot app id>&tenantId=<tenant>`.
+- **Linking a chat account by tapping a number** goes to that same chat: the
+  prompt is a card with a button per number and `Not me`, and the answer
+  replaces it. Anyone the bot can't open a chat with (in no team with the
+  app, not a directory account) is told to post the code instead.
 - **Files an agent sends are not relayed.** A bot can post a document only in
   a personal chat, after the person accepts each file; channels and group
   chats need Graph write access to every file in the organisation. Teams gets
