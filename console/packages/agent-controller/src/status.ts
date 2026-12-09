@@ -162,13 +162,28 @@ export class PathProviderLocator implements ProviderLocator {
         ...(await readVersion(
           candidate,
           dependency.versionArgs ?? ['--version'],
-          dependency.versionEnv ?? {},
+          { ...homeEnv(dependency.versionHomeEnv ?? {}), ...dependency.versionEnv },
           this.probeHome
         )),
       };
     }
     return null;
   }
+}
+
+/**
+ * `relative`'s variables as paths under this process's home, leaving out any
+ * its environment sets: they name where a CLI installed into this home keeps
+ * its builds, which the probe's own home would hide.
+ */
+function homeEnv(relative: Readonly<Record<string, string>>): Record<string, string> {
+  const home = process.env.HOME;
+  if (!home) return {};
+  return Object.fromEntries(
+    Object.entries(relative)
+      .filter(([name]) => !process.env[name])
+      .map(([name, path]) => [name, join(home, path)])
+  );
 }
 
 /** The version a CLI prints, or why none could be read. */

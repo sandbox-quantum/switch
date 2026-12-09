@@ -41,6 +41,9 @@ export const plugin = definePlugin(
       id: 'junie',
       binaryNames: ['junie'],
       versionEnv: { JUNIE_SKIP_UPDATE_CHECK: '1' },
+      // The curl install's launcher reads its builds from JUNIE_DATA, else
+      // from under $HOME, which the controller's version probe replaces.
+      versionHomeEnv: { JUNIE_DATA: '.local/share/junie' },
       installCommands: {
         macos: [
           { method: 'curl', command: JUNIE_INSTALL_COMMAND, recommended: true },

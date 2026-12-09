@@ -118,6 +118,14 @@ export const hostDependencyDescriptorSchema = z.object({
    * Applied on macOS and Linux.
    */
   versionEnv: z.record(z.string(), z.string()).optional(),
+  /**
+   * Variables the agent controller's version probe sets, unless its
+   * environment does, to these paths relative to the home the controller
+   * runs in: where a launcher installed into that home finds its builds
+   * (Junie's `JUNIE_DATA`). The controller probes with a home of its own,
+   * under which such a launcher finds nothing.
+   */
+  versionHomeEnv: z.record(z.string(), z.string()).optional(),
   /** Skip executing the CLI after resolving its path.
    *  Use for CLIs whose version command has project-local side effects. */
   skipVersionProbe: z.boolean().optional(),

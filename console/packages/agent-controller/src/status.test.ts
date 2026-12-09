@@ -1507,6 +1507,66 @@ describe('the version of a CLI that updates itself', () => {
   });
 });
 
+describe('the version of a CLI whose launcher keeps its builds under the home it was installed in', () => {
+  let dir: string;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'controller-launcher-'));
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  // Junie's curl install: a shim that runs the build under JUNIE_DATA, else
+  // under $HOME, and fails without one.
+  const junieShim = () =>
+    writeNodeCli(
+      dir,
+      'junie',
+      `const { existsSync } = require('node:fs');
+       const { join } = require('node:path');
+       const data = process.env.JUNIE_DATA || join(process.env.HOME, '.local', 'share', 'junie');
+       if (!existsSync(join(data, 'current'))) {
+         console.error('[Junie] Run: curl -fsSL https://junie.jetbrains.com/install.sh | bash');
+         process.exit(1);
+       }
+       console.log('Junie version: 26.12.1 (4289.3)');`
+    );
+
+  it('is read from the builds under the real home, though the probe has a home of its own', async () => {
+    await junieShim();
+    const home = join(dir, 'home');
+    mkdirSync(join(home, '.local', 'share', 'junie', 'current'), { recursive: true });
+    const previous = { HOME: process.env.HOME, JUNIE_DATA: process.env.JUNIE_DATA };
+    process.env.HOME = home;
+    delete process.env.JUNIE_DATA;
+    try {
+      const located = await new PathProviderLocator(() => dir, join(dir, 'probe-home')).locate(
+        'junie'
+      );
+      expect(located).toMatchObject({ version: '26.12.1', versionProblem: null });
+    } finally {
+      process.env.HOME = previous.HOME;
+      if (previous.JUNIE_DATA === undefined) delete process.env.JUNIE_DATA;
+      else process.env.JUNIE_DATA = previous.JUNIE_DATA;
+    }
+  });
+
+  it('keeps a JUNIE_DATA the controller was started with', async () => {
+    await junieShim();
+    const data = join(dir, 'elsewhere');
+    mkdirSync(join(data, 'current'), { recursive: true });
+    const previous = process.env.JUNIE_DATA;
+    process.env.JUNIE_DATA = data;
+    try {
+      const located = await new PathProviderLocator(() => dir, join(dir, 'probe-home')).locate(
+        'junie'
+      );
+      expect(located?.version).toBe('26.12.1');
+    } finally {
+      if (previous === undefined) delete process.env.JUNIE_DATA;
+      else process.env.JUNIE_DATA = previous;
+    }
+  });
+});
+
 describe('a CLI whose version cannot be read', () => {
   let dir: string;
   beforeEach(() => {
