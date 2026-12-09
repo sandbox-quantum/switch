@@ -179,7 +179,17 @@ export const clineAcp: AcpProviderHooks = {
   launch: clineLaunch,
   mcpServersAtLaunch: true,
   loginCommand: CLINE_LOGIN,
-  inheritEnv: ['CLINE_API_KEY', 'CLINE_DIR', 'CLINE_DATA_DIR', 'CLINE_PROVIDER_SETTINGS_PATH'],
+  // With `CLINE_API_KEY` set, `CLINE_PROVIDER` and `CLINE_MODEL` pick the
+  // provider and default model Cline's ACP mode uses (Bedrock, say, which
+  // then signs in with the AWS credentials every provider is passed).
+  inheritEnv: [
+    'CLINE_API_KEY',
+    'CLINE_PROVIDER',
+    'CLINE_MODEL',
+    'CLINE_DIR',
+    'CLINE_DATA_DIR',
+    'CLINE_PROVIDER_SETTINGS_PATH',
+  ],
   // Reads the sign-in Cline saved rather than asking the agent: its
   // `initialize` lists every sign-in method whether or not one is in use, and
   // `authenticate` would start a browser sign-in when none is saved.
