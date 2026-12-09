@@ -5,7 +5,6 @@ import { Spinner } from '@switch-console/chat-ui/primitives/spinner';
 import { asksForCode, linksIn } from '@switch-console/plugins/provider-login';
 import { CircleAlert, ExternalLink } from 'lucide-react';
 import { useState } from 'react';
-import { TurnOnMachine } from '@renderer/features/machines/turn-on-machine';
 import { LogTail } from '@renderer/features/switch-servers/log-tail';
 import { AgentIcon } from '@renderer/lib/components/agent-icon';
 import { openExternalUrl } from '@renderer/lib/open-external';
@@ -20,35 +19,20 @@ import type { ThisComputer } from './use-this-computer';
  * hands each its state and handlers from `useProviderSetup`.
  */
 
+/**
+ * Where this computer stands as a machine, when there is something to say: it
+ * is getting ready, or it could not be read or set up (with Try again). Not
+ * running agents for the workspace yet says nothing: starting switch-buddy
+ * here turns that on.
+ */
 export function ComputerNote({
-  serverId,
   computer,
   onRetry,
-  onTurnOn,
 }: {
-  serverId: string;
   computer: ThisComputer;
   onRetry: () => void;
-  onTurnOn: () => void;
 }) {
-  if (computer.kind === 'ready') return null;
-  if (computer.kind === 'off')
-    return (
-      <div className="flex flex-col items-start gap-2">
-        <p className="text-sm text-foreground-muted">
-          switch-buddy runs on this computer, which does not run managed agents for this workspace
-          yet.
-        </p>
-        <TurnOnMachine
-          serverId={serverId}
-          label="This computer"
-          sshHost={null}
-          buttonLabel="Run managed agents on this computer"
-          busy={false}
-          onConfirm={onTurnOn}
-        />
-      </div>
-    );
+  if (computer.kind === 'ready' || computer.kind === 'off') return null;
   if (computer.kind === 'failed')
     return (
       <div className="flex flex-wrap items-center gap-3">
@@ -70,7 +54,7 @@ export function ComputerNote({
 }
 
 const TAG: Record<BuddyProvider['state'], string> = {
-  ready: 'Signed in locally',
+  ready: 'Signed in on this computer',
   'sign-in': 'Not signed in',
   install: 'Not installed',
   checking: 'Checking…',

@@ -1,6 +1,8 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { ChatHost } from '../host';
 import { Dialog, DialogContent } from '../primitives/dialog';
+import { withChatHost } from '../testing';
 import {
   type NewAgentDevice,
   NewAgentDialog,
@@ -17,6 +19,7 @@ const cloud: NewAgentDevice = {
   name: 'Switch Cloud',
   cloud: true,
   online: true,
+  rest: null,
   tag: 'cloud',
   icon: 'cloud',
   os: 'linux',
@@ -29,6 +32,8 @@ const cloud: NewAgentDevice = {
   providersSettled: false,
 };
 
+const laptop: NewAgentDevice = { ...cloud, id: 'laptop', name: 'laptop', cloud: false };
+
 const providers: NewAgentProvider[] = [
   { id: 'claude', name: 'Claude', fields: [] },
   { id: 'codex', name: 'Codex', fields: [] },
@@ -36,6 +41,7 @@ const providers: NewAgentProvider[] = [
 
 function hostWith(overrides: Partial<NewAgentHost>): NewAgentHost {
   return {
+    serverId: 's1',
     cloudOnly: false,
     cloudNote: null,
     devices: [cloud],
@@ -67,7 +73,7 @@ function hostWith(overrides: Partial<NewAgentHost>): NewAgentHost {
     createAgent: vi.fn(async () => ({ agentId: 'a1' })),
     finishSetup: vi.fn(async () => {}),
     openAgent: vi.fn(),
-    otherWays: [],
+    startFromTemplate: () => {},
     addDevice: vi.fn(),
     setCloseGuard: vi.fn(),
     onClose: vi.fn(),
@@ -76,15 +82,16 @@ function hostWith(overrides: Partial<NewAgentHost>): NewAgentHost {
   };
 }
 
-/** The dialog as an app draws it: inside a dialog's content. */
-function show(host: NewAgentHost) {
-  render(
+/** The dialog as an app draws it: inside a dialog's content, under a chat host when given one. */
+function show(host: NewAgentHost, chatHost: Partial<ChatHost> | null = null) {
+  const dialog = (
     <Dialog open>
       <DialogContent>
         <NewAgentDialog host={host} />
       </DialogContent>
     </Dialog>
   );
+  render(chatHost ? withChatHost(dialog, chatHost) : dialog);
 }
 
 function fill(name: string, description: string) {
@@ -108,12 +115,12 @@ describe('NewAgentDialog', () => {
         'true'
       )
     );
-    // Codex is installed but not signed in: its card carries a button giving the device a login.
-    expect(screen.queryByText(/a login for/)).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: 'Give Switch Cloud a login for Codex' }));
+    // Codex is installed but not signed in: its card carries a button to sign in on the device.
+    expect(screen.queryByText('Give Switch Cloud a codex login')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in with Codex on Switch Cloud' }));
     expect(screen.getByText('Give Switch Cloud a codex login')).toBeTruthy();
     expect(
-      screen.queryByRole('button', { name: 'Give Switch Cloud a login for Claude' })
+      screen.queryByRole('button', { name: 'Sign in with Claude on Switch Cloud' })
     ).toBeNull();
 
     const add = screen.getByRole('button', { name: 'Add agent' }) as HTMLButtonElement;
@@ -145,7 +152,7 @@ describe('NewAgentDialog', () => {
     expect(host.openAgent).toHaveBeenCalledWith('a1');
   });
 
-  it('says in each card why a provider cannot be picked, with Give login where a login helps', () => {
+  it('says in each card why a provider cannot be picked, with Sign in where a login helps', () => {
     show(
       hostWith({
         devices: [
@@ -165,17 +172,18 @@ describe('NewAgentDialog', () => {
         loginOffered: () => true,
       })
     );
+    // Not on Switch Cloud yet, but on its way there.
     const opencode = screen.getByRole('button', { name: /^OpenCode/ });
-    expect(opencode.textContent).toContain('Not installed on Switch Cloud');
+    expect(opencode.textContent).toContain('Coming soon');
     expect(
-      screen.queryByRole('button', { name: 'Give Switch Cloud a login for OpenCode' })
+      screen.queryByRole('button', { name: 'Sign in with OpenCode on Switch Cloud' })
     ).toBeNull();
     // Not reported yet, so a login may be what it needs.
     expect(screen.getByRole('button', { name: /^Antigravity/ }).textContent).toContain(
       'Not checked yet'
     );
     fireEvent.click(
-      screen.getByRole('button', { name: 'Give Switch Cloud a login for Antigravity' })
+      screen.getByRole('button', { name: 'Sign in with Antigravity on Switch Cloud' })
     );
     expect(screen.getByText('Give Switch Cloud a antigravity login')).toBeTruthy();
   });
@@ -183,17 +191,43 @@ describe('NewAgentDialog', () => {
   it('says a provider left out of a settled report is not available, offering no login for it', () => {
     show(
       hostWith({
-        devices: [{ ...cloud, providersSettled: true }],
+        devices: [{ ...laptop, providersSettled: true }],
         providers: [...providers, { id: 'opencode', name: 'OpenCode', fields: [] }],
         loginOffered: () => true,
       })
     );
     expect(screen.getByRole('button', { name: /^OpenCode/ }).textContent).toContain(
-      'Not available on Switch Cloud'
+      'Not available on laptop'
     );
-    expect(
-      screen.queryByRole('button', { name: 'Give Switch Cloud a login for OpenCode' })
-    ).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Sign in with OpenCode on laptop' })).toBeNull();
+  });
+
+  it('says a provider missing on a person’s own computer is not installed there', () => {
+    show(
+      hostWith({
+        devices: [
+          {
+            ...laptop,
+            providers: [
+              ...laptop.providers,
+              { provider: 'opencode', ready: false, problem: 'not installed' },
+            ],
+          },
+        ],
+        providers: [...providers, { id: 'opencode', name: 'OpenCode', fields: [] }],
+      })
+    );
+    expect(screen.getByRole('button', { name: /^OpenCode/ }).textContent).toContain(
+      'Not installed on laptop'
+    );
+  });
+
+  it('offers to start from a template in the footer', () => {
+    const startFromTemplate = vi.fn();
+    show(hostWith({ startFromTemplate }));
+    expect(screen.queryByRole('button', { name: 'Add an agent that runs elsewhere' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Start from a template' }));
+    expect(startFromTemplate).toHaveBeenCalled();
   });
 
   it('asks no Run location where the agent always runs on Switch Cloud', async () => {
@@ -242,6 +276,15 @@ describe('NewAgentDialog', () => {
     expect((screen.getByRole('button', { name: 'Add agent' }) as HTMLButtonElement).disabled).toBe(
       true
     );
+  });
+
+  it('says a sleeping Switch Cloud device is asleep rather than offline', () => {
+    show(hostWith({ devices: [{ ...cloud, online: false, rest: 'asleep' }] }));
+    fill('fresh', 'Helps');
+    expect(screen.queryByText(/is offline/)).toBeNull();
+    expect(
+      screen.getAllByText('Switch Cloud is asleep. It wakes on the next message.').length
+    ).toBeGreaterThan(0);
   });
 
   it('holds Add agent while an addressing rule can never match', async () => {
@@ -316,5 +359,37 @@ describe('NewAgentDialog', () => {
     );
     fireEvent.click(screen.getByRole('button', { name: 'Open the agent' }));
     expect(host.openAgent).toHaveBeenCalledWith('a1');
+  });
+
+  it('hands what was typed to switch-buddy from beside the close button, closing first', () => {
+    const order: string[] = [];
+    const ask = vi.fn((text: string) => order.push(`ask: ${text}`));
+    const askedOn = vi.fn();
+    const host = hostWith({ onClose: vi.fn(() => order.push('close')) });
+    show(host, {
+      useAskBuddy: (serverId) => {
+        askedOn(serverId);
+        return ask;
+      },
+    });
+    fill('helper', 'Answers questions about the docs');
+    const askButton = screen.getByRole('button', { name: 'Ask switch-buddy' });
+    expect(askButton.nextElementSibling?.getAttribute('data-slot')).toBe('dialog-close');
+    fireEvent.click(askButton);
+
+    expect(askedOn).toHaveBeenCalledWith('s1');
+    expect(order).toEqual([
+      'close',
+      "ask: Help me create a new agent.\nName: helper\nWhat it's for: Answers questions about the docs",
+    ]);
+    expect(host.createAgent).not.toHaveBeenCalled();
+  });
+
+  it('offers switch-buddy only where the app has chats and the person has one', () => {
+    show(hostWith({}));
+    expect(screen.queryByRole('button', { name: 'Ask switch-buddy' })).toBeNull();
+    cleanup();
+    show(hostWith({}), { useAskBuddy: () => null });
+    expect(screen.queryByRole('button', { name: 'Ask switch-buddy' })).toBeNull();
   });
 });

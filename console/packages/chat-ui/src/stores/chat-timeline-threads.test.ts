@@ -26,6 +26,11 @@ const makeMessage = (overrides: Partial<ChatMessage> = {}): ChatMessage => ({
   threadReplyCount: 0,
   threadLastReplySeq: null,
   kickoff: null,
+  agentChange: null,
+  agentChangeSettled: null,
+  ui: null,
+  uiAnswer: null,
+  uiPress: null,
   ...overrides,
 });
 
@@ -34,6 +39,7 @@ const makeApi = (): TimelineApi => ({
   threadMessages: vi.fn().mockResolvedValue([]),
   upload: vi.fn().mockResolvedValue({ uploadId: '', uri: '', filename: '', mimetype: '', size: 0 }),
   send: vi.fn().mockResolvedValue([]),
+  press: vi.fn().mockResolvedValue([]),
   newId: () => crypto.randomUUID(),
 });
 

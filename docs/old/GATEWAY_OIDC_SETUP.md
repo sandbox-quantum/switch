@@ -217,6 +217,7 @@ interface, Postmark, SendGrid, or your own.
 | `GATEWAY_SMTP_USERNAME` / `GATEWAY_SMTP_PASSWORD` | `switchCore.smtp.username` (or `secrets.gatewaySmtpUsername` with `switchCore.smtp.usernameFromSecret: true`) / `secrets.gatewaySmtpPassword` | set both or neither |
 | `GATEWAY_SMTP_FROM` | `switchCore.smtp.from` | the From address, e.g. `Switch <invites@your-domain>` |
 | `GATEWAY_INVITE_EMAILS_PER_DAY` | `switchCore.smtp.emailsPerDayPerWorkspace` | default 50 |
+| `GATEWAY_EMAIL_CONFIRMATIONS_PER_DAY` | `switchCore.smtp.emailConfirmationsPerDay` | email-confirmation links the whole server may send in 24 hours; default 500 |
 
 The link points at `FRONTEND_BASE_URL` (`switchCore.frontendBaseUrl`), which is
 required once a host is set. The server refuses to start without it, rather
@@ -241,6 +242,13 @@ with `open` sign-up, where anyone can create a workspace and would otherwise be
 able to use your relay to mail any address. Operators are exempt, and link
 invitations are not counted.
 
+The same relay mails the link that confirms a password account's address. One
+account may be sent a link every 5 minutes, 5 in any 24 hours, and 10 in all;
+once 10 go unanswered no more are sent, and an operator confirms the address
+with `switch-accounts verify-email`. The count starts again when the address
+is confirmed or changed. The whole server sends at most
+`GATEWAY_EMAIL_CONFIRMATIONS_PER_DAY` links in 24 hours.
+
 ## Signing in through WorkOS AuthKit
 
 `GATEWAY_SIGN_IN_PROVIDER` picks the single sign-on: `oidc` (the default) is
@@ -263,11 +271,17 @@ the WorkOS environment shares. So:
   from it. Switch asks WorkOS about each session at most
   every five minutes, while it is in use. When WorkOS cannot be reached, the
   session is kept and asked about again later, never ended on a guess.
-- Switch Console signs in through the system browser, so a dashboard signed
-  in in that same browser shares Console's AuthKit session: signing out of
-  either signs out both. A browser Console opened through its sign-in link
-  is different: signing out there ends only that browser's session, and
-  leaves Console signed in.
+- Switch Console shows AuthKit's sign-in page in a window of its own, with a
+  session of its own, so signing out of a dashboard in a browser leaves
+  Console signed in, and the other way round. Someone who picks Google,
+  GitHub, Microsoft or their organization's sign-in on that page, or who
+  chooses to sign in with their browser, signs in through the system browser
+  instead (straight to the provider, with `authkit_provider` on
+  `/gateway/auth/oidc/login`); a dashboard signed in in that same browser
+  then shares Console's AuthKit session: signing out of either signs out
+  both. A browser Console opened through its sign-in link is different:
+  signing out there ends only that browser's session, and leaves Console
+  signed in.
 - An impersonated sign-in (WorkOS's support impersonation) is refused: Switch
   keeps no record of who was impersonating, so its audit log would credit the
   person impersonated.

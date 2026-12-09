@@ -6,6 +6,7 @@ import { promisify } from 'node:util';
 import {
   CONTROL_FILE,
   clearTakenOver,
+  ENVIRONMENT_CREDENTIAL,
   isSafeId,
   parseUntrustedJson,
   PROVIDER_ENV_VARS,
@@ -41,6 +42,7 @@ import {
   relayCredentialsBody,
   removeOptional,
   writeAtomic,
+  type ProbeOptions,
 } from './runtime';
 import type { Provider } from './schemas';
 import type { GivenLogin } from './sealed-logins';
@@ -203,7 +205,8 @@ export class SystemdRuntime implements AgentRuntime {
   /**
    * Forgets an agent: its unit is stopped, the files it loaded removed, its
    * directory set aside under `released/` (to come back if the agent is given
-   * to this controller again), and its agent user freed.
+   * to this controller again) without any provider login it was given
+   * (`setAside`), and its agent user freed.
    */
   async deleteCredentials(agentId: string): Promise<void> {
     const slot = this.deps.store.agentUser(agentId);
@@ -214,14 +217,6 @@ export class SystemdRuntime implements AgentRuntime {
         await this.deps.systemctl(['reset-failed', unit]);
     }
     await rm(unitFilesDir(this.deps.config, slot), { recursive: true, force: true });
-    // Its directory is kept, for the agent to come back to; a login given to
-    // the machine is not.
-    await this.forgetProviderLogin(agentId).catch((error: unknown) => {
-      this.deps.log.error('Could not remove the provider login of an agent no longer here', {
-        agentId,
-        error: errorMessage(error),
-      });
-    });
     const root = agentRoot(this.deps.config, slot);
     if (await isDirectory(root)) await this.setAside(root, agentId);
     this.deps.store.releaseAgentUser(agentId);
@@ -237,7 +232,11 @@ export class SystemdRuntime implements AgentRuntime {
   async forgetProviderLogin(agentId: string): Promise<void> {
     const slot = this.deps.store.agentUser(agentId);
     if (slot === null) return;
-    const root = agentRoot(this.deps.config, slot);
+    await this.forgetLoginAt(agentRoot(this.deps.config, slot), agentId);
+  }
+
+  /** `forgetProviderLogin` for the agent directory `root`, held by `agentId`. */
+  private async forgetLoginAt(root: string, agentId: string): Promise<void> {
     const watcher = join(root, 'watcher');
     if (!(await isDirectory(watcher))) return;
     const removed = await forgetLoginIn(watcher, sessionsBaseIn(join(root, 'home')), (path, body) =>
@@ -287,8 +286,10 @@ export class SystemdRuntime implements AgentRuntime {
     provider: Provider,
     binaryPath: string,
     cwd: string,
-    login: GivenLogin | null
+    login: GivenLogin | null,
+    options: ProbeOptions = {}
   ): Promise<ProviderReadiness> {
+    const verify = options.verify === true;
     const home = homeRootOf(binaryPath, []);
     if (home)
       return {
@@ -307,21 +308,28 @@ export class SystemdRuntime implements AgentRuntime {
     if (!login) {
       const probeHome = join(this.deps.config.dataDir, 'probe-home-local');
       await mkdir(probeHome, { recursive: true, mode: 0o700 });
-      return probeProvider(this.deps.config.bundle, provider, binaryPath, cwd, {
-        ...env,
-        HOME: probeHome,
-      });
+      return probeProvider(
+        this.deps.config.bundle,
+        provider,
+        binaryPath,
+        cwd,
+        { ...env, HOME: probeHome },
+        { box: false, verify }
+      );
     }
     const dir = join(this.deps.config.dataDir, 'login-check', provider);
     return probeWithLogin(dir, this.deps.log, provider, async () => {
       const given = await loginProbeEnvironment(dir, login, binaryPath);
       const probeHome = join(dir, 'home');
       await mkdir(probeHome, { recursive: true, mode: 0o700 });
-      return probeProvider(this.deps.config.bundle, provider, binaryPath, cwd, {
-        ...env,
-        HOME: probeHome,
-        ...given,
-      });
+      return probeProvider(
+        this.deps.config.bundle,
+        provider,
+        binaryPath,
+        cwd,
+        { ...env, HOME: probeHome, ...given },
+        { box: false, verify }
+      );
     });
   }
 
@@ -487,8 +495,36 @@ export class SystemdRuntime implements AgentRuntime {
     return root;
   }
 
-  /** Moves an agent's directory to `released/<agentId>`, moving aside one already there. */
+  /**
+   * Moves an agent's directory to `released/<agentId>`, moving aside one
+   * already there. A provider login Switch gave the agent never goes with it:
+   * its files are removed first, and a directory they cannot be removed from
+   * is deleted instead of kept. Whatever even that leaves is still moved
+   * aside, where no agent user can reach it, and logged as an error, so the
+   * agent user is freed for the next agent.
+   */
   private async setAside(root: string, agentId: string): Promise<void> {
+    try {
+      await this.forgetLoginAt(root, agentId);
+    } catch (error) {
+      this.deps.log.error(
+        'Could not remove the provider login from the directory of an agent no longer here; deleting the directory instead of keeping it',
+        { agentId, directory: root, error: errorMessage(error) }
+      );
+      try {
+        await rm(root, { recursive: true, force: true });
+        this.deps.log.warn('Deleted the directory of an agent no longer here', {
+          agentId,
+          directory: root,
+        });
+        return;
+      } catch (removal) {
+        this.deps.log.error(
+          'Could not delete the directory of an agent no longer here; setting aside what is left of it, provider login included',
+          { agentId, directory: root, error: errorMessage(removal) }
+        );
+      }
+    }
     const released = join(this.deps.config.agentsDir, RELEASED);
     await mkdir(released, { recursive: true, mode: 0o700 });
     const target = join(released, safeId(agentId, 'agent id'));
@@ -581,20 +617,22 @@ export class SystemdRuntime implements AgentRuntime {
     return env;
   }
 
-  /** The environment file the unit loads, in the syntax systemd reads. */
+  /**
+   * The provider variables the unit hands its agent host as a credential
+   * (`ENVIRONMENT_CREDENTIAL`), which the host sets in its own environment.
+   * Never an `EnvironmentFile=`: systemd would apply that to the unit's root
+   * pre-start command too, so the controller's user could set, say,
+   * `LD_PRELOAD` for a command run as root. The file an older unit loaded that
+   * way is removed.
+   */
   private async writeEnvironment(slot: number): Promise<void> {
-    const lines: string[] = [];
-    for (const [name, value] of Object.entries(this.agentEnvironment())) {
-      if (/[\n\r]/.test(value))
-        throw new ReasonedError(
-          'definition_invalid',
-          `The controller's ${name} holds a line break, which an agent's environment cannot carry.`
-        );
-      lines.push(environmentLine(name, value));
-    }
     const directory = unitFilesDir(this.deps.config, slot);
     await mkdir(directory, { recursive: true, mode: 0o700 });
-    await writeAtomic(join(directory, 'environment'), lines.length ? `${lines.join('\n')}\n` : '');
+    await writeAtomic(
+      join(directory, ENVIRONMENT_CREDENTIAL),
+      JSON.stringify(this.agentEnvironment())
+    );
+    await removeOptional(join(directory, 'environment'));
   }
 
   private async show(unit: string): Promise<UnitState> {
@@ -626,14 +664,4 @@ async function isDirectory(path: string): Promise<boolean> {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
     throw error;
   }
-}
-
-/**
- * `NAME='value'` as systemd's `EnvironmentFile=` reads it: single quotes keep
- * everything literal; a value holding one is double-quoted instead, with the
- * characters systemd unescapes there escaped.
- */
-export function environmentLine(name: string, value: string): string {
-  if (!value.includes("'")) return `${name}='${value}'`;
-  return `${name}="${value.replace(/(["\\$`])/g, '\\$1')}"`;
 }

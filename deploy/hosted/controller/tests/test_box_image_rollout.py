@@ -2,7 +2,12 @@ from __future__ import annotations
 
 import copy
 
-from switch_hosted_controller.box_image_rollout import Rollout, RolloutSettings, rollout_pass
+from switch_hosted_controller.box_image_rollout import (
+    Rollout,
+    RolloutSettings,
+    rollout_pass,
+    rollout_summary,
+)
 from switch_hosted_controller.box_image_update import BoxChanged, BoxImageKubeApi, image_patch
 
 OLD = "registry.example/box@sha256:" + "1" * 64
@@ -206,3 +211,106 @@ def test_a_409_from_the_api_server_is_box_changed():
 
     with pytest.raises(BoxChanged):
         BoxImageKubeApi(call).update_image(ns(1), NEW, sts)
+
+
+# ---- the summary each claim reports, for Core's rollout metrics ----
+
+
+def _counts(summary, stage):  # type: ignore[no-untyped-def]
+    return summary["boxes"][stage]
+
+
+def test_summary_walks_the_stages_with_their_counts():
+    kube = Kube({ns(i): OLD for i in range(1, 22)})
+    state = rollout_pass(kube, kube.sts, settings(), Rollout(), 0)
+    summary = rollout_summary(state, paused=False)
+    assert summary["image"] == "2" * 12
+    assert summary["stage"] == "canary"
+    assert summary["blocked"] == []
+    assert _counts(summary, "canary") == {"moved": 1, "waiting_to_wake": 1, "ready": 0}
+    kube.wake(ns(1))
+    state = rollout_pass(kube, kube.sts, settings(), state, 20)
+    summary = rollout_summary(state, paused=False)
+    assert summary["stage"] == "ten_percent"
+    assert _counts(summary, "canary") == {"moved": 1, "waiting_to_wake": 0, "ready": 1}
+    assert _counts(summary, "ten_percent") == {"moved": 2, "waiting_to_wake": 2, "ready": 0}
+    for n in kube.updated[1:]:
+        kube.wake(n)
+    state = rollout_pass(kube, kube.sts, settings(), state, 30)
+    summary = rollout_summary(state, paused=False)
+    assert summary["stage"] == "rest"
+    assert _counts(summary, "ten_percent")["ready"] == 2
+    assert _counts(summary, "rest") == {"moved": 18, "waiting_to_wake": 18, "ready": 0}
+    for n in kube.updated[3:]:
+        kube.wake(n)
+    state = rollout_pass(kube, kube.sts, settings(), state, 40)
+    assert rollout_summary(state, paused=False)["stage"] == "done"
+    assert set(rollout_summary(state, paused=False)["boxes"]) == {
+        "dropped",
+        "canary",
+        "ten_percent",
+        "rest",
+    }
+
+
+def test_summary_dropped_stage_and_idle_with_no_boxes():
+    kube = Kube({ns(2): DROPPED, ns(3): OLD})
+    state = rollout_pass(kube, kube.sts, settings(canary=frozenset()), Rollout(), 0)
+    # The dropped box moved; the tenth went in the same pass (dropped never waits).
+    assert _counts(rollout_summary(state, False), "dropped")["moved"] == 1
+    kube = Kube({ns(2): DROPPED}, awake={ns(2)})
+    state = rollout_pass(kube, kube.sts, settings(canary=frozenset()), Rollout(), 0)
+    summary = rollout_summary(state, False)
+    assert summary["stage"] == "dropped"
+    assert summary["blocked"] == ["no_boxes_asleep"]
+    empty = Kube({})
+    state = rollout_pass(empty, [], settings(), Rollout(), 0)
+    assert rollout_summary(state, False)["stage"] == "idle"
+    assert rollout_summary(Rollout(), False)["stage"] == "idle"
+    assert rollout_summary(Rollout(), False)["image"] is None
+
+
+def test_summary_blocked_while_paused():
+    kube = Kube({ns(1): OLD})
+    state = rollout_pass(kube, kube.sts, settings(paused=True), Rollout(), 0)
+    assert rollout_summary(state, paused=True)["blocked"] == ["paused"]
+
+
+def test_summary_blocked_once_stopped_after_a_box_didn_t_come_ready():
+    kube = Kube({ns(i): OLD for i in range(1, 5)})
+    s = settings(ready_within_s=60)
+    state = rollout_pass(kube, kube.sts, s, Rollout(), 0)
+    kube.wake(ns(1), ready=False)
+    state = rollout_pass(kube, kube.sts, s, state, 30)
+    summary = rollout_summary(state, False)
+    assert _counts(summary, "canary") == {"moved": 1, "waiting_to_wake": 0, "ready": 0}
+    state = rollout_pass(kube, kube.sts, s, state, 100)
+    summary = rollout_summary(state, False)
+    assert summary["blocked"] == ["stopped_box_not_ready"]
+    assert summary["stage"] == "canary"
+
+
+def test_summary_blocked_when_no_box_is_asleep_to_move():
+    kube = Kube({ns(i): OLD for i in range(1, 4)}, awake={ns(i) for i in range(1, 4)})
+    state = rollout_pass(kube, kube.sts, settings(canary=frozenset()), Rollout(), 0)
+    summary = rollout_summary(state, False)
+    assert summary["stage"] == "ten_percent"
+    assert summary["blocked"] == ["no_boxes_asleep"]
+
+
+def test_summary_blocked_waiting_on_canaries_that_only_slept():
+    kube = Kube({ns(i): OLD for i in range(1, 12)})
+    s = settings(ready_within_s=60)
+    state = rollout_pass(kube, kube.sts, s, Rollout(), 0)
+    state = rollout_pass(kube, kube.sts, s, state, 61)
+    summary = rollout_summary(state, False)
+    assert summary["stage"] == "canary"
+    assert summary["blocked"] == ["waiting_on_canaries"]
+    assert _counts(summary, "canary") == {"moved": 1, "waiting_to_wake": 1, "ready": 0}
+
+
+def test_summary_after_a_restart_names_the_latest_batch_moved():
+    kube = Kube({ns(i): OLD for i in range(1, 5)})
+    state = rollout_pass(kube, kube.sts, settings(), Rollout(), 0)
+    state.stage = None  # as read back from the saved progress
+    assert rollout_summary(state, paused=True)["stage"] == "canary"

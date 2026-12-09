@@ -66,6 +66,9 @@ vi.mock('@renderer/lib/ipc', () => ({
       listBridgePeople,
     },
     agents: { getAgents: vi.fn(() => Promise.resolve([])) },
+    switchServers: {
+      workspaceCreation: vi.fn(() => Promise.resolve({ organizationsInDirectory: false })),
+    },
   },
 }));
 
@@ -91,6 +94,7 @@ vi.mock('@renderer/features/sidebar/sidebar-tree-data', () => ({
 vi.mock('@renderer/features/switch-servers/workspace-admin', () => ({
   administersWorkspaceById: () => admin.value,
   administersWorkspaceInScope: () => admin.value,
+  mayInviteToWorkspace: () => admin.value,
   operatesServer: () => false,
 }));
 
@@ -240,7 +244,7 @@ describe('room settings for someone who may write to the room', () => {
     expect(el.querySelector('[aria-label="Access"]')).not.toBeNull();
     // A short name in the control, and what it means spelled out under it.
     expect(el.textContent).toMatch(/Public|Private/);
-    expect(el.textContent).toMatch(/Only its owner and admins can change/);
+    expect(el.textContent).toMatch(/Only its owner can change it/);
     expect(el.textContent).toContain('C123');
     expect(el.textContent).not.toContain('Notify on join');
   });
@@ -456,6 +460,57 @@ describe('putting a room in a group', () => {
     });
   });
 
+  it('lets a workspace admin who may not change the room still file it and take it out', async () => {
+    permissions.value = {
+      canWrite: false,
+      canChangeMembers: false,
+      canInviteAgents: false,
+      canAddPeople: false,
+      canRemoveMembers: false,
+      canManage: false,
+    };
+    const el = await renderPanel();
+    const picker = el.querySelector<HTMLElement>('[aria-label="Group"]')!;
+    expect(picker).not.toBeNull();
+
+    await click(picker);
+    await click(
+      [...document.querySelectorAll<HTMLElement>('[role="option"]')].find(
+        (option) => option.textContent?.trim() === 'Design'
+      )!
+    );
+    expect(setRoomGroup).toHaveBeenLastCalledWith({
+      workspaceId: 'ws-1',
+      roomId: 'room-1',
+      groupId: 'g-1',
+    });
+  });
+
+  it('lets such an admin take a filed room out by picking no group', async () => {
+    permissions.value = {
+      canWrite: false,
+      canChangeMembers: false,
+      canInviteAgents: false,
+      canAddPeople: false,
+      canRemoveMembers: false,
+      canManage: false,
+    };
+    getRoomDetail.mockResolvedValue({ ...ROOM, groupId: 'g-1', groupName: 'Design' });
+    const el = await renderPanel();
+
+    await click(el.querySelector<HTMLElement>('[aria-label="Group"]')!);
+    await click(
+      [...document.querySelectorAll<HTMLElement>('[role="option"]')].find(
+        (option) => option.textContent?.trim() === 'No group'
+      )!
+    );
+    expect(setRoomGroup).toHaveBeenLastCalledWith({
+      workspaceId: 'ws-1',
+      roomId: 'room-1',
+      groupId: null,
+    });
+  });
+
   it('names a group the server does not, without offering to change it', async () => {
     admin.value = false;
     getRoomDetail.mockResolvedValue({ ...ROOM, groupId: 'g-9', groupName: null });
@@ -475,9 +530,7 @@ describe('room settings for someone who may only read the room', () => {
       canManage: false,
     };
     const el = await renderPanel();
-    expect(el.textContent).toContain(
-      'Only Ada, a room admin or a workspace admin can change this room’s settings.'
-    );
+    expect(el.textContent).toContain('Only Ada or a room admin can change this room’s settings.');
     expect(el.querySelector('[aria-label="Access"]')).toBeNull();
     expect(button(el, /^Add agent$/)).toBeUndefined();
     expect(button(el, /^Archive$/)).toBeUndefined();

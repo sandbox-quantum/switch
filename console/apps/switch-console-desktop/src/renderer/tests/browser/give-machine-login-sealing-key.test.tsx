@@ -29,6 +29,7 @@ vi.mock('@renderer/lib/ipc', () => ({
       machineLoginOutcome,
       machineSealingKey,
       trustMachineSealingKey,
+      localClaudeUsesVertex: async () => false,
     },
   },
   events: { on: () => () => {}, emit: () => {} },
@@ -48,6 +49,7 @@ const MACHINE: OwnedMachine = {
   state: 'online',
   providers: [],
   acceptsLogins: true,
+  browserSignIn: false,
   cloud: false,
   workspacesDir: null,
   os: null,
@@ -72,7 +74,7 @@ afterEach(async () => {
   root = null;
 });
 
-async function render(): Promise<HTMLElement> {
+async function render(machine: OwnedMachine = MACHINE): Promise<HTMLElement> {
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
@@ -82,9 +84,10 @@ async function render(): Promise<HTMLElement> {
       <QueryClientProvider client={client}>
         <GiveMachineLogin
           serverId="server-1"
-          machine={MACHINE}
+          machine={machine}
           provider="claude"
           onClose={() => {}}
+          ready={async () => {}}
         />
       </QueryClientProvider>
     )
@@ -120,8 +123,9 @@ describe('the key a machine’s login is sealed to', () => {
 
     expect(el.textContent).toContain(PINNED);
     expect(el.textContent).toContain('Console remembers it and refuses another');
+    expect(el.textContent).toContain('switch-agent-controller status');
     await typeToken(el, 'sk-ant-oat-placeholder');
-    await act(async () => button(el, 'Give login').click());
+    await act(async () => button(el, 'Sign in').click());
     await settle();
 
     expect(giveMachineLogin).toHaveBeenCalledWith(
@@ -141,7 +145,7 @@ describe('the key a machine’s login is sealed to', () => {
     expect(el.textContent).toContain(PINNED);
     expect(el.textContent).toContain(SWAPPED);
     await typeToken(el, 'sk-ant-oat-placeholder');
-    expect(button(el, 'Give login').disabled).toBe(true);
+    expect(button(el, 'Sign in').disabled).toBe(true);
 
     machineSealingKey.mockResolvedValue({
       state: 'verified',
@@ -157,7 +161,34 @@ describe('the key a machine’s login is sealed to', () => {
       fingerprint: SWAPPED,
     });
     expect(el.textContent).not.toContain('key changed');
-    expect(button(el, 'Give login').disabled).toBe(false);
+    expect(button(el, 'Sign in').disabled).toBe(false);
+  });
+
+  it('does not send a cloud machine’s owner to a terminal they cannot open', async () => {
+    const cloudMachine: OwnedMachine = {
+      ...MACHINE,
+      name: 'Switch Cloud',
+      kind: 'ec2',
+      cloud: true,
+    };
+    machineSealingKey.mockResolvedValue({ state: 'first-use', fingerprint: PINNED });
+    const firstUse = await render(cloudMachine);
+
+    expect(firstUse.textContent).toContain(PINNED);
+    expect(firstUse.textContent).toContain('Only that machine can open the login');
+    expect(firstUse.textContent).not.toContain('switch-agent-controller status');
+
+    await act(async () => root!.unmount());
+    root = null;
+    machineSealingKey.mockResolvedValue({
+      state: 'changed',
+      fingerprint: SWAPPED,
+      previousFingerprint: PINNED,
+    });
+    const changed = await render(cloudMachine);
+
+    expect(changed.textContent).toContain('gets a new key when Switch Cloud replaces it');
+    expect(changed.textContent).not.toContain('switch-agent-controller status');
   });
 
   it('gives no way to send a login to a key Console refuses', async () => {
@@ -169,7 +200,7 @@ describe('the key a machine’s login is sealed to', () => {
     await typeToken(el, 'sk-ant-oat-placeholder');
 
     expect(el.textContent).toContain('whose controller keeps no key');
-    expect(button(el, 'Give login').disabled).toBe(true);
+    expect(button(el, 'Sign in').disabled).toBe(true);
     expect(giveMachineLogin).not.toHaveBeenCalled();
   });
 });

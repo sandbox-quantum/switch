@@ -16,7 +16,6 @@ or an account that has had its allowance of prompts for the hour.
 """
 
 import logging
-from collections.abc import Callable
 from dataclasses import dataclass
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -31,7 +30,12 @@ from switch_core.bridges.collaboration.models import (
 from switch_core.bridges.collaboration.session.renderers import (
     parse_answer_position,
 )
-from switch_core.chat_account_links import UnlinkInstructions, record_confirmed_link
+from switch_core.chat_account_links import (
+    UnlinkInstructions,
+    record_confirmed_link,
+    way_back_to_switch,
+    with_way_back,
+)
 from switch_core.db.audit import AuditAction, record_audit_event
 from switch_core.db.models import (
     ExternalUser,
@@ -93,45 +97,32 @@ NOT_AN_OPTION = "That button isn't one this message offered, so nothing changed.
 
 def compose_prompt(
     *,
-    requester_name: str,
-    requester_email: str,
     platform: str,
     choices: list[int],
     token: str,
-    escape: Callable[[str], str],
+    way_back: str | None,
 ) -> DirectPrompt:
     """The message an account is sent to confirm a link.
 
-    Names who started it, by name and address, because that is what tells a
-    person who did not start it that they should tap `Not me`. An address a
-    local server made up (`admin@switch.local`) is left out: it is nobody's,
-    and tells the person nothing. Both are the requester's own to set, so
-    they go through the platform's `escape` for untrusted text: the bot's own
-    message must not carry a link or a mention someone wrote into their name.
+    Says nothing about who started it. The account may not be theirs (a
+    person picks the wrong one from a list of look-alikes), and a stranger
+    must not be handed their name and email. Naming them would not make the
+    request safer either: a display name is the requester's own to set, so it
+    can claim to be anyone, and what stops a person being talked into
+    confirming someone else's request is the number, which only the Switch
+    app that started it shows. `way_back` ends it, pointing back to where the
+    link was started.
     """
-    who = f"**{escape(requester_name)}**"
-    if shown_email(requester_email) is not None:
-        who += f" ({escape(requester_email)})"
     text = (
-        f"{who} is linking this {platform} "
-        "account to their Switch account.\n\n"
-        "Tap the number Switch is showing you to finish. If you didn't "
-        f"start this, tap **{NOT_ME_LABEL}** and nothing is linked."
+        f"Someone is linking this {platform} account to a Switch account.\n\n"
+        "If that's you, tap the number Switch is showing you to finish. If "
+        f"you didn't start this, tap **{NOT_ME_LABEL}** and nothing is linked."
     )
     return DirectPrompt(
-        text=text,
+        text=with_way_back(text, way_back),
         token=token,
         labels=(*(str(choice) for choice in choices), NOT_ME_LABEL),
     )
-
-
-def shown_email(email: str) -> str | None:
-    """`email`, or None for one not worth showing a person: empty, or on a
-    `.local` domain, which a local server makes up for its first user."""
-    domain = email.rpartition("@")[2].strip().casefold().rstrip(".")
-    if not email.strip() or domain == "local" or domain.endswith(".local"):
-        return None
-    return email
 
 
 @dataclass(frozen=True)
@@ -165,8 +156,6 @@ async def prepare_prompt(
     external_user_store: ExternalUserStore,
     request: ExternalUserLinkRequest,
     account: ExternalUser,
-    requester_name: str,
-    requester_email: str,
     platform: str,
     adapter: PlatformAdapter | None,
 ) -> PendingPrompt:
@@ -192,12 +181,10 @@ async def prepare_prompt(
     return PendingPrompt(
         number=number,
         message=compose_prompt(
-            requester_name=requester_name,
-            requester_email=requester_email,
             platform=platform,
             choices=choices,
             token=token,
-            escape=adapter.escape_label_for_body,
+            way_back=way_back_to_switch(adapter.dashboard_base_url, None),
         ),
         withheld=None,
     )
@@ -307,6 +294,10 @@ async def answer_prompt(
                     account=account,
                     live=live,
                     unlink_instructions=adapter.unlink_account_instructions,
+                    way_back=way_back_to_switch(adapter.dashboard_base_url, None),
+                    way_back_linked=way_back_to_switch(
+                        adapter.dashboard_base_url, account.bridge_id
+                    ),
                     account_name=adapter.known_user_label(
                         account.external_user_id, account.external_username
                     ).display_name,
@@ -332,6 +323,8 @@ async def _decide(
     account: ExternalUser,
     live: bool,
     unlink_instructions: UnlinkInstructions,
+    way_back: str | None,
+    way_back_linked: str | None,
     account_name: str,
     pressed: int | None,
     external_user_store: ExternalUserStore,
@@ -339,12 +332,17 @@ async def _decide(
     telemetry: TelemetryService | None,
 ) -> str:
     """Settle a locked request on a tap, commit, and say what happened.
-    `pressed` is the number tapped, or None for `Not me`."""
+    `pressed` is the number tapped, or None for `Not me`.
+
+    What a person who started the link is told ends with `way_back`, to the
+    Switch app they were in, or `way_back_linked` once it is linked; what
+    someone who did not start it is told (`Not me`, or a requester who has
+    left) does not."""
     if not live:
-        return EXPIRED
+        return with_way_back(EXPIRED, way_back)
     user_id = request.user_id
     if pressed is None or pressed != request.prompt_number:
-        return await _cancel(
+        cancelled = await _cancel(
             session,
             request=request,
             account=account,
@@ -352,6 +350,7 @@ async def _decide(
             external_user_store=external_user_store,
             user_store=user_store,
         )
+        return cancelled if pressed is None else with_way_back(cancelled, way_back)
     # Standing is checked as a code's redeem checks it: a request outlives a
     # member's removal, and the claim it turns into decides who the account is
     # recognised as.
@@ -363,7 +362,7 @@ async def _decide(
         await session.commit()
         return NO_LONGER_MEMBER
     await external_user_store.confirm_link_request(session, request)
-    return await record_confirmed_link(
+    linked = await record_confirmed_link(
         session,
         user_store=user_store,
         account=account,
@@ -373,6 +372,7 @@ async def _decide(
         unlink_instructions=unlink_instructions,
         telemetry=telemetry,
     )
+    return with_way_back(linked, way_back_linked)
 
 
 async def _cancel(

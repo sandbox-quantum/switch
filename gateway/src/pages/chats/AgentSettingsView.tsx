@@ -30,6 +30,7 @@ import {
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
 import { useBlocker, useNavigate } from "react-router";
+import AgentIconPicker from "../../components/AgentIconPicker";
 import { useAuth } from "../../data/AuthContext";
 import {
   type AgentDetail,
@@ -38,6 +39,7 @@ import {
   updateAgentCanManageAgents,
   updateAgentDescription,
   updateAgentDisplayName,
+  updateAgentIcon,
   updateAgentMidTurnDelivery,
 } from "../../data/api";
 import {
@@ -58,6 +60,7 @@ type FormValue = string | boolean;
 /** What the page edits, as it is saved. */
 type Draft = {
   displayName: string;
+  iconUrl: string | null;
   description: string;
   instructions: string;
   autoMode: boolean;
@@ -86,6 +89,7 @@ function draftOf(agent: AgentDetail, managed: ManagedAgentView | null, fields: N
   const definition = managed?.definition;
   return {
     displayName: agent.display_name ?? "",
+    iconUrl: agent.icon_url ?? null,
     description: agent.description,
     instructions: definition?.instructions ?? "",
     autoMode: definition?.auto_mode ?? false,
@@ -192,8 +196,9 @@ function PageMessage({ children }: { children: React.ReactNode }) {
  * instructions, permissions, where it runs and its advanced configuration,
  * all saved together from the bar that appears with the first change. The
  * rows Switch holds (who can talk to it, steering, managing agents) save as
- * they change. Someone who may not change the agent sees it read-only, and a
- * workspace admin is told that how someone else's agent runs is its owner's.
+ * they change. Someone who may not change the agent sees it read-only, and
+ * the platform operator is told that how someone else's agent runs is its
+ * owner's.
  */
 export function AgentSettingsView({
   agentId,
@@ -205,7 +210,8 @@ export function AgentSettingsView({
   agentId: string;
   /** The definition Switch runs it with, when the person owns it and Switch runs it; null otherwise. */
   managedAgent: ManagedAgentView | null;
-  /** Someone else's agent Switch runs, as a workspace admin sees it; null otherwise. */
+  /** Someone else's agent Switch runs, as the platform operator or a workspace
+   * admin sees it among the workspace's managed agents; null otherwise. */
   runForOwner: WorkspaceManagedAgent | null;
   onManagedChanged: () => Promise<unknown>;
   /** Opens the move dialog; null where the agent cannot be moved from here. */
@@ -257,7 +263,7 @@ function AgentSettings({
   onMove: (() => void) | null;
 }) {
   const navigate = useNavigate();
-  const { capabilities } = useAuth();
+  const { capabilities, user } = useAuth();
   const canEdit = agent.can_manage;
   const providerId = managed?.definition.provider ?? runForOwner?.provider ?? null;
   const providers = useQuery({ queryKey: ["ai-providers", "list"], queryFn: fetchProviders, enabled: providerId !== null });
@@ -272,7 +278,8 @@ function AgentSettings({
   const changes = managed ? definitionChanges(managed.definition, providerFields, saved, draft) : {};
   const displayNameChanged = draft.displayName.trim() !== saved.displayName;
   const descriptionChanged = draft.description.trim() !== saved.description;
-  const dirty = Object.keys(changes).length > 0 || displayNameChanged || descriptionChanged;
+  const iconChanged = draft.iconUrl !== saved.iconUrl;
+  const dirty = Object.keys(changes).length > 0 || displayNameChanged || descriptionChanged || iconChanged;
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
@@ -306,6 +313,10 @@ function AgentSettings({
       if (descriptionChanged) {
         await updateAgentDescription(agent.id, draft.description.trim());
         done.push("its description");
+      }
+      if (iconChanged) {
+        await updateAgentIcon(agent.id, draft.iconUrl);
+        done.push("its icon");
       }
       await reload();
       setEdits(NO_EDITS);
@@ -388,7 +399,18 @@ function AgentSettings({
         }
         error={error}
         identity={{
-          avatar: <AgentAvatar name={agent.name} iconUrl={agent.icon_url ?? null} serverId={serverId} size={88} />,
+          avatar: canEdit ? (
+            <AgentIconPicker
+              name={agent.name}
+              iconUrl={draft.iconUrl}
+              onChange={(iconUrl) => setValue("iconUrl", iconUrl)}
+              size={88}
+              disabled={saving}
+              forNewAgent={false}
+            />
+          ) : (
+            <AgentAvatar name={agent.name} iconUrl={agent.icon_url ?? null} serverId={serverId} size={88} />
+          ),
           name: agent.name,
           displayName: draft.displayName,
           description: draft.description,
@@ -402,7 +424,7 @@ function AgentSettings({
           titleActions: null,
           actions: !canEdit ? (
             <p className="text-sm text-foreground-muted">
-              You can see this agent, but only its owner and this workspace's admins can change it.
+              You can see this agent, but only its owner can change it.
             </p>
           ) : (
             runForOwner && (
@@ -432,6 +454,7 @@ function AgentSettings({
               <CanManageAgentsSetting
                 agentName={null}
                 machineWord="device"
+                ownedByViewer={agent.owner_id !== null && agent.owner_id === user?.id}
                 checked={agent.can_manage_agents}
                 disabled={!agent.can_change_manage_agents || canManageAgents.pending}
                 onChange={(checked) =>

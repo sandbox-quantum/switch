@@ -9,6 +9,7 @@ import {
   proxiedTokenPost,
   proxiedUpstreamSend,
   proxyFor,
+  tunnelAnswer,
 } from './proxy-transport';
 
 const servers: { close: () => void }[] = [];
@@ -267,6 +268,54 @@ describe("the gateway's own proxy", () => {
     expect(() => proxyFor(url, {}, 'socks5://u:x@g:1080')).toThrow(
       `${GATEWAY_PROXY_ENV} must be an http:// or https:// URL`
     );
+  });
+});
+
+describe('asking the proxy for a tunnel', () => {
+  it("answers 200 when it opens one, the proxy's status when it refuses, and null going direct", async () => {
+    const target = await provider();
+    const open = await connectProxy(target.port);
+    const refusing = await connectProxy(target.port, true);
+    const url = new URL('https://auth.provider.test/');
+    expect(
+      await tunnelAnswer(url, 2_000, {
+        env: () => ({}),
+        gatewayProxy: () => `http://box-user:pw-test-only@127.0.0.1:${open.port}`,
+      })
+    ).toBe(200);
+    expect(open.tunnels).toEqual([
+      {
+        target: 'auth.provider.test:443',
+        auth: `Basic ${Buffer.from('box-user:pw-test-only').toString('base64')}`,
+      },
+    ]);
+    expect(
+      await tunnelAnswer(url, 2_000, {
+        env: () => ({ HTTPS_PROXY: `http://127.0.0.1:${refusing.port}` }),
+        gatewayProxy: () => null,
+      })
+    ).toBe(403);
+    expect(
+      await tunnelAnswer(url, 2_000, {
+        env: () => ({ HTTPS_PROXY: `http://127.0.0.1:${open.port}`, NO_PROXY: 'provider.test' }),
+        gatewayProxy: () => null,
+      })
+    ).toBeNull();
+  });
+
+  it('throws without naming the credentials when the proxy cannot be reached', async () => {
+    // A port that was just free: nothing listens on it now.
+    const server = createNetServer().listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const { port } = server.address() as AddressInfo;
+    server.close();
+    await once(server, 'close');
+    const failure = await tunnelAnswer(new URL('https://auth.provider.test/'), 2_000, {
+      env: () => ({}),
+      gatewayProxy: () => `http://box-user:pw-test-only@127.0.0.1:${port}`,
+    }).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(ProxyError);
+    expect(String(failure)).not.toContain('pw-test-only');
   });
 });
 

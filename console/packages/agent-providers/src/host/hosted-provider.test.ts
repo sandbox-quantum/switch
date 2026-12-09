@@ -105,6 +105,26 @@ it('keeps the different providers in their native authentication locations', asy
   }
 });
 
+it("writes an OpenCode Go key as OpenCode's own login, in no variable", async () => {
+  const env: Record<string, string> = { OPENAI_API_KEY: 'inherited' };
+  await materializeHostedProvider(
+    root,
+    env,
+    { ...credential('oc_sk_fixture-key'), provider: 'opencode', kind: 'api-key' },
+    'fixture-cli'
+  );
+  expect(env.XDG_DATA_HOME).toBe(join(root, 'provider-data'));
+  expect(env.OPENAI_API_KEY).toBeUndefined();
+  expect(JSON.stringify(env)).not.toContain('oc_sk_fixture-key');
+  const path = join(env.XDG_DATA_HOME!, 'opencode', 'auth.json');
+  expect(JSON.parse(await readFile(path, 'utf8'))).toEqual({
+    'opencode-go': { type: 'api', key: 'oc_sk_fixture-key' },
+  });
+  if (process.platform !== 'win32') expect((await stat(path)).mode & 0o777).toBe(0o600);
+  // Withdrawn with the rest of the login files.
+  expect(await clearHostedProvider(root, null)).toContain(path);
+});
+
 it('refuses an Antigravity ACP token for agy, which would never read it', async () => {
   const env: Record<string, string> = {};
   for (const binaryPath of ['agy', 'C:\\Users\\u\\AppData\\Local\\agy\\bin\\agy.exe'])
@@ -131,6 +151,7 @@ it('keeps the prepared Codex home and refreshes its auth before provider startup
     sourceHome,
     config: 'model = "fixture-model"',
     defaultSandbox: null,
+    sandboxNetwork: false,
   });
   expect(keyringLogin).toBe(false);
   env.CODEX_HOME = home;
@@ -257,6 +278,19 @@ it('removes every login file it wrote, and leaves the rest of the provider’s s
   );
   expect(await readdir(join(root, 'provider-home'))).toEqual(['config.toml']);
   expect(await clearHostedProvider(root, null)).toEqual([]);
+});
+
+it('removes the directory Antigravity’s login is written in, only once it is empty', async () => {
+  const login = join(root, 'provider-home', 'antigravity-acp');
+  await mkdir(login, { recursive: true });
+  await writeFile(join(login, 'acp_token.json'), 'login');
+  await writeFile(join(login, 'other'), 'not a login');
+  await clearHostedProvider(root, null);
+  expect(await readdir(login)).toEqual(['other']);
+  await writeFile(join(login, 'acp_token.json'), 'login');
+  await rm(join(login, 'other'));
+  expect(await clearHostedProvider(root, null)).toContain(login);
+  expect(await readdir(join(root, 'provider-home'))).toEqual([]);
 });
 
 it('removes OpenCode’s database only when a console login was imported into it', async () => {

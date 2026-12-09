@@ -121,7 +121,6 @@ def _app(
     client = DynamicDecisionClient(
         session_factory=session_factory,
         availability=DecisionAvailability(
-            enabled=True,
             server=ServerDefault(
                 endpoint_url=server_url,
                 api_key="server-key" if server_url else None,
@@ -777,9 +776,15 @@ class TestTheOutboundPolicy:
                 "/decision-settings",
                 json={"backend": "endpoint", "endpoint": "http://169.254.169.254/"},
             )
+            tested = await client.post(
+                "/decision-settings/test",
+                json={"backend": "endpoint", "endpoint": "http://169.254.169.254/"},
+            )
 
         assert refused.status_code == 422
         assert "OUTBOUND_ALLOWED_PRIVATE_HOSTS" in refused.json()["detail"]
+        assert tested.status_code == 422
+        assert "OUTBOUND_ALLOWED_PRIVATE_HOSTS" in tested.json()["detail"]
         assert await _row(session_factory, TENANT_ZERO_ID) is None
 
     async def test_a_private_address_needs_the_operators_listing(
@@ -809,10 +814,8 @@ class TestTheOutboundPolicy:
                 json={"backend": "endpoint", "endpoint": "http://10.0.0.5:8230"},
             )
 
-        body = tried.json()
-        assert body["ok"] is False
-        assert body["error"]["code"] == "refused"
-        assert "OUTBOUND_ALLOWED_PRIVATE_HOSTS" in body["error"]["message"]
+        assert tried.status_code == 422
+        assert "OUTBOUND_ALLOWED_PRIVATE_HOSTS" in tried.json()["detail"]
         assert service.calls == []
 
     async def test_the_server_default_at_a_private_address_is_not_checked(

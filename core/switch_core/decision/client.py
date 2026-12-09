@@ -613,11 +613,11 @@ class DynamicDecisionClient:
 
     def health_check(self) -> HealthCheck | None:
         """The readiness report's `decision` check, on this client's own
-        connection to the server's decision service: None when the server
-        routes by decision with no default service, or does not route by
-        decision at all, so no check is reported rather than a failing one."""
+        connection to the server's decision service: None when the server has
+        no default service, so no check is reported rather than a failing
+        one."""
         endpoint = self.server.endpoint_url
-        if not self.availability.enabled or endpoint is None:
+        if endpoint is None:
             return None
         return decision_check(endpoint, self.server.api_key, self._client)
 
@@ -645,10 +645,8 @@ class DynamicDecisionClient:
         return resolved
 
     async def available(self, session: AsyncSession, tenant_id: str) -> bool:
-        """Whether the workspace's rooms route by decision: the server's flag,
-        and a backend for the workspace."""
-        if not self.availability.enabled:
-            return False
+        """Whether the workspace's rooms route by decision: whether it has a
+        backend."""
         return (await self.settings(session, tenant_id)).has_backend
 
     def forget(self, tenant_id: str) -> None:
@@ -692,7 +690,7 @@ class DynamicDecisionClient:
         and every answer, are counted in `switch.decision.*`."""
         async with tenant_session(self._session_factory, tenant_id) as session:
             settings = await self.settings(session, tenant_id)
-        if not self.availability.enabled or not settings.has_backend:
+        if not settings.has_backend:
             return Unavailable(reason=settings.reason)
         label: BackendLabel = (
             "server_default" if settings.source == "server_default" else "endpoint"

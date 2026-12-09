@@ -14,8 +14,10 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
@@ -26,6 +28,11 @@ from sqlalchemy import delete, func, select, update
 
 from switch_core.addressing import owner_only_policy
 from switch_core.agent_runs import TRACE_OPENING
+from switch_core.clients.admin_messages import (
+    ADMIN_MARKER,
+    AGENT_CHANGE_KEY,
+    AGENT_CHANGE_SETTLED_KEY,
+)
 from switch_core.clients.consumer import Consumer
 from switch_core.db.models import (
     Agent,
@@ -47,6 +54,7 @@ from switch_core.db.stores.agent_store import AgentStore
 from switch_core.db.stores.message_store import MessageStore
 from switch_core.db.stores.room_store import RoomStore
 from switch_core.db.stores.user_store import UserStore
+from switch_core.delivery.media_limits import MediaLimits
 from switch_core.events import CommandEvent
 from switch_core.gateway import chats as chats_module
 from switch_core.gateway.auth import session_is_current
@@ -56,12 +64,18 @@ from switch_core.gateway.chats import (
 )
 from switch_core.logging_context import structured_fields
 from switch_core.observability.metrics import MetricsRegistry, install, uninstall
+from switch_core.quotas import UNLIMITED
 from switch_core.security_events import LOGGER_NAME as SECURITY_LOGGER_NAME
 from switch_core.session_activity.listener import Change
 from switch_core.transport import RoomRef
 from switch_core.transport.observer import ParticipantMessage
 from switch_core.transport.stored import to_inbound
-from tests.switch_core.gateway.conftest import _Harness, _Process
+from tests.switch_core.gateway.conftest import (
+    STAGED_UPLOAD_MAX_BYTES,
+    STAGED_UPLOAD_MAX_FILES,
+    _Harness,
+    _Process,
+)
 from tests.telemetry_records import recording_telemetry
 
 
@@ -112,17 +126,20 @@ async def test_a_member_who_does_not_manage_cannot_join_or_invite(
     agent = await chats.agent("helper", owner=chats.alice)
     room_id = await chats.new_chat(chats.alice, agent, "c1")
 
+    # A private chat they are not in is not there for them, whatever they
+    # ask of it: it answers as an unknown id does.
     self_join = await chats.invite(chats.bob, room_id, chats.bob)
-    assert self_join.status_code == 403
-    assert _code(self_join) == "NOT_A_MANAGER"
+    assert self_join.status_code == 404
+    assert _code(self_join) == "ROOM_NOT_FOUND"
 
     read = await chats.client.get(
         f"/chats/{room_id}/messages", headers=chats.as_user(chats.bob)
     )
-    assert read.status_code == 403
+    assert read.status_code == 404
+    assert _code(read) == "ROOM_NOT_FOUND"
 
 
-async def test_a_manager_invites_tenant_members_and_may_join_themselves(
+async def test_a_manager_invites_tenant_members(
     chats: _Harness,
 ) -> None:
     agent = await chats.agent("helper", owner=chats.alice)
@@ -143,15 +160,16 @@ async def test_a_manager_invites_tenant_members_and_may_join_themselves(
     assert outsider.status_code == 422
     assert _code(outsider) == "NOT_A_TENANT_MEMBER"
 
-    # A tenant admin manages every room, so may add themselves to this one.
+    # A chat is its people's: administering the workspace manages nobody
+    # else's, so an admin may not add themselves to it, or read it, and is
+    # not told it is there.
     joined = await chats.invite(chats.admin, room_id, chats.admin)
-    assert joined.status_code == 200
-    members = await chats.client.get(
-        f"/chats/{room_id}/members", headers=chats.as_user(chats.admin)
+    assert joined.status_code == 404
+    assert _code(joined) == "ROOM_NOT_FOUND"
+    unread = await chats.client.get(
+        f"/chats/{room_id}/messages", headers=chats.as_user(chats.admin)
     )
-    assert [m for m in members.json()["members"] if m["isOwner"]] == [
-        {"userId": chats.alice.id, "name": "alice", "isOwner": True}
-    ]
+    assert unread.status_code == 404
 
 
 async def test_losing_the_tenant_role_revokes_access(chats: _Harness) -> None:
@@ -168,9 +186,9 @@ async def test_losing_the_tenant_role_revokes_access(chats: _Harness) -> None:
     read = await chats.client.get(
         f"/chats/{room_id}/messages", headers=chats.as_user(chats.bob)
     )
-    assert read.status_code == 403
+    assert read.status_code == 404
     listed = await chats.client.get("/chats", headers=chats.as_user(chats.bob))
-    assert listed.json() == {"chats": []}
+    assert listed.json() == {"chats": [], "nextCursor": None}
 
 
 async def test_removing_a_member_and_leaving(chats: _Harness) -> None:
@@ -191,7 +209,7 @@ async def test_removing_a_member_and_leaving(chats: _Harness) -> None:
     read = await chats.client.get(
         f"/chats/{room_id}/messages", headers=chats.as_user(chats.bob)
     )
-    assert read.status_code == 403
+    assert read.status_code == 404
 
     left = await chats.client.delete(
         f"/chats/{room_id}/members/{chats.admin.id}", headers=chats.as_user(chats.admin)
@@ -708,7 +726,23 @@ async def test_uploads_are_idempotent_and_media_is_scoped_to_the_room(
     stranger = await chats.client.get(
         f"/chats/{room_id}/media", params={"uri": uri}, headers=chats.as_user(chats.bob)
     )
-    assert stranger.status_code == 403
+    assert stranger.status_code == 404
+
+
+async def test_an_upload_at_the_size_limit_is_staged_and_one_byte_more_is_not(
+    chats: _Harness,
+) -> None:
+    agent = await chats.agent("helper", owner=chats.alice)
+    room_id = await chats.new_chat(chats.alice, agent, "c1")
+
+    at_limit = await chats.upload(chats.alice, room_id, "u1", b"x" * 1024, "a.bin")
+    over = await chats.upload(chats.alice, room_id, "u2", b"x" * 1025, "b.bin")
+
+    assert at_limit.status_code == 200
+    assert at_limit.json()["size"] == 1024
+    assert over.status_code == 422
+    assert _code(over) == "ATTACHMENT_REFUSED"
+    assert "'b.bin' is over the 1024-byte limit" in over.text
 
 
 async def test_an_upload_and_a_download_are_security_events_of_the_person(
@@ -744,6 +778,54 @@ async def test_an_upload_and_a_download_are_security_events_of_the_person(
         assert event["switch"]["room_id"] == room_id
         assert event["switch"]["agent_id"] is None
         assert event["security_details"] == {"media_uri": uri, "size": 5}
+
+
+async def test_a_send_of_more_files_than_a_post_takes_is_refused(
+    chats: _Harness,
+) -> None:
+    chats.service._router.media_limits = MediaLimits(
+        files_per_post=1,
+        bytes_per_post=10_000,
+        sender_bytes_burst=10_000,
+        sender_bytes_per_second=1.0,
+        workspace_quota_bytes=10_000,
+        clock=time.monotonic,
+    )
+    agent = await chats.agent("helper", owner=chats.alice)
+    room_id = await chats.new_chat(chats.alice, agent, "c1")
+    for upload_id in ("u1", "u2"):
+        staged = await chats.upload(chats.alice, room_id, upload_id, b"x", "a.png")
+        assert staged.status_code == 200
+
+    refused = await chats.send(chats.alice, room_id, "s1", "", uploadIds=["u1", "u2"])
+
+    assert refused.status_code == 422
+    assert _code(refused) == "ATTACHMENT_REFUSED"
+    assert "at most 1 in one post" in refused.text
+
+
+async def test_staging_a_file_past_the_workspace_quota_is_refused(
+    chats: _Harness,
+) -> None:
+    chats.service._router.media_limits = MediaLimits(
+        files_per_post=10,
+        bytes_per_post=10_000,
+        sender_bytes_burst=10_000,
+        sender_bytes_per_second=1.0,
+        workspace_quota_bytes=1_000,
+        clock=time.monotonic,
+    )
+    agent = await chats.agent("helper", owner=chats.alice)
+    room_id = await chats.new_chat(chats.alice, agent, "c1")
+    assert (
+        await chats.upload(chats.alice, room_id, "u1", b"x" * 900, "a.png")
+    ).status_code == 200
+
+    refused = await chats.upload(chats.alice, room_id, "u2", b"x" * 200, "b.png")
+
+    assert refused.status_code == 422
+    assert _code(refused) == "MEDIA_QUOTA_FULL"
+    assert "WORKSPACE_MEDIA_QUOTA_BYTES" in refused.text
 
 
 @pytest.mark.parametrize(
@@ -821,7 +903,7 @@ async def test_a_member_removed_after_a_failed_send_cannot_retry_it(
     )
     assert removed.status_code == 204
     retried = await chats.send(chats.bob, room_id, "s1", "hi")
-    assert retried.status_code == 403
+    assert retried.status_code == 404
     assert await chats.message_rows(room_id) == []
 
 
@@ -918,7 +1000,7 @@ async def test_archived_chats_are_listed_only_to_their_members(
     )
     assert page.status_code == 200
     assert [m["body"] for m in page.json()["messages"]][-1] == "kept"
-    assert await _reads(chats, chats.alice, private) == 403
+    assert await _reads(chats, chats.alice, private) == 404
 
 
 async def test_only_a_manager_unarchives_a_chat(chats: _Harness) -> None:
@@ -972,6 +1054,32 @@ async def test_a_member_who_cannot_unarchive_cannot_send_to_an_archived_chat(
     assert _code(refused) == "NOT_A_MANAGER"
     assert await chats.message_rows(room_id) == []
     assert room_id in await _archived(chats, chats.bob)
+
+
+async def test_a_chat_is_not_brought_back_past_the_workspace_room_quota(
+    chats: _Harness,
+) -> None:
+    agent = await chats.agent("helper", owner=chats.alice)
+    room_id = await chats.new_chat(chats.alice, agent, "c1")
+    await _archive(chats, chats.alice, room_id)
+    await chats.new_chat(chats.alice, agent, "c2")
+    chats.room_service.use_quotas(replace(UNLIMITED, rooms_per_workspace=1))
+
+    refused = await chats.client.post(
+        f"/chats/{room_id}/unarchive", headers=chats.as_user(chats.alice)
+    )
+    assert refused.status_code == 422
+    assert _code(refused) == "CHAT_NOT_UNARCHIVED"
+    assert "QUOTA_ROOMS_PER_WORKSPACE=1" in refused.json()["detail"]["message"]
+
+    # Writing in it is how a manager brings it back, and is refused the same
+    # way, before the message is stored.
+    sent = await chats.send(chats.alice, room_id, "s1", "back again")
+    assert sent.status_code == 422
+    assert _code(sent) == "CHAT_NOT_UNARCHIVED"
+    assert "QUOTA_ROOMS_PER_WORKSPACE=1" in sent.json()["detail"]["message"]
+    assert await chats.message_rows(room_id) == []
+    assert room_id in await _archived(chats, chats.alice)
 
 
 # ── Live updates ─────────────────────────────────────────────────────────────
@@ -1788,6 +1896,12 @@ async def test_an_agent_owner_cannot_leave_or_be_removed(chats: _Harness) -> Non
     room_id = await chats.new_chat(chats.alice, agent, "c1")
     assert (await _listed(chats, chats.alice))[room_id]["ownsAgent"] is True
 
+    # Someone who may manage the chat besides its owner: the operator.
+    async with chats.factory() as session:
+        await session.execute(
+            update(User).where(User.id == chats.admin.id).values(role="admin")
+        )
+        await session.commit()
     removed = await chats.client.delete(
         f"/chats/{room_id}/members/{chats.alice.id}",
         headers=chats.as_user(chats.admin),
@@ -2026,7 +2140,7 @@ async def test_room_activity_is_the_rooms_steps_and_requests_in_every_state(
     refused = await chats.client.get(
         f"/chats/{mine}/activity", headers=chats.as_user(chats.bob)
     )
-    assert refused.status_code == 403
+    assert refused.status_code == 404
 
 
 async def test_room_activity_keeps_open_requests_past_retention(
@@ -2463,6 +2577,78 @@ async def test_a_kickoff_reads_back_as_the_agent_that_ran_the_template(
     }
 
 
+async def test_an_agent_change_notice_and_its_answer_read_back_for_the_buttons(
+    chats: _Harness,
+) -> None:
+    """Switch Console draws Approve and Drop under the notice asking an owner
+    to confirm a change, and puts how it ended in their place once Switch's
+    answer names it. Only Switch's own messages carry either."""
+    agent = await chats.agent("helper", owner=chats.alice)
+    room_id = await chats.new_chat(chats.alice, agent, "c1")
+    sent_ids = []
+    for txn, text in (("s1", "notice"), ("s2", "answer"), ("s3", "look-alike")):
+        sent = await chats.send(chats.alice, room_id, txn, text)
+        assert sent.status_code == 200, sent.text
+        sent_ids.append(sent.json()["messages"][0]["messageId"])
+    change = {
+        "agent": "builder",
+        "nonce": "n-1",
+        "owner_id": chats.alice.id,
+        "owner": "alice",
+        "text": "🛠️ helper wants to change builder\n\nOnly alice can approve",
+        "expires_at": 1_800_000_600,
+    }
+    settled = {
+        "agent": "builder",
+        "nonce": "n-1",
+        "notice_event_id": sent_ids[0],
+        "state": "waiting",
+        "text": "🛠️ helper wants to change builder\n\nOnly alice can approve",
+        "expires_at": 1_800_001_200,
+    }
+    async with chats.factory() as session:
+        rows = {
+            row.transport_event_id: row
+            for row in (
+                await session.execute(
+                    select(Message).where(Message.transport_event_id.in_(sent_ids))
+                )
+            ).scalars()
+        }
+        notice, answer, look_alike = (rows[i] for i in sent_ids)
+        admin = {ADMIN_MARKER: {"type": "agent_lifecycle"}}
+        notice.sender_client_id = None
+        notice.content = {**admin, AGENT_CHANGE_KEY: change}
+        answer.sender_client_id = None
+        answer.content = {**admin, AGENT_CHANGE_SETTLED_KEY: settled}
+        # The person's own message, whatever it carries, draws no buttons.
+        look_alike.content = {**admin, AGENT_CHANGE_KEY: change}
+        await session.commit()
+
+    page = await chats.client.get(
+        f"/chats/{room_id}/messages", headers=chats.as_user(chats.alice)
+    )
+    by_id = {m["messageId"]: m for m in page.json()["messages"]}
+    shown_notice, shown_answer, shown_look_alike = (by_id[i] for i in sent_ids)
+    assert shown_notice["agentChange"] == {
+        "agentName": "builder",
+        "nonce": "n-1",
+        "text": change["text"],
+        "ownerName": "alice",
+        "expiresAt": 1_800_000_600,
+    }
+    assert shown_notice["agentChangeSettled"] is None
+    assert shown_answer["agentChange"] is None
+    assert shown_answer["agentChangeSettled"] == {
+        "noticeId": sent_ids[0],
+        "state": "waiting",
+        "text": settled["text"],
+        "expiresAt": 1_800_001_200,
+    }
+    assert shown_look_alike["sender"]["kind"] == "human"
+    assert shown_look_alike["agentChange"] is None
+
+
 async def test_a_typed_room_command_is_run_as_one(chats: _Harness) -> None:
     """`!set-alias` typed in Console is the command event a platform bridge
     writes for it, so the room's command handling runs it; the agents do not
@@ -2543,3 +2729,73 @@ async def test_a_person_added_after_the_room_exists_finds_it_in_their_list(
 
     after = await chats.client.get("/chats", headers=chats.as_user(chats.bob))
     assert room_id in {c["roomId"] for c in after.json()["chats"]}
+
+
+# ── Staged uploads ───────────────────────────────────────────────────────────
+
+
+async def test_a_person_may_have_only_so_many_files_staged_and_unsent(
+    chats: _Harness,
+) -> None:
+    agent = await chats.agent("helper", owner=chats.alice)
+    room_id = await chats.new_chat(chats.alice, agent, "c1")
+    for n in range(STAGED_UPLOAD_MAX_FILES):
+        staged = await chats.upload(chats.alice, room_id, f"u{n}", b"x", f"{n}.png")
+        assert staged.status_code == 200, staged.text
+
+    over = await chats.upload(chats.alice, room_id, "over", b"x", "over.png")
+    assert over.status_code == 422
+    assert _code(over) == "ATTACHMENT_REFUSED"
+    assert "not sent" in over.json()["detail"]["message"]
+    assert "1 day after it was uploaded" in over.json()["detail"]["message"]
+    # A retry of one already staged is answered as before.
+    again = await chats.upload(chats.alice, room_id, "u0", b"x", "0.png")
+    assert again.status_code == 200
+    # It is each person's own allowance.
+    await chats.invite(chats.alice, room_id, chats.bob)
+    theirs = await chats.upload(chats.bob, room_id, "b0", b"x", "b.png")
+    assert theirs.status_code == 200, theirs.text
+
+    # Sending some frees their places.
+    sent = await chats.send(chats.alice, room_id, "s1", "", uploadIds=["u0", "u1"])
+    assert sent.status_code == 200, sent.text
+    after = await chats.upload(chats.alice, room_id, "over", b"x", "over.png")
+    assert after.status_code == 200, after.text
+
+
+async def test_a_person_may_have_only_so_many_bytes_staged_and_unsent(
+    chats: _Harness,
+) -> None:
+    agent = await chats.agent("helper", owner=chats.alice)
+    room_id = await chats.new_chat(chats.alice, agent, "c1")
+    file = b"x" * 1024
+    for n in range(STAGED_UPLOAD_MAX_BYTES // len(file)):
+        staged = await chats.upload(chats.alice, room_id, f"u{n}", file, f"{n}.png")
+        assert staged.status_code == 200, staged.text
+
+    over = await chats.upload(chats.alice, room_id, "over", b"x", "over.png")
+
+    assert over.status_code == 422
+    assert _code(over) == "ATTACHMENT_REFUSED"
+    assert f"{STAGED_UPLOAD_MAX_BYTES}-byte limit" in over.json()["detail"]["message"]
+
+
+async def test_an_over_long_upload_or_request_id_is_refused(chats: _Harness) -> None:
+    agent = await chats.agent("helper", owner=chats.alice)
+    room_id = await chats.new_chat(chats.alice, agent, "c1")
+    longest, too_long = "u" * 128, "u" * 129
+
+    assert (
+        await chats.upload(chats.alice, room_id, longest, b"x", "a.png")
+    ).status_code == 200
+    upload = await chats.upload(chats.alice, room_id, too_long, b"x", "a.png")
+    assert (upload.status_code, _code(upload)) == (422, "ID_TOO_LONG")
+    assert "uploadId is 129 characters long" in upload.json()["detail"]["message"]
+
+    send = await chats.send(chats.alice, room_id, too_long, "hello")
+    assert (send.status_code, _code(send)) == (422, "ID_TOO_LONG")
+    naming = await chats.send(chats.alice, room_id, "s1", "", uploadIds=[too_long])
+    assert (naming.status_code, _code(naming)) == (422, "ID_TOO_LONG")
+    chat = await chats.create_chat(chats.alice, agent, too_long)
+    assert (chat.status_code, _code(chat)) == (422, "ID_TOO_LONG")
+    assert (await chats.send(chats.alice, room_id, longest, "hello")).status_code == 200

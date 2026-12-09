@@ -81,6 +81,14 @@ def _press(agent_id: str, *, message: str = "MSG1") -> dict[str, Any]:
     }
 
 
+# What Teams is answered with for a press that left nothing more to say.
+TAKEN = {
+    "statusCode": 200,
+    "type": "application/vnd.microsoft.activity.message",
+    "value": "Got it.",
+}
+
+
 async def test_the_notice_is_the_bots_own_text_with_a_button_per_agent() -> None:
     adapter, connector, _ = _handled()
     plain, plain_connector = _teams()
@@ -201,7 +209,7 @@ async def test_a_notice_teams_refuses_with_its_buttons_is_posted_alone(
 
 async def test_a_throttle_is_not_taken_for_refused_buttons() -> None:
     adapter, connector, _ = _handled()
-    connector.fail_send = BotConnectorThrottled("slow", status=429, retry_after=2.0)
+    connector.fail_send = BotConnectorThrottled("slow", status=429, retry_after=3600.0)
 
     with pytest.raises(BotConnectorThrottled):
         await adapter.admin_invite_message(
@@ -215,7 +223,7 @@ async def test_a_press_reads_back_as_the_invite_naming_the_agent() -> None:
         CHANNEL, NOTICE, ROOT, message_type="absent_agent", offers=OFFERS
     )
 
-    assert await adapter.receive_activity(_press(REVIEWER)) is None
+    assert await adapter.receive_activity(_press(REVIEWER)) == TAKEN
 
     [press] = seen
     assert press.action_id == INVITE_ACTION
@@ -251,7 +259,7 @@ async def test_a_settled_press_takes_off_only_its_own_button() -> None:
     posted = connector.sends[0]["activity"]
     _settling(adapter, "✅ Kim added <at>alice</at> @channel")
 
-    assert await adapter.receive_activity(_press(HELPER)) is None
+    assert await adapter.receive_activity(_press(HELPER)) == TAKEN
 
     [update] = connector.updates
     assert update["activity_id"] == "MSG1"
@@ -300,7 +308,7 @@ async def test_a_settle_teams_refuses_does_not_raise(
     _settling(adapter, "✅ Kim added Helper")
 
     with caplog.at_level(logging.WARNING):
-        assert await adapter.receive_activity(_press(HELPER)) is None
+        assert await adapter.receive_activity(_press(HELPER)) == TAKEN
 
     assert connector.updates == []
     assert "stays pressable" in caplog.text
@@ -316,7 +324,7 @@ async def test_a_press_on_a_notice_this_process_did_not_post_leaves_it(
     _settling(adapter, "✅ Kim added Helper")
 
     with caplog.at_level(logging.WARNING):
-        assert await adapter.receive_activity(_press(HELPER)) is None
+        assert await adapter.receive_activity(_press(HELPER)) == TAKEN
 
     assert connector.updates == []
     assert "did not post that notice" in caplog.text

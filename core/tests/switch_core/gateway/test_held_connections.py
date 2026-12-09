@@ -287,7 +287,6 @@ def _config() -> SimpleNamespace:
         gateway_signup_max_per_hour=100,
         gateway_signup_refused_header=None,
         gateway_admin_email="admin@example.invalid",
-        decision_routing_enabled=False,
         decision_endpoint_url=None,
         decision_api_key=None,
         feature_flags={"switch_cloud": False},
@@ -332,6 +331,7 @@ def _app(
         gw_deps.get_agent_store: AgentStore,
         gw_deps.get_config: _config,
         hosted_settings: lambda: None,
+        gw_deps.get_email_confirmation_mailer: lambda: None,
     }
     app.dependency_overrides.update(overrides)
     return tracker.wrap(app)

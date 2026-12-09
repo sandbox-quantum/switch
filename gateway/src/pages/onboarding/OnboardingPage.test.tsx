@@ -1,8 +1,16 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAuth } from "../../data/AuthContext";
 import OnboardingPage from "./OnboardingPage";
 import { preferReducedMotion } from "../../test/reducedMotion";
+
+/** The accept button once the license has loaded, so a press is not lost on a button still disabled. */
+async function acceptLicenseButton(): Promise<HTMLElement> {
+  const button = await screen.findByRole("button", { name: "I have reviewed and accept the license" });
+  await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(false));
+  return button;
+}
 
 // Before each test, since some unstub every global after theirs.
 beforeEach(() => preferReducedMotion());
@@ -71,7 +79,7 @@ describe("OnboardingPage", () => {
     async (isOperator) => {
       const asked = answer({ "GET /organizations/without-workspace": NONE_LEFT, ...NO_OFFERS });
       signedIn(isOperator);
-      render(<OnboardingPage />);
+      render(<OnboardingPage />, { wrapper: MemoryRouter });
 
       expect(await screen.findByText(/Ask a workspace admin for an invite link/)).toBeTruthy();
       await waitFor(() =>
@@ -89,11 +97,11 @@ describe("OnboardingPage", () => {
         [200, [{ id: "o1", name: "Acme Inc" }]],
         [200, []],
       ],
-      "POST /organizations/o1/leave": [200, { ok: true }],
+      "POST /organizations/o1/leave?delete_owned=false": [200, { ok: true, warning: null, deleted: null }],
       ...NO_OFFERS,
     });
     signedIn(false);
-    render(<OnboardingPage />);
+    render(<OnboardingPage />, { wrapper: MemoryRouter });
 
     const notice = await screen.findByText(
       "You're still in Acme Inc, though in none of its workspaces.",
@@ -104,7 +112,7 @@ describe("OnboardingPage", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Leave" }));
 
     expect(await screen.findByText("You left Acme Inc.")).toBeTruthy();
-    expect(asked).toContain("POST /organizations/o1/leave");
+    expect(asked).toContain("POST /organizations/o1/leave?delete_owned=false");
     expect(screen.queryByText(/You're still in Acme Inc/)).toBeNull();
   });
 
@@ -130,7 +138,7 @@ describe("OnboardingPage", () => {
     });
     const location = captureNavigation();
     signedIn(false);
-    render(<OnboardingPage />);
+    render(<OnboardingPage />, { wrapper: MemoryRouter });
 
     expect(await screen.findByText("Ada invited you as member")).toBeTruthy();
     expect(screen.getByText(/^You can join these\./)).toBeTruthy();
@@ -151,7 +159,7 @@ describe("OnboardingPage", () => {
       ],
     });
     signedIn(false);
-    render(<OnboardingPage />);
+    render(<OnboardingPage />, { wrapper: MemoryRouter });
 
     expect(await screen.findByText("The invitations could not be read.")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
@@ -181,15 +189,15 @@ describe("OnboardingPage where the dashboard onboards people", () => {
         can_create_workspace: true,
       },
       refresh: vi.fn(),
-      capabilities: { features: { gateway_onboarding: true } },
+      capabilities: { features: { hosted_agents: true } },
     } as unknown as ReturnType<typeof useAuth>);
-    render(<OnboardingPage />);
+    render(<OnboardingPage />, { wrapper: MemoryRouter });
 
     expect(await screen.findByRole("heading", { name: "Review the license" })).toBeTruthy();
     expect(screen.getByText("License").closest("li")?.getAttribute("aria-current")).toBe("step");
     expect(screen.queryByLabelText("Organization name")).toBeNull();
     expect(await screen.findByText("The Switch license.")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "I have reviewed and accept the license" }));
+    fireEvent.click(await acceptLicenseButton());
 
     expect(await screen.findByLabelText("Organization name")).toBeTruthy();
     expect(screen.getByText("Organization").closest("li")?.getAttribute("aria-current")).toBe("step");
@@ -211,12 +219,42 @@ describe("OnboardingPage where the dashboard onboards people", () => {
         can_create_workspace: true,
       },
       refresh: vi.fn(),
-      capabilities: { features: { gateway_onboarding: true } },
+      capabilities: { features: { hosted_agents: true } },
     } as unknown as ReturnType<typeof useAuth>);
-    render(<OnboardingPage />);
+    render(<OnboardingPage />, { wrapper: MemoryRouter });
 
     expect(await screen.findByLabelText("Organization name")).toBeTruthy();
     expect(screen.queryByRole("heading", { name: "Review the license" })).toBeNull();
+  });
+
+  it("asks for the organization's name and the invite link one at a time", async () => {
+    answer({
+      "GET /organizations/without-workspace": NONE_LEFT,
+      ...NO_OFFERS,
+      "GET /auth/me/license": [200, { version: "v2", accepted_version: "v2", accepted_at: null }],
+    });
+    vi.mocked(useAuth).mockReturnValue({
+      session: {
+        user: { id: "u1", name: "Ada", email: "ada@example.com", is_operator: false },
+        tenant: null,
+        tenants: [],
+        state: "needs_workspace",
+        can_create_workspace: true,
+      },
+      refresh: vi.fn(),
+      capabilities: { features: { hosted_agents: true } },
+    } as unknown as ReturnType<typeof useAuth>);
+    render(<OnboardingPage />, { wrapper: MemoryRouter });
+
+    expect(await screen.findByLabelText("Organization name")).toBeTruthy();
+    expect(screen.queryByText(/one workspace of the same name/)).toBeNull();
+    expect(screen.queryByLabelText("Invite link")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Join with invite link" }));
+
+    expect(await screen.findByLabelText("Invite link")).toBeTruthy();
+    expect(screen.queryByLabelText("Organization name")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Create organization" }));
+    expect(await screen.findByLabelText("Organization name")).toBeTruthy();
   });
 });
 
@@ -255,19 +293,28 @@ describe("OnboardingPage where organizations are kept in the shared account", ()
       ],
     });
     signedInHere(true);
-    render(<OnboardingPage />);
+    render(<OnboardingPage />, { wrapper: MemoryRouter });
 
     expect(await screen.findByRole("heading", { name: "Review the license" })).toBeTruthy();
     expect(screen.queryByLabelText(/^Organization name/)).toBeNull();
     // Where the dashboard doesn't onboard people nothing follows the
     // organization, so there are no sign-up steps.
     expect(screen.queryByLabelText("Sign-up steps")).toBeNull();
-    fireEvent.click(
-      await screen.findByRole("button", { name: "I have reviewed and accept the license" }),
-    );
+    fireEvent.click(await acceptLicenseButton());
 
     expect(await screen.findByRole("heading", { name: "Welcome to Switch Rooms!" })).toBeTruthy();
     expect(asked).toContain("PUT /auth/me/license");
+  });
+
+  it("offers no invite link, as people join through the account's own invitations", async () => {
+    answer({ "GET /organizations/without-workspace": NONE_LEFT, ...NO_OFFERS, ...ACCEPTED });
+    signedInHere(true);
+    render(<OnboardingPage />, { wrapper: MemoryRouter });
+
+    expect(await screen.findByText("Create a new organization for your team.")).toBeTruthy();
+    expect(screen.queryByText(/invited to/)).toBeNull();
+    expect(screen.queryByLabelText("Invite link")).toBeNull();
+    expect(screen.queryByRole("button", { name: /invite/i })).toBeNull();
   });
 
   it("sets up the organization by its name, as Switch Trust asks it", async () => {
@@ -289,7 +336,7 @@ describe("OnboardingPage where organizations are kept in the shared account", ()
       return answerOthers(input, init);
     });
     signedInHere(true);
-    render(<OnboardingPage />);
+    render(<OnboardingPage />, { wrapper: MemoryRouter });
 
     expect(await screen.findByRole("heading", { name: "Welcome to Switch Rooms!" })).toBeTruthy();
     fireEvent.change(screen.getByLabelText(/^Organization name/), {
@@ -304,16 +351,43 @@ describe("OnboardingPage where organizations are kept in the shared account", ()
   it("refuses a name the account would refuse before asking it", async () => {
     answer({ "GET /organizations/without-workspace": NONE_LEFT, ...NO_OFFERS, ...ACCEPTED });
     signedInHere(true);
-    render(<OnboardingPage />);
+    render(<OnboardingPage />, { wrapper: MemoryRouter });
 
-    fireEvent.change(await screen.findByLabelText(/^Organization name/), {
-      target: { value: 'Acme "Labs"' },
-    });
+    const field = await screen.findByLabelText(/^Organization name/);
+    fireEvent.change(field, { target: { value: 'Acme "Labs"' } });
 
-    expect(screen.getByText(/Leave out double quotes/)).toBeTruthy();
+    expect(screen.getByText(/A name can't contain " or/)).toBeTruthy();
     expect((screen.getByRole("button", { name: "Create organization" }) as HTMLButtonElement).disabled).toBe(
       true,
     );
+
+    fireEvent.change(field, { target: { value: "Acme\u200B" } });
+
+    expect(screen.getByText("A name can't contain invisible characters.")).toBeTruthy();
+  });
+
+  it("sends the name as it is checked: composed and trimmed", async () => {
+    const bodies: unknown[] = [];
+    answer({ "GET /organizations/without-workspace": NONE_LEFT, ...NO_OFFERS, ...ACCEPTED });
+    const fetchMock = vi.mocked(fetch);
+    const answerOthers = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (input, init) => {
+      if (String(input).endsWith("/organizations") && init?.method === "POST") {
+        bodies.push(JSON.parse(String(init.body)));
+        return new Response(JSON.stringify({ detail: "Refused." }), { status: 409 });
+      }
+      return answerOthers(input, init);
+    });
+    signedInHere(true);
+    render(<OnboardingPage />, { wrapper: MemoryRouter });
+
+    fireEvent.change(await screen.findByLabelText(/^Organization name/), {
+      target: { value: "  Cafe\u0301  " },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Create organization" }));
+
+    expect(await screen.findByText("Refused.")).toBeTruthy();
+    expect(bodies).toEqual([{ name: "Caf\u00e9" }]);
   });
 
   it("offers a fresh sign-in when creating asks for one", async () => {
@@ -334,7 +408,7 @@ describe("OnboardingPage where organizations are kept in the shared account", ()
       ],
     });
     signedInHere(true);
-    render(<OnboardingPage />);
+    render(<OnboardingPage />, { wrapper: MemoryRouter });
 
     fireEvent.change(await screen.findByLabelText(/^Organization name/), {
       target: { value: "Acme" },
@@ -350,7 +424,7 @@ describe("OnboardingPage where organizations are kept in the shared account", ()
   it("tells someone who may not create one that they aren't in one yet", async () => {
     answer({ "GET /organizations/without-workspace": NONE_LEFT, ...NO_OFFERS });
     signedInHere(false);
-    render(<OnboardingPage />);
+    render(<OnboardingPage />, { wrapper: MemoryRouter });
 
     expect(
       await screen.findByRole("heading", { name: "You're not in an organization yet" }),
@@ -359,6 +433,7 @@ describe("OnboardingPage where organizations are kept in the shared account", ()
     fireEvent.click(screen.getByRole("button", { name: "Sign in again" }));
     expect(location.assign).toHaveBeenCalledWith("/gateway/auth/oidc/login?next=%2F");
     expect(screen.queryByLabelText(/^Organization name/)).toBeNull();
+    expect(screen.queryByLabelText("Invite link")).toBeNull();
   });
 });
 
@@ -379,7 +454,7 @@ describe("OnboardingPage when the shared account's organizations can't be read",
       refresh,
       capabilities: { features: {} },
     } as unknown as ReturnType<typeof useAuth>);
-    render(<OnboardingPage />);
+    render(<OnboardingPage />, { wrapper: MemoryRouter });
 
     expect(
       await screen.findByRole("heading", { name: "Couldn't check your organizations" }),
@@ -407,7 +482,7 @@ describe("OnboardingPage for someone in an organization Switch couldn't connect"
       refresh: vi.fn(),
       capabilities: { features: {} },
     } as unknown as ReturnType<typeof useAuth>);
-    render(<OnboardingPage />);
+    render(<OnboardingPage />, { wrapper: MemoryRouter });
 
     expect(
       await screen.findByRole("heading", { name: "Switch Rooms couldn't connect your organization" }),

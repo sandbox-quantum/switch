@@ -1,5 +1,3 @@
-import { focusComposerWhenOpened } from "@switch-console/chat-ui/components/chat-composer";
-import { introduceChat } from "@switch-console/chat-ui/components/chat-entrance";
 import { AskBuddyPanel, ConnectAiPanel } from "@switch-console/chat-ui/components/home-panels";
 import { useChatHost } from "@switch-console/chat-ui/host";
 import { findBuddy } from "@switch-console/chat-ui/model/buddy";
@@ -13,46 +11,16 @@ import { useEffect } from "react";
 import { useNavigate } from "react-router";
 import { useAuth } from "../../data/AuthContext";
 import { fetchBridges, loadAgents, loadRooms } from "../../data/api";
-import { fetchManagedAgents } from "../../data/management";
-import { GET_STARTED } from "../get-started/paths";
-import { warn, webChatsClient } from "../chats/webChatClient";
+import { useBuddyPending, useOwnManagedAgents } from "../get-started/buddyPresence";
+import { pendingBuddyPath } from "../get-started/paths";
+import { useReadyProvider } from "../get-started/readyProvider";
+import { askBuddy, buddyChatPath } from "../chats/askBuddy";
+import { warn } from "../chats/webChatClient";
 import type { WebChats } from "../chats/webChats";
-import { WEB_SERVER_ID } from "../chats/webServer";
 import { report } from "../../telemetry/report";
 
 function failureText(cause: unknown, fallback: string): string {
   return cause instanceof Error && cause.message ? cause.message : fallback;
-}
-
-/**
- * Starts a new chat with switch-buddy, `text` its first message, as Console's
- * Home does, and gives its room. The message goes through the chat's own
- * timeline, so it shows there as sending and a failed send stays with Retry.
- * Raises when the chat cannot be made, before anything is sent.
- */
-async function askBuddy(web: WebChats, buddyId: string, text: string): Promise<string> {
-  const chat = await webChatsClient.createChat({
-    agentIds: [buddyId],
-    name: null,
-    requestId: crypto.randomUUID(),
-    greeting: null,
-  });
-  web.chats.add(WEB_SERVER_ID, chat);
-  web.titler.created(chat, false);
-  web.chats.timelines.get(WEB_SERVER_ID, chat.roomId).send({
-    body: text,
-    threadRootId: null,
-    mentionAgentIds: [],
-    mentionUserIds: [],
-    mentionSpans: [],
-    files: [],
-    requestId: null,
-  });
-  void web.titler.sent(WEB_SERVER_ID, chat.roomId, text);
-  focusComposerWhenOpened(chat.roomId);
-  // Your message slides in as the chat opens, and the buddy's answer when it comes.
-  introduceChat(chat.roomId, "own-and-agent");
-  return chat.roomId;
 }
 
 /**
@@ -118,13 +86,15 @@ export const BuddyHome = observer(function BuddyHome({
   }, [web]);
 
   // shortcut: an existing switch-buddy counts as ready, without Console's check that its device and AI login are up; add it when the web reads device reports.
-  const managed = useQuery({
-    queryKey: ["home-managed-agents"],
-    queryFn: fetchManagedAgents,
-    enabled: managementOffered,
-  });
+  const managed = useOwnManagedAgents(managementOffered);
   const buddy = findBuddy(managed.data);
   const chips = useHomeChips(web, buddy?.agent_id ?? null, userId, capabilities.administersWorkspace);
+  // With no buddy yet and a provider already signed in on their device, one
+  // click starts it with that provider; otherwise (none, or the device could
+  // not be read or is still being read) Get started has them choose one.
+  const pending = useBuddyPending().state === "pending";
+  const ready = useReadyProvider();
+  const startWith = pending && ready.state === "ready" ? ready.provider : null;
 
   const state =
     managementOffered && managed.isPending ? "loading" : !buddy ? "connectAi" : chips === null ? "loading" : "askBuddy";
@@ -134,7 +104,7 @@ export const BuddyHome = observer(function BuddyHome({
     const agentId = buddy!.agent_id;
     try {
       const roomId = await askBuddy(web, agentId, text);
-      navigate(`/chats/agents/${encodeURIComponent(agentId)}?chat=${encodeURIComponent(roomId)}`);
+      navigate(buddyChatPath(agentId, roomId));
     } catch (cause) {
       host.toast({
         title: "Could not open the chat with switch-buddy",
@@ -150,17 +120,29 @@ export const BuddyHome = observer(function BuddyHome({
       <Spinner className="size-6 text-foreground-muted" />
     ) : state === "connectAi" ? (
       <>
-        <ConnectAiPanel
-          onConnect={
-            setupOffered
-              ? () => {
-                  report("home_action", { action: "connect_ai", chip: "none" });
-                  navigate(GET_STARTED);
-                }
-              : null
-          }
-          unavailableReason={setupOffered ? null : "Switch does not offer switch-buddy here."}
-        />
+        {startWith !== null ? (
+          <ConnectAiPanel
+            label={`Start switch-buddy with ${startWith.label}`}
+            actionLabel="Start"
+            onConnect={() => {
+              report("home_action", { action: "start_buddy", chip: "none" });
+              navigate(pendingBuddyPath(startWith.id));
+            }}
+            unavailableReason={null}
+          />
+        ) : (
+          <ConnectAiPanel
+            onConnect={
+              setupOffered
+                ? () => {
+                    report("home_action", { action: "connect_ai", chip: "none" });
+                    navigate(pendingBuddyPath(null));
+                  }
+                : null
+            }
+            unavailableReason={setupOffered ? null : "Switch does not offer switch-buddy here."}
+          />
+        )}
         {managed.isError && (
           <p className="mt-4 text-sm text-destructive">
             Couldn't look for your switch-buddy: {failureText(managed.error, "Switch did not answer.")}

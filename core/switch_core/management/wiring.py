@@ -31,6 +31,7 @@ from switch_core.box_cluster import require_box_cluster_here
 from switch_core.bridges.agent.controller_auth_cache import ControllerAuthCache
 from switch_core.bridges.agent.operations.agent_management import (
     enable_agent_management,
+    management_port,
 )
 from switch_core.bridges.agent.protocol.agent_core import AgentCore
 from switch_core.bridges.agent.protocol.controller_presence import ControllerPresence
@@ -69,6 +70,7 @@ from switch_core.management.service import ManagementService, ManagementSettings
 from switch_core.management.signals import ControllerSignals
 from switch_core.process_lease import ProcessLease
 from switch_core.providers.hosted import load_hosted_settings, tenant_allowed
+from switch_core.quotas import UNLIMITED, CreationQuotas
 from switch_core.signals import SignalBus
 from switch_core.telemetry import TelemetryService
 from switch_core.user_changes import UserChangePublisher
@@ -112,6 +114,7 @@ class Management:
             self.authenticator.workspace_allowed,
             self.authenticator.workspace_restricted,
         )
+        protocol.management_port = management_port
 
     async def agent_removed(self, tenant_id: str, agent_id: str) -> None:
         async with tenant_session(self.session_factory, tenant_id) as session:
@@ -156,6 +159,7 @@ def build_management(
     controller_release: ControllerRelease | None,
     session_factory: async_sessionmaker[AsyncSession],
     wait_limit_seconds: int = 600,
+    quotas: CreationQuotas = UNLIMITED,
     presence: ControllerPresence,
     auth_cache: ControllerAuthCache,
     clock: Callable[[], datetime],
@@ -208,6 +212,7 @@ def build_management(
             feature_flags=feature_flags,
             controller_release=controller_release,
             wait_limit_seconds=wait_limit_seconds,
+            quotas=quotas,
         ),
         signals=signals,
         user_changes=user_changes,
@@ -319,6 +324,7 @@ def create_management(
         controller_release=config.controller_release,
         session_factory=session_factory,
         wait_limit_seconds=config.hosted_wait_limit_minutes * 60,
+        quotas=CreationQuotas.from_config(config),
         presence=presence,
         # The agent API-key cache's bound: the longest a controller revoked
         # by any path that does not go through `ControllerPresence` could go

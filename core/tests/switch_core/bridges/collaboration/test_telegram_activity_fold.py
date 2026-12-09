@@ -175,7 +175,7 @@ async def test_host_text_in_the_log_cannot_close_the_block_it_is_inside() -> Non
 
     text = _sent(adapter)
     assert text.count("</blockquote>") == 1
-    assert "&lt;/blockquote&gt;" in text
+    assert "&lt;\u200b/blockquote&gt;" in text
 
 
 async def test_a_log_too_long_for_the_message_is_cut_and_says_how_much() -> None:

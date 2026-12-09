@@ -1,7 +1,95 @@
 slug: bigquery
 name: BigQuery
 category: Data
-description: Query BigQuery datasets and inspect jobs.
-enabled: false
+description: Explore BigQuery datasets and run SQL on them, including SQL that creates, changes and deletes data, as you.
+enabled: true
+publisher: Google
+links:
+  documentation: https://docs.cloud.google.com/bigquery/docs/use-bigquery-mcp
+  support: https://cloud.google.com/support
+  privacy: https://cloud.google.com/terms/cloud-privacy-notice
+adapter: oauth
 auth:
   type: oauth
+  # Google's refresh tokens survive their use: a refresh returns none, and the
+  # same one refreshes again.
+  refresh: reusable
+  oauth:
+    # Google offers no dynamic registration. Each server's operator registers
+    # a Google app (a Web client) and saves it under Connector apps, or names
+    # its settings in BIGQUERY_CLIENT_CONFIG_PATH. Its own setting, not Google
+    # Workspace's, so the two consent screens stay apart; one Web client can
+    # serve both. The project needs the BigQuery API, on by default.
+    registration: static
+    client_settings: BIGQUERY
+    # Back to Core's callback where the server has GATEWAY_PUBLIC_URL, as
+    # Google Workspace's, so a sign-in can also start in the dashboard; else to
+    # Switch Console's listener. A Web client takes loopback redirect URIs
+    # (http is allowed for them) and matches the port, so the ports are fixed:
+    # Atlassian's.
+    redirect: [core, loopback]
+    loopback_ports: [39231, 39232, 39233, 39234, 39235]
+    # Google refuses a made-up code before it compares the redirect URI, so a
+    # client missing Switch's passes the check and fails the first sign-in.
+    unchecked: >-
+      Switch can't check the redirect URIs, or that the app lets everyone who
+      connects sign in. Connect once to confirm.
+    authorization_url: https://accounts.google.com/o/oauth2/v2/auth
+    token_url: https://oauth2.googleapis.com/token
+    revocation_url: https://oauth2.googleapis.com/revoke
+    # Google revokes the account's whole grant to the client, not one token:
+    # revoking the sign-in a reconnect to the same account replaced would end
+    # the new one.
+    revocation_ends_grant: true
+    # Revoking the refresh token ends every token of the person's sign-in to
+    # the app, the access tokens already handed to agents included.
+    revocation_ends_tokens: true
+    # Google hands out a refresh token only for offline access, and again on a
+    # later sign-in only when consent is asked for. The account chooser comes
+    # first, so a browser signed in to another Google account does not pick it
+    # unasked.
+    prompt: consent select_account
+    authorization_params: { access_type: offline }
+    # Google's consent page lists BigQuery with a box it ticks on some
+    # consents and not on others (measured); unticked, only openid and email
+    # are granted.
+    short_grant: >-
+      on Google's page tick "View and manage your data in Google BigQuery"
+      before you press Continue.
+  identity:
+    url: https://openidconnect.googleapis.com/v1/userinfo
+    account_id: sub
+    label: email
+# Google's access tokens live 3,599 s, so one handed out never has more than an
+# hour left. A longer one is held back (retryable) until it has run down to an
+# hour. While an External app is in Testing, Google ends a refresh token after
+# 7 days; publishing the app lifts that.
+token: { kind: pass_through, max_lifetime: 3600 }
+mcp:
+  servers:
+    # tools/list needs no sign-in; every call needs the bigquery scope, and the
+    # person's own IAM roles on the project (roles/mcp.toolUser,
+    # roles/bigquery.jobUser, roles/bigquery.dataViewer at least).
+    - { name: bigquery, url: "https://bigquery.googleapis.com/mcp" }
+access:
+  # One level, read and write. BigQuery's MCP server takes one scope, bigquery
+  # (its protected-resource metadata lists no other), so scopes cannot make a
+  # connection read-only, and its execute_sql tool runs any SQL, DDL and DML
+  # included. The loader needs a read level, so it lists the same scopes:
+  # every connection is granted the write level, and Console labels it "Read
+  # and write". The person's IAM roles are the second layer, on Google's side:
+  # with roles/bigquery.dataViewer and jobUser alone, writes are refused.
+  # Google's consent screen gives the bigquery scope its own checkbox, not
+  # always ticked; a sign-in without it is refused, as granting less than a
+  # level needs.
+  read:
+    scopes:
+      - openid
+      - https://www.googleapis.com/auth/userinfo.email
+      - https://www.googleapis.com/auth/bigquery
+  write:
+    scopes:
+      - openid
+      - https://www.googleapis.com/auth/userinfo.email
+      - https://www.googleapis.com/auth/bigquery
+tools: { mode: pass_through }

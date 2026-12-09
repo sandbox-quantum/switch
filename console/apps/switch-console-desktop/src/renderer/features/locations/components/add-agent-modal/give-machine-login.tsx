@@ -1,5 +1,10 @@
 import { GiveMachineLogin as GiveLogin } from '@switch-console/chat-ui/components/give-machine-login';
-import { providerLoginKinds } from '@switch-console/chat-ui/model/provider-catalogue';
+import type { BrowserSignInHost } from '@switch-console/chat-ui/contracts/machine-logins';
+import {
+  browserSignInOffer,
+  type LoginKindOption,
+  providerLoginKinds,
+} from '@switch-console/chat-ui/model/provider-catalogue';
 import { Button } from '@switch-console/chat-ui/primitives/button';
 import { Spinner } from '@switch-console/chat-ui/primitives/spinner';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -7,6 +12,7 @@ import { CircleAlert, KeyRound, ShieldAlert, ShieldCheck } from 'lucide-react';
 import { MANAGED_AGENTS_KEY } from '@renderer/features/managed-agents/use-managed-agents';
 import { failureText } from '@renderer/lib/errors/describe-failure';
 import { rpc } from '@renderer/lib/ipc';
+import { openExternalUrl } from '@renderer/lib/open-external';
 import type { MachineSealingKey, OwnedMachine } from '@shared/core/managed-agents/managed-agents';
 import {
   type AgentProviderId,
@@ -22,8 +28,9 @@ function Fingerprint({ value }: { value: string }) {
  * Console takes that key for the machine's. A key Switch changed since the
  * first login is shown beside the old one, and sealed to only once trusted.
  */
-function SealingKeyNote({
+export function SealingKeyNote({
   machineName,
+  cloud,
   sealingKey,
   error,
   trusting,
@@ -31,6 +38,8 @@ function SealingKeyNote({
   onTrust,
 }: {
   machineName: string;
+  /** A Switch Cloud machine, which its owner cannot open a terminal on to read its key. */
+  cloud: boolean;
   sealingKey: MachineSealingKey | undefined;
   error: unknown;
   trusting: boolean;
@@ -71,8 +80,16 @@ function SealingKeyNote({
           <span>
             Sealed to the key Switch reports for {machineName}:{' '}
             <Fingerprint value={sealingKey.fingerprint} />. Console remembers it and refuses
-            another. To be sure it is the machine’s, compare it with the login key{' '}
-            <code>switch-agent-controller status</code> shows there.
+            another.
+            {cloud ? (
+              ' Only that machine can open the login; Switch Cloud only passes it on.'
+            ) : (
+              <>
+                {' '}
+                To be sure it is the machine’s, compare it with the login key{' '}
+                <code>switch-agent-controller status</code> shows there.
+              </>
+            )}
           </span>
         </p>
       );
@@ -86,8 +103,16 @@ function SealingKeyNote({
               <Fingerprint value={sealingKey.previousFingerprint} />, and Switch now sends{' '}
               <Fingerprint value={sealingKey.fingerprint} />. A machine keeps its key until it is
               enrolled again, which makes it a new machine, so whoever runs the server may be trying
-              to read the login. Compare the new key with{' '}
-              <code>switch-agent-controller status</code> on the machine before trusting it.
+              to read the login.
+              {cloud ? (
+                ' A cloud machine gets a new key when Switch Cloud replaces it. Trust it if you restarted or replaced this machine; otherwise ask Switch support first.'
+              ) : (
+                <>
+                  {' '}
+                  Compare the new key with <code>switch-agent-controller status</code> on the
+                  machine before trusting it.
+                </>
+              )}
             </span>
           </p>
           {trustError ? (
@@ -118,9 +143,79 @@ function SealingKeyNote({
 }
 
 /**
+ * The ways Console can give `machine` a login for `provider`: signing in
+ * through a browser on the machine first, where its controller can, then
+ * what is pasted or read from this computer. `browserNote` says to update a
+ * machine whose controller is all that stands in the way of a browser sign-in.
+ * A server too old to say whether the machine can is offered neither: the
+ * machine may be current, and updating it would not help.
+ */
+export function machineLoginKinds(
+  machine: Pick<OwnedMachine, 'cloud' | 'browserSignIn'>,
+  provider: AgentProviderId
+): { kinds: LoginKindOption[]; browserNote: string | null } {
+  const { kind: browser, note } =
+    machine.browserSignIn === null
+      ? { kind: null, note: null }
+      : browserSignInOffer(provider, machine.cloud, machine.browserSignIn);
+  const pasted = providerLoginKinds(provider, true, machine.cloud);
+  return { kinds: browser ? [browser, ...pasted] : pasted, browserNote: note };
+}
+
+/**
+ * `kinds` with Vertex AI first, for someone whose Claude Code on this
+ * computer runs on Vertex: their company has them on Claude through Google
+ * Cloud, so Anthropic's own sign-in page would turn them away.
+ */
+export function vertexFirst(kinds: LoginKindOption[]): LoginKindOption[] {
+  const vertex = kinds.find((kind) => kind.value === 'vertex');
+  return vertex ? [vertex, ...kinds.filter((kind) => kind !== vertex)] : kinds;
+}
+
+/**
+ * Runs a browser sign-in for `provider` on the machine, through Switch: the
+ * machine signs in and keeps the login, and Console opens the page it names
+ * in the system browser. Console's window opens no tabs, and a link it
+ * follows goes through a confirmation that would close the dialog this runs in.
+ */
+export function browserSignInHost(
+  serverId: string,
+  machine: OwnedMachine,
+  provider: AgentProviderId
+): BrowserSignInHost {
+  return {
+    start: async () =>
+      (
+        await rpc.managedAgents.startMachineBrowserSignIn({
+          serverId,
+          machineId: machine.id,
+          provider,
+        })
+      ).operationId,
+    read: (operationId) =>
+      rpc.managedAgents.machineBrowserSignIn({ serverId, machineId: machine.id, operationId }),
+    sendCode: (operationId, code) =>
+      rpc.managedAgents.sendMachineSignInCode({ serverId, operationId, code }),
+    openPage: (url) => void openExternalUrl(url, 'Could not open the sign-in page'),
+  };
+}
+
+/** `host`, starting its browser sign-in only once `ready` lets it. */
+function readyFirst(host: BrowserSignInHost, ready: () => Promise<void>): BrowserSignInHost {
+  return {
+    ...host,
+    start: async () => {
+      await ready();
+      return host.start();
+    },
+  };
+}
+
+/**
  * Gives a machine a provider login, on demand: sealed in Console to the
  * machine's own key (read from it, or the one Console pinned the first time),
- * so the server only relays it, and taken up by the machine at once. Says
+ * so the server only relays it, and taken up by the machine at once; or
+ * signed in through a browser on the machine itself, where it can. Says
  * whether the provider signs in with it there.
  */
 export function GiveMachineLogin({
@@ -128,11 +223,14 @@ export function GiveMachineLogin({
   machine,
   provider,
   onClose,
+  ready,
 }: {
   serverId: string;
   machine: OwnedMachine;
   provider: AgentProviderId;
   onClose: () => void;
+  /** Awaited before anything is sent to the machine: Switch Cloud stopped is started first, after asking. */
+  ready: () => Promise<void>;
 }) {
   const queryClient = useQueryClient();
   const sealingKeyQueryKey = [MANAGED_AGENTS_KEY, serverId, 'sealing-key', machine.id];
@@ -149,18 +247,40 @@ export function GiveMachineLogin({
   const key = sealingKey.data;
   const sealTo =
     key && (key.state === 'verified' || key.state === 'first-use') ? key.fingerprint : null;
+  // Only Claude's order depends on it; the dialog waits for it so the first login it picks stays put.
+  const claudeOnVertex = useQuery({
+    queryKey: [MANAGED_AGENTS_KEY, 'local-claude-vertex'],
+    queryFn: () => rpc.managedAgents.localClaudeUsesVertex(),
+    enabled: provider === 'claude',
+  });
+  if (provider === 'claude' && claudeOnVertex.isPending)
+    return (
+      <p className="flex items-center gap-2 text-xs text-foreground-muted" role="status">
+        <Spinner className="size-3.5" />
+        Checking how Claude signs in on this computer…
+      </p>
+    );
+  const offered = machineLoginKinds(machine, provider);
+  const kinds = claudeOnVertex.data === true ? vertexFirst(offered.kinds) : offered.kinds;
+  const { browserNote } = offered;
 
   return (
     <GiveLogin
       machineName={machine.name}
       provider={provider}
       providerName={providerDisplayName(provider) ?? provider}
-      kinds={providerLoginKinds(provider, true, machine.cloud)}
+      kinds={kinds}
       thisComputer
-      browser={null}
+      browser={
+        kinds.some((kind) => kind.value === 'browser')
+          ? readyFirst(browserSignInHost(serverId, machine, provider), ready)
+          : null
+      }
+      browserNote={browserNote}
       queryKey={[MANAGED_AGENTS_KEY, serverId]}
       give={async (login) => {
         if (sealTo === null) throw new Error(`There is no key to seal ${machine.name}’s login to.`);
+        await ready();
         try {
           return (
             await rpc.managedAgents.giveMachineLogin({
@@ -186,6 +306,7 @@ export function GiveMachineLogin({
         note: (
           <SealingKeyNote
             machineName={machine.name}
+            cloud={machine.cloud}
             sealingKey={key}
             error={sealingKey.error}
             trusting={trust.isPending}

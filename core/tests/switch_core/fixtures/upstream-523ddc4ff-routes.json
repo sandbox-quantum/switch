@@ -11,6 +11,10 @@
   ],
   [
    "DELETE",
+   "/agents/{agent_id}/service-grants/{service}"
+  ],
+  [
+   "DELETE",
    "/api-keys/{key_id}"
   ],
   [
@@ -47,6 +51,14 @@
   ],
   [
    "DELETE",
+   "/connector-apps/{service}"
+  ],
+  [
+   "DELETE",
+   "/decision-settings"
+  ],
+  [
+   "DELETE",
    "/documents/{document_id}"
   ],
   [
@@ -67,7 +79,15 @@
   ],
   [
    "DELETE",
+   "/organizations/current/connector-apps/{service}"
+  ],
+  [
+   "DELETE",
    "/organizations/current/guardrails"
+  ],
+  [
+   "DELETE",
+   "/organizations/current/invitation-links/{invitation_id}"
   ],
   [
    "DELETE",
@@ -76,6 +96,10 @@
   [
    "DELETE",
    "/organizations/current/members/{user_id}"
+  ],
+  [
+   "DELETE",
+   "/organizations/current/services/{service}"
   ],
   [
    "DELETE",
@@ -159,6 +183,18 @@
   ],
   [
    "DELETE",
+   "/service-connections/{service}"
+  ],
+  [
+   "DELETE",
+   "/service-connections/{service}/flows/{flow_id}"
+  ],
+  [
+   "DELETE",
+   "/service-connections/{service}/people/{user_id}"
+  ],
+  [
+   "DELETE",
    "/templates/{template_id}"
   ],
   [
@@ -190,6 +226,10 @@
    "/trust-settings"
   ],
   [
+   "DELETE",
+   "/workspace/services/{service}"
+  ],
+  [
    "GET",
    "/agent-sessions/approvals"
   ],
@@ -216,6 +256,10 @@
   [
    "GET",
    "/agents/{agent_id}"
+  ],
+  [
+   "GET",
+   "/agents/{agent_id}/service-grants"
   ],
   [
    "GET",
@@ -347,6 +391,22 @@
   ],
   [
    "GET",
+   "/connector-apps"
+  ],
+  [
+   "GET",
+   "/connector-apps/{service}/impact"
+  ],
+  [
+   "GET",
+   "/decision-settings"
+  ],
+  [
+   "GET",
+   "/decision-settings/default-routing"
+  ],
+  [
+   "GET",
    "/documents"
   ],
   [
@@ -447,11 +507,23 @@
   ],
   [
    "GET",
+   "/organizations/current/connector-apps"
+  ],
+  [
+   "GET",
+   "/organizations/current/connector-apps/{service}/impact"
+  ],
+  [
+   "GET",
    "/organizations/current/devices"
   ],
   [
    "GET",
    "/organizations/current/guardrails"
+  ],
+  [
+   "GET",
+   "/organizations/current/invitation-links"
   ],
   [
    "GET",
@@ -467,6 +539,10 @@
   ],
   [
    "GET",
+   "/organizations/current/services"
+  ],
+  [
+   "GET",
    "/organizations/current/workspaces"
   ],
   [
@@ -476,6 +552,10 @@
   [
    "GET",
    "/organizations/without-workspace"
+  ],
+  [
+   "GET",
+   "/organizations/{organization_id}/leave"
   ],
   [
    "GET",
@@ -591,11 +671,39 @@
   ],
   [
    "GET",
+   "/rooms/{room_id}/routing"
+  ],
+  [
+   "GET",
    "/rooms/{room_id}/schedules"
   ],
   [
    "GET",
    "/rooms/{room_id}/yaml"
+  ],
+  [
+   "GET",
+   "/service-connections"
+  ],
+  [
+   "GET",
+   "/service-connections/{service}/agents"
+  ],
+  [
+   "GET",
+   "/service-connections/{service}/flows/authorize"
+  ],
+  [
+   "GET",
+   "/service-connections/{service}/flows/callback"
+  ],
+  [
+   "GET",
+   "/service-connections/{service}/flows/{flow_id}"
+  ],
+  [
+   "GET",
+   "/service-connections/{service}/workspace"
   ],
   [
    "GET",
@@ -688,6 +796,10 @@
   [
    "GET",
    "/workspace/guardrails"
+  ],
+  [
+   "GET",
+   "/workspace/services"
   ],
   [
    "OTHER",
@@ -819,6 +931,14 @@
   ],
   [
    "POST",
+   "/auth/email/confirm"
+  ],
+  [
+   "POST",
+   "/auth/email/confirmation"
+  ],
+  [
+   "POST",
    "/auth/handoff"
   ],
   [
@@ -931,6 +1051,26 @@
   ],
   [
    "POST",
+   "/connector-apps/{service}/check"
+  ],
+  [
+   "POST",
+   "/connector-apps/{service}/import"
+  ],
+  [
+   "POST",
+   "/connector-apps/{service}/manifest"
+  ],
+  [
+   "POST",
+   "/connector-apps/{service}/manifest/conversion"
+  ],
+  [
+   "POST",
+   "/decision-settings/test"
+  ],
+  [
+   "POST",
    "/documents"
   ],
   [
@@ -1000,6 +1140,22 @@
   [
    "POST",
    "/organizations"
+  ],
+  [
+   "POST",
+   "/organizations/current/connector-apps/{service}/check"
+  ],
+  [
+   "POST",
+   "/organizations/current/connector-apps/{service}/manifest"
+  ],
+  [
+   "POST",
+   "/organizations/current/connector-apps/{service}/manifest/conversion"
+  ],
+  [
+   "POST",
+   "/organizations/current/invitation-links"
   ],
   [
    "POST",
@@ -1155,6 +1311,22 @@
   ],
   [
    "POST",
+   "/service-connections/{service}/flows"
+  ],
+  [
+   "POST",
+   "/service-connections/{service}/flows/web"
+  ],
+  [
+   "POST",
+   "/service-connections/{service}/flows/{flow_id}/complete"
+  ],
+  [
+   "POST",
+   "/service-connections/{service}/flows/{flow_id}/fail"
+  ],
+  [
+   "POST",
    "/telemetry/events"
   ],
   [
@@ -1247,6 +1419,10 @@
   ],
   [
    "PUT",
+   "/agents/{agent_id}/service-grants/{service}"
+  ],
+  [
+   "PUT",
    "/auth/me/license"
   ],
   [
@@ -1267,6 +1443,18 @@
   ],
   [
    "PUT",
+   "/connector-apps/{service}"
+  ],
+  [
+   "PUT",
+   "/decision-settings"
+  ],
+  [
+   "PUT",
+   "/decision-settings/default-routing"
+  ],
+  [
+   "PUT",
    "/management/agents/{agent_id}"
   ],
   [
@@ -1275,7 +1463,15 @@
   ],
   [
    "PUT",
+   "/organizations/current/connector-apps/{service}"
+  ],
+  [
+   "PUT",
    "/organizations/current/guardrails"
+  ],
+  [
+   "PUT",
+   "/organizations/current/services/{service}"
   ],
   [
    "PUT",
@@ -1291,6 +1487,10 @@
   ],
   [
    "PUT",
+   "/rooms/{room_id}/auto-route"
+  ],
+  [
+   "PUT",
    "/rooms/{room_id}/group"
   ],
   [
@@ -1299,11 +1499,23 @@
   ],
   [
    "PUT",
+   "/rooms/{room_id}/routing"
+  ],
+  [
+   "PUT",
    "/rooms/{room_id}/schedules/{schedule_id}"
   ],
   [
    "PUT",
    "/rooms/{room_id}/schedules/{schedule_id}/paused"
+  ],
+  [
+   "PUT",
+   "/service-connections/{service}/key"
+  ],
+  [
+   "PUT",
+   "/service-connections/{service}/paste"
   ],
   [
    "PUT",
@@ -1316,6 +1528,10 @@
   [
    "PUT",
    "/trust-settings"
+  ],
+  [
+   "PUT",
+   "/workspace/services/{service}"
   ],
   [
    "WS",

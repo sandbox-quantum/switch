@@ -29,12 +29,17 @@ JoinedVia = Literal[
 ]
 
 
-def as_person(person: str | None) -> AbstractContextManager[None]:
+def as_person(
+    person: str | None, *, chat_account: str | None = None
+) -> AbstractContextManager[None]:
     """Report what is emitted inside the block as `person`'s, through
     whatever this task came through: for an event about someone that their
     own request did not cause (their cloud machine waking, an admin adding
-    them)."""
-    return attributed(current_attribution().source, person=person)
+    them). With the chat account it concerns, when it is about one
+    (`attribution.chat_account_key`)."""
+    return attributed(
+        current_attribution().source, person=person, chat_account=chat_account
+    )
 
 
 def hours_since(at: object) -> float | None:

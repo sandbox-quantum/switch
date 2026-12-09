@@ -1,5 +1,5 @@
 import { useMutation } from '@tanstack/react-query';
-import { ArrowRight, ChevronRight, X } from 'lucide-react';
+import { ArrowRight, ChevronRight, TriangleAlert, X } from 'lucide-react';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
 import type { ConnectorIcon } from '../contracts/connectors';
 import type {
@@ -7,6 +7,7 @@ import type {
   GrantableService,
   ServiceGrant,
   ServiceGrants,
+  ToolLevels,
 } from '../contracts/service-grants';
 import {
   type AgentConnectionCard,
@@ -14,6 +15,7 @@ import {
   connectionCardBlockedReason,
   connectionCardDetail,
   connectionCardStatus,
+  connectionCardTrouble,
   noConnectorsSetUp,
   ownerOnlyWarningText,
   showsOwnerOnlyWarning,
@@ -26,7 +28,7 @@ import {
   GITHUB_GRANT_NOTES,
   REMOVED_GRANT_NOTE,
 } from '../model/service-grants';
-import { Alert, AlertAction, AlertDescription } from '../primitives/alert';
+import { Alert, AlertAction, AlertDescription, AlertTitle } from '../primitives/alert';
 import { Badge } from '../primitives/badge';
 import { Button } from '../primitives/button';
 import { Spinner } from '../primitives/spinner';
@@ -64,7 +66,9 @@ export type GitHubGrantFormProps = {
  *
  * The app reads the grants, its services and GitHub, and makes each change;
  * a change resolves once the grants it shows are read again, with the warning
- * the server left, if any. GitHub's repository form is the app's own.
+ * the server left, if any. GitHub's repository form is the app's own, and
+ * so is fixing a GitHub grant short of its repositories (`fixAccess`, null
+ * where the app has no way to).
  */
 export function AgentConnectionsTab({
   agentName: label,
@@ -78,6 +82,8 @@ export function AgentConnectionsTab({
   makeOwnerOnly,
   openConnectors,
   renderGitHubForm,
+  fixAccess,
+  readToolLevels,
 }: {
   agentName: string;
   cloud: boolean;
@@ -95,6 +101,9 @@ export function AgentConnectionsTab({
   makeOwnerOnly: () => Promise<void>;
   openConnectors: () => void;
   renderGitHubForm: (form: GitHubGrantFormProps) => ReactNode;
+  fixAccess: ((grant: ServiceGrant) => void) | null;
+  /** What each level of a service offers, read from its vendor. */
+  readToolLevels: (service: string) => Promise<ToolLevels>;
 }) {
   const [openSlug, setOpenSlug] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -151,6 +160,7 @@ export function AgentConnectionsTab({
   const noneSetUp = servicesLoaded && note !== null && noConnectorsSetUp(services.data ?? []);
   const opened = cards.find((card) => card.slug === openSlug) ?? null;
   const blocked = opened === null ? null : connectionCardBlockedReason(opened);
+  const trouble = opened === null ? null : connectionCardTrouble(opened);
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
@@ -238,12 +248,36 @@ export function AgentConnectionsTab({
               grant={opened.grant}
               agentName={label}
               busy={change.isPending}
-              onTurnOn={() => set(opened.slug, null, {})}
+              onTurnOn={(access) => set(opened.slug, access, {})}
               onTurnOff={() => remove(opened.slug)}
+              readToolLevels={() => readToolLevels(opened.slug)}
             />
           )}
           {opened.kind === 'github' && (
             <>
+              {opened.grant && trouble?.short && (
+                <Alert className="border-border *:[svg]:text-foreground-warning">
+                  <TriangleAlert aria-hidden />
+                  <AlertTitle>{trouble.label}</AlertTitle>
+                  <AlertDescription>
+                    {fixAccess
+                      ? trouble.short
+                      : `${trouble.short} Fix it from GitHub's page under Connectors on the web dashboard.`}
+                  </AlertDescription>
+                  {fixAccess && (
+                    <AlertAction>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={change.isPending}
+                        onClick={() => opened.grant && fixAccess(opened.grant)}
+                      >
+                        Fix access
+                      </Button>
+                    </AlertAction>
+                  )}
+                </Alert>
+              )}
               {opened.grant && (
                 <GrantCard
                   grant={opened.grant}
@@ -286,6 +320,18 @@ export function AgentConnectionsTab({
   );
 }
 
+/** What the agent has of the service now, or what is wrong with its grant, with a warning mark. */
+function CardBadge({ card }: { card: AgentConnectionCard }) {
+  const trouble = connectionCardTrouble(card);
+  if (trouble === null) return <Badge variant="outline">{connectionCardStatus(card)}</Badge>;
+  return (
+    <Badge variant="outline" className="gap-1">
+      <TriangleAlert aria-hidden className="size-3 text-foreground-warning" />
+      {trouble.label}
+    </Badge>
+  );
+}
+
 function ConnectionCard({
   Icon,
   card,
@@ -312,7 +358,7 @@ function ConnectionCard({
       <span className="flex min-w-0 flex-1 flex-col items-start gap-1.5">
         <span className="flex w-full min-w-0 items-center gap-2">
           <span className="min-w-0 flex-1 truncate text-sm font-medium">{card.name}</span>
-          <Badge variant="outline">{connectionCardStatus(card)}</Badge>
+          <CardBadge card={card} />
           <ChevronRight className="size-4 shrink-0 text-foreground-muted" aria-hidden />
         </span>
         <span className="text-sm text-foreground-muted">{connectionCardDetail(card)}</span>

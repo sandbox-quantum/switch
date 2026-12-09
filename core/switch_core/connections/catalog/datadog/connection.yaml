@@ -17,15 +17,21 @@ auth:
     # Datadog's MCP authorization server registers a public client for each
     # site, so Core registers one itself at each site people pick.
     registration: dynamic
-    # Sign-ins come back to Switch Console by default, which Datadog accepts
-    # from any organization. A server may send them to Core's own callback
-    # instead (SERVICE_SIGN_IN_REDIRECT names `core` for datadog), which
-    # Datadog accepts only once an organization admin has added it to the MCP
-    # OAuth redirect URLs in Organization Settings. Switching either way
-    # registers new clients, so every Datadog connection on that server
-    # reconnects once.
+    # Console's sign-ins come back to its listener by default, which Datadog
+    # accepts from any organization. Sign-ins started on the web come back to
+    # Core's own callback, which Datadog accepts only once an organization
+    # admin has added it to the MCP OAuth redirect URLs in Organization
+    # Settings. A server may send Console's there too
+    # (SERVICE_SIGN_IN_REDIRECT names `core` for datadog).
     redirect: [loopback, core]
     loopback_ports: [39241, 39242, 39243, 39244, 39245]
+    allow_list:
+      admin: A Datadog organization admin
+      steps: "In Datadog, open Organization Settings, MCP Server, and add Switch's callback address under MCP OAuth Redirect URLs."
+      docs: https://docs.datadoghq.com/mcp_server/setup/
+    # The dashboard may sign in through the loopback address too, which
+    # needs no admin: the person pastes back the address it lands on.
+    manual_sign_in: true
     # Each site is a Datadog of its own: its own accounts, MCP server and
     # authorization server. Government sites offer no MCP server.
     choices:
@@ -42,7 +48,7 @@ auth:
           - ap2.datadoghq.com
           - uk1.datadoghq.com
     # Datadog advertises no revocation endpoint.
-    remove_access: Remove it in Datadog under Personal Settings, Authorized Apps.
+    remove_access: Remove the Switch sign-in in Datadog under Personal Settings, Authorized Apps.
   # The user in the organization signed in to: one person in two organizations
   # is two accounts.
   identity:

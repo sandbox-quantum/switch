@@ -1,12 +1,14 @@
 """Switch Cloud machines, which run the agent controller.
 
-A cloud machine is its owner's, whichever workspaces it serves
-(`CloudMachine`). For each workspace it boots a `switch-agent-controller` of
-its own, and enrolls it with a one-time code Core mints in that workspace and
-hands over when it prepares the machine. The controller it enrolls as is
-linked to the workspace's row on the machine (`MachineWorkspace.controller_id`);
-the owner's managed agents placed on it run there, each as a Linux user of its
-own, and its status reports are what make the machine ready.
+A cloud machine is its owner's (`CloudMachine`). A box serves one workspace; a
+v1 machine may serve several. For each workspace it boots a
+`switch-agent-controller` of its own, and enrolls it with a one-time code Core
+mints in that workspace and hands over when it prepares the machine. The
+controller it enrolls as is linked to the workspace's row on the machine
+(`MachineWorkspace.controller_id`); the owner's managed agents placed on it run
+there, and its status reports are what make the machine ready. On a box every
+agent runs as the same OS user on one shared disk, so the agents on a box share
+one trust domain.
 
 Enrollment codes and controllers belong to agent management, which Core does
 not import (`management/wiring.py` installs it here with
@@ -626,28 +628,41 @@ def note_waiting_for_room(machine: CloudMachine, waiting: bool, now: datetime) -
     machine.heartbeat = heartbeat
 
 
-def _waiting_for_room(machine: CloudMachine) -> bool:
+def waiting_for_room(machine: CloudMachine) -> bool:
+    """The box scaler says the box is waiting for room in the cluster, at
+    this revision."""
     marked = (machine.heartbeat or {}).get(ROOM_KEY)
     return isinstance(marked, dict) and marked.get("revision") == machine.revision
 
 
-def start_summary(machine: CloudMachine, state: str) -> dict | None:
-    """What the owner's summary says about a v2 box still starting, for the
-    Console's "still starting" hint: None unless it's a box wanted running
-    whose state, as the workspace sees it, is `queued` or `provisioning`.
-    `kind` is `first` until the box has ever been ready, then `wake`; `since`
-    is when the first request that needed this start came in, at the current
-    revision (`note_start_click`'s marker), or None when there's no marker for
-    it. Core doesn't say "slow": the Console works that out from `since`.
+def box_starting(machine: CloudMachine) -> bool:
+    """Whether a v2 box wanted running is still starting: its own state is
+    `queued` or `provisioning`. The summary's `start` (`start_summary`) and
+    the owner's Retry of a stalled start (`start_stalled`) both ask this, so
+    Console offers Try again exactly where Retry takes it. A box that is up
+    but reads `provisioning` in a workspace (its controller there hasn't
+    reported, or an operator's move holds the agents on v1) is not starting:
+    there is no start to start over."""
+    return (
+        machine.backend == "box"
+        and machine.desired_state == "running"
+        and machine.state in ("queued", "provisioning")
+    )
+
+
+def start_summary(machine: CloudMachine) -> dict | None:
+    """What the owner's summary says about a v2 box still starting
+    (`box_starting`), for the Console's "still starting" hint and its Try
+    again, else None; Console then times the wait itself and offers no Try
+    again. `kind` is `first` until the box has ever been ready, then `wake`;
+    `since` is when the first request that needed this start came in, at the
+    current revision (`note_start_click`'s marker), or None when there's no
+    marker for it. Core doesn't say "slow": the Console works that out from `since`.
     `waiting_for_room` is true while the box scaler says the box is waiting
     for room in the cluster (its own, longer, limit), at this revision.
     `from_pool`, on a first start the claim recorded, says whether the box
     was a warm pool box or is being made from scratch."""
-    if (
-        machine.backend != "box"
-        or machine.desired_state != "running"
-        or state not in ("queued", "provisioning")
-    ):
+    if not box_starting(machine):
         return None
     marker = (machine.heartbeat or {}).get(START_KEY)
     since = (
@@ -662,11 +677,35 @@ def start_summary(machine: CloudMachine, state: str) -> dict | None:
     return {
         "kind": "first" if first else "wake",
         "since": since,
-        "waiting_for_room": _waiting_for_room(machine),
+        "waiting_for_room": waiting_for_room(machine),
         # A first start only, where the claim recorded it: a box taken from
         # the warm pool, or made from scratch (so slower). Absent for a wake.
         **({"from_pool": from_pool} if first and isinstance(from_pool, bool) else {}),
     }
+
+
+# How long a box's start runs before its owner's Retry may start it over,
+# rather than wait for the connect timeout: the Console's "taking longer than
+# usual" point. A Retry starts the clock again, so one start is started over
+# at most once in this long.
+STALLED_START = timedelta(minutes=2)
+
+
+def start_began(machine: CloudMachine) -> datetime:
+    """When the box's current start began: its start clock at this revision
+    (`note_start_click`), or its last change when there is none."""
+    marker = (machine.heartbeat or {}).get(START_KEY)
+    if isinstance(marker, dict) and marker.get("revision") == machine.revision:
+        clicked = _when(marker.get("clicked_at"))
+        if clicked is not None:
+            return clicked
+    return machine.updated_at
+
+
+def start_stalled(machine: CloudMachine, now: datetime) -> bool:
+    """Whether a box is still starting (`box_starting`) `STALLED_START` after
+    its start began."""
+    return box_starting(machine) and now - start_began(machine) >= STALLED_START
 
 
 def start_segments(
@@ -1129,7 +1168,7 @@ async def wake_controller_machine(
     session: AsyncSession,
     controller_id: str,
     now: datetime,
-    trigger: Literal["message", "agent_placed"],
+    trigger: Literal["message", "agent_placed", "returned", "provider_setup"],
 ) -> CloudMachine | None:
     """The cloud machine running `controller_id`, started again if it was put
     to sleep when idle, and kept awake otherwise. A machine its owner stopped

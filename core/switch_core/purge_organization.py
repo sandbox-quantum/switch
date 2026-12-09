@@ -535,7 +535,6 @@ async def _run(config: SwitchConfig, arguments: argparse.Namespace) -> int:
                 keyring=config.keyring,
                 public_url=config.gateway_public_url,
                 server_name=config.id_server_name,
-                redirects=config.service_sign_in_redirect,
             )
             connector_apps = build_connector_apps(
                 config,
@@ -544,13 +543,9 @@ async def _run(config: SwitchConfig, arguments: argparse.Namespace) -> int:
                 registration=registration,
             )
             await connector_apps.load()
-            organization_apps = (
-                OrganizationApps(
-                    apps=connector_apps,
-                    store=OrganizationAppCredentialStore(config.keyring),
-                )
-                if config.organization_connector_apps_enabled
-                else None
+            organization_apps = OrganizationApps(
+                apps=connector_apps,
+                store=OrganizationAppCredentialStore(config.keyring),
             )
             purge = OrganizationPurge(
                 session_factory=session_factory,

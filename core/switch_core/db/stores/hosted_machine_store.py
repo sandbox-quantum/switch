@@ -50,7 +50,8 @@ MACHINE_STOPPED_BY_ADMIN = (
 MACHINE_BEING_REMOVED = (
     "Your previous cloud machine is being removed. Try again in a minute."
 )
-#: How many workspaces one machine serves: each runs its own agent controller.
+#: How many workspaces one v1 machine serves: each runs its own agent
+#: controller. A box serves one.
 logger = logging.getLogger(__name__)
 
 MAX_MACHINE_WORKSPACES = 8
@@ -74,11 +75,6 @@ MACHINE_MIGRATING = (
 )
 MACHINE_WORKSPACES_FULL = (
     "Your cloud machine already serves the most workspaces it can. Remove it "
-    "from one of them to add it here."
-)
-# The same limit, for a box: people know a box as their cloud box.
-BOX_WORKSPACES_FULL = (
-    "Your cloud box already serves the most workspaces it can. Remove it "
     "from one of them to add it here."
 )
 
@@ -165,6 +161,11 @@ class PersonBoxesFull(CloudMachineConflict):
         self.limit = limit
 
 
+class ServesSeveralWorkspaces(CloudMachineConflict):
+    """A v1 machine can't become a box: it serves more than one workspace its
+    owner is a member of, and a box serves one."""
+
+
 async def _advisory_lock(session: AsyncSession, key: str) -> None:
     await session.execute(
         text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
@@ -227,6 +228,19 @@ async def workspaces_on(
     return found
 
 
+async def member_workspaces(
+    factory: async_sessionmaker[AsyncSession], machine_id: str, owner_id: str
+) -> list[str]:
+    """The workspaces the machine serves where its owner is still a member:
+    the ones whose rows `_forget_controllers` keeps."""
+    found = []
+    for tenant_id in await tenants_of_cloud_machine(factory, machine_id):
+        async with tenant_session(factory, tenant_id) as scoped:
+            if await scoped.get(TenantMember, (tenant_id, owner_id)) is not None:
+                found.append(tenant_id)
+    return found
+
+
 def serves_workspace(machine: CloudMachine, tenant_id: str) -> bool:
     """Whether the machine may be reached from `tenant_id`: a v1 machine
     through any of its rows, a box only from its own workspace (or, with no
@@ -284,6 +298,30 @@ async def workspace_on(
             )
         ),
     )
+
+
+async def machines_of_controllers(
+    session: AsyncSession, tenant_id: str, controller_ids: list[str]
+) -> dict[str, tuple[CloudMachine, MachineWorkspace]]:
+    """The live machine each of `controller_ids` runs on for the bound
+    workspace `tenant_id`, with the workspace's row on it, in one statement.
+    A controller on no machine that serves the workspace is left out."""
+    if not controller_ids:
+        return {}
+    rows = await session.execute(
+        select(MachineWorkspace, CloudMachine)
+        .join(CloudMachine, CloudMachine.id == MachineWorkspace.machine_id)
+        .where(
+            MachineWorkspace.tenant_id == tenant_id,
+            MachineWorkspace.controller_id.in_(controller_ids),
+            CloudMachine.state != "deleted",
+        )
+    )
+    return {
+        workspace.controller_id: (machine, workspace)
+        for workspace, machine in rows.tuples()
+        if workspace.controller_id is not None and serves_workspace(machine, tenant_id)
+    }
 
 
 async def managed_agent_ids(
@@ -829,6 +867,12 @@ class CloudMachineStore:
         revived row is always a box: no v1 machine is ever made. A live v1
         machine keeps serving its owner, joined and started as before.
 
+        A box serves one workspace: every agent on it runs as one OS user, so
+        another workspace gets a box of its own rather than joining it. A box
+        already serving several (made before this rule) is reached only from
+        its own, logged as a warning, and nothing of it is removed. A v1
+        machine serves up to `MAX_MACHINE_WORKSPACES`.
+
         A machine joining a workspace takes a new revision, so it is prepared
         again with a controller for it. The caller holds `lock_claims`, so no
         other claim can count towards capacity or join the machine meanwhile.
@@ -1051,8 +1095,10 @@ class CloudMachineStore:
         the owner is still a member; and a `hosted.box_revived` entry records
         it. A paused owner never gets here (`claim` refuses first). Its old
         controller ids stay on the rows, revoked, so the new controller's
-        enrolment moves the owner's agents across. The caller holds
-        `lock_claims` and commits.
+        enrolment moves the owner's agents across. Membership is read once
+        (`_served_still`) and the same list decides both whether to revive and
+        which rows `_forget_controllers` keeps. The caller holds `lock_claims`
+        and commits.
         """
         candidate = await session.scalar(
             select(CloudMachine)
@@ -1086,9 +1132,8 @@ class CloudMachineStore:
 
         if await removal_claimed(session, machine.id):
             return None
-        if set(await self._served_still(factory, machine.id, owner_id)) != {
-            require_tenant_id()
-        }:
+        served = await self._served_still(factory, machine.id, owner_id)
+        if set(served) != {require_tenant_id()}:
             # Its disk comes back with it, so it's brought back only for the
             # one workspace it served that its owner is still in: never
             # another's, nor one alongside it (an old v1 row that served
@@ -1105,7 +1150,7 @@ class CloudMachineStore:
                 ServerAuditAction.HOSTED_BOX_TO_REMOVE_CANCELLED,
                 namespace=None,
             )
-        await self._forget_controllers(factory, machine.id, owner_id, revoke)
+        await self._forget_controllers(factory, machine.id, owner_id, revoke, served)
         machine.state = "queued"
         machine.desired_state = "running"
         # Revived for the box provisioner to make a box, in this workspace.
@@ -1165,26 +1210,28 @@ class CloudMachineStore:
         machine_id: str,
         owner_id: str,
         revoke: RevokeController,
+        members: list[str],
     ) -> None:
         """Nothing of the machine's old controllers comes back: each is
         revoked (its credential, open operations and sealed logins go), each
-        stored code is forgotten, and a workspace row stays only where the
-        owner is still a member. The revoked ids stay on the rows, so the next
+        stored code is forgotten, and a workspace row stays only in `members`
+        (the caller's one membership read, so what it decided on is what
+        survives). Every row is revoked, another workspace's left on a box
+        included. The revoked ids stay on the rows, so the next
         controller to enrol moves the owner's agents across. Each workspace
         commits in its own scoped session. Shared by `_revive` and the
         migration's `flip_to_box` and `flip_back` (the same
         conditions)."""
         for tenant_id in await tenants_of_cloud_machine(factory, machine_id):
             async with tenant_session(factory, tenant_id) as scoped:
-                row = await workspace_on(scoped, machine_id)
+                row = await _workspace_row(scoped, machine_id)
                 if row is None:
                     continue
                 if row.controller_id is not None:
                     await revoke(scoped, tenant_id, row.controller_id)
                 row.enrollment_code_encrypted = None
                 row.enrollment_code_revision = None
-                member = await scoped.get(TenantMember, (tenant_id, owner_id))
-                if member is None:
+                if tenant_id not in members:
                     # No link to a workspace the owner has left.
                     await scoped.execute(
                         update(AgentControllerEnrollmentCode)
@@ -1223,8 +1270,11 @@ class CloudMachineStore:
         Refused unless the row is the person's own, a `vm`, frozen for the
         move (desired and observed `stopped`, `stop_reason` `migration`). The
         v1 controller stops listing a `box`, and leaves its stopped VM and
-        disk as they are (the controller's own tests). The caller holds the
-        machine lock and the migration's, has recorded the v1 values a
+        disk as they are (the controller's own tests). Refused too
+        (`ServesSeveralWorkspaces`), changing nothing, while the machine serves
+        more than one workspace the owner is a member of: a box serves one, and
+        the machine lock keeps a claim from joining meanwhile. The caller holds
+        the machine lock and the migration's, has recorded the v1 values a
         rollback needs, and commits.
         """
         if (
@@ -1236,22 +1286,29 @@ class CloudMachineStore:
         ):
             raise CloudMachineConflict("The machine isn't frozen for the move.")
         # The move refuses a v1 machine serving more than one workspace
-        # (`hosted_migration`), so the box is that one workspace's own.
-        # Only workspaces the person is still in: a row in one they've left is
-        # dropped by `_forget_controllers` below and never moves.
-        serving = []
-        for tenant_id in await tenants_of_cloud_machine(factory, machine.id):
-            async with tenant_session(factory, tenant_id) as scoped:
-                if await scoped.get(TenantMember, (tenant_id, owner_id)) is not None:
-                    serving.append(tenant_id)
-        if len(serving) != 1:
+        # (`hosted_migration`), so the box is that one workspace's own. Only
+        # workspaces the person is still in, read once: `_forget_controllers`
+        # keeps exactly these rows and drops the rest, which never move.
+        members = await member_workspaces(factory, machine.id, owner_id)
+        if len(members) > 1:
+            raise ServesSeveralWorkspaces(
+                f"The machine serves {len(members)} workspaces; a box serves one."
+            )
+        if not members:
             raise CloudMachineConflict(
                 "The machine must serve exactly one workspace to move."
             )
-        await self._forget_controllers(factory, machine.id, owner_id, revoke)
+        await self._forget_controllers(factory, machine.id, owner_id, revoke, members)
+        # Only rows outside `members` were dropped, and the machine lock keeps
+        # a claim from adding one, so this holds unless that lock was bypassed.
+        surviving = await tenants_of_cloud_machine(factory, machine.id)
+        if len(surviving) > 1:
+            raise ServesSeveralWorkspaces(
+                f"The machine serves {len(surviving)} workspaces; a box serves one."
+            )
         await self._set_moving_from(factory, machine.id, hold=True)
         machine.backend = "box"
-        machine.tenant_id = serving[0]
+        machine.tenant_id = members[0]
         machine.box_generation = box_generation
         machine.state = "queued"
         machine.desired_state = "running"
@@ -1313,7 +1370,13 @@ class CloudMachineStore:
             or machine.stop_reason != "migration"
         ):
             raise CloudMachineConflict("The box isn't stopped for the rollback.")
-        await self._forget_controllers(factory, machine.id, owner_id, revoke)
+        await self._forget_controllers(
+            factory,
+            machine.id,
+            owner_id,
+            revoke,
+            await member_workspaces(factory, machine.id, owner_id),
+        )
         await self._set_moving_from(factory, machine.id, hold=False)
         # The box holds the person's copied files and is no longer theirs to
         # run: named for removal under its namespace, fixed now, since the row
@@ -1365,7 +1428,13 @@ class CloudMachineStore:
             or machine.stop_reason != "migration"
         ):
             raise CloudMachineConflict("The box isn't held for the move.")
-        await self._forget_controllers(factory, machine.id, owner_id, revoke)
+        await self._forget_controllers(
+            factory,
+            machine.id,
+            owner_id,
+            revoke,
+            await member_workspaces(factory, machine.id, owner_id),
+        )
         await self._set_moving_from(factory, machine.id, hold=False)
         machine.stop_reason = None
         self.start(machine, now)

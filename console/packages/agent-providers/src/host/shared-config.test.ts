@@ -431,6 +431,9 @@ describe('the skills of the agent’s service grants', () => {
     access: 'read' as const,
     tool_mode: 'allow' as const,
     tools: [],
+    listed_tools: null,
+    vendor_read_only: false,
+    withheld_tools: [],
     resources: {},
     skill: GITHUB_SKILL,
     mcp_servers: [],
@@ -693,6 +696,8 @@ describe('the skills of the agent’s service grants', () => {
           wrapper: join(root, 'bin'),
         });
         expect(env.PATH?.split(':')[0]).toBe(join(root, 'bin'));
+        // For a login shell's profile to put back what its own PATH drops.
+        expect(env.SWITCH_SESSION_PATH).toBe(env.PATH);
         expect(await readFile(join(root, 'bin', 'gh'), 'utf8')).toContain('--github-cli');
         // The helpers ask for GitHub's token; none is in the session's environment.
         expect(env.GH_TOKEN).toBeUndefined();

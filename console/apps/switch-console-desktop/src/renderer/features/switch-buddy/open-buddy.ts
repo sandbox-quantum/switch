@@ -3,6 +3,7 @@ import { introduceChat } from '@switch-console/chat-ui/components/chat-entrance'
 import type { ChatSummary } from '@switch-console/chat-ui/contracts/chats';
 import {
   buddyHandoffRequestId,
+  buddyHandoffSpace,
   buddyRestartedHandoffRequestId,
 } from '@switch-console/chat-ui/model/buddy-setup-step';
 import {
@@ -32,8 +33,11 @@ export const BUDDY_CHAT_NAME = BUDDY_WELCOME_CHAT_NAME;
 
 export { buddyHandoffRequestId, buddyRestartedHandoffRequestId };
 
+/** The buddy's chat, and whether this open made it rather than found it. */
+type FoundBuddyChat = { chat: ChatSummary; made: boolean };
+
 /** The buddy chats being found or made, by server and agent: one at a time each. */
-const finding = new Map<string, Promise<ChatSummary>>();
+const finding = new Map<string, Promise<FoundBuddyChat>>();
 
 /**
  * The buddy's chat to open: the one named Welcome! (or legacy Welcome), else
@@ -49,7 +53,7 @@ const finding = new Map<string, Promise<ChatSummary>>();
 function buddyChat(
   serverId: string,
   agent: { agentId: string; name: string }
-): Promise<ChatSummary> {
+): Promise<FoundBuddyChat> {
   const key = `${serverId}\u0000${agent.agentId}`;
   const running = finding.get(key);
   if (running) return running;
@@ -86,7 +90,7 @@ async function seedBuddyPresetChats(
 async function findOrMakeBuddyChat(
   serverId: string,
   agent: { agentId: string; name: string }
-): Promise<ChatSummary> {
+): Promise<FoundBuddyChat> {
   const agentId = agent.agentId;
   const direct = (await rpc.chats.list(serverId)).filter(
     (chat) =>
@@ -98,7 +102,7 @@ async function findOrMakeBuddyChat(
   const existing = direct.find((chat) => isBuddyWelcomeChatName(chat.name)) ?? direct[0];
   if (existing) {
     rememberBuddyChat(serverId, existing.roomId, agentId, Date.now());
-    return existing;
+    return { chat: existing, made: false };
   }
   await seedBuddyPresetChats(serverId, agent);
   const chat = await rpc.chats.create({
@@ -118,27 +122,34 @@ async function findOrMakeBuddyChat(
   chatsStore.add(serverId, chat);
   // Named here, so its first message does not rename it.
   chatTitler.created(chat, true);
-  return chat;
+  return { chat, made: true };
 }
 
 /**
  * Opens the person's buddy's page, in its chat. When the chat cannot
  * be had the agent's page still opens, and a toast says why.
  *
- * `entrance` is how its first message appears: sliding in when the chat is
- * arrived at from elsewhere, at once where it is already on screen (the
- * buddy's page before it existed draws the same message).
+ * `entrance` is how its first message appears: said a paragraph at a time on
+ * arriving from first run, as the dashboard brings buddy's welcome in (held
+ * while the Free Beta notice that may open then is up); sliding in when the
+ * chat is arrived at from elsewhere; at once where it is already on screen
+ * (the buddy's page before it existed draws the same message). Only a chat
+ * made by this open has an entrance: one found already holds messages the
+ * person may have read elsewhere (the dashboard's Welcome! chat), and they
+ * are drawn at once rather than said again.
  */
 export async function openBuddyChat(
   serverId: string,
   agent: { agentId: string; name: string },
-  entrance: 'slide-in' | 'in-place'
+  entrance: 'typed' | 'slide-in' | 'in-place'
 ): Promise<void> {
   let roomId: string | null = null;
   try {
-    roomId = (await buddyChat(serverId, agent)).roomId;
+    const { chat, made } = await buddyChat(serverId, agent);
+    roomId = chat.roomId;
     focusComposerWhenOpened(roomId);
-    if (entrance === 'slide-in') introduceChat(roomId, 'agent');
+    if (made && entrance === 'typed') introduceChat(roomId, 'agent-typed');
+    if (made && entrance === 'slide-in') introduceChat(roomId, 'agent');
   } catch (cause) {
     toast({
       title: 'Could not open the chat with switch-buddy',
@@ -212,7 +223,7 @@ export async function openBuddyAfterOnboarding(
   agent: { agentId: string; name: string } | null
 ): Promise<void> {
   if (agent) {
-    await openBuddyChat(serverId, agent, 'slide-in');
+    await openBuddyChat(serverId, agent, 'typed');
     return;
   }
   buddyIntroStore.skipped();
@@ -233,12 +244,13 @@ function buddyHandoff(serverId: string, agentId: string, bridge: HandoffBridge, 
     requestId,
     greeting: buddyChannelOpener(
       firstNameOf(buddyPerson(serverId).name),
-      bridgePlatformLabel(bridge.type)
+      bridgePlatformLabel(bridge.type),
+      buddyHandoffSpace(bridge.type)
     ),
   };
 }
 
-/** Makes the person's private Slack or Discord channel with their buddy, the buddy opening it. */
+/** Makes the person's private Slack or Discord channel with their buddy, or opens their Teams chat with the Switch app, the buddy opening it. */
 export function continueBuddyInChannel(
   serverId: string,
   agent: { agentId: string },

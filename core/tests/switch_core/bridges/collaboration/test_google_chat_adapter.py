@@ -54,6 +54,8 @@ from switch_core.sessions.contract import (
     TurnUpsert,
 )
 
+from .agent_senders import every_sender_an_agent
+
 # Generate a fast RSA key for testing
 _TEST_RSA_KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
 _TEST_PEM_KEY = _TEST_RSA_KEY.private_bytes(
@@ -995,6 +997,27 @@ class TestGoogleChatAttachments:
         assert "Here are the results" in text_sent
         assert "couldn't be relayed: analysis.csv" in text_sent
 
+    @pytest.mark.asyncio
+    async def test_an_unrelayed_filename_cannot_mention_anyone(self) -> None:
+        """The filename is the sender's text: an `@` in it stays legible but
+        resolves to nobody, as in an agent's name."""
+        adapter = GoogleChatAdapter(_make_config())
+        adapter.client.create_message = AsyncMock(
+            return_value={"name": "spaces/S1/messages/OUT_2"}
+        )
+
+        await adapter.send_unrelayed_attachment(
+            "spaces/S1",
+            "Scout",
+            "@all-hands.csv",
+            12,
+            caption=None,
+            thread_root_id=None,
+        )
+
+        text_sent = adapter.client.create_message.call_args[1]["text"]
+        assert "couldn't be relayed: @\u200ball-hands.csv" in text_sent
+
 
 # ── 6. Formatting, Threading & Message Splitting ─────────────────────────────
 
@@ -1100,6 +1123,7 @@ class TestGoogleChatFormattingAndThreading:
     @pytest.mark.asyncio
     async def test_thread_reply_threading_parameters(self) -> None:
         adapter = GoogleChatAdapter(_make_config())
+        every_sender_an_agent(adapter)
         adapter.client.create_message = AsyncMock(
             return_value={"name": "spaces/S1/messages/REPLY_1"}
         )
@@ -1113,7 +1137,7 @@ class TestGoogleChatFormattingAndThreading:
 
         adapter.client.create_message.assert_called_once_with(
             space_id="spaces/S1",
-            text="*Scout*: Replying to thread",
+            text="*Scout (AI agent)*: Replying to thread",
             thread_name="spaces/S1/threads/T123",
         )
 
@@ -1131,6 +1155,7 @@ class TestGoogleChatCardsV2AndInteractions:
     @pytest.mark.asyncio
     async def test_post_rich_turn_activity_and_request_card(self) -> None:
         adapter = GoogleChatAdapter(_make_config())
+        every_sender_an_agent(adapter)
         adapter.client.create_message = AsyncMock(
             return_value={"name": "spaces/S1/messages/CARD_1"}
         )
@@ -1145,7 +1170,7 @@ class TestGoogleChatCardsV2AndInteractions:
         call_kwargs = adapter.client.create_message.call_args[1]
         cards = call_kwargs["cards_v2"]
         assert len(cards) == 1
-        assert cards[0]["card"]["header"]["title"] == "Agent Scout"
+        assert cards[0]["card"]["header"]["title"] == "Scout (AI agent)"
 
         # Approval Card
         req = SnapshotRequest(

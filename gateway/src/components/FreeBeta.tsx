@@ -1,15 +1,17 @@
 import { Check, X } from "lucide-react";
 import { Box, Dialog, IconButton, Stack, Typography } from "@mui/material";
 import type { SxProps, Theme } from "@mui/material";
-import { useEffect, useId, useState } from "react";
+import { type ReactNode, createContext, useContext, useEffect, useId, useMemo, useRef, useState } from "react";
+import { markFreeBetaSeen } from "../data/api";
 import { useAuth } from "../data/AuthContext";
 import { SWITCH_CLOUD } from "../data/featureFlags";
 
 const PERKS = [
-  "A free cloud device to host your agents",
+  "Your Switch, hosted and kept up to date",
+  "A cloud device for your agents, running 24/7",
   "Unlimited rooms",
   "Free until 9 Mar 2027",
-  "Self-hosting version is open source",
+  "Rather host it yourself? Switch is open source",
 ];
 
 /** One of the hero's characters: its art centred in a box and turned. */
@@ -137,10 +139,10 @@ function FreeBetaContent({ titleId }: { titleId: string }) {
             component="h2"
             sx={{ fontSize: "23px", fontWeight: 500, lineHeight: 1.25, letterSpacing: "-0.02em", color: "text.primary" }}
           >
-            Build your human-agent hybrid team now.
+            Switch and your agents, always on.
           </Typography>
           <Typography sx={TEXT}>
-            To accelerate your AI-native transformation, you can host your agents on Switch Cloud for free now.
+            Switch Cloud hosts Switch for you and gives you a cloud device for your agents, so they keep working 24/7, even when your computer is off.
           </Typography>
         </Stack>
         <Stack component="ul" sx={{ gap: 2, m: 0, p: 0, listStyle: "none" }}>
@@ -168,58 +170,88 @@ export function FreeBetaPanel() {
   );
 }
 
-/** Remembers, per person and workspace, that the Free Beta already opened by itself once. */
+/** Remembers, per person and workspace, that the Free Beta already opened by
+ *  itself in this browser: a guard until the server's answer says so too. */
 export function freeBetaShownKey(userId: string, tenantId: string): string {
   return `switch.free-beta.shown:${userId}:${tenantId}`;
 }
 
+type FreeBeta = {
+  /** Opens what the beta offers. */
+  show: () => void;
+  /** Whether it opened, or is about to open, by itself and is still open. */
+  openingByItself: boolean;
+};
+
+const FreeBetaContext = createContext<FreeBeta | null>(null);
+
 /**
- * The top bar's "Free Beta" pill, which opens what the beta offers. On Switch
- * Cloud it also opens by itself the first time a person reaches the dashboard
- * in a workspace: the top bar only shows once sign-up's steps are done and
- * outside Get started, so that is after onboarding.
+ * The Free Beta's dialog, for the page under it. On Switch Cloud it opens by
+ * itself for a person the session says has not seen it yet, once
+ * `mayOpenByItself` allows (outside Get started), and records on the server
+ * that they have, so neither another browser nor Switch Console opens it by
+ * itself again. The shell holds this only once sign-up's steps are done, so
+ * that is after onboarding.
  */
-export function FreeBetaButton() {
+export function FreeBetaProvider({ mayOpenByItself, children }: { mayOpenByItself: boolean; children: ReactNode }) {
   const titleId = useId();
   const [open, setOpen] = useState(false);
+  const [openedByItself, setOpenedByItself] = useState(false);
+  const recorded = useRef(false);
   const { user, session, capabilities } = useAuth();
   const userId = user?.id ?? null;
   const tenantId = session?.tenant?.id ?? null;
   const cloud = capabilities.features[SWITCH_CLOUD] === true;
+  const seenOnServer = session?.free_beta_seen === true;
+  // Absent from an older server, which has nowhere to record it.
+  const serverRecords = session?.free_beta_seen === false;
+  // Known as the page is first drawn, before the effect below opens it.
+  const opensByItself =
+    cloud &&
+    mayOpenByItself &&
+    !seenOnServer &&
+    userId !== null &&
+    tenantId !== null &&
+    localStorage.getItem(freeBetaShownKey(userId, tenantId)) === null;
 
   useEffect(() => {
-    if (!cloud || userId === null || tenantId === null) return;
+    if (!cloud || !mayOpenByItself || seenOnServer || userId === null || tenantId === null) return;
     const key = freeBetaShownKey(userId, tenantId);
-    if (localStorage.getItem(key) !== null) return;
-    localStorage.setItem(key, new Date().toISOString());
-    setOpen(true);
-  }, [cloud, userId, tenantId]);
+    if (localStorage.getItem(key) === null) {
+      localStorage.setItem(key, new Date().toISOString());
+      setOpen(true);
+      setOpenedByItself(true);
+    }
+    // Recorded too when only this browser remembers it being shown.
+    if (!serverRecords || recorded.current) return;
+    recorded.current = true;
+    markFreeBetaSeen().catch((caught: unknown) => {
+      recorded.current = false;
+      console.warn("Could not record that the Free Beta was shown; it may open by itself again elsewhere:", caught);
+    });
+  }, [cloud, mayOpenByItself, seenOnServer, serverRecords, userId, tenantId]);
+
+  const close = () => {
+    setOpen(false);
+    setOpenedByItself(false);
+  };
+  const value = useMemo(
+    () => ({ show: () => setOpen(true), openingByItself: opensByItself || (open && openedByItself) }),
+    [opensByItself, open, openedByItself],
+  );
   return (
-    <>
-      <Box
-        component="button"
-        type="button"
-        aria-haspopup="dialog"
-        onClick={() => setOpen(true)}
-        sx={{
-          ...PILL_SX,
-          cursor: "pointer",
-          "&:hover": { backgroundColor: "color-mix(in oklch, var(--sw-brand-blue) 55%, transparent)" },
-          "&:focus-visible": { outline: "2px solid var(--sw-ring)", outlineOffset: 2 },
-        }}
-      >
-        Free Beta
-      </Box>
+    <FreeBetaContext.Provider value={value}>
+      {children}
       <Dialog
         open={open}
-        onClose={() => setOpen(false)}
+        onClose={close}
         aria-labelledby={titleId}
         slotProps={{ paper: { sx: { ...CARD_SX, m: 2, position: "relative", backgroundImage: "none" } } }}
       >
         <FreeBetaContent titleId={titleId} />
         <IconButton
           aria-label="Close"
-          onClick={() => setOpen(false)}
+          onClick={close}
           sx={{
             position: "absolute",
             top: 16,
@@ -234,6 +266,41 @@ export function FreeBetaButton() {
           <X size={18} />
         </IconButton>
       </Dialog>
-    </>
+    </FreeBetaContext.Provider>
+  );
+}
+
+function useFreeBeta(): FreeBeta {
+  const freeBeta = useContext(FreeBetaContext);
+  if (freeBeta === null) throw new Error("The Free Beta is used outside FreeBetaProvider");
+  return freeBeta;
+}
+
+/**
+ * Whether the Free Beta is opening by itself, or has and is still open: from
+ * the first frame, so what plays under it can wait until it is closed.
+ */
+export function useFreeBetaOpeningByItself(): boolean {
+  return useFreeBeta().openingByItself;
+}
+
+/** The top bar's "Free Beta" pill, which opens what the beta offers. */
+export function FreeBetaButton() {
+  const { show } = useFreeBeta();
+  return (
+    <Box
+      component="button"
+      type="button"
+      aria-haspopup="dialog"
+      onClick={show}
+      sx={{
+        ...PILL_SX,
+        cursor: "pointer",
+        "&:hover": { backgroundColor: "color-mix(in oklch, var(--sw-brand-blue) 55%, transparent)" },
+        "&:focus-visible": { outline: "2px solid var(--sw-ring)", outlineOffset: 2 },
+      }}
+    >
+      Free Beta
+    </Box>
   );
 }

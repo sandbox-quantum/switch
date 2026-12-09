@@ -9,6 +9,7 @@ import { Spinner } from '@switch-console/chat-ui/primitives/spinner';
 import { useState } from 'react';
 import { pasteReady, safetyLine } from '@renderer/features/connectors/connect-flow';
 import { CreateCredential } from '@renderer/features/connectors/create-credential';
+import { SWITCH_TO_TOKEN_NOTE } from '@renderer/features/connectors/grant-trouble';
 import { failureText } from '@renderer/lib/errors/describe-failure';
 import { useCloseGuard } from '@renderer/lib/modal/use-close-guard';
 import type {
@@ -65,6 +66,11 @@ export function GitHubTokenStep({
         <DialogTitle>Connect GitHub with a personal access token</DialogTitle>
       </DialogHeader>
       <DialogContentArea className="space-y-4 pt-0">
+        {connection.status === 'connected' && connection.method !== 'token' && (
+          <p role="note" className="rounded-md border p-3 text-sm text-foreground-muted">
+            {SWITCH_TO_TOKEN_NOTE}
+          </p>
+        )}
         {method.create_url ? (
           <CreateCredential name="GitHub" method={method} busy={busy} />
         ) : (
@@ -73,6 +79,9 @@ export function GitHubTokenStep({
             it encrypted, and never shows it again. Give it an expiration date: Switch does not hand
             agents a token that never expires.
           </p>
+        )}
+        {!method.create_url && method.tip && (
+          <p className="text-xs text-foreground-muted">{method.tip}</p>
         )}
         <ServiceKeyFields
           service="github"

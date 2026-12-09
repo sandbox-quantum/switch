@@ -10,6 +10,7 @@ import uuid
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from switch_core.authz import Principal
 from switch_core.bridges.resource.service import ResourceService
 from switch_core.db.models import Room, User
 from switch_core.db.stores.document_store import DocumentStore
@@ -59,8 +60,7 @@ async def _reference(
 ) -> str:
     ref = await service.create_reference(
         session,
-        owner_id=owner_id,
-        is_admin=False,
+        owner=Principal(owner_id, is_admin=False, is_operator=False),
         read_visibility="public",
         write_visibility="private",
         type="github",
@@ -142,13 +142,22 @@ async def test_detaching_what_was_never_attached_reports_nothing(
 
     async with session_factory() as session:
         await service.attach_reference_to_room(
-            session, room_id, reference_id, user_id=owner_id
+            session,
+            room_id,
+            reference_id,
+            principal=Principal(owner_id, is_admin=False, is_operator=False),
         )
         await service.attach_document_to_room(
-            session, room_id, document.id, user_id=owner_id
+            session,
+            room_id,
+            document.id,
+            principal=Principal(owner_id, is_admin=False, is_operator=False),
         )
         await service.attach_package_to_room(
-            session, room_id, package.id, user_id=owner_id
+            session,
+            room_id,
+            package.id,
+            principal=Principal(owner_id, is_admin=False, is_operator=False),
         )
         await service.attach_linked_room(
             session, source_room_id=room_id, target_room_id=other_room_id, label="l"

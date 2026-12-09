@@ -8,6 +8,7 @@ from switch_core.bridges.collaboration.models import InboundInteraction, Inbound
 from switch_core.bridges.collaboration.session.refusal import Refused
 from switch_core.bridges.collaboration.session.renderers import (
     ANSWER_ACTION,
+    PICKS_ACTION,
     position_action,
 )
 from switch_core.db.models import Agent, ApprovalRequest, ApprovalRequestPost
@@ -507,3 +508,98 @@ async def test_someone_who_may_not_answer_is_not_told(
         )
     answers = _answers(service, session_factory, bridged, people.stranger)
     assert await answers.waiting_notice(_typed(bridged, "anyone there?")) is None
+
+
+@pytest.fixture
+async def several_card(service, session_factory, bridged) -> ApprovalRequestPost:
+    await service.open_approval(
+        AGENT,
+        SESSION,
+        request_id="req-m",
+        turn_id="turn-1",
+        kind="questions",
+        title="Which tools?",
+        detail=None,
+        options=[],
+        questions=[
+            Question(
+                id="q-tools",
+                title="Which tools should it use?",
+                prompt="Pick all that apply.",
+                options=[
+                    QuestionOption("github", "GitHub", None),
+                    QuestionOption("jira", "Jira", None),
+                    QuestionOption("drive", "Google Drive", None),
+                ],
+                multi_select=True,
+                allow_custom_answer=False,
+            )
+        ],
+        room_id=bridged.room_id,
+        thread_id=None,
+        expires_at=None,
+    )
+    post = ApprovalRequestPost(
+        bridge_id=bridged.bridge_id,
+        agent_id=AGENT,
+        session_id=SESSION,
+        request_id="req-m",
+        token="tok-m",
+        handle="A4",
+        external_channel_id=bridged.channel_id,
+        external_post_id="1700000000.0444",
+    )
+    async with session_factory() as db, db.begin():
+        db.add(post)
+    return post
+
+
+def _sent_ticks(bridged, picked: list[str], token: str = "tok-m"):
+    return _press(
+        bridged, PICKS_ACTION, token=token, message_ref="1700000000.0444"
+    ).model_copy(update={"picked": picked})
+
+
+async def _several_state(session_factory) -> tuple[str, list | None]:
+    async with session_factory() as db:
+        row = await db.scalar(
+            select(ApprovalRequest).where(ApprovalRequest.request_id == "req-m")
+        )
+    return row.state, row.answers
+
+
+async def test_several_ticked_options_answer_the_card(
+    service, session_factory, bridged, several_card, people
+):
+    answers = _answers(service, session_factory, bridged, people.owner)
+
+    outcome = await answers.for_press(_sent_ticks(bridged, ["3", "1"]))
+
+    assert outcome == Answered(handle="A4")
+    state, chosen = await _several_state(session_factory)
+    assert state == "answered"
+    assert chosen[0]["selected_option_ids"] == ["github", "drive"]
+
+
+@pytest.mark.parametrize("picked", [[], ["4"], ["one"], ["١"]])
+async def test_ticks_the_card_did_not_offer_are_refused(
+    service, session_factory, bridged, several_card, people, picked
+):
+    answers = _answers(service, session_factory, bridged, people.owner)
+
+    outcome = await answers.for_press(_sent_ticks(bridged, picked))
+
+    assert isinstance(outcome, Refused)
+    assert (await _several_state(session_factory))[0] == "open"
+
+
+async def test_ticks_do_not_answer_a_single_choice_card(
+    service, session_factory, bridged, confirm_card, people
+):
+    answers = _answers(service, session_factory, bridged, people.owner)
+    press = _press(
+        bridged, PICKS_ACTION, token="tok-c", message_ref=CONFIRM_POST
+    ).model_copy(update={"picked": ["1", "2"]})
+
+    assert isinstance(await answers.for_press(press), Refused)
+    assert (await _confirm_state(session_factory))[0] == "open"

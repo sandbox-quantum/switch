@@ -32,6 +32,7 @@ rather than treating storage validation as sufficient.
 import hashlib
 import ipaddress
 import re
+import socket
 from typing import NoReturn
 from urllib.parse import quote, unquote_plus, urlencode, urlsplit
 
@@ -48,6 +49,10 @@ _BLOCKED_HOSTNAMES = frozenset(
     }
 )
 
+# A host made only of what an IPv4 address can be written with, in any of the
+# forms `inet_aton` reads: decimal, octal or hex parts, one to four of them.
+_NUMERIC_HOST = re.compile(r"^[0-9a-fx.]+$", re.IGNORECASE)
+
 
 # A host part that clients and `urlsplit` read differently.
 _AMBIGUOUS_HOST = re.compile(r"[\\%]|[^\x00-\x7f]")
@@ -62,16 +67,28 @@ def _reject(reason: str) -> NoReturn:
 
 
 def _check_host(hostname: str) -> None:
-    if hostname.lower() in _BLOCKED_HOSTNAMES:
+    normalized = hostname.lower().rstrip(".")
+    if normalized in _BLOCKED_HOSTNAMES or normalized.endswith(".localhost"):
         _reject("must not point at the local machine")
 
     try:
-        address = ipaddress.ip_address(hostname)
+        address: ipaddress.IPv4Address | ipaddress.IPv6Address = ipaddress.ip_address(
+            normalized
+        )
     except ValueError:
-        return
+        if not _NUMERIC_HOST.fullmatch(normalized):
+            return
+        try:
+            address = ipaddress.IPv4Address(socket.inet_aton(normalized))
+        except (OSError, ValueError):
+            return
+
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
+        address = address.ipv4_mapped
 
     if (
-        address.is_private
+        not address.is_global
+        or address.is_private
         or address.is_loopback
         or address.is_link_local
         or address.is_reserved
@@ -339,3 +356,24 @@ def normalise_icon_url(url: str | None) -> str | None:
         return None
 
     return prepare_icon_url(url)
+
+
+# switch-buddy's picture, as its official template stores it.
+BUDDY_ICON_URL = "https://raw.githubusercontent.com/sandbox-quantum/switch/main/assets/switch-buddy.png"
+# The first characters of the SHA-256 of `assets/switch-buddy.png`. The picture
+# is redrawn at the same address, and chat platforms cache an icon by its URL,
+# so each drawing is handed to them under its own address. A test holds this to
+# the file, so redrawing it means changing this too.
+BUDDY_ICON_VERSION = "7c12a94a9d71"
+
+
+def platform_icon_url(url: str) -> str:
+    """`url` as a chat platform should be handed it.
+
+    switch-buddy's picture gains its version, so a platform that fetched an
+    earlier drawing fetches this one rather than showing the one it cached.
+    Any other URL is returned as it is.
+    """
+    if url != BUDDY_ICON_URL:
+        return url
+    return f"{url}?v={BUDDY_ICON_VERSION}"

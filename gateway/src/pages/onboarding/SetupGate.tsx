@@ -1,55 +1,61 @@
+import { firstRunShown } from "@switch-console/chat-ui/components/buddy-frame";
+import { FIRST_RUN_PRIMARY_BUTTON } from "@switch-console/chat-ui/components/first-run";
+import type { LicenseAcceptance, TeamSurvey } from "@switch-console/chat-ui/contracts/onboarding";
+import {
+  TEAM_SURVEY_LINES,
+  buddyIntro,
+  clearPendingAccept,
+  greeting,
+  licenseLines,
+} from "@switch-console/chat-ui/model/first-run";
 import { Alert } from "@switch-console/chat-ui/primitives/alert";
 import { Button } from "@switch-console/chat-ui/primitives/button";
 import { type ReactNode, useCallback, useEffect, useState } from "react";
-import {
-  type LicenseAcceptance,
-  type TeamSurvey,
-  fetchLicenseAcceptance,
-  fetchTeamSurvey,
-} from "../../data/api";
+import { fetchLicenseAcceptance, fetchTeamSurvey } from "../../data/api";
 import { useAuth } from "../../data/AuthContext";
-import { GATEWAY_ONBOARDING } from "../../data/featureFlags";
-import { PRIMARY_BUTTON } from "../auth/AuthLayout";
+import { HOSTED_AGENTS } from "../../data/featureFlags";
 import CenteredCard from "./CenteredCard";
-import BuddyFrame, { BuddyFrameBackdrop, firstRunShown, greeting } from "./BuddyFrame";
+import BuddyFrame, { BuddyFrameBackdrop } from "./BuddyFrame";
 import { Spinner } from "@switch-console/chat-ui/primitives/spinner";
-import { LicenseStep, clearPendingAccept, licenseLines } from "./License";
-import TeamSurveyStep, { TEAM_SURVEY_LINES } from "./TeamSurveyStep";
+import { LicenseStep } from "./License";
+import TeamSurveyStep from "./TeamSurveyStep";
 
 interface Steps {
-  survey: TeamSurvey;
+  survey: TeamSurvey | null;
   license: LicenseAcceptance;
 }
 
-/** Where the dashboard onboards people, asks each person to accept the
- * license once per version of it, and the person who set up the organization
- * once about their team, before anything else. Signing up asks for the
- * license before the organization is set up (`OnboardingPage`), so here it is
- * someone who joined one, or a license that changed. Elsewhere, shows the
- * dashboard as it is. */
+/** Where the dashboard onboards people or keeps organizations in WorkOS, asks
+ * each person to accept the license once per version, before anything else.
+ * Where it onboards people, also asks the person who set up the organization
+ * once about their team. Signing up asks for the license before the
+ * organization is set up (`OnboardingPage`), so here it is someone who joined
+ * one, someone who never accepted it, or a license that changed. Elsewhere,
+ * shows the dashboard as it is. */
 export default function SetupGate({ children }: { children: ReactNode }) {
-  const { capabilities } = useAuth();
-  if (capabilities.features[GATEWAY_ONBOARDING] !== true) return <>{children}</>;
-  return <FirstRunSteps>{children}</FirstRunSteps>;
+  const { capabilities, session } = useAuth();
+  const onboarding = capabilities.features[HOSTED_AGENTS] === true;
+  if (!onboarding && session?.organizations_in_directory !== true) return <>{children}</>;
+  return <FirstRunSteps onboarding={onboarding}>{children}</FirstRunSteps>;
 }
 
-function FirstRunSteps({ children }: { children: ReactNode }) {
+function FirstRunSteps({ onboarding, children }: { onboarding: boolean; children: ReactNode }) {
   const { user } = useAuth();
   const [steps, setSteps] = useState<Steps | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(() => {
     setError(null);
-    Promise.all([fetchTeamSurvey(), fetchLicenseAcceptance()]).then(
+    Promise.all([onboarding ? fetchTeamSurvey() : null, fetchLicenseAcceptance()]).then(
       ([survey, license]) => setSteps({ survey, license }),
       (err: unknown) => setError(err instanceof Error ? err.message : String(err)),
     );
-  }, []);
+  }, [onboarding]);
   useEffect(load, [load]);
   // Get started follows these steps: fetched now, it opens without a wait.
   useEffect(() => {
-    void import("../get-started/GetStartedPage");
-  }, []);
+    if (onboarding) void import("../get-started/GetStartedPage");
+  }, [onboarding]);
   // Accepted, perhaps by a click whose answer the page never saw: nothing is pending.
   const accepted = steps !== null && steps.license.accepted_version === steps.license.version;
   useEffect(() => {
@@ -61,7 +67,7 @@ function FirstRunSteps({ children }: { children: ReactNode }) {
       <CenteredCard title="Something went wrong" subtitle="Switch couldn't check whether your account is set up.">
         <div className="flex flex-col gap-5">
           <Alert variant="destructive">{error}</Alert>
-          <Button className={PRIMARY_BUTTON} onClick={load}>
+          <Button className={FIRST_RUN_PRIMARY_BUTTON} onClick={load}>
             Try again
           </Button>
         </div>
@@ -84,7 +90,9 @@ function FirstRunSteps({ children }: { children: ReactNode }) {
   const signingUp = steps.license.accepted_version === null;
   const step = !accepted ? (
     <BuddyFrame carriedLineId={null} lastLineId={null} cardDelay={0} exit={null} actions={null} leaving={false}
+      intro={signingUp ? buddyIntro(user?.name) : null}
       step="license"
+      wide
       title="Review the license"
       lines={signingUp ? [greeting(user?.name), ...licenseLines("first")] : licenseLines("changed")}
     >
@@ -94,8 +102,8 @@ function FirstRunSteps({ children }: { children: ReactNode }) {
         onAccepted={(license) => setSteps({ ...steps, license })}
       />
     </BuddyFrame>
-  ) : steps.survey.answers === null && steps.survey.asked !== false ? (
-    <BuddyFrame carriedLineId={null} lastLineId={null} cardDelay={0} exit={null} actions={null} leaving={false} step="team" title="Tell us about your team" lines={TEAM_SURVEY_LINES}>
+  ) : steps.survey !== null && steps.survey.answers === null && steps.survey.asked !== false ? (
+    <BuddyFrame carriedLineId={null} lastLineId={null} cardDelay={0} exit={null} actions={null} leaving={false} intro={null} step="team" title="Tell us about your team" lines={TEAM_SURVEY_LINES}>
       <TeamSurveyStep survey={steps.survey} onAnswered={(survey) => setSteps({ ...steps, survey })} />
     </BuddyFrame>
   ) : null;

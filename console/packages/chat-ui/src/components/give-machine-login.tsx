@@ -6,7 +6,12 @@ import type {
   BrowserSignInState,
   MachineLoginInput,
 } from '../contracts/machine-logins';
-import { type LoginKind, type LoginKindOption, loginHint } from '../model/provider-catalogue';
+import {
+  browserAlternative,
+  type LoginKind,
+  type LoginKindOption,
+  loginHint,
+} from '../model/provider-catalogue';
 import { signInFileCredential } from '../model/seal-login';
 import { VERTEX_DEFAULT_REGION } from '../model/vertex-login';
 import { Button } from '../primitives/button';
@@ -15,6 +20,7 @@ import { SegmentedControl } from '../primitives/segmented-control';
 import { Spinner } from '../primitives/spinner';
 import { Textarea } from '../primitives/textarea';
 import { BrowserSignInPanel } from './browser-sign-in';
+import { isOpenCodeKey, OpenCodeKeySteps } from './opencode-key-steps';
 
 /** Where an operation sent to a machine stands: still being worked on, done, or why not. */
 export type OperationOutcome =
@@ -35,7 +41,8 @@ const VERTEX_SOURCES: { value: VertexSource; label: string }[] = [
  * the machine took it up (`outcome`); the app keeps its machines under
  * `[...queryKey, 'machines']`, read again once the provider signs in.
  * An app that checks which key the login is sealed to says so in `sealing`,
- * and holds the login back until it has a key it trusts.
+ * and holds the login back until it has a key it trusts. A browser sign-in
+ * is sealed by the machine itself, so `sealing` has no say over it.
  */
 export function GiveMachineLogin({
   machineName,
@@ -44,6 +51,7 @@ export function GiveMachineLogin({
   kinds,
   thisComputer,
   browser,
+  browserNote,
   queryKey,
   give,
   outcome: readOutcome,
@@ -60,6 +68,8 @@ export function GiveMachineLogin({
   thisComputer: boolean;
   /** How the app runs a browser sign-in on the machine, when `kinds` offers one; else null. */
   browser: BrowserSignInHost | null;
+  /** Why the machine is not offered a browser sign-in it would be with an update; else null. */
+  browserNote: string | null;
   queryKey: readonly unknown[];
   /** Seals and sends the login; answers the operation the machine takes it up with. */
   give: (login: MachineLoginInput) => Promise<string>;
@@ -82,6 +92,7 @@ export function GiveMachineLogin({
   const announced = useRef<string | null>(null);
   const [signInId, setSignInId] = useState<string | null>(null);
   const name = providerName;
+  const alternative = browserAlternative(provider, kinds);
   if (kinds.some((each) => each.value === 'browser') && !browser)
     throw new Error('A browser sign-in is offered without a way to run it.');
 
@@ -104,11 +115,8 @@ export function GiveMachineLogin({
             : { source: 'typed', kind, credential };
       return give(login);
     },
-    onSuccess: (id) => {
-      setCredential('');
-      setPickedFile(null);
-      setOperationId(id);
-    },
+    // The login stays in its field while the machine checks it, to correct if it is refused.
+    onSuccess: (id) => setOperationId(id),
   });
 
   const outcome = useQuery({
@@ -135,7 +143,14 @@ export function GiveMachineLogin({
   const result = kind === 'browser' ? undefined : outcome.data;
   const succeeded =
     kind === 'browser' ? signIn.data?.state === 'succeeded' : result?.state === 'succeeded';
+  const signedInWithLogin = succeeded && kind !== 'browser';
   const settledId = kind === 'browser' ? signInId : operationId;
+  // Once taken up, the login is not kept here.
+  useEffect(() => {
+    if (!signedInWithLogin) return;
+    setCredential('');
+    setPickedFile(null);
+  }, [signedInWithLogin]);
   // The machine now reports the provider ready: show it without waiting for the next poll.
   useEffect(() => {
     if (!succeeded || announced.current === settledId) return;
@@ -150,6 +165,17 @@ export function GiveMachineLogin({
     (sealing === null || sealing.ready) &&
     (!needsCredential || credential.trim() !== '') &&
     (kind !== 'vertex' || (project.trim() !== '' && region.trim() !== ''));
+
+  const chooseKind = (next: LoginKind) => {
+    setKind(next);
+    setCredential('');
+    setPickedFile(null);
+    setPickError(null);
+    giving.reset();
+    setOperationId(null);
+    starting.reset();
+    setSignInId(null);
+  };
 
   const pickKey = async (file: File | undefined) => {
     if (!file) return;
@@ -179,170 +205,192 @@ export function GiveMachineLogin({
     <div className="space-y-3 rounded-lg border bg-background-1 p-3 text-sm" role="group">
       <div className="flex items-center gap-2">
         <KeyRound className="size-4 text-foreground-muted" />
-        <span>
-          Give {machineName} a login for {name}
-        </span>
+        <span>Sign in with {name}</span>
       </div>
-      {kinds.length > 1 && (
-        <SegmentedControl
-          value={kind}
-          onChange={(next) => {
-            setKind(next);
-            setCredential('');
-            setPickedFile(null);
-            setPickError(null);
-            giving.reset();
-            starting.reset();
-            setSignInId(null);
-          }}
-          options={kinds}
-          ariaLabel={`${name} login`}
-        />
-      )}
-      {kind === 'vertex' && thisComputer && (
-        <SegmentedControl
-          value={vertexSource}
-          onChange={(next) => {
-            setVertexSource(next);
-            setCredential('');
-            setPickedFile(null);
-            setPickError(null);
-            giving.reset();
-          }}
-          options={VERTEX_SOURCES}
-          ariaLabel="Google credential"
-        />
-      )}
-      <p className="text-xs text-foreground-muted">
-        {loginHint(provider, name, kind, vertexSource)}
-      </p>
-      {kind === 'vertex' && vertexSource === 'this-computer' && (
-        <p className="flex items-start gap-2 text-xs" role="note">
-          <TriangleAlert className="mt-0.5 size-3.5 shrink-0 text-amber-500" />
-          This gives {machineName} all of your Google Cloud access, and agents there run any command
-          they choose. A key for a Vertex-only service account gives it only Vertex AI.
-        </p>
-      )}
-      {kind === 'vertex' && vertexSource === 'key' && (
-        <div className="space-y-2">
-          <Textarea
-            aria-label="Service account key"
-            autoComplete="off"
-            spellCheck={false}
-            placeholder='{"type": "service_account", …}'
-            className="max-h-32 font-mono text-xs [-webkit-text-security:disc]"
-            value={credential}
-            onChange={(event) => {
-              setCredential(event.target.value);
-              setPickedFile(null);
-            }}
-            disabled={waiting}
-          />
-          <div className="flex items-center gap-2">
-            <input
-              ref={fileInput}
-              type="file"
-              accept=".json,application/json"
-              className="hidden"
-              aria-label="Service account key file"
-              onChange={(event) => {
-                void pickKey(event.target.files?.[0]);
-                event.target.value = '';
+      {/* Signed in with a key or file: nothing left to fill in, only the outcome and Done. */}
+      {!signedInWithLogin && (
+        <>
+          {kinds.length > 1 && (
+            <SegmentedControl
+              value={kind}
+              onChange={chooseKind}
+              options={kinds}
+              ariaLabel={`${name} login`}
+            />
+          )}
+          {kind === 'vertex' && thisComputer && (
+            <SegmentedControl
+              value={vertexSource}
+              onChange={(next) => {
+                setVertexSource(next);
+                setCredential('');
+                setPickedFile(null);
+                setPickError(null);
+                giving.reset();
               }}
+              options={VERTEX_SOURCES}
+              ariaLabel="Google credential"
             />
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={waiting}
-              onClick={() => fileInput.current?.click()}
-            >
-              <Upload className="mr-1.5 size-3.5" />
-              Pick a file…
-            </Button>
-            {pickedFile && <span className="text-xs text-foreground-muted">Read {pickedFile}</span>}
-          </div>
-        </div>
-      )}
-      {kind === 'vertex' && (
-        <div className="flex gap-2">
-          <label className="flex-1 space-y-1 text-xs text-foreground-muted">
-            <span>Google Cloud project</span>
-            <Input
-              aria-label="Google Cloud project"
-              placeholder="my-gcp-project"
-              value={project}
-              onChange={(event) => setProject(event.target.value)}
-              disabled={waiting}
+          )}
+          {browserNote && (
+            <p className="text-xs text-foreground-muted" role="note">
+              {browserNote}
+            </p>
+          )}
+          {isOpenCodeKey(provider, kind) ? (
+            <OpenCodeKeySteps />
+          ) : (
+            <p className="text-xs text-foreground-muted">
+              {loginHint(provider, name, kind, vertexSource)}
+            </p>
+          )}
+          {kind === 'browser' && alternative && !succeeded && (
+            <p className="text-xs text-foreground-muted">
+              {alternative.question}{' '}
+              <button
+                type="button"
+                className="cursor-pointer text-foreground underline underline-offset-2"
+                onClick={() => chooseKind(alternative.kind)}
+              >
+                {alternative.action}
+              </button>
+            </p>
+          )}
+          {kind === 'vertex' && vertexSource === 'this-computer' && (
+            <p className="flex items-start gap-2 text-xs" role="note">
+              <TriangleAlert className="mt-0.5 size-3.5 shrink-0 text-amber-500" />
+              This gives {machineName} all of your Google Cloud access, and agents there run any
+              command they choose. A key for a Vertex-only service account gives it only Vertex AI.
+            </p>
+          )}
+          {kind === 'vertex' && vertexSource === 'key' && (
+            <div className="space-y-2">
+              <Textarea
+                aria-label="Service account key"
+                autoComplete="off"
+                spellCheck={false}
+                placeholder='{"type": "service_account", …}'
+                className="max-h-32 font-mono text-xs [-webkit-text-security:disc]"
+                value={credential}
+                onChange={(event) => {
+                  setCredential(event.target.value);
+                  setPickedFile(null);
+                }}
+                disabled={waiting}
+              />
+              <div className="flex items-center gap-2">
+                <input
+                  ref={fileInput}
+                  type="file"
+                  accept=".json,application/json"
+                  className="hidden"
+                  aria-label="Service account key file"
+                  onChange={(event) => {
+                    void pickKey(event.target.files?.[0]);
+                    event.target.value = '';
+                  }}
+                />
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={waiting}
+                  onClick={() => fileInput.current?.click()}
+                >
+                  <Upload className="mr-1.5 size-3.5" />
+                  Pick a file…
+                </Button>
+                {pickedFile && (
+                  <span className="text-xs text-foreground-muted">Read {pickedFile}</span>
+                )}
+              </div>
+            </div>
+          )}
+          {kind === 'vertex' && (
+            <div className="flex gap-2">
+              <label className="flex-1 space-y-1 text-xs text-foreground-muted">
+                <span>Google Cloud project</span>
+                <Input
+                  aria-label="Google Cloud project"
+                  placeholder="my-gcp-project"
+                  value={project}
+                  onChange={(event) => setProject(event.target.value)}
+                  disabled={waiting}
+                />
+              </label>
+              <label className="w-32 space-y-1 text-xs text-foreground-muted">
+                <span>Region</span>
+                <Input
+                  aria-label="Region"
+                  value={region}
+                  onChange={(event) => setRegion(event.target.value)}
+                  disabled={waiting}
+                />
+              </label>
+            </div>
+          )}
+          {kind === 'auth-json' && (
+            <div className="flex items-center gap-2">
+              <input
+                ref={fileInput}
+                type="file"
+                accept=".json,application/json"
+                className="hidden"
+                aria-label={`${name} sign-in file`}
+                onChange={(event) => {
+                  void pickKey(event.target.files?.[0]);
+                  event.target.value = '';
+                }}
+              />
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={waiting}
+                onClick={() => fileInput.current?.click()}
+              >
+                <Upload className="mr-1.5 size-3.5" />
+                Pick a file…
+              </Button>
+              {pickedFile && (
+                <span className="text-xs text-foreground-muted">Read {pickedFile}</span>
+              )}
+            </div>
+          )}
+          {kind === 'browser' && (starting.isPending || signInId !== null) && (
+            <BrowserSignInPanel
+              key={signInId ?? 'starting'}
+              machineName={machineName}
+              provider={provider}
+              providerName={name}
+              state={signInState}
+              sendCode={(code) => browser!.sendCode(signInId!, code)}
+              openPage={browser!.openPage}
+              failureText={failureText}
+              centered={false}
             />
-          </label>
-          <label className="w-32 space-y-1 text-xs text-foreground-muted">
-            <span>Region</span>
-            <Input
-              aria-label="Region"
-              value={region}
-              onChange={(event) => setRegion(event.target.value)}
-              disabled={waiting}
-            />
-          </label>
-        </div>
+          )}
+          {kind === 'browser' && starting.error && (
+            <p className="flex items-start gap-2 text-xs" role="alert">
+              <CircleAlert className="mt-0.5 size-3.5 shrink-0 text-amber-500" />
+              {failureText(starting.error, `The sign-in could not be started on ${machineName}.`)}
+            </p>
+          )}
+          {kind !== 'this-computer' &&
+            kind !== 'vertex' &&
+            kind !== 'auth-json' &&
+            kind !== 'browser' && (
+              <Input
+                type="password"
+                autoComplete="off"
+                aria-label={kind === 'setup-token' ? 'Setup token' : 'API key'}
+                placeholder={isOpenCodeKey(provider, kind) ? 'oc_sk_…' : undefined}
+                value={credential}
+                onChange={(event) => setCredential(event.target.value)}
+                disabled={waiting}
+              />
+            )}
+          {kind !== 'browser' && sealing?.note}
+        </>
       )}
-      {kind === 'auth-json' && (
-        <div className="flex items-center gap-2">
-          <input
-            ref={fileInput}
-            type="file"
-            accept=".json,application/json"
-            className="hidden"
-            aria-label={`${name} sign-in file`}
-            onChange={(event) => {
-              void pickKey(event.target.files?.[0]);
-              event.target.value = '';
-            }}
-          />
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={waiting}
-            onClick={() => fileInput.current?.click()}
-          >
-            <Upload className="mr-1.5 size-3.5" />
-            Pick a file…
-          </Button>
-          {pickedFile && <span className="text-xs text-foreground-muted">Read {pickedFile}</span>}
-        </div>
-      )}
-      {kind === 'browser' && (starting.isPending || signInId !== null) && (
-        <BrowserSignInPanel
-          key={signInId ?? 'starting'}
-          machineName={machineName}
-          provider={provider}
-          providerName={name}
-          state={signInState}
-          sendCode={(code) => browser!.sendCode(signInId!, code)}
-          failureText={failureText}
-          centered={false}
-        />
-      )}
-      {kind === 'browser' && starting.error && (
-        <p className="flex items-start gap-2 text-xs" role="alert">
-          <CircleAlert className="mt-0.5 size-3.5 shrink-0 text-amber-500" />
-          {failureText(starting.error, `The sign-in could not be started on ${machineName}.`)}
-        </p>
-      )}
-      {kind !== 'this-computer' &&
-        kind !== 'vertex' &&
-        kind !== 'auth-json' &&
-        kind !== 'browser' && (
-          <Input
-            type="password"
-            autoComplete="off"
-            aria-label={kind === 'setup-token' ? 'Setup token' : 'API key'}
-            value={credential}
-            onChange={(event) => setCredential(event.target.value)}
-            disabled={waiting}
-          />
-        )}
-      {sealing?.note}
       {waiting && operationId !== null && (
         <p className="flex items-center gap-2 text-xs text-foreground-muted" role="status">
           <Spinner className="size-3.5" />
@@ -390,7 +438,7 @@ export function GiveMachineLogin({
               giving.mutate();
             }}
           >
-            Give login
+            Sign in
           </Button>
         )}
       </div>

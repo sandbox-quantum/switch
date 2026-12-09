@@ -153,12 +153,42 @@ describe('executeOperation', () => {
     });
   });
 
+  it('signs a provider out where the machine keeps its login, and says why it could not', async () => {
+    const signOut = (params: Record<string, unknown>) =>
+      operation({ kind: 'provider.sign_out', agent_id: null, params });
+    const asked: string[] = [];
+    const box = deps({
+      signOut: async (provider) => {
+        asked.push(provider);
+        return provider === 'cursor'
+          ? { status: claudeStatus }
+          : { problem: { code: 'operation_unsupported', message: 'No sign-in kept.' } };
+      },
+    }).deps;
+    expect(await executeOperation(signOut({ provider: 'cursor' }), box)).toEqual({
+      outcome: 'succeeded',
+      output: { provider: claudeStatus },
+    });
+    expect(await executeOperation(signOut({ provider: 'codex' }), box)).toEqual({
+      outcome: 'failed',
+      error: { code: 'operation_unsupported', message: 'No sign-in kept.' },
+    });
+    expect(asked).toEqual(['cursor', 'codex']);
+    expect(await executeOperation(signOut({ provider: 'nope' }), box)).toMatchObject({
+      error: { code: 'validation_error' },
+    });
+    // A controller that keeps no sign-in of its own (not a box).
+    expect(await executeOperation(signOut({ provider: 'cursor' }), deps().deps)).toMatchObject({
+      error: { code: 'operation_unsupported' },
+    });
+  });
+
   it('checks a login sent only to be checked, answering fixed words only', async () => {
     const check = (params: Record<string, unknown>) =>
       operation({ kind: 'provider.check_login', agent_id: null, params });
     const sealed = { alg: 'X25519-HKDF-SHA256-A256GCM', ciphertext: 'c' };
     const asked: unknown[] = [];
-    const withVerdict = (verdict: 'ok' | 'rejected' | 'unreachable') =>
+    const withVerdict = (verdict: 'ok' | 'rejected' | 'unsubscribed' | 'unreachable') =>
       deps({
         checkLogin: async (provider, given) => {
           asked.push([provider, given]);
@@ -178,6 +208,16 @@ describe('executeOperation', () => {
     expect(
       await executeOperation(check({ provider: 'codex', sealed }), withVerdict('unreachable'))
     ).toMatchObject({ outcome: 'failed', error: { code: 'login_not_checked' } });
+    // An OpenCode Go key whose account has no subscription: refused, saying so.
+    expect(
+      await executeOperation(check({ provider: 'opencode', sealed }), withVerdict('unsubscribed'))
+    ).toMatchObject({
+      outcome: 'failed',
+      error: {
+        code: 'login_rejected',
+        message: expect.stringContaining('no OpenCode Go subscription'),
+      },
+    });
     const refused = deps({
       checkLogin: async () => ({ problem: { code: 'provider_login_missing', message: 'No.' } }),
     }).deps;

@@ -12,7 +12,8 @@ from dataclasses import dataclass, field
 class SignInError(Exception):
     """A sign-in that did not finish, and why, as the dashboard's sign-in page
     names it (`?sign_in_error=`): `cancelled`, `refused`, `expired`,
-    `email_unverified`, `account_conflict`, `signup_refused`,
+    `email_unverified`, `account_conflict`, `email_unconfirmed_link`,
+    `signup_refused`,
     `impersonation`, `unavailable` or `misconfigured`. Logged where raised."""
 
     def __init__(self, code: str) -> None:
@@ -52,6 +53,9 @@ class Identity:
     match_legacy: bool
     # The provider session the sign-in stands on (WorkOS AuthKit only).
     provider_session: ProviderSession | None
+    # The WorkOS organization the sign-in was for, the one an invitation was
+    # to or the person picked on AuthKit's page (WorkOS AuthKit only).
+    workos_organization_id: str | None
 
 
 def challenge_of(verifier: str) -> str:

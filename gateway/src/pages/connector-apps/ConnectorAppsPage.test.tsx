@@ -1,12 +1,9 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { CONNECTORS_NOT_ENABLED, type ConnectorApp, type ConnectorApps } from "../../data/api";
-import { useAuth } from "../../data/AuthContext";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { ConnectorApp, ConnectorApps } from "../../data/api";
 import ConnectorAppsPage from "./ConnectorAppsPage";
-import { audienceText, PUBLIC_URL_BANNER } from "./connectorApps";
+import { PUBLIC_URL_BANNER } from "./connectorApps";
 import { app } from "./testFixtures";
-
-vi.mock("../../data/AuthContext", () => ({ useAuth: vi.fn() }));
 
 const NONE_GOOGLE = app({
   source: "none",
@@ -63,52 +60,35 @@ function listOf(...apps: ConnectorApp[]): ConnectorApps {
   };
 }
 
-// Only the operator reaches this page (the route table guards it); what it
-// reads is whether the server runs connectors at all.
-function connectors(enabled = true) {
-  vi.mocked(useAuth).mockReturnValue({
-    capabilities: { features: { service_connections: enabled } },
-  } as ReturnType<typeof useAuth>);
-}
-
+/** The app's details, opening its side panel from its row first. */
 function card(slug: string) {
+  if (screen.queryByTestId(`connector-app-${slug}`) === null)
+    fireEvent.click(screen.getByTestId(`app-row-${slug}`));
   return within(screen.getByTestId(`connector-app-${slug}`));
 }
 
 describe("ConnectorAppsPage", () => {
-  beforeEach(() => connectors());
   afterEach(() => {
     cleanup();
     vi.unstubAllGlobals();
-  });
-
-  it("says what to turn on where the server has no connectors, and asks nothing of it", () => {
-    connectors(false);
-    const calls = serve(listOf());
-    render(<ConnectorAppsPage />);
-    expect(screen.getByText(CONNECTORS_NOT_ENABLED)).toBeTruthy();
-    expect(screen.queryAllByTestId(/connector-app-/)).toEqual([]);
-    expect(calls).toEqual([]);
   });
 
   it("lists every app, what needs setting up first, and who sets themselves up", async () => {
     serve(listOf(GITHUB, NONE_GOOGLE));
     render(<ConnectorAppsPage />);
     expect(await screen.findByText("Not set up")).toBeTruthy();
-    const cards = screen.getAllByTestId(/connector-app-/);
-    expect(cards.map((c) => c.dataset.testid)).toEqual([
-      "connector-app-google-workspace",
-      "connector-app-github",
-    ]);
+    const notSetUp = screen.getByRole("region", { name: "Not set up" });
+    expect(within(notSetUp).getByRole("button", { name: "Set up Google Workspace" })).toBeTruthy();
+    const ready = screen.getByRole("region", { name: "Ready" });
+    expect(within(ready).getAllByTestId(/app-row-/).map((row) => row.dataset.testid)).toEqual(["app-row-github"]);
     expect(card("github").getByText("Ready")).toBeTruthy();
-    expect(card("github").getByText(/Secret ends in cd34 · Key SHA256:example/)).toBeTruthy();
+    expect(card("github").getByText(/Ends in cd34 · Key SHA256:example/)).toBeTruthy();
     expect(card("github").getByText("Used by 12 people in 3 workspaces")).toBeTruthy();
-    expect(card("google-workspace").getByRole("button", { name: "Set up Google Workspace" })).toBeTruthy();
     expect(screen.queryByText(PUBLIC_URL_BANNER)).toBeNull();
     expect(screen.getByText(/People are sent back to https:\/\/switch\.example\.test\./)).toBeTruthy();
   });
 
-  it("opens the setup of the app a link named, and only one that still needs setting up", async () => {
+  it("opens the setup of the app a link named, and the panel of one already set up", async () => {
     window.history.pushState({}, "", "/settings/org/connector-apps?set_up=google-workspace");
     serve(listOf(GITHUB, NONE_GOOGLE));
     render(<ConnectorAppsPage />);
@@ -117,8 +97,8 @@ describe("ConnectorAppsPage", () => {
 
     window.history.pushState({}, "", "/settings/org/connector-apps?set_up=github");
     render(<ConnectorAppsPage />);
-    expect(await screen.findByText("Ready")).toBeTruthy();
-    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(await screen.findByRole("region", { name: "GitHub app" })).toBeTruthy();
+    expect(screen.queryByRole("region", { name: "App setup" })).toBeNull();
     window.history.pushState({}, "", "/");
   });
 
@@ -147,7 +127,7 @@ describe("ConnectorAppsPage", () => {
       },
     });
     render(<ConnectorAppsPage />);
-    await screen.findByTestId("connector-app-github");
+    await screen.findByTestId("app-row-github");
     const line =
       "Agents can read only: the App lacks Contents and Pull requests write. Write grants are refused.";
     expect(card("github").getByText(line)).toBeTruthy();
@@ -208,10 +188,10 @@ describe("ConnectorAppsPage", () => {
     });
     render(<ConnectorAppsPage />);
     fireEvent.click(await screen.findByRole("button", { name: "Set up Google Workspace" }));
-    expect(screen.getByText(audienceText("internal"))).toBeTruthy();
+    expect(screen.getByText(/Select Internal\. Google verification/)).toBeTruthy();
     fireEvent.click(screen.getByLabelText("Anyone with a Google account"));
-    expect(screen.getByText(audienceText("external"))).toBeTruthy();
-    expect(screen.queryByText(audienceText("internal"))).toBeNull();
+    expect(screen.getByText(/Select External, and add/)).toBeTruthy();
+    expect(screen.queryByText(/Select Internal\. Google verification/)).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Next" }));
 
     const secret = screen.getByLabelText("Client secret") as HTMLInputElement;
@@ -275,6 +255,44 @@ describe("ConnectorAppsPage", () => {
     expect(card("airtable").getByText(/Have someone else connect once to confirm\./)).toBeTruthy();
   });
 
+  it("asks for the account an app pins, held to its form, and saves it with the app", async () => {
+    const pinned = {
+      ...NONE_GOOGLE,
+      slug: "example",
+      name: "Example",
+      redirect_uri: "https://switch.example.test/gateway/service-connections/example/flows/callback",
+      redirect_uris: ["https://switch.example.test/gateway/service-connections/example/flows/callback"],
+      choice_fields: [
+        { name: "account", label: "Account", help: "As in your account's URL.", pattern: "[a-z0-9]+(-[a-z0-9]+)+" },
+      ],
+      choices: {},
+    };
+    const calls = serve(listOf(pinned), {
+      "PUT /gateway/connector-apps/example": [200, { ...pinned, source: "saved", checks: [] }],
+    });
+    render(<ConnectorAppsPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "Set up Example" }));
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    fireEvent.change(screen.getByLabelText("Client ID"), { target: { value: "example-client-id" } });
+    fireEvent.change(screen.getByLabelText("Client secret"), { target: { value: "example-secret" } });
+    const save = screen.getByRole("button", { name: "Check and save" }) as HTMLButtonElement;
+    expect(save.disabled).toBe(true);
+    const account = screen.getByLabelText("Account");
+    fireEvent.change(account, { target: { value: "evil.example.test" } });
+    expect(screen.getByText("Account is not in the form Example uses.")).toBeTruthy();
+    expect(save.disabled).toBe(true);
+    fireEvent.change(account, { target: { value: "acme-xy123" } });
+    expect(save.disabled).toBe(false);
+    fireEvent.click(save);
+    await waitFor(() => expect(calls.some((c) => c.method === "PUT")).toBe(true));
+    expect(calls.find((c) => c.method === "PUT")?.body).toEqual({
+      client_id: "example-client-id",
+      client_secret: "example-secret",
+      replace: false,
+      choices: { account: "acme-xy123" },
+    });
+  });
+
   it("shows what a passing check could not see as a note", async () => {
     serve(listOf(app()), {
       "POST /gateway/connector-apps/google-workspace/check": [
@@ -294,7 +312,7 @@ describe("ConnectorAppsPage", () => {
       ],
     });
     render(<ConnectorAppsPage />);
-    await screen.findByTestId("connector-app-google-workspace");
+    await screen.findByTestId("app-row-google-workspace");
     fireEvent.click(card("google-workspace").getByRole("button", { name: "Check it works" }));
     expect(await card("google-workspace").findByText("Google knows the client.")).toBeTruthy();
     expect(card("google-workspace").getByText("Note:").tagName).toBe("STRONG");
@@ -308,6 +326,7 @@ describe("ConnectorAppsPage", () => {
     );
     render(<ConnectorAppsPage />);
     fireEvent.click(await screen.findByRole("button", { name: "Set up GitHub" }));
+    fireEvent.click(screen.getByRole("button", { name: "Set up by hand instead" }));
     fireEvent.click(screen.getByRole("button", { name: "Next" }));
     fireEvent.change(screen.getByLabelText("Client ID"), { target: { value: "example-client-id" } });
     fireEvent.change(screen.getByLabelText("Client secret"), { target: { value: "example-secret" } });
@@ -327,12 +346,118 @@ describe("ConnectorAppsPage", () => {
     expect(document.body.textContent).not.toContain("example-not-a-real-key-material");
   });
 
+  it("creates GitHub's App on GitHub, filled in, and saves what comes back", async () => {
+    const github: ConnectorApp = { ...GITHUB, ...NONE_GOOGLE, slug: "github", name: "GitHub", kind: "github_app" };
+    const calls = serve(listOf(github), {
+      "POST /gateway/connector-apps/github/manifest": [
+        200,
+        { action: "https://github.com/settings/apps/new", manifest: { name: "Switch (example)" } },
+      ],
+    });
+    const submit = vi.spyOn(HTMLFormElement.prototype, "submit").mockImplementation(() => {});
+    window.history.replaceState(null, "", "/settings/org/connector-apps?set_up=github");
+    render(<ConnectorAppsPage />);
+    expect(await screen.findByText("Contents, Pull requests: read and write")).toBeTruthy();
+    expect(
+      (screen.getByRole("checkbox", { name: "Only my account can install it" }) as HTMLInputElement).checked,
+    ).toBe(false);
+    expect(screen.getByText("Any account")).toBeTruthy();
+    fireEvent.click(screen.getByLabelText("An organization"));
+    fireEvent.change(screen.getByLabelText("Organization"), { target: { value: "example-org" } });
+    expect(
+      (screen.getByRole("checkbox", { name: "Only example-org can install it" }) as HTMLInputElement).checked,
+    ).toBe(true);
+    expect(screen.getByText("Only example-org")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Create on GitHub" }));
+    await waitFor(() => expect(submit).toHaveBeenCalled());
+    expect(calls.find((c) => c.method === "POST")?.body).toEqual({
+      redirect_url: `${window.location.origin}/settings/org/connector-apps`,
+      organization: "example-org",
+      only_owner: true,
+      name_tag: expect.stringMatching(/^[0-9a-f]{6}$/),
+    });
+    const form = submit.mock.contexts[0] as HTMLFormElement;
+    const state = new URL(form.action).searchParams.get("state");
+    expect(form.action.startsWith("https://github.com/settings/apps/new?state=")).toBe(true);
+    expect(JSON.parse((form.elements.namedItem("manifest") as HTMLInputElement).value)).toEqual({
+      name: "Switch (example)",
+    });
+    expect(JSON.parse(window.sessionStorage.getItem("switch.github-app-manifest")!).state).toBe(state);
+    submit.mockRestore();
+    window.sessionStorage.clear();
+    window.history.replaceState(null, "", "/");
+  });
+
+  it("saves the App GitHub made when GitHub sends the person back with this browser's state", async () => {
+    const github: ConnectorApp = { ...GITHUB, ...NONE_GOOGLE, slug: "github", name: "GitHub", kind: "github_app" };
+    window.sessionStorage.setItem(
+      "switch.github-app-manifest",
+      JSON.stringify({ state: "example-state", scope: "server", service: "github", organization: "acme", startedAt: Date.now() }),
+    );
+    window.history.replaceState(null, "", "/settings/org/connector-apps?code=example-code&state=example-state");
+    const calls = serve(listOf(github), {
+      "POST /gateway/connector-apps/github/manifest/conversion": [
+        200,
+        {
+          ...github,
+          checks: [],
+          created: {
+            name: "Switch (example)",
+            owner: "example-org",
+            html_url: "https://github.com/apps/example",
+          },
+        },
+      ],
+    });
+    render(<ConnectorAppsPage />);
+    const panel = within(await screen.findByRole("region", { name: "GitHub app" }));
+    expect(await panel.findByText("GitHub is set up")).toBeTruthy();
+    expect(panel.getByRole("link", { name: /View on GitHub/ })).toBeTruthy();
+    expect(panel.getByText(/Switch \(example\) was created on example-org and saved/)).toBeTruthy();
+    expect(panel.getByText(/You asked for acme, but GitHub created the App on example-org/)).toBeTruthy();
+    expect(calls.find((c) => c.method === "POST")?.body).toEqual({
+      code: "example-code",
+      replace: false,
+    });
+    expect(window.location.search).toBe("");
+    expect(window.sessionStorage.getItem("switch.github-app-manifest")).toBeNull();
+  });
+
+  it("refuses a code that comes back with another state", async () => {
+    window.sessionStorage.setItem(
+      "switch.github-app-manifest",
+      JSON.stringify({ state: "example-state", scope: "server", service: "github", organization: null, startedAt: Date.now() }),
+    );
+    window.history.replaceState(null, "", "/settings/org/connector-apps?code=example-code&state=other");
+    const calls = serve(listOf(app(), { ...GITHUB, ...NONE_GOOGLE, slug: "github", name: "GitHub", kind: "github_app" }), {});
+    render(<ConnectorAppsPage />);
+    const setup = within(await screen.findByRole("region", { name: "App setup" }));
+    expect(setup.getByText("GitHub isn't set up")).toBeTruthy();
+    expect(setup.getByText(/different setup from the one started here/)).toBeTruthy();
+    expect(calls.some((c) => c.method === "POST")).toBe(false);
+  });
+
+  it("says so when GitHub sends back a setup this tab didn't start in the last hour", async () => {
+    window.sessionStorage.setItem(
+      "switch.github-app-manifest",
+      JSON.stringify({ state: "example-state", scope: "server", service: "github", organization: null, startedAt: 0 }),
+    );
+    window.history.replaceState(null, "", "/settings/org/connector-apps?code=example-code&state=example-state");
+    const calls = serve(listOf(app(), { ...GITHUB, ...NONE_GOOGLE, slug: "github", name: "GitHub", kind: "github_app" }), {});
+    render(<ConnectorAppsPage />);
+    const setup = within(await screen.findByRole("region", { name: "App setup" }));
+    expect(setup.getByText(/over an hour ago/)).toBeTruthy();
+    expect(calls.some((c) => c.method === "POST")).toBe(false);
+    expect(window.location.search).toBe("");
+  });
+
   it("updates a secret without disconnecting anyone", async () => {
     const calls = serve(listOf(app()), {
       "PUT /gateway/connector-apps/google-workspace": [200, app()],
     });
     render(<ConnectorAppsPage />);
-    fireEvent.click(await screen.findByRole("button", { name: "More for Google Workspace" }));
+    await screen.findByTestId("app-row-google-workspace");
+    fireEvent.click(card("google-workspace").getByRole("button", { name: "More for Google Workspace" }));
     fireEvent.click(screen.getByRole("menuitem", { name: "Update secret" }));
     expect(screen.getByText("Nobody is disconnected.")).toBeTruthy();
     fireEvent.change(screen.getByLabelText("Client secret"), { target: { value: "example-new-secret" } });
@@ -352,7 +477,8 @@ describe("ConnectorAppsPage", () => {
       "PUT /gateway/connector-apps/google-workspace": [200, app({ client_id: "another-client-id" })],
     });
     render(<ConnectorAppsPage />);
-    fireEvent.click(await screen.findByRole("button", { name: "More for Google Workspace" }));
+    await screen.findByTestId("app-row-google-workspace");
+    fireEvent.click(card("google-workspace").getByRole("button", { name: "More for Google Workspace" }));
     fireEvent.click(screen.getByRole("menuitem", { name: "Use a different app" }));
     expect(screen.getByText(/Everyone connected through the current app \(12 people in 3 workspaces\)/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Continue" }));
@@ -392,7 +518,8 @@ describe("ConnectorAppsPage", () => {
   it("goes back from creating the app to the warning when switching", async () => {
     serve(listOf(app()));
     render(<ConnectorAppsPage />);
-    fireEvent.click(await screen.findByRole("button", { name: "More for Google Workspace" }));
+    await screen.findByTestId("app-row-google-workspace");
+    fireEvent.click(card("google-workspace").getByRole("button", { name: "More for Google Workspace" }));
     fireEvent.click(screen.getByRole("menuitem", { name: "Use a different app" }));
     expect(screen.queryByRole("button", { name: "Back" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Continue" }));
@@ -415,7 +542,8 @@ describe("ConnectorAppsPage", () => {
       },
     });
     render(<ConnectorAppsPage />);
-    const chip = (await screen.findByText("Set in configuration")).closest(".MuiChip-root")!;
+    await screen.findByTestId("app-row-google-workspace");
+    const chip = card("google-workspace").getByText("Set in configuration").closest(".MuiChip-root")!;
     expect(chip.className).toContain("MuiChip-colorSuccess");
     expect(chip.className).toContain("MuiChip-filled");
     expect(
@@ -423,7 +551,7 @@ describe("ConnectorAppsPage", () => {
         "From GOOGLE_WORKSPACE_CLIENT_CONFIG_PATH. Change it there, or remove it to manage it here.",
       ),
     ).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Manage it here instead" }));
+    fireEvent.click(screen.getByRole("button", { name: "Move into Switch" }));
     expect(screen.getAllByLabelText("To do")).toHaveLength(3);
     fireEvent.click(screen.getByRole("button", { name: "Copy into Switch" }));
     await waitFor(() => expect(screen.getAllByLabelText("Done")).toHaveLength(1));

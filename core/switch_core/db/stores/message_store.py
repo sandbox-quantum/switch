@@ -7,6 +7,7 @@ from sqlalchemy import (
     and_,
     bindparam,
     delete,
+    exists,
     func,
     or_,
     select,
@@ -606,6 +607,22 @@ class MessageStore:
             .order_by(MessageAttachment.position)
         )
         return list(result.scalars().all())
+
+    async def has_attachment(
+        self, session: AsyncSession, room_id: str, uri: str
+    ) -> bool:
+        """Whether a message in `room_id` carries `uri`."""
+        return bool(
+            await session.scalar(
+                select(
+                    exists().where(
+                        MessageAttachment.uri == uri,
+                        MessageAttachment.message_id == Message.id,
+                        Message.room_id == room_id,
+                    )
+                )
+            )
+        )
 
 
 # The two statements a message's number costs, run by asyncpg directly

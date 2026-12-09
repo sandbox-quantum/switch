@@ -2,12 +2,21 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
+from switch_core import room_service
 from switch_core.bridges.collaboration.adapter import PlatformAdapter
 from switch_core.bridges.collaboration.models import ChannelCreationUnsupported
 from switch_core.room_service import RoomCreateConfig, RoomService
+
+
+@pytest.fixture(autouse=True)
+def _rooms_not_counted(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These fakes bind no tenant; the room quota is tested in test_quotas."""
+    monkeypatch.setattr(room_service, "require_room_room", AsyncMock())
+
 
 # A DM room is a 1:1 "direct" room provisioned outbound onto a bridge (on Slack,
 # a private channel with the one user invited). It must have exactly one agent
@@ -94,7 +103,9 @@ class _FakeBridge:
             )
             return "C-DM"
 
-        self.adapter = SimpleNamespace(create_dm_channel=create_dm_channel)
+        self.adapter = SimpleNamespace(
+            create_dm_channel=create_dm_channel, dm_channel_is_private_channel=False
+        )
 
     async def resolve_external_user_id_map(
         self, user_names: list[str]

@@ -1,6 +1,5 @@
 """`HOSTED_LAUNCH_CAPACITY_PER_WORKSPACE`: at most that many live boxes may
-serve any one workspace (a box serving several workspaces counts in each),
-under the server-wide capacity. 0 means no limit, with a warning at start.
+serve any one workspace (a box serves one), under the server-wide capacity. 0 means no limit, with a warning at start.
 v1 machines aren't counted (`test_box_cluster`), so the fixture's machine is
 a box here."""
 

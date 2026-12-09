@@ -12,6 +12,7 @@ from switch_core.bridges.collaboration.adapter import (
     PlatformThrottled,
 )
 from switch_core.bridges.collaboration.collaboration_core import CollaborationCore
+from switch_core.bridges.collaboration.models import InboundChannelRemoved
 from switch_core.transport import (
     DownloadResult,
     InboundMedia,
@@ -72,6 +73,22 @@ class _FakeAdapter:
         self.attachments: list[dict[str, Any]] = []
         self.batches: list[dict[str, Any]] = []
         self.messages: list[dict[str, Any]] = []
+        self.unrelayed: list[dict[str, Any]] = []
+
+    async def send_unrelayed_attachment(
+        self, channel_id, sender_name, filename, size, *, caption, thread_root_id
+    ):  # noqa: ANN001, ANN201
+        self.unrelayed.append(
+            {
+                "channel_id": channel_id,
+                "sender_name": sender_name,
+                "filename": filename,
+                "size": size,
+                "caption": caption,
+                "thread_root_id": thread_root_id,
+            }
+        )
+        return "ext-ref-4"
 
     async def send_attachment(
         self,
@@ -124,6 +141,11 @@ class _FakeAdapter:
     def translate_outbound(self, content: str) -> str:
         return content
 
+    def escape_label_for_body(self, label: str) -> str:
+        return label
+
+    platform_name = "Chat"
+
 
 def _fake_bridge(
     *,
@@ -170,11 +192,14 @@ def _fake_bridge(
     ns._relay_outbound_group = CollaborationCore._relay_outbound_group.__get__(ns)
     ns._relay_outbound_media = CollaborationCore._relay_outbound_media.__get__(ns)
     ns._counted_outbound = CollaborationCore._counted_outbound.__get__(ns)
+    ns._unlinked_if_archived = CollaborationCore._unlinked_if_archived.__get__(ns)
     ns._flush_incomplete_outbound_group = (
         CollaborationCore._flush_incomplete_outbound_group.__get__(ns)
     )
     ns._flush_outbound_group = CollaborationCore._flush_outbound_group.__get__(ns)
     ns._partly_posted = CollaborationCore._partly_posted
+    ns._relay_got_through = CollaborationCore._relay_got_through.__get__(ns)
+    ns._relay_failures_told = frozenset()
 
     async def _download_media(uri: str) -> DownloadResult:
         if isinstance(download, TransportError):
@@ -294,6 +319,7 @@ async def test_non_image_file_relays_natively() -> None:
 
 
 async def test_download_failure_posts_disclosed_fallback() -> None:
+    """The bytes are gone, so the size is the one the event declared."""
     bridge = _fake_bridge(download=TransportError("boom"))
 
     await CollaborationCore.handle_outbound_media(
@@ -301,19 +327,36 @@ async def test_download_failure_posts_disclosed_fallback() -> None:
     )
 
     assert bridge._adapter.attachments == []
-    assert len(bridge._adapter.messages) == 1
-    assert "couldn't be relayed" in bridge._adapter.messages[0]["content"]
+    assert bridge._adapter.unrelayed == [
+        {
+            "channel_id": "chan-1",
+            "sender_name": "agent-a",
+            "filename": "cat.png",
+            "size": 5,
+            "caption": None,
+            "thread_root_id": None,
+        }
+    ]
+    assert bridge.recorded[0]["external_post_id"] == "ext-ref-4"
 
 
 async def test_oversize_media_posts_disclosed_fallback() -> None:
     bridge = _fake_bridge(download=DownloadResult(body=b"too big"), max_bytes=3)
 
     await CollaborationCore.handle_outbound_media(
-        bridge, _room(), _media_event(), bridge.client
+        bridge,
+        _room(),
+        _media_event(body="look", filename="cat.png"),
+        bridge.client,
     )
 
     assert bridge._adapter.attachments == []
-    assert "couldn't be relayed" in bridge._adapter.messages[0]["content"]
+    [unrelayed] = bridge._adapter.unrelayed
+    assert (unrelayed["filename"], unrelayed["size"], unrelayed["caption"]) == (
+        "cat.png",
+        len(b"too big"),
+        "look",
+    )
 
 
 async def test_grouped_attachments_relay_as_one_platform_post() -> None:
@@ -389,6 +432,55 @@ async def test_incomplete_group_is_flushed_with_a_disclosed_notice() -> None:
     assert "1 of 3" in (batch["caption"] or "")
     assert bridge._outbound_groups == {}
     # Posted, so the bridge's progress in the room may move past it.
+    assert bridge.released == ["!room:s"]
+
+
+class _ChannelArchived(Exception):
+    pass
+
+
+class _ArchivedChannelAdapter(_FakeAdapter):
+    @classmethod
+    def refused_as_archived(cls, exc: BaseException) -> bool:
+        return isinstance(exc, _ChannelArchived)
+
+    async def send_attachments(self, *args: Any, **kwargs: Any) -> str | None:
+        raise _ChannelArchived("is_archived")
+
+
+async def test_an_incomplete_group_refused_as_archived_unlinks_the_room() -> None:
+    """The timer posts the group from its own task, outside the relay that
+    armed it, so it unlinks the room itself."""
+    import switch_core.bridges.collaboration.collaboration_core as bc
+
+    original = bc.OUTBOUND_GROUP_TIMEOUT_SECONDS
+    bc.OUTBOUND_GROUP_TIMEOUT_SECONDS = 0.01
+    try:
+        bridge = _fake_bridge()
+        bridge._adapter = _ArchivedChannelAdapter()
+        removed: list[InboundChannelRemoved] = []
+
+        async def _handle_channel_removed(event: InboundChannelRemoved) -> None:
+            removed.append(event)
+
+        bridge._handle_channel_removed = _handle_channel_removed
+        await CollaborationCore.handle_outbound_media(
+            bridge,
+            _room(),
+            _media_event(
+                msgtype="m.file",
+                body="only.md",
+                mimetype="text/markdown",
+                group={"id": "grp-archived", "index": 0, "total": 3},
+            ),
+            bridge.client,
+        )
+
+        await asyncio.sleep(0.1)
+    finally:
+        bc.OUTBOUND_GROUP_TIMEOUT_SECONDS = original
+
+    assert removed == [InboundChannelRemoved(channel_id="chan-1", deleted=False)]
     assert bridge.released == ["!room:s"]
 
 
@@ -595,3 +687,57 @@ async def test_a_throttled_group_keeps_its_files_for_when_the_last_comes_again()
     ]
     assert bridge._outbound_groups == {}
     assert bridge.held_from("!room:s") is None
+
+
+async def test_a_file_of_a_group_that_cannot_be_relayed_is_named_in_its_post() -> None:
+    """One post for the whole group, the file that could not go named in it,
+    rather than a post of its own beside a group that then never completes."""
+    bridge = _fake_bridge()
+    relay = bridge._download_media
+
+    async def download(client: Any, uri: str | None, filename: str) -> bytes | None:
+        return None if filename == "huge.bin" else await relay(client, uri, filename)
+
+    bridge._download_media = download
+    for index, name in enumerate(["notes.md", "huge.bin"]):
+        await CollaborationCore.handle_outbound_media(
+            bridge,
+            _room(),
+            _media_event(
+                msgtype="m.file",
+                body="two files" if index == 0 else name,
+                filename=name if index == 0 else None,
+                mimetype="text/markdown",
+                event_id=f"$part-{index}",
+                group={"id": "grp-u", "index": index, "total": 2},
+            ),
+            bridge.client,
+        )
+
+    assert bridge._adapter.unrelayed == []
+    [batch] = bridge._adapter.batches
+    assert [f.filename for f in batch["files"]] == ["notes.md"]
+    assert batch["caption"].startswith("two files")
+    assert "Not relayed to Chat: huge.bin (5 bytes)" in batch["caption"]
+    assert bridge._outbound_groups == {}
+
+
+async def test_a_group_none_of_which_can_be_relayed_is_one_post_naming_them() -> None:
+    bridge = _fake_bridge(download=TransportError("gone"))
+    for index, name in enumerate(["a.bin", "b.bin"]):
+        await CollaborationCore.handle_outbound_media(
+            bridge,
+            _room(),
+            _media_event(
+                msgtype="m.file",
+                body=name,
+                mimetype="application/octet-stream",
+                event_id=f"$part-{index}",
+                group={"id": "grp-n", "index": index, "total": 2},
+            ),
+            bridge.client,
+        )
+
+    assert bridge._adapter.batches == [] and bridge._adapter.unrelayed == []
+    [message] = bridge._adapter.messages
+    assert "a.bin (5 bytes), b.bin (5 bytes)" in message["content"]

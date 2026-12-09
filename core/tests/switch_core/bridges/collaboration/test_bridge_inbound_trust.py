@@ -60,7 +60,10 @@ class _FakeHumanActor:
         self.admitted: list[str | None] = []
         self._fail_send = fail_send
 
-    def admit_message(self, authored: str | None) -> None:
+    async def admit_media(self, sizes: list[int]) -> None:
+        return None
+
+    def admit_message(self, authored: str | None, room_id: str) -> None:
         self.admitted.append(authored)
 
     async def send_message(
@@ -469,7 +472,7 @@ async def test_the_agent_named_for_a_channel_does_not_count_against_its_sender(
     bridge = _bridge(
         session_factory, human_actor, _FakeAdapter(), _FixedTrustClient(_OK)
     )
-    bridge._resolve_self_mention_target = AsyncMock(return_value="helper")
+    bridge._self_mention_to_buddy = AsyncMock(return_value="helper")
     message = _message("hello").model_copy(update={"self_mention_token": "bot"})
 
     await CollaborationCore._handle_inbound_message(bridge, message)
@@ -486,7 +489,10 @@ class _RefusingHumanActor(_FakeHumanActor):
         super().__init__()
         self._refusals = list(refusals)
 
-    def admit_message(self, authored: str | None) -> None:
+    async def admit_media(self, sizes: list[int]) -> None:
+        return None
+
+    def admit_message(self, authored: str | None, room_id: str) -> None:
         raise self._refusals.pop(0)
 
 

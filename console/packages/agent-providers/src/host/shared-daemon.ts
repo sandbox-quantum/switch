@@ -3,6 +3,11 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { hostBoxMode, insideBox } from '../box-mode';
+import { stopProvidersOnTermination } from '../provider-process';
+import { isProviderRuntime, providerRuntime } from '../providers/registry';
+import { loginCommandOf } from '../readiness';
+import { startFailure } from '../sign-in-guidance';
+import { loadCredentialEnvironment } from './agent-env';
 import { openSwitchStream, runAgentHost } from './agent-host';
 import { AttachmentTransfers } from './attachment-transfers';
 import {
@@ -47,6 +52,12 @@ import { WatcherControl } from './watcher-tools';
 const [root, configPath, mode] = process.argv.slice(2);
 /** Box mode once `main` has read it from the configuration; false until then. */
 let boxMode = false;
+/**
+ * The provider this process hosts and the command that signs it in, once
+ * `main` has read the configuration: what a failure to start for want of a
+ * sign-in tells the room to do. Null until then.
+ */
+let hosted: { provider: string; loginCommand: string } | null = null;
 // In a box, the supervisors and hosts that write supervisor.log and
 // worker.log put the time on every line; a helper whose output its caller
 // parses never does. Keyed on the image's marker, not box mode: this runs
@@ -60,6 +71,7 @@ async function main(): Promise<void> {
   if (!root || !configPath)
     throw new Error('Shared SDK host requires a state directory and configuration file.');
   if (root === '--models') {
+    stopProvidersOnTermination();
     const provider = sharedConfigSchema.shape.start.shape.provider.parse(configPath);
     const adapter = adapterFor(provider, process.argv[5], '', []);
     const sessionId = randomUUID();
@@ -113,12 +125,14 @@ async function main(): Promise<void> {
     return;
   }
   if (root === '--probe') {
+    stopProvidersOnTermination();
     console.log(
       JSON.stringify(
         await checkProviderReadiness({
           provider: configPath,
           cwd: mode,
           binaryPath: process.argv[5],
+          verify: process.argv[6] === '--verify',
           env: Object.fromEntries(
             Object.entries(process.env).filter(
               (entry): entry is [string, string] => entry[1] !== undefined
@@ -130,9 +144,19 @@ async function main(): Promise<void> {
     return;
   }
   const config = sharedConfigSchema.parse(JSON.parse(await readFile(configPath, 'utf8')));
+  await loadCredentialEnvironment(process.env);
   // Box mode, read once here and passed down (`box-mode.ts`). A host configured for a box outside one refuses.
   const box = hostBoxMode(config.box === true, insideBox());
   boxMode = box;
+  hosted = isProviderRuntime(config.start.provider)
+    ? {
+        provider: config.start.provider,
+        loginCommand: loginCommandOf(
+          providerRuntime(config.start.provider),
+          config.execution?.binaryPath ?? config.start.provider
+        ),
+      }
+    : null;
   // Box mode's own modules load here and only here, so Console's hosts never load them.
   const daemonBox = box ? await import('./box/daemon-box') : null;
   const splitBox = daemonBox !== null && daemonBox.launcherStartsHosts(process.env);
@@ -303,6 +327,8 @@ async function main(): Promise<void> {
       process.exitCode = code ?? 1;
     });
   } else {
+    // Node has read the launcher's proxy setting by now: nothing this host starts inherits it.
+    daemonBox?.takeSessionHostProxyEnv(process.env);
     if (!process.send)
       throw new Error(
         'A session host is started by Console or the agent sidecar, which answer its Switch tools; run on its own it has nothing to answer them.'
@@ -356,7 +382,10 @@ async function main(): Promise<void> {
                     : new Error(readiness.message);
                 if (readiness.status === 'unknown') console.warn(readiness.message);
               }
-            : null,
+            : config.start.provider === 'opencode' && daemonBox
+              ? // On a box every login is Switch's: a session with none can't answer.
+                async (input) => daemonBox.requireOpenCodeLogin(input.env)
+              : null,
         signal: stop.signal,
       });
     } catch (error) {
@@ -402,6 +431,16 @@ function isCliConversationMode(value: string): value is CliConversationMode {
   return (CLI_CONVERSATION_MODES as readonly string[]).includes(value);
 }
 
+/** What `failure.json` records of why this host stopped (`startFailure`); in a box, with what the room is told. */
+async function failureRecord(
+  error: unknown
+): Promise<{ message: string; kind?: 'no_login' | 'setup' }> {
+  const { message, signedOut } = startFailure(error, hosted, boxMode);
+  if (!boxMode) return { message };
+  const kind = signedOut ? 'no_login' : (await import('./box/daemon-box')).recordedKindOf(error);
+  return { message, kind };
+}
+
 if (root === '--git-credential' || root === '--github-cli') await helper();
 else
   try {
@@ -416,11 +455,8 @@ else
       mode !== '--watch-supervise'
     ) {
       await mkdir(join(root, 'supervisor'), { recursive: true, mode: dirMode(0o700) });
-      await replaceOwner(join(root, 'supervisor', 'failure.json'), {
-        message: error instanceof Error ? error.message : String(error),
-        // In a box, what the room is told: no login, or another setup failure.
-        ...(boxMode ? { kind: (await import('./box/daemon-box')).recordedKindOf(error) } : {}),
-      });
+      const recorded = await failureRecord(error);
+      await replaceOwner(join(root, 'supervisor', 'failure.json'), recorded);
     }
     console.error(error);
     process.exitCode = 1;

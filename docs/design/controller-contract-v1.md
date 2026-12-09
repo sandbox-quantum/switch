@@ -155,6 +155,7 @@ type StatusReport = {
   controller: {
     version: string; protocol: 1; assignment_revision: number
     updated_by?: "self" | "console"    // who moves it onto another release: itself, following controller_release, or Switch Console, which runs it and replaces its bundle. Absent from older controllers
+    features?: string[]                // what it can do, since every controller reports the same version: "provider.login.browser" (it runs a provider.login with method "browser"). At most 32, each matching ^[a-z0-9][a-z0-9._-]{0,63}$. Absent from older controllers, which can do none of them
   }
   machine: {
     platform: Platform
@@ -266,7 +267,7 @@ GET /agents/{agent_id}/service-grants                auth: controller token acti
   → 200 { grants: ServiceGrant[] }
 
 POST /agents/{agent_id}/service-tokens/{service}     auth: as above. No body
-  → 200 { token: string, expires_at: Time | null, expires_in: number | null, use_until: Time, resources: ServiceResources, grant_revision: number }
+  → 200 { token: string, expires_at: Time | null, expires_in: number | null, use_until: Time, resources: ServiceResources, grant_revision: number, missing_repositories: { name: string | null, reason: string | null }[] }
                                                      // Cache-Control: no-store. Every issuance is recorded
   → 403 grant_missing | not_assigned | forbidden     // forbidden also: the service is switched off on this server
   → 404 connector_not_connected | not_found          // not_found: no such service
@@ -277,6 +278,7 @@ POST /agents/{agent_id}/service-tokens/{service}     auth: as above. No body
 
 - **`expires_in`** is the token's remaining life in seconds, as Core counts it. Time the token from when the answer arrived, not by comparing `expires_at` with your own clock.
 - **`use_until`** is when to ask again: `expires_at`, or an hour after the issue if that is sooner. A token may outlive it (a service whose tokens live longer than an hour), but it is not used past it, so Core's checks run at least hourly. Both fields are additive; a holder that predates them keeps using `expires_at`.
+- **`missing_repositories`** names each repository a GitHub grant chose that this token does not reach now, with why (`not_in_installation`, `app_not_installed`, `sso_hidden`, `suspended`, `other_account`, `not_writable`, `unreachable`); empty for every other grant. A host tells the session when a command reaches for one, rather than calling it ungranted. Additive.
 - **A pasted credential** (a token or keys the owner pasted in place of an OAuth sign-in) has no expiry Core knows: its vendor ends it. `expires_at` and `expires_in` are null, and `use_until`, an hour after the issue, is always present with them; hold the credential until then. Core checks it at the vendor on every issue. A holder from before null expiries refuses such an answer as not a token, so the service fails in its sessions rather than running on a credential it cannot time.
 - **Minted and pass-through tokens.** GitHub's token is minted for the one request and lives at most an hour. A pass-through service hands out its owner's own access token, shared by every agent they grant; it cannot be revoked per agent, and Core renews it while at least 15 minutes remain.
 
@@ -496,6 +498,7 @@ The personal agent relays that reason to the user as is.
 | `connector_not_connected` / `connector_revoked` | tokens | User hasn't connected the service, or revoked it |
 | `grant_missing` | tokens | The agent has no grant for that service |
 | `grant_account_changed` | tokens | The owner re-linked a different account at the vendor; the grant must be made again |
+| `grant_no_access` | tokens | The grant reaches none of what it chose now (a GitHub App that reaches none of its repositories); its owner can fix it, and asking again later may succeed |
 | `forbidden` | any | Authenticated, but not allowed this action, and `message` says why |
 | `definition_invalid` | status | The definition can't be applied, and `detail` says why |
 | `repo_clone_failed` | status | Clone or worktree failed |

@@ -2,7 +2,7 @@
 # the provider CLIs. Built for linux/arm64 and linux/amd64 by build.sh (stage 1). Dockerfile.controller-update (stage 2)
 # then puts the controller package and the entrypoint in, so a controller update never changes anything else.
 # Public bases are pinned by digest; CONTROLLER_TGZ is required (the packed switch-agent-controller).
-FROM node:24-bookworm-slim@sha256:55fb5f5a527ea2c5c4a95f963e48ef90aa38c7b346054fdc8ee9957a2b55d205
+FROM node:24-trixie-slim@sha256:83079001d4ca6bf276035aa1c7b819b9542fc87a858a4fdc52ccc014bbf92143
 
 ARG CLAUDE_CODE_VERSION=2.1.308
 ARG CODEX_VERSION=0.163.0
@@ -92,6 +92,7 @@ RUN groupadd --gid 2000 switch \
       --shell /usr/sbin/nologin --comment "Switch agents" switch
 
 COPY --chown=0:0 --chmod=0755 entrypoint.sh /usr/local/bin/switch-box
+COPY --chown=0:0 --chmod=0644 switch-session-path.sh /etc/profile.d/switch-session-path.sh
 # The box marker: the controller and agent host run in box mode only with it (and the controller only with --box
 # too, which the entrypoint passes). Root-owned, read-only, on a root filesystem every box container mounts
 # read-only, so nothing in a box can remove it.

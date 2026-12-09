@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
+from datetime import timedelta
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
@@ -67,6 +68,10 @@ from tests.switch_core.gateway.agent_route_harness import add_agent
 from tests.telemetry_records import RecordingSink, recording_telemetry
 
 _MESSAGE_STORE = MessageStore()
+
+# What one person may have staged and not sent in the chats under test.
+STAGED_UPLOAD_MAX_FILES = 6
+STAGED_UPLOAD_MAX_BYTES = 4096
 
 # How long `two_processes` waits for each process's signal bus to connect.
 _CONNECT_SECONDS = 10.0
@@ -328,11 +333,14 @@ def _chat_service(
         user_store=UserStore(),
         message_store=_MESSAGE_STORE,
         router=message_router,
+        collab_lifecycle=None,  # type: ignore[arg-type]
         media_store=MediaStore(),
         usage_store=UsageStore(),
         id_server_name="switch.test",
         media_max_bytes=1024,
-        buddy_slack_handoff_enabled=True,
+        staged_upload_max_files=STAGED_UPLOAD_MAX_FILES,
+        staged_upload_max_bytes=STAGED_UPLOAD_MAX_BYTES,
+        staged_upload_ttl=timedelta(days=1),
         connections=connections,
         trust_client=NullTrustClient(),
         message_observer=message_observer,

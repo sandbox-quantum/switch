@@ -55,7 +55,6 @@ REG = ClientRegistration(
     keyring=TEST_KEYRING,
     public_url=None,
     server_name="switch.local",
-    redirects={},
 )
 STATIC = OAUTH_ENTRY.replace(
     "    registration: dynamic\n",
@@ -80,11 +79,20 @@ def test_github_gets_its_adapter_where_the_app_is_set_up(tmp_path: Path) -> None
     )
     assert set(adapters) == {
         "github",
+        "amplitude",
         "atlassian",
+        "bitbucket",
+        "cloudflare",
         "datadog",
         "linear",
+        "marketo",
+        "monday",
         "notion",
+        "pendo",
         "sentry",
+        "stripe",
+        "supabase",
+        "trello",
     }
     assert isinstance(adapters["github"], GitHubAdapter)
     assert adapters["github"].can_issue is True
@@ -133,42 +141,106 @@ def test_atlassian_needs_no_settings_and_registers_its_ports_and_scopes() -> Non
     )
 
 
-def test_atlassian_registers_cores_callback_only_where_the_server_names_it() -> None:
-    public = "https://switch.example.com"
-    loopback = [
+def test_bitbucket_registers_a_client_of_its_own_for_bitbucket_alone() -> None:
+    adapters = build_adapters(
+        CATALOG, github_app=None, oauth_clients={}, http=HTTP, registration=REG
+    )
+    adapter = adapters["bitbucket"]
+    assert isinstance(adapter, OAuthAdapter)
+    client = adapter._client
+    assert isinstance(client, RegisteredClient)
+    atlassian = adapters["atlassian"]
+    assert isinstance(atlassian, OAuthAdapter)
+    assert client is not atlassian._client
+    assert client._request["redirect_uris"] == [
         f"http://127.0.0.1:{port}/switch-services/callback"
         for port in (39231, 39232, 39233, 39234, 39235)
     ]
-    definition = CATALOG["atlassian"].definition
+    assert client._request["scope"] == (
+        "read:me read:account email offline_access "
+        "read:bitbucket:agent-interface write:bitbucket:agent-interface"
+    )
 
-    def registered(named: dict) -> list[str]:
+
+def test_trello_needs_no_settings_and_registers_every_scope_without_a_port() -> None:
+    adapters = build_adapters(
+        CATALOG, github_app=None, oauth_clients={}, http=HTTP, registration=REG
+    )
+    adapter = adapters["trello"]
+    assert isinstance(adapter, OAuthAdapter)
+    client = adapter._client
+    assert isinstance(client, RegisteredClient)
+    assert client._request["redirect_uris"] == [
+        "http://127.0.0.1/switch-services/callback"
+    ]
+    assert client._request["scope"] == (
+        "read:me read:account offline_access read:board:trello "
+        "read:organization:trello read:member:trello read:member.inbox:trello "
+        "read:member.planner:trello write:board:trello write:organization:trello "
+        "write:member.inbox:trello write:member.planner:trello"
+    )
+
+
+CONSOLE_FIRST = [
+    "atlassian",
+    "bitbucket",
+    "cloudflare",
+    "datadog",
+    "notion",
+    "pendo",
+    "sentry",
+    "supabase",
+    "trello",
+]
+
+
+@pytest.mark.parametrize("service", CONSOLE_FIRST)
+def test_console_first_entries_sign_in_on_the_web_and_in_console(
+    service: str,
+) -> None:
+    public = "https://switch.example.com"
+    definition = CATALOG[service].definition
+    oauth = definition.auth.oauth
+    assert oauth is not None
+    assert oauth.redirect == ["loopback", "core"]
+    callback = f"{public}/gateway/service-connections/{service}/flows/callback"
+
+    def registered(public_url: str | None) -> list[str]:
         adapter = build_adapters(
             CATALOG,
             github_app=None,
             oauth_clients={},
             http=HTTP,
-            registration=replace(REG, public_url=public, redirects=named),
-        )["atlassian"]
+            registration=replace(REG, public_url=public_url),
+        )[service]
         assert isinstance(adapter, OAuthAdapter)
         assert isinstance(adapter._client, RegisteredClient)
         return adapter._client._request["redirect_uris"]
 
-    def mode(named: dict) -> str | None:
-        flows = ServiceFlows(
-            public, named, SignInFlows(async_sessionmaker(), TEST_KEYRING)
+    def flows(public_url: str | None, named: dict) -> ServiceFlows:
+        return ServiceFlows(
+            public_url,
+            named,
+            SignInFlows(async_sessionmaker(), TEST_KEYRING),
+            "auto",
+            frozenset(),
         )
-        return flows.mode(definition)
 
-    # A server that does not name Atlassian registers what it always has, and
-    # signs in through Switch Console, so no connection has to reconnect.
-    assert registered({}) == loopback
-    assert mode({}) == "loopback"
-    assert registered({"atlassian": "loopback"}) == loopback
-    assert registered({"atlassian": "core"}) == [
-        *loopback,
-        f"{public}/gateway/service-connections/atlassian/flows/callback",
-    ]
-    assert mode({"atlassian": "core"}) == "core"
+    # With a public URL, one client lists Console's listener and Core's
+    # callback: Console's sign-ins keep coming back to Console, and the web's
+    # come back to Core, whichever way the server names.
+    with_public = registered(public)
+    assert with_public[-1] == callback
+    assert with_public[:-1] == registered(None)
+    assert all(uri.startswith("http://127.0.0.1") for uri in with_public[:-1])
+    assert flows(public, {}).mode(definition) == "loopback"
+    assert flows(public, {}).web_ready(definition)
+    assert flows(public, {service: "loopback"}).web_ready(definition)
+    assert flows(public, {service: "core"}).mode(definition) == "core"
+    # Without one, only Console can sign in.
+    assert callback not in registered(None)
+    assert flows(None, {}).mode(definition) == "loopback"
+    assert not flows(None, {}).web_ready(definition)
 
 
 def test_notion_needs_no_settings_and_registers_a_loopback_on_any_port() -> None:
@@ -216,24 +288,24 @@ def test_datadog_needs_no_settings_and_registers_its_ports_and_scope() -> None:
     }
 
 
-def test_datadog_registers_cores_callback_only_where_the_server_names_it() -> None:
-    public = "https://switch.example.com"
-    adapter = build_adapters(
-        CATALOG,
-        github_app=None,
-        oauth_clients={},
-        http=HTTP,
-        registration=replace(REG, public_url=public, redirects={"datadog": "core"}),
-    )["datadog"]
+def test_cloudflare_needs_no_settings_and_registers_any_loopback_port() -> None:
+    adapters = build_adapters(
+        CATALOG, github_app=None, oauth_clients={}, http=HTTP, registration=REG
+    )
+    adapter = adapters["cloudflare"]
     assert isinstance(adapter, OAuthAdapter)
-    assert isinstance(adapter._client, RegisteredClient)
-    assert adapter._client._request["redirect_uris"][-1] == (
-        f"{public}/gateway/service-connections/datadog/flows/callback"
+    client = adapter._client
+    assert isinstance(client, RegisteredClient)
+    # Cloudflare takes a loopback redirect on any port (RFC 8252).
+    assert client._request["redirect_uris"] == [
+        "http://127.0.0.1/switch-services/callback"
+    ]
+    assert client._request["scope"] == (
+        "offline_access user:read account:read zone.read dns.read "
+        "workers-scripts.read workers-routes.read workers-observability.read "
+        "dns.write workers-scripts.write workers-routes.write "
+        "workers-observability.write"
     )
-    flows = ServiceFlows(
-        public, {"datadog": "core"}, SignInFlows(async_sessionmaker(), TEST_KEYRING)
-    )
-    assert flows.mode(CATALOG["datadog"].definition) == "core"
 
 
 def test_airtable_is_set_up_by_its_operators_own_client() -> None:
@@ -244,7 +316,9 @@ def test_airtable_is_set_up_by_its_operators_own_client() -> None:
         CATALOG,
         github_app=None,
         oauth_clients={
-            "airtable": OAuthClientCredentials("c", "SYNTHETIC", authentication=None)
+            "airtable": OAuthClientCredentials(
+                "c", "SYNTHETIC", authentication=None, pinned_choices={}
+            )
         },
         http=HTTP,
         registration=REG,
@@ -255,12 +329,55 @@ def test_airtable_is_set_up_by_its_operators_own_client() -> None:
     assert adapter._client.client.client_id == "c"
 
 
+def test_bigquery_is_set_up_by_its_operators_own_client() -> None:
+    assert "bigquery" not in build_adapters(
+        CATALOG, github_app=None, oauth_clients={}, http=HTTP, registration=REG
+    )
+    adapters = build_adapters(
+        CATALOG,
+        github_app=None,
+        oauth_clients={
+            "bigquery": OAuthClientCredentials(
+                "c", "SYNTHETIC", authentication=None, pinned_choices={}
+            )
+        },
+        http=HTTP,
+        registration=REG,
+    )
+    adapter = adapters["bigquery"]
+    assert isinstance(adapter, OAuthAdapter)
+    assert isinstance(adapter._client, StaticClient)
+    assert adapter._client.client.client_id == "c"
+
+
+def test_salesforce_is_set_up_by_its_operators_own_app() -> None:
+    assert "salesforce" not in build_adapters(
+        CATALOG, github_app=None, oauth_clients={}, http=HTTP, registration=REG
+    )
+    adapters = build_adapters(
+        CATALOG,
+        github_app=None,
+        oauth_clients={
+            "salesforce": OAuthClientCredentials(
+                "c", "SYNTHETIC", authentication=None, pinned_choices={}
+            )
+        },
+        http=HTTP,
+        registration=REG,
+    )
+    adapter = adapters["salesforce"]
+    assert isinstance(adapter, OAuthAdapter)
+    assert isinstance(adapter._client, StaticClient)
+
+
 def test_a_static_oauth_client_gets_the_generic_adapter(tmp_path: Path) -> None:
     adapters = build_adapters(
         _catalog(tmp_path, STATIC),
         github_app=None,
         oauth_clients={
-            "example": OAuthClientCredentials("c", "SYNTHETIC", authentication=None)
+            "example": OAuthClientCredentials(
+                "c", "SYNTHETIC", authentication=None, pinned_choices={}
+            )
         },
         http=HTTP,
         registration=REG,
@@ -274,7 +391,9 @@ def test_a_cli_entry_gets_the_generic_adapter_with_its_client(tmp_path: Path) ->
         catalog,
         github_app=None,
         oauth_clients={
-            "example": OAuthClientCredentials("c", "SYNTHETIC", authentication=None)
+            "example": OAuthClientCredentials(
+                "c", "SYNTHETIC", authentication=None, pinned_choices={}
+            )
         },
         http=HTTP,
         registration=REG,
@@ -434,8 +553,8 @@ async def test_a_service_with_no_app_to_set_up_is_just_not_set_up(
         "Atlassian is not set up here.",
     )
     assert (await standing(broker, "atlassian")).server_setup_needed is False
-    asana = (await standing(broker, "asana")).unavailable
-    assert asana is not None and asana.code == "coming_soon"
+    clickup = (await standing(broker, "clickup")).unavailable
+    assert clickup is not None and clickup.code == "coming_soon"
 
 
 async def test_a_key_that_never_expires_is_neither_connected_nor_granted(
@@ -450,8 +569,8 @@ async def test_a_key_that_never_expires_is_neither_connected_nor_granted(
     assert example is not None
     assert (example.code, example.reason) == (
         "key_never_expires",
-        "Example keys do not expire and only Example can revoke them, so Switch "
-        "does not hand them to agents.",
+        "Example only issues keys that never expire, and this Switch server "
+        "doesn't allow those.",
     )
     assert await connectable(broker, "example") is False
     assert (await standing(broker, "example")).server_setup_needed is False
@@ -466,7 +585,9 @@ async def test_a_replaced_adapter_is_used_at_once(
         catalog,
         github_app=None,
         oauth_clients={
-            "example": OAuthClientCredentials("c", "SYNTHETIC", authentication=None)
+            "example": OAuthClientCredentials(
+                "c", "SYNTHETIC", authentication=None, pinned_choices={}
+            )
         },
         http=HTTP,
         registration=REG,
@@ -662,6 +783,8 @@ class TestServiceSignInRedirect:
             config.gateway_public_url,
             config.service_sign_in_redirect,
             SignInFlows(async_sessionmaker(), TEST_KEYRING),
+            "auto",
+            frozenset(),
         )
         assert flows.mode(CATALOG["atlassian"].definition) == "loopback"
         adapter = build_adapters(
@@ -669,7 +792,7 @@ class TestServiceSignInRedirect:
             github_app=None,
             oauth_clients={},
             http=HTTP,
-            registration=replace(REG, redirects=config.service_sign_in_redirect),
+            registration=REG,
         )["atlassian"]
         assert isinstance(adapter, OAuthAdapter)
         assert isinstance(adapter._client, RegisteredClient)
@@ -688,3 +811,30 @@ class TestServiceSignInRedirect:
             "GATEWAY_PUBLIC_URL is unset, so google-workspace cannot be "
             "connected until it is set."
         ]
+
+
+@pytest.mark.parametrize(
+    ("public_url", "setting", "offered"),
+    [
+        ("https://switch.example.test", "auto", True),
+        (None, "auto", True),
+        ("http://localhost:5173", "auto", False),
+        ("http://127.0.0.1:8000", "auto", False),
+        ("http://localhost:5173", "always", True),
+    ],
+)
+def test_manual_sign_in_is_left_out_on_a_loopback_server(
+    public_url: str | None, setting: str, offered: bool
+) -> None:
+    """A server at a loopback address gets its own sign-ins back there,
+    which a vendor takes without its admin's approval: the manual step adds
+    nothing, unless the server always offers it to try it."""
+    flows = ServiceFlows(
+        public_url,
+        {},
+        SignInFlows(async_sessionmaker(), TEST_KEYRING),
+        setting,  # type: ignore[arg-type]
+        frozenset(),
+    )
+    assert flows.offers_manual(CATALOG["atlassian"].definition) is offered
+    assert flows.offers_manual(CATALOG["notion"].definition) is False

@@ -88,7 +88,7 @@ export class NavigationHistoryStore {
   private _step(index: number, apply: (entry: HistoryEntry) => void): void {
     const entry = this.entries[index]!;
     if (entry.kind === 'view')
-      appState.navigation.whenLeaveAllowed(entry.viewId, entry.params, () =>
+      void appState.navigation.whenLeaveAllowed(entry.viewId, entry.params, () =>
         this._moveTo(index, apply)
       );
     else this._moveTo(index, apply);

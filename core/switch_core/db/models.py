@@ -43,6 +43,11 @@ from switch_core.db.auth_rows_notify_ddl import (
     DROP_CONTROLLER_NOTIFY_TRIGGER,
 )
 from switch_core.db.base import Base
+from switch_core.db.email_verification_ddl import (
+    CREATE_EMAIL_VERIFIED_FUNCTION,
+    CREATE_EMAIL_VERIFIED_TRIGGER,
+    DROP_EMAIL_VERIFIED_TRIGGER,
+)
 from switch_core.db.encrypted_json import EncryptedJSONB
 from switch_core.db.membership_notify_ddl import (
     CREATE_MEMBERSHIP_NOTIFY_FUNCTION,
@@ -206,11 +211,9 @@ class Tenant(Base):
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
     # Whether a catalog service no workspace admin has switched on or off
-    # (`WorkspaceServiceSetting`) is on. Off for every workspace made since
-    # services started off; on for those that already had members then, so
-    # what they were using kept working.
+    # (`WorkspaceServiceSetting`) is on.
     services_on_by_default: Mapped[bool] = mapped_column(
-        Boolean, server_default="false", nullable=False
+        Boolean, server_default="true", nullable=False
     )
     # Nullable until every process writes it: a release from before
     # organizations creates workspaces without one.
@@ -487,6 +490,37 @@ class User(Base):
     license_accepted_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    # When the person was first shown the "Free Beta for Switch Cloud" dialog
+    # (`gateway/free_beta.py`), which the dashboard and Switch Console show
+    # once per person, whichever of them shows it first.
+    free_beta_seen_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    # When the person last proved they receive mail at `email`: a sign-in
+    # whose identity provider asserted the address verified, the
+    # confirmation link mailed to it, or an operator's word
+    # (`gateway/email_verification.py`). None until then, and again once
+    # `email` changes (`db/email_verification_ddl.py`). Joining a workspace
+    # by domain, accepting an invitation addressed to `email`, opening a
+    # workspace to its domain and having a sign-in linked by address all
+    # require it.
+    email_verified_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    # When the confirmation link that is still good was mailed, or None when
+    # there is none. Each link carries this time, so a newer one, a
+    # confirmation, or a change of address ends the ones before it.
+    email_confirmation_sent_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    # When each confirmation link was mailed since the address was last
+    # confirmed or changed (`db/email_verification_ddl.py` empties it then),
+    # oldest first. The limits on sending links count it.
+    email_confirmations_sent: Mapped[list[datetime]] = mapped_column(
+        ARRAY(DateTime(timezone=True)),
+        nullable=False,
+        server_default=text("'{}'"),
+    )
 
 
 # Changing a password or losing the server-admin role ends every session. As
@@ -501,6 +535,18 @@ event.listen(
     User.__table__,
     "before_drop",
     DDL(DROP_SESSION_VERSION_TRIGGER).execute_if(dialect="postgresql"),
+)
+
+# A changed address forgets that the old one was confirmed. The SQL lives in
+# `db/email_verification_ddl.py`.
+for _ddl in (CREATE_EMAIL_VERIFIED_FUNCTION, CREATE_EMAIL_VERIFIED_TRIGGER):
+    event.listen(
+        User.__table__, "after_create", DDL(_ddl).execute_if(dialect="postgresql")
+    )
+event.listen(
+    User.__table__,
+    "before_drop",
+    DDL(DROP_EMAIL_VERIFIED_TRIGGER).execute_if(dialect="postgresql"),
 )
 
 
@@ -750,10 +796,20 @@ class HostedOperatorReport(Base):
     # operator that doesn't send them.
     boxes_live: Mapped[int | None] = mapped_column(Integer)
     box_ceiling: Mapped[int | None] = mapped_column(Integer)
+    # Its image update rollout summary, already checked (`hosted_provisioner.
+    # RolloutSummary`), for the `switch.hosted.rollout_*` gauges. None from an
+    # operator that doesn't send it.
+    rollout: Mapped[dict | None] = mapped_column(JSONB)
+    # When it first reported its current target image: a box image update's
+    # deadline counts from then (`visibility.box_updates`).
+    rollout_target_since: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
 
 
 class CloudMachine(Base):
-    """One user's Switch Cloud VM, whichever workspaces it serves.
+    """One user's Switch Cloud machine: a box serves one workspace, a v1 VM
+    may serve several.
 
     Global, as the person who owns it is. A v1 machine is one VM and one disk
     per user, whatever workspaces it serves. A box serves one workspace
@@ -919,14 +975,15 @@ class HostedMigration(Base):
 
 class BoxUpdateRecord(Base):
     """What Core has done about one box's pending image update: when the
-    owner was told (a `critical` update only) and when the box was stopped
-    for it, with the update's severity and the time the stop was set for.
+    owner was told and the stop it was told of (an update with a deadline
+    only), when the box was last stopped for it, and when it was woken again
+    on the new image, with the update's severity.
 
     Global, as `cloud_machines` is: a box's update is about its machine row,
     and the sweep that writes this reads every box at once, naming no
     workspace. One row per box and target image (`image`, the digest), so
     the owner is told once per update however many Core processes run the
-    sweep: the first insert wins. It goes with its machine.
+    sweep: the first to record the notice wins. It goes with its machine.
     """
 
     __tablename__ = "box_update_records"
@@ -942,11 +999,10 @@ class BoxUpdateRecord(Base):
     )
     image: Mapped[str] = mapped_column(Text, primary_key=True)
     severity: Mapped[str] = mapped_column(Text, nullable=False)
-    notified_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False
-    )
-    stop_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    notified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    stop_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     stopped_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    woken_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class MachineWorkspace(TenantScoped, Base):
@@ -1025,6 +1081,15 @@ class Invitation(TenantScoped, Base):
     (`db/stores/invitation_store.py`) is the decrement that cannot lose that
     race; the constraint is what makes any other decrement fail loudly instead
     of over-granting membership.
+
+    `organization_link` marks a link made for an organization whose members
+    its directory keeps (WorkOS): redeeming it adds the person to the
+    directory's organization as a Member, the one way into such an
+    organization other than its own e-mailed invitation. It is always a link
+    for a Member, which a check holds. `allowed_domains`, when set, are the
+    email domains (lowercase) it is good for; null is any verified address.
+    A link without the mark is a workspace's, which a linked organization
+    refuses, including one made before the organization was linked.
     """
 
     __tablename__ = "invitations"
@@ -1033,6 +1098,10 @@ class Invitation(TenantScoped, Base):
         CheckConstraint("role IN ('admin', 'member')", name="ck_invitations_role"),
         CheckConstraint(
             "uses_remaining >= 0", name="ck_invitations_uses_remaining_not_negative"
+        ),
+        CheckConstraint(
+            "NOT organization_link OR (email IS NULL AND role = 'member')",
+            name="ck_invitations_organization_link_is_member_link",
         ),
     )
 
@@ -1052,6 +1121,39 @@ class Invitation(TenantScoped, Base):
     )
     created_by: Mapped[str] = mapped_column(
         Text, ForeignKey("users.id"), nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    organization_link: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default="false", default=False
+    )
+    allowed_domains: Mapped[list[str] | None] = mapped_column(
+        ARRAY(Text), nullable=True
+    )
+
+
+class SupportRequest(TenantScoped, Base):
+    """A message someone sent to Switch support from the dashboard
+    (`gateway/support.py`), kept only so that how many each person and each
+    workspace sends can be limited.
+
+    Who sent it, from which workspace, and when: never the subject or the
+    message, which go out in the e-mail and nowhere else. A row goes with its
+    workspace, and with the person who sent it.
+    """
+
+    __tablename__ = "support_requests"
+    __table_args__ = (
+        Index("ix_support_requests_tenant_id_created_at", "tenant_id", "created_at"),
+        Index("ix_support_requests_user_id_created_at", "user_id", "created_at"),
+    )
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True, default=_uuid)
+    user_id: Mapped[str] = mapped_column(
+        Text,
+        ForeignKey("users.id", name="fk_support_requests_user", ondelete="CASCADE"),
+        nullable=False,
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
@@ -1690,6 +1792,11 @@ class Room(TenantScoped, Base):
     seq_floor: Mapped[int] = mapped_column(
         BigInteger, nullable=False, server_default=text("0")
     )
+    # Messages in a row in which an agent named another agent, since a person
+    # last wrote here (`MessageRouter`, `agent_turns_without_person`).
+    agent_turns: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default=text("0")
+    )
 
 
 # ── Room Groups ─────────────────────────────────────────────────────────────────
@@ -1829,6 +1936,12 @@ class RoomSchedule(TenantScoped, Base):
     last_run_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    # The last run that came due and was not posted because the room's
+    # allowance for scheduled posts was spent, and why, for its author to see.
+    last_skipped_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    last_skip_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
@@ -2085,7 +2198,7 @@ class Template(TenantScoped, Base):
     kind: Mapped[str] = mapped_column(Text, nullable=False)
     # Who may see and who may change it, as for references and packages
     # (see ``authz.can``). The defaults are a template shared with the
-    # workspace and changed by its owner or an admin.
+    # workspace and changed by its owner.
     read_visibility: Mapped[str] = mapped_column(
         Text, nullable=False, server_default="public"
     )
@@ -2585,9 +2698,12 @@ class MessagingInstallState(TenantScoped, Base):
     is the fact of redemption, kept rather than deleted so an operator asking
     why a link stopped working can see it was used rather than lost.
 
-    `decided_at` is the second single use. Redeeming the state does not claim
-    the workspace: the callback asks whoever approved it to confirm which
-    organisation it joins, and their Connect or Cancel is recorded here, once.
+    `decided_at` is the second single use, for a claim-based install only
+    (Telegram). Redeeming a claim's state does not connect the chat: the chat's
+    admins are asked which organisation it joins, and their Connect or Cancel
+    is recorded here, once. An OAuth install is connected as its callback
+    redeems the state, so its row is never decided and `decided_at` stays
+    null.
     """
 
     __tablename__ = "messaging_install_states"
@@ -3133,6 +3249,45 @@ class BridgeMessageMap(TenantScoped, Base):
     )
 
 
+class ChannelConnectionNotice(TenantScoped, Base):
+    """A channel that has been told it is connected to Switch.
+
+    When a room is bound to an external channel, the bridge posts once into
+    the channel that AI agents can read it and Switch stores its messages. A
+    row here is what makes that once: it is written in the same transaction
+    that posts the notice, so a notice that failed to post leaves no row and
+    is tried again, and a channel bound again, or a restart, finds the row and
+    says nothing.
+
+    Keyed on the channel, not the room: a second room bound to the same
+    channel later tells nobody anything new.
+
+    `predates_notice` marks a channel bound before the notice existed: it was
+    never told, and is not owed it.
+    """
+
+    __tablename__ = "channel_connection_notices"
+    __table_args__ = (
+        PrimaryKeyConstraint("bridge_id", "external_channel_id"),
+        Index("ix_channel_connection_notices_tenant_id", "tenant_id"),
+        ForeignKeyConstraint(
+            ["tenant_id", "bridge_id"],
+            ["collaboration_bridges.tenant_id", "collaboration_bridges.id"],
+            name="fk_channel_connection_notices_bridge",
+            ondelete="CASCADE",
+        ),
+    )
+
+    bridge_id: Mapped[str] = mapped_column(Text, nullable=False)
+    external_channel_id: Mapped[str] = mapped_column(Text, nullable=False)
+    posted_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    predates_notice: Mapped[bool] = mapped_column(
+        Boolean, server_default=text("false"), nullable=False
+    )
+
+
 # ── Telemetry bookkeeping ────────────────────────────────────────────────────
 
 
@@ -3609,6 +3764,44 @@ class MessageAttachment(TenantScoped, Base):
     )
 
 
+class CardAnswer(TenantScoped, Base):
+    """The press that answered an agent's card (`ui_spec`) from Switch's own
+    chats: which button, and who pressed it. A card takes one answer, so the
+    card's message is the key and of two presses at once only one is written
+    (`ChatService.press_card`). Written in the transaction that posts the
+    press, so a card is answered exactly when its press was posted. A card
+    pressed on a messaging app records its answer on that bridge's mapping of
+    the post instead (`BridgeMessageMap.card_answer`).
+
+    Goes with the card's message; the person's id is cleared when their
+    account is deleted, which leaves the card answered by a former member.
+    """
+
+    __tablename__ = "card_answers"
+    __table_args__ = (
+        Index("ix_card_answers_tenant_id", "tenant_id"),
+        ForeignKeyConstraint(
+            ["tenant_id", "card_message_id"],
+            ["messages.tenant_id", "messages.id"],
+            name="fk_card_answers_message",
+            ondelete="CASCADE",
+        ),
+    )
+
+    card_message_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    answered_by_user_id: Mapped[str | None] = mapped_column(
+        Text,
+        ForeignKey("users.id", name="fk_card_answers_user", ondelete="SET NULL"),
+        nullable=True,
+    )
+    # The pressed Button's id and label, as the card drew it.
+    action: Mapped[str] = mapped_column(Text, nullable=False)
+    label: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[str] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+
 class DeliveryCursor(TenantScoped, Base):
     """How far one client's consumer has handled one room it is a member of.
 
@@ -3895,6 +4088,53 @@ class PendingDecision(TenantScoped, Base):
     )
     claimed_until: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
+    )
+
+
+class PendingAgentRequest(TenantScoped, Base):
+    """An agent-initiated change or deletion waiting for a person to confirm
+    in a room (`clients/agent_admin.py`, `bridges/agent/agent_change_requests.py`).
+
+    Stored in Postgres rather than process memory so multi-pod deployments can
+    accept the confirmation on any switch-core process and survive restarts.
+    """
+
+    __tablename__ = "pending_agent_requests"
+    __table_args__ = (
+        PrimaryKeyConstraint(
+            "tenant_id",
+            "room_id",
+            "kind",
+            "target_key",
+            name="pk_pending_agent_requests",
+        ),
+        Index("ix_pending_agent_requests_tenant_id", "tenant_id"),
+        Index("ix_pending_agent_requests_expires_at", "expires_at"),
+        ForeignKeyConstraint(
+            ["tenant_id", "room_id"],
+            ["rooms.tenant_id", "rooms.id"],
+            name="fk_pending_agent_requests_room",
+            ondelete="CASCADE",
+        ),
+    )
+
+    room_id: Mapped[str] = mapped_column(Text, nullable=False)
+    # "delete", "change" or "person_delete"
+    kind: Mapped[str] = mapped_column(Text, nullable=False)
+    # agent_id for "delete"; agent_name.lower() for "change"; agent id and
+    # the asking person, a line apart, for "person_delete"
+    target_key: Mapped[str] = mapped_column(Text, nullable=False)
+    payload: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+    # When the lapse sweep claimed a "change" that went unanswered and said so
+    # in the room; it stays, for its owner to reopen, until replaced.
+    lapsed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
     )
 
 
@@ -4407,10 +4647,10 @@ class ChatOwnerGrant(TenantScoped, Base):
 
 
 class RoomAdmin(TenantScoped, Base):
-    """A person the room's owner, or a workspace admin, made a room admin.
+    """A person the room's owner made a room admin.
 
     A room admin changes the room as its owner does, apart from what stays
-    with the owner and workspace admins: deleting it, handing it to someone
+    with the owner: deleting it, handing it to someone
     else, changing who can see it, and choosing its room admins
     (`room_policy`). Only a person can be one, and only while they take part
     in the room: leaving it, or being handed the room, takes them off.
@@ -5198,6 +5438,9 @@ class AgentController(TenantScoped, Base):
     kind: Mapped[str] = mapped_column(Text, nullable=False)
     platform: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
     version: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # What its last stored status said it can do (`controller.features`), or
+    # null from a controller older than that field, which can do none of them.
+    features: Mapped[list | None] = mapped_column(JSONB, nullable=True)
     public_key: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
     api_key_id: Mapped[str | None] = mapped_column(Text, nullable=True)
     device_hash: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -5934,9 +6177,8 @@ class BrowserHandoff(Base):
 class WorkspaceServiceSetting(TenantScoped, Base):
     """A workspace admin switched a catalog service on or off for the workspace.
 
-    No row means the workspace's default (`Tenant.services_on_by_default`),
-    off for a workspace made since services started off: a row is written
-    only when an admin touches the switch,
+    No row means the workspace's default (`Tenant.services_on_by_default`,
+    on unless changed): a row is written only when an admin touches the switch,
     so `updated_by` always names a person. `service` is a catalog slug, checked
     in code as `ServiceConnection.service` is. Off, nobody in the workspace can
     connect, grant or be issued a token for it, and its grants drop out of
@@ -6027,6 +6269,17 @@ class ServiceGrant(TenantScoped, Base):
     tool_mode: Mapped[str] = mapped_column(Text, nullable=False)
     tools: Mapped[list] = mapped_column(JSONB, nullable=False)
     resources: Mapped[dict] = mapped_column(JSONB, nullable=False)
+    # What the owner chose, which `resources` (what a token reaches now) may
+    # fall short of: for GitHub, every repository chosen, and why each one
+    # not reached now is not. Empty for a grant that names nothing, and for
+    # one made before Switch kept it.
+    chosen_resources: Mapped[dict] = mapped_column(
+        JSONB, nullable=False, server_default=text("'{}'::jsonb")
+    )
+    # When `chosen_resources` was last checked in full with the service.
+    reach_checked_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     account_id: Mapped[str] = mapped_column(Text, nullable=False)
     revision: Mapped[int] = mapped_column(
         Integer,

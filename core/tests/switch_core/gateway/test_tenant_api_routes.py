@@ -95,6 +95,7 @@ from switch_core.gateway.tenants import router as tenants_router
 from switch_core.keys import Keyring, Purpose
 from switch_core.organization_directory import LocalDirectory
 from tests.ownership import NeverOwned
+from tests.switch_core.quota_defaults import QUOTA_DEFAULTS
 from tests.switch_core.statement_counts import StatementCounts
 
 _SECRET = "unit-test-jwt-key-unit-test-jwt-key-unit-test"  # gitleaks:allow
@@ -168,7 +169,9 @@ def _app(
     signup_mode: str = "default_tenant",
     mailer: InviteMailer | None = None,
     invite_emails_per_day: int = 50,
+    email_confirmations_per_day: int = 500,
     one_organization_one_workspace: bool = True,
+    deployment_kind: str = "self_hosted",
 ) -> FastAPI:
     async def _session_dep():
         async with session_factory() as session:
@@ -225,7 +228,11 @@ def _app(
         one_organization_one_workspace=one_organization_one_workspace,
         gateway_signup_mode=signup_mode,
         gateway_invite_emails_per_day=invite_emails_per_day,
+        gateway_email_confirmations_per_day=email_confirmations_per_day,
+        deployment_kind=deployment_kind,
+        gateway_support_email="support@example.com",
         dashboard_base_url="https://switch.example.com/",
+        **QUOTA_DEFAULTS,
     )
     return app
 
@@ -260,9 +267,18 @@ async def _make_member(
     `role` is the per-tenant membership role; `user_role` is the global
     `users.role`, which is a different axis entirely — `"admin"` there is the
     deployment operator bit, granted by nothing self-service.
+
+    Its address is confirmed, as a sign-in through an identity provider that
+    asserts it verified leaves it; `test_email_verification.py` covers one that
+    is not.
     """
     async with session_factory() as session:
-        user = User(name=name, email=email or f"{name}@example.invalid", role=user_role)
+        user = User(
+            name=name,
+            email=email or f"{name}@example.invalid",
+            role=user_role,
+            email_verified_at=datetime.now(UTC),
+        )
         session.add(user)
         await session.flush()
         session.add(TenantMember(tenant_id=tenant_id, user_id=user.id, role=role))
@@ -295,7 +311,12 @@ async def _make_unaffiliated_user(
     session_factory: async_sessionmaker[AsyncSession], *, name: str, role: str
 ) -> str:
     async with session_factory() as session:
-        user = User(name=name, email=f"{name}@example.invalid", role=role)
+        user = User(
+            name=name,
+            email=f"{name}@example.invalid",
+            role=role,
+            email_verified_at=datetime.now(UTC),
+        )
         session.add(user)
         await session.commit()
         return user.id
@@ -3665,6 +3686,32 @@ class TestJoiningByDomain:
 
         assert response.status_code == 403
 
+    async def test_an_open_workspace_is_offered_with_its_organizations_name(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        _admin_id, admin_cookie = await self._admin(session_factory, "ada@acme.example")
+        organization_id = f"org-{uuid.uuid4().hex[:8]}"
+        async with session_factory() as session:
+            session.add(
+                Organization(id=organization_id, slug=organization_id, name="Acme Corp")
+            )
+            await session.flush()
+            tenant = await session.get(Tenant, TENANT_A)
+            assert tenant is not None
+            tenant.organization_id = organization_id
+            await session.commit()
+        _joiner_id, cookie = await self._outsider(session_factory, "bo@acme.example")
+
+        async with _client(_app(session_factory), admin_cookie) as client:
+            await client.post(
+                f"/tenants/{TENANT_A}/join-domains", json={"domain": "acme.example"}
+            )
+        async with _client(_app(session_factory), cookie) as client:
+            offered = await client.get("/joinable-tenants")
+
+        assert offered.status_code == 200, offered.text
+        assert [o["organization_name"] for o in offered.json()] == ["Acme Corp"]
+
     async def test_someone_at_the_domain_sees_and_joins_it_as_a_member(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
@@ -3694,6 +3741,7 @@ class TestJoiningByDomain:
                 "tenant_id": TENANT_A,
                 "tenant_slug": TENANT_A,
                 "tenant_name": TENANT_A,
+                "organization_name": None,
                 "domain": "acme.example",
             }
         ]

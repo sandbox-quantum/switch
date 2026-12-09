@@ -86,16 +86,20 @@ HTTP_REQUEST_DURATION = _spec(
     "route",
     "method",
 )
-# A gateway request answered at once, without being served, because its caller
-# (`caller`, 429) or the process (`process`, 503) had as many requests running
-# as it may for longer than the request could wait (`gateway/admission.py`).
+# A gateway request answered without being served, because its caller
+# (`caller`, 429), the budget of requests without a session (`anonymous`, 503)
+# or the process (`process`, 503) had as many requests running as it may for
+# longer than the request could wait, or because its body had not arrived in
+# time once it had its turn (`slow_body`, 408) (`gateway/admission.py`).
 GATEWAY_TURNED_AWAY = _spec(
     "switch.http.gateway_turned_away",
     "sum",
     "{request}",
-    "Gateway requests answered at once without being served, because their "
-    "caller (`caller`) or the process (`process`) had as many running as it "
-    "may for longer than they could wait.",
+    "Gateway requests answered without being served, because their caller "
+    "(`caller`), the budget of requests without a session (`anonymous`) or "
+    "the process (`process`) had as many running as it may for longer than "
+    "they could wait, or because their body did not arrive in time "
+    "(`slow_body`).",
     "reason",
 )
 
@@ -279,6 +283,24 @@ SEND_FAILURES = _spec(
     "kind",
     "actor",
 )
+# The files the workspaces store (`delivery/media_limits.py`), as each was
+# last measured at a post with files in this process. No workspace is named:
+# the one past the threshold is named in the log.
+MEDIA_STORED_BYTES_LARGEST = _spec(
+    "switch.media.stored_bytes_largest",
+    "gauge",
+    "By",
+    "The most file bytes one workspace stores, as last measured at a post "
+    "with files. Compare with WORKSPACE_MEDIA_QUOTA_BYTES.",
+)
+MEDIA_WORKSPACES_NEAR_QUOTA = _spec(
+    "switch.media.workspaces_near_quota",
+    "gauge",
+    "{workspace}",
+    "Workspaces storing at least 80% of WORKSPACE_MEDIA_QUOTA_BYTES in files, "
+    "as last measured at a post with files. Each is named in a warning log "
+    "line when it crosses.",
+)
 # A message or room command a person or an agent sent that was refused before
 # it reached the router (`delivery/send_limits.py`). `reason` is `too_long` or
 # `rate_limited`; `actor` is `human` or `agent`.
@@ -289,8 +311,11 @@ MESSAGES_REFUSED = _spec(
     "Messages and room commands a person or an agent sent that were refused "
     "before they were written: `reason:too_long` for one longer than "
     "MAX_MESSAGE_CHARS, `reason:rate_limited` for one sent faster than one "
-    "sender's allowance (MESSAGE_RATE_BURST, MESSAGE_RATE_PER_SECOND). The "
-    "sender is told why. `actor` is who sent it: human or agent.",
+    "sender's allowance (MESSAGE_RATE_BURST, MESSAGE_RATE_PER_SECOND), and "
+    "for a post's files `reason:media_post_too_large`, "
+    "`reason:media_rate_limited` or `reason:media_quota` "
+    "(`delivery/media_limits.py`). The sender is told why. `actor` is who "
+    "sent it: human or agent.",
     "reason",
     "actor",
 )
@@ -563,6 +588,18 @@ AGENT_OPENS_DEFERRED = _spec(
     "agent_socket, agent_event_stream, controller_open, controller_socket.",
     "route",
 )
+AGENT_REQUESTS_TURNED_AWAY = _spec(
+    "switch.agent.requests_turned_away",
+    "sum",
+    "{request}",
+    "Agent bridge requests answered at once without being served "
+    "(`bridges/agent/admission.py`): their caller (`caller`) or the process "
+    "(`process`) had as many running as it may for longer than they could "
+    "wait, their agent held as many long polls as it may (`long_poll`), or "
+    "the process was looking up as many unknown tokens as it may "
+    "(`token_lookup`).",
+    "reason",
+)
 AGENT_CONNECTIONS_EXPIRED = _spec(
     "switch.agent.connections_expired",
     "sum",
@@ -642,6 +679,20 @@ SERVICE_TOKEN_REQUESTS = _spec(
     "Service token requests, by connector and outcome: issued, or the reason "
     "code the request was refused with.",
     "connector",
+    "outcome",
+)
+# A GitHub grant placed again in a way that changed it: moved to another
+# installation, or repositories gone missing or back. `trigger` is reconnect,
+# token, check or sweep; `outcome` the grant's state after it (ok, partial,
+# no_access). A run of partial or no_access after an App change is people
+# reconnecting before the new App was installed where their agents work.
+SERVICE_GRANT_PLACEMENTS = _spec(
+    "switch.service_grants.placements",
+    "sum",
+    "{placement}",
+    "GitHub grants placed again with a change, by trigger and the grant's "
+    "state after it.",
+    "trigger",
     "outcome",
 )
 
@@ -1235,6 +1286,52 @@ HOSTED_OPERATOR_CEILING = _spec(
     "The ceiling the box operator refuses new boxes at, from its report with "
     "each claim. Absent until it sends one.",
 )
+# The box operator's image update rollout, from the summary it sends with
+# each claim (`observability.hosted.ROLLOUT_STAGES` and friends). Tags are
+# fixed words and a short digest only; absent from an operator that doesn't
+# send the summary.
+HOSTED_ROLLOUT_TARGET = _spec(
+    "switch.hosted.rollout_target",
+    "gauge",
+    "{image}",
+    "1 for the image the box operator is moving boxes to, as the digest's "
+    "first 12 hex characters in `image`, from its report with each claim. "
+    "Absent until it sends one.",
+    "image",
+)
+HOSTED_ROLLOUT_STAGE = _spec(
+    "switch.hosted.rollout_stage",
+    "gauge",
+    "{stage}",
+    "1 for the stage the box operator's image update is at, 0 for the rest, "
+    "by `stage`: `dropped`, `canary`, `ten_percent`, `rest`, `done` (every "
+    "live box on the target) or `idle` (no target, or no boxes). Absent until "
+    "it sends one.",
+    "stage",
+)
+HOSTED_ROLLOUT_BOXES = _spec(
+    "switch.hosted.rollout_boxes",
+    "gauge",
+    "{box}",
+    "Boxes the box operator's image update has moved to the target, by "
+    "`stage` (`dropped`, `canary`, `ten_percent`, `rest`) and `state`: "
+    "`moved` (all of them), `waiting_to_wake` (not woken since) and `ready` "
+    "(woken and ready on the new image). Never which box.",
+    "stage",
+    "state",
+)
+HOSTED_ROLLOUT_BLOCKED = _spec(
+    "switch.hosted.rollout_blocked",
+    "gauge",
+    "{reason}",
+    "1 while the box operator's image update is held up for `reason`, else "
+    "0, every reason every time: `paused` (by its settings), "
+    "`stopped_box_not_ready` (a moved box didn't come ready in time; stopped "
+    "until the target changes), `no_boxes_asleep` (the stage's boxes are all "
+    "awake, and only an asleep box is moved) or `waiting_on_canaries` (no "
+    "canary box has woken ready on the new image yet).",
+    "reason",
+)
 HOSTED_BOX_REMOVALS = _spec(
     "switch.hosted.box_removals",
     "sum",
@@ -1351,9 +1448,10 @@ HOSTED_BOXES_BY_IMAGE = _spec(
     "switch.hosted.boxes_by_image",
     "gauge",
     "{box}",
-    "Hosted agents v2 boxes by the image their box container last ran, as "
-    "the digest's first 12 hex characters in `image` (`unknown` when not "
-    "reported), for following an update across boxes. Never which box.",
+    "Hosted agents v2 boxes by the image their box container runs (asleep: "
+    "the one it wakes on), as the digest's first 12 hex characters in "
+    "`image` (`unknown` when not reported), for following an update across "
+    "boxes. Never which box.",
     "image",
 )
 HOSTED_AGENTS_PER_BOX_MAX = _spec(
@@ -1538,6 +1636,8 @@ CATALOGUE: dict[str, MetricSpec] = {
         MESSAGES_DELIVERED,
         SEND_FAILURES,
         MESSAGES_REFUSED,
+        MEDIA_STORED_BYTES_LARGEST,
+        MEDIA_WORKSPACES_NEAR_QUOTA,
         DELIVERY_FAILURES,
         OBSERVER_FAILURES,
         DELIVERY_BACKLOG_SKIPPED,
@@ -1563,11 +1663,13 @@ CATALOGUE: dict[str, MetricSpec] = {
         AGENT_CONNECTIONS_REFUSED,
         AGENT_CONNECTIONS_EXPIRED,
         AGENT_OPENS_DEFERRED,
+        AGENT_REQUESTS_TURNED_AWAY,
         AGENT_CONNECTIONS_OPENED,
         CONTROLLER_CONNECTIONS,
         AGENTS_CONNECTED,
         CONSUMERS_RUNNING,
         SERVICE_TOKEN_REQUESTS,
+        SERVICE_GRANT_PLACEMENTS,
         RUNTIME_MEMORY_RSS,
         RUNTIME_CPU_SECONDS,
         RUNTIME_OPEN_FDS,
@@ -1625,6 +1727,10 @@ CATALOGUE: dict[str, MetricSpec] = {
         HOSTED_BOX_REMOVALS,
         HOSTED_OPERATOR_BOXES_LIVE,
         HOSTED_OPERATOR_CEILING,
+        HOSTED_ROLLOUT_TARGET,
+        HOSTED_ROLLOUT_STAGE,
+        HOSTED_ROLLOUT_BOXES,
+        HOSTED_ROLLOUT_BLOCKED,
         HOSTED_RECONCILER_SILENCE,
         HOSTED_ALERTS_OPEN,
         HOSTED_PROVIDER_LOGIN_PROBLEMS,

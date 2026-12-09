@@ -103,8 +103,8 @@ afterEach(() => {
 describe("RegisterMessagingAppDialog", () => {
   it("offers Switch's own app in one click first, and your own app behind a link", async () => {
     renderDialog("slack");
-    expect(await screen.findByRole("button", { name: "Add to Slack" })).toBeTruthy();
-    expect(screen.getByText(/Adds Switch’s own Slack app to your Slack workspace/)).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Connect Slack" })).toBeTruthy();
+    expect(screen.getByText("Connect with official Switch app")).toBeTruthy();
     expect(screen.queryByText("Slack app setup")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Use your own app instead" }));
     expect(await screen.findByText("Slack app setup")).toBeTruthy();
@@ -121,7 +121,7 @@ describe("RegisterMessagingAppDialog", () => {
       ]);
     api.beginAppInstall.mockResolvedValue("https://slack.example/authorize");
     const { onSuccess } = renderDialog("slack");
-    fireEvent.click(await screen.findByRole("button", { name: "Add to Slack" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Connect Slack" }));
     expect(await screen.findByText("Waiting for Slack…")).toBeTruthy();
     expect(window.open).toHaveBeenCalledWith("", "_blank");
     expect(tab.location.href).toBe("https://slack.example/authorize");
@@ -134,6 +134,27 @@ describe("RegisterMessagingAppDialog", () => {
         }),
       { timeout: INSTALL_POLL_INTERVAL_MS + 2000 },
     );
+  });
+
+  it("starts again with a new install link, since the first one is spent once Slack has answered it", async () => {
+    const tabs = [
+      { location: { href: "" }, close: vi.fn() },
+      { location: { href: "" }, close: vi.fn() },
+    ];
+    vi.spyOn(window, "open")
+      .mockReturnValueOnce(tabs[0] as unknown as Window)
+      .mockReturnValueOnce(tabs[1] as unknown as Window);
+    api.beginAppInstall
+      .mockResolvedValueOnce("https://slack.example/authorize?state=first")
+      .mockResolvedValueOnce("https://slack.example/authorize?state=second");
+    renderDialog("slack");
+    fireEvent.click(await screen.findByRole("button", { name: "Connect Slack" }));
+    expect(await screen.findByText("Waiting for Slack…")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Start again" }));
+    await waitFor(() => expect(api.beginAppInstall).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(tabs[1].location.href).toBe("https://slack.example/authorize?state=second"));
+    expect(await screen.findByText("Waiting for Slack…")).toBeTruthy();
   });
 
   it("walks Slack's own-app setup: the app comes filled in, and the workspace is read from the pasted tokens", async () => {

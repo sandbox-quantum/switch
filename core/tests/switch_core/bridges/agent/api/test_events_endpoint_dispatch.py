@@ -9,6 +9,7 @@ request for the old Server-Sent Events stream is refused with what to do.
 from __future__ import annotations
 
 import asyncio
+import json
 from types import SimpleNamespace
 from typing import Any
 
@@ -63,6 +64,8 @@ class _Protocol:
         self.sessions = SessionReporter(None)
         self.polled = False
         self.recorded: list[tuple[str, str, ClientDeclaration]] = []
+        self.config = SimpleNamespace(agent_position_max_entries=8)
+        self.member_rooms = {"room"}
 
     async def record_client_declaration(
         self, agent_id: str, connection_id: str, declaration: ClientDeclaration
@@ -75,6 +78,9 @@ class _Protocol:
 
     async def require_room_member(self, agent_id: str, room_id: str) -> None:
         return None
+
+    async def member_room_ids(self, agent_id: str) -> set[str]:
+        return set(self.member_rooms)
 
     async def require_recorded_rooms_unmoved(
         self,
@@ -160,6 +166,7 @@ async def test_asking_for_the_old_stream_is_refused_with_a_remedy(
             agent_id=AGENT_ID,
             agent=_agent(),
             protocol=protocol,  # type: ignore[arg-type]
+            timeout=10,
             accept="text/event-stream",
         )
 
@@ -416,6 +423,39 @@ async def test_a_client_that_keeps_a_position_starts_from_it(
         {OWN_EVENTS: seq, room_source("room"): 7},
         None,
     )
+
+
+async def test_a_room_the_agent_is_not_in_is_left_out_of_the_position(
+    db_buffer: EventBuffer, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A client keeps the rooms it left, or that were deleted, and sends them
+    again on every reconnect: they are left out rather than refused, so they
+    are never stored with the connection or copied into its tickets."""
+    protocol = _Protocol(db_buffer)
+    assert await _start(
+        protocol, start_at='{"s": 3, "r:room": 7, "r:left-long-ago": 5}'
+    ) == ({OWN_EVENTS: 3, room_source("room"): 7}, None)
+    assert "1 room(s) it is not a member of" in caplog.text
+
+
+async def test_a_position_with_too_many_sources_is_refused(
+    db_buffer: EventBuffer,
+) -> None:
+    protocol = _Protocol(db_buffer)
+    many = {f"r:room-{n}": n for n in range(protocol.config.agent_position_max_entries)}
+    with pytest.raises(HTTPException) as excinfo:
+        await _start(protocol, start_at=json.dumps({"s": 1, **many}))
+    assert excinfo.value.status_code == 400
+    assert "at most 8 sources" in str(excinfo.value.detail)
+
+
+async def test_a_position_naming_an_overlong_room_id_is_refused(
+    db_buffer: EventBuffer,
+) -> None:
+    protocol = _Protocol(db_buffer)
+    with pytest.raises(HTTPException) as excinfo:
+        await _start(protocol, start_at=json.dumps({"r:" + "x" * 201: 1}))
+    assert excinfo.value.status_code == 400
 
 
 async def test_a_position_that_cannot_be_read_is_refused(

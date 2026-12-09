@@ -13,13 +13,20 @@ function LocationDisplay() {
 }
 
 vi.mock("../../data/AuthContext", () => ({
-  useAuth: () => ({ user: { id: "me" }, session: { tenant: { id: "t1" } }, canAdminTenant: true }),
+  useAuth: () => ({
+    user: { id: "me" },
+    session: { tenant: { id: "t1", name: "Acme" } },
+    canAdminTenant: true,
+    capabilities: { membersFromDirectory: false, administersWorkspace: false },
+  }),
 }));
 
 const api = vi.hoisted(() => ({
   fetchRoom: vi.fn(),
   loadAgents: vi.fn(),
   addRoomAgents: vi.fn(),
+  fetchRoomAgentCandidates: vi.fn(),
+  fetchAvatarSettings: vi.fn(async () => ({ third_party_avatars_enabled: false })),
   removeRoomAgent: vi.fn(),
   loadRooms: vi.fn(async () => []),
 }));
@@ -49,7 +56,7 @@ function groupChat(overrides: Partial<ChatSummary> = {}): ChatSummary {
   return {
     roomId: "r1",
     name: "Bug Triage",
-    channelType: "group",
+    channelType: "channel_private",
     bridgeType: null,
     channelName: null,
     agents: [
@@ -139,6 +146,103 @@ describe("RoomChat", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Ada in this room" }));
     fireEvent.click(await screen.findByRole("menuitem", { name: "Remove from room" }));
     await waitFor(() => expect(client.removeChatMember).toHaveBeenCalledWith("r1", "u2"));
+  });
+
+  it("offers adding participants to a group chat made in Switch, and adds the picks together", async () => {
+    api.loadAgents.mockResolvedValue([
+      { id: "a1", name: "triage", display_name: "Triage Assistant", owner_id: "me" },
+      { id: "a2", name: "scribe", display_name: "Scribe", owner_id: "me" },
+      { id: "a3", name: "other", display_name: "Not Allowed", owner_id: "x" },
+    ]);
+    client.listAgentCandidates.mockResolvedValue(["a2"]);
+    client.listWorkspaceMembers.mockResolvedValue([
+      { userId: "u2", name: "Ada", email: null, serviceAccount: false },
+      { userId: "u3", name: "Grace", email: "grace@example.com", serviceAccount: false },
+    ]);
+    client.addChatAgent.mockResolvedValue(undefined);
+    client.addChatMember.mockResolvedValue([]);
+    renderRoom(groupChat());
+    fireEvent.click(await screen.findByRole("button", { name: "Add participants" }));
+    const dialog = within(await screen.findByRole("dialog"));
+    const field = dialog.getByRole("combobox", { name: "Add agents or people" });
+    fireEvent.focus(field);
+    fireEvent.click(await screen.findByRole("option", { name: /Scribe/ }));
+    fireEvent.focus(field);
+    fireEvent.click(await screen.findByRole("option", { name: /Grace/ }));
+    expect(screen.queryByRole("option", { name: /Not Allowed/ })).toBeNull();
+    expect(screen.queryByRole("option", { name: /Ada/ })).toBeNull();
+    expect(dialog.getByText(/Ask a workspace admin to invite them/)).toBeTruthy();
+    fireEvent.click(dialog.getByRole("button", { name: "Add 2" }));
+    await waitFor(() => expect(client.addChatMember).toHaveBeenCalledWith("r1", "u3"));
+    expect(client.addChatAgent).toHaveBeenCalledWith("r1", "a2");
+  });
+
+  it("keeps a refused pick picked and says why", async () => {
+    api.loadAgents.mockResolvedValue([
+      { id: "a1", name: "triage", display_name: "Triage Assistant", owner_id: "me" },
+      { id: "a2", name: "scribe", display_name: "Scribe", owner_id: "me" },
+    ]);
+    client.listAgentCandidates.mockResolvedValue(["a2"]);
+    client.listWorkspaceMembers.mockResolvedValue([]);
+    client.addChatAgent.mockRejectedValue(new Error("Scribe is busy"));
+    renderRoom(groupChat());
+    fireEvent.click(await screen.findByRole("button", { name: "Add participants" }));
+    const dialog = within(await screen.findByRole("dialog"));
+    fireEvent.focus(dialog.getByRole("combobox", { name: "Add agents or people" }));
+    fireEvent.click(await screen.findByRole("option", { name: /Scribe/ }));
+    fireEvent.click(dialog.getByRole("button", { name: "Add" }));
+    expect(await dialog.findByText(/Scribe was not added/)).toBeTruthy();
+    expect(dialog.getByRole("button", { name: "Remove Scribe" })).toBeTruthy();
+  });
+
+  it("adds to a room on a messaging app only the agents the viewer may invite", async () => {
+    api.loadAgents.mockResolvedValue([
+      { id: "a1", name: "triage", display_name: "Triage Assistant", owner_id: "me" },
+      { id: "a2", name: "scribe", display_name: "Scribe", owner_id: "me" },
+      { id: "a3", name: "other", display_name: "Not Allowed", owner_id: "x" },
+    ]);
+    api.fetchRoomAgentCandidates.mockResolvedValue({ agent_ids: ["a2"] });
+    api.addRoomAgents.mockResolvedValue(undefined);
+    renderRoom(groupChat({ bridgeType: "slack" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Add agents" }));
+    const dialog = within(await screen.findByRole("dialog"));
+    fireEvent.focus(dialog.getByRole("combobox", { name: "Add agents or people" }));
+    fireEvent.click(await screen.findByRole("option", { name: /Scribe/ }));
+    expect(screen.queryByRole("option", { name: /Not Allowed/ })).toBeNull();
+    expect(dialog.queryByText(/Don.t see someone/)).toBeNull();
+    fireEvent.click(dialog.getByRole("button", { name: "Add" }));
+    await waitFor(() => expect(api.addRoomAgents).toHaveBeenCalledWith("r1", ["a2"]));
+    expect(api.fetchRoomAgentCandidates).toHaveBeenCalledWith("r1");
+    expect(client.listWorkspaceMembers).not.toHaveBeenCalled();
+  });
+
+  it("lets whoever manages a group chat take an agent out", async () => {
+    client.removeChatAgent.mockResolvedValue(undefined);
+    renderRoom(groupChat());
+    fireEvent.click(await screen.findByRole("button", { name: "Triage Assistant in this room" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Remove from room" }));
+    await waitFor(() => expect(client.removeChatAgent).toHaveBeenCalledWith("r1", "a1"));
+  });
+
+  it("offers no adding or removing to someone who may not manage the chat", async () => {
+    renderRoom(groupChat({ canManage: false }));
+    expect(await screen.findByText("Ada")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Add participants" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Ada in this room" })).toBeNull();
+  });
+
+  it("shows an agent's presence as its dot, with no status line", async () => {
+    api.fetchRoom.mockResolvedValue({
+      agent_ids: ["a1"],
+      agent_statuses: { a1: "disconnected" },
+      roles: [{ name: "triager", held_by: ["triage"] }],
+      connected_user_names: [],
+      can_manage: true,
+    });
+    renderRoom(groupChat());
+    const agents = within(screen.getByRole("region", { name: "Agents" }));
+    expect(await agents.findByText("triager")).toBeTruthy();
+    expect(agents.getByText(/Disconnected/).className).toContain("sr-only");
   });
 
   it("lists the people seen in a room on a messaging app", async () => {

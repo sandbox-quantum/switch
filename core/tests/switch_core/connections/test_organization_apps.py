@@ -48,6 +48,7 @@ from switch_core.db.stores.service_connection_store import ServiceConnectionStor
 from switch_core.db.stores.workspace_service_store import WorkspaceServiceStore
 from switch_core.keys import Keyring
 from switch_core.signals import SignalBus
+from switch_core.tenant_context import tenant_scope
 from tests.conftest import TEST_KEYRING, RLSHarness
 from tests.switch_core.connections.adapters.test_github import _config
 from tests.switch_core.connections.test_app_credentials import _rsa_pem
@@ -144,7 +145,6 @@ class _Server:
             keyring=TEST_KEYRING,
             public_url=public_url,
             server_name="switch.local",
-            redirects={},
         )
         self.apps = ConnectorApps(
             catalog=catalog,
@@ -359,15 +359,15 @@ class TestRevoking:
         await _save(rls_harness.owner, organization_id, "organization-client-id")
         broker = await _Server(rls_harness.restricted, tmp_path).start()
 
-        async with tenant_session(rls_harness.restricted, tenant_id) as session:
+        with tenant_scope(tenant_id):
             # Made through the server's app, before the organization saved its own.
-            before = await broker._revoker(session, GOOGLE, SERVER_CLIENT, {})
-            since = await broker._revoker(session, GOOGLE, "organization-client-id", {})
+            before = await broker._revoker(GOOGLE, SERVER_CLIENT, {})
+            since = await broker._revoker(GOOGLE, "organization-client-id", {})
             # From before clients were recorded, and so before organizations'
             # apps: the server's.
-            legacy = await broker._revoker(session, GOOGLE, None, {})
+            legacy = await broker._revoker(GOOGLE, None, {})
             with pytest.raises(ServiceUnavailableError) as gone:
-                await broker._revoker(session, GOOGLE, "replaced-client-id", {})
+                await broker._revoker(GOOGLE, "replaced-client-id", {})
         assert before.current_client_id({}) == SERVER_CLIENT
         assert legacy.current_client_id({}) == SERVER_CLIENT
         assert since.current_client_id({}) == "organization-client-id"

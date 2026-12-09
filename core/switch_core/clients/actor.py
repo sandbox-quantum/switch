@@ -27,7 +27,6 @@ from switch_core.clients.admin_messages import (
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.agent_store import AgentStore
 from switch_core.db.stores.client_store import ClientStore
-from switch_core.invite_offers import InviteOffer, invite_offers_content
 from switch_core.transport import MessageTransport, TransportError
 
 if TYPE_CHECKING:
@@ -222,12 +221,18 @@ class Actor[ConfigT: ClientConfig]:
 
     # ── Writing ────────────────────────────────────────────────────────────────
 
-    def admit_message(self, authored: str | None) -> None:
-        """Let this participant send one message, of which they wrote
-        `authored`, or raise `MessageRefused` saying why not
+    def admit_message(self, authored: str | None, room_id: str) -> None:
+        """Let this participant send one message into `room_id`, of which
+        they wrote `authored`, or raise `MessageRefused` saying why not
         (`MessageTransport.admit_message`). Called before Switch Trust reads
         it or a file of it is stored, and before the metered send."""
-        self._transport.admit_message(authored)
+        self._transport.admit_message(authored, room_id)
+
+    async def admit_media(self, sizes: Sequence[int]) -> None:
+        """Let this participant store one post's files, of `sizes` bytes, or
+        raise why not (`MessageTransport.admit_media`). Called after
+        `admit_message` and before any of the files is stored."""
+        await self._transport.admit_media(sizes)
 
     async def send_message(
         self,
@@ -361,6 +366,10 @@ class HumanActor(Actor[ClientConfig]):
     """
 
     role: ClassVar[ActorRole] = "human"
+    # Whether this person was told an edit of theirs was refused for pace
+    # since a message or edit of theirs was last admitted: a run of fast
+    # edits is told once (`CollaborationCore._tell_edit_refused`).
+    edit_refusal_told: bool = False
 
 
 class AgentActor(Actor[ClientConfig]):
@@ -498,21 +507,20 @@ class SystemActor(Actor[ClientConfig]):
         message_type: AdminMessageType,
         thread_root_id: str | None,
         mentions: list[str] | None = None,
-        invite_offers: Sequence[InviteOffer] = (),
+        extra_content: dict[str, object] | None = None,
     ) -> str | None:
-        """Post an admin notice. Returns its event id, or None when the
-        transport refused it (logged by `send_message`). `invite_offers` are
-        drawn as Invite buttons under it where the platform can
-        (`invite_offers`)."""
-        extra = admin_extra_content(message_type)
-        if invite_offers:
-            extra.update(invite_offers_content(invite_offers))
+        """Post an admin notice, with `extra_content` beside its marker.
+        Returns its event id, or None when the transport refused it (logged
+        by `send_message`)."""
         return await self.send_message(
             room_id,
             body,
             format="markdown",
             mentions=mentions,
             thread_root_id=thread_root_id,
-            extra_content=extra,
+            extra_content={
+                **(extra_content or {}),
+                **admin_extra_content(message_type),
+            },
             metered=False,
         )

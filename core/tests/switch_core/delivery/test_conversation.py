@@ -13,16 +13,18 @@ import pytest
 from switch_core.clients.admin_messages import (
     ADMIN_MARKER,
     AUTO_REPLY_FLAG,
+    CARD_ANSWER_MARKER,
     PLATFORM_MARKER,
     SENDER_IS_APP_MARKER,
 )
 from switch_core.db.stores.room_store import RoomStore
-from switch_core.decision.routing import RoutingMode
+from switch_core.decision.routing import RoutingMode, resolve_routing
 from switch_core.delivery.conversation import (
     ConversationMessage,
-    ConversationSettings,
+    UntaggedReach,
     is_small_talk,
     may_follow,
+    untagged_reach,
 )
 from tests.switch_core.delivery.world import (
     CHANNEL,
@@ -49,12 +51,6 @@ def _msg(body: str = "what next?", **content: object) -> ConversationMessage:
 
 
 class TestMayFollow:
-    def test_off_unless_the_flag_is_on(self) -> None:
-        off = ConversationSettings(
-            enabled=False, window_seconds=300, default_routing=RoutingMode.FOLLOW_UPS
-        )
-        assert not may_follow(off, channel_type=None, message=_msg())
-
     def test_a_mention_always_wins(self) -> None:
         assert not may_follow(
             _settings(), channel_type=None, message=_msg("@bob what next?")
@@ -69,6 +65,13 @@ class TestMayFollow:
     def test_never_for_switch_agents_or_apps(self, marker: str) -> None:
         assert not may_follow(
             _settings(), channel_type=None, message=_msg(**{marker: True})
+        )
+
+    def test_never_for_an_answer_a_card_took(self) -> None:
+        assert not may_follow(
+            _settings(),
+            channel_type=None,
+            message=_msg(**{CARD_ANSWER_MARKER: True}),
         )
 
 
@@ -618,6 +621,79 @@ class TestOneToOne:
         question = await world.post("alice", "can you look at the logs?", at=0)
 
         assert await world.route("helper", question, mode=AUTO) == ONE_TO_ONE
+
+
+# ── What an arriving agent's greeting says ──────────────────────────────────
+
+
+class TestUntaggedReach:
+    """How a message that tags nobody reaches an agent as it joins, read by
+    the same rules that deliver one (`untagged_reach`)."""
+
+    async def _reach(
+        self, world: World, agent: str, mode: RoutingMode = FOLLOW_UPS
+    ) -> UntaggedReach:
+        """`mode` is what the room follows without a choice of its own."""
+        async with world.session_factory() as session:
+            room = await RoomStore().get(session, world.room_id)
+            assert room is not None
+            return await untagged_reach(
+                session,
+                RoomStore(),
+                room_id=world.room_id,
+                routing=resolve_routing(room.metadata_, None, mode),
+                agent_id=world.agents[agent].id,
+            )
+
+    @pytest.mark.parametrize("mode", [FOLLOW_UPS, AUTO])
+    async def test_the_only_agent_with_one_person_needs_no_tag(
+        self, world: World, mode: RoutingMode
+    ) -> None:
+        await world.remove_agent("reviewer")
+        await world.join("alice")
+
+        assert (
+            await self._reach(world, "helper", mode) is UntaggedReach.WHILE_ONE_TO_ONE
+        )
+
+    async def test_so_does_the_only_agent_before_anyone_has_joined(
+        self, world: World
+    ) -> None:
+        await world.remove_agent("reviewer")
+
+        assert await self._reach(world, "helper") is UntaggedReach.WHILE_ONE_TO_ONE
+
+    async def test_switch_s_own_clients_are_not_people(self, world: World) -> None:
+        await world.remove_agent("reviewer")
+        await world.join("alice", "admin")
+
+        assert await self._reach(world, "helper") is UntaggedReach.WHILE_ONE_TO_ONE
+
+    async def test_a_second_person_means_a_tag(self, world: World) -> None:
+        await world.remove_agent("reviewer")
+        await world.join("alice", "bob")
+
+        assert await self._reach(world, "helper") is UntaggedReach.WHEN_TAGGED
+
+    async def test_a_second_agent_means_a_tag(self, world: World) -> None:
+        await world.join("alice")
+
+        assert await self._reach(world, "helper") is UntaggedReach.WHEN_TAGGED
+
+    async def test_mentions_only_means_a_tag(self, world: World) -> None:
+        await world.remove_agent("reviewer")
+        await world.join("alice")
+
+        assert await self._reach(world, "helper", MENTIONS) is UntaggedReach.WHEN_TAGGED
+
+    async def test_the_one_agent_gets_every_message_whoever_is_here(
+        self, world: World
+    ) -> None:
+        await world.join("alice", "bob")
+        await world.assign("helper")
+
+        assert await self._reach(world, "helper") is UntaggedReach.EVERY_MESSAGE
+        assert await self._reach(world, "reviewer") is UntaggedReach.WHEN_TAGGED
 
 
 # ── Fixes from review ───────────────────────────────────────────────────────

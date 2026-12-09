@@ -8,17 +8,21 @@ never holds a long lock, and each whether or not the others failed:
 1. If the workspace has a retention policy, deletes room messages older than
    its window, from every room, archived ones included. Their attachment rows
    go with them, and the record of which platform post carried each.
-2. Deletes stored files nothing refers to any more, whether their messages
-   were deleted by step 1 or by deleting a room. This runs whatever the
-   policy: an orphaned file is not something any workspace chose to keep. A
-   pass looks at up to `MEDIA_EXAMINED_PER_PASS` of the tenant's files, from
-   where the last pass stopped, and starts again from the oldest once it
-   reaches the newest: with nothing to delete it reads that many rows, not
-   every file, and every file is still looked at again within a few passes.
-   A process that takes retention over starts each tenant at a random place,
-   so handovers do not keep the sweep at the oldest files.
-3. Deletes settled approval requests, lapsed invitations and expired install
-   links once `SETTLED_GRACE` has passed.
+2. Deletes Console chat uploads that no message used within the staged
+   upload time (`chat_staged_upload_ttl_seconds`), whatever the policy.
+3. Deletes stored files nothing refers to any more, whether their messages
+   were deleted by step 1, their uploads by step 2, or by deleting a room.
+   This runs whatever the policy: an orphaned file is not something any
+   workspace chose to keep. A pass looks at up to `MEDIA_EXAMINED_PER_PASS`
+   of the tenant's files, from where the last pass stopped, and starts again
+   from the oldest once it reaches the newest: with nothing to delete it
+   reads that many rows, not every file, and every file is still looked at
+   again within a few passes. A process that takes retention over starts
+   each tenant at a random place, so handovers do not keep the sweep at the
+   oldest files.
+4. Deletes settled approval requests, lapsed invitations, expired install
+   links and finished controller operations once `SETTLED_GRACE` has passed,
+   and enrollment codes as soon as they expire unused.
 
 After the tenants, it purges the audit history of workspaces deleted more than
 `AUDIT_HISTORY_HORIZON` ago (`retention/audit_history.py`), and the records of
@@ -62,8 +66,9 @@ from switch_core.tenant_context import no_tenant, tenant_scope
 
 logger = logging.getLogger(__name__)
 
-#: How long a settled approval, lapsed invitation or expired install link is
-#: kept, so an operator asking what happened to one can still see it.
+#: How long a settled approval, lapsed invitation, expired install link or
+#: finished controller operation is kept, so an operator asking what happened
+#: to one can still see it.
 SETTLED_GRACE = timedelta(days=30)
 #: How old an unreferenced file must be before it is deleted; see
 #: `retention_store._FILES_AFTER`.
@@ -71,6 +76,7 @@ MEDIA_GRACE = timedelta(days=1)
 MESSAGE_BATCH = 1000
 #: Files looked at, and so at most deleted, in one transaction.
 MEDIA_BATCH = 100
+UPLOAD_BATCH = 1000
 #: The most files one pass looks at in a tenant (see the module's step 2).
 MEDIA_EXAMINED_PER_PASS = 50_000
 #: How long one tenant's pass may spend deleting before it stops and leaves
@@ -88,10 +94,13 @@ FIRST_PASS_AFTER_SECONDS = 600.0
 @dataclass(frozen=True)
 class RetentionPass:
     messages: int
+    uploads: int
     media: int
     approvals: int
     invitations: int
     install_states: int
+    operations: int
+    enrollment_codes: int
     backlog: bool
     failed: tuple[RetentionJob, ...]
 
@@ -101,11 +110,16 @@ class RetentionService:
         self,
         session_factory: async_sessionmaker[AsyncSession],
         media_places: dict[str, MediaPlace] | None = None,
+        *,
+        staged_upload_ttl: timedelta = MEDIA_GRACE,
     ) -> None:
         """`media_places` keeps where the file sweep got to in each tenant
         from one pass to the next, and a tenant not in it yet starts at a
-        random place (`_media_start`). Without it a pass starts at the oldest."""
+        random place (`_media_start`). Without it a pass starts at the oldest.
+        `staged_upload_ttl` is how long an unsent Console chat upload is kept:
+        by default as long as any other file nothing refers to."""
         self._sessions = session_factory
+        self._staged_upload_ttl = staged_upload_ttl
         self._messages = MessageStore()
         self._retention = RetentionStore()
         self._remembers = media_places is not None
@@ -139,6 +153,18 @@ class RetentionService:
             )
             failed.append("messages")
 
+        uploads, upload_backlog = 0, False
+        try:
+            uploads, upload_backlog = await self._delete_staged_uploads(
+                tenant_id, now - self._staged_upload_ttl, deadline
+            )
+        except Exception:
+            logger.exception(
+                "Retention could not delete unsent chat uploads in tenant %s",
+                tenant_id,
+            )
+            failed.append("uploads")
+
         media, media_backlog = 0, False
         try:
             media, media_backlog = await self._delete_media(
@@ -148,7 +174,8 @@ class RetentionService:
             logger.exception("Retention could not sweep files in tenant %s", tenant_id)
             failed.append("media")
 
-        approvals = invitations = install_states = 0
+        approvals = invitations = install_states = operations = 0
+        enrollment_codes = 0
         settled_before = now - SETTLED_GRACE
         try:
             async with tenant_session(self._sessions, tenant_id) as db, db.begin():
@@ -161,6 +188,12 @@ class RetentionService:
                 install_states = await self._retention.delete_expired_install_states(
                     db, settled_before
                 )
+                operations = await self._retention.delete_finished_operations(
+                    db, settled_before
+                )
+                enrollment_codes = (
+                    await self._retention.delete_expired_enrollment_codes(db, now)
+                )
         except Exception:
             logger.exception(
                 "Retention could not prune leftover records in tenant %s", tenant_id
@@ -169,11 +202,14 @@ class RetentionService:
 
         result = RetentionPass(
             messages=messages,
+            uploads=uploads,
             media=media,
             approvals=approvals,
             invitations=invitations,
             install_states=install_states,
-            backlog=message_backlog or media_backlog,
+            operations=operations,
+            enrollment_codes=enrollment_codes,
+            backlog=message_backlog or upload_backlog or media_backlog,
             failed=tuple(failed),
         )
         if result.backlog:
@@ -183,7 +219,16 @@ class RetentionService:
                 tenant_id,
                 result,
             )
-        elif messages or media or approvals or invitations or install_states:
+        elif (
+            messages
+            or uploads
+            or media
+            or approvals
+            or invitations
+            or install_states
+            or operations
+            or enrollment_codes
+        ):
             logger.info("Retention in tenant %s: %s", tenant_id, result)
         return result
 
@@ -200,6 +245,21 @@ class RetentionService:
                 await self._retention.delete_agent_copies(db, batch.message_keys)
             deleted += len(batch.event_ids)
             if len(batch.event_ids) < MESSAGE_BATCH:
+                return deleted, False
+            if time.monotonic() >= deadline:
+                return deleted, True
+
+    async def _delete_staged_uploads(
+        self, tenant_id: str, created_before: datetime, deadline: float
+    ) -> tuple[int, bool]:
+        deleted = 0
+        while True:
+            async with tenant_session(self._sessions, tenant_id) as db, db.begin():
+                count = await self._retention.delete_expired_staged_uploads(
+                    db, created_before=created_before, limit=UPLOAD_BATCH
+                )
+            deleted += count
+            if count < UPLOAD_BATCH:
                 return deleted, False
             if time.monotonic() >= deadline:
                 return deleted, True
@@ -252,11 +312,15 @@ async def retain_once(
     now: datetime,
     media_places: dict[str, MediaPlace],
     health: SweepHealth,
+    *,
+    staged_upload_ttl: timedelta = MEDIA_GRACE,
 ) -> None:
     """One pass over every tenant, each bound before it is touched, then the
     purge of deleted workspaces' audit history. Each job's pass is recorded
     in `health` as failed if it failed in any tenant."""
-    service = RetentionService(session_factory, media_places)
+    service = RetentionService(
+        session_factory, media_places, staged_upload_ttl=staged_upload_ttl
+    )
     failed: set[RetentionJob] = set()
     try:
         tenant_ids = await all_tenant_ids(session_factory)
@@ -303,7 +367,10 @@ async def prune_identity_sessions(
 
 
 async def retention_loop(
-    session_factory: async_sessionmaker[AsyncSession], health: SweepHealth
+    session_factory: async_sessionmaker[AsyncSession],
+    health: SweepHealth,
+    *,
+    staged_upload_ttl: timedelta = MEDIA_GRACE,
 ) -> None:
     """Retention hourly, the first pass `FIRST_PASS_AFTER_SECONDS` after this
     process took it on, as a task of its own, reporting each job's health
@@ -321,7 +388,11 @@ async def retention_loop(
             while True:
                 try:
                     await retain_once(
-                        session_factory, datetime.now(UTC), media_places, health
+                        session_factory,
+                        datetime.now(UTC),
+                        media_places,
+                        health,
+                        staged_upload_ttl=staged_upload_ttl,
                     )
                 except Exception:
                     logger.exception("Data retention pass failed")
@@ -342,6 +413,8 @@ def own_retention(
     ownership: Ownership,
     session_factory: async_sessionmaker[AsyncSession],
     health: SweepHealth,
+    *,
+    staged_upload_ttl: timedelta = MEDIA_GRACE,
 ) -> OwnedKind:
     """Register retention as owned work, wanted by this process; it runs here
     only while it holds it."""
@@ -349,7 +422,10 @@ def own_retention(
 
     def launch(key: str) -> None:
         task = asyncio.create_task(
-            retention_loop(session_factory, health), name="data-retention"
+            retention_loop(
+                session_factory, health, staged_upload_ttl=staged_upload_ttl
+            ),
+            name="data-retention",
         )
         running[key] = task
         task.add_done_callback(lambda done: ended(key, done))

@@ -1,14 +1,21 @@
+import {
+  FIRST_RUN_OUTLINE_BUTTON,
+  FIRST_RUN_PRIMARY_BUTTON,
+  OrDivider,
+  SignUpSteps,
+} from "@switch-console/chat-ui/components/first-run";
+import { LicensePanel } from "@switch-console/chat-ui/components/license-step";
 import { Alert } from "@switch-console/chat-ui/primitives/alert";
 import { Button } from "@switch-console/chat-ui/primitives/button";
 import { Input } from "@switch-console/chat-ui/primitives/input";
 import { Label } from "@switch-console/chat-ui/primitives/label";
 import { Spinner } from "@switch-console/chat-ui/primitives/spinner";
-import { oidcSignInButtons } from "@switch-console/chat-ui/model/sign-in-options";
+import { oidcSignInButtons, signInErrorMessage } from "@switch-console/chat-ui/model/sign-in-options";
 import { KeyRound } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { useLocation, useNavigate } from "react-router";
 import { brandSvg } from "../../components/connectors/brandMarks";
-import { type AuthConfig, fetchAuthConfig, oidcLoginUrl } from "../../data/api";
+import { ApiError, type AuthConfig, fetchAuthConfig, oidcLoginUrl } from "../../data/api";
 import { useAuth } from "../../data/AuthContext";
 import {
   clearSignOutNotice,
@@ -21,16 +28,8 @@ import {
 } from "../../data/sessionState";
 import { failureReason } from "../../telemetry/failure";
 import { reportDone, reportFailed, useOnboardingPage } from "../../telemetry/onboarding";
-import { LicensePanel, useLicenseText } from "../onboarding/License";
-import AuthLayout, {
-  CARD_INPUT,
-  CARD_LABEL,
-  OUTLINE_BUTTON,
-  OrDivider,
-  PRIMARY_BUTTON,
-  SignUpSteps,
-  TEXT_LINK,
-} from "./AuthLayout";
+import { useLicenseText } from "../onboarding/License";
+import AuthLayout, { CARD_INPUT, CARD_LABEL, TEXT_LINK } from "./AuthLayout";
 import { leaveFor, onlyWayIn } from "./handOff";
 
 /** What this tab knew on arriving at sign-in: whether its person signed out
@@ -42,32 +41,6 @@ interface Arrival {
   didNotFinish: boolean;
   signInError: string | null;
   signOutNotice: string | null;
-}
-
-/** What the server's `?sign_in_error=` code means for the person signing in. */
-export function signInErrorMessage(code: string): string {
-  switch (code) {
-    case "cancelled":
-      return "Signing in was cancelled.";
-    case "expired":
-      return "That sign-in took too long or was already used. Try again.";
-    case "email_unverified":
-      return "Your identity provider doesn't say your email address is verified. Verify it there, then sign in again.";
-    case "account_conflict":
-      return "Your email address belongs to a Switch account that isn't linked to this sign-in yet. Sign in the way you did before, or ask your administrator to link your account.";
-    case "signup_refused":
-      return "Switch can't make an account for you from where you're signing in.";
-    case "impersonation":
-      return "Switch can't be signed in to on someone else's behalf. Sign in as yourself.";
-    case "unavailable":
-      return "Couldn't reach the identity provider to finish signing in. Try again in a moment.";
-    case "misconfigured":
-      return "Signing in isn't set up correctly here. Ask whoever runs Switch for you to check its sign-in settings.";
-    case "refused":
-      return "The identity provider refused the sign-in. Try again, and if it keeps happening, ask whoever runs Switch for you.";
-    default:
-      return `Signing in didn't finish (${code}). Try again.`;
-  }
 }
 
 export const PRODUCT_NAME = "Switch Rooms";
@@ -118,6 +91,13 @@ export default function LoginPage() {
   const [submitting, setSubmitting] = useState(false);
   const [authConfig, setAuthConfig] = useState<AuthConfig | null>(null);
   const [readingLicense, setReadingLicense] = useState(false);
+  // Someone who came to accept an invitation is shown the sign-in the server
+  // offers first, the password form on request.
+  const [invited] = useState(() => readPendingInvite() !== null);
+  const [passwordAsked, setPasswordAsked] = useState(false);
+  // A password sign-in that failed, on a server that signs people in another
+  // way too: their account may have no password.
+  const [passwordFailed, setPasswordFailed] = useState(false);
 
   // Said once: reloading the page, or coming back to it, does not say it
   // again.
@@ -171,6 +151,10 @@ export default function LoginPage() {
   // an invitation.
   const ownWorkspace = canSignUp && authConfig?.signup_mode === "open" && readPendingInvite() === null;
   const oidcOpensAccounts = oidcEnabled && authConfig?.signup_mode === "open";
+  const oidcSignUpScreen = authConfig?.oidc_sign_up_screen === true;
+  // Invited, on a server with a sign-in of its own: that comes first.
+  // Asking for the password form puts the page back as it always is.
+  const invitedFirst = invited && oidcEnabled && oidcButtons.length > 0 && !creating && !passwordAsked;
   const name = `${firstName.trim()} ${lastName.trim()}`.trim();
 
   const goTo = (next: Step) => {
@@ -204,6 +188,9 @@ export default function LoginPage() {
         else await login(email, password);
         reportDone(doing);
       } catch (err) {
+        // Only a refused email and password: a network error, a rate limit
+        // or a server fault says nothing about whether the account has one.
+        if (!creating) setPasswordFailed(err instanceof ApiError && err.status === 401);
         reportFailed(doing, signInFailure(doing, err));
         setError(
           err instanceof Error
@@ -219,6 +206,29 @@ export default function LoginPage() {
     [step, creating, name, email, password, login, signUp],
   );
 
+  const startOidc = (
+    provider: string | null,
+    options?: { screenHint?: "sign-in" | "sign-up" },
+  ) => {
+    reportDone("oidc_started");
+    noteHandOff(Date.now());
+    window.location.href = oidcLoginUrl(provider, next, options);
+  };
+
+  /** A sign-in through the server's identity provider: the main button when
+   * it is offered first, otherwise an outlined one with its mark. */
+  const oidcButton = (option: (typeof oidcButtons)[number], primary: boolean) => (
+    <Button
+      key={option.id ?? "sso"}
+      variant={primary ? "default" : "outline"}
+      className={primary ? FIRST_RUN_PRIMARY_BUTTON : FIRST_RUN_OUTLINE_BUTTON}
+      onClick={() => startOidc(option.id)}
+    >
+      {!primary && <ProviderMark label={option.label} />}
+      {`Continue with ${option.label}`}
+    </Button>
+  );
+
   if (handOffTo !== null) {
     return (
       <div className="flex h-screen items-center justify-center">
@@ -231,8 +241,10 @@ export default function LoginPage() {
 
   const subheading = creating
     ? undefined
-    : readPendingInvite()
-      ? "Sign in to accept your invitation."
+    : invited
+      ? oidcOpensAccounts || canSignUp
+        ? "Sign in or create an account to accept your invitation."
+        : "Sign in to accept your invitation."
       : arrival.signedOut
         ? "You're signed out."
         : !canSignUp && oidcOpensAccounts
@@ -281,7 +293,41 @@ export default function LoginPage() {
           </Alert>
         )}
         {error && <Alert variant="destructive">{error}</Alert>}
-        {(passwordLoginEnabled || step !== "start") && (
+        {error && passwordFailed && oidcEnabled && !creating && (
+          <div className="flex flex-col gap-3">
+            <p className="text-sm text-neutral-700 dark:text-neutral-300">
+              {`No password? You may sign in with ${oidcButtons.map((o) => o.label).join(" or ")} instead.`}
+            </p>
+            {oidcButtons.map((option) => oidcButton(option, false))}
+          </div>
+        )}
+        {invitedFirst && step === "start" && (
+          <div className="flex flex-col gap-3">
+            {oidcButtons.map((option) => oidcButton(option, true))}
+            {oidcOpensAccounts && oidcSignUpScreen && oidcButtons.length === 1 && (
+              <p className="text-center text-sm text-neutral-700 dark:text-neutral-300">
+                New to Switch?{" "}
+                <button
+                  type="button"
+                  className={TEXT_LINK}
+                  onClick={() => startOidc(oidcButtons[0].id, { screenHint: "sign-up" })}
+                >
+                  Create an account
+                </button>
+              </p>
+            )}
+            {passwordLoginEnabled && (
+              <button
+                type="button"
+                className={`${TEXT_LINK} self-center text-sm`}
+                onClick={() => setPasswordAsked(true)}
+              >
+                Use a password instead
+              </button>
+            )}
+          </div>
+        )}
+        {(passwordLoginEnabled || step !== "start") && (!invitedFirst || step !== "start") && (
           <form onSubmit={handleSubmit} className="flex flex-col gap-5" key={step}>
             {step === "start" && creating && (
               <div className="grid grid-cols-2 gap-4">
@@ -358,33 +404,19 @@ export default function LoginPage() {
                 </div>
               </>
             )}
-            <Button type="submit" className={PRIMARY_BUTTON} disabled={submitting}>
+            <Button type="submit" className={FIRST_RUN_PRIMARY_BUTTON} disabled={submitting}>
               {submitting && <Spinner className="size-4" />}
               {submitLabel}
             </Button>
           </form>
         )}
-        {step === "start" && passwordLoginEnabled && oidcEnabled && <OrDivider />}
-        {step === "start" && oidcEnabled && (
+        {step === "start" && passwordLoginEnabled && oidcEnabled && !invitedFirst && <OrDivider />}
+        {step === "start" && oidcEnabled && !invitedFirst && (
           <div className="flex flex-col gap-3">
-            {oidcButtons.map((option) => (
-              <Button
-                key={option.id ?? "sso"}
-                variant="outline"
-                className={OUTLINE_BUTTON}
-                onClick={() => {
-                  reportDone("oidc_started");
-                  noteHandOff(Date.now());
-                  window.location.href = oidcLoginUrl(option.id, next);
-                }}
-              >
-                <ProviderMark label={option.label} />
-                {`Continue with ${option.label}`}
-              </Button>
-            ))}
+            {oidcButtons.map((option) => oidcButton(option, false))}
           </div>
         )}
-        {step === "start" && canSignUp && (
+        {step === "start" && canSignUp && !invitedFirst && (
           <p className="text-center text-sm text-neutral-700 dark:text-neutral-300">
             {creating ? "Already have an account? " : "Don't have an account? "}
             <button type="button" className={TEXT_LINK} onClick={() => switchMode(!creating)}>
@@ -404,7 +436,7 @@ function LicenseReader({ onBack }: { onBack: () => void }) {
       <div className="flex flex-col gap-5">
         {error && <Alert variant="destructive">{error}</Alert>}
         {license ? <LicensePanel text={license.text} /> : !error && <Spinner className="mx-auto size-5" />}
-        <Button className={PRIMARY_BUTTON} onClick={onBack}>
+        <Button className={FIRST_RUN_PRIMARY_BUTTON} onClick={onBack}>
           Back to sign up
         </Button>
       </div>

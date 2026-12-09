@@ -1,5 +1,6 @@
 import logging
-from datetime import UTC, datetime
+import math
+from datetime import UTC, datetime, timedelta
 from typing import Annotated, Literal, cast
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -17,6 +18,9 @@ from switch_core.db.models import (
     require_tenant_id,
 )
 from switch_core.db.session_scope import tenant_session
+from switch_core.db.stores.agent_controller_operation_store import (
+    AgentControllerOperationStore,
+)
 from switch_core.db.stores.hosted_machine_store import (
     MACHINE_CONNECT_TIMEOUT,
     MACHINE_MIGRATING,
@@ -38,10 +42,15 @@ from switch_core.db.stores.hosted_machine_store import (
 )
 from switch_core.gateway.auth import get_current_user
 from switch_core.gateway.cloud_controllers import (
+    STALLED_START,
+    box_starting,
     forget_missing_box,
     note_start_click,
     revoke_machine_controller,
+    start_stalled,
     start_summary,
+    waiting_for_room,
+    wake_controller_machine,
     workspace_reported,
 )
 from switch_core.gateway.dependencies import (
@@ -51,6 +60,7 @@ from switch_core.gateway.dependencies import (
     get_session_factory,
 )
 from switch_core.gateway.hosted_refusals import refusal
+from switch_core.logging_context import STRUCTURED_FIELDS
 from switch_core.observability.hosted import (
     record_machine_event,
     record_pool_claim,
@@ -68,12 +78,16 @@ from switch_core.visibility.box_provision import (
     BOX_MISSING,
     ask_for_box,
     pool_pick_for,
+    provision_open,
     refill_after_claim,
 )
 from switch_core.visibility.hosted_access import block_reason_in
 from switch_core.visibility.reason_codes import StopReason
 
 logger = logging.getLogger(__name__)
+
+# The operations its owner's provider setup sends a machine, which wait for it.
+PROVIDER_SETUP_KINDS = ("provider.recheck", "provider.login", "provider.check_login")
 
 router = APIRouter(prefix="/hosted-machines")
 
@@ -193,6 +207,53 @@ def workspace_state(
     return "provisioning", None
 
 
+def state_here(
+    machine: CloudMachine,
+    workspace: MachineWorkspace,
+    now: datetime,
+    controller: AgentController | None,
+    boxes: bool,
+) -> tuple[str, str | None]:
+    """`workspace_state`, and still starting while an operator moves the
+    machine to a box: the agents stay on the v1 controller until the copy is
+    verified, so the box isn't ready for them, whatever its first start
+    reports. `boxes` is whether the server runs a box cluster."""
+    state, error = workspace_state(machine, workspace, now, controller)
+    if boxes and workspace.moving_from_controller_id is not None and state == "ready":
+        return "provisioning", error
+    return state, error
+
+
+def machine_rest(
+    machine: CloudMachine,
+    workspace: MachineWorkspace,
+    controller: AgentController,
+    now: datetime,
+) -> dict:
+    """What of the machine says whether the device it enrolled as rests
+    (asleep, put away, stopped, waking), as the bound workspace sees it: the
+    fields of `machine_summary` the apps' `cloudMachineRest` reads and nothing
+    more, so it may be shown to whoever sees the device. `controller` is the
+    device: the workspace's controller on the machine."""
+    boxes = box_cluster_on()
+    state, _error = state_here(
+        machine, workspace, now, controller if boxes else None, boxes
+    )
+    start = start_summary(machine) if boxes else None
+    return {
+        "state": state,
+        "desired_state": machine.desired_state,
+        "sleeping": idle_sleeping(machine),
+        "stopped_by_admin": admin_stopped(machine),
+        "error_code": machine.error_code,
+        "retain_until": None
+        if machine.retain_until is None
+        else machine.retain_until.isoformat(),
+        "backend": machine.backend,
+        "start": None if start is None else {"kind": start["kind"]},
+    }
+
+
 async def machine_summary(
     session: AsyncSession, machine: CloudMachine, workspace: MachineWorkspace
 ) -> dict:
@@ -209,13 +270,8 @@ async def machine_summary(
             AgentController, workspace.controller_id, populate_existing=True
         )
     )
-    state, error = workspace_state(machine, workspace, now, controller)
-    # While an operator moves the machine to a box, the agents stay on the v1
-    # controller until the copy is verified: the box isn't ready for them,
-    # whatever its first start reports.
+    state, error = state_here(machine, workspace, now, controller, boxes)
     held_on = workspace.moving_from_controller_id if boxes else None
-    if held_on is not None and state == "ready":
-        state = "provisioning"
     return {
         "machine_id": machine.id,
         "state": state,
@@ -244,7 +300,7 @@ async def machine_summary(
         **({"backend": machine.backend} if boxes else {}),
         # A box still starting: `{kind, since}`, else null. Without a box
         # cluster, absent.
-        **({"start": start_summary(machine, state)} if boxes else {}),
+        **({"start": start_summary(machine)} if boxes else {}),
         # Your cloud: from this workspace's controller only.
         **(
             your_cloud(None if controller is None else controller.status)
@@ -427,13 +483,13 @@ async def warm_after_sign_in(
     settings: HostedControllerSettings | None,
 ) -> None:
     """Starts the person's cloud machine in the workspace a sign-in lands in,
-    where getting started on the web is on, so it is warming before the
+    where cloud machines are offered, so it is warming before the
     dashboard first loads. A sign-in with no workspace yet, or a workspace
     that may have none, starts nothing; one that cannot be had is logged and
     never fails the sign-in, and the dashboard says why when it asks again.
     With a warm pool, a sign-in starts nothing, as a sign-up doesn't: a pool
     box goes to a person at their first start."""
-    if not config.gateway_onboarding_enabled or settings is None or tenant_id is None:
+    if not config.hosted_agents_enabled or settings is None or tenant_id is None:
         return
     if box_cluster_on() and config.hosted_pool_size > 0:
         return
@@ -545,6 +601,30 @@ async def _ensure_for(
     return await machine_summary(session, machine, workspace)
 
 
+@router.post("/wake")
+async def wake(
+    user: Annotated[User, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> dict:
+    """The owner came back to an app (a window took focus, a page loaded):
+    their machine in the bound workspace, woken if it was put to sleep when
+    idle and kept awake otherwise, as a message to one of its agents would
+    (`wake_controller_machine`). A machine they stopped, or one paused,
+    turned off, retained or on its way out, is left as it is. `machine` is
+    null when they have none here, or none enrolled yet."""
+    machine = await CloudMachineStore().live_for(session, user.id, require_tenant_id())
+    workspace = None if machine is None else await workspace_on(session, machine.id)
+    if workspace is None or workspace.controller_id is None:
+        return {"machine": None}
+    woken = await wake_controller_machine(
+        session, workspace.controller_id, datetime.now(UTC), "returned"
+    )
+    await session.commit()
+    if woken is None:
+        return {"machine": None}
+    return {"machine": await machine_summary(session, woken, workspace)}
+
+
 @router.get("/{machine_id}")
 async def status(
     machine_id: str,
@@ -597,8 +677,24 @@ async def lifecycle(
     assert machine is not None
     if admin_stopped(machine):
         raise refusal(route, "admin_stopped", 409, MACHINE_STOPPED_BY_ADMIN)
+    now = datetime.now(UTC)
+    if (
+        body.action == "retry"
+        and machine.revision == body.revision + 1
+        and _started_over_just_now(machine, now)
+    ):
+        # The same Retry again (a second click, another window): its start
+        # was started over already, so there is nothing more to do.
+        await session.commit()
+        return {"machine": await machine_summary(session, machine, workspace)}
+    # One revision on from what the caller saw is taken in two cases: the
+    # sweep put it to sleep since, or (for Start) something started it since,
+    # as its owner coming back does (`wake`). That Start then has nothing left
+    # to do and says so, where a refusal would read as the box not starting.
+    one_on = machine.revision == body.revision + 1
+    started_since = body.action == "start" and machine.desired_state == "running"
     if machine.revision != body.revision and not (
-        idle_sleeping(machine) and machine.revision == body.revision + 1
+        one_on and (idle_sleeping(machine) or started_since)
     ):
         raise refusal(route, "revision_mismatch", 409, "revision mismatch")
     retrying_retire = (
@@ -630,12 +726,25 @@ async def lifecycle(
     # move goes on or is rolled back.
     if machine.stop_reason == "migration":
         raise refusal(route, "migrating", 409, MACHINE_MIGRATING)
-    now = datetime.now(UTC)
     if body.action == "stop":
         if machine.desired_state != "stopped":
             emit_after_commit(session, current_telemetry(), "cloud_machine_stopped", {})
             record_machine_event(session, "stopped", "owner", machine.backend)
         machines.stop(machine, "owner", now)
+        if workspace.controller_id is not None:
+            # A sign-in or recheck still waiting for the machine would wait
+            # for a start nobody asked for: each says the machine stopped.
+            await AgentControllerOperationStore().cancel_open_kinds(
+                session,
+                workspace.tenant_id,
+                controller_id=workspace.controller_id,
+                kinds=PROVIDER_SETUP_KINDS,
+                error={
+                    "code": "machine_stopped",
+                    "message": "Switch Cloud was stopped before it got to this. "
+                    "Start it and try again.",
+                },
+            )
     elif body.action == "start":
         if machine.desired_state == "stopped":
             emit_after_commit(
@@ -648,11 +757,10 @@ async def lifecycle(
         machines.start(machine, now)
         note_start_click(machine, now)
     else:
-        if machine.state != "error":
-            raise refusal(
-                route, "not_in_error", 409, "Only a machine in error can be retried."
-            )
-        if machine.error_code == BOX_MISSING and machine.backend == "box":
+        starting_over = machine.state != "error"
+        if starting_over:
+            await _refuse_unless_stalled(session, machine, now)
+        elif machine.error_code == BOX_MISSING and machine.backend == "box":
             # Its box is gone: the new one enrols afresh, as on Core's re-ask.
             await forget_missing_box(
                 factory,
@@ -666,5 +774,70 @@ async def lifecycle(
         machines.retry(machine, now)
         # A retry starts the box again: its clock starts now.
         note_start_click(machine, now)
+        if starting_over:
+            record_machine_event(session, "requested", "restarted", machine.backend)
+            logger.info(
+                "Cloud machine %s: its owner started its stalled start over.",
+                machine.id,
+                extra={
+                    STRUCTURED_FIELDS: {
+                        "switch": {
+                            "event": "hosted.start_started_over",
+                            "machine": machine.id,
+                        }
+                    }
+                },
+            )
     await session.commit()
     return {"machine": await machine_summary(session, machine, workspace)}
+
+
+STILL_BEING_MADE = (
+    "Your cloud box is still being made. The first start can take a few minutes."
+)
+WAITING_FOR_ROOM = (
+    "Your cloud box is waiting for room in Switch Cloud. It starts as soon as "
+    "there is room."
+)
+
+
+def _in_minutes(span: timedelta) -> str:
+    minutes = math.ceil(span.total_seconds() / 60)
+    return f"{minutes} minute{'' if minutes == 1 else 's'}"
+
+
+NOT_STALLED = (
+    f"Your cloud box started less than {_in_minutes(STALLED_START)} ago. "
+    "Give it a moment longer."
+)
+
+
+async def _refuse_unless_stalled(
+    session: AsyncSession, machine: CloudMachine, now: datetime
+) -> None:
+    """Retry on a machine not in error starts a box's stalled start over
+    (`start_stalled`), as the sweep's connect timeout and the Retry after it
+    would, without the wait for the timeout. Refused for anything else: a
+    machine that isn't a box still starting, a start under `STALLED_START`
+    old, one waiting for room (starting over gains nothing), and a box still
+    being made (its request has its own expiry)."""
+    if not box_starting(machine):
+        raise refusal(
+            "retry",
+            "not_in_error",
+            409,
+            "Only a cloud box that is in error or slow to start can be retried."
+            if machine.backend == "box"
+            else "This machine isn't in error, so there is nothing to retry.",
+        )
+    if waiting_for_room(machine):
+        raise refusal("retry", "waiting_for_room", 409, WAITING_FOR_ROOM)
+    if not start_stalled(machine, now):
+        raise refusal("retry", "not_stalled", 409, NOT_STALLED)
+    if await provision_open(session, machine.id, now):
+        raise refusal("retry", "being_made", 409, STILL_BEING_MADE)
+
+
+def _started_over_just_now(machine: CloudMachine, now: datetime) -> bool:
+    """A box whose start began under `STALLED_START` ago and is still on it."""
+    return box_starting(machine) and not start_stalled(machine, now)

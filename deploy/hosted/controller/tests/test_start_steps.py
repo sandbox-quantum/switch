@@ -167,3 +167,12 @@ def test_an_older_core_refusing_the_field_still_gets_running_and_isnt_asked_agai
     reconcile_once(core, kube, {M: NS}, start_steps=watch, steps_signal=signal)
     assert core.seen[-1] == ("running", {})
     assert not signal.allowed()
+
+
+def test_the_split_box_is_timed_by_its_agents_container():
+    pod = _pod()
+    pod["status"]["containerStatuses"] = [
+        {"name": "controller", "state": {"running": {"startedAt": _iso(8)}}},
+        {"name": "agents", "state": {"running": {"startedAt": _iso(12)}}},
+    ]
+    assert pod_steps(pod, T)["initialized_to_started"] == 6.0

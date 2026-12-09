@@ -1,3 +1,4 @@
+import { AppInReviewNotice } from '@switch-console/chat-ui/components/connector-profile';
 import { Button } from '@switch-console/chat-ui/primitives/button';
 import {
   DialogContentArea,
@@ -206,6 +207,12 @@ export function ServiceConnectStep({
     />
   );
   const showsPaste = offersConnect && !flowId && pasteMethod !== null;
+  // Signing in through the server's app while the vendor still reviews it:
+  // what its sign-in page will warn, and how to go on.
+  const inReview =
+    connection.app_in_review === true && connection.connectable && !connected
+      ? (connection.publisher ?? name)
+      : null;
   return (
     <>
       <DialogHeader showCloseButton={closable}>
@@ -226,6 +233,7 @@ export function ServiceConnectStep({
                 </p>
               )}
               {hint && <p className="text-sm text-foreground-muted">{hint}</p>}
+              {inReview && <AppInReviewNotice vendor={inReview} />}
             </>
           )
         ) : showsPaste && pasteMethod ? (
@@ -286,6 +294,7 @@ export function ServiceConnectStep({
                   : `Disconnecting removes the sign-in Switch keeps, and every agent's access to ${name}.`}
               </p>
             )}
+            {offersConnect && inReview && <AppInReviewNotice vendor={inReview} />}
             {offersConnect && pickers}
             {offersConnect && choosing && (
               <ConnectWayList service={name} ways={ways} picked={way} busy={busy} onPick={setWay} />
@@ -390,6 +399,15 @@ function SignInChoicePickers({
   return (fields ?? []).map((field) => {
     const id = `service-sign-in-${service}-${field.name}`;
     const value = picked[field.name] ?? '';
+    if (field.pinned) {
+      return (
+        <div key={field.name} className="space-y-1">
+          <p className="text-sm font-medium">{field.label}</p>
+          <p className="text-sm">{value || field.choices?.[0]}</p>
+          {field.help && <p className="text-xs text-foreground-muted">{field.help}</p>}
+        </div>
+      );
+    }
     return (
       <div key={field.name} className="space-y-1">
         <label htmlFor={id} className="block text-sm font-medium">
@@ -401,11 +419,9 @@ function SignInChoicePickers({
           onValueChange={(next) => onPick(field.name, next ?? '')}
         >
           <SelectTrigger id={id} aria-label={field.label} className="w-full">
-            <SelectValue placeholder={`Choose a ${field.label.toLowerCase()}`}>
-              {value || undefined}
-            </SelectValue>
+            <SelectValue placeholder={`Choose ${field.label}`}>{value || undefined}</SelectValue>
           </SelectTrigger>
-          <SelectContent>
+          <SelectContent alignItemWithTrigger={false} align="start">
             {(field.choices ?? []).map((choice) => (
               <SelectItem key={choice} value={choice}>
                 {choice}

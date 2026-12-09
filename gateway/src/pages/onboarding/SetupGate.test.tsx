@@ -3,6 +3,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import SetupGate from "./SetupGate";
 import { preferReducedMotion } from "../../test/reducedMotion";
 
+/** The accept button once the license has loaded, so a press is not lost on a button still disabled. */
+async function acceptLicenseButton(): Promise<HTMLElement> {
+  const button = await screen.findByRole("button", { name: "I have reviewed and accept the license" });
+  await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(false));
+  return button;
+}
+
 // Before each test, since some unstub every global after theirs.
 beforeEach(() => preferReducedMotion());
 
@@ -19,8 +26,9 @@ vi.mock("../../data/api", async (importOriginal) => ({
 }));
 
 const auth = vi.hoisted(() => ({
-  capabilities: { features: { gateway_onboarding: true } as Record<string, boolean> },
+  capabilities: { features: { hosted_agents: true } as Record<string, boolean> },
   user: { id: "u1", email: "ada@example.com" },
+  session: { organizations_in_directory: false },
   logout: vi.fn(),
   linkNotice: null,
   dismissLinkNotice: vi.fn(),
@@ -72,17 +80,50 @@ afterEach(() => {
   cleanup();
   vi.clearAllMocks();
   window.sessionStorage.clear();
-  auth.capabilities.features.gateway_onboarding = true;
+  auth.capabilities.features.hosted_agents = true;
+  auth.session.organizations_in_directory = false;
 });
 
 describe("SetupGate", () => {
-  it("shows the dashboard as it is, asking nothing, where the dashboard does not onboard people", () => {
-    auth.capabilities.features.gateway_onboarding = false;
+  it("shows the dashboard as it is, asking nothing, where the dashboard neither onboards people nor keeps organizations in WorkOS", () => {
+    auth.capabilities.features.hosted_agents = false;
     server({ answered: false, accepted: null });
     renderGate();
     expect(screen.getByText("The dashboard")).toBeTruthy();
     expect(api.fetchTeamSurvey).not.toHaveBeenCalled();
     expect(api.fetchLicenseAcceptance).not.toHaveBeenCalled();
+  });
+
+  it("asks for the license where the dashboard keeps organizations in WorkOS but does not onboard people, then shows the dashboard", async () => {
+    auth.capabilities.features.hosted_agents = false;
+    auth.session.organizations_in_directory = true;
+    server({ answered: false, accepted: null });
+    renderGate();
+    expect(await screen.findByRole("heading", { name: "Review the license" })).toBeTruthy();
+    fireEvent.click(await acceptLicenseButton());
+    await waitFor(() => expect(api.acceptLicense).toHaveBeenCalledWith("v2"));
+    expect(await screen.findByText("The dashboard")).toBeTruthy();
+    expect(api.fetchTeamSurvey).not.toHaveBeenCalled();
+  });
+
+  it("asks nothing about the team where the dashboard keeps organizations in WorkOS but does not onboard people", async () => {
+    auth.capabilities.features.hosted_agents = false;
+    auth.session.organizations_in_directory = true;
+    server({ answered: false, accepted: "v2" });
+    renderGate();
+    expect(await screen.findByText("The dashboard")).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "Tell us about your team" })).toBeNull();
+    expect(api.fetchTeamSurvey).not.toHaveBeenCalled();
+  });
+
+  it("tells someone who accepted an older license that it has changed, where the dashboard keeps organizations in WorkOS but does not onboard people", async () => {
+    auth.capabilities.features.hosted_agents = false;
+    auth.session.organizations_in_directory = true;
+    server({ answered: false, accepted: "v1" });
+    renderGate();
+    expect(await screen.findByText(/The license Switch is offered under has changed/)).toBeTruthy();
+    fireEvent.click(await acceptLicenseButton());
+    expect(await screen.findByText("The dashboard")).toBeTruthy();
   });
 
   it("shows the dashboard to someone who answered and accepted the current license", async () => {
@@ -96,13 +137,14 @@ describe("SetupGate", () => {
     renderGate();
     expect(await screen.findByRole("heading", { name: "Tell us about your team" })).toBeTruthy();
     expect(screen.getByText("Team").closest("li")?.getAttribute("aria-current")).toBe("step");
-    const submit = screen.getByRole("button", { name: "Continue" }) as HTMLButtonElement;
     const pick = (group: string, choice: string) =>
       fireEvent.click(within(screen.getByRole("radiogroup", { name: group })).getByRole("radio", { name: choice }));
     pick("Company size", "1-10");
     pick("Company size", "51-200");
     pick("Your role", "AI / ML Engineer");
     expect(screen.queryByText("Number of AI agents")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    const submit = (await screen.findByRole("button", { name: "Continue" })) as HTMLButtonElement;
     expect(submit.disabled).toBe(true);
     fireEvent.click(screen.getByRole("checkbox", { name: "Coding agents for my team" }));
     fireEvent.click(screen.getByRole("checkbox", { name: "Agents in Slack or Teams" }));
@@ -119,10 +161,10 @@ describe("SetupGate", () => {
     server({ answered: false, accepted: null, asked: false });
     renderGate();
     expect(await screen.findByRole("heading", { name: "Review the license" })).toBeTruthy();
-    expect(screen.getByText(/Read it, then accept it to get started/)).toBeTruthy();
+    expect(screen.getByText(/First things first – the license/)).toBeTruthy();
     expect(screen.queryByRole("list", { name: "Sign-up steps" })).toBeNull();
     expect(await screen.findByText(/The terms\./)).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "I have reviewed and accept the license" }));
+    fireEvent.click(await acceptLicenseButton());
     await waitFor(() => expect(api.acceptLicense).toHaveBeenCalledWith("v2"));
     expect(await screen.findByText("The dashboard")).toBeTruthy();
     expect(screen.queryByRole("heading", { name: "Tell us about your team" })).toBeNull();
@@ -133,7 +175,7 @@ describe("SetupGate", () => {
     renderGate();
     expect(await screen.findByRole("heading", { name: "Review the license" })).toBeTruthy();
     expect(await screen.findByText(/The terms\./)).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "I have reviewed and accept the license" }));
+    fireEvent.click(await acceptLicenseButton());
     expect(await screen.findByRole("heading", { name: "Tell us about your team" })).toBeTruthy();
   });
 
@@ -142,7 +184,7 @@ describe("SetupGate", () => {
     renderGate();
     expect(await screen.findByText(/The license Switch is offered under has changed/)).toBeTruthy();
     expect(screen.queryByRole("list", { name: "Sign-up steps" })).toBeNull();
-    fireEvent.click(await screen.findByRole("button", { name: "I have reviewed and accept the license" }));
+    fireEvent.click(await acceptLicenseButton());
     expect(await screen.findByText("The dashboard")).toBeTruthy();
     expect(api.answerTeamSurvey).not.toHaveBeenCalled();
   });
@@ -156,7 +198,7 @@ describe("SetupGate", () => {
       await screen.findByText(/^First things first – the license/),
     ).toBeTruthy();
     expect(screen.queryByText(/has changed/)).toBeNull();
-    fireEvent.click(await screen.findByRole("button", { name: "I have reviewed and accept the license" }));
+    fireEvent.click(await acceptLicenseButton());
     await waitFor(() => expect(api.acceptLicense).toHaveBeenCalledWith("v2"));
     expect(await screen.findByText("The dashboard")).toBeTruthy();
   });
@@ -167,7 +209,7 @@ describe("SetupGate", () => {
     api.acceptLicense.mockImplementationOnce(() => new Promise(() => {}));
     renderGate();
     await screen.findByText(/The terms\./);
-    fireEvent.click(screen.getByRole("button", { name: "I have reviewed and accept the license" }));
+    fireEvent.click(await acceptLicenseButton());
     await waitFor(() => expect(api.acceptLicense).toHaveBeenCalledTimes(1));
     // The page goes away and loads again; the console says so both times,
     // with nothing of the person.
@@ -186,7 +228,7 @@ describe("SetupGate", () => {
     expect(logged).not.toContain("u1");
     expect(logged).not.toContain("ada@example.com");
     warn.mockRestore();
-    fireEvent.click(screen.getByRole("button", { name: "I have reviewed and accept the license" }));
+    fireEvent.click(await acceptLicenseButton());
     expect(await screen.findByText("The dashboard")).toBeTruthy();
     expect(api.acceptLicense).toHaveBeenCalledTimes(2);
   });
@@ -196,7 +238,7 @@ describe("SetupGate", () => {
     api.acceptLicense.mockRejectedValueOnce(new Error("Not signed in"));
     renderGate();
     await screen.findByText(/The terms\./);
-    fireEvent.click(screen.getByRole("button", { name: "I have reviewed and accept the license" }));
+    fireEvent.click(await acceptLicenseButton());
     expect(
       await screen.findByText(
         "Couldn't record that you accepted the license (Not signed in). Press accept again to try once more.",
@@ -240,7 +282,8 @@ describe("SetupGate", () => {
       ["Your role", "Other"],
     ])
       fireEvent.click(within(screen.getByRole("radiogroup", { name: group })).getByRole("radio", { name: choice }));
-    fireEvent.click(screen.getByRole("checkbox", { name: "Internal tools" }));
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    fireEvent.click(await screen.findByRole("checkbox", { name: "Internal tools" }));
     fireEvent.click(screen.getByRole("button", { name: "Continue" }));
     expect(
       await screen.findByText("Couldn't save your answers: company_size: must be one of: 1-10"),
@@ -266,7 +309,8 @@ describe("SetupGate", () => {
       fireEvent.click(within(screen.getByRole("radiogroup", { name: group })).getByRole("radio", { name: choice }));
     pick("Company size", "51-200");
     pick("Your role", "AI / ML Engineer");
-    fireEvent.click(screen.getByRole("checkbox", { name: "Internal tools" }));
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    fireEvent.click(await screen.findByRole("checkbox", { name: "Internal tools" }));
     pick("How did you hear about Switch? (optional)", "A colleague or friend");
     fireEvent.click(screen.getByRole("button", { name: "Continue" }));
     await waitFor(() =>

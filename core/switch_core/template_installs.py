@@ -176,8 +176,6 @@ def source_of(template: OfficialTemplate | Template) -> InstallSource:
 def vouched_source(
     document: str,
     loaded: OfficialTemplate | Template | None,
-    *,
-    switch_buddy: bool,
 ) -> InstallSource | None:
     """The source of a document a caller sent to run: the template it says
     the document is (`loaded`, read by the server with the caller's own
@@ -188,7 +186,7 @@ def vouched_source(
     it from."""
     if loaded is not None:
         return source_of(loaded) if loaded.content == document else None
-    for official in official_templates(switch_buddy):
+    for official in official_templates():
         if official.content == document:
             return source_of(official)
     return None

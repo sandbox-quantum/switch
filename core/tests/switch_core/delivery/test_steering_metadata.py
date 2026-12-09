@@ -80,7 +80,7 @@ async def test_a_new_agent_steers_and_re_registering_keeps_the_owners_choice(
         assert agent is not None and agent.mid_turn_delivery == "queue"
 
 
-async def test_only_the_owner_or_an_admin_may_change_the_setting() -> None:
+async def test_only_the_owner_may_change_the_setting() -> None:
     agent = SimpleNamespace(owner_id="owner")
     store = SimpleNamespace(get=AsyncMock(return_value=agent), update=AsyncMock())
     with pytest.raises(HTTPException) as refused:
@@ -89,11 +89,11 @@ async def test_only_the_owner_or_an_admin_may_change_the_setting() -> None:
             UpdateAgentMidTurnDeliveryRequest(mid_turn_delivery="queue"),
             None,  # type: ignore[arg-type]
             store,  # type: ignore[arg-type]
-            SimpleNamespace(id="other"),  # type: ignore[arg-type]
-            False,
+            SimpleNamespace(id="other", role="user"),  # type: ignore[arg-type]
+            True,
         )
     assert refused.value.status_code == 403
-    assert "owner or an admin" in str(refused.value.detail)
+    assert "Only the agent's owner can" in str(refused.value.detail)
     store.update.assert_not_awaited()
 
 
@@ -111,7 +111,7 @@ async def test_the_owner_sets_the_column(monkeypatch: pytest.MonkeyPatch) -> Non
         UpdateAgentMidTurnDeliveryRequest(mid_turn_delivery="queue"),
         session,  # type: ignore[arg-type]
         store,  # type: ignore[arg-type]
-        SimpleNamespace(id="owner", name="Owner"),  # type: ignore[arg-type]
+        SimpleNamespace(id="owner", name="Owner", role="user"),  # type: ignore[arg-type]
         False,
     )
     assert result is summary

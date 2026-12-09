@@ -5,7 +5,6 @@ the room's agents is not checked at all."""
 
 from __future__ import annotations
 
-from collections.abc import Sequence
 from typing import Any
 
 import pytest
@@ -14,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from switch_core.clients.admin_messages import AdminMessageType, admin_extra_content
 from switch_core.clients.mention_warnings import MentionWarnings
 from switch_core.db.models import TENANT_ZERO_ID
-from switch_core.invite_offers import InviteOffer
+from switch_core.invite_offers import InviteOffer, invite_offers_in
 from tests.routing import add_member, make_agent, make_person, make_room, process_on
 
 SessionFactory = async_sessionmaker[AsyncSession]
@@ -34,7 +33,7 @@ class _Admin:
         message_type: AdminMessageType,
         thread_root_id: str | None,
         mentions: list[str] | None = None,
-        invite_offers: Sequence[InviteOffer] = (),
+        extra_content: dict[str, object] | None = None,
     ) -> None:
         self.posted.append(
             {
@@ -42,7 +41,7 @@ class _Admin:
                 "body": body,
                 "type": message_type,
                 "thread_root_id": thread_root_id,
-                "invite_offers": list(invite_offers),
+                "invite_offers": invite_offers_in(extra_content or {}),
             }
         )
 

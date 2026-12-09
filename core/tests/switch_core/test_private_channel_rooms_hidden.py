@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from typing import Any
 
 import pytest
-from fastapi import HTTPException
+from fastapi import HTTPException, Response
 from sqlalchemy import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -111,15 +111,26 @@ def test_the_policy_says_who_outside_the_room_sees_it(case: Case) -> None:
         channel_type=case.channel_type,
         external_channel_id="C-1" if case.bridged else None,
     )
-    bystander = Principal("u-bystander", False)
+    bystander = Principal("u-bystander", is_admin=False, is_operator=False)
 
     assert policy_open_to_workspace(room) is case.open
     assert visible_from_outside(bystander, room) is case.open
     assert allows(RoomCaller(bystander, in_room=False), room, "read") is case.open
-    # The people in it, its owner and admins still see it.
+    # The people in it, its owner and the operator still see it; an admin
+    # sees it only as a bystander does.
     assert allows(RoomCaller(bystander, in_room=True), room, "read")
-    assert visible_from_outside(Principal("u-owner", False), room)
-    assert visible_from_outside(Principal("u-admin", True), room)
+    assert visible_from_outside(
+        Principal("u-owner", is_admin=False, is_operator=False), room
+    )
+    assert visible_from_outside(
+        Principal("u-operator", is_admin=True, is_operator=True), room
+    )
+    assert (
+        visible_from_outside(
+            Principal("u-admin", is_admin=True, is_operator=False), room
+        )
+        is case.open
+    )
 
 
 async def test_the_query_and_the_policy_agree_on_every_room(
@@ -139,14 +150,15 @@ async def test_the_query_and_the_policy_agree_on_every_room(
         )
         by_query = {
             r.name
-            for r in await _STORE.list_readable(session, bystander.id, is_admin=False)
+            for r in await _STORE.list_readable(
+                session, Principal(bystander.id, is_admin=False, is_operator=False)
+            )
         }
         by_agent_query = {
             r.name
             for r in await _STORE.list_visible_to_agent(
                 session,
-                reader_id=bystander.id,
-                reader_is_admin=False,
+                reader=Principal(bystander.id, is_admin=False, is_operator=False),
                 member_agent_id=agent.id,
                 include_archived=False,
             )
@@ -155,13 +167,12 @@ async def test_the_query_and_the_policy_agree_on_every_room(
             r.name
             for r in await _STORE.list_visible_to_agent(
                 session,
-                reader_id=None,
-                reader_is_admin=False,
+                reader=Principal(None, is_admin=False, is_operator=False),
                 member_agent_id=agent.id,
                 include_archived=False,
             )
         }
-        principal = Principal(bystander.id, False)
+        principal = Principal(bystander.id, is_admin=False, is_operator=False)
         by_policy = {
             r.name for r in rooms.values() if visible_from_outside(principal, r)
         }
@@ -203,13 +214,17 @@ async def test_a_room_nobody_owns_is_not_let_in_by_a_null(
 
         assert (
             await _STORE.visible_room_ids(
-                session, ids, readable_by(bystander.id, is_admin=False)
+                session,
+                ids,
+                readable_by(Principal(bystander.id, is_admin=False, is_operator=False)),
             )
             == set()
         )
         assert (
             await _STORE.visible_room_ids(
-                session, ids, readable_by(None, is_admin=False)
+                session,
+                ids,
+                readable_by(Principal(None, is_admin=False, is_operator=False)),
             )
             == set()
         )
@@ -234,20 +249,30 @@ async def test_the_people_in_a_private_channel_room_and_admins_still_see_it(
             return {r.name for r in listed}
 
         assert old.name in names(
-            await _STORE.list_readable(session, member.id, is_admin=False)
+            await _STORE.list_readable(
+                session, Principal(member.id, is_admin=False, is_operator=False)
+            )
         )
         assert old.name in names(
-            await _STORE.list_readable(session, owner.id, is_admin=False)
+            await _STORE.list_readable(
+                session, Principal(owner.id, is_admin=False, is_operator=False)
+            )
         )
         assert names(
-            await _STORE.list_readable(session, "u-nobody", is_admin=True)
+            await _STORE.list_readable(
+                session, Principal("u-nobody", is_admin=True, is_operator=True)
+            )
         ) == {c.name for c in CASES}
+        assert names(
+            await _STORE.list_readable(
+                session, Principal("u-nobody", is_admin=True, is_operator=False)
+            )
+        ) == {c.name for c in CASES if c.open}
         # The agent in the room sees it even with no owner to read through.
         assert old.name in names(
             await _STORE.list_visible_to_agent(
                 session,
-                reader_id=None,
-                reader_is_admin=False,
+                reader=Principal(None, is_admin=False, is_operator=False),
                 member_agent_id=agent.id,
                 include_archived=False,
             )
@@ -292,6 +317,7 @@ async def _listed(session: AsyncSession, viewer: User, is_admin: bool) -> Any:
         UserStore(),
         viewer,
         is_admin,
+        Response(),
     )
 
 
@@ -320,9 +346,15 @@ async def test_the_gateway_answers_not_found_to_a_non_member(
             assert refused.value.status_code == 404, case.name
             assert refused.value.detail == "Room not found"
 
-        # Admins are unchanged: every room, listed and opened.
+        # A workspace admin is a bystander here; the operator lists and opens
+        # every room.
+        assert {r.name for r in await _listed(session, admin, True)} == open_names
+        old = rooms["old-private-channel"]
+        with pytest.raises(HTTPException) as refused:
+            await _detail(session, old, admin, True)
+        assert refused.value.status_code == 404
+        admin.role = "admin"
         assert {r.name for r in await _listed(session, admin, True)} == {
             c.name for c in CASES
         }
-        old = rooms["old-private-channel"]
         assert (await _detail(session, old, admin, True)).id == old.id

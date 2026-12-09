@@ -6,6 +6,7 @@ import PageBanner from "../../components/PageBanner";
 import { ApiError, loadPackages } from "../../data/api";
 import { mayBeInAnotherWorkspace } from "../../data/workspaceLink";
 import { EM_DASH, MONO_SX } from "../../theme/format";
+import { formerMember } from "../templates/templateRows";
 import { useLoad } from "../workspace/useLoad";
 
 /** One resource for its page: loaded by id, replaced after a save, and the
@@ -95,12 +96,18 @@ export function ReadOnlyBanner({ whose }: { whose: string }) {
 }
 
 /** Who can change a resource someone else owns, for `ReadOnlyBanner`. An
- * owner with no name has left the workspace, as on a template's page. */
-export function ownerCanChange(what: string, ownerId: string | null, ownerName: string | null): string {
-  if (ownerId === null) return `This ${what} has no owner. Only a workspace admin can change it.`;
-  return ownerName === null
-    ? `This ${what} belongs to a former member. Only a workspace admin can change it.`
-    : `This ${what} belongs to ${ownerName}. Only they or a workspace admin can change it.`;
+ * owner who has left the workspace (`ownerInWorkspace` false, or no name)
+ * can change nothing, so only the platform operator can. */
+export function ownerCanChange(
+  what: string,
+  ownerId: string | null,
+  ownerName: string | null,
+  ownerInWorkspace: boolean,
+): string {
+  if (ownerId === null) return `This ${what} has no owner. Only the platform operator can change it.`;
+  return ownerName === null || !ownerInWorkspace
+    ? `This ${what} belongs to ${formerMember(ownerName)}. Only the platform operator can change it.`
+    : `This ${what} belongs to ${ownerName}. Only they can change it.`;
 }
 
 export function DetailLoading() {
@@ -178,9 +185,9 @@ export function InfoLine({
 }
 
 /** The packages a reference or document is in. The package list holds the
- * viewer's own and public ones, and every package for an admin, so another
- * person's private package is missing from it only for a member: counted,
- * never named, as private rooms are. */
+ * viewer's own and public ones, and every package for the platform operator,
+ * so another person's private package is missing from it for anyone else:
+ * counted, never named, as private rooms are. */
 export function InPackagesSection({ packageIds }: { packageIds: string[] }) {
   const navigate = useNavigate();
   const { data: packages, error, loading } = useLoad(loadPackages);

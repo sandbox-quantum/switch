@@ -19,6 +19,7 @@ from typing import Any
 import discord
 import pytest
 
+import switch_core.session_activity.publisher as publisher_module
 from switch_core.bridges.collaboration.adapter import (
     ActivityMarkRefused,
     RequestCard,
@@ -35,6 +36,7 @@ from switch_core.bridges.collaboration.discord.adapter import (
 )
 from switch_core.bridges.collaboration.session.renderers import RequestReference
 
+from .agent_senders import every_sender_an_agent
 from .session_fixtures import _item, _turn, open_request
 
 GUILD_ID = 900
@@ -325,6 +327,7 @@ def _adapter(channels: dict[int, Any]) -> DiscordAdapter:
     adapter = DiscordAdapter(
         config=DiscordConnectionConfig(bot_token="token", guild_id=str(GUILD_ID))
     )
+    every_sender_an_agent(adapter)
     adapter._connection._bot_user_id = BOT_USER_ID
     adapter._connection._client = _Client(channels)  # type: ignore[assignment]
     return adapter
@@ -400,7 +403,7 @@ async def test_a_turn_posts_into_its_thread_under_the_agents_own_identity() -> N
     )
 
     assert channel.sent == []
-    assert webhook.sent[0]["username"] == "my-agent"
+    assert webhook.sent[0]["username"] == "my-agent (AI agent)"
     assert webhook.sent[0]["thread"] is thread
     assert webhook.sent[0]["wait"] is True
     assert ref == f"{ROOT_MESSAGE_ID}:901"
@@ -471,7 +474,7 @@ async def test_a_dm_inlines_the_agent_name_because_there_is_no_webhook() -> None
 
     ref = await adapter.post_rich(str(DM_CHANNEL_ID), "my-agent", _activity(), None)
 
-    assert dm.sent[0]["content"].startswith("**my-agent**: ")
+    assert dm.sent[0]["content"].startswith("**my-agent (AI agent)**: ")
     assert ref == f"{DM_CHANNEL_ID}:501"
 
 
@@ -617,6 +620,15 @@ async def test_a_long_finished_turn_writes_its_hours_out() -> None:
     )
 
     assert webhook.edits[0]["content"] == "-# Stopped (1h 31m)"
+
+
+def test_the_line_s_clock_moves_at_least_every_three_seconds() -> None:
+    """Still for longer than that, the status line reads as stuck. The
+    publisher looks at running turns often enough for the step to hold."""
+    adapter, _channel, _thread, _webhook = _guild_setup()
+    assert adapter.redraws_for_elapsed_time
+    assert adapter.clock_redraw_seconds <= 3
+    assert publisher_module._TICK_SECONDS <= 1
 
 
 async def test_past_an_hour_the_line_shows_when_the_turn_started() -> None:
@@ -792,7 +804,7 @@ async def test_a_dm_redraw_writes_the_agent_name_back_into_the_body() -> None:
     await adapter.update_rich(str(DM_CHANNEL_ID), "my-agent", ref, _activity(), None)
 
     assert dm.messages[501].edited is not None
-    assert dm.messages[501].edited.startswith("**my-agent**: ")
+    assert dm.messages[501].edited.startswith("**my-agent (AI agent)**: ")
 
 
 async def test_a_finished_dm_line_greys_the_name_with_it() -> None:
@@ -810,7 +822,7 @@ async def test_a_finished_dm_line_greys_the_name_with_it() -> None:
         None,
     )
 
-    assert dm.messages[501].edited == "-# **my-agent**: Done (4s)"
+    assert dm.messages[501].edited == "-# **my-agent (AI agent)**: Done (4s)"
 
 
 async def test_a_dm_redraw_still_names_the_agent_after_a_restart() -> None:
@@ -826,7 +838,7 @@ async def test_a_dm_redraw_still_names_the_agent_after_a_restart() -> None:
     await restarted.update_rich(str(DM_CHANNEL_ID), "my-agent", ref, _activity(), None)
 
     assert dm.messages[501].edited is not None
-    assert dm.messages[501].edited.startswith("**my-agent**: ")
+    assert dm.messages[501].edited.startswith("**my-agent (AI agent)**: ")
 
 
 async def test_a_settled_card_is_never_taken_down() -> None:
@@ -973,7 +985,9 @@ async def test_a_dm_card_is_recovered_from_the_bots_own_message() -> None:
 async def test_a_dm_reply_from_the_same_bot_is_still_not_the_card() -> None:
     dm = _DMChannel()
     adapter = _adapter({DM_CHANNEL_ID: dm})
-    reply = _posted_card(dm, 502, "**my-agent**: about request `R7` — ", None)
+    reply = _posted_card(
+        dm, 502, "**my-agent (AI agent)**: about request `R7` — ", None
+    )
     reply.author = _Author(BOT_USER_ID)
     dm.history_messages = [reply]
 

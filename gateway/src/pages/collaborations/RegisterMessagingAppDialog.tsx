@@ -17,6 +17,7 @@ import { Dialog, DialogContent } from "@switch-console/chat-ui/primitives/dialog
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 import { useAuth } from "../../data/AuthContext";
+import { openInstallTab } from "../../data/installTab";
 import {
   ApiError,
   beginAppInstall,
@@ -35,7 +36,6 @@ const DOCS_URL = "https://docs.switchagents.ai/switch-rooms/deploy/messaging-app
 
 const WORDS: MessagingAppWords = {
   thisServer: "Switch",
-  thisSwitchServers: "Switch’s",
   yourServers: "Switch’s",
   currentDefault: "the current default",
   onTheServer: "in Switch’s configuration",
@@ -70,16 +70,15 @@ function openExternal(url: string): Promise<boolean> {
   return Promise.resolve(true);
 }
 
-/** A tab opened at the click, before anything is awaited: a browser blocks one opened later. Without one, the page takes this tab. */
+/** The platform's page opens in a tab of its own (`installTab.ts`); this one keeps watching for the new connection. */
 function openWhenReady() {
-  const tab = window.open("", "_blank");
+  const tab = openInstallTab();
   return {
     open: (url: string) => {
-      if (tab === null) window.location.href = url;
-      else tab.location.href = url;
+      tab.open(url);
       return Promise.resolve(true);
     },
-    cancel: () => tab?.close(),
+    cancel: tab.cancel,
   };
 }
 
@@ -160,6 +159,20 @@ export default function RegisterMessagingAppDialog({ open, initialType, onClose,
         )}
       </DialogContent>
     </Dialog>
+  );
+}
+
+/** The dialog's content alone, for a dialog that goes on to further steps once the app is connected. */
+export function ConnectMessagingAppContent(props: {
+  platform: string;
+  onConnected: (app: ConnectedMessagingApp) => void;
+  onClose: () => void;
+  setGuarded: (guarded: boolean) => void;
+}) {
+  return (
+    <QueryClientProvider client={messagingAppsQueryClient}>
+      <ConnectApp {...props} />
+    </QueryClientProvider>
   );
 }
 
@@ -271,5 +284,12 @@ function ConnectApp({
     ConfirmButton: WebConfirmButton,
   };
 
-  return <ConnectMessagingAppDialog host={host} platform={platform} onConnected={onConnected} onClose={onClose} />;
+  return (
+    <ConnectMessagingAppDialog
+      host={host}
+      platform={platform}
+      onConnected={onConnected}
+      onClose={onClose}
+    />
+  );
 }

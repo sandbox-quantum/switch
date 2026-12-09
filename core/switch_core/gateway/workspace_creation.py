@@ -60,13 +60,12 @@ from switch_core.gateway.auth import (
 from switch_core.gateway.dependencies import current_telemetry
 from switch_core.gateway.directory_errors import (
     CONNECT_IT_AGAIN,
-    IN_AN_ORGANIZATION_ALREADY,
     NOT_IN_IT_ANY_MORE,
     NOTHING_CHANGED,
     OPERATOR_CANNOT_CREATE,
+    LicenseFirst,
     directory_failed,
     directory_sign_in_required,
-    license_first,
 )
 from switch_core.gateway.license_acceptance import current_license
 from switch_core.gateway.schemas import (
@@ -319,7 +318,7 @@ async def create_organization_for(
             config.organizations_created_in_directory
             and user.license_accepted_version != current_license().version
         ):
-            raise HTTPException(status_code=409, detail=license_first(config))
+            raise LicenseFirst(config)
     subject = (
         await _creator_subject(session, user_store, organization_directory, user)
         if config.organizations_created_in_directory
@@ -327,8 +326,6 @@ async def create_organization_for(
     )
     # Nothing is held while the directory is asked.
     await session.commit()
-    if subject is not None:
-        await _refuse_a_member_elsewhere(organization_directory, subject, user)
     try:
         planned = await record_organization(
             organization_directory,
@@ -345,8 +342,7 @@ async def create_organization_for(
             access_ended=False,
         ) from None
     except OrganizationCreatedNotRead as error:
-        # Kept, so creating it again is not refused for the membership the
-        # organization made there gives them (`_refuse_a_member_elsewhere`).
+        # Record it as theirs, as for a creation that was read back.
         await user_store.record_created_directory_organization(
             session, user, error.workos_organization_id
         )
@@ -456,10 +452,11 @@ async def in_a_directory_organization(
     user: User,
 ) -> bool | None:
     """Whether `user` belongs to an organization in the shared account that
-    creating one would refuse (`_member_elsewhere`); None if that can't be
-    read now. For the session to offer creating one only to someone who may.
-    Someone not known there belongs to none: creating tells them to sign in
-    through it. Commits `session` before the directory is asked."""
+    they didn't create (`_member_elsewhere`), or None if that can't be read
+    now. The session asks this only for someone in no workspace. For them,
+    such an organization is one that did not link at sign-in. Onboarding
+    says so and does not offer to create one. Someone not known there belongs
+    to none. Commits `session` before the directory is asked."""
     issuer = organization_directory.identity_issuer
     subject = (
         None
@@ -484,11 +481,9 @@ async def _member_elsewhere(
     organization_directory: OrganizationDirectory, subject: str, user: User
 ) -> bool:
     """Whether the person belongs to an organization in the shared account
-    that they didn't create. The members service limits only what each
-    person created: for someone who created one, there or here, it answers
-    creating with that one (`User.created_directory_organization_id`, or the
-    directory's record of who created it), but for anyone else it makes a
-    second. Read live, so an invitation accepted since signing in counts."""
+    that they didn't create (`User.created_directory_organization_id`, or the
+    directory's record of who created it). Read live, so an invitation
+    accepted since signing in counts."""
     listed = [
         membership.workos_organization_id
         for membership in await organization_directory.memberships_at_sign_in(subject)
@@ -500,19 +495,6 @@ async def _member_elsewhere(
         if await organization_directory.created_by(workos_organization_id) == subject:
             return False
     return True
-
-
-async def _refuse_a_member_elsewhere(
-    organization_directory: OrganizationDirectory, subject: str, user: User
-) -> None:
-    """409 if the person belongs to an organization in the shared account
-    that they didn't create (`_member_elsewhere`)."""
-    try:
-        elsewhere = await _member_elsewhere(organization_directory, subject, user)
-    except DirectoryError as error:
-        raise directory_failed(error, NOTHING_CHANGED) from None
-    if elsewhere:
-        raise HTTPException(status_code=409, detail=IN_AN_ORGANIZATION_ALREADY)
 
 
 async def record_organization(
@@ -952,6 +934,7 @@ async def ensure_default_workspace(
             select(Organization)
             .where(Organization.id == organization_id)
             .with_for_update(key_share=True, skip_locked=not wait_for_lock)
+            .execution_options(populate_existing=True)
         )
         if organization is None or organization.workos_organization_id is None:
             return None

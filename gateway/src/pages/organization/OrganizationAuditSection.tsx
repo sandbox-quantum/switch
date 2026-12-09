@@ -23,6 +23,7 @@ const ACTION_LABELS: Record<string, string> = {
   "organization.member_joined_by_domain": "Joined by e-mail domain",
   "organization.role_changed": "Organization role changed",
   "organization.member_removed": "User removed",
+  "organization.member_left": "User left",
   "organization.guardrails_connected": "Guardrails connected",
   "organization.guardrails_disconnected": "Guardrails disconnected",
   "organization.connector_app_saved": "Connector app saved",
@@ -31,13 +32,16 @@ const ACTION_LABELS: Record<string, string> = {
   "organization.service_cleared": "Service left to workspaces",
   "organization.member_added_from_directory": "User added from WorkOS",
   "organization.member_promoted_from_directory": "Promoted to Org Admin from WorkOS",
-  "organization.member_demoted_from_directory": "Demoted to Viewer from WorkOS",
+  "organization.member_demoted_from_directory": "Demoted to Member from WorkOS",
   "organization.member_removed_from_directory": "User removed from WorkOS",
   "organization.directory_conflict": "WorkOS change broke a Switch rule",
   "organization.linked_to_directory": "Linked to WorkOS",
   "organization.directory_invitation_sent": "Invited through WorkOS",
   "organization.directory_invitation_resent": "Invitation resent through WorkOS",
   "organization.directory_invitation_revoked": "Invitation revoked in WorkOS",
+  "organization.invite_link_created": "Invite link made",
+  "organization.invite_link_revoked": "Invite link revoked",
+  "organization.member_joined_by_link": "Joined by invite link",
 };
 
 const ROLE_LABELS: Record<string, string> = {
@@ -47,10 +51,10 @@ const ROLE_LABELS: Record<string, string> = {
 };
 
 // An organization role where the members come from the organization's WorkOS
-// account, named as Switch Trust names it.
+// account, whose one workspace leaves just Admin and Member.
 const DIRECTORY_ROLE_LABELS: Record<string, string> = {
-  member: "Viewer",
-  org_admin: "Org Admin",
+  member: "Member",
+  org_admin: "Admin",
 };
 
 function roleLabel(role: unknown, labels: Record<string, string>): string {

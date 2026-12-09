@@ -73,8 +73,9 @@ PARTS: dict[str, tuple[str, ...]] = {
     "github-downloads": ("raw.githubusercontent.com", "objects.githubusercontent.com"),
     # The hosts the controller's provider gateway forwards to (`provider-gateway.ts`: Anthropic, OpenAI and Vertex,
     # with Google's token host for Vertex, and Codex's ChatGPT backend with OpenAI's sign-in, where a ChatGPT
-    # sign-in's refresh token is renewed and Codex's and OpenCode's browser sign-in runs). Claude Code's browser
-    # sign-in (`claude setup-token`) gets its token from platform.claude.com. On a split box only the controller's
+    # sign-in's refresh token is renewed and Codex's browser sign-in runs), and OpenCode Go (opencode.ai), which
+    # OpenCode signs in with. Claude Code's browser sign-in (`claude setup-token`) gets its token from
+    # platform.claude.com. On a split box only the controller's
     # login may reach them, so every AI call goes through the gateway, which holds the key, so the key never reaches
     # the agents. A provider the gateway doesn't forward stays off this list.
     "ai-providers": (
@@ -85,6 +86,7 @@ PARTS: dict[str, tuple[str, ...]] = {
         "chatgpt.com",
         "auth.openai.com",
         "platform.claude.com",
+        "opencode.ai",
     ),
     # What the agents' own Cursor and Antigravity CLIs call: those two keep their login on the box and talk to their
     # providers directly (`kept-logins.ts` in the controller's box mode). Cursor: its API (sign-in poll, token
@@ -377,7 +379,11 @@ def parse_host_rules(text: str) -> HostRules:
 
 
 def _is_address(target: str) -> bool:
-    return target[0].isdigit() or ":" in target
+    try:
+        ipaddress.ip_network(target, strict=False)
+        return True
+    except ValueError:
+        return False
 
 
 def _squid_hosts(hosts: list[str]) -> list[str]:

@@ -51,7 +51,6 @@ function authState(canAdminTenant: boolean) {
     login: vi.fn(async () => {}),
     signUp: vi.fn(async () => {}),
     logout: vi.fn(async () => {}),
-    logoutEverywhere: vi.fn(async () => {}),
     finishSignOut: vi.fn(),
     switchTo: vi.fn(async () => {}),
   };
@@ -111,7 +110,7 @@ describe("GroupsPage", () => {
     expect(screen.queryByLabelText("Delete Customers")).toBeNull();
   });
 
-  it("lets only an admin add rooms, and anyone take out a room they may write to", async () => {
+  it("lets only an admin add rooms, any they can see, and a writer take theirs out", async () => {
     const rooms = [
       room("r1", "planning", "g1", true),
       room("r2", "leadership", "g1", false),
@@ -125,12 +124,15 @@ describe("GroupsPage", () => {
     expect(screen.queryByRole("button", { name: /add rooms/i })).toBeNull();
     cleanup();
 
+    // An admin files any room they can see, which is every room listed to
+    // them, whether or not they may change it, and takes any of them out.
     renderAs(true, rooms);
     fireEvent.click(screen.getByText("Customers"));
     await screen.findByRole("button", { name: "Remove planning from group" });
+    expect(screen.getByRole("button", { name: "Remove leadership from group" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Add rooms" }));
     await screen.findByText("retro");
-    expect(screen.queryByText("board")).toBeNull();
+    expect(screen.getByText("board")).toBeTruthy();
   });
 
   it("counts a member's own rooms in each group, as their Rooms list shows them", async () => {

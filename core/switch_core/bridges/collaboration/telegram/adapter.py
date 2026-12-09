@@ -822,7 +822,8 @@ class TelegramAdapter(PlatformAdapter):
         # `attach_shared_connection`; until then it neither sends nor receives.
         self._shared = config.event_delivery == "shared"
         # Fired on that attach, so the start-time work that needed the bot
-        # (agent identities) can run. Set by BridgeCore.
+        # (agent identities, connection notices, member sync) can run. Set by
+        # BridgeCore.
         self._on_attached: Callable[[], None] | None = None
         self._seen_ids: OrderedDict[tuple[str, int], None] = OrderedDict()
         # chat id -> the title its updates last carried. Telegram reports a
@@ -1668,7 +1669,7 @@ class TelegramAdapter(PlatformAdapter):
         first = sent[0] if sent else None
         return overflow_ref or (self._ref(first) if first is not None else None)
 
-    def slash_invite_hint(self) -> str:
+    def slash_invite_hint(self, channel_id: str) -> str:
         # Telegram hands a command's whole tail through as message text, so the
         # invocation reads exactly like the `!` form.
         #
@@ -2150,6 +2151,7 @@ class TelegramAdapter(PlatformAdapter):
             responder=responder,
             unavailable_reason=content.unavailable_reason,
             control_label_limit=_MAX_BUTTON_LABEL if controls else None,
+            tick_menu=False,
         )
         return replace(drawn, text=f"{prefix}{lead}{drawn.text}{tail}")
 

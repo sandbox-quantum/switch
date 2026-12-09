@@ -81,8 +81,13 @@ function DialogHeader({
   className,
   children,
   showCloseButton = true,
+  actions,
   ...props
-}: React.ComponentProps<'div'> & { showCloseButton?: boolean }) {
+}: React.ComponentProps<'div'> & {
+  showCloseButton?: boolean;
+  /** Controls drawn at the right of the header, left of the close button. */
+  actions?: React.ReactNode;
+}) {
   return (
     <div
       data-slot="dialog-header"
@@ -90,16 +95,21 @@ function DialogHeader({
       {...props}
     >
       <div className={cn('flex items-center gap-2', className)}>{children}</div>
-      {showCloseButton && (
-        <DialogPrimitive.Close
-          data-slot="dialog-close"
-          render={
-            <button className="bg-transparent p-0 text-foreground-tertiary-muted hover:bg-transparent hover:text-foreground-tertiary" />
-          }
-        >
-          <XIcon className="size-4" />
-          <span className="sr-only">Close</span>
-        </DialogPrimitive.Close>
+      {(actions || showCloseButton) && (
+        <div className="flex shrink-0 items-center gap-3">
+          {actions}
+          {showCloseButton && (
+            <DialogPrimitive.Close
+              data-slot="dialog-close"
+              render={
+                <button className="bg-transparent p-0 text-foreground-tertiary-muted hover:bg-transparent hover:text-foreground-tertiary" />
+              }
+            >
+              <XIcon className="size-4" />
+              <span className="sr-only">Close</span>
+            </DialogPrimitive.Close>
+          )}
+        </div>
       )}
     </div>
   );

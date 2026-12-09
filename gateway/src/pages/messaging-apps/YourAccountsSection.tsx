@@ -1,20 +1,24 @@
 import { Clock, ExternalLink, Link } from "lucide-react";
 import { Alert, Box, Button, Chip, CircularProgress, Divider, Stack, Typography } from "@mui/material";
+import { webPageChannelLinks } from "@switch-console/chat-ui/model/channel-links";
 import { Fragment, useEffect, useRef, useState } from "react";
 import ConfirmDialog from "../../components/ConfirmDialog";
 import BrandTile from "../../components/connectors/BrandTile";
 import InfoTip from "../../components/InfoTip";
 import SuccessSnackbar from "../../components/SuccessSnackbar";
 import { ApiError, type BridgeDetail, cancelLinkRequest, releaseBridgeIdentity } from "../../data/api";
+import { linkTargetFor } from "../../data/channelLinks";
 import { formatDate, platformLabel, sentenceCase } from "../../theme/format";
 import {
   type AccountLine,
+  accountHandle,
   accountsByApp,
   findableNote,
   statusColor,
   unavailableReason,
 } from "./chatAccounts";
 import LinkAccountDialog, { type LinkDialogOpen, type LinkOutcome } from "./LinkAccountDialog";
+import { LINKED_PARAM, takeLinkStart, withLinkedMarker } from "./linkReturn";
 import type { MyAccounts } from "./useMyAccounts";
 
 /** Beside a link made before links had to be confirmed. */
@@ -24,6 +28,13 @@ const NOT_CONFIRMED_HELP =
 /** Beside a link waiting to be confirmed, which is not a link yet. */
 const WAITING_HELP =
   "This account isn't linked until it confirms the link: by tapping the number in a message from Switch, where Switch can send one, or by posting a one-time code. Until then your agents don't recognise you here.";
+
+/** An app just added and seen running, on which to open linking an account
+ * once accounts asked for at `askedAt` or later have been read. */
+export interface LinkOffer {
+  app: BridgeDetail;
+  askedAt: number;
+}
 
 /**
  * Who you are in each messaging app connected to the workspace: every role
@@ -43,6 +54,8 @@ export default function YourAccountsSection({
   currentUserId,
   standsHere,
   showHeading,
+  linkOffer,
+  onLinkOfferSettled,
 }: {
   /** The workspace's messaging apps, null until they have loaded. */
   apps: BridgeDetail[] | null;
@@ -57,6 +70,10 @@ export default function YourAccountsSection({
   /** The heading tells this section apart from the admin's table; on a page
    *  holding only this list it is left out. */
   showHeading: boolean;
+  /** Linking to open by itself, unless you already hold or await an account
+   *  in that app; settled once opened or passed over. */
+  linkOffer: LinkOffer | null;
+  onLinkOfferSettled: () => void;
 }) {
   const [dialog, setDialog] = useState<LinkDialogOpen | null>(null);
   const [toUnlink, setToUnlink] = useState<{ app: BridgeDetail; line: AccountLine; others: string[] } | null>(
@@ -70,6 +87,59 @@ export default function YourAccountsSection({
   // top of the page.
   const [focusApp, setFocusApp] = useState<string | null>(null);
   const { linked, pending, refresh } = accounts;
+
+  // Back from a messaging app's link once it is confirmed there
+  // (`?linked=<app>`): to where linking started, if elsewhere in this
+  // browser; otherwise this page says so, from the person's own accounts.
+  const [linkedIn, setLinkedIn] = useState(() =>
+    new URLSearchParams(window.location.search).get(LINKED_PARAM),
+  );
+  useEffect(() => {
+    if (linkedIn === null) return;
+    const startedFrom = takeLinkStart(linkedIn);
+    if (startedFrom !== null && !startedFrom.startsWith(window.location.pathname)) {
+      window.location.replace(withLinkedMarker(startedFrom, linkedIn));
+      return;
+    }
+    if (apps === null || linked === null) return;
+    const app = apps.find((each) => each.bridge_id === linkedIn);
+    const account = linked.find((each) => each.bridge_id === linkedIn);
+    if (standsHere && app !== undefined && account !== undefined) {
+      const outcome: LinkOutcome = {
+        app,
+        handle: accountHandle(account.external_username),
+        externalUserId: account.external_user_id,
+        kind: "linked",
+      };
+      setDialog((open) => open ?? { app, confirm: null, linked: outcome });
+    }
+    // Taken from the address, so a refresh or Back does not open it again.
+    const url = new URL(window.location.href);
+    url.searchParams.delete(LINKED_PARAM);
+    window.history.replaceState(window.history.state, "", url);
+    setLinkedIn(null);
+  }, [linkedIn, apps, linked, standsHere]);
+
+  useEffect(() => {
+    if (linkOffer === null) return;
+    if (!standsHere) {
+      onLinkOfferSettled();
+      return;
+    }
+    // Read before the app was added, the lists cannot speak for it.
+    if (
+      linked === null ||
+      pending === null ||
+      accounts.linkedAskedAt < linkOffer.askedAt ||
+      accounts.pendingReadAt < linkOffer.askedAt
+    ) {
+      return;
+    }
+    const id = linkOffer.app.bridge_id;
+    const holds = linked.some((i) => i.bridge_id === id) || pending.some((p) => p.bridge_id === id);
+    if (!holds) setDialog((open) => open ?? { app: linkOffer.app, confirm: null });
+    onLinkOfferSettled();
+  }, [linkOffer, standsHere, linked, pending, accounts.linkedAskedAt, accounts.pendingReadAt, onLinkOfferSettled]);
 
   const cancel = async (app: BridgeDetail, line: AccountLine) => {
     setCancelling(line.id);
@@ -195,7 +265,7 @@ export default function YourAccountsSection({
       )}
       {body}
 
-      <LinkAccountDialog open={dialog} currentUserId={currentUserId} onClose={closeDialog} />
+      <LinkAccountDialog open={dialog} currentUserId={currentUserId} onLinked={refresh} onClose={closeDialog} />
 
       <ConfirmDialog
         open={toUnlink !== null}
@@ -254,6 +324,7 @@ function AppAccounts({
   onUnlink: (line: AccountLine) => void;
 }) {
   const platform = platformLabel(app.bridge_type);
+  const homeLinks = app.home_url ? webPageChannelLinks(app.home_url) : null;
   const unavailable = unavailableReason(app);
   const findable = findableNote(app);
   const counting = lines.some((line) => line.kind !== "pending");
@@ -290,17 +361,27 @@ function AppAccounts({
           {app.status !== "active" && (
             <Chip size="small" label={sentenceCase(app.status)} color={statusColor(app.status)} />
           )}
-          {app.home_url && (
+          {homeLinks && (
             <Button
               size="small"
               color="inherit"
               startIcon={<ExternalLink size={18} />}
-              href={app.home_url}
-              target="_blank"
-              rel="noreferrer noopener"
+              {...linkTargetFor(homeLinks.primary)}
               aria-label={`Open ${app.display_name}`}
             >
               Open
+            </Button>
+          )}
+          {homeLinks?.browser && (
+            <Button
+              size="small"
+              color="inherit"
+              href={homeLinks.browser}
+              target="_blank"
+              rel="noreferrer noopener"
+              aria-label={`Open ${app.display_name} in your browser`}
+            >
+              In browser
             </Button>
           )}
           <Button

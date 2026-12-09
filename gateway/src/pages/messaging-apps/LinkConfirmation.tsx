@@ -1,6 +1,7 @@
-import { CircleCheck, Copy, ExternalLink } from "lucide-react";
-import { Alert, Box, Button, CircularProgress, Stack, Typography } from "@mui/material";
-import { Fragment, useCallback, useEffect, useRef, useState } from "react";
+import { webPageChannelLinks } from "@switch-console/chat-ui/model/channel-links";
+import { ChevronDown, ChevronRight, CircleCheck, Copy, ExternalLink } from "lucide-react";
+import { Alert, Box, Button, CircularProgress, Collapse, Link, Stack, Typography } from "@mui/material";
+import { Fragment, useCallback, useEffect, useId, useRef, useState } from "react";
 import {
   ApiError,
   type BridgeDetail,
@@ -8,8 +9,10 @@ import {
   fetchMyIdentities,
   issueLinkCode,
   type LinkCode,
+  type LinkedIdentity,
 } from "../../data/api";
-import { MONO_SX } from "../../theme/format";
+import { openChannelLink } from "../../data/channelLinks";
+import { MONO_SX, platformLabel } from "../../theme/format";
 import {
   accountHandle,
   codeDeadline,
@@ -18,10 +21,6 @@ import {
   looksCancelled,
 } from "./chatAccounts";
 import { CONFIRMATION_POLL_MS, useMyAccounts } from "./useMyAccounts";
-
-/** How long "Linked" stays up before the dialog moves on, so the confirmation
- * is seen rather than inferred from the dialog vanishing. */
-export const CONFIRMED_HOLD_MS = 1200;
 
 /** A code, with when it arrived and when it stops working, on this machine's
  * clock. */
@@ -44,12 +43,13 @@ const LEAD_SX = { outline: "none" } as const;
  * Confirm a link from the account itself, the same confirmation Switch Console
  * runs, and wait for it.
  *
- * Switch messages the account three numbers and a "Not me" button. When that
- * message went out, the number to tap leads, and posting the one-time code is
- * the fallback for a message that never arrived. When it could not go out
- * (Teams, a Slack app without the Messages tab, a Telegram user who has never
- * written to the bot, the hourly limit), Switch says why and the code is the
- * way.
+ * Switch's app sends the account a direct message with three numbers and a
+ * "Not me" button. When that message went out, the number to tap leads, and
+ * posting the one-time code is the fallback, folded away, for a message that
+ * never arrived. When it could not go out
+ * (a Teams account in no team the Switch app is in, a Slack app without the
+ * Messages tab, a Telegram user who has never written to the bot, the hourly
+ * limit), Switch says why and the code is the way.
  *
  * Switch keeps no copy of a code, so there is no "show it again": every code
  * after the first is a new one, with a new message, and asking retires the
@@ -83,7 +83,10 @@ export default function LinkConfirmation({
    *  one there from the start is read out, one inserted with its text often
    *  is not, and this screen appears in place of the search. */
   onAnnounce: (text: string) => void;
-  onConfirmed: () => void;
+  /** Once the account has confirmed. The caller says so and leaves it on
+   *  screen: the person is often still in the messaging app, and a screen
+   *  that moved on by itself tells them nothing when they come back. */
+  onConfirmed: (identity: LinkedIdentity) => void;
   /** After the confirmation is withdrawn: a pending link is gone, an older
    *  one stays as it was. */
   onCancelled: () => void;
@@ -98,6 +101,8 @@ export default function LinkConfirmation({
   const [issuing, setIssuing] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [codeFallbackOpen, setCodeFallbackOpen] = useState(false);
+  const codeFallbackId = useId();
   const [error, setError] = useState<string | null>(null);
   const [gone, setGone] = useState(false);
   const [appGone, setAppGone] = useState(false);
@@ -218,17 +223,15 @@ export default function LinkConfirmation({
       });
   }, [absent, pendingReadAt, target.identityId, refresh]);
 
-  // Read through a ref so a caller's inline callback does not restart the
-  // hold on every render.
+  // Read through a ref so a caller's inline callback is not heard again on
+  // every render.
   const onConfirmedRef = useRef(onConfirmed);
   useEffect(() => {
     onConfirmedRef.current = onConfirmed;
   });
   useEffect(() => {
-    if (!confirmed) return;
-    const timer = setTimeout(() => onConfirmedRef.current(), CONFIRMED_HOLD_MS);
-    return () => clearTimeout(timer);
-  }, [confirmed]);
+    if (confirmed && mine !== null) onConfirmedRef.current(mine);
+  }, [confirmed, mine]);
 
   const cancel = async () => {
     setCancelling(true);
@@ -289,14 +292,15 @@ export default function LinkConfirmation({
         ? `Couldn't message ${handle} directly.`
         : `Couldn't message ${handle} directly: ${prompt.unavailable_reason}`
       : null;
-  const fromMessage = promptSent ? `, perhaps from the message in ${app.display_name}` : "";
+  const platform = platformLabel(app.bridge_type);
+  const fromMessage = promptSent ? `, perhaps from the direct message on ${platform}` : "";
   const linkedText = target.kind === "pending" ? `Linked to ${handle}.` : `${handle} is confirmed.`;
   const goneText =
     target.kind === "unverified"
       ? `The link to ${handle} was removed${fromMessage}, so it no longer counts.`
       : `The link to ${handle} was cancelled${fromMessage}, so its code no longer works.`;
   const droppedText = promptSent
-    ? `The confirmation was cancelled, perhaps by tapping a different number in the message in ${app.display_name}. The link to ${handle} still works. Send again to confirm it.`
+    ? `The confirmation was cancelled, perhaps by tapping a different number in the direct message on ${platform}. The link to ${handle} still works. Send again to confirm it.`
     : `The confirmation was cancelled. The link to ${handle} still works. Get a new code to confirm it.`;
   const appGoneText = `${app.display_name} is no longer connected to this workspace, so this link can't be finished.`;
   const announcement = confirmed
@@ -314,7 +318,7 @@ export default function LinkConfirmation({
             : expired
               ? "This code has expired."
               : promptSent
-                ? `We sent ${handle} a message in ${app.display_name}. Tap ${prompt.number} there.`
+                ? `We sent ${handle} a direct message on ${platform}. Tap ${prompt.number} there.`
                 : `${unsentReason === null ? "" : `${unsentReason} `}Waiting for the code to be posted from ${handle}.`;
   useEffect(() => {
     onAnnounce(announcement);
@@ -377,6 +381,7 @@ export default function LinkConfirmation({
   const busy = issuing || cancelling;
   const goal = target.kind === "pending" ? "finish linking" : "confirm the link";
   const openUrl = prompt?.link ?? app.home_url;
+  const openLinks = openUrl ? webPageChannelLinks(openUrl) : null;
   const resend = promptSent ? "Send again" : "Get a new code";
 
   if (confirmationDropped) {
@@ -451,20 +456,30 @@ export default function LinkConfirmation({
     </Typography>
   );
 
-  // Once the message has expired its buttons no longer work, so opening it
-  // steps back for the resend.
-  const openButton = (emphasis: "contained" | "outlined") =>
-    openUrl && (
-      <Button
-        variant={expired ? "outlined" : emphasis}
-        startIcon={<ExternalLink size={18} />}
-        href={openUrl}
-        target="_blank"
-        rel="noreferrer noopener"
-        sx={{ alignSelf: "flex-start" }}
-      >
-        Open in {app.display_name}
-      </Button>
+  const openInApp = () => {
+    if (!openUrl) return;
+    try {
+      openChannelLink(openUrl);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  // In the platform's desktop app, with the web one click away, as a web page
+  // cannot tell whether the app is installed. Once the message has expired its
+  // buttons no longer work, so opening it steps back for the resend.
+  const openButton = (emphasis: "contained" | "outlined", label: string) =>
+    openLinks && (
+      <Stack direction="row" spacing={1.5} alignItems="center">
+        <Button variant={expired ? "outlined" : emphasis} startIcon={<ExternalLink size={18} />} onClick={openInApp}>
+          {label}
+        </Button>
+        {openLinks.browser && (
+          <Link href={openLinks.browser} target="_blank" rel="noopener noreferrer" variant="body2" color="text.secondary">
+            or open in browser
+          </Link>
+        )}
+      </Stack>
     );
 
   return (
@@ -473,8 +488,8 @@ export default function LinkConfirmation({
         <>
           <Typography ref={lead} tabIndex={-1} variant="body2" sx={LEAD_SX}>
             {target.kind === "pending"
-              ? `We sent ${handle} a message in ${app.display_name}. Tap ${prompt.number} there to finish linking.`
-              : `We sent ${handle} a message in ${app.display_name}. Tap ${prompt.number} there to confirm the link. The link keeps working meanwhile.`}
+              ? `We sent ${handle} a direct message on ${platform}. Tap ${prompt.number} there to finish linking.`
+              : `We sent ${handle} a direct message on ${platform}. Tap ${prompt.number} there to confirm the link. The link keeps working meanwhile.`}
           </Typography>
           <Box
             sx={{
@@ -498,14 +513,29 @@ export default function LinkConfirmation({
               {prompt.number}
             </Typography>
           </Box>
-          {openButton("contained")}
-          <Stack spacing={1}>
-            <Typography variant="body2" color="text.secondary">
-              Didn&apos;t get it? Post this code from that account instead:
-            </Typography>
-            {codeBox}
-            {instructions}
-          </Stack>
+          {openButton("contained", `Open ${platform}`)}
+          <Box>
+            <Button
+              variant="text"
+              size="small"
+              color="inherit"
+              startIcon={codeFallbackOpen ? <ChevronDown size={18} /> : <ChevronRight size={18} />}
+              aria-expanded={codeFallbackOpen}
+              aria-controls={codeFallbackOpen ? codeFallbackId : undefined}
+              onClick={() => setCodeFallbackOpen((was) => !was)}
+            >
+              Didn&apos;t get the message? Use a code instead
+            </Button>
+            <Collapse in={codeFallbackOpen} unmountOnExit>
+              <Stack id={codeFallbackId} spacing={1} sx={{ pt: 1 }}>
+                <Typography variant="body2" color="text.secondary">
+                  Post this code from that account instead:
+                </Typography>
+                {codeBox}
+                {instructions}
+              </Stack>
+            </Collapse>
+          </Box>
         </>
       ) : (
         <>
@@ -544,7 +574,7 @@ export default function LinkConfirmation({
         <Button variant={expired ? "contained" : "outlined"} disabled={busy} loading={issuing} onClick={() => void issue()}>
           {resend}
         </Button>
-        {!promptSent && openButton("outlined")}
+        {!promptSent && openButton("outlined", `Open in ${app.display_name}`)}
         <Button color="inherit" disabled={busy} loading={cancelling} onClick={() => void cancel()}>
           {target.kind === "pending" ? "Cancel link" : "Cancel confirmation"}
         </Button>

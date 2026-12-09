@@ -303,21 +303,20 @@ class _Registered(PropertyType):
         if not isinstance(value, str):
             return f"expected a registered slug, got {type(value).__name__}"
         if value not in self.values:
-            return f"expected a registered slug or one of {sorted(self.extra)}, got {value!r}"
+            return _outside(self.values)
         return None
 
 
-# Every official template, by its slug; `saved` for a template a person or
-# agent saved; `custom` for a document run without being saved; `none` for no
-# template at all. A saved template's name is free text, and never goes on
-# the wire.
+# Every official template, by its slug, and `switch-expert`, which the server
+# no longer serves but Switch Console still runs against an older server;
+# `saved` for a template a person or agent saved; `custom` for a document run
+# without being saved; `none` for no template at all. A saved template's name
+# is free text, and never goes on the wire.
 TEMPLATE = _Registered(
     registered=frozenset(
-        template.id.removeprefix("official:")
-        for switch_buddy in (True, False)
-        for template in official_templates(switch_buddy)
+        template.id.removeprefix("official:") for template in official_templates()
     ),
-    extra=frozenset({"saved", "custom", "none"}),
+    extra=frozenset({"switch-expert", "saved", "custom", "none"}),
 )
 
 # A service connection (`connections/catalog`), by its slug: code, not text.
@@ -670,8 +669,12 @@ CATALOGUE: Mapping[str, Mapping[str, PropertyType]] = {
     # A person's starts and stops apart from Switch's own, so the two can be
     # told apart by name: Switch waking a machine it put to sleep because its
     # agent was addressed or placed, and putting it to sleep when idle, are
-    # not anyone using it.
-    "cloud_machine_woken": {"trigger": one_of("message", "agent_placed")},
+    # not anyone using it. `returned` is Switch waking it because its owner
+    # came back to an app, `provider_setup` because they signed a provider in
+    # or checked one.
+    "cloud_machine_woken": {
+        "trigger": one_of("message", "agent_placed", "returned", "provider_setup")
+    },
     "cloud_machine_idle_stopped": {},
     "cloud_machine_started": {"stopped_by": one_of("idle", "owner", "unknown")},
     "cloud_machine_stopped": {},
@@ -1110,13 +1113,6 @@ CATALOGUE: Mapping[str, Mapping[str, PropertyType]] = {
         "auth": one_of("ok", "missing", "expired", "unknown"),
         "placement": PLACEMENT,
     },
-    # Adding people to a room refused because no messaging app carries it: a
-    # room with no app can never gain a person, which looks like nobody
-    # choosing to invite unless it is counted.
-    "room_users_add_refused": {
-        "reason": one_of("not_bridged"),
-        "via": one_of("person", "agent"),
-    },
     # A reaction added to or taken off a message on a messaging app. The
     # reaction by its name in `telemetry/reactions.py` (`custom` for a
     # workspace's own emoji, `other` for one not listed), what it usually
@@ -1322,11 +1318,17 @@ CATALOGUE: Mapping[str, Mapping[str, PropertyType]] = {
     # One run falling due. `posted` went to the room; `paused` stopped the
     # schedule instead (its author lost the room, the agent that set it left,
     # or none of its agents are left); `skipped` held a run for a room that
-    # takes no posts. `late` is a run sent after it was due, once.
+    # takes no posts, or whose allowance for scheduled posts was spent. `late`
+    # is a run sent after it was due, once.
     "room_schedule_fired": {
         "outcome": one_of("posted", "paused", "skipped"),
         "reason": one_of(
-            "none", "author_lost_room", "setter_left", "no_agents", "room_read_only"
+            "none",
+            "author_lost_room",
+            "setter_left",
+            "no_agents",
+            "room_read_only",
+            "room_allowance",
         ),
         "schedule_kind": SCHEDULE_KIND,
         "by_buddy": BOOLEAN,

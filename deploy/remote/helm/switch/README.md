@@ -307,25 +307,22 @@ icon an owner set on any other host is unaffected.
 
 ## Follow the conversation
 
-Off by default. With the `follow_the_conversation` feature flag on, a person's
-message that names nobody can still reach an agent: a reply in a thread the
-agent owns, their next channel message in an exchange with the agent that
-nobody else interrupted, or any message in a room whose assigned agent it is.
+A person's message that names nobody can still reach an agent: a reply in a
+thread the agent owns, their next channel message in an exchange with the agent
+that nobody else interrupted, or any message in a room whose assigned agent it
+is.
 People turn the follow-ups off per room with `!follow-ups off`.
 
 ```yaml
 switchCore:
-  featureFlags:
-    enabled: ["follow_the_conversation"]
   followTheConversation:
     windowSeconds: 300
 ```
 
 The chart sets `FOLLOW_THE_CONVERSATION_WINDOW_SECONDS` from `windowSeconds`
-only while the flag is on (1 to 3600 seconds). A channel exchange counts only
-while every gap in it, from a person's request to the agent's answer and from
-that answer to their next message, is within the window; after a break, people
-mention the agent again.
+(1 to 3600 seconds). A channel exchange counts only while every gap in it, from
+a person's request to the agent's answer and from that answer to their next
+message, is within the window; after a break, people mention the agent again.
 
 ## Service connections
 
@@ -366,16 +363,16 @@ switchCore:
   allowNonExpiringKeys: true
 ```
 
-- `serviceSignInRedirect`: for a connector that can come back either way
-  (Atlassian, Datadog, Linear). Unset, it comes back the first way the
-  service's entry lists: `loopback` for Atlassian and Datadog, `core` for
+- `serviceSignInRedirect`: where sign-ins from Switch Console come back, for
+  a connector that can come back either way. Unset, it comes back the first
+  way the service's entry lists: `loopback` for Atlassian, Datadog, Notion,
+  Sentry and the other connectors Console signed in alone before, `core` for
   Linear where `GATEWAY_PUBLIC_URL` is set. `loopback` is Switch Console on
   the person's computer. `core` is
   `<GATEWAY_PUBLIC_URL>/gateway/service-connections/<service>/flows/callback`,
-  which an Atlassian or Datadog admin must allow-list first. If you change it, Switch
-  registers a new client at the vendor, and everyone reconnects that service
-  once. A service or way the catalog does not list stops switch-core at
-  startup.
+  which an Atlassian, Pendo or Datadog admin must allow first. Sign-ins
+  started in the dashboard always come back to `core`. A service or way the
+  catalog does not list stops switch-core at startup.
 - Restart all replicas together to change `serviceSignInRedirect`. With more
   than one replica, a chart upgrade is a rolling update. Upgrade with
   `switchCore.replicaCount: 0`, then upgrade again with your count. Otherwise
@@ -393,7 +390,9 @@ place of the dashboard's Connectors page:
 switchCore:
   airtableClientSecret: switch-airtable-client         # AIRTABLE_CLIENT_CONFIG_PATH
   gitlabClientSecret: switch-gitlab-client             # GITLAB_CLIENT_CONFIG_PATH
+  asanaClientSecret: switch-asana-client               # ASANA_CLIENT_CONFIG_PATH
   googleWorkspaceClientSecret: switch-google-client    # GOOGLE_WORKSPACE_CLIENT_CONFIG_PATH
+  salesforceClientSecret: switch-salesforce-client     # SALESFORCE_CLIENT_CONFIG_PATH
 ```
 
 A value set here wins over an app saved in the dashboard. A Secret that is
@@ -401,15 +400,10 @@ named but missing stops switch-core from starting.
 
 ## Auto-route and the decision service
 
-Off by default. With the `decision_routing` feature flag on (it needs
-`follow_the_conversation` too), a room with auto-route on asks a decision
-service who should answer a message that names nobody and that no follow-up
-rule delivered. The chart can run that service itself:
+A room with auto-route on asks a decision service who should answer a message
+that names nobody and that no follow-up rule delivered. The chart can run that service itself:
 
 ```yaml
-switchCore:
-  featureFlags:
-    enabled: ["follow_the_conversation", "decision_routing"]
 decision:
   enabled: true
   nodeSelector:

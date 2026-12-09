@@ -121,6 +121,11 @@ export class ChatsClient {
     kind?: 'group';
     /** Only finish the create already made under `requestId`; none is a `NO_SUCH_OPERATION` 404. */
     resumeOnly?: boolean;
+    /**
+     * With `bridgeId`: the person's direct chat with the agent here, where the
+     * agent posts a link to the channel once it is made.
+     */
+    announceRoomId?: string;
     /** The room's own settings, each sent only when set; a server before them ignores them. */
     description?: string;
     instructions?: string;
@@ -140,6 +145,7 @@ export class ChatsClient {
     if (input.bridgeId) body.bridgeId = input.bridgeId;
     if (input.kind) body.kind = input.kind;
     if (input.resumeOnly) body.resumeOnly = true;
+    if (input.announceRoomId) body.announceRoomId = input.announceRoomId;
     if (input.description) body.description = input.description;
     if (input.instructions) body.instructions = input.instructions;
     if (input.groupId) body.groupId = input.groupId;
@@ -256,6 +262,24 @@ export class ChatsClient {
           ...(input.mentionSpans?.length && { mentionSpans: input.mentionSpans }),
         },
       })
+    ).messages;
+  }
+
+  /**
+   * Press a Button on an agent's card as the signed-in person: posted as their
+   * message to the agent in the card's thread, which the answer is. A card
+   * takes one press; a press on one already answered is refused.
+   */
+  async pressChatCard(
+    roomId: string,
+    input: { requestId: string; cardId: string; buttonId: string }
+  ): Promise<ChatMessage[]> {
+    return (
+      await this.json(
+        `${room(roomId)}/cards/${encodeURIComponent(input.cardId)}/press`,
+        chatSentSchema,
+        { method: 'POST', body: { requestId: input.requestId, buttonId: input.buttonId } }
+      )
     ).messages;
   }
 

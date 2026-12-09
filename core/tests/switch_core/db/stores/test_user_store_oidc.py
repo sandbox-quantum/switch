@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+from datetime import UTC, datetime
 
 import pytest
 from sqlalchemy import select
@@ -18,6 +19,7 @@ from switch_core.db.stores.user_store import (
     OidcIdentityConflictError,
     OidcIdentityRaceError,
     SignupRefusedError,
+    UnconfirmedAccountLinkError,
     UserStore,
 )
 from switch_core.tenant_context import tenant_scope
@@ -185,6 +187,7 @@ class TestGetOrCreateOidcUser:
                 email="pat.linked@example.com",
                 role="user",
                 password_hash="h",
+                email_verified_at=datetime.now(UTC),
             )
             await store.create(session, existing)
             await session.commit()
@@ -274,6 +277,7 @@ class TestGetOrCreateOidcUser:
                 email="pat@example.com",
                 role="user",
                 password_hash="bcrypt-hash",
+                email_verified_at=datetime.now(UTC),
             )
             await store.create(session, existing)
             await session.commit()
@@ -361,6 +365,7 @@ class TestGetOrCreateOidcUser:
                 email="pat@example.com",
                 role="user",
                 password_hash="bcrypt-hash",
+                email_verified_at=datetime.now(UTC),
             )
             await store.create(session, existing)
             await session.commit()
@@ -480,6 +485,7 @@ class TestGetOrCreateOidcUser:
                 email="admin@example.com",
                 role="admin",
                 password_hash="bcrypt-hash",
+                email_verified_at=datetime.now(UTC),
             )
             await store.create(session, admin)
             await session.commit()
@@ -497,6 +503,47 @@ class TestGetOrCreateOidcUser:
                     create_allowed=True,
                     match_legacy=True,
                 )
+
+    async def test_verified_email_does_not_link_to_unconfirmed_oidc_account(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        store = UserStore()
+        async with session_factory() as session:
+            squatter, _ = await store.get_or_create_oidc_user(
+                session,
+                iss="https://attacker-idp.example.com",
+                email="victim@example.com",
+                name="Squatter",
+                sub="attacker_1337",
+                email_verified=False,
+                join_tenant=True,
+                link_by_email=True,
+                create_allowed=True,
+                match_legacy=True,
+            )
+            await session.commit()
+
+            with pytest.raises(UnconfirmedAccountLinkError, match="never confirmed"):
+                await store.get_or_create_oidc_user(
+                    session,
+                    iss=_ISS,
+                    email="victim@example.com",
+                    name="Victim",
+                    sub="okta|victim",
+                    email_verified=True,
+                    join_tenant=True,
+                    link_by_email=True,
+                    create_allowed=True,
+                    match_legacy=True,
+                )
+
+            assert (
+                await store.get_by_oidc_identity(
+                    session, iss=_ISS, sub="okta|victim", match_legacy=True
+                )
+                is None
+            )
+            assert squatter.email_verified_at is None
 
     async def test_identity_already_bound_elsewhere_is_never_relinked(
         self, session_factory: async_sessionmaker[AsyncSession]
@@ -525,6 +572,7 @@ class TestGetOrCreateOidcUser:
                 email="other@example.com",
                 role="user",
                 password_hash="bcrypt-hash",
+                email_verified_at=datetime.now(UTC),
             )
             await store.create(session, other)
             await session.commit()

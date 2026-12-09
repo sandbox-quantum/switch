@@ -38,9 +38,14 @@ from switch_core.gateway.identity_sessions import (
     IdentitySessions,
     identity_sessions_of,
 )
-from switch_core.gateway.invite_mail import InviteMailer
+from switch_core.gateway.invite_mail import (
+    EmailConfirmationMailer,
+    InviteMailer,
+    SupportMailer,
+)
 from switch_core.organization_admin_notices import OrganizationAdminNotices
 from switch_core.organization_directory import OrganizationDirectory
+from switch_core.organization_invite_link_notices import InviteLinkJoinNotices
 from switch_core.room_service import RoomService
 from switch_core.rooms_yaml import RoomYamlService
 from switch_core.telemetry import TelemetryService
@@ -340,6 +345,25 @@ def get_invite_mailer() -> InviteMailer | None:
     return _state["invite_mailer"]  # type: ignore[no-any-return]
 
 
+def get_support_mailer() -> SupportMailer | None:
+    """The relay invitations go through, for the Contact support dialog
+    (`gateway/support.py`); None when there is none."""
+    mailer = _state["invite_mailer"]
+    if mailer is None or not hasattr(mailer, "send_support_request"):
+        return None
+    return mailer  # type: ignore[no-any-return]
+
+
+def get_email_confirmation_mailer() -> EmailConfirmationMailer | None:
+    """The relay invitations go through, for the link that confirms an
+    account's address (`gateway/email_verification.py`); None when there is
+    none."""
+    mailer = _state["invite_mailer"]
+    if mailer is None or not hasattr(mailer, "send_email_confirmation"):
+        return None
+    return mailer  # type: ignore[no-any-return]
+
+
 def get_organization_admin_notices(
     session_factory: Annotated[Any, Depends(get_session_factory)],
     mailer: Annotated[InviteMailer | None, Depends(get_invite_mailer)],
@@ -351,6 +375,23 @@ def get_organization_admin_notices(
         session_factory=session_factory,
         mailer=mailer,
         dashboard_base_url=config.dashboard_base_url,
+    )
+
+
+def get_invite_link_join_notices(
+    session_factory: Annotated[Any, Depends(get_session_factory)],
+    config: Annotated[SwitchConfig, Depends(get_config)],
+) -> InviteLinkJoinNotices:
+    """E-mails to an organization's admins when someone joins it with one of
+    its invite links, through the relay invitations go through; none where
+    there is none."""
+    mailer = _state.get("invite_mailer")
+    return InviteLinkJoinNotices(
+        session_factory=session_factory,
+        mailer=mailer if hasattr(mailer, "send_link_join") else None,
+        # Read loosely: accepting any invitation asks for this, and a join
+        # that can't be e-mailed is logged, never refused.
+        dashboard_base_url=getattr(config, "dashboard_base_url", None),
     )
 
 

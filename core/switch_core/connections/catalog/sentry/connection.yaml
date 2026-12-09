@@ -20,9 +20,12 @@ auth:
     # revocation, so Core registers its client and nothing is set up on the
     # server. Sentry.io only: a self-hosted Sentry needs the local MCP server.
     registration: dynamic
-    # Sign-ins come back to Switch Console, so a server without a public
-    # address can connect Sentry too. The ports are Atlassian's.
-    redirect: [loopback]
+    # Console's sign-ins come back to its listener, so a server without a
+    # public address can connect Sentry too. The ports are Atlassian's.
+    # Sign-ins started on the web come back to Core's callback, which Sentry
+    # takes from any client registered with it, with no admin step (measured
+    # 2026-12-07: its consent page names the callback as the destination).
+    redirect: [loopback, core]
     loopback_ports: [39231, 39232, 39233, 39234, 39235]
     revocation_discovered: true
   # An MCP token works only with Sentry's MCP server: sentry.io/api/0/
@@ -67,12 +70,8 @@ access:
   # src/sentry/api/bases/project.py). Without an admin scope, Sentry refuses
   # to delete projects and teams.
   #
-  # `read` and `write` are the same on purpose. Every entry must have a read
-  # level (the loader requires it, for connectors whose scopes can be
-  # read-only). Sentry has no read-only scopes, so `read` repeats the write
-  # scopes and is never used: a Sentry connection is always "Read and write".
-  read:
-    scopes: [org:read, project:write, team:write, event:write]
+  # No read level: Sentry has no read-only scopes, so a Sentry connection is
+  # always "Read and write", and a sign-in that grants less is refused.
   write:
     scopes: [org:read, project:write, team:write, event:write]
 tools: { mode: pass_through }

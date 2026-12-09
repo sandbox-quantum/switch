@@ -74,6 +74,14 @@ class OidcIdentityConflictError(Exception):
     """
 
 
+class UnconfirmedAccountLinkError(OidcIdentityConflictError):
+    """A verified sign-in's address belongs to an account that already has a
+    sign-in credential (a password or linked identity) and has never confirmed
+    that address, so the sign-in is not linked to it: whoever made that account
+    need not own the address. The person confirms it by signing in to that
+    account, or an operator does (`switch-accounts verify-email`)."""
+
+
 class OidcIdentityRaceError(Exception):
     """Two logins raced to provision or link the same identity or email twice
     in a row.
@@ -332,6 +340,12 @@ class UserStore:
         )
         return subject
 
+    async def _has_oidc_identity(self, session: AsyncSession, user_id: str) -> bool:
+        result = await session.execute(
+            select(OidcIdentity.id).where(OidcIdentity.user_id == user_id).limit(1)
+        )
+        return result.first() is not None
+
     async def get_or_create_oidc_user(
         self,
         session: AsyncSession,
@@ -383,6 +397,16 @@ class UserStore:
         incoming claim — exactly as it did before this identity had its own
         table.
 
+        Nor may a verified email link into an existing account that already has
+        a password or linked identity and whose own address was never confirmed
+        (`users.email_verified_at`): whoever made that account may not own
+        the address, and linking would let them into the account its owner
+        then signs in to. The account confirms its address first.
+
+        An identity whose email is verified, and is the account's own
+        address, confirms the account's address
+        (``record_email_verified``).
+
         ``match_legacy`` is ``get_by_oidc_identity``'s.
 
         ``create_allowed`` false refuses to provision a new account, with
@@ -400,6 +424,8 @@ class UserStore:
                 session, iss=iss, sub=sub, match_legacy=match_legacy
             )
             if user is not None:
+                if email_verified:
+                    await self.record_email_verified(session, user, email)
                 return OidcUser(user, created=False)
 
             existing = await self.get_by_email(session, email)
@@ -415,6 +441,17 @@ class UserStore:
                         f"An account with email {email!r} already exists and "
                         "this identity's email is not verified."
                     )
+                if existing.email_verified_at is None and (
+                    existing.password_hash is not None
+                    or await self._has_oidc_identity(session, existing.id)
+                ):
+                    raise UnconfirmedAccountLinkError(
+                        f"An account with email {email!r} already exists, has a "
+                        "password or linked identity, and has never confirmed "
+                        "that address, so this sign-in is not linked to it. "
+                        "Sign in as that account and confirm the address first, "
+                        "or ask your administrator."
+                    )
                 try:
                     async with session.begin_nested():
                         await self._link_identity(
@@ -427,13 +464,20 @@ class UserStore:
                 except IntegrityError:
                     self._raise_if_exhausted(attempt)
                     continue
+                await self.record_email_verified(session, existing, email)
                 return OidcUser(existing, created=False)
 
             if not create_allowed:
                 raise SignupRefusedError(
                     "A new account may not be created for this sign-in"
                 )
-            user = User(name=name, email=email.lower(), role="user", password_hash=None)
+            user = User(
+                name=name,
+                email=email.lower(),
+                role="user",
+                password_hash=None,
+                email_verified_at=datetime.now(UTC) if email_verified else None,
+            )
             try:
                 async with session.begin_nested():
                     if join_tenant:
@@ -454,6 +498,25 @@ class UserStore:
             return OidcUser(user, created=True)
 
         raise AssertionError("unreachable: the loop above always returns or raises")
+
+    async def record_email_verified(
+        self, session: AsyncSession, user: User, proven: str
+    ) -> None:
+        """Record that `user` proved they receive mail at `proven`, if that
+        is the account's own address (in any case); an address that is not
+        the account's proves nothing about it, and changes nothing. Ends any
+        confirmation link still out. Lands when the caller commits."""
+        if proven.lower() != user.email.lower():
+            return
+        if (
+            user.email_verified_at is not None
+            and user.email_confirmation_sent_at is None
+        ):
+            return
+        user.email_verified_at = user.email_verified_at or datetime.now(UTC)
+        user.email_confirmation_sent_at = None
+        await session.flush()
+        logger.info("Email address of user %s is confirmed", user.id)
 
     def _raise_if_exhausted(self, attempt: int) -> None:
         # The savepoint above already rolled back just the failed write, not
@@ -591,6 +654,15 @@ class UserStore:
         user.license_accepted_version = version
         user.license_accepted_at = datetime.now(UTC)
         await session.flush()
+
+    async def record_free_beta_seen(self, session: AsyncSession, user: User) -> None:
+        """Record that `user` has seen the Free Beta dialog, now, unless they
+        had before: the first time is kept, however often it is asked."""
+        await session.execute(
+            update(User)
+            .where(User.id == user.id, User.free_beta_seen_at.is_(None))
+            .values(free_beta_seen_at=func.now())
+        )
 
     async def lock_operators(self, session: AsyncSession) -> set[str]:
         """The platform operators' ids, with each of their `users` rows locked
@@ -808,6 +880,45 @@ class UserStore:
             )
         )
         return [(row[0], row[1]) for row in result.all()]
+
+    async def on_roster(
+        self, session: AsyncSession, tenant_id: str, user_ids: Collection[str]
+    ) -> set[str]:
+        """Of `user_ids`, those `tenant_id`'s roster still lists, as
+        `count_people` counts it: its members, and the `org_admin`s of its
+        organization. Someone not among them has left the workspace, so
+        whatever they still own there is theirs no longer to change.
+
+        For the pages that name an owner: one read for every owner on them,
+        and a second only for owners who are not members."""
+        if not user_ids:
+            return set()
+        members = set(
+            (
+                await session.scalars(
+                    select(TenantMember.user_id).where(
+                        TenantMember.tenant_id == tenant_id,
+                        TenantMember.user_id.in_(user_ids),
+                    )
+                )
+            ).all()
+        )
+        others = set(user_ids) - members
+        if not others:
+            return members
+        tenant = await session.get(Tenant, tenant_id)
+        if tenant is None or tenant.organization_id is None:
+            return members
+        org_admins = (
+            await session.scalars(
+                select(OrganizationMember.user_id).where(
+                    OrganizationMember.organization_id == tenant.organization_id,
+                    OrganizationMember.role == ORGANIZATION_ADMIN_ROLE,
+                    OrganizationMember.user_id.in_(others),
+                )
+            )
+        ).all()
+        return members | set(org_admins)
 
     async def count_people(self, session: AsyncSession, tenant: Tenant) -> int:
         """How many people `tenant`'s roster lists: its members, and the

@@ -49,9 +49,12 @@ implicitly. Local and SSH execution follow the same contract.
 A room with no bridge is a Console chat and is drawn in Switch Console. A bridged room —
 Slack, Mattermost, Discord, Teams or Telegram — is not shown inside the app:
 `src/shared/core/switch-rooms/room-embed.ts` resolves the link out to its platform, and
-`room-embed-layer.tsx` offers it. `open-channel.ts` turns a `slack://` or `mattermost://`
-deeplink into the web address for the same channel first (`channel-links.ts`), so the link
-works without the platform's desktop app.
+`room-embed-layer.tsx` offers it. `open-channel.ts` opens it in the platform's desktop app
+when the system names an app for that app's scheme, and otherwise at the web address for
+the same channel, so the link works without the app. Both forms come from
+`packages/chat-ui/src/model/channel-links.ts`, which the web dashboard shares: a web page
+cannot see which apps are installed, so it opens the app's link and offers the web address
+beside it.
 
 Switch Console no longer runs a Mattermost of its own or embeds one. A native server that
 an earlier Console ran Mattermost beside has its containers removed once at the next start

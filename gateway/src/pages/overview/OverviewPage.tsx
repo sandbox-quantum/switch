@@ -13,12 +13,13 @@ import { Link as RouterLink } from "react-router";
 import PageHeader from "../../components/PageHeader";
 import { useAuth } from "../../data/AuthContext";
 import { fetchMembers, loadAgents, loadRooms } from "../../data/api";
-import { AGENT_MANAGEMENT, GATEWAY_ONBOARDING } from "../../data/featureFlags";
+import { buddySetupOffered } from "../../data/capabilities";
+import { AGENT_MANAGEMENT } from "../../data/featureFlags";
 import { type ListScope, agentsInScope, listScopeOf, roomsInScope } from "../../data/listScope";
 import { GET_STARTED } from "../get-started/paths";
 import { EM_DASH } from "../../theme/format";
 import { useWebChats } from "../chats/WebChatHost";
-import { useRoomsListPath } from "../rooms/roomsListPath";
+import { ROOMS_LIST_PATH } from "../rooms/roomsListPath";
 import { useLoad } from "../workspace/useLoad";
 import { BuddyHome } from "./BuddyHome";
 import { report } from "../../telemetry/report";
@@ -110,7 +111,6 @@ function Counts({
   const loadMembers = useCallback(() => fetchMembers(tenantId), [tenantId]);
   const members = useLoad(loadMembers);
   const caption = scope === "yours" ? "Yours" : null;
-  const roomsList = useRoomsListPath();
   // Get started ends with the person's first agent, as a first visit decides.
   const settingUp =
     setupOffered && agents.data !== null && !agents.data.some((agent) => agent.owner_id === userId);
@@ -150,7 +150,7 @@ function Counts({
         />
         <CountCard
           label="Rooms"
-          to={roomsList}
+          to={ROOMS_LIST_PATH}
           caption={caption}
           count={countOf(rooms, (data) => roomsInScope(data, scope).length)}
         />
@@ -168,7 +168,7 @@ export default function OverviewPage() {
   const tenant = session?.tenant;
   if (!session || !tenant) return <CircularProgress />;
   const managementOffered = capabilities.features[AGENT_MANAGEMENT] === true;
-  const setupOffered = capabilities.features[GATEWAY_ONBOARDING] === true && managementOffered;
+  const setupOffered = buddySetupOffered(capabilities);
   if (web) return <BuddyHome web={web} managementOffered={managementOffered} setupOffered={setupOffered} />;
   // A role can change while the page is open (the session is read again when
   // the tab comes back), and the server lists an admin rooms it hides from a

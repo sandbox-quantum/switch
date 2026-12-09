@@ -2442,6 +2442,7 @@ class MatrixAdapter(PlatformAdapter):
             responder=responder,
             unavailable_reason=content.unavailable_reason,
             control_label_limit=None,
+            tick_menu=False,
         )
         if not drawn.answerable:
             controls, hint = [], ""

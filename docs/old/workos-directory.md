@@ -133,6 +133,13 @@ with `stage` `daily_check`, and the next check tries again.
 A person left in no workspace sees "Switch Rooms couldn't connect your
 organization" with "Sign in again", which runs all of this again.
 
+Last, while Switch has no record of an organization the person created
+(`users.created_directory_organization_id`), sign-in reads the `created_by`
+metadata of each WorkOS organization they are `org_admin` of, and records
+the first that names them. The account menu then stops offering to create one.
+If an organization cannot be read, Switch logs a `warning` and goes on to
+the next. The next sign-in reads again.
+
 ## Unlink and merge
 
 Switch has no command to unlink an organization. Ask engineering to fix a
@@ -192,8 +199,9 @@ The platform operator is refused too. An archived workspace can be restored
 only while the organization has no open workspace.
 
 An Org Admin administers the workspace without an admin membership. They may
-erase people, set when messages are deleted, and delete it. Other members do
-not stop a deletion while another workspace is open, because they are in that
+erase people, set when messages are deleted, and delete it. The Organization
+page does not report that the workspace has no admin. Other members do not
+stop a deletion while another workspace is open, because they are in that
 one too. The last open workspace cannot be deleted. An organization linked
 with several workspaces is brought down to one by deleting the others.
 Nothing deletes a workspace automatically.
@@ -361,24 +369,53 @@ Accepting signs the person in. Switch brings in their membership at sign-in,
 as for anyone the organization has in WorkOS, and they join each of its open
 workspaces as every member does.
 
-Invitations to one of a workspace's own links, which Switch sends itself,
-still can't add someone new to a linked organization: accepting one is
-refused with "Accept the email invitation to this organization first."
+A workspace's own invitations and links, which Switch makes itself, still
+can't add someone new to a linked organization: accepting one is refused,
+including a link made before the organization was linked.
+
+### Invite links
+
+An Org Admin can also make an **organization invite link**: one link, good
+for several people, that adds whoever opens it to the organization as a
+Member. `POST /organizations/current/invitation-links` with
+`expires_in_hours` (at most 30 days), `uses_remaining` (at most 50) and,
+optionally, `allowed_domains`, the email domains it is good for (never a
+public provider's) answers with its token, once. `GET` lists them and
+`DELETE …/{id}` revokes one. Before making one, Switch asks WorkOS, with
+its API key, whether the maker is still the organization's `org_admin`.
+
+The link is an invitation of the organization's one workspace, redeemed
+like any other at `/invite`. Redeeming it needs a confirmed email address,
+in one of the link's domains when it names any. Before the join commits,
+Switch reads with its API key whether the maker is still `org_admin` in
+WorkOS and which memberships of the organization the person holds, in any
+state, then creates a `viewer` membership for them with the API key. It
+refuses someone with an inactive membership, whom the organization removed,
+because WorkOS's create would quietly reactivate it. It refuses someone with
+a pending one, who has an invitation to accept instead. Refused, or with
+WorkOS out of reach, nothing is joined and no use is spent. Every
+`org_admin` of the organization is e-mailed about each join, and the
+organization's audit log records the link being made, revoked and used
+(`organization.invite_link_created`, `…_revoked`,
+`organization.member_joined_by_link`). A link is revoked with everything
+else its maker made when they stop administering the workspace.
 
 In the dashboard, Organization settings › Users invites through the
 organization's account settings wherever they take changes: Invite users
 opens the same email dialog as a workspace's, asking for one or more email
 addresses and a role (Viewer or Org Admin; Org Admin warns that the person
-also becomes Org Admin in Switch Trust, with billing permissions), with no
-shareable link, as an invitation there is for one address. The invitations
+also becomes Org Admin in Switch Trust, with billing permissions). The invitations
 are listed below the users, pending ones and those that expired in the last
 30 days (the rest under "Show ended"): a pending one can be resent or
 revoked, and an expired one is resent as a new invitation to the same
 address and role. What the service refuses is shown in its words. An admin
 whose sign-in to the organization has to be done again is sent to do it,
 and the invitations still to send, the resend or the revoke are made on
-coming back, as a member change is. An organization whose members are
-Switch's own keeps its workspace invite links.
+coming back, as a member change is. The dialog's "Get a shareable link"
+makes an organization invite link (above) for Members, and the links are
+listed under the invitations, with how many uses each has left and a
+Revoke action. An organization whose members are Switch's own keeps its
+workspace invite links.
 
 ## Creating an organization
 
@@ -388,16 +425,20 @@ service first, with the creator's own token renewed from their sign-in as
 above, on no organization yet: `POST /v1/auth/tenants` with `{"name": ...}`
 creates the customer's account, a WorkOS organization with the creator its
 `org_admin`, and answers its id. The service limits only what each person
-created: it answers someone who created one with that one, but makes anyone
-else a new one even if they're already in another. So before asking it,
-Switch reads the person's WorkOS memberships and refuses with 409 if they're
-in an organization and created none of them. Who created one is the
-service's own record, the organization's `created_by` metadata, or the one
-the service answered them with before (`users.created_directory_organization_id`).
-Someone who created their organization in Trust gets it linked at their
-next sign-in, if it can be linked (see "At sign-in"). `GET /auth/session`
-runs the same check for someone in no workspace, so creating is offered only
-when it would be allowed, and never to the operator.
+created. It answers someone who created one with that one. A member of
+other organizations can still create their own. Switch's own limits refuse
+before the service is asked. These limits are the workspace allowance and,
+where it is set, the cap of one organization for each person. Switch knows
+the creator from the organization's `created_by` metadata, which the
+service writes, or from the organization the service answered them with
+before (`users.created_directory_organization_id`).
+Someone who created their organization in Switch Trust gets it linked, and is
+recorded as its creator, at their next sign-in (see "At sign-in").
+`GET /auth/session` does not offer creating one to the operator or to a
+recorded creator who is in a workspace. A recorded creator in no workspace
+is offered it, because creating connects their organization. It is also not
+offered to someone in no workspace who is in a WorkOS organization that they
+didn't create and that did not link, or whose memberships can't be read.
 
 Switch reads the organization back with its API key and links it at once:
 the customer id from its `tenant_id` metadata and the WorkOS organization's
@@ -425,14 +466,21 @@ An organization linked earlier with several workspaces keeps them.
 The dashboard's onboarding follows suit (`organizations_in_directory` in
 `GET /auth/session`). Someone signed in and in no organization yet who may
 create one is asked what Switch Trust asks, "What's your organization
-called?", held to the same rules (64 characters at most, no `"` or `\`).
+called?", held to the same rules (64 characters at most, no `"`, `\`,
+line breaks or invisible characters, and at least one letter, number or
+symbol). The form trims the name and puts it in NFC before it checks and
+sends it. Someone in a workspace who may create one finds
+"Create organization" in the account menu.
 The license comes first: nothing is created in the shared account until the
 person has accepted the current one (`users.license_accepted_version`), and
 `POST /organizations` is refused with 409 until then, from Switch Console
 too, with a message saying to accept it in the dashboard. Where
 organizations are kept in Switch, the web sign-up asks for the license once
-the workspace is made, as before. Someone who may not create one is told
-why: they aren't in an organization yet, so to ask an admin; they're in one
+the workspace is made, as before. Where they are kept in WorkOS, the
+dashboard asks each signed-in person to accept the current license once
+before it shows the app, with or without `gateway_onboarding`. It asks again
+when the license changes. Without that flag, it asks nothing about the team.
+Someone who may not create an organization is told why: they aren't in an organization yet, so to ask an admin; they're in one
 Switch couldn't connect (`in_unfollowed_organization`), so to sign in again
 or contact support; or WorkOS couldn't be read
 (`organizations_unreadable`), with a "Try again". They're offered to sign in again, which picks up an invitation
@@ -502,6 +550,50 @@ there. The
 platform operator, on a linked organization with no admin, is told the admin
 has to be made in WorkOS. The workspace pages and the organization's Users
 page offer no workspace changes (see Workspaces).
+
+## Leaving a linked organization
+
+Anyone in a linked organization can leave it themselves, whatever their
+role: from Account in the dashboard, from Settings → Account in Switch
+Console, and, for an Org Admin, from their own row on the organization's
+Users page. The members service does not let a person remove themselves, so
+leaving does not go through it. Switch deletes the person's WorkOS
+memberships of the organization itself, with `WORKOS_API_KEY`, in every
+status (active, inactive and pending), as deleting an account does. It
+deletes them rather than deactivating them, so an invitation or invite link
+can bring the person back, and neither a sign-in nor the daily check adds
+them back meanwhile. One WorkOS membership serves every product that shares
+the environment, so leaving here also takes them out of the organization in
+Switch Trust, and the dialog says so.
+
+`GET /organizations/{id}/leave` says what leaving would do, changing
+nothing: the workspaces they leave, who receives what they own in each, what
+they own there, and why leaving would be refused, if it would.
+`POST /organizations/{id}/leave` leaves. While they own agents in its
+workspaces, it is refused with what they own listed until they ask again
+with `delete_owned`, which deletes their agents, devices and Switch Cloud
+machines there first. It is refused, with nothing changed, for:
+
+- the last Org Admin, counted both in Switch and in WorkOS as it stands,
+  since Switch's copy can lag WorkOS;
+- the last admin of a workspace that other people are in.
+
+WorkOS is asked before anything changes in Switch. If WorkOS refuses or
+can't be reached, nothing else changes; what was already deleted at their
+request stays deleted, and they can try again. Once WorkOS has removed them,
+Switch takes them out of every workspace of the organization as an Org
+Admin's removal does: their keys and service connections go, what they own
+passes to the workspace's other admin or, where it has none (as in a linked
+organization's workspace, whose Org Admins hold no admin membership), to the
+organization's longest-standing other Org Admin. The organization's audit
+log records that they left, its Org Admins are e-mailed when an Org Admin
+leaves, and the session moves to a workspace of another organization, or to
+none. If Switch fails after WorkOS removed them, the answer says so, and the
+mirror finishes the removal.
+
+`DELETE /organizations/current/members/{id}` with the caller's own id is
+the same leave. Removing anyone else still goes through the members service
+with the admin's own token.
 
 ## Not done yet
 

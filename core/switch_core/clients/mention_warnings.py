@@ -27,7 +27,12 @@ from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.agent_store import AgentStore
 from switch_core.db.stores.room_role_store import RoomRoleStore
 from switch_core.db.stores.room_store import RoomStore
-from switch_core.invite_offers import MAX_NOTICE_INVITES, InviteOffer, offer_for
+from switch_core.invite_offers import (
+    MAX_NOTICE_INVITES,
+    InviteOffer,
+    invite_offers_content,
+    offer_for,
+)
 from switch_core.room_wide_mention import is_reserved_mention_name
 from switch_core.transport import InboundMessage, RoomRef
 
@@ -182,7 +187,7 @@ class MentionWarnings:
             message_type=AdminMessageType.ABSENT_AGENT,
             thread_root_id=thread_id,
             mentions=[event.sender],
-            invite_offers=offers,
+            extra_content=invite_offers_content(offers) if offers else None,
         )
 
     def _sender_handle(self, event: InboundMessage) -> str:

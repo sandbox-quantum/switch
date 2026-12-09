@@ -45,7 +45,11 @@ class DirectoryOrganization:
 class DirectoryInvitation:
     """An invitation to an organization the directory keeps, which the
     directory sends: `role` is the directory's own, `state` its word for
-    where the invitation stands (pending, accepted, revoked, expired)."""
+    where the invitation stands (pending, accepted, revoked, expired).
+    `accept_url` is the link the directory's e-mail carries, for the admin to
+    hand over themselves when the e-mail is slow or lands in spam; the
+    directory gives it only while the invitation is pending, and None where
+    it gives none."""
 
     id: str
     email: str
@@ -53,6 +57,7 @@ class DirectoryInvitation:
     role: str
     created_at: datetime
     expires_at: datetime
+    accept_url: str | None = None
 
 
 NOT_IN_A_DIRECTORY = DirectoryOrganization(
@@ -245,6 +250,48 @@ class OrganizationDirectory(Protocol):
         someone who is not a member yet."""
         ...
 
+    async def administers(
+        self, organization: Organization, subject: str | None
+    ) -> bool:
+        """Whether the person the directory knows as `subject` is `org_admin`
+        of `organization` there right now, read from the directory rather
+        than from Switch's rows. True where Switch's rows are the record,
+        which the caller has already checked."""
+        ...
+
+    async def join_by_link(
+        self,
+        organization: Organization,
+        subject: str | None,
+        maker_subject: str | None,
+    ) -> None:
+        """Make the person the directory knows as `subject` a Member of
+        `organization` there, redeeming an organization invite link made by
+        `maker_subject` (`gateway/organization_invite_links.py`). Asked after
+        every write of the join and before its commit, so a refusal rolls it
+        back. Raises `DirectoryRefusal` when the maker no longer administers
+        the organization there, or the person may not join it this way."""
+        ...
+
+    async def other_admins(
+        self, organization: Organization, subject: str | None
+    ) -> int | None:
+        """How many `org_admin`s of `organization` the directory lists right
+        now besides the person it knows as `subject`, read from the directory
+        rather than from Switch's rows, which can lag it. None where Switch's
+        rows are the record, and the caller counts those."""
+        ...
+
+    async def leave(self, organization: Organization, subject: str | None) -> None:
+        """Take the person the directory knows as `subject` out of
+        `organization` at their own request, with the server's own
+        credentials rather than an admin's: every membership they hold there,
+        whatever its state, so a later invitation can bring them back and
+        nothing left behind brings them back unasked. Asked after every check
+        that can refuse and before Switch's rows change. Nothing where
+        Switch's rows are the record, or they have no identity there."""
+        ...
+
     async def set_role(
         self,
         organization: Organization,
@@ -355,6 +402,27 @@ class LocalDirectory:
         return name
 
     async def join(self, organization: Organization, user_id: str, role: str) -> None:
+        return None
+
+    async def administers(
+        self, organization: Organization, subject: str | None
+    ) -> bool:
+        return True
+
+    async def join_by_link(
+        self,
+        organization: Organization,
+        subject: str | None,
+        maker_subject: str | None,
+    ) -> None:
+        return None
+
+    async def other_admins(
+        self, organization: Organization, subject: str | None
+    ) -> int | None:
+        return None
+
+    async def leave(self, organization: Organization, subject: str | None) -> None:
         return None
 
     async def set_role(

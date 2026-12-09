@@ -35,6 +35,7 @@ import {
   definitionProblem,
   reconcile,
   type ReconcileDeps,
+  restartAgentsOn,
   startAgent,
 } from './reconcile';
 import { LocalRelay } from './relay';
@@ -316,15 +317,18 @@ export async function ensureRelayCredentials(
             : 'the login given to this machine is no longer used',
   });
   if (!deps.box) return true;
-  // A login withdrawn must not stay in use while a turn finishes: only a
-  // login given or changed waits for the turn. A login swapped inside the
-  // gateway changes nothing the running host reads.
+  // A login withdrawn must not stay in use while a turn finishes, and one
+  // given where there was none has no turn to wait for: only a login changed
+  // for another waits for the turn. A login swapped inside the gateway changes
+  // nothing the running host reads.
   return !(current && relayCurrent)
     ? 'relay'
     : fronted.change !== undefined
       ? fronted.change
       : fileLogin
-        ? 'login'
+        ? current?.providerLogin
+          ? 'login'
+          : 'given'
         : 'withdrawn';
 }
 
@@ -745,11 +749,19 @@ export async function runController(
     });
   };
 
-  const takeUpLogin = async (provider: Provider) => {
-    const status = await providers.check(provider, { verify: true });
+  const takeUpLogin = async (provider: Provider, options: { verify: boolean }) => {
+    const status = await providers.check(provider, options);
     await reporter?.sendNow();
     void reconcileLocally();
     return { status, problem: providers.loginProblem(provider) };
+  };
+
+  const signedInByItsCli = async (provider: Provider) => {
+    const status = providers.signedInByItsCli(provider);
+    if (!status) return null;
+    await reporter?.sendNow();
+    void reconcileLocally();
+    return status;
   };
 
   let operationsQueued = false;
@@ -792,7 +804,22 @@ export async function runController(
             return status;
           },
           checkLogin: (provider, sealed) => providers.checkCandidate(provider, sealed),
-          takeUpLogin,
+          ...(boxed
+            ? {
+                signOut: async (provider: Provider) => {
+                  const problem = await boxed.forgetKeptLogin(provider);
+                  if (problem) return { problem };
+                  // The CLI has no login now: checked for real, and agents move off it.
+                  const status = await providers.check(provider, { verify: true });
+                  await reporter?.sendNow();
+                  // Its CLI keeps no login now, but a running host has one loaded.
+                  await restartAgentsOn(provider, assignment, reconcileDeps);
+                  void reconcileLocally();
+                  return { status };
+                },
+              }
+            : {}),
+          takeUpLogin: (provider) => takeUpLogin(provider, { verify: true }),
           signInWithBrowser: async (operationId, provider) =>
             boxed?.browserSignInRefusal(provider) ??
             signInWithBrowser(operationId, provider, {
@@ -800,7 +827,10 @@ export async function runController(
               keys,
               controllerId: identity.controllerId,
               binaryPath: (name) => providers.binaryPath(name),
-              takeUpLogin: (name) => queue.run(() => takeUpLogin(name)),
+              takeUpLogin: (name, options) => queue.run(() => takeUpLogin(name, options)),
+              signedInByItsCli,
+              // Not queued: the agent placed on this login starts meanwhile.
+              checkBehind: (name) => takeUpLogin(name, { verify: false }),
               signal: stop.signal,
               timeoutMs: BROWSER_SIGN_IN_TIMEOUT_MS,
               progressEveryMs: BROWSER_SIGN_IN_PROGRESS_MS,

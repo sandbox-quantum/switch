@@ -48,6 +48,21 @@ describe("callGateway", () => {
     });
   });
 
+  it("reads a chat that is gone or out of sight as not found", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        answer(404, { detail: { code: "ROOM_NOT_FOUND", message: "Room not found." } }),
+      ),
+    );
+    const error = await callGateway("/chats/r1/messages", {}).catch((caught: unknown) => caught);
+    expect(webFailures.chatFailure(error)).toEqual({
+      kind: "not-found",
+      message: "Room not found.",
+      uncertain: false,
+    });
+  });
+
   it("tells a signed-out session from other refusals", async () => {
     vi.stubGlobal(
       "fetch",

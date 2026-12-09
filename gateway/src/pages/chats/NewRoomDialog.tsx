@@ -45,6 +45,7 @@ function bridgeOf(bridge: BridgeDetail) {
     displayName: bridge.display_name,
     status: bridge.status,
     canCreateChannels: bridge.channel_creation_supported && bridge.channel_creation_enabled,
+    channelCreationBlocker: bridge.channel_creation_blocker ?? null,
     channelIdsRefused: bridge.channel_ids_refused ?? null,
     privateChannels: bridge.private_channels_supported ?? null,
     privateChannelNeedsLinkedAccount: bridge.private_channel_needs_linked_account ?? false,

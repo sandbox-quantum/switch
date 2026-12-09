@@ -34,11 +34,13 @@ from switch_core.addressing import (
     can_address,
     parse_policy,
 )
+from switch_core.bridges.agent.registration_bootstrap import acting_owner_id
 from switch_core.chats import MEMBER_CLIENT_TYPE
 from switch_core.clients.admin_messages import (
     ADMIN_MARKER,
     PLATFORM_MARKER,
     platform_on_behalf_of,
+    relay_failure_about,
 )
 from switch_core.clients.mentions import mention_regex, mentionable_text
 
@@ -84,8 +86,8 @@ def named_agents(
 # it there. The message is demoted to unaddressed room chatter; this reply is
 # the sender's only feedback that the attempt was rejected.
 ADDRESSING_DENIED_MESSAGE = (
-    "You can't give me instructions in this room: my owner has limited who can "
-    "talk to me here. To use me, ask them to let you in."
+    "You can't talk to me in this room: my owner has limited who can talk to "
+    "me here. To use me, ask them to let you in."
 )
 
 
@@ -96,7 +98,7 @@ ADDRESSING_DENIED_MESSAGE = (
 # more often a colleague with no Switch account, who needs the owner to let
 # them in (GitHub #1185). It says both, owner's half first.
 ADDRESSING_UNCLAIMED_MESSAGE = (
-    "I only take instructions from my owner, and this chat account isn't "
+    "I only talk to my owner, and this chat account isn't "
     "linked to a Switch user, so I can't tell whether that's you. If you're my "
     "owner, link this account in Switch and try again. Otherwise, ask "
     "my owner to let you in: they can change who can talk to me in my settings."
@@ -106,9 +108,31 @@ ADDRESSING_UNCLAIMED_MESSAGE = (
 # the unlinked sender is then almost certainly someone else, and telling them
 # to link an account would send them after something that cannot help them.
 ADDRESSING_OWNER_ONLY_MESSAGE = (
-    "I only take instructions from my owner. To use me, ask them to let you "
+    "I only talk to my owner. To use me, ask them to let you "
     "in: they can change who can talk to me in my settings."
 )
+
+
+def ask_owner_to_let_in(refusal: str, owner_handle: str, asker_handle: str) -> str:
+    """`refusal` with the agent's owner named and asked, where they can be
+    named in the room: the person turned away has nobody to ask otherwise,
+    and "my owner" is no one they can find. The owner's "yes" reaches the
+    agent as a message from someone it does answer; the agent then asks for
+    the rule, which only the owner can approve.
+
+    Only for the two refusals an owner settles by letting the sender in. The
+    third (`ADDRESSING_UNCLAIMED_MESSAGE`) may be the owner's own account,
+    which linking it settles."""
+    opening = (
+        f"I only talk to my owner, @{owner_handle}."
+        if refusal == ADDRESSING_OWNER_ONLY_MESSAGE
+        else f"You can't talk to me in this room: my owner, @{owner_handle}, "
+        "has limited who can talk to me here."
+    )
+    return (
+        f"{opening} @{owner_handle}, do you want to let @{asker_handle} talk "
+        "to me in this room? Reply yes here and I'll ask you to approve it."
+    )
 
 
 @dataclass(frozen=True)
@@ -141,10 +165,15 @@ MENTIONS_KEY = "com.switch.mentions"
 def addressable_text(body: str, content: Mapping[str, object]) -> str:
     """`body` less the `@name` spans that name people (`MENTIONS_KEY`)."""
     text = mentionable_text(body)
+    if not isinstance(content, Mapping):
+        return text
     mentions = content.get(MENTIONS_KEY)
     if not isinstance(mentions, dict):
         return text
-    for name in mentions.get("person_names") or []:
+    person_names = mentions.get("person_names")
+    if not isinstance(person_names, (list, tuple)):
+        return text
+    for name in person_names:
         if isinstance(name, str) and name:
             text = mention_regex(name).sub("", text)
     return text
@@ -215,7 +244,18 @@ class AddressingResolver:
         Callers use it to decide whether to take a pool slot at all: most room
         chatter carries no `@` and is answered here, and a room fans every
         message out to all of its agent clients at once.
+
+        A notice that the agent's own message did not reach the messaging app
+        (`relay_failure_about`) addresses that agent, by id, and nobody else.
+        It is the one admin message that does: the agent is the only one who
+        can act on it, it names no one with an `@` that could tag the others,
+        and the bridge posts at most one per channel until a message gets
+        through, so an agent answering into a channel that takes nothing
+        cannot set off a run of them.
         """
+        about = relay_failure_about(message.content)
+        if about is not None:
+            return about == agent.id
         if ADMIN_MARKER in message.content:
             return False
         if self.mentions_name(
@@ -251,7 +291,9 @@ class AddressingResolver:
         chat had the agent start a session to respond to its own roster; and in
         any room, a notice that lists the agents present writes each `@name`,
         which tagged every one of them. The marker exists to say "generated by
-        Switch"; this is it being honoured.
+        Switch"; this is it being honoured. The one exception is the notice
+        that an agent's own message did not reach the messaging app, which
+        addresses that agent alone (`addressed_without_lookup`).
         """
         decided = self.addressed_without_lookup(
             agent=agent,
@@ -426,6 +468,11 @@ class AddressingResolver:
         content = content or {}
         if policy.is_open() and PLATFORM_MARKER not in content:
             return AddressingDecision(allowed=True, refusal="")
+        about = relay_failure_about(content)
+        if about is not None and about == agent.id:
+            # Switch telling the agent its own message went undelivered asks
+            # nothing of it on anyone's authority, so no policy is in the way.
+            return AddressingDecision(allowed=True, refusal="")
 
         principal = await self.resolve_sender(session, sender, content)
         group_id = await self.group_of(session, room_id)
@@ -538,7 +585,9 @@ class AddressingResolver:
             return None
         agent = await self._agent_store.get_by_client_id(session, client.id)
         if agent is not None:
-            return SenderPrincipal("agent", agent.id, [], agent.owner_id)
+            return SenderPrincipal(
+                "agent", agent.id, [], await acting_owner_id(session, agent)
+            )
         external_user = await self._external_user_store.get_by_client_id(
             session, client.id
         )
@@ -557,7 +606,9 @@ class AddressingResolver:
                 # leaves a bare platform message, which is denied by default.
                 speaker = await self._agent_store.get(session, person.agent_id)
                 if speaker is not None:
-                    return SenderPrincipal("agent", speaker.id, [], speaker.owner_id)
+                    return SenderPrincipal(
+                        "agent", speaker.id, [], await acting_owner_id(session, speaker)
+                    )
                 person = None
             return SenderPrincipal(
                 "platform",

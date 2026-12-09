@@ -23,6 +23,11 @@
 - `unlock EMAIL` lifts the lock failed password sign-ins put on the account's
   email at once, rather than waiting it out (`gateway/login_limits.py`). A
   lock on the address someone signs in from stays until it runs out.
+- `verify-email EMAIL` records that the account owns its address, on the
+  operator's word, for an account that can't confirm it itself: a server
+  with no mail relay, say. Until it is confirmed, an account can't accept an
+  invitation sent to its address or join a workspace by its domain
+  (`gateway/email_verification.py`).
 - `grant-operator EMAIL` and `revoke-operator EMAIL` make an account a
   platform operator, or a regular account again. The account at
   GATEWAY_ADMIN_EMAIL stays an operator, and the server keeps at least one.
@@ -295,6 +300,34 @@ async def unlock(session_factory: async_sessionmaker[AsyncSession], email: str) 
             return user
 
 
+# ── verify-email ──────────────────────────────────────────────────────────────
+
+
+async def verify_email(
+    session_factory: async_sessionmaker[AsyncSession], email: str
+) -> User:
+    """Record, on the operator's word, that the account owns its address."""
+    user_store = UserStore()
+    with no_tenant():
+        async with session_factory() as session:
+            user = await user_store.get_by_email(session, email)
+            if user is None:
+                raise CommandRefused(f"No account has the email {email}.")
+            if user.email_verified_at is not None:
+                raise CommandRefused(f"{user.email} is already confirmed.")
+            await user_store.record_email_verified(session, user, user.email)
+            await record_server_audit_event(
+                session,
+                actor_user_id=None,
+                action=ServerAuditAction.USER_EMAIL_VERIFIED,
+                target_type="user",
+                target_id=user.id,
+                details=_by_command(),
+            )
+            await session.commit()
+            return user
+
+
 # ── grant-operator, revoke-operator ───────────────────────────────────────────
 
 
@@ -410,7 +443,12 @@ class _NoChats:
     `_NoAgentBridge` is, while the account has an open chat."""
 
     async def set_rooms_archived(
-        self, tenant_id: str, room_ids: Collection[str], archived: bool
+        self,
+        tenant_id: str,
+        room_ids: Collection[str],
+        archived: bool,
+        *,
+        acting_user_id: str | None,
     ) -> list[str]:
         raise RuntimeError(
             f"the account opened chats ({', '.join(room_ids)}) since the deletion "
@@ -788,7 +826,6 @@ async def deletion_services(
             keyring=config.keyring,
             public_url=config.gateway_public_url,
             server_name=config.id_server_name,
-            redirects=config.service_sign_in_redirect,
         )
         connector_apps = build_connector_apps(
             config,
@@ -797,13 +834,9 @@ async def deletion_services(
             registration=registration,
         )
         await connector_apps.load()
-        organization_apps = (
-            OrganizationApps(
-                apps=connector_apps,
-                store=OrganizationAppCredentialStore(config.keyring),
-            )
-            if config.organization_connector_apps_enabled
-            else None
+        organization_apps = OrganizationApps(
+            apps=connector_apps,
+            store=OrganizationAppCredentialStore(config.keyring),
         )
         broker = build_service_broker(
             config,
@@ -957,6 +990,18 @@ def _parser() -> argparse.ArgumentParser:
         ),
     )
     unlock_command.add_argument("email")
+    verify_email_command = commands.add_parser(
+        "verify-email",
+        help="record that an account owns its e-mail address",
+        description=(
+            "Record, on your word, that the account owns its e-mail address, "
+            "for someone who can't confirm it themselves (this server sends "
+            "no e-mail, say). Until it is confirmed, an account can't accept "
+            "an invitation sent to its address or join a workspace open to its "
+            "domain. Check that the address is theirs first."
+        ),
+    )
+    verify_email_command.add_argument("email")
     grant = commands.add_parser(
         "grant-operator",
         help="make an account a platform operator",
@@ -1017,6 +1062,9 @@ async def _run(config: SwitchConfig, arguments: argparse.Namespace) -> int:
             elif command == "unlock":
                 user = await unlock(session_factory, arguments.email)
                 print(f"{user.email} ({user.id}) can try a password sign-in again.")
+            elif command == "verify-email":
+                user = await verify_email(session_factory, arguments.email)
+                print(f"{user.email} ({user.id}) has a confirmed e-mail address.")
             elif command == "grant-operator":
                 user = await grant_operator(session_factory, arguments.email)
                 print(f"{user.email} ({user.id}) is now a platform operator.")

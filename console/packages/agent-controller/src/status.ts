@@ -7,19 +7,22 @@ import {
   type ProviderReadiness,
   providerUnsupportedReason,
   readCliToolStatuses,
+  SIGN_IN_ON_CLOUD,
   verifyClaudeSignIn,
 } from '@switch-console/agent-providers';
 import { pluginRegistry } from '@switch-console/plugins/agents';
+import { KEPT_LOGIN_FILES } from '@switch-console/plugins/browser-sign-in';
 import type { LoginCheck, LoginVerdict } from './box/login-check';
 import type { MeminfoReading } from './box/meminfo';
 import type { RestState } from './box/rest';
 import { bypassWithheldDetail, type DefinitionContext } from './device-policy';
 import { errorMessage, type Logger } from './log';
-import type { AgentObservation, AgentRuntime } from './runtime';
+import type { AgentObservation, AgentRuntime, ProbeOptions } from './runtime';
 import {
   type AgentAssignment,
   type AgentStatus,
   type Assignment,
+  CONTROLLER_FEATURES,
   type Platform,
   type ProcessState,
   isProvider,
@@ -288,24 +291,33 @@ export function unusableLoginMessage(login: Pick<GivenLogin, 'provider' | 'kind'
   if (login.provider === 'codex' && login.kind === 'auth-json')
     return 'Switch Cloud uses a Codex sign-in file only when it holds a ChatGPT sign-in (from `codex login`). Sign Codex in with the browser, or add an OpenAI API key.';
   if (login.provider === 'opencode' && login.kind === 'auth-json')
-    return 'Switch Cloud uses an OpenCode sign-in file only when it holds a ChatGPT sign-in. Sign OpenCode in with the browser.';
+    return 'Switch Cloud uses an OpenCode sign-in file only when it holds a ChatGPT sign-in. Give OpenCode an OpenCode Go API key instead.';
   if (login.provider === 'claude' && login.kind === 'vertex')
     return "Switch Cloud can't use Vertex AI in this login's region. Give it a Claude setup token or API key, or a Vertex AI login in a region with its own endpoint.";
   return `Switch Cloud can't use this ${login.provider} login. Give it an API key instead.`;
 }
 
 /** Fixed words, by who checked the key: nothing the provider said, and nothing of the key. */
-function loginRejected(provider: Provider): string {
+export function loginRejected(provider: Provider, verdict: 'rejected' | 'unsubscribed'): string {
+  if (provider === 'opencode')
+    return verdict === 'unsubscribed'
+      ? 'This key works, but its OpenCode account has no OpenCode Go subscription. Subscribe at opencode.ai, or use a key from an account that has one.'
+      : "OpenCode Go didn't accept this key. Check it's copied in full and still active.";
   return provider === 'codex'
     ? "OpenAI didn't accept this key. Check it's copied in full and still active."
     : "Google didn't accept this key.";
 }
 
 function loginNotChecked(provider: Provider): string {
+  if (provider === 'opencode')
+    return "Couldn't reach OpenCode Go to check this key. It will be checked again.";
   return provider === 'codex'
     ? "Couldn't reach OpenAI to check this key. It will be checked again."
     : "Couldn't reach Google to check this key. It will be checked again.";
 }
+
+/** The least time between two checks of one provider prompted by refused turns. */
+export const REFUSAL_RECHECK_GAP_MS = 5 * 60 * 1000;
 
 /**
  * Each provider's installation and login, checked at most every ten minutes
@@ -320,9 +332,16 @@ export class ProviderStatuses {
   private readonly entries = new Map<Provider, ProviderEntry>();
   private refreshing: Promise<void> | null = null;
   /** Each provider's given-login verdict, by revision (`loginVerdict`). */
-  private readonly verdicts = new Map<Provider, { revision: string; verdict: 'ok' | 'rejected' }>();
+  private readonly verdicts = new Map<
+    Provider,
+    { revision: string; verdict: Exclude<LoginVerdict, 'unreachable'> }
+  >();
   private givenDisabled = false;
   private checks = 0;
+  /** The last refusal each agent reported (`signInRefused`), so each is acted on once. */
+  private readonly refusalsSeen = new Map<string, string>();
+  /** When each provider was last checked again after a refusal. */
+  private readonly refusalRechecks = new Map<Provider, number>();
 
   constructor(
     private readonly deps: {
@@ -398,6 +417,41 @@ export class ProviderStatuses {
     if (changed) this.deps.onChange();
   }
 
+  /**
+   * Records that the provider's own CLI has just signed in (a browser sign-in
+   * that ended with Cursor's or Antigravity's login kept where agents read
+   * it), as its own login, before any check confirms it: the CLI said so, and
+   * its check takes most of a minute on a box. It counts as fresh, so
+   * starting an agent on it doesn't wait on a check (`givenLogin` checks a
+   * stale entry first); the check the caller starts behind it replaces it
+   * with what the provider's own check says, and a later check that knows
+   * more always wins over this (`sequence`). Nothing is recorded for a
+   * provider never located here.
+   */
+  signedInByItsCli(provider: Provider): ProviderStatus | null {
+    const previous = this.entries.get(provider);
+    if (!previous || !previous.status.installed) return null;
+    const at = this.deps.now();
+    const status: ProviderStatus = {
+      ...previous.status,
+      auth: 'ok',
+      auth_source: 'local',
+      checked_at: new Date(at).toISOString(),
+    };
+    delete status.reason;
+    delete status.auth_problem;
+    this.entries.set(provider, {
+      ...previous,
+      status,
+      at,
+      login: null,
+      problem: null,
+      sequence: ++this.checks,
+    });
+    if (fingerprintProvider(previous.status) !== fingerprintProvider(status)) this.deps.onChange();
+    return status;
+  }
+
   /** Every check made so far, with where each provider's CLI was found: what `seed` takes. */
   results(): ProviderSeed {
     return this.deps.providers.flatMap((provider) => {
@@ -409,7 +463,8 @@ export class ProviderStatuses {
   /**
    * Checks one provider now, its own login first, then one given to the
    * machine. With `verify`, a login the provider says it has is also tried
-   * with a test prompt; without it, only when it was not already known to work.
+   * with a test prompt; with `verify: false`, never; without either, only when
+   * it was not already known to work.
    */
   async check(provider: Provider, options: { verify?: boolean } = {}): Promise<ProviderStatus> {
     const sequence = ++this.checks;
@@ -421,6 +476,7 @@ export class ProviderStatuses {
     if (
       located &&
       readiness?.status === 'authenticated' &&
+      options.verify !== false &&
       (options.verify || !(knownToWork?.auth === 'ok' && knownToWork.auth_source === 'local'))
     )
       readiness = (await this.tryLogin(provider, located.path)) ?? readiness;
@@ -456,7 +512,11 @@ export class ProviderStatuses {
           auth_problem: message,
         };
       } else if (given && 'login' in given) {
-        let signedIn = await this.probe(provider, located.path, given.login);
+        // A login given or rechecked is also tried with a real request
+        // (Claude's test prompt): the CLI's own check only says it is there.
+        let signedIn = await this.probe(provider, located.path, given.login, {
+          verify: options.verify === true,
+        });
         let verdict: LoginVerdict = 'ok';
         if (this.deps.box && signedIn?.status === 'authenticated') {
           verdict = await this.loginVerdict(provider, given.login, options.verify === true);
@@ -464,14 +524,14 @@ export class ProviderStatuses {
             // Nothing is known about the key: handled as a check that didn't run.
             signedIn = { status: 'unknown', message: '', models: [] };
         }
-        if (verdict === 'rejected') {
-          problem = { code: 'login_rejected', message: loginRejected(provider) };
+        if (verdict === 'rejected' || verdict === 'unsubscribed') {
+          problem = { code: 'login_rejected', message: loginRejected(provider, verdict) };
           status = {
             ...status,
             auth: 'expired',
             auth_source: 'sealed',
             reason: 'provider_login_expired',
-            auth_problem: loginRejected(provider),
+            auth_problem: loginRejected(provider, verdict),
           };
         } else if (signedIn?.status === 'authenticated') {
           login = given.login;
@@ -535,8 +595,15 @@ export class ProviderStatuses {
           };
         }
       } else if (given) {
-        problem = given.problem;
-        if (problem) status = { ...status, auth_problem: problem.message.slice(0, 300) };
+        // Cursor and Antigravity keep their login on a box, never given: their own check is the whole answer.
+        const keptOnBox =
+          this.deps.box &&
+          given.problem.code === 'provider_login_missing' &&
+          Object.hasOwn(KEPT_LOGIN_FILES, provider);
+        if (!keptOnBox) {
+          problem = given.problem;
+          status = { ...status, auth_problem: problem.message.slice(0, 300) };
+        }
       } else {
         const held = this.entries.get(provider);
         login = held?.login ?? null;
@@ -551,6 +618,15 @@ export class ProviderStatuses {
           };
       }
     }
+    // On Switch Cloud nobody can run the CLI's login command, which is what
+    // its own check advises: the person signs in from Switch Console.
+    if (
+      this.deps.box &&
+      status.auth === 'missing' &&
+      status.auth_source !== 'sealed' &&
+      status.login_helps !== false
+    )
+      status = { ...status, auth_problem: SIGN_IN_ON_CLOUD };
     if (status.reason === undefined) delete status.reason;
     if (status.auth_problem === undefined) delete status.auth_problem;
     // Said of the machine's own login, which a given login now stands in for.
@@ -645,6 +721,32 @@ export class ProviderStatuses {
     return { verdict };
   }
 
+  /**
+   * An agent's turn failed because `provider` refused its sign-in, at `at` (its
+   * watcher's word): what the last check said may no longer hold, so the login
+   * is checked again for real (`verify`), and the next report says what it
+   * found. Once per refusal an agent reports, and at most every
+   * `REFUSAL_RECHECK_GAP_MS` per provider, since each check spends a request.
+   */
+  signInRefused(agentId: string, provider: Provider, at: string): void {
+    if (this.refusalsSeen.get(agentId) === at) return;
+    this.refusalsSeen.set(agentId, at);
+    const now = this.deps.now();
+    const last = this.refusalRechecks.get(provider);
+    if (last !== undefined && now - last < REFUSAL_RECHECK_GAP_MS) return;
+    this.refusalRechecks.set(provider, now);
+    this.deps.log.info('An agent’s provider refused its sign-in; checking the login again', {
+      provider,
+      agentId,
+    });
+    void this.check(provider, { verify: true }).catch((error: unknown) =>
+      this.deps.log.warn('Could not check a provider’s login again after a refusal', {
+        provider,
+        error: errorMessage(error),
+      })
+    );
+  }
+
   /** Why the login given to the machine for `provider` is not used, as last checked. */
   loginProblem(provider: Provider): ProviderEntry['problem'] {
     return this.entries.get(provider)?.problem ?? null;
@@ -697,10 +799,11 @@ export class ProviderStatuses {
   private async probe(
     provider: Provider,
     path: string,
-    login: GivenLogin | null
+    login: GivenLogin | null,
+    options: ProbeOptions = {}
   ): Promise<ProviderReadiness | null> {
     try {
-      return await this.deps.runtime.probe(provider, path, this.deps.probeCwd, login);
+      return await this.deps.runtime.probe(provider, path, this.deps.probeCwd, login, options);
     } catch (error) {
       this.deps.log.warn('Could not check a provider’s login', {
         provider,
@@ -1029,6 +1132,11 @@ export class StatusCollector {
       seen.add(entry.agent_id);
       const row = this.deps.store.agent(entry.agent_id);
       const observation = await this.deps.runtime.observe(entry.agent_id);
+      const refusedAt = observation.health?.current
+        ? observation.health.signInRefusedAt
+        : undefined;
+      if (refusedAt && isProvider(entry.definition.provider))
+        this.deps.providers.signInRefused(entry.agent_id, entry.definition.provider, refusedAt);
       const rest = box ? (this.deps.rest?.(entry.agent_id) ?? null) : null;
       const mapped = mapAgentProcess({
         assignment: entry,
@@ -1111,6 +1219,7 @@ export class StatusCollector {
         assignment_revision: assignment?.revision ?? 0,
         updated_by: this.deps.updatedBy,
         started_at: this.startedAt,
+        features: [...CONTROLLER_FEATURES],
       },
       machine: {
         platform: contractPlatform(),

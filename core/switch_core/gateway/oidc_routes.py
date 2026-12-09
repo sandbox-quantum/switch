@@ -4,6 +4,7 @@ import hmac
 import json
 import logging
 import re
+import secrets
 import time
 from contextlib import AbstractContextManager, nullcontext
 from datetime import UTC, datetime
@@ -18,6 +19,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from starlette.responses import JSONResponse, RedirectResponse
 
+from switch_core.authz import ORGANIZATION_ADMIN_ROLE
 from switch_core.clients.client_lifecycle_service import ClientLifecycleService
 from switch_core.config import SwitchConfig
 from switch_core.db.models import TENANT_ZERO_ID, User
@@ -30,6 +32,7 @@ from switch_core.db.stores.user_store import (
     OidcIdentityConflictError,
     OidcIdentityRaceError,
     SignupRefusedError,
+    UnconfirmedAccountLinkError,
     UserStore,
 )
 from switch_core.gateway.admission import writes_on_get
@@ -37,13 +40,17 @@ from switch_core.gateway.auth import (
     initial_tenant_claim,
     set_session_cookie,
     signed_in_now,
+    signed_in_tenant_claim,
     signup_refused_by_edge,
     tenants_with_invitations_for,
 )
 from switch_core.gateway.authkit_sign_in import (
     authkit_identity,
     authkit_login,
+    authorize_provider,
     forwarded_from,
+    take_authkit_sign_in,
+    with_invited_organization,
 )
 from switch_core.gateway.browser_handoff import checked_next
 from switch_core.gateway.dependencies import (
@@ -76,6 +83,7 @@ from switch_core.observability.catalogue import (
 )
 from switch_core.observability.metrics import metrics
 from switch_core.organization_directory import (
+    DirectoryMembership,
     DirectoryUnavailable,
     OrganizationDirectory,
 )
@@ -182,6 +190,8 @@ def _callback_host_hop(request: Request, redirect_url: str | None) -> str | None
 # cookie the app could not read. The code is only good with the verifier the
 # app kept to itself (its SHA-256 is the `challenge` it sent), and only for a
 # couple of minutes, so a code seen by anything else on the way is useless.
+# A sign-in that does not finish goes back there too, with the reason in
+# place of the code (`_sign_in_failed`), so the app stops waiting and says why.
 
 _HANDOFF_SESSION_KEY = "oidc_handoff"
 _HANDOFF_PATH = "/switch-sign-in"
@@ -220,6 +230,7 @@ def _loopback_return_to(value: str) -> str:
 
 
 async def _bring_in_organizations(
+    session: AsyncSession,
     session_factory: async_sessionmaker[AsyncSession],
     organization_directory: OrganizationDirectory,
     client_lifecycle: ClientLifecycleService,
@@ -233,8 +244,9 @@ async def _bring_in_organizations(
     authorization reads Switch's rows, each organization's change commits on
     its own, and an organization left behind is caught up at the next
     sign-in. Both are logged. Then it links each directory organization of
-    theirs that no organization here follows (`_link_organizations`), and sets
-    up each linked organization's workspace (`_ensure_workspace`)."""
+    theirs that no organization here follows (`_link_organizations`), sets
+    up each linked organization's workspace (`_ensure_workspace`), and records
+    the organization they created (`_record_created_organization`)."""
     try:
         memberships = await organization_directory.memberships_at_sign_in(subject)
     except DirectoryUnavailable as error:
@@ -274,6 +286,54 @@ async def _bring_in_organizations(
         await _ensure_workspace(
             session_factory, client_lifecycle, user_store, user, organization_id
         )
+    await _record_created_organization(
+        session, organization_directory, user_store, user, subject, memberships
+    )
+
+
+async def _record_created_organization(
+    session: AsyncSession,
+    organization_directory: OrganizationDirectory,
+    user_store: UserStore,
+    user: User,
+    subject: str,
+    memberships: list[DirectoryMembership],
+) -> None:
+    """Record the first organization that the person is `org_admin` of and
+    created (`created_by`). The session then stops offering to create one
+    while they have a workspace. It reads only while none is recorded. An
+    organization that can't be read is logged and skipped, and the next
+    sign-in reads again. `session` is the sign-in's own, and a failed write
+    rolls back alone (a savepoint), so the sign-in goes on."""
+    if user.created_directory_organization_id is not None:
+        return
+    for membership in memberships:
+        if membership.role != ORGANIZATION_ADMIN_ROLE:
+            continue
+        workos_organization_id = membership.workos_organization_id
+        try:
+            creator = await organization_directory.created_by(workos_organization_id)
+        except DirectoryUnavailable as error:
+            logger.warning(
+                "Could not read who created WorkOS organization %s at sign-in: %s",
+                workos_organization_id,
+                error.message,
+            )
+            continue
+        if creator != subject:
+            continue
+        try:
+            async with session.begin_nested():
+                await user_store.record_created_directory_organization(
+                    session, user, workos_organization_id
+                )
+        except SQLAlchemyError:
+            logger.exception(
+                "Could not record user %s as the creator of WorkOS organization %s",
+                user.id,
+                workos_organization_id,
+            )
+        return
 
 
 async def _link_organizations(
@@ -387,13 +447,31 @@ _LOGGED_AS = {
     "misconfigured": "claims_missing",
     "email_unverified": "email_not_verified",
     "account_conflict": "identity_conflict",
+    "email_unconfirmed_link": "identity_conflict",
 }
 
 
-def _sign_in_failed(config: SwitchConfig, error: SignInError) -> RedirectResponse:
-    """Back to the sign-in page, saying why, rather than a bare error. The page
-    then waits to be asked rather than handing off again."""
-    query = urlencode({"sign_in_error": error.code})
+def _sign_in_failed(
+    config: SwitchConfig, error: SignInError, pending: Pending
+) -> RedirectResponse:
+    """Where a sign-in that did not finish goes, saying why rather than a
+    bare error.
+
+    One Switch Console started goes back to it, to the listener on this
+    computer it named when it began (checked then, `_loopback_return_to`),
+    with the reason and its state, so Console stops waiting and says why.
+    Any other goes to the dashboard's sign-in page, with where it was to land
+    (`pending.next`, when it got far enough to know), so the page can go back
+    there. The page then waits to be asked rather than handing off again."""
+    if pending.handoff is not None:
+        query = urlencode({"error": error.code, "state": pending.handoff["state"]})
+        return RedirectResponse(
+            url=f"{pending.handoff['return_to']}?{query}", status_code=303
+        )
+    fields = {"sign_in_error": error.code}
+    if pending.next is not None:
+        fields["next"] = pending.next
+    query = urlencode(fields)
     return RedirectResponse(
         url=_on_dashboard(config, f"/login?{query}"), status_code=303
     )
@@ -453,6 +531,7 @@ async def oidc_login(
     next: str | None = None,
     restart: str | None = None,
     referral: str | None = None,
+    authkit_provider: str | None = None,
 ):
     """Start a sign-in. `provider` picks one of the configured login options;
     `return_to`, `state` and `challenge` together hand the result back to an
@@ -460,12 +539,23 @@ async def oidc_login(
     is where on the dashboard to land; `referral`, where the link that brought
     the person here came from, for product telemetry if this makes an account.
 
+    `authkit_provider`, under WorkOS AuthKit only, sends the sign-in straight
+    to that identity provider (Google, GitHub, Microsoft, Apple) rather than
+    AuthKit's own page: Switch Console starts one so in the system browser when
+    someone picks it on AuthKit's page in its sign-in window, where those
+    providers refuse to sign anyone in.
+
     Under WorkOS AuthKit this is also the application's Initiate login URI:
     WorkOS sends a sign-in that did not start here (an invitation, a password
     reset, the organization's own sign-in) to it, with what it needs to
     continue, and it is passed on to AuthKit."""
     if not config.gateway_sso_enabled:
         raise HTTPException(status_code=404, detail="OIDC login is not configured")
+    if authkit_provider is not None and not config.gateway_workos_sign_in:
+        raise HTTPException(
+            status_code=400,
+            detail="authkit_provider is only for sign-in through WorkOS AuthKit",
+        )
     hop = _callback_host_hop(request, config.gateway_oidc_redirect_url)
     if hop is not None:
         return RedirectResponse(url=hop, status_code=302)
@@ -482,10 +572,14 @@ async def oidc_login(
             request,
             _redirect_uri(request, config),
             pending,
-            forwarded_from(request),
+            await with_invited_organization(request, forwarded_from(request)),
+            config.keyring,
+            provider=authorize_provider(authkit_provider),
             restarted=restart is not None,
         )
     client = _client()
+    oauth_state = secrets.token_urlsafe(24)
+    request.session[_STATE_SESSION_KEY] = oauth_state
     if pending.handoff is not None:
         request.session[_HANDOFF_SESSION_KEY] = pending.handoff
     else:
@@ -495,13 +589,18 @@ async def oidc_login(
     else:
         request.session.pop(_NEXT_SESSION_KEY, None)
     return await client.authorize_redirect(
-        request, _redirect_uri(request, config), **params
+        request, _redirect_uri(request, config), state=oauth_state, **params
     )
 
 
 # ── The generic OIDC client ──────────────────────────────────────────────────
 
 _NEXT_SESSION_KEY = "oidc_next"
+# The OAuth state of the sign-in this browser started last, which its hand-back
+# (`_HANDOFF_SESSION_KEY`) and landing place (`_NEXT_SESSION_KEY`) belong to.
+# The provider can still send back an older one (another tab, the Back
+# button), whose state authlib keeps too.
+_STATE_SESSION_KEY = "oidc_state"
 # Where the link that started a sign-in came from, as a `HEARD_FROM` category
 # the dashboard sent, kept with the browser until the sign-in comes back.
 _REFERRAL_SESSION_KEY = "signup_referral"
@@ -570,10 +669,20 @@ async def _oidc_identity(request: Request, config: SwitchConfig) -> Identity:
         name=claims.get("name") or email.split("@")[0],
         match_legacy=True,
         provider_session=None,
+        workos_organization_id=None,
     )
 
 
 def _oidc_pending(request: Request) -> Pending:
+    """Where the sign-in coming back was to go, taken out of the browser's
+    session only when it is the one this browser started last (its state
+    matches). Any other callback has nothing kept for it, so it neither
+    hands back to that sign-in's Switch Console nor lands on its page, and
+    the sign-in still in progress keeps them for its own callback."""
+    kept = request.session.get(_STATE_SESSION_KEY)
+    if kept is None or request.query_params.get("state") != kept:
+        return Pending(None, None)
+    del request.session[_STATE_SESSION_KEY]
     handoff = request.session.pop(_HANDOFF_SESSION_KEY, None)
     return Pending(
         handoff if isinstance(handoff, dict) else None,
@@ -651,6 +760,10 @@ async def _provision(
             )
             emit_safely(current_telemetry(), "signup_refused", {"reason": "country"})
             raise SignInError("signup_refused") from exc
+        except UnconfirmedAccountLinkError as exc:
+            await session.rollback()
+            logger.warning("Sign-in identity conflict: %s", exc)
+            raise SignInError("email_unconfirmed_link") from exc
         except OidcIdentityConflictError as exc:
             await session.rollback()
             logger.warning("Sign-in identity conflict: %s", exc)
@@ -708,23 +821,29 @@ async def oidc_callback(
     client_lifecycle: Annotated[ClientLifecycleService, Depends(get_client_lifecycle)],
 ) -> RedirectResponse:
     """A sign-in coming back from the identity provider. A sign-in that does
-    not finish lands on the dashboard's sign-in page, saying why
-    (`SignInError`), rather than on a bare error."""
+    not finish goes back, saying why (`SignInError`), to the Switch Console
+    that started it, or else to the dashboard's sign-in page, rather than to
+    a bare error (`_sign_in_failed`)."""
     # `get_system_session`: nobody is signed in yet, so there is no principal
     # to take a tenant from — the tenant this route writes into is chosen
     # below, deliberately.
     if not config.gateway_sso_enabled:
         raise HTTPException(status_code=404, detail="OIDC login is not configured")
     method = "authkit" if config.gateway_workos_sign_in else "oidc"
+    kept = (
+        take_authkit_sign_in(request, config.keyring)
+        if config.gateway_workos_sign_in
+        else None
+    )
+    pending = _oidc_pending(request) if kept is None else kept.pending
     try:
-        if config.gateway_workos_sign_in:
-            outcome = await authkit_identity(request)
+        if kept is None:
+            identity = await _oidc_identity(request, config)
+        else:
+            outcome = await authkit_identity(request, kept)
             if isinstance(outcome, RedirectResponse):
                 return outcome
-            identity, pending = outcome
-        else:
-            pending = _oidc_pending(request)
-            identity = await _oidc_identity(request, config)
+            identity = outcome
         _require_verified(config, identity)
         user, created = await _provision(request, config, session, user_store, identity)
         identity_session = await _record_identity_session(
@@ -738,7 +857,7 @@ async def oidc_callback(
             user_id=None,
             tenant_id=None,
         )
-        return _sign_in_failed(config, error)
+        return _sign_in_failed(config, error, pending)
     referral = request.session.pop(_REFERRAL_SESSION_KEY, None)
     # A sign-in Switch Console started is Console's, though the provider sent
     # it back through the browser.
@@ -769,6 +888,7 @@ async def oidc_callback(
                 )
         emit_safely(current_telemetry(), "signed_in", {"method": method})
     await _bring_in_organizations(
+        session,
         session_factory,
         organization_directory,
         client_lifecycle,
@@ -810,7 +930,9 @@ async def oidc_callback(
     response = RedirectResponse(
         url=_on_dashboard(config, pending.next or "/"), status_code=303
     )
-    tenant_id = await initial_tenant_claim(session_factory, user_store, user)
+    tenant_id = await signed_in_tenant_claim(
+        session_factory, user_store, user, identity.workos_organization_id
+    )
     set_session_cookie(
         response,
         user,

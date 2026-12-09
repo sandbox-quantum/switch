@@ -11,6 +11,7 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
+from fastapi import Response
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.bridges.resource.service import ResourceService
@@ -86,7 +87,6 @@ async def _add_room(
 
 
 _NO_DECISIONS = DecisionAvailability(
-    enabled=False,
     server=ServerDefault(endpoint_url=None, api_key=None, endpoint_allowed=True),
     store=DecisionSettingsStore(),
     default_routing=RoutingMode.FOLLOW_UPS,
@@ -145,6 +145,7 @@ class TestDetailMatchesList:
             _USER_STORE,
             viewer,
             is_admin,
+            Response(),
         )
         summary = next(r for r in listed if r.id == room.id)
         return detail.model_dump(

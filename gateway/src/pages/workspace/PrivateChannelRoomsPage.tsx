@@ -101,7 +101,7 @@ export function describeAsk(result: AskPlatformResult): string {
 
 export function confirmText(untyped: number): string {
   const base =
-    "Only the people in each room will see it in Switch. The channels aren't changed. A room's owner or an admin can make it Public again in its settings.";
+    "Only the people in each room will see it in Switch. The channels aren't changed. A room's owner can make it Public again in its settings.";
   if (!untyped) return base;
   return `${base} ${untyped === 1 ? "1 of these has" : `${untyped} of these have`} no recorded channel type: if its channel is public, it will still become Private.`;
 }

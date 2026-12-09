@@ -39,6 +39,7 @@ from tests.switch_core.accounts.test_account_deletion import (
     ADMIN_EMAIL,
     _deletion,
     _SignInFlows,
+    outside_switch,
 )
 from tests.switch_core.gateway.test_identity_session_check import _AuthKitSignOut
 from tests.switch_core.gateway.test_organization_admin_notices import (
@@ -65,6 +66,7 @@ def _app(
     app.state.sign_in_flows = _SignInFlows()
     app.state.identity_sessions = IdentitySessions(session_factory, None, TEST_KEYRING)
     app.state.organization_purge = deletion.machines
+    app.state.outside_switch = outside_switch(session_factory)
     overrides = app.dependency_overrides
     overrides[gw_deps.get_session] = _session_dep
     overrides[gw_deps.get_system_session] = _session_dep
@@ -141,6 +143,8 @@ async def test_a_member_beside_another_admin_may_delete_and_nothing_changes(
         "machine": None,
         "machines": 0,
         "moved_recently": False,
+        "organizations": [],
+        "refusal_with_organizations": None,
     }
     async with session_factory() as session:
         assert await session.get(User, member) is not None
@@ -238,9 +242,9 @@ async def test_deleting_an_org_admin_emails_after_the_response_holding_nothing(
     session_factory: async_sessionmaker[AsyncSession],
     pool_checkouts: PoolCheckouts,
 ) -> None:
-    """The organization's admins and the person are e-mailed once the
-    account is gone and the response has been sent, with no connection held
-    while the relay is talked to."""
+    """The organization's other admins are e-mailed once the account is gone
+    and the response has been sent, with no connection held while the relay
+    is talked to. The person who deleted their own account is not."""
     leaving = await _make_member(
         session_factory, name="leaving-admin", tenant_id=TENANT_ZERO_ID, role="member"
     )
@@ -267,10 +271,7 @@ async def test_deleting_an_org_admin_emails_after_the_response_holding_nothing(
         )
 
     assert deleted.status_code == 200, deleted.text
-    assert sorted(mailer.seen) == [
-        ("leaving-admin@example.invalid", True, 0),
-        ("staying-admin@example.invalid", True, 0),
-    ]
+    assert sorted(mailer.seen) == [("staying-admin@example.invalid", True, 0)]
     async with session_factory() as session:
         assert await session.get(User, leaving) is None
 

@@ -2,15 +2,16 @@
 room's own documents.
 
 - A resource's rooms, and its attached-rooms count, take in only rooms the
-  caller may read. So do a room's links and the room graph. A tenant admin
-  sees every one. Whoever may manage a resource is still told how many rooms
+  caller may read. So do a room's links and the room graph. The operator
+  sees every one; a tenant admin only those any member would. Whoever may manage a resource is still told how many rooms
   they cannot read it is in, though never their names.
 - Unlinking a reference, document or package from a room is for the room's
-  owner and tenant admins (`room_policy`), and for the resource's own owner
+  owner, its room admins and the operator (`room_policy`), and for the
+  resource's own owner
   while they take part in the room. Taking part is not enough on its own, and
   a room's write visibility grants nothing.
 - A room-scoped document is deleted by its creator (an agent's document is
-  recorded under the agent's owner), the room's owner, or a tenant admin.
+  recorded under the agent's owner), the room's owner, or the operator.
 - Whoever takes part in a private room may read its resources.
 
 Each flag the dashboard reads says the same as the route that enforces it.
@@ -24,9 +25,10 @@ from dataclasses import dataclass
 from types import SimpleNamespace
 
 import pytest
-from fastapi import HTTPException
+from fastapi import HTTPException, Response
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from switch_core.authz import Principal
 from switch_core.bridges.agent.protocol.agent_connections import AgentConnectionRegistry
 from switch_core.bridges.resource.service import ResourceService
 from switch_core.db.models import Document, Room, User, room_agents
@@ -67,7 +69,7 @@ from switch_core.gateway.room_links import (
 )
 from switch_core.gateway.rooms import list_rooms
 from switch_core.gateway.schemas import LinkedRoomCreateRequest
-from tests.switch_core.gateway.agent_route_harness import SERVICES_ON, add_agent
+from tests.switch_core.gateway.agent_route_harness import add_agent
 
 _ROOM_STORE = RoomStore()
 _USER_STORE = UserStore()
@@ -85,8 +87,8 @@ def _svc(session_factory: async_sessionmaker[AsyncSession]) -> ResourceService:
     )
 
 
-async def _user(session: AsyncSession, name: str) -> User:
-    user = User(name=name, email=f"{name}@example.com", role="user")
+async def _user(session: AsyncSession, name: str, *, role: str = "user") -> User:
+    user = User(name=name, email=f"{name}@example.com", role=role)
     session.add(user)
     await session.flush()
     return user
@@ -111,7 +113,8 @@ async def _room(
 @dataclass
 class _World:
     """`owner` owns every room. `member` takes part in `theirs` through an
-    agent they own, and in nothing else; `stranger` takes part in nothing.
+    agent they own, and in nothing else; `stranger` and `operator` take part
+    in nothing. Asked as an admin, `stranger` is a tenant admin.
 
     - `public`: publicly readable, and once publicly writable, which no
       longer lets `member` or `stranger` change it.
@@ -122,6 +125,7 @@ class _World:
     owner: User
     member: User
     stranger: User
+    operator: User
     public: Room
     theirs: Room
     hidden: Room
@@ -132,6 +136,7 @@ async def _world(session: AsyncSession) -> _World:
     owner = await _user(session, "owner")
     member = await _user(session, "member")
     stranger = await _user(session, "stranger")
+    operator = await _user(session, "operator", role="admin")
     public = await _room(session, "public", owner, read="public", write="public")
     theirs = await _room(session, "theirs", owner, read="private", write="private")
     hidden = await _room(session, "hidden", owner, read="private", write="private")
@@ -139,7 +144,7 @@ async def _world(session: AsyncSession) -> _World:
     await session.execute(
         room_agents.insert().values(room_id=theirs.id, agent_id=agent.id)
     )
-    return _World(owner, member, stranger, public, theirs, hidden, agent.id)
+    return _World(owner, member, stranger, operator, public, theirs, hidden, agent.id)
 
 
 async def _shared_document(
@@ -158,7 +163,10 @@ async def _shared_document(
     )
     for room in (world.public, world.theirs, world.hidden):
         await svc.attach_document_to_room(
-            session, room.id, doc.id, user_id=world.owner.id
+            session,
+            room.id,
+            doc.id,
+            principal=Principal(world.owner.id, is_admin=False, is_operator=False),
         )
     return doc
 
@@ -212,16 +220,21 @@ async def test_a_resource_lists_only_the_rooms_its_viewer_may_read(
             "public": False
         }
         assert await _count_of(session, svc, doc, world.stranger, False) == 1
-        # A tenant admin sees, and may unlink from, every room.
-        assert await _rooms_of(session, svc, doc, world.stranger, True) == {
+        # The operator sees, and may unlink from, every room; a tenant admin
+        # sees what anyone not in them does.
+        assert await _rooms_of(session, svc, doc, world.operator, True) == {
             "public": True,
             "theirs": True,
             "hidden": True,
         }
-        assert await _count_of(session, svc, doc, world.stranger, True) == 3
+        assert await _count_of(session, svc, doc, world.operator, True) == 3
+        assert await _rooms_of(session, svc, doc, world.stranger, True) == {
+            "public": False
+        }
+        assert await _count_of(session, svc, doc, world.stranger, True) == 1
 
 
-async def test_unlinking_is_for_the_room_owner_admins_and_the_resource_owner(
+async def test_unlinking_is_for_the_room_owner_the_operator_and_the_resource_owner(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     svc = _svc(session_factory)
@@ -238,7 +251,10 @@ async def test_unlinking_is_for_the_room_owner_admins_and_the_resource_owner(
             instructions="",
         )
         await svc.attach_package_to_room(
-            session, world.public.id, pkg.id, user_id=world.owner.id
+            session,
+            world.public.id,
+            pkg.id,
+            principal=Principal(world.owner.id, is_admin=False, is_operator=False),
         )
         await session.commit()
 
@@ -250,6 +266,7 @@ async def test_unlinking_is_for_the_room_owner_admins_and_the_resource_owner(
             _USER_STORE,
             world.member,
             False,
+            Response(),
         )
         assert {r.name: (r.can_write, r.can_unlink) for r in summaries} == {
             "public": (False, False),
@@ -270,9 +287,13 @@ async def test_unlinking_is_for_the_room_owner_admins_and_the_resource_owner(
         with pytest.raises(HTTPException) as refused:
             await _detach(session, svc, world.theirs, doc.id, world.member, False)
         assert refused.value.status_code == 403
-        # The room's owner may, and so may an admin, from a room they are not in.
+        # The room's owner may, and so may the operator, from a room they are
+        # not in; a tenant admin may not even see it.
+        with pytest.raises(HTTPException) as refused:
+            await _detach(session, svc, world.hidden, doc.id, world.stranger, True)
+        assert refused.value.status_code == 404
         await _detach(session, svc, world.theirs, doc.id, world.owner, False)
-        await _detach(session, svc, world.hidden, doc.id, world.stranger, True)
+        await _detach(session, svc, world.hidden, doc.id, world.operator, True)
 
         assert await _rooms_of(session, svc, doc, world.owner, False) == {
             "public": True
@@ -297,7 +318,10 @@ async def test_a_resource_owner_unlinks_theirs_from_a_room_they_take_part_in(
         )
         for room in (world.public, world.theirs):
             await svc.attach_document_to_room(
-                session, room.id, doc.id, user_id=world.owner.id
+                session,
+                room.id,
+                doc.id,
+                principal=Principal(world.owner.id, is_admin=False, is_operator=False),
             )
         await session.commit()
 
@@ -312,7 +336,7 @@ async def test_a_resource_owner_unlinks_theirs_from_a_room_they_take_part_in(
         await _detach(session, svc, world.theirs, doc.id, world.member, False)
 
 
-async def test_a_room_document_is_deleted_by_its_creator_the_room_owner_or_an_admin(
+async def test_a_room_document_is_deleted_by_its_creator_the_room_owner_or_the_operator(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     svc = _svc(session_factory)
@@ -373,8 +397,8 @@ async def test_a_room_document_is_deleted_by_its_creator_the_room_owner_or_an_ad
         await _detach(session, svc, world.public, by_creator.id, world.member, False)
         assert await can_remove(by_owner, world.owner, False) is True
         await _detach(session, svc, world.public, by_owner.id, world.owner, False)
-        assert await can_remove(by_admin, world.stranger, True) is True
-        await _detach(session, svc, world.public, by_admin.id, world.stranger, True)
+        assert await can_remove(by_admin, world.operator, True) is True
+        await _detach(session, svc, world.public, by_admin.id, world.operator, True)
 
 
 async def test_those_taking_part_in_a_private_room_read_its_resources(
@@ -414,8 +438,7 @@ async def test_a_reference_follows_the_same_rules(
         ref = await svc.create_reference(
             session,
             created_by_kind="user",
-            owner_id=world.owner.id,
-            is_admin=False,
+            owner=Principal(world.owner.id, is_admin=False, is_operator=False),
             read_visibility="public",
             write_visibility="private",
             type="github",
@@ -426,7 +449,10 @@ async def test_a_reference_follows_the_same_rules(
         )
         for room in (world.public, world.theirs, world.hidden):
             await svc.attach_reference_to_room(
-                session, room.id, ref.id, user_id=world.owner.id
+                session,
+                room.id,
+                ref.id,
+                principal=Principal(world.owner.id, is_admin=False, is_operator=False),
             )
         await session.commit()
 
@@ -490,7 +516,7 @@ async def test_links_and_the_room_graph_name_only_rooms_the_viewer_may_read(
         ]
 
         admin_graph = await get_room_link_graph(
-            session, svc, _ROOM_STORE, world.stranger, True
+            session, svc, _ROOM_STORE, world.operator, True
         )
         assert {room.name for room in admin_graph.rooms} == {
             "public",
@@ -518,7 +544,10 @@ async def test_a_resource_owner_is_told_how_many_private_rooms_use_it(
             content="",
         )
         await svc.attach_document_to_room(
-            session, world.hidden.id, doc.id, user_id=world.owner.id
+            session,
+            world.hidden.id,
+            doc.id,
+            principal=Principal(world.owner.id, is_admin=False, is_operator=False),
         )
         await session.commit()
 
@@ -534,8 +563,8 @@ async def test_a_resource_owner_is_told_how_many_private_rooms_use_it(
         assert await counts(world.member, False) == (1, 1)
         # Anyone else who may not read the room is not told of it at all.
         assert await counts(world.stranger, False) == (0, 0)
-        # An admin reads every room, so none is hidden from them.
-        assert await counts(world.stranger, True) == (1, 0)
+        # The operator reads every room, so none is hidden from them.
+        assert await counts(world.operator, True) == (1, 0)
 
 
 async def test_a_link_reply_names_only_a_room_its_maker_may_read(
@@ -595,13 +624,12 @@ async def test_an_agents_detail_names_only_rooms_its_viewer_may_read(
                 protocol,  # type: ignore[arg-type]
                 user,
                 admin,
-                SERVICES_ON,  # type: ignore[arg-type]
             )
             return {room.room_name for room in detail.rooms}
 
         assert await rooms_seen_by(world.member, False) == {"public", "theirs"}
         assert await rooms_seen_by(world.stranger, False) == {"public"}
-        assert await rooms_seen_by(world.stranger, True) == {"public", "theirs"}
+        assert await rooms_seen_by(world.operator, True) == {"public", "theirs"}
 
 
 async def test_agents_rooms_name_only_rooms_their_viewer_may_read(
@@ -653,7 +681,7 @@ async def test_agents_rooms_name_only_rooms_their_viewer_may_read(
             member: {"public"},
             colleague_id: {"public"},
         }
-        assert await rooms_seen_by(world.stranger, True) == {
+        assert await rooms_seen_by(world.operator, True) == {
             member: {"public", "theirs"},
             colleague_id: {"public", "theirs"},
         }
@@ -668,8 +696,7 @@ async def test_removing_from_a_package_names_only_readable_rooms(
         ref = await svc.create_reference(
             session,
             created_by_kind="user",
-            owner_id=world.owner.id,
-            is_admin=False,
+            owner=Principal(world.owner.id, is_admin=False, is_operator=False),
             read_visibility="public",
             write_visibility="public",
             type="github",
@@ -688,11 +715,17 @@ async def test_removing_from_a_package_names_only_readable_rooms(
             instructions="",
         )
         await svc.add_reference_to_package(
-            session, pkg.id, ref.id, user_id=world.owner.id, is_admin=False
+            session,
+            pkg.id,
+            ref.id,
+            principal=Principal(world.owner.id, is_admin=False, is_operator=False),
         )
         for room in (world.public, world.hidden):
             await svc.attach_package_to_room(
-                session, room.id, pkg.id, user_id=world.owner.id
+                session,
+                room.id,
+                pkg.id,
+                principal=Principal(world.owner.id, is_admin=False, is_operator=False),
             )
         await session.commit()
 

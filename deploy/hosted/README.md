@@ -9,11 +9,32 @@ The rest of this section describes boxes.
 
 A box is a Kubernetes StatefulSet named `box` in a
 namespace of its own (`agents-user-<keyed id>`) on the box cluster, one per
-user whatever workspaces they use it in. It runs the standard
+user per workspace they use it in. It runs the standard
 `switch-agent-controller`, the program a laptop or an SSH host runs agents
-with, in box mode (`--box` and the image's `/etc/switch/box` marker). The user's managed agents placed on it run there, each as a Linux
-user of its own. Each box keeps its agents' disk on a volume (a PVC) that
-sleeping never touches.
+with, in box mode (`--box` and the image's `/etc/switch/box` marker). The
+user's managed agents placed on it run there, each in a process of its own but
+all as the same OS user, on one shared agents disk, so the agents on one box
+share one trust domain. Each box keeps its agents' disk on a volume (a PVC)
+that sleeping never touches.
+
+Because of that shared OS user, a box serves one workspace: another workspace
+gets a box of its own, and a cleaned-up box is brought back only for the one
+workspace it served. This keeps workspaces apart; it does not separate agents
+within one workspace, which still share one trust domain on their box. A v1
+machine still serves up to eight workspaces, and an operator doesn't move a v1
+machine serving more than one workspace its owner is still a member of to a
+box: the move refuses with `several_workspaces`, at its start or, if the owner
+came back to another of its workspaces meanwhile, before or at the flip, where
+it stops with the v1 machine frozen for the operator to roll back.
+
+### Boxes from before a box served one workspace
+
+A box joined to more than one workspace before this rule is reached only from
+the workspace it serves (`cloud_machines.tenant_id`); another workspace's row
+left on it is not used, and nothing is deleted or stopped automatically. Each
+claim on it logs a warning naming the box and how many workspaces it has rows
+in. Operators should list the live boxes with more than one
+`machine_workspaces` row and clean up the leftover rows with each owner.
 
 This directory holds what runs the boxes:
 
@@ -88,8 +109,8 @@ to set it (with `HOSTED_LAUNCH_CAPACITY` left at 0, nothing else changes).
 server, one per user, 0–100; 0
 means the server cannot run them. **With hosted agents v2 on,**
 `HOSTED_LAUNCH_CAPACITY_PER_WORKSPACE` (0 or more) caps the live machines serving
-any one workspace under that, so one workspace can't take them all; a box
-serving several workspaces counts in each. 0 means no per-workspace limit, and
+any one workspace under that, so one workspace can't take them all; each box
+counts in the one workspace it serves. 0 means no per-workspace limit, and
 Core warns at start. A person has one box in each workspace they use hosted
 agents in, and `HOSTED_BOXES_PER_PERSON` (0–100, default 3, 0 for no limit)
 caps how many they may have across workspaces, so making more workspaces can't
@@ -333,7 +354,19 @@ addressed to one of its agents wakes it, and the room is told so. A machine its
 owner stopped stays stopped.
 
 A box is never rebooted by the agent; a new box image is rolled out by the
-platform. A v1 machine installs security updates every day and reboots itself
+platform. The box operator moves a box onto it only while it's asleep, so
+Core puts each box still on an older image to sleep itself, at its first
+quiet spell: no turn running on its agents and none for 5 minutes, sessions
+open or not, and awake for 5 minutes. Once the operator has moved it, Core
+wakes it again on the new image; a box that slept on its own isn't woken. A
+box that never goes quiet is made to take the update by its deadline, set
+per update by its urgency in `HOSTED_BOX_UPDATE`: `critical` at once (a turn
+still running 15 minutes on is cut off), `high` within 4 hours, `low` (the
+default, for a target the operator reports with no setting) within 2 days.
+For `high` and `low` the owner is emailed an hour before. Nothing is stopped
+while the operator holds its rollout.
+
+A v1 machine installs security updates every day and reboots itself
 within 7 days of one that needs a reboot, a new kernel say, even while sessions
 run ([machine/README.md](machine/README.md), "Security updates and reboots");
 its controllers stop reporting for the minute or two the reboot takes.
@@ -341,11 +374,17 @@ its controllers stop reporting for the minute or two the reboot takes.
 | Setting | Default | Meaning |
 |---|---|---|
 | `HOSTED_LAUNCH_CAPACITY` | 0 | Boxes at once. 0 disables. v1 machines are not counted. |
-| `HOSTED_IDLE_STOP_MINUTES` | 30 | Idle minutes before a machine sleeps. 0 disables. At most 1440. |
+| `HOSTED_IDLE_STOP_MINUTES` | 120 | Idle minutes before a machine sleeps. 0 disables. At most 1440. |
 | `HOSTED_DISK_RETENTION_DAYS` | 7 | Days a disk is kept after its last agent leaves. 1–90. |
+| `HOSTED_BOX_UPDATE` | unset | JSON `{image, urgency, published_at}` for one box image update (`critical`, `high` or `low`), ignored once the operator's target is another image. Unset: the operator's target, as `low`. |
 
 A machine that does not start, or whose controller does not report, within 10
-minutes goes to error. Use Retry in Switch Console.
+minutes goes to error. Use Retry in Switch Console. A box in error whose
+controller never enrolled holds nothing worth keeping: 30 minutes after it
+failed, whatever `HOSTED_IDLE_STOP_MINUTES` is, it is released and deleted,
+unless its person is still setting it up (no agent yet, claimed less than
+`HOSTED_ONBOARDING_GRACE_HOURS` ago, a day by default) or
+`HOSTED_IDLE_STOP_MINUTES` is 0.
 
 ## Moving to one machine per user
 

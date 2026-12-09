@@ -49,7 +49,9 @@ from switch_core.bridges.collaboration.session.form import (
     resolve_pressed_position,
 )
 from switch_core.bridges.collaboration.session.renderers import (
+    PICKS_ACTION,
     Control,
+    RequestReference,
     offered_controls,
     parse_answer_position,
 )
@@ -71,6 +73,11 @@ from .test_discord_sdk_only import (
     _no_thread_yet,
     _Thread,
     _Webhook,
+)
+from .test_session_questions_cards import (
+    _amend_questions,
+    _one_question,
+    _question,
 )
 
 PRESSER_ID = 4242
@@ -124,6 +131,7 @@ class _Interaction:
         kind: discord.InteractionType = discord.InteractionType.component,
     ) -> None:
         self.type = kind
+        self.id = 9001
         self.guild_id = guild_id
         self.data: dict[str, Any] = {"custom_id": custom_id, "component_type": 2}
         self.channel = channel
@@ -490,7 +498,7 @@ async def test_a_settled_card_in_a_dm_keeps_the_agents_name_on_its_line() -> Non
     )
 
     assert dm.messages[501].edits[0]["content"] == (
-        f"-# **my-agent**: Approved by <@{PRESSER_ID}> · Allow once · request `R7`"
+        f"-# **my-agent (AI agent)**: Approved by <@{PRESSER_ID}> · Allow once · request `R7`"
     )
 
 
@@ -1135,3 +1143,73 @@ class _HttpResponse:
     status = 400
     reason = "Bad Request"
     headers: dict[str, str] = {}
+
+
+# ── A question that takes several options ────────────────────────────────────
+
+
+def _several(options: int = 2) -> RequestCard:
+    request = _amend_questions(_one_question(), [_question(1, options, True, False)])
+    return RequestCard(request, RequestReference(token="tok-1", handle="R7"))
+
+
+async def _post_several(adapter: DiscordAdapter, options: int = 2) -> RequestCard:
+    card = _several(options)
+    await adapter.post_rich(
+        str(CHANNEL_ID), "my-agent", card, f"{CHANNEL_ID}:{ROOT_MESSAGE_ID}"
+    )
+    return card
+
+
+async def test_a_question_taking_several_options_offers_a_menu_to_tick() -> None:
+    """Buttons cannot answer it, since one press is one option. A menu that
+    takes as many as apply can."""
+    adapter, _channel, _thread, webhook, _seen = _answering()
+    await _post_several(adapter, options=3)
+
+    (menu,) = webhook.sent[0]["view"].children
+    assert isinstance(menu, discord.ui.Select)
+    assert menu.custom_id == "sw:tok-1:picks"
+    assert (menu.min_values, menu.max_values) == (1, 3)
+    assert [(option.label, option.value) for option in menu.options] == [
+        ("1. O1", "1"),
+        ("2. O2", "2"),
+        ("3. O3", "3"),
+    ]
+    assert "Pick all that apply from the menu" in webhook.sent[0]["content"]
+    assert "`R7 1,2`" in webhook.sent[0]["content"]
+
+
+async def test_what_was_ticked_arrives_with_the_card_it_was_ticked_on() -> None:
+    adapter, _channel, thread, webhook, seen = _answering()
+    card = await _post_several(adapter, options=3)
+    (menu,) = webhook.sent[0]["view"].children
+    interaction = _Interaction(menu.custom_id, channel=thread, message=_message(thread))
+    interaction.data["values"] = ["3", "1"]
+
+    await adapter._handle_interaction(interaction)
+
+    assert len(seen) == 1
+    assert seen[0].action_id == PICKS_ACTION
+    assert seen[0].value == card.reference.token
+    assert seen[0].picked == ["3", "1"]
+
+
+async def test_more_options_than_a_menu_holds_are_answered_by_typing() -> None:
+    adapter, _channel, _thread, webhook, _seen = _answering()
+    await _post_several(adapter, options=26)
+
+    assert webhook.sent[0].get("view") is None
+    assert "Pick all that apply from the menu" not in webhook.sent[0]["content"]
+
+
+async def test_a_button_press_carries_no_ticks() -> None:
+    adapter, _channel, thread, webhook, seen = _answering()
+    await _post_card(adapter)
+    _label, custom_id = _buttons(webhook.sent[0])[0]
+    interaction = _Interaction(custom_id, channel=thread, message=_message(thread))
+    interaction.data["values"] = ["1"]
+
+    await adapter._handle_interaction(interaction)
+
+    assert seen[0].picked == []

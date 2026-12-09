@@ -151,7 +151,7 @@ passed or not. A teardown that leaves something behind fails the scenario.
 | `attachment-names` | A file whose name is not latin-1 is posted, listed by `read_context` and downloaded under its own name (`filename*` in `Content-Disposition`). | — |
 | `client-mistakes` | An outsider reading a room gets a 403, and a history timestamp that is not ISO 8601 a 400 naming the parameter; never a 500. | — |
 | `room-capture` | A room built from a document keeps the package it names, and the room captured back as a document builds a second room with the same package; both rooms delete. | — |
-| `follow-ups` | Follow the conversation: an untagged message continuing an exchange the agent just answered, or replying in its thread, reaches it; one after another agent spoke, or after the window, does not; an agent's message follows no one. | Mattermost; ephemeral only, where the stack turns the flag on with a 20-second window |
+| `follow-ups` | Follow the conversation: an untagged message continuing an exchange the agent just answered, or replying in its thread, reaches it; one after another agent spoke, or after the window, does not; an agent's message follows no one. | Mattermost; ephemeral only, where the stack sets a 20-second window |
 
 If `mattermost-roundtrip` passes and a provider-lane scenario fails, the fault
 is in the agent session, not in Switch, the bridge or the harness.
@@ -202,13 +202,12 @@ on the UI.
   entered into that workspace with no role in the organization. Each scenario
   makes its own, signing every account but the operator's up (see "Throwaway
   accounts"), and every name goes through the run's naming helper.
-- **The flags.** Every row assumes agent management, connectors, the
-  organization's connector apps, chats and getting started are on, so every
-  page is there to open. The stack script turns them on for the browser lane,
-  and the scenarios refuse to run without them. A row that needs another flag
-  names it (message routing's `decision_routing`), and is checked against the
-  server's flags as they are: off, the page says it is not turned on and the
-  menu leaves it out.
+- **The flags.** Every row assumes agent management and cloud machines
+  (`hosted_agents`, which getting started on the web follows) are on, so every
+  page is there to open. The stack script turns cloud machines on for the
+  browser lane, and the scenarios refuse to run without them. A row that needs
+  another flag names it, and is checked against the server's flags as they
+  are: off, the page says it is not turned on and the menu leaves it out.
 - **Only on `ephemeral`.** Accounts and organizations are left behind.
   What the accounts own is removed; the operator's choice of
   workspace for its next sign-in is put back, since the other scenarios sign

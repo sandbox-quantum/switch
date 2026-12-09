@@ -4,8 +4,10 @@ import asyncio
 import datetime
 import functools
 import logging
+import math
 import secrets
-from collections.abc import AsyncIterator
+import weakref
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Annotated, Any, Literal
@@ -44,6 +46,7 @@ from switch_core.db.stores.revoked_session_store import RevokedSessionStore
 from switch_core.db.stores.room_store import RoomStore
 from switch_core.db.stores.user_store import UserStore
 from switch_core.db.tenant_lookup import (
+    directory_organizations_of_user,
     only_organization_id,
     tenant_of_invitation,
     tenants_bindable_by_user,
@@ -165,10 +168,81 @@ async def hash_password_off_loop(password: str) -> str:
     return await asyncio.to_thread(hash_password, password)
 
 
-async def verify_password_off_loop(password: str, password_hash: str | None) -> bool:
+# Each event loop's own semaphore: one per process in production, and one
+# per test, whose loops come and go.
+_password_checks: weakref.WeakKeyDictionary[
+    asyncio.AbstractEventLoop, asyncio.Semaphore
+] = weakref.WeakKeyDictionary()
+
+
+class PasswordChecksBusy(HTTPException):
+    """Every password check slot stayed taken for the whole wait."""
+
+    def __init__(self, waited_seconds: float) -> None:
+        wait = max(1, math.ceil(waited_seconds))
+        super().__init__(
+            status_code=429,
+            detail="Switch is busy checking other passwords. Try again in "
+            f"{wait} second{'s' if wait != 1 else ''}.",
+            headers={"Retry-After": str(wait)},
+        )
+
+
+class PasswordCheckSlot:
+    """One of the process's password check slots (`password_check_slot`)."""
+
+    def __init__(self) -> None:
+        self.running: asyncio.Future[Any] | None = None
+
+    async def run[T](self, check: Callable[..., T], *args: Any) -> T:
+        """`check` on a worker thread. The slot stays taken until the thread
+        is done, even if the request is cancelled before it is."""
+        running = asyncio.ensure_future(asyncio.to_thread(check, *args))
+        self.running = running
+        return await asyncio.shield(running)
+
+
+@asynccontextmanager
+async def password_check_slot(config: SwitchConfig) -> AsyncIterator[PasswordCheckSlot]:
+    """Hold one of the process's password check slots
+    (`gateway_password_checks_at_once`), or raise `PasswordChecksBusy` if
+    none frees within `gateway_password_check_wait_seconds`. Taken only once
+    an attempt has passed the per-email and per-address limits, so a locked
+    out caller never holds one; the caller takes a refused attempt back off
+    those counts."""
+    loop = asyncio.get_running_loop()
+    slots = _password_checks.get(loop)
+    if slots is None:
+        slots = _password_checks[loop] = asyncio.Semaphore(
+            config.gateway_password_checks_at_once
+        )
+    try:
+        await asyncio.wait_for(
+            slots.acquire(), timeout=config.gateway_password_check_wait_seconds
+        )
+    except TimeoutError:
+        logger.warning(
+            "Refused a password check: %d already running and none finished within %gs",
+            config.gateway_password_checks_at_once,
+            config.gateway_password_check_wait_seconds,
+        )
+        raise PasswordChecksBusy(config.gateway_password_check_wait_seconds) from None
+    slot = PasswordCheckSlot()
+    try:
+        yield slot
+    finally:
+        if slot.running is not None and not slot.running.done():
+            slot.running.add_done_callback(lambda _: slots.release())
+        else:
+            slots.release()
+
+
+async def verify_password_off_loop(
+    password: str, password_hash: str | None, slot: PasswordCheckSlot
+) -> bool:
     """`verify_password` on a worker thread, for the same reason as
-    `hash_password_off_loop`."""
-    return await asyncio.to_thread(verify_password, password, password_hash)
+    `hash_password_off_loop`, in a password check slot the caller holds."""
+    return await slot.run(verify_password, password, password_hash)
 
 
 @functools.cache
@@ -191,10 +265,12 @@ def password_matches(user: User | None, password: str) -> bool:
     return verify_password(password, user.password_hash)
 
 
-async def password_matches_off_loop(user: User | None, password: str) -> bool:
+async def password_matches_off_loop(
+    user: User | None, password: str, slot: PasswordCheckSlot
+) -> bool:
     """`password_matches` on a worker thread, for the same reason as
-    `hash_password_off_loop`."""
-    return await asyncio.to_thread(password_matches, user, password)
+    `hash_password_off_loop`, in a password check slot the caller holds."""
+    return await slot.run(password_matches, user, password)
 
 
 def create_jwt(
@@ -830,7 +906,13 @@ class AuthenticatedCaller:
 
     id: str
     email: str
+    # `users.email_verified_at`: when the account proved it owns `email`, or
+    # None while it has not (`gateway/email_verification.py`).
+    email_verified_at: datetime.datetime | None
     is_operator: bool
+    # The workspace the session selects, as minted and not checked against a
+    # membership, or None (`AuthenticatedSession.tenant_claim`).
+    tenant_claim: str | None
 
 
 async def get_authenticated_caller(
@@ -862,7 +944,11 @@ async def get_authenticated_caller(
         refuse_suspended_account(user)
     bind_person(user.id)
     return AuthenticatedCaller(
-        id=user.id, email=user.email, is_operator=user.role == "admin"
+        id=user.id,
+        email=user.email,
+        email_verified_at=user.email_verified_at,
+        is_operator=user.role == "admin",
+        tenant_claim=payload.get("tenant_id"),
     )
 
 
@@ -1400,6 +1486,41 @@ async def initial_tenant_claim(
     return None
 
 
+async def signed_in_tenant_claim(
+    session_factory: async_sessionmaker[AsyncSession],
+    user_store: UserStore,
+    user: User,
+    workos_organization_id: str | None,
+) -> str | None:
+    """`initial_tenant_claim`, except that a sign-in for one WorkOS
+    organization (an invitation to it, or the one picked on AuthKit's page)
+    lands in that organization's workspace, where the person may enter it,
+    rather than where they were last or on the workspace picker, which would
+    ask them to choose again."""
+    if workos_organization_id is not None:
+        bindable = set(await tenants_bindable_by(session_factory, user.id))
+        # The lookup also returns the organizations following WorkOS that the
+        # person is already in, so keep only the one this sign-in was for.
+        for organization_id in await directory_organizations_of_user(
+            session_factory, user.id, [workos_organization_id]
+        ):
+            async with organization_session(
+                session_factory, organization_id
+            ) as session:
+                organization = await session.get(Organization, organization_id)
+            if (
+                organization is None
+                or organization.workos_organization_id != workos_organization_id
+            ):
+                continue
+            for tenant_id in sorted(
+                await tenants_of_organization(session_factory, organization_id)
+            ):
+                if tenant_id in bindable:
+                    return tenant_id
+    return await initial_tenant_claim(session_factory, user_store, user)
+
+
 async def rebind_if_left(
     request: Request,
     response: Response,
@@ -1413,7 +1534,32 @@ async def rebind_if_left(
     onto the one `initial_tenant_claim` picks, or none, as deleting a
     workspace does, rather than leave it naming one they left. A re-mint, so
     it keeps the session's sign-in time (`session_auth_time`)."""
-    if require_tenant_id() in await tenants_bindable_by(session_factory, user.id):
+    await rebind_unless_enters(
+        request,
+        response,
+        session_factory,
+        user_store,
+        user,
+        config,
+        require_tenant_id(),
+    )
+
+
+async def rebind_unless_enters(
+    request: Request,
+    response: Response,
+    session_factory: async_sessionmaker[AsyncSession],
+    user_store: UserStore,
+    user: User,
+    config: SwitchConfig,
+    tenant_claim: str | None,
+) -> None:
+    """`rebind_if_left` for the workspace the session selects,
+    `tenant_claim`, on a route that binds none: nothing when it selects
+    none, or one they may still enter."""
+    if tenant_claim is None or tenant_claim in await tenants_bindable_by(
+        session_factory, user.id
+    ):
         return
     set_session_cookie(
         response,
@@ -1591,9 +1737,10 @@ def session_tenant(
 
 
 #: What the session found of the caller in the shared account's
-#: organizations, which decides whether it offers creating one there: in one
-#: already (`member`), in none, couldn't be read (`unreadable`), or not asked,
-#: because organizations aren't created there or the caller has a workspace.
+#: organizations. It asks only where organizations are created there, and
+#: only for someone in no workspace who is not the operator. `member` means
+#: they are in one they didn't create. `none` means they are in none.
+#: `unreadable` means the read failed. `not_asked` means it did not ask.
 DirectoryOrganizations = Literal["member", "none", "unreadable", "not_asked"]
 
 
@@ -1617,9 +1764,12 @@ def describe_session_state(
     `/invitations/accept` gets it unstuck. `linked_organization` says whether
     `tenant`'s organization takes its members from a directory. If so,
     `can_add_workspace` is false. Where organizations are created in the
-    shared account, `directory_organizations` says what was found of the
-    caller there (`DirectoryOrganizations`): only someone in none may create
-    one, and the platform operator never may (`OPERATOR_CANNOT_CREATE`)."""
+    shared account, creating one is not offered to the platform operator
+    (`OPERATOR_CANNOT_CREATE`) or to someone in a workspace who created one
+    there. A creator in no workspace is offered it, because creating connects
+    their organization. It is not offered to someone in no workspace who is in
+    one of its organizations that they didn't create. It is also not offered
+    when their organizations can't be read (`DirectoryOrganizations`)."""
     if tenant is not None:
         state: Literal["ready", "needs_selection", "needs_workspace"] = "ready"
     elif tenants:
@@ -1649,10 +1799,15 @@ def describe_session_state(
         is None
         and not (
             config.organizations_created_in_directory
-            and (is_operator or directory_organizations != "none")
+            and (
+                is_operator
+                or directory_organizations in ("member", "unreadable")
+                or (user.created_directory_organization_id is not None and tenants)
+            )
         ),
         organizations_unreadable=directory_organizations == "unreadable",
         in_unfollowed_organization=directory_organizations == "member",
+        free_beta_seen=user.free_beta_seen_at is not None,
         can_add_workspace=tenants_isolated
         and tenant is not None
         and not linked_organization
@@ -1669,6 +1824,9 @@ def describe_session_state(
         connector_apps_in_dashboard=connector_apps_in_dashboard,
         organizations_in_directory=config.organizations_created_in_directory,
         trust_url=config.trust_app_url,
+        support_email=config.gateway_support_email
+        if config.deployment_kind == "switch_cloud"
+        else None,
     )
 
 
@@ -2065,6 +2223,12 @@ async def require_deployment_manager(
     return manager
 
 
+def caller_principal(user: User, is_admin: bool) -> Principal:
+    """The `Principal` a gateway request decides as: `is_admin` from
+    `get_tenant_is_admin`, and the operator bit read from `user` itself."""
+    return Principal(user.id, is_admin=is_admin, is_operator=user.role == "admin")
+
+
 async def get_tenant_is_admin(
     session: Annotated[AsyncSession, Depends(get_session)],
     user: Annotated[User, Depends(get_current_user)],
@@ -2113,8 +2277,9 @@ async def require_room_access(
     *,
     owns_target: bool = False,
 ) -> Room:
-    """Load a room (404 if missing) and authorize `action` for `user` by the
-    room policy (`room_policy`), raising HTTP 403 with its reason if denied.
+    """Load a room (404 if missing, or if `user` may not see it) and
+    authorize `action` for `user` by the room policy (`room_policy`), raising
+    HTTP 403 with its reason if denied.
 
     Shared chokepoint for gateway routers that act on a room they receive by
     id (attaching references, linking rooms, …) so they cannot operate on a
@@ -2122,15 +2287,15 @@ async def require_room_access(
 
     `is_admin` comes from ``get_tenant_is_admin``; it is a parameter rather
     than a read of its own so that a route cannot end up authorizing against
-    a different admin bit than the one its own dependencies resolved. A
-    workspace admin is in the owner tier of every room in their workspace,
-    private ones included.
+    a different admin bit than the one its own dependencies resolved.
+    Administering the workspace puts nobody in a room's owner tier: only the
+    room's owner and the operator are in it (`room_policy`).
     """
     return await authorize_room(
         session,
         room_store,
         room_id,
-        Principal(user.id, is_admin),
+        caller_principal(user, is_admin),
         action,
         owns_target=owns_target,
     )
@@ -2166,15 +2331,21 @@ async def ensure_room_action(
     owns_target: bool = False,
 ) -> None:
     """Raise HTTP 403 with the policy's reason unless `principal` may do
-    `action` to `room`. A room they may not see is not found, so the answer
-    does not confirm that a private room exists."""
+    `action` to `room`. A room they may not see is not found, whatever the
+    action, so the answer does not confirm that a private room exists."""
     decision = await decide_room_action(
         session, room_store, room, principal, action, owns_target=owns_target
     )
-    if not decision.allowed:
-        if action == "read":
-            raise HTTPException(status_code=404, detail="Room not found")
-        raise HTTPException(status_code=403, detail=decision.reason)
+    if decision.allowed:
+        return
+    if (
+        action == "read"
+        or not (
+            await decide_room_action(session, room_store, room, principal, "read")
+        ).allowed
+    ):
+        raise HTTPException(status_code=404, detail="Room not found")
+    raise HTTPException(status_code=403, detail=decision.reason)
 
 
 async def decide_room_action(
@@ -2215,9 +2386,10 @@ async def require_room_unlink(
     owns_target: bool,
 ) -> Room:
     """Load a room and authorize unlinking a reference, document or package
-    from it: raise HTTP 403 unless `user` is its owner or a tenant admin, or
-    owns what is unlinked and is in the room. `owns_target` is whether `user`
-    owns it."""
+    from it: raise HTTP 404 if `user` may not see the room, else 403 unless
+    they are its owner, one of its room admins or the operator, or own what
+    is unlinked and are in the room. `owns_target` is whether `user` owns
+    it."""
     return await require_room_access(
         session, room_store, room_id, user, "unlink", is_admin, owns_target=owns_target
     )
@@ -2235,16 +2407,14 @@ async def takes_part_in_room(
 
 
 async def readable_room_ids(
-    session: AsyncSession, room_store: RoomStore, user: User, is_admin: bool
+    session: AsyncSession, room_store: RoomStore, reader: Principal
 ) -> set[str]:
-    """Ids of every room `user` may read, archived ones included.
+    """Ids of every room `reader` may read, archived ones included.
 
     For endpoints that list rooms reached through something else (a document,
     a package, a reference) so they do not name rooms the caller cannot see.
     """
-    rooms = await room_store.list_readable(
-        session, user.id, is_admin=is_admin, include_archived=True
-    )
+    rooms = await room_store.list_readable(session, reader, include_archived=True)
     return {r.id for r in rooms}
 
 

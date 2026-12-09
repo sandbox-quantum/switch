@@ -88,8 +88,6 @@ export type MessagingAppCreated =
 export type MessagingAppWords = {
   /** "this server": who can add an app, and where Teams would send its messages. */
   thisServer: string;
-  /** "this Switch server’s", in "Adds this Switch server’s own Slack app". */
-  thisSwitchServers: string;
   /** "your server’s", in "sends every message to your server’s own address". */
   yourServers: string;
   /** "the server’s current default", what a new default replaces. */
@@ -411,26 +409,36 @@ export const ConnectMessagingAppDialog = observer(function ConnectMessagingAppDi
 
               {offerInstall && hasWorkspace && (
                 <>
-                  {claimingPlatform === null &&
-                    installable.map((platform) => (
-                      <InstallAppPanel
-                        key={platform}
-                        host={host}
-                        platform={platform}
-                        onInstalled={(bridge) => handleInstalled(platform, bridge)}
-                      />
-                    ))}
-                  {claimable
-                    .filter((c) => claimingPlatform === null || c.platform === claimingPlatform)
-                    .map((c) => (
-                      <ConnectChatPanel
-                        key={c.platform}
-                        host={host}
-                        claimable={c}
-                        onShown={() => setClaimingPlatform(c.platform)}
-                        onConnected={(bridge) => handleInstalled(c.platform, bridge)}
-                      />
-                    ))}
+                  <div className="flex flex-col gap-2">
+                    {claimingPlatform === null && (
+                      <div className="mb-1">
+                        <h3 className="text-sm font-medium">Connect with official Switch app</h3>
+                        <p className="text-sm text-foreground-muted">
+                          Approve it on the platform’s own page, no tokens to copy.
+                        </p>
+                      </div>
+                    )}
+                    {claimingPlatform === null &&
+                      installable.map((platform) => (
+                        <InstallAppPanel
+                          key={platform}
+                          host={host}
+                          platform={platform}
+                          onInstalled={(bridge) => handleInstalled(platform, bridge)}
+                        />
+                      ))}
+                    {claimable
+                      .filter((c) => claimingPlatform === null || c.platform === claimingPlatform)
+                      .map((c) => (
+                        <ConnectChatPanel
+                          key={c.platform}
+                          host={host}
+                          claimable={c}
+                          onShown={() => setClaimingPlatform(c.platform)}
+                          onConnected={(bridge) => handleInstalled(c.platform, bridge)}
+                        />
+                      ))}
+                  </div>
                   {claimingPlatform === null && (
                     <button
                       type="button"
@@ -716,7 +724,7 @@ type InstalledBridge = { bridgeId: string; displayName: string };
 type InstallPhase =
   | { kind: 'idle' }
   | { kind: 'starting' }
-  | { kind: 'waiting'; knownBridgeIds: ReadonlySet<string>; authorizeUrl: string };
+  | { kind: 'waiting'; knownBridgeIds: ReadonlySet<string> };
 
 /**
  * Adds the server's own app for `platform` to the workspace. The platform's
@@ -768,7 +776,7 @@ function InstallAppPanel({
         setPhase({ kind: 'idle' });
         return;
       }
-      setPhase({ kind: 'waiting', knownBridgeIds: new Set(before.map((b) => b.id)), authorizeUrl });
+      setPhase({ kind: 'waiting', knownBridgeIds: new Set(before.map((b) => b.id)) });
     } catch (cause) {
       page.cancel();
       setPhase({ kind: 'idle' });
@@ -776,49 +784,81 @@ function InstallAppPanel({
     }
   };
 
-  if (phase.kind === 'waiting') {
-    return (
-      <div className="flex flex-col gap-2">
-        <p className="flex items-center gap-2 text-sm">
-          <Loader2 className="size-4 animate-spin" />
-          Waiting for {label}…
-        </p>
-        <p className="text-xs text-foreground-muted">
-          Approve the Switch app in the browser window that opened. This {host.words.connection}{' '}
-          appears here as soon as {label} confirms it.
-        </p>
-        <button
-          type="button"
-          className="w-fit text-xs text-foreground-muted underline underline-offset-2 hover:text-foreground"
-          onClick={() => void host.openExternal(phase.authorizeUrl, `Could not open ${label}`)}
-        >
-          Open the {label} page again
-        </button>
-        {bridgesQuery.isError && (
-          <p className="text-xs text-destructive">
-            {host.describeError(
-              bridgesQuery.error,
-              `Could not check whether ${label} is connected yet; still trying`
-            )}
-          </p>
-        )}
-      </div>
-    );
-  }
-
   return (
-    <div className="flex flex-col gap-2">
-      <p className="text-xs text-foreground-muted">
-        Adds {host.words.thisSwitchServers} own {label} app to your {label} workspace. {label} asks
-        you to approve it in your browser; there are no tokens to copy.
-      </p>
-      <Button className="w-fit" onClick={() => void start()} disabled={phase.kind === 'starting'}>
-        {host.icons.hasBridgeIcon(platform) && (
-          <host.icons.BridgeIcon bridgeType={platform} size={16} />
-        )}
-        {phase.kind === 'starting' ? `Opening ${label}…` : `Add to ${label}`}
-      </Button>
+    <OfficialAppRow
+      host={host}
+      platform={platform}
+      busy={phase.kind !== 'idle'}
+      onConnect={() => void start()}
+    >
+      {phase.kind === 'waiting' && (
+        <div className="flex flex-col gap-2">
+          <p className="flex items-center gap-2 text-sm">
+            <Loader2 className="size-4 animate-spin" />
+            Waiting for {label}…
+          </p>
+          <p className="text-xs text-foreground-muted">
+            Approve the Switch app in the browser window that opened. This {host.words.connection}{' '}
+            appears here as soon as {label} confirms it.
+          </p>
+          <p className="text-xs text-foreground-muted">
+            Picked the wrong workspace, or the page said the install failed?{' '}
+            <button
+              type="button"
+              className="underline underline-offset-2 hover:text-foreground"
+              onClick={() => void start()}
+            >
+              Start again
+            </button>{' '}
+            with a new link.
+          </p>
+          {bridgesQuery.isError && (
+            <p className="text-xs text-destructive">
+              {host.describeError(
+                bridgesQuery.error,
+                `Could not check whether ${label} is connected yet; still trying`
+              )}
+            </p>
+          )}
+        </div>
+      )}
       {error && <p className="text-xs text-destructive">{error}</p>}
+    </OfficialAppRow>
+  );
+}
+
+/**
+ * One of the server's own apps as a row: its logo and name, the button that
+ * connects it, and whatever the connect has to say beneath them.
+ */
+function OfficialAppRow({
+  host,
+  platform,
+  busy,
+  onConnect,
+  children,
+}: {
+  host: ConnectMessagingAppHost;
+  platform: string;
+  busy: boolean;
+  onConnect: () => void;
+  children: ReactNode;
+}) {
+  const label = host.platformLabel(platform);
+  return (
+    <div className="flex flex-col gap-3 rounded-lg border border-border px-4 py-3">
+      <div className="flex items-center justify-between gap-3">
+        <span className="flex items-center gap-2 text-sm font-medium">
+          {host.icons.hasBridgeIcon(platform) && (
+            <host.icons.BridgeIcon bridgeType={platform} size={20} />
+          )}
+          {label}
+        </span>
+        <Button variant="ghost" size="sm" onClick={onConnect} disabled={busy}>
+          {busy ? 'Connecting…' : 'Connect'} <span className="sr-only">{label}</span>
+        </Button>
+      </div>
+      {children}
     </div>
   );
 }
@@ -909,19 +949,14 @@ function ConnectChatPanel({
   }
 
   return (
-    <div className="flex flex-col gap-2">
-      <p className="text-xs text-foreground-muted">
-        Connects a {label} group or channel to {host.words.thisSwitchServers} own {label} app. Each
-        chat gets a room; there are no tokens to copy.
-      </p>
-      <Button className="w-fit" onClick={() => void start()} disabled={phase.kind === 'starting'}>
-        {host.icons.hasBridgeIcon(platform) && (
-          <host.icons.BridgeIcon bridgeType={platform} size={16} />
-        )}
-        {phase.kind === 'starting' ? 'Getting a link…' : `Add to ${label}`}
-      </Button>
+    <OfficialAppRow
+      host={host}
+      platform={platform}
+      busy={phase.kind === 'starting'}
+      onConnect={() => void start()}
+    >
       {error && <p className="text-xs text-destructive">{error}</p>}
-    </div>
+    </OfficialAppRow>
   );
 }
 

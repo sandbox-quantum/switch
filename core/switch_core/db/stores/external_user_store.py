@@ -1,4 +1,4 @@
-from collections.abc import Collection
+from collections.abc import Collection, Iterable
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, cast
@@ -33,6 +33,7 @@ from switch_core.db.models import (
     ExternalUser,
     ExternalUserClaim,
     ExternalUserLinkRequest,
+    require_tenant_id,
 )
 from switch_core.db.stores.user_store import UserStore
 
@@ -53,6 +54,17 @@ class LinkRelease:
 
     claim: bool
     request: bool
+
+
+def claimed_handle(claimed: Iterable[ExternalUser], bridge_id: str) -> str | None:
+    """The handle to mention a person by on `bridge_id`, from the accounts
+    they have claimed (`ExternalUserStore.get_by_user`); None when they have
+    claimed none there. Claiming is not exclusive and one person may hold
+    several accounts on a bridge, so the first by name is taken: a second
+    account cannot change who is mentioned between one message and the
+    next."""
+    here = sorted(u.external_username for u in claimed if u.bridge_id == bridge_id)
+    return here[0] if here else None
 
 
 class ExternalUserStore:
@@ -78,7 +90,14 @@ class ExternalUserStore:
         return result.scalar_one_or_none() is not None
 
     async def get(self, session: AsyncSession, user_id: str) -> ExternalUser | None:
-        return await session.get(ExternalUser, user_id)
+        tenant_id = require_tenant_id()
+        result = await session.execute(
+            select(ExternalUser).where(
+                ExternalUser.id == user_id,
+                ExternalUser.tenant_id == tenant_id,
+            )
+        )
+        return result.scalar_one_or_none()
 
     async def rename(
         self, session: AsyncSession, user_id: str, external_username: str
@@ -89,7 +108,7 @@ class ExternalUserStore:
         so claims and room membership are untouched; this is only the label —
         which matters because it is what agents address them by.
         """
-        user = await session.get(ExternalUser, user_id)
+        user = await self.get(session, user_id)
         if user is not None:
             user.external_username = external_username
 
@@ -111,6 +130,14 @@ class ExternalUserStore:
             select(ExternalUser).where(ExternalUser.bridge_id == bridge_id)
         )
         return list(result.scalars().all())
+
+    async def count_by_bridge(self, session: AsyncSession, bridge_id: str) -> int:
+        result = await session.execute(
+            select(func.count())
+            .select_from(ExternalUser)
+            .where(ExternalUser.bridge_id == bridge_id)
+        )
+        return int(result.scalar_one())
 
     async def get_by_bridges(
         self, session: AsyncSession, bridge_ids: Collection[str]
@@ -135,6 +162,22 @@ class ExternalUserStore:
             )
         )
         return list(result.scalars().all())
+
+    async def get_by_transport_user_id(
+        self, session: AsyncSession, bridge_id: str, transport_user_id: str
+    ) -> ExternalUser | None:
+        """The person on this bridge whose human actor is
+        `transport_user_id`, or None."""
+        result = await session.execute(
+            select(ExternalUser)
+            .join(Client, Client.id == ExternalUser.client_id)
+            .where(
+                ExternalUser.bridge_id == bridge_id,
+                Client.transport_user_id == transport_user_id,
+            )
+            .limit(1)
+        )
+        return result.scalar_one_or_none()
 
     async def get_by_client_id(
         self, session: AsyncSession, client_id: str
@@ -206,7 +249,8 @@ class ExternalUserStore:
             return {}
         result = await session.execute(
             select(ExternalUserClaim).where(
-                ExternalUserClaim.external_user_id.in_(external_user_ids)
+                ExternalUserClaim.external_user_id.in_(external_user_ids),
+                ExternalUserClaim.tenant_id == require_tenant_id(),
             )
         )
         claims: dict[str, list[ExternalUserClaim]] = {}
@@ -219,11 +263,17 @@ class ExternalUserStore:
     ) -> ExternalUserClaim | None:
         """The claim as the database has it now, not as this session last saw
         it: a confirmation committed elsewhere a moment ago has to show."""
-        return await session.get(
-            ExternalUserClaim,
-            (external_user_id, switch_user_id),
-            populate_existing=True,
+        tenant_id = require_tenant_id()
+        result = await session.execute(
+            select(ExternalUserClaim)
+            .where(
+                ExternalUserClaim.external_user_id == external_user_id,
+                ExternalUserClaim.user_id == switch_user_id,
+                ExternalUserClaim.tenant_id == tenant_id,
+            )
+            .execution_options(populate_existing=True)
         )
+        return result.scalar_one_or_none()
 
     async def release(
         self, session: AsyncSession, external_user: ExternalUser, switch_user_id: str
@@ -238,16 +288,19 @@ class ExternalUserStore:
         writes the claim, and taking the two in the other order here could
         deadlock against it.
         """
+        tenant_id = require_tenant_id()
         requests = await session.execute(
             delete(ExternalUserLinkRequest).where(
                 ExternalUserLinkRequest.external_user_id == external_user.id,
                 ExternalUserLinkRequest.user_id == switch_user_id,
+                ExternalUserLinkRequest.tenant_id == tenant_id,
             )
         )
         claims = await session.execute(
             delete(ExternalUserClaim).where(
                 ExternalUserClaim.external_user_id == external_user.id,
                 ExternalUserClaim.user_id == switch_user_id,
+                ExternalUserClaim.tenant_id == tenant_id,
             )
         )
         await session.flush()
@@ -357,9 +410,11 @@ class ExternalUserStore:
         started it and all: the person shown as having started a link is the
         one who did.
         """
+        tenant_id = require_tenant_id()
         await session.execute(
             pg_insert(ExternalUserLinkRequest)
             .values(
+                tenant_id=tenant_id,
                 external_user_id=external_user.id,
                 user_id=switch_user_id,
                 requested_by_user_id=requested_by_user_id,
@@ -367,11 +422,16 @@ class ExternalUserStore:
             .on_conflict_do_nothing(index_elements=["external_user_id", "user_id"])
         )
         await session.flush()
-        request = await session.get(
-            ExternalUserLinkRequest,
-            (external_user.id, switch_user_id),
-            populate_existing=True,
+        result = await session.execute(
+            select(ExternalUserLinkRequest)
+            .where(
+                ExternalUserLinkRequest.external_user_id == external_user.id,
+                ExternalUserLinkRequest.user_id == switch_user_id,
+                ExternalUserLinkRequest.tenant_id == tenant_id,
+            )
+            .execution_options(populate_existing=True)
         )
+        request = result.scalar_one_or_none()
         if request is None:
             raise RuntimeError("A link request was written but could not be read back")
         return request
@@ -393,9 +453,15 @@ class ExternalUserStore:
     async def get_link_request(
         self, session: AsyncSession, external_user_id: str, switch_user_id: str
     ) -> ExternalUserLinkRequest | None:
-        return await session.get(
-            ExternalUserLinkRequest, (external_user_id, switch_user_id)
+        tenant_id = require_tenant_id()
+        result = await session.execute(
+            select(ExternalUserLinkRequest).where(
+                ExternalUserLinkRequest.external_user_id == external_user_id,
+                ExternalUserLinkRequest.user_id == switch_user_id,
+                ExternalUserLinkRequest.tenant_id == tenant_id,
+            )
         )
+        return result.scalar_one_or_none()
 
     async def lock_link_request(
         self, session: AsyncSession, external_user_id: str, switch_user_id: str
@@ -407,11 +473,13 @@ class ExternalUserStore:
         redeemed, or the request cancelled, at the same moment. Read past the
         session's identity map, which may hold a copy from before either.
         """
+        tenant_id = require_tenant_id()
         result = await session.execute(
             select(ExternalUserLinkRequest)
             .where(
                 ExternalUserLinkRequest.external_user_id == external_user_id,
                 ExternalUserLinkRequest.user_id == switch_user_id,
+                ExternalUserLinkRequest.tenant_id == tenant_id,
             )
             .with_for_update()
             .execution_options(populate_existing=True)
@@ -428,6 +496,7 @@ class ExternalUserStore:
             delete(ExternalUserLinkRequest).where(
                 ExternalUserLinkRequest.external_user_id == external_user.id,
                 ExternalUserLinkRequest.user_id == switch_user_id,
+                ExternalUserLinkRequest.tenant_id == require_tenant_id(),
             )
         )
         await session.flush()
@@ -646,13 +715,16 @@ class ExternalUserStore:
         await session.flush()
 
     async def delete(self, session: AsyncSession, user_id: str) -> None:
-        user = await session.get(ExternalUser, user_id)
-        if user:
+        user = await self.get(session, user_id)
+        if user is not None:
             await session.delete(user)
             await session.flush()
 
     async def delete_by_bridge(self, session: AsyncSession, bridge_id: str) -> None:
         await session.execute(
-            delete(ExternalUser).where(ExternalUser.bridge_id == bridge_id)
+            delete(ExternalUser).where(
+                ExternalUser.bridge_id == bridge_id,
+                ExternalUser.tenant_id == require_tenant_id(),
+            )
         )
         await session.flush()

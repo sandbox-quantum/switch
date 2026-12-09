@@ -37,6 +37,7 @@ from switch_core.archived_workspace import is_archived
 from switch_core.bridges.collaboration.adapter import PlatformAdapter
 from switch_core.bridges.collaboration.collaboration_core import CollaborationCore
 from switch_core.bridges.collaboration.error_kind import NETWORK_EXCEPTIONS
+from switch_core.bridges.collaboration.inbound_limits import InboundLimits
 from switch_core.bridges.collaboration.ingress import CallbackEndpoint, CallbackIngress
 from switch_core.bridges.collaboration.models import (
     BridgeConnectionConfig,
@@ -65,6 +66,9 @@ from switch_core.db.models import AuditEvent, CollaborationBridge, MessagingInst
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.agent_store import AgentStore
 from switch_core.db.stores.bridge_message_map_store import BridgeMessageMapStore
+from switch_core.db.stores.channel_connection_notice_store import (
+    ChannelConnectionNoticeStore,
+)
 from switch_core.db.stores.client_store import ClientStore
 from switch_core.db.stores.collaboration_bridge_store import CollaborationBridgeStore
 from switch_core.db.stores.delivery_cursor_store import DeliveryCursorStore
@@ -563,16 +567,17 @@ class CollaborationBridgeLifecycleService:
         """Tell a running bridge that one of its people was erased. A bridge
         that is not running has nothing in memory, and loads from the database
         when it starts."""
-        bridge = self._bridges.get(bridge_id)
+        bridge = self.get(bridge_id)
         if bridge is not None:
             await bridge.forget_human(external_user_id, transport_user_id)
 
     def get_adapter(self, bridge_id: str) -> PlatformAdapter | None:
-        """The live adapter for a running bridge, or None if it isn't running.
+        """The live adapter for a running bridge, if it is the bound tenant's,
+        or None if it isn't running.
 
         Used to ask a platform for a channel deeplink without the caller having
         to know the platform specifics."""
-        bridge = self._bridges.get(bridge_id)
+        bridge = self.get(bridge_id)
         return bridge.adapter if bridge is not None else None
 
     def add_bridge_starting_listener(
@@ -789,9 +794,9 @@ class CollaborationBridgeLifecycleService:
         """What a bridge's account search can find a person by, as its
         placeholder: the running adapter's own answer, which can depend on
         what the connection was granted, else the platform's."""
-        bridge = self._bridges.get(bridge_id)
-        if bridge is not None:
-            return bridge.adapter.account_search_hint()
+        adapter = self.get_adapter(bridge_id)
+        if adapter is not None:
+            return adapter.account_search_hint()
         adapter_cls = self._adapter_registry.get(bridge_type) or PlatformAdapter
         return adapter_cls.directory_search_hint
 
@@ -824,6 +829,19 @@ class CollaborationBridgeLifecycleService:
         if adapter_cls is None:
             return True
         return adapter_cls.renders_custom_url_schemes
+
+    def file_relay_gap(self, bridge_type: str) -> str | None:
+        """The platform's name when a file an agent sends reaches it as a
+        notice rather than a file (`PlatformAdapter.relays_files`); None when
+        it relays files.
+
+        Read from the adapter class, like `renders_custom_url_schemes`. An
+        unknown type is reported as relaying them, matching the base class
+        default."""
+        adapter_cls = self._adapter_registry.get(bridge_type)
+        if adapter_cls is None or adapter_cls.relays_files:
+            return None
+        return adapter_cls.display_name
 
     def get_config_schema(self, bridge_type: str) -> dict[str, object]:
         config_cls = self._config_registry.get(bridge_type)
@@ -1374,6 +1392,7 @@ class CollaborationBridgeLifecycleService:
             adapter.set_max_attachment_bytes(self._config.agent_media_max_bytes)
             adapter.set_third_party_avatars(self._config.third_party_avatars_enabled)
             adapter.set_gateway_public_url(self._config.gateway_public_url)
+            adapter.set_dashboard_base_url(self._config.dashboard_base_url)
 
             callback_endpoint = self._callback_ingress.endpoint_for(
                 bridge.type, bridge_id
@@ -1407,6 +1426,7 @@ class CollaborationBridgeLifecycleService:
                 room_store=self._room_store,
                 external_user_store=self._external_user_store,
                 bridge_message_map_store=self._bridge_message_map_store,
+                channel_connection_notice_store=ChannelConnectionNoticeStore(),
                 agent_store=self._agent_store,
                 client_store=self._client_store,
                 room_service=self._room_service,
@@ -1424,6 +1444,9 @@ class CollaborationBridgeLifecycleService:
                 trust_client=self._trust_client,
             )
 
+            collaboration_core.set_inbound_limits(
+                InboundLimits.from_config(self._config)
+            )
             if active and read_back_from is not None:
                 collaboration_core.read_back_from(read_back_from)
 

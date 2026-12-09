@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from datetime import datetime
 from typing import Any
 
@@ -296,13 +296,15 @@ class AgentControllerOperationStore:
                 cut += 1
         return cut
 
-    async def cut_sealed_everywhere(
+    async def cut_sealed_in_tenant(
         self, session: AsyncSession, kind: str, created_before: datetime
     ) -> tuple[int, int]:
-        """On every controller, of every tenant (run with none bound): expire
-        open operations of `kind` created before `created_before`, then cut
-        `sealed` from every finished one still carrying it. Returns how many
-        were expired and how many cut."""
+        """On every controller of the bound tenant: expire open operations of
+        `kind` created before `created_before`, then cut `sealed` from every
+        finished one still carrying it. Returns how many were expired and how
+        many cut. Row-level security confines both to the bound tenant, and
+        refuses them with none bound; `tenants_with_login_checks_to_sweep`
+        names the tenants to bind."""
         expired = await session.execute(
             update(AgentControllerOperation)
             .where(
@@ -367,6 +369,32 @@ class AgentControllerOperationStore:
             update(AgentControllerOperation)
             .where(*conditions)
             .values(state="cancelled", lease_expires_at=None)
+            .returning(AgentControllerOperation.id)
+            .execution_options(synchronize_session=False)
+        )
+        return list(result.scalars().all())
+
+    async def cancel_open_kinds(
+        self,
+        session: AsyncSession,
+        tenant_id: str,
+        *,
+        controller_id: str,
+        kinds: Collection[str],
+        error: dict[str, str],
+    ) -> list[str]:
+        """Cancel the controller's open operations of `kinds`, each saying
+        why in its result's `error`, as a failed one does. Returns the ids
+        cancelled."""
+        result = await session.execute(
+            update(AgentControllerOperation)
+            .where(
+                AgentControllerOperation.tenant_id == tenant_id,
+                AgentControllerOperation.controller_id == controller_id,
+                AgentControllerOperation.kind.in_(kinds),
+                AgentControllerOperation.state.in_(OPEN_STATES),
+            )
+            .values(state="cancelled", lease_expires_at=None, result={"error": error})
             .returning(AgentControllerOperation.id)
             .execution_options(synchronize_session=False)
         )

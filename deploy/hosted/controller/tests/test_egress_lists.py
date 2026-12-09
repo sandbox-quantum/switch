@@ -136,7 +136,8 @@ def test_a_split_box_moves_the_provider_hosts_to_the_controllers_login_only():
     ]
     assert "aiplatform.googleapis.com" in files["ada.ctl.list"]
     # A Codex ChatGPT sign-in: the gateway calls its backend and renews it at OpenAI's sign-in, on its own login.
-    for host in ("chatgpt.com", "auth.openai.com", "platform.claude.com"):
+    # OpenCode Go: the gateway calls opencode.ai with the key, so the agents never reach it.
+    for host in ("chatgpt.com", "auth.openai.com", "platform.claude.com", "opencode.ai"):
         assert host in files["ada.ctl.list"].split()
         assert host not in files["ada.list"].split()
 
@@ -968,7 +969,7 @@ def test_an_open_split_box_reaches_any_host_but_the_ai_providers_and_its_control
     # Google's token endpoint is left to the agents: their own Antigravity renews its login there.
     assert (
         "acl ai_ada dstdomain -n aiplatform.googleapis.com api.anthropic.com api.openai.com auth.openai.com "
-        "chatgpt.com platform.claude.com"
+        "chatgpt.com opencode.ai platform.claude.com"
     ) in conf
     assert "ada.list" not in files  # no list limits the agents
     assert files["ada.ctl.list"].split() == box.ctl_hosts()  # the controller's login is unchanged
@@ -1439,6 +1440,40 @@ def test_bad_host_rules_refuse_the_settings(settings: dict) -> None:
 def test_the_box_settings_ignore_the_host_rules() -> None:
     boxes = parse_egress(RULES, {}, ())
     assert boxes == []
+
+
+def test_numeric_prefixed_domain_rules_use_dstdomain() -> None:
+    from switch_hosted_controller.egress_lists import (
+        HOST_RULES_CONF,
+        SQUID_BOXES_DIR,
+        _is_address,
+        host_rule_files,
+        parse_host_rules,
+    )
+
+    for domain in ("1337x.to", ".1337x.to", "3cx.com", "007.com", "4chan.org", "1password.com"):
+        assert not _is_address(domain)
+
+    rules_json = json.dumps(
+        {
+            "_host_rules": [
+                ["1337x.to", "malware"],
+                [".3cx.com", "malware"],
+                ["203.0.113.7", "malware"],
+            ],
+            "_host_policy": {"malware": "block"},
+        }
+    )
+    rules = parse_host_rules(rules_json)
+    files = host_rule_files(rules)
+
+    assert (
+        f'acl switch_rule_1 dstdomain -n "{SQUID_BOXES_DIR}/_rules-1.list"'
+        in files[HOST_RULES_CONF]
+    )
+    assert files["_rules-1.list"] == "1337x.to\n.3cx.com\n"
+    assert f'acl switch_rule_2 dst "{SQUID_BOXES_DIR}/_rules-2.list"' in files[HOST_RULES_CONF]
+    assert files["_rules-2.list"] == "203.0.113.7/32\n"
 
 
 def test_a_pass_writes_the_host_rules_beside_the_box_files() -> None:

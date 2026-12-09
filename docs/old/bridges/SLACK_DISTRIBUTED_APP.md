@@ -188,7 +188,8 @@ auto-route is turned on there.
                 "group_deleted",
                 "group_archive",
                 "reaction_added",
-                "reaction_removed"
+                "reaction_removed",
+                "app_home_opened"
             ]
         },
         "interactivity": {

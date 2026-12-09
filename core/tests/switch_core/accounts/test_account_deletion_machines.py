@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from sqlalchemy import delete, select
@@ -29,6 +29,7 @@ from switch_core.accounts.organization_purge import PurgeRefused
 from switch_core.db.audit import ServerAuditAction
 from switch_core.db.models import (
     TENANT_ZERO_ID,
+    AgentControllerEnrollmentCode,
     CloudMachine,
     HostedMigration,
     MachineWorkspace,
@@ -322,12 +323,12 @@ async def test_a_box_shared_into_the_persons_workspaces_goes_entirely(
     assert left is None
 
 
-async def test_a_box_whose_workspace_the_person_isnt_in_is_refused(
+async def test_a_box_whose_workspace_the_person_isnt_in_goes_with_the_account(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
-    """A box serves its one workspace (`tenant_id`); one in a workspace the
-    person isn't in is refused, before anything changes, naming no
-    workspace."""
+    """A box serves its one workspace (`tenant_id`) and is its owner's alone.
+    One left in a workspace the person is no longer in refuses nothing and is
+    torn down with the account."""
     deletion, _, _ = _deletion(session_factory)
     user = await _person(session_factory)
     theirs = await _workspace(session_factory, None)
@@ -336,18 +337,15 @@ async def test_a_box_whose_workspace_the_person_isnt_in_is_refused(
     async with session_factory() as session:
         fresh = await session.get(User, user.id)
         assert fresh is not None
-        reason = await deletion.refusal(session, fresh, [ZERO])
-    assert reason is not None and "workspace you're not in" in reason
-    assert theirs.id not in reason
-    with pytest.raises(AccountDeletionRefused):
-        async with session_factory() as session:
-            fresh = await session.get(User, user.id)
-            assert fresh is not None
-            await deletion.delete(session, fresh, [ZERO], actor_id=user.id)
-    async with session_factory() as session:
-        machine = await session.get(CloudMachine, machine_id)
-        assert machine is not None and machine.desired_state == "running"
-    assert await _exists(session_factory, User, user.id)
+        assert await deletion.refusal(session, fresh, [ZERO]) is None
+    with pytest.raises(AccountDeletionWaiting):
+        await _delete(session_factory, deletion, user, [ZERO])
+    await _scaler_stops(session_factory, machine_id)
+    await _removal_runs(session_factory, machine_id)
+    await _delete(session_factory, deletion, user, [ZERO])
+    assert not await _exists(session_factory, User, user.id)
+    assert not await _exists(session_factory, CloudMachine, machine_id)
+    assert await _exists(session_factory, Tenant, theirs.id)
 
 
 async def test_a_leftover_workspace_row_doesnt_block_the_box_going(
@@ -372,6 +370,40 @@ async def test_a_leftover_workspace_row_doesnt_block_the_box_going(
     await _delete(session_factory, deletion, user, [ZERO])
     assert not await _exists(session_factory, User, user.id)
     assert not await _exists(session_factory, CloudMachine, machine_id)
+
+
+async def test_an_unused_enrollment_code_doesnt_block_the_deletion(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """The one-time code a box was issued before its controller enrolled
+    names the box's workspace row: it goes before that row does."""
+    deletion, _, _ = _deletion(session_factory)
+    user = await _person(session_factory)
+    machine_id = await _machine(session_factory, user, "box")
+    async with tenant_session(session_factory, TENANT_ZERO_ID) as session:
+        workspace_id = await session.scalar(
+            select(MachineWorkspace.id).where(MachineWorkspace.machine_id == machine_id)
+        )
+        assert workspace_id is not None
+        code = AgentControllerEnrollmentCode(
+            owner_id=user.id,
+            expires_at=datetime.now(UTC) + timedelta(hours=1),
+            machine_workspace_id=workspace_id,
+        )
+        session.add(code)
+        await session.commit()
+        code_id = code.id
+
+    with pytest.raises(AccountDeletionWaiting):
+        await _delete(session_factory, deletion, user, [ZERO])
+    await _scaler_stops(session_factory, machine_id)
+    await _removal_runs(session_factory, machine_id)
+    await _delete(session_factory, deletion, user, [ZERO])
+    assert not await _exists(session_factory, User, user.id)
+    assert not await _exists(session_factory, AgentControllerEnrollmentCode, code_id)
+    assert not await _exists(
+        session_factory, MachineWorkspace, (TENANT_ZERO_ID, workspace_id)
+    )
 
 
 async def test_a_box_deleted_before_automatic_removal_is_removed_too(

@@ -21,14 +21,17 @@ from contextvars import ContextVar
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any, ClassVar, Literal
+from urllib.parse import urlsplit
 
 import aiohttp
 import discord
+import httpx
 from discord import app_commands
 from discord.http import Route
 from pydantic import ConfigDict, Field, model_validator
 from pydantic.json_schema import SkipJsonSchema
 
+from switch_core.agent_display_name import AI_AGENT_LABEL, with_ai_agent_label
 from switch_core.bridges.agent.commands import COMMANDS_BY_NAME, HELP_HEADING
 from switch_core.bridges.agent.commands import Command as InRoomCommand
 from switch_core.bridges.collaboration.adapter import (
@@ -75,9 +78,9 @@ from switch_core.bridges.collaboration.discord.ui_embeds import (
     settled_notice,
     ui_spec_to_message,
 )
+from switch_core.bridges.collaboration.inbound_files import read_capped
 from switch_core.bridges.collaboration.models import (
     Attachment,
-    AttachmentFailure,
     BridgeConnectionConfig,
     BridgeCredentialError,
     BridgeErrorKind,
@@ -97,6 +100,7 @@ from switch_core.bridges.collaboration.models import (
     InboundMessage,
     InboundUserJoin,
     InboundUserLeave,
+    PendingFile,
     PrivateNoticeDelivery,
     RetireOutcome,
     error_kind_for_status,
@@ -105,9 +109,11 @@ from switch_core.bridges.collaboration.session.renderers import (
     INTERRUPT_ACTION,
     INTERRUPT_LABEL,
     INTERRUPT_QUEUED_NOTE,
+    PICKS_ACTION,
     Control,
     Drawn,
     offered_controls,
+    offered_picks,
     position_action,
 )
 from switch_core.bridges.collaboration.session.renderers.neutral import (
@@ -134,6 +140,9 @@ from switch_core.sessions.contract import TURN_ENDED
 from switch_core.ui_spec import UI_ACTION_PREFIX, UISpec
 
 logger = logging.getLogger(__name__)
+
+# Where Discord serves a message's files from.
+_DISCORD_FILE_DOMAINS = ("discordapp.com", "discordapp.net")
 
 # Webhook minted by the bridge in each channel it posts to; agents share it
 # via per-message username/avatar overrides.
@@ -251,6 +260,11 @@ _MAX_BUTTON_LABEL = 76
 # Five buttons to a row and five rows to a message. A card with more options
 # than that gets none of them rather than some.
 _MAX_BUTTONS = 25
+
+# A select menu holds twenty-five entries of a hundred characters each.
+_MAX_MENU_OPTIONS = 25
+_MAX_MENU_LABEL = 100
+_MENU_PLACEHOLDER = "Pick all that apply"
 
 # The notice a press is owed, collected while the press is being handled.
 #
@@ -403,20 +417,14 @@ def _channel_creation_refused(
 def _private_chat_member_refused(
     error: discord.HTTPException, channel_name: str, user_name: str
 ) -> BridgeOperationError:
-    """What to raise when Discord made a private chat's channel but refused to
-    let its person see it. Like `_channel_creation_refused`, a
-    `BridgeOperationError` so the chat fails with the reason, not a bare 500."""
+    """What to raise when Discord won't say who a private chat's person is on
+    the server, before its channel is made. Like `_channel_creation_refused`,
+    a `BridgeOperationError` so the chat fails with the reason, not a bare
+    500."""
     prefix = (
         f"Discord would not add {user_name} to private channel #{channel_name} "
         f"({error.status}, code {error.code}: {error.text or 'no message'})"
     )
-    if error.code == _MISSING_PERMISSIONS_CODE:
-        return BridgeOperationError(
-            f"{prefix}. The Switch bot's role on this Discord server is missing "
-            "the Manage Roles permission, which Discord asks for to change who "
-            "can see a channel. In Discord, open Server Settings, then Roles, "
-            "select the bot's role and turn on Manage Roles."
-        )
     if error.code == _UNKNOWN_MEMBER_CODE:
         return BridgeOperationError(
             f"{prefix}. {user_name} isn't a member of the Discord server this "
@@ -427,6 +435,25 @@ def _private_chat_member_refused(
 
 def _custom_id(token: str, position: int) -> str:
     return f"{_CUSTOM_ID_PREFIX}:{token}:{position}"
+
+
+# A menu's id ends in a word where a button's ends in its position, so neither
+# reads as the other.
+_PICKS_SUFFIX = "picks"
+
+
+def _picks_id(token: str) -> str:
+    return f"{_CUSTOM_ID_PREFIX}:{token}:{_PICKS_SUFFIX}"
+
+
+def _parse_picks_id(custom_id: str) -> str | None:
+    """The card a menu's answer names, or None if it is not one of ours."""
+    parts = custom_id.split(":")
+    if len(parts) != 3 or parts[0] != _CUSTOM_ID_PREFIX:
+        return None
+    if parts[2] != _PICKS_SUFFIX or not parts[1]:
+        return None
+    return parts[1]
 
 
 def _prompt_id(guild_id: int, token: str, position: int) -> str:
@@ -598,11 +625,23 @@ def _press_action(custom_id: str) -> tuple[str, str] | None:
     if prompt is not None:
         _guild, token, position = prompt
         return position_action(position), token
+    menu = _parse_picks_id(custom_id)
+    if menu is not None:
+        return PICKS_ACTION, menu
     press = _parse_custom_id(custom_id)
     if press is None:
         return None
     token, position = press
     return position_action(position), token
+
+
+def _menu_label(control: Control) -> str:
+    """What a menu entry says: the option's number, as the body numbers it."""
+    label = control.label.strip() or f"Option {control.position}"
+    text = f"{control.position}. {label}"
+    if len(text) > _MAX_MENU_LABEL:
+        text = text[: _MAX_MENU_LABEL - 1].rstrip() + "…"
+    return text
 
 
 def _button_label(control: Control) -> str:
@@ -720,10 +759,11 @@ _NAME_LIMIT = 80
 class _WebhookIdentity:
     """Keep one accepted identity across chunks and attachment retries."""
 
-    def __init__(self, label: str, identifier: str) -> None:
+    def __init__(self, label: str, identifier: str, is_agent: bool) -> None:
         self._label = label
         self._identifier = identifier
-        self._fallback = self._fallback_name(label, identifier)
+        self._is_agent = is_agent
+        self._fallback = self._fallback_name(label, identifier, is_agent)
         self._refused = not self._valid_name(label)
         if self._refused:
             logger.warning(
@@ -750,8 +790,20 @@ class _WebhookIdentity:
             cleaned = cleaned[: _NAME_LIMIT - 1].rstrip() + "…"
         return cleaned
 
+    @staticmethod
+    def _bare(label: str, is_agent: bool) -> str:
+        """`label` without the `AI_AGENT_LABEL` an agent's carries."""
+        suffix = f" {AI_AGENT_LABEL}"
+        if is_agent and label.endswith(suffix):
+            return label[: -len(suffix)]
+        return label
+
+    @staticmethod
+    def _as_sender(name: str, is_agent: bool) -> str:
+        return with_ai_agent_label(name, _NAME_LIMIT) if is_agent else name
+
     @classmethod
-    def _fallback_name(cls, label: str, identifier: str) -> str:
+    def _fallback_name(cls, label: str, identifier: str, is_agent: bool) -> str:
         """What to post as when Discord will not take `label`.
 
         The identifier when Discord takes it. Otherwise the label, or failing
@@ -759,23 +811,33 @@ class _WebhookIdentity:
         to Discord's length, so a reader still recognises the agent; and as a
         last resort `Switch agent`. A name differing from the label only in
         case is passed over: Discord refusing the label for a reason of its own
-        would refuse that too.
+        would refuse that too. An agent's fallback carries `AI_AGENT_LABEL`
+        like its label does.
         """
-        if cls._valid_name(identifier):
-            return identifier
-        for candidate in (cls._readable(label), cls._readable(identifier)):
+        identified = cls._as_sender(identifier, is_agent)
+        if identifier.strip() and cls._valid_name(identified):
+            return identified
+        readable = (
+            cls._readable(cls._bare(label, is_agent)),
+            cls._readable(identifier),
+        )
+        for name in readable:
+            if not name:
+                continue
+            candidate = cls._as_sender(name, is_agent)
             if cls._valid_name(candidate) and candidate.casefold() != label.casefold():
                 return candidate
         return "Switch agent"
 
     def _fallback_payload(self, payload: dict[str, Any]) -> dict[str, Any]:
-        if self._fallback == self._identifier:
+        if self._fallback == self._as_sender(self._identifier, self._is_agent):
             return payload
         if "embed" in payload or "embeds" in payload:
             raise CardRejectedError(
                 "Webhook identity disclosure requires a payload without embeds"
             )
-        named = self._label if self._label.strip() else self._identifier
+        bare = self._bare(self._label, self._is_agent)
+        named = bare if bare.strip() else self._identifier
         disclosure = discord.Embed()
         disclosure.set_footer(
             text=(
@@ -1002,12 +1064,17 @@ class DiscordAdapter(PlatformAdapter):
     #: it goes to them as a direct message from the bot.
     private_notice_delivery: ClassVar[PrivateNoticeDelivery] = "direct_message"
 
+    # Discord refuses a longer webhook username outright.
+    sender_field_limit: ClassVar[int | None] = _NAME_LIMIT
+
     # The status is one short line in the channel, watched for its clock, so
-    # the seconds moving is the line doing its job. Every ten seconds for the
-    # first hour; Discord limits edits to messages older than that, so past it
+    # the seconds moving is the line doing its job: still for longer than a
+    # few seconds, it reads as stuck. Every three seconds for the first hour,
+    # one edit a turn well inside Discord's five per five seconds in a
+    # channel; Discord limits edits to messages older than that, so past it
     # the line shows a timestamp the client keeps current instead.
     redraws_for_elapsed_time: ClassVar[bool] = True
-    clock_redraw_seconds: ClassVar[float] = 10.0
+    clock_redraw_seconds: ClassVar[float] = 3.0
     clock_redraws_for_seconds: ClassVar[float | None] = _WRITTEN_CLOCK_SECONDS
 
     # A cleared attention post would otherwise stay as a second status line.
@@ -1080,7 +1147,7 @@ class DiscordAdapter(PlatformAdapter):
                 command_guild_id=self._guild_id,
             )
         # Fired the moment a shared connection is attached, so the start-time
-        # work that needed it (agent-identity provisioning) can re-run. Set by
+        # work that needed it (identities, notices, member sync) can run. Set by
         # CollaborationCore; None on an own-connection bridge, which is never attached.
         self._on_attached: Callable[[], None] | None = None
         # (channel id, webhook name) -> webhook the bridge posts through there.
@@ -1270,7 +1337,8 @@ class DiscordAdapter(PlatformAdapter):
         before anything in it runs; the rest are attached when the connection
         first comes up, and an event reaching a bridge attaches it too, as a
         backstop. An attach after start fires `_on_attached`, which re-runs the
-        start-time provisioning that needed the connection (agent identities).
+        start-time work that needed the connection (agent identities,
+        connection notices, member sync).
         Idempotent and set-once: an own-connection bridge already has one and
         is left alone, and repeated calls after the first are no-ops.
         """
@@ -1873,7 +1941,7 @@ class DiscordAdapter(PlatformAdapter):
         # is synchronous, and a chunked message would otherwise re-resolve per
         # chunk and could split one message across two different avatars.
         agent = await self.agent_rendering(sender_name)
-        identity = _WebhookIdentity(agent.field_label, sender_name)
+        identity = _WebhookIdentity(agent.field_label, sender_name, agent.is_agent)
         allowed_mentions = self._mentions_allowed(content, everyone=room_wide_mention)
         return await self._send_chunked(
             content,
@@ -1960,9 +2028,9 @@ class DiscordAdapter(PlatformAdapter):
                     )
             agent = await self.agent_rendering(sender_name)
             payload["avatar_url"] = agent.icon_url
-            sent = await _WebhookIdentity(agent.field_label, sender_name).send(
-                webhook, payload
-            )
+            sent = await _WebhookIdentity(
+                agent.field_label, sender_name, agent.is_agent
+            ).send(webhook, payload)
             return f"{sent.channel.id}:{sent.id}"
 
     async def settle_card_press(
@@ -2149,7 +2217,7 @@ class DiscordAdapter(PlatformAdapter):
             if thread is not None:
                 kwargs["thread"] = thread
             agent = await self.agent_rendering(sender_name)
-            identity = _WebhookIdentity(agent.field_label, sender_name)
+            identity = _WebhookIdentity(agent.field_label, sender_name, agent.is_agent)
             sent: Any = await identity.send_rebuilding(
                 webhook,
                 lambda: {
@@ -2179,7 +2247,7 @@ class DiscordAdapter(PlatformAdapter):
                 thread_root_id,
             )
 
-    def slash_invite_hint(self) -> str:
+    def slash_invite_hint(self, channel_id: str) -> str:
         # Discord declares each argument as its own named field, so the option
         # name is part of the invocation. Read from the registry the commands
         # are registered from, so a renamed argument cannot leave this stale.
@@ -2279,7 +2347,7 @@ class DiscordAdapter(PlatformAdapter):
             "@name to talk to it."
         )
 
-    def lobby_notice(self, command: str | None) -> str:
+    def lobby_notice(self, command: str) -> str:
         """Discord has no Start, and the bot writes here itself: link prompts
         and private notices about a message. Only a bridge with its own
         connection hears a direct message at all; the shared connection asks
@@ -2313,6 +2381,7 @@ class DiscordAdapter(PlatformAdapter):
                     await interaction.followup.send(
                         answer,
                         ephemeral=True,
+                        suppress_embeds=True,
                         allowed_mentions=self._mentions_allowed(answer, everyone=False),
                     )
                     return
@@ -2414,15 +2483,104 @@ class DiscordAdapter(PlatformAdapter):
         message_type: str | None = None,
         drawn: str | None = None,
     ) -> str | None:
-        # Admin/system messages post as the bot application itself — no
-        # webhook username override — so they read as the platform speaking,
-        # not an agent.
+        if content.startswith(HELP_HEADING):
+            # The commands are the same everywhere; where a turn's activity is
+            # once its line has gone is Discord's alone.
+            content = f"{content}\n\n**To see what an agent did**: {_APPS_MENU_HINT}."
+        # Renders its own body: every caller of `admin_message` passes Switch
+        # Markdown, so the conversion belongs here rather than at each of
+        # them — one of them forgetting is how a notice reached a chat with
+        # its markup showing.
         target = await self._admin_target(channel_id, thread_root_id)
         if target is None:
             return None
-        return await self._send_admin_body(
-            target, channel_id, self._admin_text(content, drawn)
+        body = self._admin_body(self._admin_text(content), drawn)
+        mentions = self._mentions_allowed(body, everyone=False)
+        return await self._send_chunked(
+            body,
+            lambda part: target.send(
+                part, suppress_embeds=True, allowed_mentions=mentions
+            ),
+            where=f"channel {channel_id}",
         )
+
+    async def _admin_target(self, channel_id: str, thread_root_id: str | None) -> Any:
+        """Where an admin/system message goes: the channel, or the thread of
+        `thread_root_id`; None, logged, when Discord gives neither. It posts
+        as the bot application itself — no webhook username override — so it
+        reads as the platform speaking, not an agent."""
+        try:
+            target = await self._get_channel(int(channel_id))
+            if thread_root_id:
+                try:
+                    target = await self._ensure_thread(int(channel_id), thread_root_id)
+                except Exception:
+                    logger.exception(
+                        "Failed to resolve Discord thread for admin message — posting at channel root"
+                    )
+        except (discord.HTTPException, RuntimeError) as e:
+            logger.error(
+                "Failed to post admin message to Discord channel %s: %s",
+                channel_id,
+                e,
+            )
+            return None
+        return target
+
+    def _admin_text(self, content: str) -> str:
+        """An admin/system message's Switch Markdown, rendered for Discord."""
+        if self._hears_only_mentions():
+            # A typed `!command` never reaches Switch here, so `!help` and
+            # every notice name the slash command instead.
+            content = slash_forms_in(content)
+        return self.translate_outbound(content)
+
+    def _admin_card_body(self, content: str, expires_at: datetime | None) -> str:
+        """An admin card's text, ending with when it expires, which Discord
+        shows relative to each reader's now."""
+        body = self._admin_text(content)
+        if expires_at is None:
+            return body
+        return f"{body} · expires <t:{int(expires_at.timestamp())}:R>"
+
+    async def admin_card(
+        self,
+        channel_id: str,
+        content: str,
+        spec: UISpec,
+        thread_root_id: str | None,
+        *,
+        fallback: str,
+        expires_at: datetime | None,
+    ) -> str | None:
+        """The notice as the bot's own message with the card's buttons under
+        it and no embed, worded as `admin_message` words it. Where the bridge
+        takes no presses, or the notice does not fit one message, or Discord
+        refuses the buttons, it goes as `fallback`, which says what to type
+        instead."""
+        body = self._admin_card_body(content, expires_at)
+        if self._on_interaction is None or len(body) > MAX_MESSAGE:
+            return await self.admin_message(channel_id, fallback, thread_root_id)
+        target = await self._admin_target(channel_id, thread_root_id)
+        if target is None:
+            return None
+        try:
+            with _card_refusals():
+                _embeds, view = _render_card(spec, interactive=True)
+                sent = await target.send(
+                    body,
+                    suppress_embeds=True,
+                    allowed_mentions=self._mentions_allowed(body, everyone=False),
+                    **({} if view is None else {"view": view}),
+                )
+        except CardRejectedError as error:
+            logger.warning(
+                "Discord refused the buttons on a notice in %s (%s); posting its text",
+                channel_id,
+                error,
+            )
+            return await self.admin_message(channel_id, fallback, thread_root_id)
+        return f"{sent.channel.id}:{sent.id}"
 
     async def admin_invite_message(
         self,
@@ -2439,35 +2597,34 @@ class DiscordAdapter(PlatformAdapter):
         has somewhere to go. A notice that needs more than one message, once
         it keeps room for a settled line per button (`settle_invite_press`),
         or that Discord refuses with its buttons, is posted alone."""
+        body = self._admin_text(content)
+        settled_room = len(offers) * (1 + len(_SUBTEXT) + _INVITE_LINE_MAX)
+        unfit: str | None = None
+        view: discord.ui.View | None = None
         if self._on_interaction is None:
+            unfit = "this bridge takes no presses"
+        elif len(body) + settled_room > MAX_MESSAGE:
+            unfit = (
+                f"it is {len(body)} characters, too long to keep room for its "
+                f"settled Invite lines within Discord's {MAX_MESSAGE}"
+            )
+        else:
+            try:
+                view = _invite_view(offers)
+            except ValueError as error:
+                unfit = str(error)
+        if view is None:
+            logger.warning(
+                "Posting a notice to Discord channel %s without its Invite buttons: %s",
+                channel_id,
+                unfit,
+            )
             return await self.admin_message(
                 channel_id, content, thread_root_id, message_type=message_type
             )
         target = await self._admin_target(channel_id, thread_root_id)
         if target is None:
             return None
-        body = self._admin_text(content, None)
-        settled_room = len(offers) * (1 + len(_SUBTEXT) + _INVITE_LINE_MAX)
-        if len(body) + settled_room > MAX_MESSAGE:
-            logger.warning(
-                "A notice for Discord channel %s is %d characters, too long to "
-                "keep room for its settled Invite lines within Discord's %d; it "
-                "is posted without its Invite buttons",
-                channel_id,
-                len(body),
-                MAX_MESSAGE,
-            )
-            return await self._send_admin_body(target, channel_id, body)
-        try:
-            view = _invite_view(offers)
-        except ValueError as error:
-            logger.warning(
-                "A notice for Discord channel %s cannot carry its Invite buttons "
-                "(%s); it is posted without them",
-                channel_id,
-                error,
-            )
-            return await self._send_admin_body(target, channel_id, body)
         try:
             with _card_refusals():
                 sent = await target.send(
@@ -2483,7 +2640,9 @@ class DiscordAdapter(PlatformAdapter):
                 channel_id,
                 refused,
             )
-            return await self._send_admin_body(target, channel_id, body)
+            return await self.admin_message(
+                channel_id, content, thread_root_id, message_type=message_type
+            )
         except discord.HTTPException as error:
             logger.error(
                 "Failed to post admin message to Discord channel %s: %s",
@@ -2534,56 +2693,48 @@ class DiscordAdapter(PlatformAdapter):
                 error,
             )
 
-    async def _admin_target(self, channel_id: str, thread_root_id: str | None) -> Any:
-        """Where an admin notice goes: the channel, or the thread under
-        `thread_root_id` (the channel root when that thread cannot be had).
-        None, logged, when the channel itself cannot be reached."""
-        try:
-            target = await self._get_channel(int(channel_id))
-            if thread_root_id:
-                try:
-                    target = await self._ensure_thread(int(channel_id), thread_root_id)
-                except Exception:
-                    logger.exception(
-                        "Failed to resolve Discord thread for admin message — posting at channel root"
-                    )
-        except (discord.HTTPException, RuntimeError) as e:
-            logger.error(
-                "Failed to post admin message to Discord channel %s: %s",
+    def draws_admin_cards(self) -> bool:
+        return self._on_interaction is not None
+
+    async def update_admin_card(
+        self,
+        channel_id: str,
+        message_ref: str,
+        content: str,
+        spec: UISpec | None,
+        expires_at: datetime | None,
+    ) -> None:
+        """Rewrite the bot's notice as `content`, with the buttons of `spec`
+        or none."""
+        location_id, message_id = self._parse_message_ref(message_ref)
+        body = self._admin_card_body(content, expires_at)
+        if not message_id or len(body) > MAX_MESSAGE:
+            logger.warning(
+                "Cannot update the notice %s in %s: %s, so it stays as it was",
+                message_ref,
                 channel_id,
-                e,
+                "its reference names no message"
+                if not message_id
+                else "its new text does not fit one message",
             )
-            return None
-        return target
-
-    def _admin_text(self, content: str, drawn: str | None) -> str:
-        """An admin notice's Switch Markdown as Discord shows it, with
-        whatever the adapter already drew under it.
-
-        Every caller of `admin_message` passes Switch Markdown, so the
-        conversion belongs here rather than at each of them — one of them
-        forgetting is how a notice reached a chat with its markup showing."""
-        if content.startswith(HELP_HEADING):
-            # The commands are the same everywhere; where a turn's activity is
-            # once its line has gone is Discord's alone.
-            content = f"{content}\n\n**To see what an agent did**: {_APPS_MENU_HINT}."
-        if self._hears_only_mentions():
-            # A typed `!command` never reaches Switch here, so `!help` and
-            # every notice name the slash command instead.
-            content = slash_forms_in(content)
-        return self._admin_body(self.translate_outbound(content), drawn)
-
-    async def _send_admin_body(
-        self, target: Any, channel_id: str, body: str
-    ) -> str | None:
-        mentions = self._mentions_allowed(body, everyone=False)
-        return await self._send_chunked(
-            body,
-            lambda part: target.send(
-                part, suppress_embeds=True, allowed_mentions=mentions
-            ),
-            where=f"channel {channel_id}",
-        )
+            return
+        try:
+            view = _render_card(spec, interactive=True)[1] if spec is not None else None
+            target = await self._get_channel(int(location_id or channel_id))
+            message = await target.fetch_message(int(message_id))
+            await message.edit(
+                content=body,
+                view=view,
+                allowed_mentions=self._mentions_allowed(body, everyone=False),
+            )
+        except (discord.HTTPException, RuntimeError, CardRejectedError) as error:
+            logger.warning(
+                "Discord refused to update the notice %s in %s (%s), so it stays "
+                "as it was",
+                message_ref,
+                channel_id,
+                error,
+            )
 
     async def notify_privately(
         self,
@@ -2727,6 +2878,7 @@ class DiscordAdapter(PlatformAdapter):
             responder=None,
             prefix="",
             controls=False,
+            menu=False,
             stopping=False,
         ).text
 
@@ -2738,6 +2890,7 @@ class DiscordAdapter(PlatformAdapter):
         responder: str | None,
         prefix: str,
         controls: bool,
+        menu: bool,
         stopping: bool,
     ) -> Drawn:
         escape = self._rich_escape
@@ -2813,6 +2966,7 @@ class DiscordAdapter(PlatformAdapter):
             responder=responder,
             unavailable_reason=content.unavailable_reason,
             control_label_limit=_MAX_BUTTON_LABEL if controls else None,
+            tick_menu=menu,
         )
         return replace(drawn, text=f"{prefix}{lead}{drawn.text}{tail}")
 
@@ -2838,6 +2992,7 @@ class DiscordAdapter(PlatformAdapter):
             else None
         )
         offered = self._offered(content) if controls else []
+        picks = self._picks(content) if controls else []
         stopping = self._interrupt_turn(content) if controls else None
         drawn = self._draw(
             content,
@@ -2845,11 +3000,34 @@ class DiscordAdapter(PlatformAdapter):
             responder=responder,
             prefix=prefix,
             controls=bool(offered),
+            menu=bool(picks),
             stopping=stopping is not None,
         )
         return drawn.text, self._controls(
-            content, drawn, offered, stopping, controls=controls
+            content, drawn, offered, picks, stopping, controls=controls
         )
+
+    def _picks(self, content: RichContent) -> list[Control]:
+        """The options this card would put in a menu to tick several of.
+
+        For the one question buttons cannot answer: the kind that takes as
+        many options as apply. Discord's select menu holds twenty-five, and a
+        longer list gets no menu rather than the first twenty-five, for the
+        reason a card with too many buttons gets none.
+        """
+        if not isinstance(content, RequestCard) or self._on_interaction is None:
+            return []
+        picks = offered_picks(content.request)
+        if len(picks) > _MAX_MENU_OPTIONS:
+            logger.warning(
+                "Request %s offers %d options, more than the %d a Discord menu "
+                "holds, so its card is answerable by typing only.",
+                content.request.request_id,
+                len(picks),
+                _MAX_MENU_OPTIONS,
+            )
+            return []
+        return picks
 
     def _offered(self, content: RichContent) -> list[Control]:
         """The options this card would put on buttons, before it is drawn.
@@ -2915,6 +3093,7 @@ class DiscordAdapter(PlatformAdapter):
         content: RichContent,
         drawn: Drawn,
         offered: list[Control],
+        picks: list[Control],
         stopping: str | None,
         *,
         controls: bool,
@@ -2948,9 +3127,34 @@ class DiscordAdapter(PlatformAdapter):
         """
         if isinstance(content, TurnActivity):
             return self._activity_control(content, stopping) if controls else None
-        if not isinstance(content, RequestCard) or not offered or not drawn.answerable:
+        if not isinstance(content, RequestCard) or not drawn.answerable:
+            return None
+        if not offered and not picks:
             return None
         view = discord.ui.View(timeout=None)
+        if picks:
+            menu_id = _picks_id(content.reference.token)
+            if len(menu_id) > _MAX_CUSTOM_ID:
+                raise RichContentFailed(
+                    f"Cannot put a menu on request {content.request.request_id} "
+                    f"in Discord: its answer would carry {len(menu_id)} "
+                    f"characters and Discord allows {_MAX_CUSTOM_ID}.",
+                    text=self.rich_fallback_text(content),
+                )
+            view.add_item(
+                discord.ui.Select(
+                    custom_id=menu_id,
+                    placeholder=_MENU_PLACEHOLDER,
+                    min_values=1,
+                    max_values=len(picks),
+                    options=[
+                        discord.SelectOption(
+                            label=_menu_label(control), value=str(control.position)
+                        )
+                        for control in picks
+                    ],
+                )
+            )
         for control in offered:
             custom_id = _custom_id(content.reference.token, control.position)
             if len(custom_id) > _MAX_CUSTOM_ID:
@@ -3139,9 +3343,9 @@ class DiscordAdapter(PlatformAdapter):
                 payload["thread"] = thread
             if view is not None:
                 payload["view"] = view
-            sent = await _WebhookIdentity(agent.field_label, agent_name).send(
-                webhook, payload
-            )
+            sent = await _WebhookIdentity(
+                agent.field_label, agent_name, agent.is_agent
+            ).send(webhook, payload)
         except Exception as error:
             raise self._rich_failure(
                 error, f"Discord refused the post in channel {channel_id}", fallback
@@ -4055,6 +4259,8 @@ class DiscordAdapter(PlatformAdapter):
             )
         return results
 
+    dm_channel_is_private_channel: ClassVar[bool] = True
+
     async def create_dm_channel(
         self,
         *,
@@ -4069,48 +4275,54 @@ class DiscordAdapter(PlatformAdapter):
         channel_name = self._sanitize_channel_name(f"{agent_name}-{user_name}")
         try:
             guild = await self._get_guild()
-            channel = await guild.create_text_channel(
-                name=channel_name,
-                topic=f"Direct conversation between {user_name} and {agent_name}",
-                overwrites=self._private_channel_overwrites(guild),
-            )
         except discord.HTTPException as error:
             raise _channel_creation_refused(error, channel_name) from error
         try:
             member = await self._get_member(guild, user_external_id)
-            await channel.set_permissions(member, view_channel=True)
         except discord.HTTPException as error:
-            # The channel exists but its person can't see it, so nobody could
-            # use it: take it down again rather than leave it behind.
-            try:
-                await channel.delete(reason="Switch could not add the person to it")
-            except discord.HTTPException:
-                logger.warning(
-                    "Could not delete Discord channel %s after failing to add "
-                    "user %s to it",
-                    channel.id,
-                    user_external_id,
-                    exc_info=True,
-                )
             raise _private_chat_member_refused(
                 error, channel_name, user_name
             ) from error
+        # Its person is let in as the channel is made, so there is no second
+        # call to fail and leave a channel only the server's admins can see.
+        overwrites = self._private_channel_overwrites(guild)
+        overwrites[member] = discord.PermissionOverwrite(view_channel=True)
+        try:
+            channel = await guild.create_text_channel(
+                name=channel_name,
+                topic=f"Direct conversation between {user_name} and {agent_name}",
+                overwrites=overwrites,
+            )
+        except discord.HTTPException as error:
+            raise _channel_creation_refused(error, channel_name) from error
         return str(channel.id)
 
     @staticmethod
     def _sanitize_channel_name(name: str) -> str:
         return re.sub(r"[^a-z0-9_-]", "-", name.lower()).strip("-")[:100]
 
-    @staticmethod
     def _private_channel_overwrites(
-        guild: Any,
+        self, guild: Any
     ) -> dict[Any, discord.PermissionOverwrite]:
+        """Hidden from everyone but the bot. The bot is named by its id when
+        the server isn't cached (fetched over REST, `guild.me` is None):
+        leaving it out would lock it out of the channel it makes."""
         overwrites: dict[Any, discord.PermissionOverwrite] = {
             guild.default_role: discord.PermissionOverwrite(view_channel=False)
         }
-        me = getattr(guild, "me", None)
-        if me is not None:
-            overwrites[me] = discord.PermissionOverwrite(view_channel=True)
+        me: Any = getattr(guild, "me", None)
+        if me is None:
+            client = self._require_client()
+            bot_id = client.user.id if client.user is not None else None
+            if bot_id is None:
+                bot_id = client.application_id
+            if bot_id is None:
+                raise BridgeOperationError(
+                    "Discord didn't say which user the Switch bot is, so a "
+                    "private channel would lock the bot out. Try again shortly."
+                )
+            me = discord.Object(id=bot_id, type=discord.Member)
+        overwrites[me] = discord.PermissionOverwrite(view_channel=True)
         return overwrites
 
     async def channel_deeplink(self, external_channel_id: str) -> str | None:
@@ -4137,13 +4349,16 @@ class DiscordAdapter(PlatformAdapter):
         is not this bridge's either.
         """
         target = await self._channel_to_bind(channel_id)
-        if (
-            getattr(target, "guild", None) is None
-            and self._config.event_delivery == "shared"
-        ):
+        guild = getattr(target, "guild", None)
+        guild_id = getattr(guild, "id", getattr(target, "guild_id", None))
+        if guild_id is None and self._config.event_delivery == "shared":
             raise ChannelNotBindable(
                 f"Discord channel {channel_id} is a direct message, which this "
                 "messaging app does not carry."
+            )
+        if guild_id is not None and guild_id != self._guild_id:
+            raise ChannelNotBindable(
+                f"Discord channel {channel_id} is not in this messaging app's server."
             )
 
     async def _channel_to_bind(self, channel_id: str) -> Any:
@@ -4574,11 +4789,7 @@ class DiscordAdapter(PlatformAdapter):
         it, so a name that is a URL renders as a clickable link. Cosmetic
         rather than a forgery — the link goes where the name says it does."""
         return discord.utils.escape_markdown(
-            discord.utils.escape_mentions(
-                super()
-                .escape_label_for_body(label)
-                .replace("<", "<" + _ZERO_WIDTH_SPACE)
-            ),
+            discord.utils.escape_mentions(super().escape_label_for_body(label)),
             ignore_links=False,
         )
 
@@ -4688,9 +4899,7 @@ class DiscordAdapter(PlatformAdapter):
         if self._on_message is None:
             return
 
-        attachments, attachment_failures = await self._fetch_attachments(
-            getattr(message, "attachments", []) or []
-        )
+        pending_files = self._pending_files(getattr(message, "attachments", []) or [])
         self_mention = (
             bool(bot_user_id) and re.search(rf"<@!?{bot_user_id}>", content) is not None
         )
@@ -4704,8 +4913,7 @@ class DiscordAdapter(PlatformAdapter):
                 message_ref=message_ref,
                 root_id=root_id,
                 channel_name=channel_name,
-                attachments=attachments,
-                attachment_failures=attachment_failures,
+                pending_files=pending_files,
                 self_mention_token=str(bot_user_id) if self_mention else None,
                 # Another bot, or a webhook that is not one of ours (ours were
                 # dropped above): an integration posting, not a person.
@@ -4827,7 +5035,11 @@ class DiscordAdapter(PlatformAdapter):
                     sender_display_name=str(user.display_name),
                     action_id=action_id,
                     value=value,
+                    picked=[str(value) for value in data.get("values") or []]
+                    if action_id == PICKS_ACTION
+                    else [],
                     message_ref=message_ref,
+                    interaction_id=str(interaction.id),
                 )
             )
         finally:
@@ -5538,56 +5750,43 @@ class DiscordAdapter(PlatformAdapter):
 
     # ── Attachments ──────────────────────────────────────────────────────────
 
-    async def _fetch_attachments(
-        self, files: list[Any]
-    ) -> tuple[list[Attachment], list[AttachmentFailure]]:
-        """Download every attachment from a Discord message, whatever the type.
-
-        Returns the downloaded attachments and, separately, the ones that could
-        not be relayed (oversize, download failure) so the bridge can disclose
-        them in the room rather than dropping them silently.
-        """
-        attachments: list[Attachment] = []
-        failures: list[AttachmentFailure] = []
+    @staticmethod
+    def _pending_files(files: list[Any]) -> list[PendingFile]:
+        """The files of a Discord message, whatever the type, for the bridge
+        to download once it has admitted the message
+        (`download_inbound_file`)."""
+        pending: list[PendingFile] = []
         for file in files:
-            mimetype = (
-                str(getattr(file, "content_type", "") or "")
-                or "application/octet-stream"
-            )
-            filename = str(getattr(file, "filename", "") or "file")
             size = getattr(file, "size", None)
-            if isinstance(size, int) and size > self._max_attachment_bytes:
-                logger.info(
-                    "Discord attachment %s is %d bytes, over the %d cap",
-                    filename,
-                    size,
-                    self._max_attachment_bytes,
+            pending.append(
+                PendingFile(
+                    filename=str(getattr(file, "filename", "") or "file"),
+                    mimetype=str(getattr(file, "content_type", "") or "")
+                    or "application/octet-stream",
+                    size=size if isinstance(size, int) else None,
+                    source=str(getattr(file, "url", "") or ""),
                 )
-                failures.append(
-                    AttachmentFailure.too_large(filename, self._max_attachment_bytes)
-                )
-                continue
-            try:
-                data = await file.read()
-            except Exception:
-                logger.exception("Failed to download Discord attachment %s", filename)
-                failures.append(AttachmentFailure.not_downloaded(filename, "Discord"))
-                continue
-            if len(data) > self._max_attachment_bytes:
-                logger.info(
-                    "Discord attachment %s downloaded as %d bytes, over the %d cap",
-                    filename,
-                    len(data),
-                    self._max_attachment_bytes,
-                )
-                failures.append(
-                    AttachmentFailure.too_large(filename, self._max_attachment_bytes)
-                )
-                continue
-            attachments.append(
-                Attachment(filename=filename, mimetype=mimetype, data=data)
             )
-        return attachments, failures
+        return pending
+
+    async def download_inbound_file(self, file: PendingFile) -> Attachment:
+        """Fetch a file from Discord's file host, a chunk at a time, stopping
+        at the size limit. Refuses any other host: the URL is read out of an
+        event rather than built here."""
+        parts = urlsplit(file.source)
+        host = (parts.hostname or "").lower()
+        if parts.scheme != "https" or not any(
+            host == domain or host.endswith(f".{domain}")
+            for domain in _DISCORD_FILE_DOMAINS
+        ):
+            raise ValueError(f"{file.source!r} is not a Discord file URL")
+        async with (
+            httpx.AsyncClient() as client,
+            client.stream("GET", file.source) as resp,
+        ):
+            resp.raise_for_status()
+            data = await read_capped(resp.aiter_bytes(), self._max_attachment_bytes)
+        return Attachment(filename=file.filename, mimetype=file.mimetype, data=data)
 
     # ── Webhooks & channels ──────────────────────────────────────────────────
 
@@ -5603,7 +5802,8 @@ class DiscordAdapter(PlatformAdapter):
         if channel is None:
             channel = await client.fetch_channel(channel_id)
         guild = getattr(channel, "guild", None)
-        if guild is not None and guild.id != self._guild_id:
+        guild_id = getattr(guild, "id", getattr(channel, "guild_id", None))
+        if guild_id is not None and guild_id != self._guild_id:
             raise ChannelNotBindable(
                 f"Discord channel {channel_id} is not in this messaging app's server."
             )

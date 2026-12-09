@@ -37,6 +37,7 @@ from switch_core.gateway.dependencies import (
 )
 from switch_core.gateway.hosted_machines import MACHINES_DISABLED
 from switch_core.gateway.hosted_machines import router as machine_router
+from switch_core.gateway.invite_mail import EmailConfirmationEmail
 from switch_core.keys import Keyring
 from switch_core.providers.hosted import HostedControllerSettings
 from switch_core.telemetry.pseudonyms import Pseudonyms
@@ -81,6 +82,7 @@ async def signup_app(session_factory):
         gateway_signup_refused_header=None,
         gateway_password_login_enabled=True,
         gateway_sso_enabled=False,
+        gateway_workos_sign_in=False,
         gateway_oidc_provider_label=None,
         gateway_oidc_login_options=[],
         hosted_launch_capacity=2,
@@ -90,14 +92,17 @@ async def signup_app(session_factory):
         hosted_provisions_per_minute=5,
         hosted_box_ceiling=50,
         hosted_agents_enabled=True,
-        gateway_onboarding_enabled=False,
         deployment_kind="switch_cloud",
         keyring=TEST_KEYRING,
         gateway_cookie_secure=False,
         **LOGIN_LIMIT_DEFAULTS,
         gateway_allow_test_account_reset=False,
+        dashboard_base_url="https://switch.example.com",
+        gateway_email_confirmations_per_day=500,
     )
     identity: dict[str, User] = {}
+    # None: no mail relay. A test sets a `_Mailer` to have links sent.
+    mail: dict[str, _Mailer | None] = {"mailer": None}
 
     async def sessions():
         async with session_factory() as session:
@@ -114,6 +119,9 @@ async def signup_app(session_factory):
     app.dependency_overrides[get_user_store] = UserStore
     app.dependency_overrides[get_config] = lambda: config
     app.dependency_overrides[get_current_user] = lambda: identity["user"]
+    app.dependency_overrides[gw_deps.get_email_confirmation_mailer] = lambda: mail[
+        "mailer"
+    ]
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="https://switch.example.com"
     ) as client:
@@ -123,7 +131,16 @@ async def signup_app(session_factory):
             config=config,
             identity=identity,
             factory=session_factory,
+            mail=mail,
         )
+
+
+class _Mailer:
+    def __init__(self) -> None:
+        self.sent: list[EmailConfirmationEmail] = []
+
+    async def send_email_confirmation(self, email: EmailConfirmationEmail) -> None:
+        self.sent.append(email)
 
 
 async def _signup(app, email: str = "new.person@example.com", **extra):
@@ -245,10 +262,11 @@ async def test_a_session_carries_the_persons_telemetry_id(signup_app, reported):
     assert me.json()["telemetry_user_id"] == expected
 
 
-async def test_auth_config_offers_signup_on_the_web_behind_its_flag(signup_app):
+async def test_auth_config_offers_signup_on_the_web_with_cloud_machines(signup_app):
     app = signup_app
+    app.config.hosted_agents_enabled = False
     assert (await app.client.get("/auth/config")).json()["web_signup_enabled"] is False
-    app.config.gateway_onboarding_enabled = True
+    app.config.hosted_agents_enabled = True
     assert (await app.client.get("/auth/config")).json()["web_signup_enabled"] is True
     app.config.gateway_signup_open = False
     assert (await app.client.get("/auth/config")).json()["web_signup_enabled"] is False
@@ -258,7 +276,6 @@ async def test_open_signup_is_offered_on_the_web_alone(signup_app):
     app = signup_app
     app.config.gateway_signup_mode = "open"
     app.config.gateway_signup_joins_tenant_zero = False
-    app.config.gateway_onboarding_enabled = True
     body = (await app.client.get("/auth/config")).json()
     assert (body["signup_enabled"], body["web_signup_enabled"]) == (False, True)
 
@@ -394,6 +411,48 @@ async def test_signup_signs_in_a_tenant_zero_member_with_a_warming_machine(
         "/auth/login", json={"email": "new.person@example.com", "password": PASSWORD}
     )
     assert login.status_code == 200, login.text
+
+
+async def test_signup_leaves_the_address_unconfirmed_and_mails_a_link(signup_app):
+    mailer = _Mailer()
+    signup_app.mail["mailer"] = mailer
+    response = await _signup(signup_app, email="new.person@example.com")
+    assert response.status_code == 201, response.text
+    assert response.json()["email_verified"] is False
+
+    user = await _user(signup_app, "new.person@example.com")
+    assert user.email_verified_at is None
+    assert user.email_confirmation_sent_at is not None
+    (sent,) = mailer.sent
+    assert sent.to == "new.person@example.com"
+    assert sent.link.startswith("https://switch.example.com/confirm-email#token=")
+
+
+async def test_signup_succeeds_when_the_server_has_sent_its_links_for_the_day(
+    signup_app, caplog
+):
+    signup_app.config.gateway_email_confirmations_per_day = 1
+    mailer = _Mailer()
+    signup_app.mail["mailer"] = mailer
+    assert (await _signup(signup_app, email="first@example.com")).status_code == 201
+
+    response = await _signup(signup_app, email="second@example.com")
+
+    assert response.status_code == 201, response.text
+    assert [sent.to for sent in mailer.sent] == ["first@example.com"]
+    user = await _user(signup_app, "second@example.com")
+    assert user.email_confirmation_sent_at is None
+    assert "GATEWAY_EMAIL_CONFIRMATIONS_PER_DAY" in caplog.text
+
+
+async def test_signup_without_a_relay_leaves_the_address_unconfirmed(
+    signup_app, caplog
+):
+    response = await _signup(signup_app, email="new.person@example.com")
+    assert response.status_code == 201, response.text
+    user = await _user(signup_app, "new.person@example.com")
+    assert (user.email_verified_at, user.email_confirmation_sent_at) == (None, None)
+    assert "no mail relay is configured" in caplog.text
 
 
 async def test_signup_keeps_a_display_name(signup_app):
@@ -975,12 +1034,13 @@ async def test_a_sign_in_warms_the_machine_where_getting_started_on_the_web_is_o
     user = await _plain_user(app, "sso@example.com")
     settings = app.app.state.hosted_controller_settings
 
+    app.config.hosted_agents_enabled = False
     await hosted_machines.warm_after_sign_in(
         app.factory, user.id, TENANT_ZERO_ID, app.config, settings
     )
     assert await _machines(app) == []
 
-    app.config.gateway_onboarding_enabled = True
+    app.config.hosted_agents_enabled = True
     await hosted_machines.warm_after_sign_in(
         app.factory, user.id, None, app.config, settings
     )
@@ -994,11 +1054,9 @@ async def test_a_sign_in_warms_the_machine_where_getting_started_on_the_web_is_o
 
 
 async def test_with_a_warm_pool_a_sign_in_takes_no_box(signup_app) -> None:
-    """With a box cluster and a warm pool, a sign-in where getting
-    started on the web is on starts nothing, as a sign-up doesn't: pool boxes
-    go to people when they first start."""
+    """With a box cluster and a warm pool, a sign-in starts nothing, as a
+    sign-up doesn't: pool boxes go to people when they first start."""
     app = signup_app
-    app.config.gateway_onboarding_enabled = True
     app.config.hosted_box_provisioning = True
     app.config.hosted_pool_size = 1
     user = await _plain_user(app, "pool@example.com")
@@ -1014,7 +1072,6 @@ async def test_with_a_warm_pool_a_sign_in_takes_no_box(signup_app) -> None:
 
 async def test_a_sign_in_that_cannot_have_a_machine_still_signs_in(signup_app):
     app = signup_app
-    app.config.gateway_onboarding_enabled = True
     app.config.hosted_launch_capacity = 0
     user = await _plain_user(app, "sso@example.com")
     await hosted_machines.warm_after_sign_in(
