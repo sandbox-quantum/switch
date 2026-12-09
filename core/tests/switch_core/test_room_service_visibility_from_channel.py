@@ -36,6 +36,8 @@ pytestmark = pytest.mark.no_ambient_tenant
 class _Adapter(_RecordingAdapter):
     """Reports whatever type the test gives an existing channel."""
 
+    checks_channel_membership = False
+
     def __init__(self, calls: list[str], existing_type: str) -> None:
         super().__init__(calls)
         self._existing_type = existing_type
@@ -270,7 +272,7 @@ async def test_a_private_channel_room_cannot_be_updated_to_public(
         existing_type=channel_type,
         bridge_id=bridge,
         external_channel_id=f"chan-{channel_type}",
-        acting_is_admin=True,
+        acting_is_operator=True,
     )
     with tenant_scope(room.tenant_id):
         with pytest.raises(ValueError, match="cannot be public"):

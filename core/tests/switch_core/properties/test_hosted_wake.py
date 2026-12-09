@@ -115,7 +115,9 @@ def test_start_refuses_every_non_owner_hold(reason: StopReason) -> None:
     """`CloudMachineStore.start` raises `CloudMachineConflict` for `admin`,
     `suspended`, `paused`, and `migration` holds, leaving the hold intact."""
     store = CloudMachineStore()
-    machine = _fake_machine(desired_state="stopped", stop_reason=reason, state="stopped")
+    machine = _fake_machine(
+        desired_state="stopped", stop_reason=reason, state="stopped"
+    )
     now = datetime.now(UTC)
     assert idle_sleeping(machine) is (reason == "idle")
     if reason in START_BLOCKED:

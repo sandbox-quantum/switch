@@ -257,12 +257,8 @@ class HostedUpdate(HostedMachine):
             deadline = self.target.deadline()
             if not turns[machine_id]:
                 box = by_id[machine_id]
-                is_quiet = (
-                    now - box.started_at >= TURN_QUIET
-                    and (
-                        box.last_turn_at is None
-                        or now - box.last_turn_at >= TURN_QUIET
-                    )
+                is_quiet = now - box.started_at >= TURN_QUIET and (
+                    box.last_turn_at is None or now - box.last_turn_at >= TURN_QUIET
                 )
                 assert is_quiet or now >= deadline, (
                     f"{machine_id} was stopped before its deadline without being quiet"

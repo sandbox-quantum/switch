@@ -175,7 +175,9 @@ def test_browser_without_origin_or_referer_is_refused(
     headers = [*cookies, (b"sec-fetch-site", sec_fetch_site.encode())]
     scope = _scope(scope_type=scope_type, method=method, headers=headers)
     rule = refusal_rule(scope, ALLOWED)
-    assert rule == ("websocket_no_origin" if scope_type == "websocket" else "browser_no_origin")
+    assert rule == (
+        "websocket_no_origin" if scope_type == "websocket" else "browser_no_origin"
+    )
 
 
 @pytest.mark.property("api.csrf-enforced")

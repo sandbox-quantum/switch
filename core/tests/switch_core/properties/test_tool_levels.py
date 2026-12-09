@@ -35,7 +35,9 @@ VENDOR_LABEL_SERVICES = sorted(
 )
 
 TOOL_NAME = st.text(
-    alphabet=st.characters(whitelist_categories=("Ll", "Nd"), whitelist_characters="_-"),
+    alphabet=st.characters(
+        whitelist_categories=("Ll", "Nd"), whitelist_characters="_-"
+    ),
     min_size=1,
     max_size=24,
 )

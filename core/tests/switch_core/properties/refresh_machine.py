@@ -182,6 +182,7 @@ class RefreshMachine(RuleBasedStateMachine):
                     tool_mode="deny",
                     tools=[],
                     resources=RESOURCES,
+                    chosen_resources={},
                     account_id="1001",
                     created_by=self.owner_id,
                 )

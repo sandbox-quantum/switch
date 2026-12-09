@@ -57,7 +57,11 @@ def test_agent_transfer_refusal_blocks_every_unsafe_transfer_without_leaking_gra
         has_oauth_client=has_oauth_client,
     )
     blocked = bool(
-        granted_services or managed or may_manage_agents or in_family or has_oauth_client
+        granted_services
+        or managed
+        or may_manage_agents
+        or in_family
+        or has_oauth_client
     )
     refusal = agent_transfer_refusal(facts, to_owner=to_owner)
     if not blocked:

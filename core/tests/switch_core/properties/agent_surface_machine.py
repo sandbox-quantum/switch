@@ -131,6 +131,7 @@ def _wire(protocol: AgentCore, factory: Any) -> None:
     protocol.__class__ = ReachingCore
     protocol.config.template_max_bytes = 1024 * 1024
     protocol.config.deployment_kind = "self_hosted"
+    protocol.config.dashboard_base_url = "https://switch.test"
     protocol.config.feature_flags = dict.fromkeys(KNOWN_FEATURE_FLAGS, False)
     protocol.collab_lifecycle.get_registered_types = lambda *_: []  # type: ignore[attr-defined]
     protocol.client_lifecycle.get_by_type = lambda *_: []  # type: ignore[attr-defined]
@@ -188,6 +189,7 @@ def _wire(protocol: AgentCore, factory: Any) -> None:
         staged_upload_ttl=timedelta(days=1),
         connections=protocol.connections,
         trust_client=NullTrustClient(),
+        collab_lifecycle=None,  # type: ignore[arg-type]
         message_observer=_RecordingObserver(),
         telemetry=None,
     )

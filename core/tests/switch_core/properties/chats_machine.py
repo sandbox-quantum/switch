@@ -184,7 +184,7 @@ class ChatsMachine(RuleBasedStateMachine):
         )
 
     def _manages(self, person: str, chat: Chat) -> bool:
-        return person == ADMIN or chat.creator == person
+        return chat.creator == person
 
     def _sync(self, person: str) -> None:
         if not self.member[person]:
@@ -226,12 +226,19 @@ class ChatsMachine(RuleBasedStateMachine):
         chat.members[person] = "lasting"
 
     def _expect_refusal(self, call: Any, code: str | None, what: str) -> None:
-        """Run `call`, which the model refuses with `code` (None: allows)."""
+        """Run `call`, which the model refuses with `code` (None: allows).
+        For a private chat the caller cannot see, `ChatService._visible_room`
+        answers `ROOM_NOT_FOUND` rather than confirming the room exists."""
         try:
             self.run(call)
         except ChatError as error:
             assert code is not None, f"{what} was refused: {error.code} {error.message}"
-            assert error.code == code, (
+            acceptable = (
+                {code, "ROOM_NOT_FOUND"}
+                if code in ("NOT_A_MEMBER", "NOT_A_MANAGER")
+                else {code}
+            )
+            assert error.code in acceptable, (
                 f"{what} was refused with {error.code}, the model says {code}"
             )
             return
@@ -257,6 +264,7 @@ class ChatsMachine(RuleBasedStateMachine):
                 kind=None,
                 bridge_id=None,
                 resume_only=False,
+                announce_room_id=None,
             )
         )
         chat = Chat(room.id, creator, {agent}, members={creator: "lasting"})

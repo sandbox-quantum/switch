@@ -76,9 +76,7 @@ def _placement_scenario(
         # Candidate repos owned by this account (chosen or extra unchosen ones).
         acct_repo_ids = [rid for rid, oid in repo_owners.items() if oid == acct_id]
         extra_ids = draw(
-            st.lists(
-                st.integers(min_value=20, max_value=25), max_size=2, unique=True
-            )
+            st.lists(st.integers(min_value=20, max_value=25), max_size=2, unique=True)
         )
         visible_ids = draw(
             st.lists(

@@ -580,7 +580,11 @@ class TestTheSnapshotSchedule:
         asked: list[datetime] = []
 
         async def rooms(
-            factory: object, *, since: datetime, now: datetime
+            factory: object,
+            *,
+            since: datetime,
+            now: datetime,
+            excluded: object = (),
         ) -> list[snapshot_module.NewlyActiveRoom]:
             asked.append(since)
             return [

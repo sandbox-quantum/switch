@@ -332,13 +332,13 @@ async def test_may_control_allows_root_room_creator_when_root_fetched_via_get() 
                 session,  # type: ignore[arg-type]
                 root.id,
                 user_id="user-a",
-                is_admin=False,
+                is_operator=False,
             )
             assert not await service.may_control(
                 session,  # type: ignore[arg-type]
                 root.id,
                 user_id="user-c",
-                is_admin=False,
+                is_operator=False,
             )
 
 

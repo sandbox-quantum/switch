@@ -46,6 +46,7 @@ def _emitted_names() -> set[str]:
         "emit_safely_as",
         "emit_safely_at",
         "emit_after_commit",
+        "_emit_in",
     }
     found: set[str] = set()
     for path in _PACKAGE_ROOT.rglob("*.py"):
