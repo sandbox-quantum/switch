@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { expect, it, vi } from 'vitest';
-import { fenceDeadOwner } from './process-fence';
+import { fenceDeadOwner, killProcessTree } from './process-fence';
 
 function terminateGroup(pid: number): void {
   try {
@@ -137,4 +137,18 @@ it.skipIf(process.platform === 'win32')(
     }
   },
   10000
+);
+
+it.each([1, 0, -1, Number.NaN])(
+  'rejects invalid owner PID %s without signaling any process',
+  async (pid) => {
+    const kill = vi.spyOn(process, 'kill');
+    try {
+      await expect(fenceDeadOwner(pid, pid, null)).rejects.toThrow('Invalid shared host owner PID.');
+      await expect(killProcessTree(pid)).rejects.toThrow('Invalid process to kill.');
+      expect(kill).not.toHaveBeenCalled();
+    } finally {
+      kill.mockRestore();
+    }
+  }
 );

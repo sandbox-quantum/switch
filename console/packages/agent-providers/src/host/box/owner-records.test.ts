@@ -295,6 +295,12 @@ describe('judgeOwnerRecord, the one verdict every owner check uses', () => {
     );
   });
 
+  it.each([1, 0, -1])('rejects invalid owner PID %s in boxFenceDeadOwner', async (pid) => {
+    await expect(boxFenceDeadOwner(pid, pid, null, 'lock', probes())).rejects.toThrow(
+      'Invalid shared host owner PID.'
+    );
+  });
+
   it("B's real sequence: id 264 is a thread of process 183, so the record names nobody", async () => {
     const p = probes({ recordTime: async () => T - 120_000 + 200_000, threadGroupOf: () => 183 });
     expect(await judgeOwnerRecord('lock', 264, p)).toEqual({

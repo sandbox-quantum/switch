@@ -36,7 +36,7 @@ export async function fenceDeadOwner(
   group: number | null,
   startedAt: number | null
 ): Promise<void> {
-  if (!Number.isSafeInteger(pid) || pid <= 0) throw new Error('Invalid shared host owner PID.');
+  if (!Number.isSafeInteger(pid) || pid <= 1) throw new Error('Invalid shared host owner PID.');
   if (process.platform === 'win32') return fenceDeadWindowsOwner(pid, startedAt);
   if (isProcessAlive(pid, 'recorded'))
     throw new Error('FENCING_REQUIRED: the shared host owner is still alive.');
@@ -135,7 +135,7 @@ export function commandLineNames(commandLine: string, root: string): boolean {
  * there is no grace here.
  */
 export async function killProcessTree(pid: number): Promise<void> {
-  if (!Number.isSafeInteger(pid) || pid <= 0) throw new Error('Invalid process to kill.');
+  if (!Number.isSafeInteger(pid) || pid <= 1) throw new Error('Invalid process to kill.');
   if (process.platform === 'win32') {
     const processes = await listWindowsProcesses();
     const doomed = [pid, ...descendants(processes, pid, null).map((entry) => entry.pid)];

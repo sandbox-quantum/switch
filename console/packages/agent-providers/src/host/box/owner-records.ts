@@ -61,6 +61,7 @@ export async function boxFenceDeadOwner(
   recordPath: string,
   probes: OwnerProbes = systemProbes
 ): Promise<void> {
+  if (!Number.isSafeInteger(pid) || pid <= 1) throw new Error('Invalid shared host owner PID.');
   if (process.platform !== 'win32') {
     const verdict = await judgeOwnerRecord(recordPath, pid, probes);
     if (verdict.kind === 'alive' || verdict.kind === 'unknown')
