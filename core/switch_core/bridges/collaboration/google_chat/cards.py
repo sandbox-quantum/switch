@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Any
 
 from switch_core.bridges.collaboration.adapter import RequestCard, TurnActivity
+from switch_core.bridges.collaboration.models import DirectPrompt
 from switch_core.bridges.collaboration.session.renderers import (
     INTERRUPT_ACTION,
     position_action,
@@ -217,4 +218,35 @@ def render_request_card(
     return {
         "cardId": f"req-{req.request_id}",
         "card": card_body,
+    }
+
+
+def render_prompt_buttons(prompt: DirectPrompt) -> dict[str, Any]:
+    """A direct prompt's buttons, as a card that holds nothing else: the
+    words go in the message's own text, where Chat formats them.
+
+    A press reads back as an option's does, the prompt's token and the
+    button's position. The last, `Not me`, is red, as the other platforms
+    draw it.
+    """
+    buttons: list[dict[str, Any]] = []
+    for position, label in enumerate(prompt.labels, start=1):
+        button: dict[str, Any] = {
+            "text": label,
+            "onClick": {
+                "action": {
+                    "function": "card_action",
+                    "parameters": [
+                        {"key": "token", "value": prompt.token},
+                        {"key": "action_id", "value": position_action(position)},
+                    ],
+                }
+            },
+        }
+        if position == len(prompt.labels):
+            button["color"] = {"red": 0.8, "green": 0.2, "blue": 0.2, "alpha": 1.0}
+        buttons.append(button)
+    return {
+        "cardId": "direct-prompt",
+        "card": {"sections": [{"widgets": [{"buttonList": {"buttons": buttons}}]}]},
     }

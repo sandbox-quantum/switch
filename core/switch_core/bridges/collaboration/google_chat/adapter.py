@@ -19,6 +19,7 @@ from switch_core.bridges.collaboration.adapter import (
     PlatformAdapter,
     PlatformRefused,
     PlatformThrottled,
+    PrivateNoticeRefused,
     RefusalKind,
     RequestCard,
     RichContent,
@@ -30,6 +31,7 @@ from switch_core.bridges.collaboration.google_chat.auth import (
     validate_token_uri,
 )
 from switch_core.bridges.collaboration.google_chat.cards import (
+    render_prompt_buttons,
     render_request_card,
     render_turn_activity_card,
 )
@@ -43,6 +45,7 @@ from switch_core.bridges.collaboration.google_chat.consumer import (
 )
 from switch_core.bridges.collaboration.google_chat.formatting import (
     markdown_to_google_chat,
+    space_of_message,
     split_message_chunks,
     thread_of_message,
 )
@@ -52,11 +55,14 @@ from switch_core.bridges.collaboration.google_chat.subscriptions import (
 from switch_core.bridges.collaboration.models import (
     BridgeConnectionConfig,
     BridgeCredentialError,
+    BridgeErrorKind,
     BridgeOperationError,
     ChannelCreationUnsupported,
     ChannelRetirement,
     ChannelType,
     CreatedChannel,
+    DirectMessageUnavailable,
+    DirectPrompt,
     FailureReason,
     InboundAgentJoin,
     InboundAppJoin,
@@ -64,7 +70,9 @@ from switch_core.bridges.collaboration.models import (
     InboundMessage,
     InboundUserJoin,
     OutboundAttachment,
+    PrivateNoticeDelivery,
     RetireOutcome,
+    error_kind_for_status,
     readable_size,
 )
 from switch_core.outbound import OutboundPolicy, guarded_async_client
@@ -75,6 +83,20 @@ logger = logging.getLogger(__name__)
 # `<users/all>` for everyone in the space, which Google Chat resolves from the
 # text alone. Switch writes neither, so one in a body came from somewhere else.
 _RAW_MENTION = re.compile(r"<(?=users/)", re.IGNORECASE)
+# A person's Chat resource name, `users/123`, which is an id and not a name.
+_USER_RESOURCE_NAME = re.compile(r"^users/[^/\s]+$")
+# One `id=command` pair of a slash command map typed as text.
+_COMMAND_PAIR = re.compile(r"^\s*([^\s=:]+)\s*[=:]\s*/?([^\s=:]+)\s*$")
+_COMMAND_MAP_FORMAT = (
+    "slash_command_map pairs each Google Chat command ID with the Switch "
+    "command it runs, like `1=invite-agent, 2=help`."
+)
+
+_PROMPT_NO_DIRECT_CHAT = (
+    "Switch can message you on Google Chat only once you have a chat with the "
+    "Switch app. To get the message there, open a chat with the Switch app in "
+    "Google Chat and send it anything, then ask again, or use the code instead."
+)
 
 
 class GoogleChatConnectionConfig(BridgeConnectionConfig):
@@ -95,7 +117,7 @@ class GoogleChatConnectionConfig(BridgeConnectionConfig):
     )
     topic_id: str | None = Field(
         default=None,
-        description="Optional Cloud Pub/Sub topic name for Google Workspace Events subscriptions.",
+        description="Optional Cloud Pub/Sub topic for Google Workspace Events subscriptions: its name, or its full `projects/…/topics/…` path.",
     )
     user_client_id: str | None = Field(
         default=None,
@@ -113,8 +135,42 @@ class GoogleChatConnectionConfig(BridgeConnectionConfig):
     )
     slash_command_map: dict[str, str] | None = Field(
         default=None,
-        description="Optional mapping from numeric Google Chat slash command IDs to Switch command names.",
+        description=(
+            "Optional. Only for slash commands registered in Google Chat under a "
+            "name other than the Switch command's: each command ID and the Switch "
+            "command it runs, written as `1=invite-agent, 2=help`."
+        ),
     )
+
+    @field_validator("slash_command_map", mode="before")
+    @classmethod
+    def read_slash_command_map(cls, v: object) -> object:
+        """Take the map as text too: a connection form has one text box per
+        field, so it arrives as `1=invite-agent, 2=help` or as a JSON object
+        in a string. An empty box is no map."""
+        if isinstance(v, str):
+            typed = v.strip()
+            if not typed:
+                return None
+            if typed.startswith(("{", "[")):
+                try:
+                    v = json.loads(typed)
+                except ValueError as exc:
+                    raise ValueError(_COMMAND_MAP_FORMAT) from exc
+            else:
+                pairs = [
+                    _COMMAND_PAIR.match(pair)
+                    for pair in re.split(r"[,\n]", typed)
+                    if pair.strip()
+                ]
+                if not all(pairs):
+                    raise ValueError(_COMMAND_MAP_FORMAT)
+                v = {pair.group(1): pair.group(2) for pair in pairs if pair}
+        if v is None:
+            return None
+        if not isinstance(v, dict):
+            raise ValueError(_COMMAND_MAP_FORMAT)
+        return {str(key): str(name).lstrip("/") for key, name in v.items()}
 
     @field_validator("service_account_json")
     @classmethod
@@ -142,6 +198,14 @@ class GoogleChatConnectionConfig(BridgeConnectionConfig):
         return v
 
     @property
+    def topic_path(self) -> str | None:
+        """The topic as Workspace Events wants it named,
+        `projects/P/topics/T`, whether the field holds that or only `T`."""
+        if not self.topic_id or "/" in self.topic_id:
+            return self.topic_id
+        return f"projects/{self.project_id}/topics/{self.topic_id}"
+
+    @property
     def service_account_dict(self) -> dict[str, Any]:
         return cast(dict[str, Any], json.loads(self.service_account_json))
 
@@ -160,6 +224,9 @@ class GoogleChatAdapter(PlatformAdapter):
     relays_files: ClassVar[bool] = False
     supports_activity_reactions: ClassVar[bool] = False
     channel_on_delete: ClassVar[ChannelRetirement] = "left"
+    #: A message carrying `privateMessageViewer` is shown in the space to that
+    #: one person and the app.
+    private_notice_delivery: ClassVar[PrivateNoticeDelivery] = "ephemeral"
 
     def __init__(self, config: GoogleChatConnectionConfig) -> None:
         super().__init__()
@@ -174,9 +241,12 @@ class GoogleChatAdapter(PlatformAdapter):
         self.client = GoogleChatClient(self.auth_manager)
         self.workspace_events_mgr = WorkspaceEventsManager(
             self.client,
-            config.topic_id,
+            config.topic_path,
             has_user_oauth=self.auth_manager.has_user_oauth,
         )
+        # What kind of space each one is, as learned from Google and from the
+        # events that say. Shared with the consumer, which learns most of them.
+        self._channel_types: dict[str, ChannelType] = {}
         self.consumer = InboundConsumer(
             config.project_id,
             config.subscription_id,
@@ -184,8 +254,8 @@ class GoogleChatAdapter(PlatformAdapter):
             self.workspace_events_mgr,
             slash_command_map=config.slash_command_map,
             max_attachment_bytes=self._max_attachment_bytes,
+            channel_types=self._channel_types,
         )
-        self._channel_types: dict[str, ChannelType] = {}
         self._session_factory: async_sessionmaker[AsyncSession] | None = None
         self._tenant_id: str | None = None
         self._bridge_id: str | None = None
@@ -282,6 +352,14 @@ class GoogleChatAdapter(PlatformAdapter):
         return "permanent"
 
     @classmethod
+    def classify_error(cls, exc: BaseException) -> BridgeErrorKind | None:
+        """A call Google answered with an error carries the status it
+        answered with."""
+        if isinstance(exc, GoogleChatRefused):
+            return error_kind_for_status(exc.status)
+        return None
+
+    @classmethod
     def classify_failure(cls, exc: BaseException) -> FailureReason | None:
         if isinstance(exc, BridgeCredentialError):
             return "auth_failed"
@@ -317,6 +395,10 @@ class GoogleChatAdapter(PlatformAdapter):
             on_user_joined=on_user_joined,
             on_app_joined=on_app_joined,
             on_interaction=self._on_interaction,
+            on_user_left=self._user_left,
+            on_message_edited=self.report_message_edited,
+            on_message_deleted=self.report_message_deleted,
+            on_space_deleted=self._space_deleted,
         )
 
         # Multi-pod lease safety: Only pull and renew when holding lease!
@@ -330,6 +412,9 @@ class GoogleChatAdapter(PlatformAdapter):
             logger.info(
                 "Quiet pod running Google Chat adapter in API-only mode without listeners."
             )
+
+    async def _space_deleted(self, channel_id: str) -> None:
+        await self.report_channel_removed(channel_id, deleted=True)
 
     async def stop(self) -> None:
         logger.info("Stopping Google Chat adapter.")
@@ -346,13 +431,15 @@ class GoogleChatAdapter(PlatformAdapter):
         *,
         room_wide_mention: bool = False,
     ) -> str | None:
+        # `content` arrives rendered: every caller runs `translate_outbound`
+        # first, and rendering it again would read Chat's `*bold*` as
+        # Markdown's italic.
         body_text = content
         if sender_name:
             label = (await self.agent_rendering(sender_name)).body_label
             body_text = f"*{label}*: {content}"
 
-        formatted = self._render_outbound(body_text)
-        chunks = split_message_chunks(formatted)
+        chunks = split_message_chunks(_defuse_raw_mentions(body_text))
         first_ref: str | None = None
         thread_root_id = await self._thread_for(thread_root_id)
 
@@ -500,6 +587,231 @@ class GoogleChatAdapter(PlatformAdapter):
             channel_id, sender_name, self.translate_outbound(body), thread_root_id
         )
 
+    # ── One person: private notices, direct chats and prompts ────────────────
+
+    def is_placeholder_username(self, username: str) -> bool:
+        """A person Google did not name was filed as `User`, or under their
+        `users/…` id when the space would not name them either. Neither is
+        anybody's name."""
+        name = username.strip()
+        return name == "User" or bool(_USER_RESOURCE_NAME.match(name))
+
+    async def notify_privately(
+        self,
+        *,
+        channel_id: str,
+        channel_name: str | None,
+        user_id: str,
+        content: str,
+        thread_root_id: str | None,
+    ) -> None:
+        """A message in the space that only `user_id` and the app see, in
+        the thread their own message sits in.
+
+        Where Google will not take a private message as a thread reply, it
+        goes to the top of the space, still to that one person. A refusal of
+        the private message itself is `PrivateNoticeRefused`; a rate limit or
+        a failure on Google's side is raised as it is.
+        """
+        if not _USER_RESOURCE_NAME.match(user_id):
+            raise PrivateNoticeRefused(
+                f"{user_id!r} names no Google Chat user to show a message to"
+            )
+        thread = await self._thread_for(thread_root_id)
+        for chunk in split_message_chunks(self.translate_outbound(content)):
+            try:
+                try:
+                    await self.client.create_message(
+                        space_id=channel_id,
+                        text=chunk,
+                        thread_name=thread,
+                        private_viewer=user_id,
+                    )
+                except GoogleChatRefused as refused:
+                    if thread is None or refused.status != 400:
+                        raise
+                    logger.info(
+                        "Google Chat would not thread a private message in %s "
+                        "(%s); sending it at the top of the space.",
+                        channel_id,
+                        refused,
+                    )
+                    thread = None
+                    await self.client.create_message(
+                        space_id=channel_id, text=chunk, private_viewer=user_id
+                    )
+            except GoogleChatRefused as refused:
+                if refused.status in (400, 403, 404):
+                    raise PrivateNoticeRefused(str(refused)) from refused
+                raise
+
+    async def tell_actor(
+        self,
+        channel_id: str,
+        actor_ref: str,
+        actor_name: str,
+        thread_ref: str | None,
+        text: str,
+    ) -> None:
+        """Tell one person their answer did not land, in a message only they
+        see. A direct chat is private already, so there it is said plainly;
+        where Google will not take the private message, it is said in the
+        card's thread as the base says it."""
+        try:
+            if self._channel_types.get(channel_id) == "direct":
+                await self.admin_message(
+                    channel_id, self.escape_label_for_body(text), thread_ref
+                )
+            else:
+                await self.notify_privately(
+                    channel_id=channel_id,
+                    channel_name=None,
+                    user_id=actor_ref,
+                    content=self.escape_label_for_body(text),
+                    thread_root_id=thread_ref,
+                )
+            return
+        except Exception as exc:
+            logger.warning(
+                "Could not tell %s alone in %s that their answer did not land "
+                "(%s); saying it in the thread instead.",
+                actor_ref,
+                channel_id,
+                exc,
+            )
+        await super().tell_actor(channel_id, actor_ref, actor_name, thread_ref, text)
+
+    async def _direct_chat_with(self, user_external_id: str) -> str | None:
+        """The space that is this person's direct chat with the Switch app,
+        or None when they have never opened one."""
+        space = await self.client.find_direct_message(user_external_id)
+        name = (space or {}).get("name")
+        if not name:
+            return None
+        self._channel_types[str(name)] = "direct"
+        return str(name)
+
+    async def create_dm_channel(
+        self, *, agent_name: str, user_name: str, user_external_id: str
+    ) -> str:
+        """The person's direct chat with the Switch app, which is the only
+        direct chat an app has with anyone.
+
+        Google Chat lets an app find that chat and never open it: it exists
+        once the person has written to the app or added it. Until then there
+        is nothing to bind a room to, and the refusal says what to do.
+        """
+        space = await self._direct_chat_with(user_external_id)
+        if space is None:
+            raise ChannelCreationUnsupported(
+                "Google Chat lets an app write only to someone who already has "
+                f"a chat with it, and {user_name} has none with the Switch app. "
+                "Ask them to open a chat with the Switch app in Google Chat and "
+                "send it anything, then create the room again."
+            )
+        return space
+
+    def direct_prompt_unavailable(self) -> str | None:
+        if self._on_interaction is None:
+            return (
+                "This Google Chat connection takes no button presses, so use "
+                "the code instead."
+            )
+        return None
+
+    async def send_direct_prompt(
+        self, external_user_id: str, prompt: DirectPrompt
+    ) -> str:
+        """Message one person in their direct chat with the Switch app, with
+        a button per label under the words.
+
+        Only someone who already has that chat can be reached; anyone else is
+        told to open it, or to use the code. A press arrives as a card's
+        does, on the message this returns the name of.
+        """
+        try:
+            space = await self._direct_chat_with(external_user_id)
+        except (BridgeOperationError, httpx.HTTPError) as error:
+            logger.warning(
+                "Could not look up the Google Chat direct chat with %s for a "
+                "prompt: %s",
+                external_user_id,
+                error,
+            )
+            raise DirectMessageUnavailable(
+                "Google Chat didn't say whether this account has a chat with "
+                "the Switch app, so use the code instead."
+            ) from error
+        if space is None:
+            raise DirectMessageUnavailable(_PROMPT_NO_DIRECT_CHAT)
+        try:
+            posted = await self.client.create_message(
+                space_id=space,
+                text=self.translate_outbound(prompt.text),
+                cards_v2=[render_prompt_buttons(prompt)],
+            )
+        except GoogleChatRefused as refused:
+            if refused.status == 429:
+                raise DirectMessageUnavailable(
+                    "Google Chat is limiting Switch's messages right now, so "
+                    "use the code instead."
+                ) from refused
+            if refused.status >= 500:
+                raise
+            raise DirectMessageUnavailable(
+                "Google Chat wouldn't let Switch message this account, so use "
+                "the code instead."
+            ) from refused
+        ref = posted.get("name")
+        if not ref:
+            raise BridgeOperationError(
+                f"Google Chat posted a prompt in {space} and gave it no name"
+            )
+        return str(ref)
+
+    def direct_prompt_link(self, message_ref: str) -> str | None:
+        """The direct chat the prompt is in: Chat's web links open a
+        conversation, not one message in it."""
+        space = space_of_message(message_ref)
+        if space is None:
+            return None
+        return f"https://chat.google.com/dm/{space.removeprefix('spaces/')}"
+
+    async def settle_direct_prompt(self, message_ref: str, text: str) -> None:
+        """Replace the prompt's words with `text` and take its buttons away."""
+        try:
+            await self.client.patch_message(
+                message_name=message_ref,
+                text=self.translate_outbound(text),
+                cards_v2=[],
+                update_mask="text,cards_v2",
+            )
+        except Exception as error:
+            logger.warning(
+                "Could not replace Google Chat prompt %s: %s. It was answered: %s",
+                message_ref,
+                error,
+                text,
+            )
+
+    # ── Links and hints ──────────────────────────────────────────────────────
+
+    async def channel_deeplink(self, external_channel_id: str) -> str | None:
+        """Google Chat's web address for a space, which its desktop and
+        mobile apps open too: `/dm/` for a direct chat, `/room/` for any
+        other space."""
+        space = self.client._normalize_space_name(external_channel_id)
+        kind = "dm" if await self._is_direct(external_channel_id) else "room"
+        return f"https://chat.google.com/{kind}/{space.removeprefix('spaces/')}"
+
+    async def home_deeplink(self) -> str | None:
+        return "https://chat.google.com/"
+
+    def slash_invite_hint(self, channel_id: str) -> str | None:
+        # Chat hands a slash command's tail over as typed, so it reads as the
+        # `!` form does. Only the command: the caller's notice names it alone.
+        return "`/invite-agent @agent-name`"
+
     # ── What a space lets Switch hear ────────────────────────────────────────
 
     async def _is_direct(self, channel_id: str) -> bool:
@@ -621,10 +933,9 @@ class GoogleChatAdapter(PlatformAdapter):
         message_ref: str,
         new_content: str,
     ) -> None:
-        formatted = self._render_outbound(new_content)
         await self.client.patch_message(
             message_name=message_ref,
-            text=formatted,
+            text=_defuse_raw_mentions(new_content),
             update_mask="text",
         )
 
@@ -720,6 +1031,9 @@ class GoogleChatAdapter(PlatformAdapter):
         )
 
     async def get_channel_type(self, channel_id: str) -> ChannelType:
+        known = self._channel_types.get(channel_id)
+        if known is not None:
+            return known
         space = await self.client.get_space(channel_id)
         channel_type = channel_type_of_space(space) or "channel_public"
         self._channel_types[channel_id] = channel_type
@@ -762,4 +1076,8 @@ class GoogleChatAdapter(PlatformAdapter):
         shown as written: a zero-width space after its `<` leaves it legible
         and unresolved, so text an agent echoed cannot notify a person, or the
         whole space with `<users/all>`."""
-        return _RAW_MENTION.sub("<" + ZERO_WIDTH_SPACE, markdown_to_google_chat(text))
+        return _defuse_raw_mentions(markdown_to_google_chat(text))
+
+
+def _defuse_raw_mentions(text: str) -> str:
+    return _RAW_MENTION.sub("<" + ZERO_WIDTH_SPACE, text)

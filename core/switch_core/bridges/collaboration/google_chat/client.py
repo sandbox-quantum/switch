@@ -46,6 +46,20 @@ def _format_google_error(resp: httpx.Response) -> str:
 # few seconds at most before it is handed back to be posted later.
 THROTTLED_ATTEMPTS = 3
 MAX_THROTTLE_WAIT_SECONDS = 5.0
+# The most pages one listing follows, so a page token Google keeps handing
+# back cannot hold a listing forever.
+MAX_LIST_PAGES = 200
+
+# What a space's Workspace Events subscription asks for: every message and
+# what later happens to it, people coming and going, and the space going away.
+WORKSPACE_EVENT_TYPES = (
+    "google.workspace.chat.message.v1.created",
+    "google.workspace.chat.message.v1.updated",
+    "google.workspace.chat.message.v1.deleted",
+    "google.workspace.chat.membership.v1.created",
+    "google.workspace.chat.membership.v1.deleted",
+    "google.workspace.chat.space.v1.deleted",
+)
 
 
 class GoogleChatRefused(BridgeOperationError):
@@ -298,8 +312,13 @@ class GoogleChatClient:
         cards_v2: list[dict[str, Any]] | None = None,
         thread_name: str | None = None,
         message_reply_option: str = "REPLY_MESSAGE_FALLBACK_TO_NEW_THREAD",
+        private_viewer: str | None = None,
     ) -> dict[str, Any]:
-        """Post a message or card to a Google Chat space."""
+        """Post a message or card to a Google Chat space.
+
+        With `private_viewer`, a `users/…` name, only that person and the app
+        see it.
+        """
         space_name = self._normalize_space_name(space_id)
         url = f"{self.chat_api_base}/{space_name}/messages"
         params: dict[str, Any] = {}
@@ -314,6 +333,8 @@ class GoogleChatClient:
         if thread_name:
             # thread name must be in format spaces/{space}/threads/{thread}
             body["thread"] = {"name": thread_name}
+        if private_viewer:
+            body["privateMessageViewer"] = {"name": private_viewer}
 
         resp = await self._post_request("POST", url, params=params, json_data=body)
         if resp.status_code not in (200, 201):
@@ -417,14 +438,54 @@ class GoogleChatClient:
         return cast(dict[str, Any], resp.json())
 
     async def list_spaces(self) -> list[dict[str, Any]]:
-        """List spaces the bot is a member of."""
+        """Every space the app is a member of."""
         url = f"{self.chat_api_base}/spaces"
+        spaces: list[dict[str, Any]] = []
+        page_token: str | None = None
+        for _ in range(MAX_LIST_PAGES):
+            params = {"pageToken": page_token} if page_token else None
+            resp = await self._request("GET", url, params=params)
+            if resp.status_code != 200:
+                err = _format_google_error(resp)
+                raise BridgeOperationError(f"Google Chat could not list spaces: {err}")
+            data = cast(dict[str, Any], resp.json())
+            spaces.extend(data.get("spaces", []))
+            page_token = data.get("nextPageToken")
+            if not page_token:
+                return spaces
+        logger.warning(
+            "Google Chat still had spaces to list after %d pages; the rest "
+            "were not read.",
+            MAX_LIST_PAGES,
+        )
+        return spaces
+
+    async def get_member(self, space_id: str, user_name: str) -> dict[str, Any]:
+        """One person's membership of a space, which carries the name Chat
+        shows them by. `user_name` is their `users/…` name."""
+        space_name = self._normalize_space_name(space_id)
+        member_id = user_name.removeprefix("users/")
+        url = f"{self.chat_api_base}/{space_name}/members/{member_id}"
         resp = await self._request("GET", url)
         if resp.status_code != 200:
-            err = _format_google_error(resp)
-            raise BridgeOperationError(f"Google Chat could not list spaces: {err}")
-        data = cast(dict[str, Any], resp.json())
-        return cast(list[dict[str, Any]], data.get("spaces", []))
+            raise _refused(
+                f"Google Chat could not fetch {user_name}'s membership of {space_name}",
+                resp,
+            )
+        return cast(dict[str, Any], resp.json())
+
+    async def find_direct_message(self, user_name: str) -> dict[str, Any] | None:
+        """The direct chat between the app and `user_name`, or None when the
+        person has never opened one. An app cannot open it for them."""
+        url = f"{self.chat_api_base}/spaces:findDirectMessage"
+        resp = await self._request("GET", url, params={"name": user_name})
+        if resp.status_code == 404:
+            return None
+        if resp.status_code != 200:
+            raise _refused(
+                f"Google Chat could not look up the direct chat with {user_name}", resp
+            )
+        return cast(dict[str, Any], resp.json())
 
     async def leave_space(self, space_id: str) -> None:
         """Remove the calling app's own membership of a space.
@@ -452,13 +513,9 @@ class GoogleChatClient:
         space_name = self._normalize_space_name(space_id)
         target_resource = f"//chat.googleapis.com/{space_name}"
         url = f"{self.workspace_events_api_base}/subscriptions"
-        event_types = [
-            "google.workspace.chat.message.v1.created",
-            "google.workspace.chat.membership.v1.created",
-        ]
         body: dict[str, Any] = {
             "targetResource": target_resource,
-            "eventTypes": event_types,
+            "eventTypes": list(WORKSPACE_EVENT_TYPES),
             "notificationEndpoint": {
                 "pubsubTopic": pubsub_topic,
             },
@@ -496,6 +553,26 @@ class GoogleChatClient:
             )
         return cast(dict[str, Any], resp.json())
 
+    async def patch_workspace_events_subscription_event_types(
+        self, subscription_name: str
+    ) -> dict[str, Any]:
+        """Have an existing subscription deliver `WORKSPACE_EVENT_TYPES`, for
+        one made when the bridge asked for fewer."""
+        url = f"{self.workspace_events_api_base}/{subscription_name}"
+        resp = await self._request(
+            "PATCH",
+            url,
+            use_user_oauth=True,
+            params={"updateMask": "eventTypes"},
+            json_data={"eventTypes": list(WORKSPACE_EVENT_TYPES)},
+        )
+        if resp.status_code != 200:
+            err = _format_google_error(resp)
+            raise BridgeOperationError(
+                f"Failed to change the event types of Workspace Events subscription {subscription_name}: {err}"
+            )
+        return cast(dict[str, Any], resp.json())
+
     async def list_workspace_events_subscriptions(
         self,
         *,
@@ -514,14 +591,29 @@ class GoogleChatClient:
         if target_resource:
             filters.append(f'target_resource="{target_resource}"')
 
-        params = {"filter": " AND ".join(filters)}
-        resp = await self._request("GET", url, use_user_oauth=True, params=params)
-        if resp.status_code != 200:
-            err = _format_google_error(resp)
-            logger.debug("Failed to list Workspace Events subscriptions: %s", err)
-            return []
-        data = cast(dict[str, Any], resp.json())
-        return cast(list[dict[str, Any]], data.get("subscriptions", []))
+        subscriptions: list[dict[str, Any]] = []
+        page_token: str | None = None
+        for _ in range(MAX_LIST_PAGES):
+            params = {"filter": " AND ".join(filters)}
+            if page_token:
+                params["pageToken"] = page_token
+            resp = await self._request("GET", url, use_user_oauth=True, params=params)
+            if resp.status_code != 200:
+                err = _format_google_error(resp)
+                raise BridgeOperationError(
+                    f"Failed to list Workspace Events subscriptions: {err}"
+                )
+            data = cast(dict[str, Any], resp.json())
+            subscriptions.extend(data.get("subscriptions", []))
+            page_token = data.get("nextPageToken")
+            if not page_token:
+                return subscriptions
+        logger.warning(
+            "Google still had Workspace Events subscriptions to list after %d "
+            "pages; the rest were not read.",
+            MAX_LIST_PAGES,
+        )
+        return subscriptions
 
     async def delete_workspace_events_subscription(
         self, subscription_name: str

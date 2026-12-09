@@ -70,6 +70,7 @@ _TEST_PEM_KEY = _TEST_RSA_KEY.private_bytes(
 TEST_PROJECT_ID = "test-project-123"
 TEST_SUBSCRIPTION_ID = "switch-chat-sub"
 TEST_TOPIC_ID = "switch-chat-topic"
+TEST_TOPIC_PATH = "projects/test-project-123/topics/switch-chat-topic"
 TEST_CLIENT_EMAIL = "switch-chat-bot@test-project-123.iam.gserviceaccount.com"
 
 TEST_SERVICE_ACCOUNT_JSON = json.dumps(
@@ -1543,7 +1544,7 @@ class TestGoogleChatWorkspaceEventsLifecycle:
         assert "spaces/SPACE_XYZ" in adapter.workspace_events_mgr.active_subscriptions
         adapter.client.create_workspace_events_subscription.assert_called_once_with(
             "spaces/SPACE_XYZ",
-            TEST_TOPIC_ID,
+            TEST_TOPIC_PATH,
             include_resource=True,
         )
 
@@ -1610,7 +1611,7 @@ class TestGoogleChatWorkspaceEventsLifecycle:
         )
         pod_b.client.create_workspace_events_subscription.assert_called_once_with(
             "spaces/SPACE_2",
-            TEST_TOPIC_ID,
+            TEST_TOPIC_PATH,
             include_resource=True,
         )
 
@@ -1625,7 +1626,7 @@ class TestGoogleChatWorkspaceEventsLifecycle:
         assert "spaces/SPACE_3" in pod_b.workspace_events_mgr.active_subscriptions
         pod_b.client.create_workspace_events_subscription.assert_called_once_with(
             "spaces/SPACE_3",
-            TEST_TOPIC_ID,
+            TEST_TOPIC_PATH,
             include_resource=True,
         )
 
@@ -1940,7 +1941,9 @@ class TestGoogleChatReviewFollowUps:
             side_effect=BridgeOperationError("403 forbidden")
         )
         with pytest.raises(BridgeOperationError):
-            await adapter.get_channel_type("spaces/D")
+            await adapter.get_channel_type("spaces/UNKNOWN")
+        # A space's kind does not change, so one already read is not asked for.
+        assert await adapter.get_channel_type("spaces/D") == "direct"
 
     @pytest.mark.asyncio
     async def test_receipts_are_scoped_to_the_bridge(self) -> None:

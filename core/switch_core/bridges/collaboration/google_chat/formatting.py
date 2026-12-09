@@ -9,79 +9,143 @@ MAX_CHAT_MESSAGE_BYTES = 30000
 # this long, so the room a reopening takes is bounded.
 _MAX_REOPENED_LANGUAGE = 32
 
-# Pattern for fenced code blocks: ```lang ... ``` or ``` ... ```
-_CODE_BLOCK_PATTERN = re.compile(r"(```[\s\S]*?```)", re.DOTALL)
-# Pattern for inline code spans: `code`
-_INLINE_CODE_PATTERN = re.compile(r"(`[^`\n]+`)")
+# Fenced code blocks, and inline code spans: neither is converted.
+_FENCED_CODE = re.compile(r"(```[\s\S]*?```)")
+_INLINE_CODE = re.compile(r"(`[^`\n]+`)")
 # Pattern for Markdown links: [text](url)
 _LINK_PATTERN = re.compile(r"\[([^\]]+)\]\(([^)]+)\)")
 # Pattern for bold: **text** or __text__
 _BOLD_PATTERN = re.compile(r"(?<!\*)\*\*([^*\n]+?)\*\*(?!\*)|(?<!_)__([^_\n]+?)__(?!_)")
+# Bold and italic at once: ***text***
+_BOLD_ITALIC_PATTERN = re.compile(r"(?<!\*)\*\*\*([^*\n]+?)\*\*\*(?!\*)")
 # Pattern for strikethrough: ~~text~~
 _STRIKE_PATTERN = re.compile(r"~~([^~\n]+?)~~")
-# Pattern for italic: *text* (when not bold) or _text_
-_ITALIC_PATTERN = re.compile(r"(?<!\*)\*([^*\n]+?)\*(?!\*)|(?<!_)_([^_\n]+?)_(?!_)")
+# Markdown italic written with one asterisk on each side, hugging the words:
+# `*text*`. A bullet's `* ` and the asterisks of `2 * 3` have a space inside
+# and are left alone; `**bold**` is not matched at either of its asterisks.
+_ASTERISK_ITALIC_PATTERN = re.compile(
+    r"(?<![*\w])\*(?=[^\s*])([^*\n]*?)(?<=[^\s*])\*(?![*\w])"
+)
+# A heading line: one to six hashes, a space, the words, and optional closing
+# hashes.
+_HEADING_PATTERN = re.compile(r"^[ ]{0,3}#{1,6}[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$")
+# The rule under a table's header row: `|---|:--:|`.
+_TABLE_RULE = re.compile(r"^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$")
 
 
 def markdown_to_google_chat(text: str) -> str:
-    """Convert standard Markdown to Google Chat supported formatting.
+    """Markdown as Google Chat's own text formatting.
 
-    Google Chat formatting rules:
-    - Bold: *bold*
-    - Italic: _italic_
-    - Strikethrough: ~strikethrough~
-    - Monospace: `code` or ```code block```
-    - Links: <url|text>
+    Chat reads `*bold*`, `_italic_`, `~strike~`, `` `code` ``, fenced code and
+    `<url|text>` links, and draws a line starting `* ` or `- ` as a bullet. It
+    has no headings and no tables, so a heading becomes a bold line and a
+    table a monospace block with its columns lined up. Code is left exactly
+    as written.
     """
     if not text:
         return ""
 
-    # Split text into protected code tokens (blocks and inline) and normal prose
-    # so we don't mess up asterisks/underscores inside code!
     parts: list[str] = []
-    last_idx = 0
-
-    # Match both code blocks and inline code
-    code_pattern = re.compile(r"(```[\s\S]*?```|`[^`\n]+`)")
-    for match in code_pattern.finditer(text):
-        start, end = match.span()
-        if start > last_idx:
-            parts.append(_convert_prose(text[last_idx:start]))
-        parts.append(match.group(0))
-        last_idx = end
-
-    if last_idx < len(text):
-        parts.append(_convert_prose(text[last_idx:]))
-
+    for index, piece in enumerate(_FENCED_CODE.split(text)):
+        if index % 2:
+            parts.append(piece)
+        else:
+            parts.append(_convert_outside_fences(piece))
     return "".join(parts)
 
 
+def _convert_outside_fences(text: str) -> str:
+    """Convert text that holds no fenced code: its tables, then the rest."""
+    lines = text.split("\n")
+    out: list[str] = []
+    prose: list[str] = []
+
+    def flush_prose() -> None:
+        if prose:
+            out.append(_convert_lines("\n".join(prose)))
+            prose.clear()
+
+    at = 0
+    while at < len(lines):
+        if (
+            "|" in lines[at]
+            and at + 1 < len(lines)
+            and "|" in lines[at + 1]
+            and _TABLE_RULE.match(lines[at + 1])
+        ):
+            end = at + 2
+            while end < len(lines) and "|" in lines[end] and lines[end].strip():
+                end += 1
+            flush_prose()
+            out.append(_table_as_monospace([lines[at], *lines[at + 2 : end]]))
+            at = end
+        else:
+            prose.append(lines[at])
+            at += 1
+    flush_prose()
+    return "\n".join(out)
+
+
+def _table_cells(row: str) -> list[str]:
+    """One table row's cells as plain words: a monospace block draws no
+    formatting, so the marks are dropped and a link keeps its address."""
+    inner = row.strip()
+    if inner.startswith("|"):
+        inner = inner[1:]
+    if inner.endswith("|") and not inner.endswith("\\|"):
+        inner = inner[:-1]
+    cells = []
+    for cell in re.split(r"(?<!\\)\|", inner):
+        cell = _LINK_PATTERN.sub(r"\1 (\2)", cell.replace("\\|", "|"))
+        cell = re.sub(r"\*\*|__|~~|`", "", cell)
+        cells.append(cell.strip())
+    return cells
+
+
+def _table_as_monospace(rows: list[str]) -> str:
+    """A Markdown table, header row first, as a fenced block whose columns
+    line up in a monospace font."""
+    table = [_table_cells(row) for row in rows]
+    columns = max(len(cells) for cells in table)
+    table = [cells + [""] * (columns - len(cells)) for cells in table]
+    widths = [max(len(cells[col]) for cells in table) for col in range(columns)]
+
+    def draw(cells: list[str]) -> str:
+        return " | ".join(
+            cell.ljust(width) for cell, width in zip(cells, widths, strict=True)
+        ).rstrip()
+
+    rule = "-+-".join("-" * width for width in widths)
+    return "\n".join(["```", draw(table[0]), rule, *map(draw, table[1:]), "```"])
+
+
+def _convert_lines(text: str) -> str:
+    """Convert prose that holds no fenced code and no table, leaving its
+    inline code spans as written."""
+    lines: list[str] = []
+    for line in text.split("\n"):
+        heading = _HEADING_PATTERN.match(line)
+        words = heading.group(1) if heading else line
+        converted = "".join(
+            piece if index % 2 else _convert_prose(piece)
+            for index, piece in enumerate(_INLINE_CODE.split(words))
+        )
+        if heading and converted:
+            # Bold cannot sit inside bold, so the heading's own is dropped.
+            converted = f"*{converted.replace('*', '')}*"
+        lines.append(converted)
+    return "\n".join(lines)
+
+
 def _convert_prose(prose: str) -> str:
-    """Convert Markdown formatting in non-code text segments."""
-
-    # Convert links: [text](url) -> <url|text>
-    def link_repl(match: re.Match[str]) -> str:
-        label = match.group(1)
-        url = match.group(2)
-        return f"<{url}|{label}>"
-
-    res = _LINK_PATTERN.sub(link_repl, prose)
-
-    # Convert bold: **text** or __text__ -> *text*
-    def bold_repl(match: re.Match[str]) -> str:
-        content = match.group(1) or match.group(2)
-        return f"*{content}*"
-
-    res = _BOLD_PATTERN.sub(bold_repl, res)
-
-    # Convert strikethrough: ~~text~~ -> ~text~
-    res = _STRIKE_PATTERN.sub(r"~\1~", res)
-
-    # Convert italic: single *text* or _text_ -> _text_
-    # Note: asterisks that were **bold** have already been converted to *content*
-    # So we don't convert single asterisks into _ unless they were explicitly single * in markdown
-    # But in Google Chat, *bold* is bold, so any *text* will render bold!
-    return res
+    """Convert Markdown's inline marks in text that holds no code."""
+    res = _LINK_PATTERN.sub(r"<\2|\1>", prose)
+    # Italics first: once `**bold**` is Chat's `*bold*`, nothing tells it from
+    # Markdown's `*italic*`.
+    res = _BOLD_ITALIC_PATTERN.sub(r"**_\1_**", res)
+    res = _ASTERISK_ITALIC_PATTERN.sub(r"_\1_", res)
+    res = _BOLD_PATTERN.sub(lambda m: f"*{m.group(1) or m.group(2)}*", res)
+    return _STRIKE_PATTERN.sub(r"~\1~", res)
 
 
 def split_message_chunks(
@@ -286,6 +350,14 @@ def thread_of_message(message_name: str | None) -> str | None:
         return None
     space, thread = found.groups()
     return f"{space}/threads/{thread}"
+
+
+def space_of_message(message_name: str | None) -> str | None:
+    """The space a message sits in, read off its resource name."""
+    parts = (message_name or "").split("/")
+    if len(parts) == 4 and parts[0] == "spaces" and parts[2] == "messages":
+        return f"spaces/{parts[1]}"
+    return None
 
 
 def reply_root(message: dict[str, Any]) -> str | None:

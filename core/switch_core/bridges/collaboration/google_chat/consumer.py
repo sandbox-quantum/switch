@@ -5,6 +5,7 @@ import base64
 import json
 import logging
 import time
+from collections import OrderedDict
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any
 
@@ -15,6 +16,7 @@ from switch_core.bridges.collaboration.google_chat.formatting import (
     reply_root,
     slash_command_annotation,
     slash_command_args,
+    space_of_message,
     strip_bot_mention,
 )
 from switch_core.bridges.collaboration.google_chat.subscriptions import (
@@ -30,6 +32,7 @@ from switch_core.bridges.collaboration.models import (
     InboundInteraction,
     InboundMessage,
     InboundUserJoin,
+    InboundUserLeave,
 )
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.messaging_event_store import MessagingEventReceiptStore
@@ -46,6 +49,14 @@ DEDUPE_TTL_SECONDS = 600
 # so the subscription's own ack deadline (10s by default) never decides it.
 ACK_DEADLINE_EXTENSION_SECONDS = 60
 ACK_EXTENSION_INTERVAL = 20
+# How many people's names, and how many messages' words, are remembered.
+NAMES_REMEMBERED = 5000
+WORDS_REMEMBERED = 2000
+# How long a person a space would not name is not asked about again, so a
+# space that refuses the lookup costs one call and not one per message.
+NAME_RETRY_SECONDS = 300
+
+_CHAT_EVENT_PREFIX = "google.workspace.chat."
 
 
 def channel_type_of_space(space: dict[str, Any]) -> ChannelType | None:
@@ -73,6 +84,7 @@ class InboundConsumer:
         *,
         slash_command_map: dict[str, str] | None = None,
         max_attachment_bytes: int = 20 * 1024 * 1024,
+        channel_types: dict[str, ChannelType],
     ) -> None:
         self.project_id = project_id
         self.subscription_id = subscription_id
@@ -80,6 +92,17 @@ class InboundConsumer:
         self.workspace_events_mgr = workspace_events_mgr
         self.slash_command_map = slash_command_map or {}
         self.max_attachment_bytes = max_attachment_bytes
+        # What kind of space each one is, kept by the adapter and filled in
+        # here from the events that say and from Google when none does.
+        self.channel_types = channel_types
+        self._space_display_names: dict[str, str] = {}
+        # The name Chat shows each person by, by their `users/…` name, and
+        # when a person nobody could name may be asked about again.
+        self._names: OrderedDict[str, str] = OrderedDict()
+        self._name_retry_at: dict[str, float] = {}
+        # The words each message was last relayed or reported with, which is
+        # what tells an edit from an update that changed nothing a reader sees.
+        self._words: OrderedDict[str, str] = OrderedDict()
 
         # Callbacks registered by adapter
         self.on_message: Callable[[InboundMessage], Awaitable[None]] | None = None
@@ -92,6 +115,11 @@ class InboundConsumer:
         self.on_interaction: Callable[[InboundInteraction], Awaitable[None]] | None = (
             None
         )
+        self.on_user_left: Callable[[InboundUserLeave], Awaitable[None]] | None = None
+        # Called with (space, message name, new words) and (space, message name).
+        self.on_message_edited: Callable[[str, str, str], Awaitable[None]] | None = None
+        self.on_message_deleted: Callable[[str, str], Awaitable[None]] | None = None
+        self.on_space_deleted: Callable[[str], Awaitable[None]] | None = None
 
         self._running = False
         self._pull_task: asyncio.Task[None] | None = None
@@ -116,6 +144,10 @@ class InboundConsumer:
         on_user_joined: Callable[[InboundUserJoin], Awaitable[None]] | None = None,
         on_app_joined: Callable[[InboundAppJoin], Awaitable[None]] | None = None,
         on_interaction: Callable[[InboundInteraction], Awaitable[None]] | None = None,
+        on_user_left: Callable[[InboundUserLeave], Awaitable[None]] | None = None,
+        on_message_edited: Callable[[str, str, str], Awaitable[None]] | None = None,
+        on_message_deleted: Callable[[str, str], Awaitable[None]] | None = None,
+        on_space_deleted: Callable[[str], Awaitable[None]] | None = None,
     ) -> None:
         self.on_message = on_message
         self.on_command = on_command
@@ -123,6 +155,98 @@ class InboundConsumer:
         self.on_user_joined = on_user_joined
         self.on_app_joined = on_app_joined
         self.on_interaction = on_interaction
+        self.on_user_left = on_user_left
+        self.on_message_edited = on_message_edited
+        self.on_message_deleted = on_message_deleted
+        self.on_space_deleted = on_space_deleted
+
+    # ── People and spaces ────────────────────────────────────────────────────
+
+    async def _name_of(self, user: dict[str, Any], space_name: str) -> str | None:
+        """The name Chat shows a person by, or None when nothing says.
+
+        An event read on a person's behalf, as every Workspace Events payload
+        is, often carries only the person's id. Their membership of the space
+        carries the name, so it is asked for once and remembered. A lookup
+        that fails is warned about and never costs the event it was for.
+        """
+        user_name = str(user.get("name") or "")
+        given = user.get("displayName")
+        if given:
+            if user_name:
+                self._remember(self._names, user_name, str(given), NAMES_REMEMBERED)
+            return str(given)
+        if not user_name:
+            return None
+        known = self._names.get(user_name)
+        if known:
+            return known
+        now = time.monotonic()
+        if now < self._name_retry_at.get(user_name, 0.0):
+            return None
+        if len(self._name_retry_at) > NAMES_REMEMBERED:
+            self._name_retry_at.clear()
+        self._name_retry_at[user_name] = now + NAME_RETRY_SECONDS
+        try:
+            member = await self.client.get_member(space_name, user_name)
+        except Exception as exc:
+            logger.warning(
+                "Could not read the name of %s from %s, so they are filed "
+                "under their id until it can be read: %s",
+                user_name,
+                space_name,
+                exc,
+            )
+            return None
+        found = member.get("member", {}).get("displayName")
+        if not found:
+            logger.warning(
+                "Google Chat gave no name for %s in %s, so they are filed "
+                "under their id.",
+                user_name,
+                space_name,
+            )
+            return None
+        self._remember(self._names, user_name, str(found), NAMES_REMEMBERED)
+        return str(found)
+
+    async def _sender_name(self, user: dict[str, Any], space_name: str) -> str:
+        """What to file a person under: their name, else their id, which the
+        adapter recognises as a stand-in and replaces once a name arrives."""
+        return (
+            await self._name_of(user, space_name)
+            or str(user.get("name") or "")
+            or "User"
+        )
+
+    @staticmethod
+    def _remember(
+        memory: OrderedDict[str, str], key: str, value: str, limit: int
+    ) -> None:
+        memory[key] = value
+        memory.move_to_end(key)
+        while len(memory) > limit:
+            memory.popitem(last=False)
+
+    def _learn_space(self, space: dict[str, Any]) -> ChannelType | None:
+        """Keep what a space payload says about its kind and its name."""
+        name = space.get("name")
+        kind = channel_type_of_space(space)
+        if name and kind is not None:
+            self.channel_types[name] = kind
+        if name and space.get("displayName"):
+            self._space_display_names[name] = space["displayName"]
+        return kind
+
+    async def _channel_type_of(self, space_name: str) -> ChannelType:
+        """What kind of space this is, asked of Google once."""
+        known = self.channel_types.get(space_name)
+        if known is not None:
+            return known
+        space = await self.client.get_space(space_name)
+        kind = self._learn_space(space) or "channel_public"
+        self.channel_types[space_name] = kind
+        return kind
 
     def start(self) -> None:
         """Start the background pull loop and ack extension."""
@@ -382,24 +506,14 @@ class InboundConsumer:
         if not space_name:
             return True
 
-        channel_type = channel_type_of_space(space) or "channel_public"
+        channel_type = self._learn_space(space) or "channel_public"
         space_display_name = space.get("displayName")
 
         if event_type == "ADDED_TO_SPACE":
-            logger.info(
-                "Chat app added to space: %s (%s)", space_name, space_display_name
+            return await self._handle_claimed(
+                f"added:{event_id}",
+                lambda: self._app_added(space_name, channel_type, space_display_name),
             )
-            # Ensure workspace events subscription exists for unaddressed messages
-            await self.workspace_events_mgr.ensure_space_subscription(space_name)
-            if self.on_app_joined:
-                await self.on_app_joined(
-                    InboundAppJoin(
-                        channel_id=space_name,
-                        channel_type=channel_type,
-                        channel_name=space_display_name,
-                    )
-                )
-            return True
 
         if event_type == "REMOVED_FROM_SPACE":
             logger.info("Chat app removed from space: %s", space_name)
@@ -435,6 +549,25 @@ class InboundConsumer:
         logger.debug("Unhandled interaction event type: %s", event_type)
         return True
 
+    async def _app_added(
+        self,
+        space_name: str,
+        channel_type: ChannelType,
+        space_display_name: str | None,
+    ) -> None:
+        logger.info("Chat app added to space: %s (%s)", space_name, space_display_name)
+        # Without its Workspace Events subscription a space delivers only what
+        # mentions the app.
+        await self.workspace_events_mgr.ensure_space_subscription(space_name)
+        if self.on_app_joined:
+            await self.on_app_joined(
+                InboundAppJoin(
+                    channel_id=space_name,
+                    channel_type=channel_type,
+                    channel_name=space_display_name,
+                )
+            )
+
     async def _handle_card_clicked(
         self, payload: dict[str, Any], space_name: str, event_id: str
     ) -> bool:
@@ -464,7 +597,7 @@ class InboundConsumer:
             )
             return True
         on_interaction = self.on_interaction
-        display_name = user.get("displayName", "User")
+        display_name = await self._sender_name(user, space_name)
         interaction = InboundInteraction(
             channel_id=space_name,
             sender_id=user.get("name", ""),
@@ -507,7 +640,7 @@ class InboundConsumer:
                     channel_id=space_name,
                     channel_type=channel_type,
                     sender_id=user.get("name", ""),
-                    sender_name=user.get("displayName", "User"),
+                    sender_name=await self._sender_name(user, space_name),
                     command=self._command_name(metadata.get("appCommandId")),
                     args="",
                     channel_name=channel_name,
@@ -552,6 +685,7 @@ class InboundConsumer:
         if is_app_user(sender):
             return
 
+        sender_name = await self._sender_name(sender, space_name)
         raw_text = message.get("text", "")
         annotations = message.get("annotations", [])
         root_id = reply_root(message)
@@ -570,7 +704,7 @@ class InboundConsumer:
                         channel_id=space_name,
                         channel_type=channel_type,
                         sender_id=sender.get("name", ""),
-                        sender_name=sender.get("displayName", "User"),
+                        sender_name=sender_name,
                         command=self._command_name(
                             slash.get("commandId"), typed.get("commandName")
                         ),
@@ -597,7 +731,7 @@ class InboundConsumer:
                         channel_id=space_name,
                         channel_type=channel_type,
                         sender_id=sender.get("name", ""),
-                        sender_name=sender.get("displayName", "User"),
+                        sender_name=sender_name,
                         command=parts[0],
                         args=parts[1] if len(parts) > 1 else "",
                         message_ref=message_name,
@@ -607,6 +741,7 @@ class InboundConsumer:
                 )
             return
 
+        self._remember(self._words, message_name, clean_text, WORDS_REMEMBERED)
         inbound_attachments: list[Attachment] = []
         attachment_failures: list[AttachmentFailure] = []
 
@@ -654,7 +789,7 @@ class InboundConsumer:
                     channel_id=space_name,
                     channel_type=channel_type,
                     sender_id=sender.get("name", ""),
-                    sender_name=sender.get("displayName", "User"),
+                    sender_name=sender_name,
                     content=clean_text,
                     message_ref=message_name,
                     root_id=root_id,
@@ -673,6 +808,15 @@ class InboundConsumer:
         attributes: dict[str, str],
         event_id: str,
     ) -> bool:
+        """Hand a Workspace Events CloudEvent to what handles its type.
+
+        Google delivers one event per change, or several changes of one kind
+        together as a batch (`message.v1.batchCreated`, whose data lists them
+        under `messages`). Each change in a batch is handled as the single
+        event would be, and claimed on its own, so a batch delivered again
+        repeats none of them. False, leaving the Pub/Sub message unacked, when
+        any change in it has to be delivered again.
+        """
         ce_type = attributes.get("ce-type") or payload.get("type", "")
         ce_id = attributes.get("ce-id") or payload.get("id") or event_id
 
@@ -680,26 +824,35 @@ class InboundConsumer:
         if not data and "message" in payload:
             data = payload
 
-        if ce_type == "google.workspace.chat.message.v1.created":
-            return await self._handle_workspace_message_created(data)
-
-        if ce_type in (
-            "google.workspace.chat.message.v1.updated",
-            "google.workspace.chat.message.v1.deleted",
-        ):
-            logger.debug("Inbound edit/delete CloudEvent (%s) ignored.", ce_type)
+        resource, _, action = ce_type.removeprefix(_CHAT_EVENT_PREFIX).partition(".v1.")
+        batch = action.startswith("batch")
+        if batch:
+            action = action.removeprefix("batch").lower()
+        handler = {
+            ("message", "created"): self._handle_workspace_message_created,
+            ("message", "updated"): self._handle_workspace_message_updated,
+            ("message", "deleted"): self._handle_workspace_message_deleted,
+            ("membership", "created"): self._handle_workspace_membership_created,
+            ("membership", "deleted"): self._handle_workspace_membership_deleted,
+            ("space", "deleted"): self._handle_workspace_space_deleted,
+        }.get((resource, action))
+        if not ce_type.startswith(_CHAT_EVENT_PREFIX) or handler is None:
+            logger.debug("Unhandled Workspace CloudEvent: %s", ce_type)
             return True
 
-        if ce_type == "google.workspace.chat.membership.v1.created":
-            return await self._handle_claimed(
-                f"ce:{ce_id}",
-                lambda: self._handle_workspace_membership_created(data),
-            )
+        if not batch:
+            return await handler(data, f"ce:{ce_id}")
+        handled = True
+        for index, item in enumerate(data.get(f"{resource}s", [])):
+            if not await handler(item, f"ce:{ce_id}:{index}"):
+                handled = False
+        return handled
 
-        logger.debug("Unhandled Workspace CloudEvent: %s", ce_type)
-        return True
-
-    async def _handle_workspace_message_created(self, data: dict[str, Any]) -> bool:
+    async def _handle_workspace_message_created(
+        self, data: dict[str, Any], event_key: str
+    ) -> bool:
+        """Relay a new message, claimed by its name and not by `event_key`:
+        a message that mentions the app arrives as an interaction event too."""
         message = data.get("message", {})
         message_name = message.get("name", "")
 
@@ -728,12 +881,12 @@ class InboundConsumer:
         if not space_name:
             return True
 
-        channel_type = channel_type_of_space(space)
-        if channel_type is None:
-            space = await self.client.get_space(space_name)
-            channel_type = channel_type_of_space(space) or "channel_public"
-        resolved_type: ChannelType = channel_type
-        space_display_name = space.get("displayName")
+        resolved_type = self._learn_space(space) or await self._channel_type_of(
+            space_name
+        )
+        space_display_name = space.get("displayName") or self._space_display_names.get(
+            space_name
+        )
 
         return await self._handle_claimed(
             message_name,
@@ -742,27 +895,167 @@ class InboundConsumer:
             ),
         )
 
-    async def _handle_workspace_membership_created(self, data: dict[str, Any]) -> None:
-        membership = data.get("membership", {})
-        member = membership.get("member", {})
-        space_name = data.get("space", {}).get("name", "")
-        if not space_name:
-            return
+    async def _handle_workspace_message_updated(
+        self, data: dict[str, Any], event_key: str
+    ) -> bool:
+        message = data.get("message", {})
+        message_name = message.get("name", "")
+        if not message_name:
+            return True
+        # A resource-name-only notification carries no message body.
+        if not message.get("sender"):
+            try:
+                message = await self.client.get_message(message_name)
+            except Exception as exc:
+                logger.warning(
+                    "Failed to fetch the edited message %s, leaving it for "
+                    "redelivery: %s",
+                    message_name,
+                    exc,
+                )
+                return False
+        return await self._handle_claimed(
+            event_key, lambda: self._report_edit(message_name, message)
+        )
 
+    async def _report_edit(self, message_name: str, message: dict[str, Any]) -> None:
+        """Report an update that changed a person's words, and no other.
+
+        Chat updates a message when a link preview arrives or a card is
+        redrawn too. Only an edit by a person sets `lastUpdateTime`, and the
+        words are compared with the ones last relayed where those are still
+        remembered.
+        """
+        if is_app_user(message.get("sender", {})) or message.get("slashCommand"):
+            return
+        if not message.get("lastUpdateTime") or "text" not in message:
+            return
+        content = strip_bot_mention(
+            message["text"], message.get("argumentText"), message.get("annotations", [])
+        )
+        if self._words.get(message_name) == content:
+            return
+        space_name = space_of_message(message_name)
+        if space_name is None:
+            return
+        self._remember(self._words, message_name, content, WORDS_REMEMBERED)
+        if self.on_message_edited:
+            await self.on_message_edited(space_name, message_name, content)
+
+    async def _handle_workspace_message_deleted(
+        self, data: dict[str, Any], event_key: str
+    ) -> bool:
+        message_name = data.get("message", {}).get("name", "")
+        space_name = space_of_message(message_name)
+        if space_name is None:
+            return True
+        return await self._handle_claimed(
+            event_key, lambda: self._report_deleted(space_name, message_name)
+        )
+
+    async def _report_deleted(self, space_name: str, message_name: str) -> None:
+        self._words.pop(message_name, None)
+        if self.on_message_deleted:
+            await self.on_message_deleted(space_name, message_name)
+
+    @staticmethod
+    def _membership_of(data: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+        """The space and the member a membership event is about.
+
+        A membership is named `spaces/S/members/M`, where `M` is the id in
+        the member's `users/M`, so an event that carries only the name still
+        says both.
+        """
+        membership = data.get("membership", {})
+        member = dict(membership.get("member") or {})
+        parts = str(membership.get("name") or "").split("/")
+        if len(parts) == 4 and parts[0] == "spaces" and parts[2] == "members":
+            member.setdefault("name", f"users/{parts[3]}")
+            return f"spaces/{parts[1]}", member
+        return data.get("space", {}).get("name", ""), member
+
+    async def _handle_workspace_membership_created(
+        self, data: dict[str, Any], event_key: str
+    ) -> bool:
+        space_name, member = self._membership_of(data)
+        if not space_name or not member.get("name"):
+            return True
+        return await self._handle_claimed(
+            event_key, lambda: self._report_joined(space_name, member)
+        )
+
+    async def _report_joined(self, space_name: str, member: dict[str, Any]) -> None:
+        """Report the Switch app or a person joining. Another app joining is
+        nobody the room needs to know."""
+        try:
+            channel_type = await self._channel_type_of(space_name)
+        except Exception as exc:
+            logger.warning(
+                "Could not read what kind of space %s is, so a join there is "
+                "reported as one to an ordinary space: %s",
+                space_name,
+                exc,
+            )
+            channel_type = "channel_public"
+        channel_name = self._space_display_names.get(space_name)
         if member.get("name") == "users/app":
             if self.on_app_joined:
                 await self.on_app_joined(
                     InboundAppJoin(
                         channel_id=space_name,
-                        channel_type="channel_public",
+                        channel_type=channel_type,
+                        channel_name=channel_name,
                     )
                 )
+        elif is_app_user(member):
+            return
         elif self.on_user_joined:
             await self.on_user_joined(
                 InboundUserJoin(
                     channel_id=space_name,
-                    channel_type="channel_public",
-                    external_user_id=member.get("name", ""),
-                    external_username=member.get("displayName", "User"),
+                    channel_type=channel_type,
+                    external_user_id=member["name"],
+                    external_username=await self._sender_name(member, space_name),
+                    channel_name=channel_name,
                 )
             )
+
+    async def _handle_workspace_membership_deleted(
+        self, data: dict[str, Any], event_key: str
+    ) -> bool:
+        space_name, member = self._membership_of(data)
+        if not space_name or not member.get("name") or is_app_user(member):
+            return True
+        return await self._handle_claimed(
+            event_key, lambda: self._report_left(space_name, member)
+        )
+
+    async def _report_left(self, space_name: str, member: dict[str, Any]) -> None:
+        """Report a person leaving, under the name they were last seen with:
+        a space no longer names someone who has left it."""
+        if self.on_user_left:
+            await self.on_user_left(
+                InboundUserLeave(
+                    channel_id=space_name,
+                    external_user_id=member["name"],
+                    external_username=member.get("displayName")
+                    or self._names.get(member["name"]),
+                )
+            )
+
+    async def _handle_workspace_space_deleted(
+        self, data: dict[str, Any], event_key: str
+    ) -> bool:
+        space_name = data.get("space", {}).get("name", "")
+        if not space_name:
+            return True
+        return await self._handle_claimed(
+            event_key, lambda: self._report_space_deleted(space_name)
+        )
+
+    async def _report_space_deleted(self, space_name: str) -> None:
+        self.workspace_events_mgr.forget_space(space_name)
+        self.channel_types.pop(space_name, None)
+        self._space_display_names.pop(space_name, None)
+        if self.on_space_deleted:
+            await self.on_space_deleted(space_name)
