@@ -14,6 +14,7 @@ same files.
 
 from __future__ import annotations
 
+import logging
 import re
 from datetime import UTC, datetime
 from typing import Any, Literal, Self
@@ -797,6 +798,9 @@ def stored_definition(definition: dict[str, Any]) -> dict[str, Any]:
     return {**definition, "auto_mode": definition.get("auto_mode", False)}
 
 
+_logger = logging.getLogger(__name__)
+
+
 def _merge_assignment_skills(
     base_skills: list[dict[str, Any]],
     attached_skills: list[dict[str, Any]] | None,
@@ -816,7 +820,12 @@ def _merge_assignment_skills(
         if not name or name in seen:
             continue
         if len(merged) >= MAX_SKILLS:
-            break
+            _logger.warning(
+                "Dropping attached skill %r: agent already at MAX_SKILLS (%d)",
+                name,
+                MAX_SKILLS,
+            )
+            continue
         seen.add(name)
         merged.append(skill)
     return merged

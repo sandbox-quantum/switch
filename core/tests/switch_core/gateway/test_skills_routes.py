@@ -266,10 +266,33 @@ class TestSkillsCRUDAndAttachments:
                 _SKILL_STORE,
             )
 
+            # Attaching a skill whose slug clashes with a built-in skill is refused (409).
+            clash_skill = await create_skill(
+                SkillCreateRequest(slug="sys-0", content="# Clash"),
+                alice,
+                session,
+                _SKILL_STORE,
+            )
+            with pytest.raises(HTTPException) as clash_exc:
+                await attach_skill_to_agent(
+                    agent.id, clash_skill.id, alice, session, _AGENT_STORE, _SKILL_STORE
+                )
+            assert clash_exc.value.status_code == 409
+
             # First Library skill fits (MAX_SKILLS - 1 + 1 == MAX_SKILLS).
             await attach_skill_to_agent(
                 agent.id, s1.id, alice, session, _AGENT_STORE, _SKILL_STORE
             )
+            # Renaming an attached skill to clash with a built-in skill is also 409.
+            with pytest.raises(HTTPException) as rename_clash:
+                await update_skill(
+                    s1.id,
+                    SkillUpdateRequest(slug="sys-0"),
+                    alice,
+                    session,
+                    _SKILL_STORE,
+                )
+            assert rename_clash.value.status_code == 409
             # Second exceeds combined cap (system + Library > MAX_SKILLS).
             with pytest.raises(HTTPException) as exc:
                 await attach_skill_to_agent(

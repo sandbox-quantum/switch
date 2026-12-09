@@ -311,6 +311,22 @@ async def update_skill(
                 status_code=409,
                 detail=f"You already have a skill named '{body.slug}'",
             )
+        attached_agents = await store.list_skill_agents(session, skill.id)
+        for attached_agent in attached_agents:
+            def_row = await _definition_store.get_for_agent(
+                session, require_tenant_id(), attached_agent.id
+            )
+            if def_row is not None and any(
+                isinstance(s, dict) and s.get("name") == body.slug
+                for s in (def_row.definition.get("skills") or [])
+            ):
+                raise HTTPException(
+                    status_code=409,
+                    detail=(
+                        f"Agent '{attached_agent.name}' already has a built-in "
+                        f"skill named '{body.slug}'"
+                    ),
+                )
     next_title = (
         (body.title.strip() or (body.slug or skill.slug))
         if body.title is not None
@@ -406,6 +422,11 @@ async def attach_skill_to_agent(
             for s in (def_row.definition.get("skills") or [])
             if isinstance(s, dict) and s.get("name")
         } if def_row is not None else set()
+        if skill.slug in system_names:
+            raise HTTPException(
+                status_code=409,
+                detail=f"This agent already has a built-in skill named '{skill.slug}'",
+            )
         combined_names = system_names | {s.slug for s in existing} | {skill.slug}
         if len(combined_names) > MAX_SKILLS:
             raise HTTPException(
