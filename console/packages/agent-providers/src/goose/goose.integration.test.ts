@@ -27,7 +27,7 @@ describeConformance('goose', {
   createAdapter: async () => createGooseAdapter(),
   skip: {
     'user-input':
-      'Goose 1.57.0 asks through ACP form elicitation; the generic ACP client does not advertise it (hooks set userInput: false). Verified 2026-11-04.',
+      'Goose asks through ACP form elicitation; the generic ACP client does not advertise it (hooks set userInput: false). Verified on 1.57.0 (2026-11-04) and in 1.62.0 (2026-12-09).',
   },
   unavailableReason: async () => {
     const probe = spawnSync('goose', ['--version'], { encoding: 'utf8' });
