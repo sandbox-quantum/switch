@@ -73,6 +73,7 @@ from switch_core.bridges.collaboration.models import (
     InboundMessage,
     InboundMessageDeleted,
     InboundMessageEdited,
+    InboundPostRefused,
     InboundReaction,
     InboundUserJoin,
     InboundUserLeave,
@@ -314,6 +315,7 @@ _InboundEventT = TypeVar(
     InboundMessageEdited,
     InboundChannelRemoved,
     InboundReaction,
+    InboundPostRefused,
 )
 
 # A person posting from Switch Console, as `clients.type` names them
@@ -368,6 +370,13 @@ _READ_BACK_ON_STOP_SECONDS = 5.0
 
 # Set inside a read-back, so what it hands on is not held behind itself.
 _READING_BACK: ContextVar[bool] = ContextVar("bridge_reading_back", default=False)
+
+# How long a post the platform says it never delivered waits for the bridge
+# to record which room message it was, and how often it looks: the platform
+# can say so before the send that posted it has been settled
+# (`_settle_outbound`).
+_POST_REFUSED_MAP_WAIT_SECONDS = 45.0
+_POST_REFUSED_MAP_POLL_SECONDS = 3.0
 
 # The in-room commands a buddy chat (the app's direct chat that is a person's
 # room with their switch-buddy) refuses: each changes who or what is in the
@@ -1055,6 +1064,9 @@ class CollaborationCore:
         self._adapter.set_agent_presentation_resolver(self._agent_presentation)
         self._adapter.set_reaction_handler(
             self._traced("reaction", self._handle_reaction)
+        )
+        self._adapter.set_post_refused_handler(
+            self._traced("post_refused", self._handle_post_refused)
         )
         self._adapter.set_takeback_handlers(
             on_message_deleted=self._traced(
@@ -3838,6 +3850,154 @@ class CollaborationCore:
                 exc_info=True,
             )
             return "unknown", None
+
+    async def _handle_post_refused(self, event: InboundPostRefused) -> None:
+        """The platform took a post and has since said it never delivered it:
+        tell the room, under the message and addressed to the agent that
+        wrote it, as a post refused outright is told
+        (`_tell_room_relay_failed`). Nothing is posted to the platform in its
+        place.
+
+        Told once for each room message, however often the platform reports
+        it, on whichever process hears it, and however many parts of a split
+        message fail: a receipt for the message is claimed before the room is
+        told, and marked handled after."""
+        mapping = await self._refused_post_mapping(event)
+        if mapping is None:
+            return
+        rooms = self._channel_to_room.get(event.channel_id)
+        if rooms is None:
+            logger.error(
+                "[BRIDGE-OUT] %s says post %s in channel %s never arrived, but "
+                "the channel has no room any more to tell",
+                self._adapter.platform_name,
+                event.message_ref,
+                event.channel_id,
+            )
+            return
+        room_id, transport_room_id = rooms
+        async with tenant_session(
+            self._session_factory, await self._room_tenant(room_id)
+        ) as session:
+            row = await self._message_store.get_by_transport_event_id(
+                session, mapping.transport_event_id
+            )
+        if row is None:
+            logger.error(
+                "[BRIDGE-OUT] %s says post %s in channel %s never arrived, but "
+                "its room message %s is gone, so the room is not told",
+                self._adapter.platform_name,
+                event.message_ref,
+                event.channel_id,
+                mapping.transport_event_id,
+            )
+            return
+        async with tenant_session(
+            self._session_factory, self._bridge_tenant_id
+        ) as session:
+            receipt = await self._receipts.claim(
+                session,
+                platform=self._bridge_type,
+                external_event_id=(
+                    f"{self._bridge_id}\x1fpost_refused\x1f{mapping.transport_event_id}"
+                ),
+            )
+            if receipt is None:
+                logger.info(
+                    "[BRIDGE-OUT] post %s in channel %s never arrived either; "
+                    "the room was told about message %s already",
+                    event.message_ref,
+                    event.channel_id,
+                    mapping.transport_event_id,
+                )
+                return
+            await session.commit()
+            receipt_id = receipt.id
+        logger.warning(
+            "[BRIDGE-OUT] %s took post %s in channel %s and then said it never "
+            "arrived: %s",
+            self._adapter.platform_name,
+            event.message_ref,
+            event.channel_id,
+            event.reason,
+        )
+        name = self._adapter.escape_label_for_body(row.sender_name or "Switch")
+        whose = (
+            f"{name}'s message"
+            if mapping.external_post_id == event.message_ref
+            else f"Part of {name}'s message"
+        )
+        await self._tell_room_relay_failed(
+            event.channel_id,
+            TransportMessage(
+                room_id=transport_room_id,
+                event_id=row.transport_event_id,
+                sender=row.sender_id,
+                # A timestamp, though the model declares a str.
+                timestamp=int(cast("datetime", row.sent_at).timestamp() * 1000),
+                content=dict(row.content),
+                seq=row.seq,
+                body=row.body or "",
+                sender_name=row.sender_name,
+                thread_root_id=row.thread_root_event_id,
+            ),
+            about_event_id=row.transport_event_id,
+            what="post",
+            body=(
+                f"⚠️ {whose} didn't reach {self._adapter.platform_name} after "
+                f"all, so people there can't see it: {event.reason} Until a "
+                "message gets through there, Switch won't repeat this notice."
+            ),
+        )
+        async with tenant_session(
+            self._session_factory, self._bridge_tenant_id
+        ) as session:
+            await self._receipts.mark_handled(session, receipt_id=receipt_id)
+            await self._receipts.prune(session)
+            await session.commit()
+
+    async def _refused_post_mapping(
+        self, event: InboundPostRefused
+    ) -> BridgeMessageMap | None:
+        """The record of which room message the refused post (or a further
+        part of it) carried, waiting up to `_POST_REFUSED_MAP_WAIT_SECONDS`
+        for it: the platform can report a post before the send that made it
+        has been settled. None, logged as an error, when it never appears or
+        names a post in another channel."""
+        deadline = time.monotonic() + _POST_REFUSED_MAP_WAIT_SECONDS
+        while True:
+            async with tenant_session(
+                self._session_factory, self._bridge_tenant_id
+            ) as session:
+                mapping = await self._bridge_message_map_store.get_by_external_post_id(
+                    session, self._bridge_id, event.message_ref
+                )
+            if mapping is not None:
+                break
+            if time.monotonic() >= deadline:
+                logger.error(
+                    "[BRIDGE-OUT] %s says post %s in channel %s never arrived, "
+                    "but no room message was recorded as that post within "
+                    "%.0fs, so no room is told: %s",
+                    self._adapter.platform_name,
+                    event.message_ref,
+                    event.channel_id,
+                    _POST_REFUSED_MAP_WAIT_SECONDS,
+                    event.reason,
+                )
+                return None
+            await asyncio.sleep(_POST_REFUSED_MAP_POLL_SECONDS)
+        if mapping.external_channel_id != event.channel_id:
+            logger.error(
+                "[BRIDGE-OUT] %s says post %s in channel %s never arrived, but "
+                "that post was recorded in channel %s, so no room is told",
+                self._adapter.platform_name,
+                event.message_ref,
+                event.channel_id,
+                mapping.external_channel_id,
+            )
+            return None
+        return mapping
 
     async def _handle_message_deleted(self, event: InboundMessageDeleted) -> None:
         """A post was deleted on the platform: delete the room's copy of it.

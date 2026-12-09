@@ -426,6 +426,21 @@ class InboundMessageDeleted(BaseModel):
     message_ref: str
 
 
+class InboundPostRefused(BaseModel):
+    """The platform took a post the bridge sent, and has since said it was
+    never delivered, as WhatsApp does in a status update after accepting a
+    send.
+
+    `message_ref` is the ref the send returned, or one of the further parts a
+    split message took (`PlatformAdapter.take_further_refs`). `reason` says
+    why in words for the room, completing "it didn't reach <platform>: …" as
+    `PlatformRefused.reason` does."""
+
+    channel_id: str
+    message_ref: str
+    reason: str
+
+
 class InboundMessageEdited(BaseModel):
     """A post's words were changed on the platform. `content` is the whole new
     text, as `InboundMessage.content` would carry it."""

@@ -48,6 +48,7 @@ from switch_core.bridges.collaboration.models import (
     InboundMessage,
     InboundMessageDeleted,
     InboundMessageEdited,
+    InboundPostRefused,
     InboundReaction,
     InboundUserJoin,
     InboundUserLeave,
@@ -1025,6 +1026,11 @@ class PlatformAdapter(ABC):
         # post or takes one off, on a platform that tells a bot; unset, the
         # reaction is dropped.
         self._on_reaction: Callable[[InboundReaction], Awaitable[None]] | None = None
+        # Set by set_post_refused_handler. Called when the platform says a post
+        # it took was never delivered after all.
+        self._on_post_refused: (
+            Callable[[InboundPostRefused], Awaitable[None]] | None
+        ) = None
         # Set by set_channel_migration_handler. Called with (old_id, new_id)
         # when the platform reissues a channel's id.
         self._on_channel_migrated: Callable[[str, str], Awaitable[None]] | None = None
@@ -2970,6 +2976,44 @@ class PlatformAdapter(ABC):
                 reaction=reaction,
                 custom=custom,
                 added=added,
+            )
+        )
+
+    def set_post_refused_handler(
+        self, handler: Callable[[InboundPostRefused], Awaitable[None]]
+    ) -> None:
+        """Install the callback for a post the platform took and has since
+        said it never delivered.
+
+        An adapter reports one through `report_post_refused`, on a platform
+        that says so after accepting a send (WhatsApp's failed status) rather
+        than by refusing it (`PlatformRefused`)."""
+        self._on_post_refused = handler
+
+    async def report_post_refused(
+        self, channel_id: str, message_ref: str, *, reason: str
+    ) -> None:
+        """Tell the bridge the post `message_ref`, a ref a send returned or
+        one of the further parts it took, never reached the platform's
+        people. `reason` completes "it didn't reach <platform>: …", as
+        `PlatformRefused.reason` does.
+
+        It can take most of a minute to return: a report that comes before
+        the send was recorded waits for the record. An adapter answering a
+        webhook should not hold the answer on it."""
+        if self._on_post_refused is None:
+            logger.error(
+                "%s: no handler for the refusal of %s in %s, so nobody is told "
+                "it never arrived: %s",
+                type(self).__name__,
+                message_ref,
+                channel_id,
+                reason,
+            )
+            return
+        await self._on_post_refused(
+            InboundPostRefused(
+                channel_id=channel_id, message_ref=message_ref, reason=reason
             )
         )
 
