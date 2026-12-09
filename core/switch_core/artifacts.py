@@ -20,17 +20,17 @@ class ContractRange(NamedTuple):
 # Where each artifact is. Says nothing about compatibility — that is
 # CONTRACTS below. The two must never be derived from one another.
 ARTIFACT_VERSIONS: Final[dict[str, str]] = {
-    "switch-core": "0.33.2",
+    "switch-core": "0.33.3",
     "switch-console": "0.42.0",
     "agent-runtime": "0.8.8",
     "sidecar": "1.9.12",
-    "gateway": "0.33.2",
-    "switch-decision": "0.33.2",
-    "switch-decision-strands": "0.33.2",
-    "helm-chart": "0.33.2",
-    "hosted-controller": "0.33.2",
-    "hosted-controller-chart": "0.33.2",
-    "compose": "0.33.2",
+    "gateway": "0.33.3",
+    "switch-decision": "0.33.3",
+    "switch-decision-strands": "0.33.3",
+    "helm-chart": "0.33.3",
+    "hosted-controller": "0.33.3",
+    "hosted-controller-chart": "0.33.3",
+    "compose": "0.33.3",
 }
 
 CONTRACTS: Final[dict[str, dict[str, ContractRange]]] = {

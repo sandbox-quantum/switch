@@ -52,6 +52,12 @@ version of their own to them without also giving them a release of their own.
 
 ### [Unreleased]
 
+### [0.33.3] - 2026-12-09
+
+#### Changed
+- **Rooms you're not in are hidden**, and **email confirmation is asked only on
+  Switch Cloud** — elsewhere it isn't required.
+
 #### Added
 - **switch-buddy's setup card hands off on Microsoft Teams, as on Slack and
   Discord.** Once Teams is connected and your Teams account is linked, Switch
