@@ -32,6 +32,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import re
 import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -175,6 +176,13 @@ UNREVOCABLE_UNKNOWN = (
     "expires, but Switch will no longer use it."
 )
 SWITCHED_OFF = "Switched off here."
+# A Google OAuth client id: its Cloud project's number, then the client's own
+# part. Google ends an account's grant to the whole project when any one
+# sign-in through any of the project's clients is revoked.
+_GOOGLE_CLIENT_ID = re.compile(r"(\d+)-[0-9a-z]+\.apps\.googleusercontent\.com")
+# A sign-in as `_shares_grant` compares them: (service, OAuth client, account
+# id, choices).
+_HeldSignIn = tuple[str, str | None, str | None, dict[str, str]]
 # Why a connection needs reconnecting: the operator replaced the app it
 # signed in through.
 CLIENT_REPLACED = "client_replaced"
@@ -429,6 +437,9 @@ class SignIn:
     # How it was made (`oauth`, `token` or `keys`), which decides what the
     # revocation says where the vendor offers none.
     method: str
+    # The vendor's id for the account, to find the connections Switch keeps
+    # that revoking this sign-in would also end.
+    account_id: str
 
 
 @dataclass(frozen=True)
@@ -1935,34 +1946,83 @@ class ServiceBroker:
             connection.oauth_client_id,
             dict(connection.choices),
             connection.method,
+            connection.account_id,
         )
 
-    def _shares_grant(
-        self,
-        service: str,
-        held: tuple[str | None, str, dict[str, str]],
-        revoked: tuple[str | None, str | None, dict[str, str]],
-    ) -> bool:
+    def _shares_grant(self, held: _HeldSignIn, revoked: _HeldSignIn) -> bool:
         """Whether revoking a sign-in would also end the one held: the vendor
         ends every sign-in of an account through a client when one is revoked
-        (`revocation_ends_grant`), and both are the same account's through the
-        same client. Each is (OAuth client, account id, choices); a sign-in
-        from before clients were recorded went through the server's client
-        for its choices. A revoked sign-in whose account is unknown (None) can
-        be the held account's, so it counts as the same account.
+        (`revocation_ends_grant`), and both are the same account's in the same
+        grant (`_grant_of`). Each is (service, OAuth client, account id,
+        choices); a sign-in from before clients were recorded went through the
+        server's client for its choices. A revoked sign-in whose account is
+        unknown (None) can be the held account's, so it counts as the same
+        account.
         """
-        if not self._revocation_ends_grant(service):
-            return False
-        server = self._adapters.get(service)
-        held_client, revoked_client = (
-            sign_in[0]
-            or (None if server is None else server.current_client_id(sign_in[2]))
-            for sign_in in (held, revoked)
+        held_grant, revoked_grant = (
+            self._grant_of(service, client_id, choices)
+            for service, client_id, _, choices in (held, revoked)
         )
         return (
-            held_client is not None
-            and held_client == revoked_client
-            and revoked[1] in (None, held[1])
+            held_grant is not None
+            and held_grant == revoked_grant
+            and revoked[2] in (None, held[2])
+        )
+
+    def _grant_of(
+        self, service: str, oauth_client_id: str | None, choices: dict[str, str]
+    ) -> tuple[str, str] | None:
+        """What the vendor revokes as one when it ends a sign-in through this
+        client: the client itself, or for Google the client's whole Cloud
+        project, so two services whose clients share a project share the
+        grant. None where revoking one sign-in ends no other."""
+        if not self._revocation_ends_grant(service):
+            return None
+        server = self._adapters.get(service)
+        client_id = oauth_client_id or (
+            None if server is None else server.current_client_id(choices)
+        )
+        if client_id is None:
+            return None
+        project = _GOOGLE_CLIENT_ID.fullmatch(client_id)
+        if project is not None:
+            return ("google", project.group(1))
+        return (service, client_id)
+
+    async def _kept_in_grant(self, service: str, signed_in: SignIn) -> str | None:
+        """The service of a connection Switch keeps in this workspace that
+        revoking `signed_in` at its vendor would also end, if any: the same
+        account's, in the same grant (`_shares_grant`), whoever holds it.
+        Asked after the sign-in's own row is gone or replaced."""
+        revoked: _HeldSignIn = (
+            service,
+            signed_in.oauth_client_id,
+            signed_in.account_id,
+            signed_in.choices,
+        )
+        if (
+            self._grant_of(service, signed_in.oauth_client_id, signed_in.choices)
+            is None
+        ):
+            return None
+        async with tenant_session(self._session_factory, require_tenant_id()) as own:
+            kept = await self._store.list_account_connections(own, signed_in.account_id)
+            await own.commit()
+        return next(
+            (
+                connection.service
+                for connection in kept
+                if self._shares_grant(
+                    (
+                        connection.service,
+                        connection.oauth_client_id,
+                        connection.account_id,
+                        dict(connection.choices),
+                    ),
+                    revoked,
+                )
+            ),
+            None,
         )
 
     def _revocation_ends_tokens(self, service: str) -> bool:
@@ -3181,12 +3241,9 @@ class ServiceBroker:
             replaced is not None
             and replaced.secret.access_token != secret.access_token
             # At a vendor that revokes whole grants, revoking the same
-            # account's old sign-in would end the new one too.
-            and not self._shares_grant(
-                service,
-                (oauth_client_id, account_id, choices),
-                (replaced.oauth_client_id, replaced_account, replaced.choices),
-            )
+            # account's old sign-in would end the new one too, or another
+            # service's connection in the same grant.
+            and await self._kept_in_grant(service, replaced) is None
         ):
             revoker: ServiceAdapter | None
             try:
@@ -3355,9 +3412,8 @@ class ServiceBroker:
             kept is not None
             and account_id is not None
             and self._shares_grant(
-                service,
-                (kept.oauth_client_id, kept.account_id, dict(kept.choices)),
-                (oauth_client_id, account_id, choices),
+                (service, kept.oauth_client_id, kept.account_id, dict(kept.choices)),
+                (service, oauth_client_id, account_id, choices),
             )
         )
         await session.rollback()
@@ -4040,9 +4096,38 @@ class ServiceBroker:
         to_do: list[str] = []
         # Services whose revocation here also ended the tokens agents hold.
         ended: set[str] = set()
+        # The grants revoked so far, with their account: a later sign-in in
+        # one of them ended with it.
+        grants_ended: set[tuple[tuple[str, str], str]] = set()
         for service, signed_in in removed:
             entry = self._catalog.get(service)
             name = service if entry is None else entry.definition.name
+            grant = self._grant_of(
+                service, signed_in.oauth_client_id, signed_in.choices
+            )
+            if grant is not None and (grant, signed_in.account_id) in grants_ended:
+                if self._revocation_ends_tokens(service) and _holds_token(
+                    signed_in.secret
+                ):
+                    ended.add(service)
+                continue
+            kept = await self._kept_in_grant(service, signed_in)
+            if kept is not None:
+                logger.warning(
+                    "%s sign-in not revoked: it shares a grant with a kept %s "
+                    "connection",
+                    service,
+                    kept,
+                )
+                kept_entry = self._catalog.get(kept)
+                kept_name = kept if kept_entry is None else kept_entry.definition.name
+                to_do.append(
+                    f"Switch did not revoke the {name} sign-in, because that "
+                    f"would also end the {kept_name} connection to the same "
+                    "account: the vendor revokes both together. It ends when "
+                    f"{kept_name} is disconnected too."
+                )
+                continue
             try:
                 adapter = await self._revoker(
                     service, signed_in.oauth_client_id, signed_in.choices
@@ -4056,6 +4141,8 @@ class ServiceBroker:
                     revoked = await adapter.revoke_connection(
                         signed_in.secret, signed_in.method
                     )
+                if revoked and grant is not None:
+                    grants_ended.add((grant, signed_in.account_id))
                 if (
                     revoked
                     and self._revocation_ends_tokens(service)
