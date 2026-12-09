@@ -715,8 +715,10 @@ describe('switch-buddy setup cards', () => {
 
     expect(el.textContent).toContain('Continue in Microsoft Teams');
     expect(el.textContent).toContain('!invite-agent @switch-buddy');
+    // In a Teams group chat only messages that mention the app reach Switch.
+    expect(el.textContent).toContain('with the Switch app @mentioned first');
     expect(el.textContent).toContain(
-      'Then mention switch-buddy with a short note on what you work on.'
+      'Then mention the Switch app and switch-buddy together, with a short note on what you work on.'
     );
     expect(el.textContent).not.toContain('I’ll answer');
     await shot(el, 'x-teams-guide');
