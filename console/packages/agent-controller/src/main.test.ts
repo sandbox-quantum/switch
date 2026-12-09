@@ -16,7 +16,7 @@ import {
   main,
   planServiceReleases,
 } from './main';
-import { dataLayout } from './paths';
+import { dataLayout, defaultDataDir } from './paths';
 import { CONTROLLER_CREDENTIAL, FileSecretStore } from './secrets';
 import { ReleasesDirInstaller } from './self-update';
 import { ControllerStore } from './store';
@@ -44,6 +44,7 @@ beforeEach(() => {
 afterEach(() => {
   // Here too, not only in each test: a test whose `main` throws never reaches its own.
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
   vi.restoreAllMocks();
   delete process.env[SDK_SESSIONS_DIR_ENV];
   rmSync(dir, { recursive: true, force: true });
@@ -258,6 +259,74 @@ describe('main', () => {
     });
     expect(out()).not.toContain('privateKey');
   });
+
+  it.skipIf(process.platform === 'win32')(
+    'enrolls a machine in a second workspace beside the first, and asks which one after',
+    async () => {
+      vi.stubEnv('HOME', dir);
+      vi.stubEnv('XDG_STATE_HOME', join(dir, 'state'));
+      vi.stubEnv('SWITCH_CONTROLLER_DATA_DIR', '');
+      const base = defaultDataDir({ platform: process.platform, env: process.env, home: dir });
+      const written: string[] = [];
+      vi.mocked(process.stdout.write).mockImplementation((chunk) => {
+        written.push(String(chunk));
+        return true;
+      });
+      const deviceIds: unknown[] = [];
+      const answers = [
+        { controller_id: 'controller-a', workspace: { id: 'ws-a', name: 'Alpha' } },
+        { controller_id: 'controller-b', workspace: { id: 'ws-b', name: 'Beta' } },
+        { controller_id: 'controller-a', workspace: { id: 'ws-a', name: 'Alpha' }, adopted: true },
+      ];
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (_url: string, init: RequestInit) => {
+          deviceIds.push(JSON.parse(String(init.body)).controller.device_id);
+          return new Response(JSON.stringify({ credential: 'swcc_test', ...answers.shift() }), {
+            status: 201,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        })
+      );
+      const enroll = () =>
+        main([
+          'enroll',
+          '--server',
+          'https://switch.example.com',
+          '--code',
+          'swce_test',
+          '--secret-store',
+          'file',
+        ]);
+      const dataLine = () => /^Data: (.*)$/m.exec(written.join(''))?.[1];
+
+      expect(await enroll()).toBe(EXIT_OK);
+      expect(dataLine()).toBe(base);
+      expect(written.join('')).toContain('Workspace: Alpha');
+      expect(written.join('')).toContain('install-service\n');
+
+      written.length = 0;
+      expect(await enroll()).toBe(EXIT_OK);
+      const second = join(base, 'workspace-controllers', 'ws-b');
+      expect(dataLine()).toBe(second);
+      expect(written.join('')).toContain(`install-service --data-dir '${second}'`);
+
+      // Enrolled again in the first workspace, Switch takes over the device it was there.
+      written.length = 0;
+      expect(await enroll()).toBe(EXIT_OK);
+      expect(dataLine()).toBe(base);
+      vi.unstubAllGlobals();
+      expect(new Set(deviceIds).size).toBe(1);
+
+      expect(await main(['sealing-key'])).toBe(EXIT_CONFIGURATION);
+      expect(stderr.join('')).toMatch(/more than one workspace[\s\S]*Alpha \(ws-a\)[\s\S]*Beta/);
+      expect(await main(['sealing-key', '--workspace', 'beta'])).toBe(EXIT_OK);
+      expect(await main(['sealing-key', '--workspace', 'beta', '--data-dir', base])).toBe(
+        EXIT_CONFIGURATION
+      );
+      vi.unstubAllEnvs();
+    }
+  );
 
   it('says which controller it is when it took over the one this machine was', async () => {
     const written: string[] = [];

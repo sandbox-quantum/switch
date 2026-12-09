@@ -85,12 +85,12 @@ switch-agent-controller enroll \
   [--name build-box] [--description "The build box in the office"] [--data-dir <dir>] \
   [--secret-store keychain|secret-service|file]
 
-switch-agent-controller install-service [--data-dir <dir>] [--env-file <path>]
-switch-agent-controller run [--data-dir <dir>] [--env-file <path>]
-switch-agent-controller status [--data-dir <dir>]
-switch-agent-controller sealing-key [--data-dir <dir>]
-switch-agent-controller set-info [--name <name>] [--description <text>] [--data-dir <dir>]
-switch-agent-controller doctor [--data-dir <dir>] [--env-file <path>]
+switch-agent-controller install-service [--data-dir <dir> | --workspace <id or name>] [--env-file <path>]
+switch-agent-controller run [--data-dir <dir> | --workspace <id or name>] [--env-file <path>]
+switch-agent-controller status [--data-dir <dir> | --workspace <id or name>]
+switch-agent-controller sealing-key [--data-dir <dir> | --workspace <id or name>]
+switch-agent-controller set-info [--name <name>] [--description <text>] [--data-dir <dir> | --workspace <id or name>]
+switch-agent-controller doctor [--data-dir <dir> | --workspace <id or name>] [--env-file <path>]
 switch-agent-controller update [--check]
 ```
 
@@ -110,6 +110,9 @@ switch-agent-controller update [--check]
   controller whose credential is handed over with `--credential-stdin` is
   renamed in the gateway instead. It can run while `run` does.
 - `status` reads only local state. It makes no network call.
+- One machine can be enrolled in several workspaces: run `enroll` again with a
+  code from the other workspace, and no `--data-dir`. See
+  [Several workspaces on one machine](#several-workspaces-on-one-machine).
 - Logging goes to stderr. Set the level with `SWITCH_CONTROLLER_LOG_LEVEL`
   (`debug`, `info`, `warn`, `error`; the default is `info`).
 - Outside a box, `SWITCH_MAX_AGENT_HOSTS` and `SWITCH_MAX_LIVE_SESSIONS` set
@@ -864,6 +867,27 @@ with the user's. A controller Switch Console runs keeps the user's folder, where
 Console reads its sessions, and so does a named data directory that ran agents
 before this version, so its sessions are found again. `SWITCH_SDK_SESSIONS_DIR`
 names the folder outright.
+
+### Several workspaces on one machine
+
+Each workspace's controller has a data directory of its own. `enroll`
+without `--data-dir` keeps the first in the default directory and each
+further one in `workspace-controllers/<workspace id>/` under it, from the
+workspace Switch says the code belonged to. Enrolling a workspace this machine
+already runs a controller for keeps it in its folder, as Switch takes over the
+device it was there. A server too old to say the workspace gets a folder named
+after the controller instead. Each controller is a device of its own in its
+workspace, with its own service, keychain entries and relay.
+
+The other commands, without `--data-dir`, act on the only controller enrolled
+here. With more than one, they list them and ask for `--workspace <id or name>`;
+the command `enroll` prints for a further workspace names its folder with
+`--data-dir`, which works as well. `install.sh` follows the folder `enroll`
+chose. A data directory named with `--data-dir` or `SWITCH_CONTROLLER_DATA_DIR`
+holds one controller, as before, and `enroll` refuses one already enrolled.
+
+An agent's working directory may not be in the default directory or any of
+these folders, whichever controller runs it.
 
 ## The file secret store
 

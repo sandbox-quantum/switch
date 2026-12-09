@@ -277,6 +277,9 @@ by default elsewhere. secret-service (the desktop keyring) needs an unlocked
 keyring whenever the controller starts.
 
 The data directory defaults to SWITCH_CONTROLLER_DATA_DIR, then the OS default.
+A machine enrolled in several workspaces keeps each further one's controller
+in workspace-controllers/<workspace id> under the default; with more than one,
+pick it with --workspace <id or name>.
 The shared host bundle defaults to SWITCH_CONTROLLER_SHARED_HOST_BUNDLE, then
 the one built in the workspace.
 Log level: SWITCH_CONTROLLER_LOG_LEVEL (debug, info, warn, error; default info).
