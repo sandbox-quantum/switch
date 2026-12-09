@@ -45,8 +45,9 @@ export function AskBeforeLoading({
   alt: string;
   children: ReactNode;
 }) {
-  const [load, setLoad] = useState(false);
-  if (load) return <>{children}</>;
+  // Agreeing to load one address is not agreeing to the next one drawn here.
+  const [loaded, setLoaded] = useState<string | null>(null);
+  if (loaded === src) return <>{children}</>;
   return (
     <span
       data-slot="image-not-loaded"
@@ -57,7 +58,7 @@ export function AskBeforeLoading({
       <span className="min-w-0 truncate">
         {alt ? `${alt} · ` : ''}Image from {hostOf(src)}
       </span>
-      <Button type="button" size="xs" variant="outline" onClick={() => setLoad(true)}>
+      <Button type="button" size="xs" variant="outline" onClick={() => setLoaded(src)}>
         Load image
       </Button>
     </span>

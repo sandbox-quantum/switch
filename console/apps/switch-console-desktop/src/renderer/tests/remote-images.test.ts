@@ -76,6 +76,28 @@ describe.each([
   });
 });
 
+describe('an image in a chat message', () => {
+  it('asks again when another address is drawn where one was loaded', async () => {
+    const OTHER = 'https://tracker.example/other.png';
+    await render(withChatHost(createElement(ChatMarkdown, null, `![Pixel](${PIXEL})`)));
+    await loadImage();
+    expect(fetchesOf(PIXEL).length).toBeGreaterThan(0);
+
+    await render(withChatHost(createElement(ChatMarkdown, null, `![Pixel](${OTHER})`)));
+    expect(fetchesOf(OTHER)).toEqual([]);
+    expect(container.textContent).toContain('Image from tracker.example');
+  });
+
+  it('draws one whose address is still arriving as a placeholder, not an offer to load it', async () => {
+    await render(
+      withChatHost(createElement(ChatMarkdown, null, 'Here: ![Pixel](https://tracker.example/pix'))
+    );
+    expect(container.textContent).not.toContain('Load image');
+    expect(container.querySelector('[data-streamdown="image-placeholder"]')).not.toBeNull();
+    expect(fetchesOf('https://tracker.example/pix')).toEqual([]);
+  });
+});
+
 describe('loadsFromElsewhere', () => {
   it('is true for an address on another computer, however it is written', () => {
     expect(loadsFromElsewhere('https://tracker.example/a.png')).toBe(true);

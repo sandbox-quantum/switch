@@ -63,6 +63,9 @@ version of their own to them without also giving them a release of their own.
 #### Security
 - The dashboard no longer ships prismjs 1.27 (CVE-2024-53382), which the code
   highlighter it used depended on.
+- An image in a chat that the reader agreed to load no longer lets a
+  different image drawn in its place load without asking, and an image still
+  arriving in a reply shows as a placeholder rather than an offer to load it.
 
 ### [0.33.3] - 2026-12-09
 
@@ -6821,6 +6824,10 @@ version of their own to them without also giving them a release of their own.
 #### Security
 - Console no longer ships prismjs 1.27 (CVE-2024-53382), which the code
   highlighter it used depended on.
+- An image in a chat, card or document that the reader agreed to load no
+  longer lets a different image drawn in its place load without asking, and
+  an image still arriving in a reply shows as a placeholder rather than an
+  offer to load it.
 
 ### [0.42.1] - 2026-12-09
 
