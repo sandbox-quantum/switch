@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 from html import escape
+from typing import Annotated
 
-from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import HTMLResponse
+from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import HTMLResponse, RedirectResponse
 
+from switch_core.bridges.agent.dependencies import get_config
+from switch_core.config import SwitchConfig
 from switch_core.deeplinks import (
     CONSOLE_LINK_REDIRECT_PATH,
     GET_SWITCH_CONSOLE_URL,
@@ -145,20 +148,34 @@ _CONSOLE_PAGE_DETAIL = """  <p class="detail">This link opens {page_name} in Swi
 """
 
 
-@router.get(CONSOLE_LINK_REDIRECT_PATH + "/{path:path}")
-async def redirect_console_link(path: str, request: Request) -> HTMLResponse:
-    """Hand the browser off to the `switchdash://open/<path>?…` Console link.
+@router.get(CONSOLE_LINK_REDIRECT_PATH + "/{path:path}", response_model=None)
+async def redirect_console_link(
+    path: str,
+    request: Request,
+    config: Annotated[SwitchConfig, Depends(get_config)],
+) -> HTMLResponse | RedirectResponse:
+    """Open the page a `switchdash://open/<path>?…` Console link names.
 
     The https form of a link to a Switch Console page, which bridges post on
-    platforms that cannot open the custom scheme. Only pages Switch Console
-    opens are served; any other path is a 404, so the route cannot be made to
-    hand off to an arbitrary target. The query is carried across verbatim, and
-    the scheme and host are fixed constants. Public for the same reason as
+    platforms that cannot open the custom scheme. On a server with a web
+    dashboard it redirects there, to the dashboard's own page for links
+    (`/open/<path>`), which opens the page that does the same job on the web
+    and offers Switch Console for a page only Console has: a reader in Teams
+    or Slack has a browser, and may have no Switch Console. Without a
+    dashboard it hands the browser off to Switch Console.
+
+    Only pages Switch Console opens are served; any other path is a 404, so
+    the route cannot be made to send anyone to an arbitrary target. The query
+    is carried across verbatim, and the dashboard's origin, and the Console
+    link's scheme and host, are fixed. Public for the same reason as
     `/deeplink/session`.
     """
     link = parse_console_link_path(path, request.url.query)
     if link is None:
         raise HTTPException(status_code=404, detail="Switch Console has no such page")
+    dashboard = config.dashboard_base_url
+    if dashboard:
+        return RedirectResponse(link.dashboard_url(dashboard), status_code=302)
     page_name = link.page_name
     detail = _CONSOLE_PAGE_DETAIL.format(
         page_name=escape(page_name, quote=True),

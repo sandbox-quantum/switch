@@ -111,8 +111,8 @@ class RoomSummary(BaseModel):
     archived: bool = False
     # Frozen by a workspace admin: read-only until they unfreeze it.
     frozen: bool = False
-    # The caller owns the room, is in it (in Switch Console or through a
-    # platform account they claimed), or owns an agent in it.
+    # The caller owns the room or is in it (in Switch Console or through a
+    # platform account they claimed). An agent of theirs in it doesn't count.
     viewer_is_member: bool = False
     # The caller is one of the room's room admins: the room's owner made them
     # one, and they change it as its owner does.

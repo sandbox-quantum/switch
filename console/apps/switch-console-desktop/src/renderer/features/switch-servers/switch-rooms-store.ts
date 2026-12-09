@@ -1,28 +1,31 @@
-import { makeAutoObservable, runInAction } from 'mobx';
-import { workspacesStore } from '@renderer/features/workspaces/workspaces-store';
-import { failureText } from '@renderer/lib/errors/describe-failure';
-import { rpc } from '@renderer/lib/ipc';
-import { agentPagePath, roomPagePath } from '@shared/core/switch-servers/dashboard-pages';
+import { makeAutoObservable, runInAction } from "mobx";
+import { workspacesStore } from "@renderer/features/workspaces/workspaces-store";
+import { failureText } from "@renderer/lib/errors/describe-failure";
+import { rpc } from "@renderer/lib/ipc";
+import {
+  agentPagePath,
+  roomPagePath,
+} from "@shared/core/switch-servers/dashboard-pages";
 import {
   dashboardPageUrl,
   type RemoteAgentRoom,
   type RemoteRoomSummary,
   type RetireOutcome,
   type RoomVisibility,
-} from '@shared/core/switch-servers/switch-servers';
-import { administersWorkspace } from '@shared/core/workspaces/workspaces';
-import { UNBRIDGED_FILTER_VALUE } from '@shared/view-state';
-import { type RoomPermissions, roomPermissionsFor } from './room-permissions';
-import { serverAvailability } from './server-availability';
-import { servesWebGateway } from './server-gateway';
-import { switchServersStore } from './switch-servers-store';
+} from "@shared/core/switch-servers/switch-servers";
+import { administersWorkspace } from "@shared/core/workspaces/workspaces";
+import { UNBRIDGED_FILTER_VALUE } from "@shared/view-state";
+import { type RoomPermissions, roomPermissionsFor } from "./room-permissions";
+import { serverAvailability } from "./server-availability";
+import { servesWebGateway } from "./server-gateway";
+import { switchServersStore } from "./switch-servers-store";
 
 /** Cache key for an agent's room membership: workspace + Switch agent id. */
 function key(workspaceId: string, switchAgentId: string): string {
   return `${workspaceId}:${switchAgentId}`;
 }
 
-const MEMBERSHIP_FAILED = 'Could not load the rooms this agent belongs to.';
+const MEMBERSHIP_FAILED = "Could not load the rooms this agent belongs to.";
 
 /**
  * The messaging-app values worth offering as a room filter for these rooms:
@@ -30,7 +33,9 @@ const MEMBERSHIP_FAILED = 'Could not load the rooms this agent belongs to.';
  * has no messaging app. Offering a platform with no rooms behind it would be a
  * filter that can only ever empty the list.
  */
-export function bridgeFilterValues(rooms: readonly RemoteRoomSummary[]): string[] {
+export function bridgeFilterValues(
+  rooms: readonly RemoteRoomSummary[],
+): string[] {
   const present = new Set<string>();
   for (const room of rooms) {
     present.add(room.bridgeType ?? UNBRIDGED_FILTER_VALUE);
@@ -75,7 +80,10 @@ export class SwitchRoomsStore {
    * The sidebar lists these even when no session is connected to them, so a
    * room you create in Switch Console is visible the moment it exists rather than
    * only once an agent joins it. */
-  private readonly ownedRoomsByWorkspace = new Map<string, RemoteRoomSummary[]>();
+  private readonly ownedRoomsByWorkspace = new Map<
+    string,
+    RemoteRoomSummary[]
+  >();
   /** Workspace id → every active room in it. Listed in full for a workspace on a
    * server this install manages; elsewhere it backs lookups rather than the
    * room list. */
@@ -93,7 +101,8 @@ export class SwitchRoomsStore {
    * Recorded on {@link ensureMembershipsFor} so a refresh re-reads the current
    * set rather than only the keys that happen to be cached — an agent created
    * after the sidebar mounted is otherwise never fetched. */
-  private trackedIdentities: { workspaceId: string; switchAgentId: string }[] = [];
+  private trackedIdentities: { workspaceId: string; switchAgentId: string }[] =
+    [];
   /** Agents whose membership is on screen outside the sidebar's own list, such
    * as a managed agent's page, with how many views show each. The tracked list
    * holds only this install's local agents, so without these a page's rooms are
@@ -134,7 +143,8 @@ export class SwitchRoomsStore {
       this.roomNames.set(room.id, room.name);
       this.roomWorkspaceById.set(room.id, workspaceId);
       if (room.bridgeType) this.bridgeTypeByRoom.set(room.id, room.bridgeType);
-      if (room.externalChannelUrl) this.channelUrlByRoom.set(room.id, room.externalChannelUrl);
+      if (room.externalChannelUrl)
+        this.channelUrlByRoom.set(room.id, room.externalChannelUrl);
     }
   }
 
@@ -160,7 +170,9 @@ export class SwitchRoomsStore {
    */
   gatewayRoomUrl(roomId: string): string | null {
     const workspaceId = this.roomWorkspaceById.get(roomId);
-    return workspaceId ? workspaceGatewayUrl(workspaceId, roomPagePath(roomId)) : null;
+    return workspaceId
+      ? workspaceGatewayUrl(workspaceId, roomPagePath(roomId))
+      : null;
   }
 
   /**
@@ -188,7 +200,9 @@ export class SwitchRoomsStore {
    * nothing.
    */
   get listedRoomsInActiveScope(): RemoteRoomSummary[] {
-    const listed = this.workspaceIdsInScope.flatMap((id) => this.listedRoomsInWorkspace(id));
+    const listed = this.workspaceIdsInScope.flatMap((id) =>
+      this.listedRoomsInWorkspace(id),
+    );
     return listed.sort((a, b) => a.name.localeCompare(b.name));
   }
 
@@ -202,15 +216,26 @@ export class SwitchRoomsStore {
     return this.allRoomsByWorkspace.has(workspaceId);
   }
 
+  /** Whether the signed-in user owns the room or is in it themselves, as its workspace's room list last said. */
+  isYourRoom(roomId: string): boolean {
+    const workspaceId = this.roomWorkspaceById.get(roomId);
+    if (workspaceId === undefined) return false;
+    return (this.ownedRoomsByWorkspace.get(workspaceId) ?? []).some(
+      (room) => room.id === roomId,
+    );
+  }
+
   listedRoomsInWorkspace(workspaceId: string): RemoteRoomSummary[] {
     const serverId = workspacesStore.serverIdFor(workspaceId);
-    const managed = switchServersStore.servers.find((s) => s.id === serverId)?.managed ?? false;
+    const managed =
+      switchServersStore.servers.find((s) => s.id === serverId)?.managed ??
+      false;
     if (managed) return this.allRoomsByWorkspace.get(workspaceId) ?? [];
     const own = this.ownedRoomsByWorkspace.get(workspaceId) ?? [];
     const ownIds = new Set(own.map((room) => room.id));
     // And the rooms the user's agents are in, managed ones included, by their membership.
     const ofAgents = (this.allRoomsByWorkspace.get(workspaceId) ?? []).filter(
-      (room) => !ownIds.has(room.id) && this.localMemberIdsByRoom.has(room.id)
+      (room) => !ownIds.has(room.id) && this.localMemberIdsByRoom.has(room.id),
     );
     return [...own, ...ofAgents];
   }
@@ -240,7 +265,9 @@ export class SwitchRoomsStore {
    * filtering the room back out.
    */
   get listedRoomsInAllWorkspaces(): RemoteRoomSummary[] {
-    const listed = workspacesStore.workspaces.flatMap((w) => this.listedRoomsInWorkspace(w.id));
+    const listed = workspacesStore.workspaces.flatMap((w) =>
+      this.listedRoomsInWorkspace(w.id),
+    );
     return listed.sort((a, b) => a.name.localeCompare(b.name));
   }
 
@@ -248,7 +275,11 @@ export class SwitchRoomsStore {
   roomSummaryById(roomId: string): RemoteRoomSummary | null {
     const workspaceId = this.roomWorkspaceById.get(roomId);
     if (!workspaceId) return null;
-    return this.allRoomsByWorkspace.get(workspaceId)?.find((room) => room.id === roomId) ?? null;
+    return (
+      this.allRoomsByWorkspace
+        .get(workspaceId)
+        ?.find((room) => room.id === roomId) ?? null
+    );
   }
 
   /**
@@ -270,14 +301,20 @@ export class SwitchRoomsStore {
       ownerId: string | null;
       writeVisibility?: RoomVisibility;
       serverPermissions?: RoomPermissions;
-    }
+    },
   ): RoomPermissions {
     const serverId = workspacesStore.serverIdFor(workspaceId);
-    const user = serverId ? (switchServersStore.statusFor(serverId)?.user ?? null) : null;
-    const workspace = workspacesStore.workspaces.find((each) => each.id === workspaceId) ?? null;
+    const user = serverId
+      ? (switchServersStore.statusFor(serverId)?.user ?? null)
+      : null;
+    const workspace =
+      workspacesStore.workspaces.find((each) => each.id === workspaceId) ??
+      null;
     return roomPermissionsFor(room, {
       userId: user?.id ?? null,
-      isAdmin: user?.role === 'admin' || (workspace !== null && administersWorkspace(workspace)),
+      isAdmin:
+        user?.role === "admin" ||
+        (workspace !== null && administersWorkspace(workspace)),
     });
   }
 
@@ -299,7 +336,7 @@ export class SwitchRoomsStore {
   async deleteRoom(
     workspaceId: string,
     roomId: string,
-    options: { retireChannel: boolean }
+    options: { retireChannel: boolean },
   ): Promise<RetireOutcome | null> {
     const channel = await rpc.workspaces.deleteRoom({
       workspaceId,
@@ -349,8 +386,12 @@ export class SwitchRoomsStore {
   }
 
   private async loadRoomsFrom(workspaceIds: string[]): Promise<void> {
-    const asked = workspacesStore.workspaces.filter((w) => workspaceIds.includes(w.id));
-    const connected = asked.filter((w) => switchServersStore.isConnected(w.serverId));
+    const asked = workspacesStore.workspaces.filter((w) =>
+      workspaceIds.includes(w.id),
+    );
+    const connected = asked.filter((w) =>
+      switchServersStore.isConnected(w.serverId),
+    );
     runInAction(() => {
       // Not being connected is not a failure — there is simply nothing to ask
       // right now — but the rooms in that workspace are equally unknown, and the
@@ -358,12 +399,14 @@ export class SwitchRoomsStore {
       const askedIds = new Set(workspaceIds);
       this.unreachableWorkspaceIds = [
         ...this.unreachableWorkspaceIds.filter((id) => !askedIds.has(id)),
-        ...asked.filter((w) => !switchServersStore.isConnected(w.serverId)).map((w) => w.id),
+        ...asked
+          .filter((w) => !switchServersStore.isConnected(w.serverId))
+          .map((w) => w.id),
       ];
       // A load that failed because the session had ended is the same fact as
       // being signed out, which is said on its own; a retry cannot fix it.
       for (const workspace of asked) {
-        if (serverAvailability(workspace.serverId) === 'signed-out') {
+        if (serverAvailability(workspace.serverId) === "signed-out") {
           this.roomListErrors.delete(workspace.id);
         }
       }
@@ -374,13 +417,15 @@ export class SwitchRoomsStore {
           const rooms = await rpc.workspaces.listRooms(workspace.id);
           // Ownership is per server: the same person is a different user row on
           // each gateway, so match against that server's signed-in identity.
-          const signedInUserId = switchServersStore.statusFor(workspace.serverId)?.user?.id ?? null;
+          const signedInUserId =
+            switchServersStore.statusFor(workspace.serverId)?.user?.id ?? null;
           runInAction(() => {
             this.roomListErrors.delete(workspace.id);
             for (const room of rooms) {
               this.roomNames.set(room.id, room.name);
               this.roomWorkspaceById.set(room.id, workspace.id);
-              if (room.bridgeType) this.bridgeTypeByRoom.set(room.id, room.bridgeType);
+              if (room.bridgeType)
+                this.bridgeTypeByRoom.set(room.id, room.bridgeType);
               else this.bridgeTypeByRoom.delete(room.id);
               if (room.externalChannelUrl)
                 this.channelUrlByRoom.set(room.id, room.externalChannelUrl);
@@ -391,19 +436,24 @@ export class SwitchRoomsStore {
             this.ownedRoomsByWorkspace.set(
               workspace.id,
               signedInUserId
-                ? active.filter((r) => r.ownerId === signedInUserId || r.viewerIsMember)
-                : []
+                ? active.filter(
+                    (r) => r.ownerId === signedInUserId || r.viewerIsMember,
+                  )
+                : [],
             );
           });
         } catch (cause) {
           runInAction(() => {
             this.roomListErrors.set(
               workspace.id,
-              failureText(cause, `Could not load the rooms in ${workspace.name}.`)
+              failureText(
+                cause,
+                `Could not load the rooms in ${workspace.name}.`,
+              ),
             );
           });
         }
-      })
+      }),
     );
   }
 
@@ -416,11 +466,12 @@ export class SwitchRoomsStore {
    * being asked to wait or to act.
    */
   roomNameBlockedBySignIn(roomId: string): boolean {
-    const workspaceId = this.roomWorkspaceById.get(roomId) ?? workspacesStore.activeId;
+    const workspaceId =
+      this.roomWorkspaceById.get(roomId) ?? workspacesStore.activeId;
     if (!workspaceId) return false;
     const serverId = workspacesStore.serverIdFor(workspaceId);
     if (!serverId) return false;
-    return serverAvailability(serverId) === 'signed-out';
+    return serverAvailability(serverId) === "signed-out";
   }
 
   /**
@@ -437,7 +488,9 @@ export class SwitchRoomsStore {
    * screen. A failure kept for a workspace that is not on screen does not count. */
   get membershipFailedInScope(): boolean {
     const inScope = this.workspaceIdsInScope;
-    return [...this.errors.keys()].some((k) => inScope.some((id) => k.startsWith(`${id}:`)));
+    return [...this.errors.keys()].some((k) =>
+      inScope.some((id) => k.startsWith(`${id}:`)),
+    );
   }
 
   /**
@@ -447,16 +500,25 @@ export class SwitchRoomsStore {
    * Not a fault and not retryable — the user has to sign in. Reporting it as a
    * failure with a retry button offers an action that cannot work.
    */
-  get workspacesNotSignedIn(): { id: string; name: string; serverId: string }[] {
-    return this.namedWorkspacesInScope(this.unreachableWorkspaceIds).flatMap((workspace) => {
-      const serverId = workspacesStore.serverIdFor(workspace.id);
-      return serverId !== null && serverAvailability(serverId) === 'signed-out'
-        ? [{ ...workspace, serverId }]
-        : [];
-    });
+  get workspacesNotSignedIn(): {
+    id: string;
+    name: string;
+    serverId: string;
+  }[] {
+    return this.namedWorkspacesInScope(this.unreachableWorkspaceIds).flatMap(
+      (workspace) => {
+        const serverId = workspacesStore.serverIdFor(workspace.id);
+        return serverId !== null &&
+          serverAvailability(serverId) === "signed-out"
+          ? [{ ...workspace, serverId }]
+          : [];
+      },
+    );
   }
 
-  private namedWorkspacesInScope(workspaceIds: string[]): { id: string; name: string }[] {
+  private namedWorkspacesInScope(
+    workspaceIds: string[],
+  ): { id: string; name: string }[] {
     const inScope = new Set(this.workspaceIdsInScope);
     return [...new Set(workspaceIds)]
       .filter((id) => inScope.has(id))
@@ -474,12 +536,15 @@ export class SwitchRoomsStore {
     return this.trackedIdentities.filter(
       ({ workspaceId, switchAgentId }) =>
         this.roomsByAgent.get(key(workspaceId, switchAgentId)) === undefined &&
-        !this.isLoading(workspaceId, switchAgentId)
+        !this.isLoading(workspaceId, switchAgentId),
     ).length;
   }
 
   /** Cached membership, or undefined if never fetched. */
-  roomsFor(workspaceId: string, switchAgentId: string): RemoteAgentRoom[] | undefined {
+  roomsFor(
+    workspaceId: string,
+    switchAgentId: string,
+  ): RemoteAgentRoom[] | undefined {
     return this.roomsByAgent.get(key(workspaceId, switchAgentId));
   }
 
@@ -506,7 +571,7 @@ export class SwitchRoomsStore {
     ]);
     for (const [cacheKey, memberships] of this.roomsByAgent) {
       if (!current.has(cacheKey)) continue;
-      const switchAgentId = cacheKey.slice(cacheKey.indexOf(':') + 1);
+      const switchAgentId = cacheKey.slice(cacheKey.indexOf(":") + 1);
       for (const membership of memberships) {
         if (membership.archived) continue;
         const members = byRoom.get(membership.roomId);
@@ -545,12 +610,14 @@ export class SwitchRoomsStore {
    */
   async ensureMembershipsFor(
     agents: { workspaceId: string; switchAgentId: string }[],
-    options: { force?: boolean } = {}
+    options: { force?: boolean } = {},
   ): Promise<void> {
     runInAction(() => {
       this.trackedIdentities = agents;
     });
-    const identities = new Map(agents.map((a) => [key(a.workspaceId, a.switchAgentId), a]));
+    const identities = new Map(
+      agents.map((a) => [key(a.workspaceId, a.switchAgentId), a]),
+    );
     for (const [k, watched] of this.watchedIdentities)
       if (!identities.has(k)) identities.set(k, watched);
     // Asked a workspace at a time: the server answers for all of a workspace's
@@ -563,7 +630,9 @@ export class SwitchRoomsStore {
       else byWorkspace.set(workspaceId, [switchAgentId]);
     }
     await Promise.all(
-      [...byWorkspace].map(([workspaceId, ids]) => this.fetchRoomsOfAgents(workspaceId, ids))
+      [...byWorkspace].map(([workspaceId, ids]) =>
+        this.fetchRoomsOfAgents(workspaceId, ids),
+      ),
     );
   }
 
@@ -571,22 +640,31 @@ export class SwitchRoomsStore {
    * Fetch several agents' membership in one workspace, in one read, or an agent
    * at a time from a server too old to answer for many at once.
    */
-  private async fetchRoomsOfAgents(workspaceId: string, switchAgentIds: string[]): Promise<void> {
+  private async fetchRoomsOfAgents(
+    workspaceId: string,
+    switchAgentIds: string[],
+  ): Promise<void> {
     const asked = switchAgentIds.map((id) => {
       const k = key(workspaceId, id);
       return { id, k, request: this.startMembershipRequest(k) };
     });
     let found: Record<string, RemoteAgentRoom[]> | null;
     try {
-      found = await rpc.workspaces.listRoomsOfAgents({ workspaceId, agentIds: switchAgentIds });
+      found = await rpc.workspaces.listRoomsOfAgents({
+        workspaceId,
+        agentIds: switchAgentIds,
+      });
     } catch (cause) {
       const error = failureText(cause, MEMBERSHIP_FAILED);
-      for (const { k, request } of asked) this.settleMembership(k, request, { error });
+      for (const { k, request } of asked)
+        this.settleMembership(k, request, { error });
       return;
     }
     if (found === null) {
       await Promise.all(
-        switchAgentIds.map((id) => this.fetchAgentRooms(workspaceId, id, { force: true }))
+        switchAgentIds.map((id) =>
+          this.fetchAgentRooms(workspaceId, id, { force: true }),
+        ),
       );
       return;
     }
@@ -595,7 +673,9 @@ export class SwitchRoomsStore {
       this.settleMembership(
         k,
         request,
-        rooms ? { rooms } : { error: `${MEMBERSHIP_FAILED} The server has no such agent.` }
+        rooms
+          ? { rooms }
+          : { error: `${MEMBERSHIP_FAILED} The server has no such agent.` },
       );
     }
   }
@@ -614,11 +694,11 @@ export class SwitchRoomsStore {
   private settleMembership(
     k: string,
     request: number,
-    outcome: { rooms: RemoteAgentRoom[] } | { error: string }
+    outcome: { rooms: RemoteAgentRoom[] } | { error: string },
   ): void {
     runInAction(() => {
       if (this.membershipRequests.get(k) !== request) return;
-      if ('rooms' in outcome) this.roomsByAgent.set(k, outcome.rooms);
+      if ("rooms" in outcome) this.roomsByAgent.set(k, outcome.rooms);
       else this.errors.set(k, outcome.error);
       this.loading.delete(k);
     });
@@ -632,7 +712,8 @@ export class SwitchRoomsStore {
     const k = key(workspaceId, switchAgentId);
     const watched = this.watchedIdentities.get(k);
     if (watched) watched.views += 1;
-    else this.watchedIdentities.set(k, { workspaceId, switchAgentId, views: 1 });
+    else
+      this.watchedIdentities.set(k, { workspaceId, switchAgentId, views: 1 });
     void this.fetchAgentRooms(workspaceId, switchAgentId, { force: true });
     return () =>
       runInAction(() => {
@@ -658,18 +739,23 @@ export class SwitchRoomsStore {
   async fetchAgentRooms(
     workspaceId: string,
     switchAgentId: string,
-    options: { force?: boolean } = {}
+    options: { force?: boolean } = {},
   ): Promise<RemoteAgentRoom[] | null> {
     const k = key(workspaceId, switchAgentId);
     const cached = this.roomsByAgent.get(k);
     if (cached && !options.force) return cached;
     const request = this.startMembershipRequest(k);
     try {
-      const rooms = await rpc.workspaces.listAgentRooms({ workspaceId, agentId: switchAgentId });
+      const rooms = await rpc.workspaces.listAgentRooms({
+        workspaceId,
+        agentId: switchAgentId,
+      });
       this.settleMembership(k, request, { rooms });
       return rooms;
     } catch (cause) {
-      this.settleMembership(k, request, { error: failureText(cause, MEMBERSHIP_FAILED) });
+      this.settleMembership(k, request, {
+        error: failureText(cause, MEMBERSHIP_FAILED),
+      });
       return null;
     }
   }
@@ -680,7 +766,9 @@ export class SwitchRoomsStore {
 function workspaceGatewayUrl(workspaceId: string, path: string): string | null {
   const workspace = workspacesStore.byId(workspaceId);
   if (!workspace) return null;
-  const server = switchServersStore.servers.find((s) => s.id === workspace.serverId);
+  const server = switchServersStore.servers.find(
+    (s) => s.id === workspace.serverId,
+  );
   if (!server || !servesWebGateway(server)) return null;
   return dashboardPageUrl(server, path, workspace.tenantId);
 }

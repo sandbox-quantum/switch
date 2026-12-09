@@ -35,8 +35,8 @@ from tests.telemetry_records import RecordingSink, recording_telemetry
 
 async def _settled() -> None:
     async with asyncio.timeout(10):
-        while milestones._running:
-            await asyncio.gather(*milestones._running)
+        while pending := [t for t in milestones._running if not t.done()]:
+            await asyncio.gather(*pending)
 
 
 def _reached(sink: RecordingSink) -> list[tuple[str, str]]:

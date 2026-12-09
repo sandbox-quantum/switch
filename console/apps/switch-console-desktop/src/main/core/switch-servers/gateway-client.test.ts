@@ -592,6 +592,7 @@ describe('room creation', () => {
         homeUrl: 'mattermost://chat.example.com/switch',
         channelCreationSupported: true,
         canCreateChannels: true,
+        channelCreationBlocker: null,
         directorySearchSupported: true,
         directorySearchHint: 'Your name, handle or email',
         attention: null,
@@ -618,6 +619,7 @@ describe('room creation', () => {
         // where every bridge could create a channel.
         channelCreationSupported: true,
         canCreateChannels: true,
+        channelCreationBlocker: null,
         directorySearchSupported: true,
         directorySearchHint: 'Your name or handle',
         attention: null,
@@ -652,6 +654,30 @@ describe('room creation', () => {
     expect(bridge).toMatchObject({
       attention: 'The organisation’s admin withdrew approval for this app.',
       teamPlacementSupported: true,
+    });
+  });
+
+  it('carries why a Teams connection cannot make a channel yet, leaving the switch as set', async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse([
+        {
+          bridge_id: 'b1',
+          bridge_type: 'teams',
+          display_name: 'Contoso Teams',
+          status: 'active',
+          channel_creation_supported: true,
+          channel_creation_enabled: true,
+          channel_creation_blocker: 'No default team is set for this Teams messaging app.',
+          team_placement_supported: true,
+        },
+      ]) as never
+    );
+
+    const [bridge] = await fetchBridges(SERVER);
+
+    expect(bridge).toMatchObject({
+      canCreateChannels: true,
+      channelCreationBlocker: 'No default team is set for this Teams messaging app.',
     });
   });
 
