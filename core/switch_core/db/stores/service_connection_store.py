@@ -91,6 +91,22 @@ class ServiceConnectionStore:
             )
         )
 
+    async def list_account_connections(
+        self, session: AsyncSession, account_id: str
+    ) -> list[ServiceConnection]:
+        """Every connection in the workspace to a vendor account with this
+        id, whoever holds it and whatever the service."""
+        return list(
+            await session.scalars(
+                select(ServiceConnection)
+                .where(
+                    ServiceConnection.tenant_id == require_tenant_id(),
+                    ServiceConnection.account_id == account_id,
+                )
+                .order_by(ServiceConnection.service, ServiceConnection.user_id)
+            )
+        )
+
     async def save_connection(
         self,
         session: AsyncSession,

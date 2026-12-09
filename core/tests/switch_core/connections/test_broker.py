@@ -1173,26 +1173,36 @@ async def _pass_through(
     return PassThrough(broker, vendor, World(owner, agent, grant))
 
 
+def _as_other(entry: str) -> str:
+    """`entry` as the second pass-through vendor, `other`."""
+    return (
+        entry.replace("slug: example", "slug: other")
+        .replace("name: Example", "name: Other")
+        .replace("{ name: example,", "{ name: other,")
+    )
+
+
 # A second pass-through vendor, whose revocation does not end the tokens.
-OTHER_ENTRY = (
-    OAUTH_ENTRY.replace("slug: example", "slug: other")
-    .replace("name: Example", "name: Other")
-    .replace("{ name: example,", "{ name: other,")
-)
+OTHER_ENTRY = _as_other(OAUTH_ENTRY)
 
 
 async def _two_pass_through(
-    session_factory: async_sessionmaker[AsyncSession], root: Path
+    session_factory: async_sessionmaker[AsyncSession],
+    root: Path,
+    *,
+    entries: tuple[str, str] = (ENDS_TOKENS, OTHER_ENTRY),
 ) -> tuple[ServiceBroker, dict[str, FakeVendor], User]:
-    """`example`, whose revocation ends its tokens, and `other`, whose does
-    not; Ada holds both, granted to `planner`, and each issued a token."""
+    """`example` and `other`, by default one whose revocation ends its tokens
+    and one whose does not; Ada holds both, granted to `planner`, and each
+    issued a token."""
+    example_entry, other_entry = entries
     shutil.copytree(CATALOG_ROOT, root)
-    _write_example(root, OTHER_ENTRY)
+    _write_example(root, other_entry)
     (root / "example").rename(root / "other")
     (root / "other" / "skill" / "SKILL.md").write_text(
         "---\nname: other\ndescription: Work with Other items.\n---\n\nUse the tools.\n"
     )
-    _write_example(root, ENDS_TOKENS)
+    _write_example(root, example_entry)
     vendors = {}
     for slug in ("example", "other"):
         vendor = FakeVendor()
@@ -1606,9 +1616,9 @@ class TestPassThrough:
         assert (record.revoke_requested, record.encrypted_token) == (True, None)
         until = record.expires_at.astimezone(UTC)
         assert warning == (
-            "Agents no longer have access. Your Example token remains valid "
-            f"until {until:%b} {until.day}, {until:%H:%M} UTC, but Switch "
-            "will no longer use it."
+            "Agents no longer have access through Switch. The issued Example "
+            "token may remain valid on Example's side until "
+            f"{until:%b} {until.day}, {until:%H:%M} UTC."
         )
 
     async def test_withdrawing_access_marks_only_the_live_pass_through_tokens(
@@ -1653,7 +1663,7 @@ class TestPassThrough:
             }
         assert marked == {live_id: True, expired_id: False}
         assert warning is not None and warning.startswith(
-            "Agents no longer have access. Your Example token"
+            "Agents no longer have access through Switch. The issued Example token"
         )
 
     async def test_the_sweep_marks_a_pass_through_token_whose_owner_left(
@@ -1688,7 +1698,7 @@ class TestPassThrough:
             warning = await pt.broker.finish_disconnect(
                 session,
                 pt.world.owner.id,
-                [("unset", SignIn(ConnectionSecret({}), None, {}, "oauth"))],
+                [("unset", SignIn(ConnectionSecret({}), None, {}, "oauth", "acct-1"))],
             )
         assert warning is not None
         assert "unset is not set up here" in warning
@@ -1703,7 +1713,7 @@ class TestPassThrough:
             warning = await pt.broker.disconnect(session, pt.world.owner.id, "example")
         assert len(pt.vendor.connections_revoked) == 1
         assert warning is not None
-        assert "Your Example token remains valid until" in warning
+        assert "issued Example token may remain valid on" in warning
 
     async def test_a_disconnect_that_ends_the_tokens_does_not_say_they_live_on(
         self, session_factory, tmp_path
@@ -1731,7 +1741,7 @@ class TestPassThrough:
             warning = await pt.broker.disconnect(session, pt.world.owner.id, "example")
         assert warning is not None
         assert "Example could not revoke the sign-in" in warning
-        assert "Your Example token remains valid until" in warning
+        assert "issued Example token may remain valid on" in warning
 
     async def test_a_disconnect_that_sent_no_token_still_says_the_tokens_live_on(
         self, session_factory, tmp_path
@@ -1750,7 +1760,7 @@ class TestPassThrough:
             await session.commit()
             warning = await pt.broker.disconnect(session, pt.world.owner.id, "example")
         assert warning is not None
-        assert "Your Example token remains valid until" in warning
+        assert "issued Example token may remain valid on" in warning
 
     async def test_an_admin_revoking_the_connection_does_not_say_the_tokens_live_on(
         self, session_factory, tmp_path
@@ -1782,8 +1792,8 @@ class TestPassThrough:
         assert len(vendors["example"].connections_revoked) == 1
         assert len(vendors["other"].connections_revoked) == 1
         assert warning is not None
-        assert "Your Other token remains valid until" in warning
-        assert "Example" not in warning
+        assert "issued Other token may remain valid on" in warning
+        assert "Example token" not in warning
 
     async def test_a_reconnect_names_the_tokens_its_revocation_did_not_end(
         self, session_factory, tmp_path
@@ -1793,7 +1803,7 @@ class TestPassThrough:
         warning = await _reconnect_example(pt, session_factory)
         assert len(pt.vendor.connections_revoked) == 1
         assert warning is not None
-        assert "Your Example token remains valid until" in warning
+        assert "issued Example token may remain valid on" in warning
 
     async def test_a_reconnect_that_ends_the_tokens_does_not_say_they_live_on(
         self, session_factory, tmp_path
@@ -1826,7 +1836,7 @@ class TestPassThrough:
             await session.commit()
         warning = await _reconnect_example(pt, session_factory)
         assert warning is not None
-        assert "Your Example token remains valid until" in warning
+        assert "issued Example token may remain valid on" in warning
 
     async def test_a_reconnect_whose_revocation_fails_still_says_the_tokens_live_on(
         self, session_factory, tmp_path
@@ -1839,7 +1849,7 @@ class TestPassThrough:
         warning = await _reconnect_example(pt, session_factory)
         assert warning is not None
         assert "Example could not revoke the old sign-in" in warning
-        assert "Your Example token remains valid until" in warning
+        assert "issued Example token may remain valid on" in warning
 
     async def test_removing_the_grant_still_says_the_tokens_live_on(
         self, session_factory, tmp_path
@@ -1855,7 +1865,7 @@ class TestPassThrough:
         # Removing a grant revokes no sign-in, so the owner's token lives on.
         assert pt.vendor.connections_revoked == []
         assert warning is not None
-        assert "Your Example token remains valid until" in warning
+        assert "issued Example token may remain valid on" in warning
 
     async def test_a_disconnect_whose_revocation_ended_nothing_says_until_when(
         self, session_factory, tmp_path, monkeypatch
@@ -1873,7 +1883,7 @@ class TestPassThrough:
         async with session_factory() as session:
             warning = await pt.broker.disconnect(session, pt.world.owner.id, "example")
         assert warning is not None and warning.startswith(
-            "Agents no longer have access. Your Example token"
+            "Agents no longer have access through Switch. The issued Example token"
         )
 
     async def test_a_disconnect_says_where_to_end_the_sign_in_last(
@@ -1889,8 +1899,10 @@ class TestPassThrough:
         async with session_factory() as session:
             warning = await pt.broker.disconnect(session, pt.world.owner.id, "example")
         assert warning is not None
-        assert warning.startswith("Agents no longer have access. Your Example token")
-        assert warning.endswith("will no longer use it. Remove it in Example.")
+        assert warning.startswith(
+            "Agents no longer have access through Switch. The issued Example token"
+        )
+        assert warning.endswith("UTC. Remove it in Example.")
 
     async def test_a_reconnect_whose_revocation_ended_nothing_says_until_when(
         self, session_factory, tmp_path, monkeypatch
@@ -1906,7 +1918,7 @@ class TestPassThrough:
         monkeypatch.setattr(pt.vendor, "revoke_connection", ends_nothing)
         warning = await _reconnect(pt, session_factory, account_id="acct-2")
         assert warning is not None and warning.startswith(
-            "Agents no longer have access. Your Example token"
+            "Agents no longer have access through Switch. The issued Example token"
         )
 
     async def test_a_reconnect_revoked_where_that_ends_its_tokens_names_none(
@@ -1942,7 +1954,7 @@ class TestPassThrough:
         warning = await _reconnect(pt, session_factory, account_id="acct-1")
         assert pt.vendor.connections_revoked == []
         assert warning is not None and warning.startswith(
-            "Agents no longer have access. Your Example token"
+            "Agents no longer have access through Switch. The issued Example token"
         )
 
     async def test_a_reconnect_whose_revocation_failed_says_until_when(
@@ -1960,7 +1972,7 @@ class TestPassThrough:
         warning = await _reconnect(pt, session_factory, account_id="acct-2")
         assert warning is not None
         assert "Example could not revoke the old sign-in." in warning
-        assert "Your Example token remains valid until" in warning
+        assert "issued Example token may remain valid on" in warning
 
 
 # `example`, listing its MCP tools by level: its grants name a level.
@@ -2913,3 +2925,157 @@ class TestWithdrawnMethod:
             409,
             "Reconnect GitHub in Switch Console, under Connectors, first.",
         )
+
+
+# `example` at a vendor that, as Google does, ends every sign-in of an account
+# in a grant when one is revoked, and the tokens they issued.
+ENDS_GRANT = ENDS_TOKENS.replace(
+    "    revocation_ends_tokens: true\n",
+    "    revocation_ends_tokens: true\n    revocation_ends_grant: true\n",
+)
+assert ENDS_GRANT != ENDS_TOKENS
+
+
+def _google_client(project: str, client: str) -> str:
+    return f"{project}-{client}.apps.googleusercontent.com"
+
+
+class TestSharedGrant:
+    """Google revokes an account's whole grant to a Cloud project, whichever
+    of the project's clients a sign-in went through: two services whose
+    clients share a project are one grant."""
+
+    async def _both(
+        self, session_factory, root: Path, example_client: str, other_client: str
+    ) -> tuple[ServiceBroker, dict[str, FakeVendor], User]:
+        broker, vendors, owner = await _two_pass_through(
+            session_factory, root, entries=(ENDS_GRANT, _as_other(ENDS_GRANT))
+        )
+        vendors["example"].client_id = example_client
+        vendors["other"].client_id = other_client
+        return broker, vendors, owner
+
+    async def test_a_disconnect_keeps_the_grant_another_service_holds(
+        self, session_factory, tmp_path
+    ) -> None:
+        broker, vendors, owner = await self._both(
+            session_factory,
+            tmp_path / "c",
+            _google_client("111111111111", "workspace"),
+            _google_client("111111111111", "bigquery"),
+        )
+        async with session_factory() as session:
+            warning = await broker.disconnect(session, owner.id, "example")
+        assert vendors["example"].connections_revoked == []
+        assert warning is not None
+        assert (
+            "Switch did not revoke the Example sign-in, because that would also "
+            "end the Other connection to the same account" in warning
+        )
+        # Nothing ended the tokens already handed out, so they are named.
+        assert "issued Example token may remain valid on" in warning
+        async with session_factory() as session:
+            warning = await broker.disconnect(session, owner.id, "other")
+        assert len(vendors["other"].connections_revoked) == 1
+        assert warning is None
+
+    async def test_a_disconnect_revokes_where_the_projects_differ(
+        self, session_factory, tmp_path
+    ) -> None:
+        broker, vendors, owner = await self._both(
+            session_factory,
+            tmp_path / "c",
+            _google_client("111111111111", "workspace"),
+            _google_client("222222222222", "bigquery"),
+        )
+        async with session_factory() as session:
+            warning = await broker.disconnect(session, owner.id, "example")
+        assert len(vendors["example"].connections_revoked) == 1
+        assert warning is None
+
+    async def test_a_disconnect_revokes_where_the_accounts_differ(
+        self, session_factory, tmp_path
+    ) -> None:
+        broker, vendors, owner = await self._both(
+            session_factory,
+            tmp_path / "c",
+            _google_client("111111111111", "workspace"),
+            _google_client("111111111111", "bigquery"),
+        )
+        async with session_factory() as session:
+            await session.execute(
+                update(ServiceConnection)
+                .where(ServiceConnection.service == "other")
+                .values(account_id="acct-2")
+            )
+            await session.commit()
+        async with session_factory() as session:
+            warning = await broker.disconnect(session, owner.id, "example")
+        assert len(vendors["example"].connections_revoked) == 1
+        assert warning is None
+
+    async def test_other_vendors_grants_are_one_client_of_one_service(
+        self, session_factory, tmp_path
+    ) -> None:
+        """Only a Google client names its project: elsewhere two services'
+        grants are apart, even through clients with the same id."""
+        broker, vendors, owner = await self._both(
+            session_factory, tmp_path / "c", "the-client", "the-client"
+        )
+        async with session_factory() as session:
+            warning = await broker.disconnect(session, owner.id, "example")
+        assert len(vendors["example"].connections_revoked) == 1
+        assert warning is None
+
+    async def test_removing_a_member_revokes_a_shared_grant_once(
+        self, session_factory, tmp_path
+    ) -> None:
+        broker, vendors, owner = await self._both(
+            session_factory,
+            tmp_path / "c",
+            _google_client("111111111111", "workspace"),
+            _google_client("111111111111", "bigquery"),
+        )
+        async with session_factory() as session:
+            removed = await broker.remove_connections(session, owner.id)
+            await session.commit()
+            warning = await broker.finish_disconnect(session, owner.id, removed)
+        revoked = len(vendors["example"].connections_revoked) + len(
+            vendors["other"].connections_revoked
+        )
+        assert revoked == 1
+        # The one revocation ended both services' tokens.
+        assert warning is None
+
+    async def test_a_reconnect_keeps_the_grant_another_service_holds(
+        self, session_factory, tmp_path
+    ) -> None:
+        broker, vendors, owner = await self._both(
+            session_factory,
+            tmp_path / "c",
+            _google_client("111111111111", "workspace"),
+            _google_client("111111111111", "bigquery"),
+        )
+        async with session_factory() as session:
+            await broker.connect(
+                session,
+                user_id=owner.id,
+                service="example",
+                consent="write",
+                granted_scopes=["read:items", "write:items"],
+                account_id="acct-2",
+                external_identity="ada@other.test",
+                secret=ConnectionSecret(
+                    {
+                        "access_token": "owner_access_new",
+                        "expires_at": time.time() + 50 * 60,
+                        "refresh_token": "owner_refresh_new",
+                    }
+                ),
+                oauth_client_id=None,
+                method="oauth",
+                choices={},
+            )
+        # Example moved to another account; its old sign-in shares acct-1's
+        # grant with Other, which revoking it would end.
+        assert vendors["example"].connections_revoked == []
