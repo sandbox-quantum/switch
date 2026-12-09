@@ -137,6 +137,7 @@ export function BuddyProviderChoice({
                 name={selected.name}
                 account={selected.account}
                 kinds={selected.logins}
+                modelKey={selected.modelKey}
                 thisComputer={thisComputer}
                 sealedNote={sealedNote}
                 onStart={(login) => onStart(selected.id, login)}

@@ -360,6 +360,36 @@ describe("AIProvidersPage", () => {
     expect(JSON.stringify(given?.body)).not.toContain("github_pat_not_real");
   });
 
+  it("gives Goose on Switch Cloud an Anthropic or OpenAI key for the gateway, with no endpoint of its own", async () => {
+    const key = await sealingKey();
+    const calls = answer({
+      "GET /management/controllers": [
+        200,
+        [device("cloud-1", [report("goose", { auth: "missing" })], { kind: "ec2", public_key: key })],
+      ],
+      "GET /management/providers": [200, { providers: [servedProvider("goose", "Goose")] }],
+      "GET /hosted-machines": [200, { available: true, machines: [] }],
+      "PUT /management/controllers/cloud-1/provider-logins/goose": [200, { operation: { id: "op11" } }],
+      "GET /management/operations": [200, [{ id: "op11", state: "succeeded", result: { outcome: "ok" } }]],
+    });
+    renderPage();
+    await waitFor(
+      () => fireEvent.click(within(providerRow("Goose")).getByRole("button", { name: /^Sign in$/ })),
+      { timeout: 5000 },
+    );
+    const form = screen.getByRole("group", { name: "" });
+    expect(within(form).getByRole("combobox", { name: "Model provider" }).textContent).toContain("Anthropic");
+    expect(within(form).queryByLabelText("Endpoint")).toBeNull();
+    fireEvent.change(within(form).getByLabelText("API key", { selector: "input" }), {
+      target: { value: "sk-ant-not-real" },
+    });
+    fireEvent.change(within(form).getByLabelText("Model"), { target: { value: "claude-sonnet-5" } });
+    fireEvent.click(within(form).getByRole("button", { name: "Sign in" }));
+    expect(await screen.findByText(/Goose signs in on/)).toBeTruthy();
+    const given = calls.find((call) => call.method === "PUT");
+    expect(JSON.stringify(given?.body)).not.toContain("sk-ant-not-real");
+  });
+
   it("never replaces a working login: Sign in only while the provider isn't signed in", async () => {
     answer({
       "GET /management/controllers": [

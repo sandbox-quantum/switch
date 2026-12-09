@@ -62,6 +62,12 @@ export type ProviderBox = {
    * Null for a provider a box does not sign in through a browser.
    */
   signInProxyHost: string | null;
+  /**
+   * For a `model-key` login on a box, the model providers whose key it takes:
+   * for `gateway`, those the gateway fronts (`gatewayPlanFor`), and never with
+   * an endpoint of the person's own. Empty where a box takes no model key.
+   */
+  modelProviders: readonly ModelProvider[];
 };
 
 /**
@@ -83,6 +89,21 @@ const KEPT_KEY_BOX: ProviderBox = {
   browserSignIn: false,
   loginKinds: ['api-key'],
   signInProxyHost: null,
+  modelProviders: [],
+};
+
+/**
+ * How a box runs a provider whose endpoint can be set (`modelKey.baseUrl`):
+ * the gateway holds the person's Anthropic or OpenAI key, and the CLI gets
+ * the gateway as that endpoint and an opaque token, through its own
+ * `loginEnvironment` (`gatewayPlanFor`).
+ */
+const MODEL_KEY_GATEWAY_BOX: ProviderBox = {
+  login: 'gateway',
+  browserSignIn: false,
+  loginKinds: ['model-key'],
+  signInProxyHost: null,
+  modelProviders: ['anthropic', 'openai'],
 };
 
 /**
@@ -182,6 +203,7 @@ export const CLAUDE_SUPPORT: ProviderSupport = {
     browserSignIn: true,
     loginKinds: ['setup-token', 'api-key', 'vertex'],
     signInProxyHost: 'platform.claude.com',
+    modelProviders: [],
   },
 };
 
@@ -197,6 +219,7 @@ export const CODEX_SUPPORT: ProviderSupport = {
     browserSignIn: true,
     loginKinds: ['api-key'],
     signInProxyHost: 'auth.openai.com',
+    modelProviders: [],
   },
 };
 
@@ -212,6 +235,7 @@ export const OPENCODE_SUPPORT: ProviderSupport = {
     browserSignIn: false,
     loginKinds: ['api-key'],
     signInProxyHost: 'auth.openai.com',
+    modelProviders: [],
   },
 };
 
@@ -237,6 +261,7 @@ export const ANTIGRAVITY_SUPPORT: ProviderSupport = {
     browserSignIn: true,
     loginKinds: [],
     signInProxyHost: 'oauth2.googleapis.com',
+    modelProviders: [],
   },
 };
 
@@ -251,6 +276,7 @@ export const CURSOR_SUPPORT: ProviderSupport = {
     browserSignIn: true,
     loginKinds: [],
     signInProxyHost: 'api2.cursor.sh',
+    modelProviders: [],
   },
 };
 
@@ -341,6 +367,7 @@ export const GOOSE_SUPPORT: ProviderSupport = {
     model: 'required',
     baseUrl: true,
   },
+  box: MODEL_KEY_GATEWAY_BOX,
   loginEnvironment: (_root, given) => {
     const login = modelKeyOf(given);
     const endpoint: Record<string, string> = {};
@@ -380,6 +407,7 @@ export const QWEN_SUPPORT: ProviderSupport = {
   ...NO_SUPPORT,
   loginKinds: ['model-key'],
   modelKey: { providers: ['openai', 'anthropic'], model: 'optional', baseUrl: true },
+  box: MODEL_KEY_GATEWAY_BOX,
   loginEnvironment: (_root, given) => {
     const login = modelKeyOf(given);
     if (login.provider !== 'anthropic' && login.provider !== 'openai')
@@ -531,6 +559,7 @@ export function supportWire(capabilities: ProviderSupport) {
       login: box.login,
       browser_sign_in: box.browserSignIn,
       login_kinds: [...box.loginKinds],
+      model_providers: [...box.modelProviders],
       sign_in_proxy_host: box.signInProxyHost,
     },
     local_sign_in: capabilities.localSignIn,

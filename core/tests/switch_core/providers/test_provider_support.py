@@ -101,6 +101,14 @@ def test_each_providers_support_agrees_with_itself(provider: Any) -> None:
         assert provider.cloud.egress_hosts
         # A box signs it in through a browser, or with a login it is given.
         assert provider.cloud.browser_sign_in or provider.cloud.login_kinds
+        # A model key on a box names the model providers whose key it takes.
+        takes_model_key = "model-key" in provider.cloud.login_kinds
+        assert takes_model_key == bool(provider.cloud.model_providers)
+        if takes_model_key:
+            assert provider.model_key is not None
+            assert set(provider.cloud.model_providers) <= set(
+                provider.model_key.providers
+            )
 
 
 def test_hosted_metrics_count_every_cloud_provider_by_name() -> None:

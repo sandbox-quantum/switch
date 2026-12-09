@@ -46,12 +46,14 @@ export type ProviderSupport = {
    * `login`: `gateway` where the box's provider gateway holds its login,
    * `kept` where the box keeps it in its agents' home, signed out by
    * removing it. `loginKinds`: the fewer logins a box takes, only those the
-   * gateway fronts, beside the browser sign-in.
+   * gateway fronts, beside the browser sign-in. `modelProviders`: for a
+   * model provider key, the model providers whose key a box takes.
    */
   cloud: {
     login: 'gateway' | 'kept';
     browserSignIn: boolean;
     loginKinds: readonly GivenLoginKind[];
+    modelProviders: readonly ModelProvider[];
   } | null;
 };
 
@@ -70,6 +72,8 @@ export type ServedProviderSupport = {
     login: 'gateway' | 'kept';
     browser_sign_in: boolean;
     login_kinds: readonly GivenLoginKind[];
+    /** Absent from a server older than model keys on a box. */
+    model_providers?: readonly ModelProvider[];
   } | null;
 };
 
@@ -88,8 +92,23 @@ export function providerSupportFromServer(served: ServedProviderSupport): Provid
       login: served.cloud.login,
       browserSignIn: served.cloud.browser_sign_in,
       loginKinds: served.cloud.login_kinds,
+      modelProviders: served.cloud.model_providers ?? [],
     },
   };
+}
+
+/**
+ * How a machine takes a model provider key for `provider`: as its CLI does,
+ * or on a Switch Cloud box (`cloud`) only for the model providers the box
+ * takes, with no endpoint of the person's own. Null where it takes none.
+ */
+export function modelKeyOn(provider: ProviderSupport, cloud: boolean): ModelKeySupport | null {
+  const { modelKey } = provider;
+  if (!modelKey || !cloud) return modelKey;
+  const providers = modelKey.providers.filter((each) =>
+    provider.cloud?.modelProviders.includes(each)
+  );
+  return providers.length > 0 ? { ...modelKey, providers, baseUrl: false } : null;
 }
 
 /** A provider Switch only runs, or one an app's list does not name: no login to give, no browser sign-in, not on Switch Cloud. */

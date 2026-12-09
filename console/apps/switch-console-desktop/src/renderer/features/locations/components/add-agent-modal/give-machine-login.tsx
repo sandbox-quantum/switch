@@ -5,6 +5,7 @@ import {
   browserSignInOffer,
   type LoginKind,
   type LoginKindOption,
+  modelKeyOn,
   providerLoginKinds,
 } from '@switch-console/chat-ui/model/provider-catalogue';
 import { Button } from '@switch-console/chat-ui/primitives/button';
@@ -281,7 +282,7 @@ export function GiveMachineLogin({
         providerDisplayName(provider) ?? provider
       )}
       kinds={kinds}
-      modelKey={providerSupport(provider).modelKey}
+      modelKey={modelKeyOn(providerSupport(provider), machine.cloud)}
       thisComputer
       browser={
         kinds.some((kind) => kind.value === 'browser')

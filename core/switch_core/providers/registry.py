@@ -117,6 +117,11 @@ class CloudSupport:
     to a part of the hosted egress lists
     (`deploy/hosted/controller/.../egress_lists.py`)."""
 
+    model_providers: tuple[ModelProvider, ...] = ()
+    """For a `model-key` login on a box, the model providers whose key it
+    takes: for a `gateway` provider, those the gateway fronts, and never with
+    an endpoint of the person's own. Empty where a box takes no model key."""
+
 
 @dataclass(frozen=True)
 class AgentProvider:
@@ -487,6 +492,15 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
             model="required",
             base_url=True,
         ),
+        cloud=CloudSupport(
+            login="gateway",
+            browser_sign_in=False,
+            login_kinds=("model-key",),
+            # The gateway holds the person's Anthropic or OpenAI key, and the
+            # CLI gets the gateway as its endpoint and an opaque token.
+            egress_hosts=("api.anthropic.com", "api.openai.com"),
+            model_providers=("anthropic", "openai"),
+        ),
         connector_type="Goose CLI",
         tools=(
             ToolSpec(name="shell", description="Executes shell commands"),
@@ -503,6 +517,15 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
         login_kinds=("model-key",),
         model_key=ModelKeySupport(
             providers=("openai", "anthropic"), model="optional", base_url=True
+        ),
+        cloud=CloudSupport(
+            login="gateway",
+            browser_sign_in=False,
+            login_kinds=("model-key",),
+            # The gateway holds the person's Anthropic or OpenAI key, and the
+            # CLI gets the gateway as its endpoint and an opaque token.
+            egress_hosts=("api.anthropic.com", "api.openai.com"),
+            model_providers=("anthropic", "openai"),
         ),
         tools=(
             ToolSpec(name="run_shell_command", description="Executes shell commands"),

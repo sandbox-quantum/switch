@@ -6,6 +6,7 @@ import {
   browserSignInOffer,
   keptOnCloudDevice,
   loginHint,
+  modelKeyOn,
   machineProviderOptions,
   providerLoginKinds,
   providerReportSettled,
@@ -49,7 +50,7 @@ describe('a provider whose support is its own', () => {
     localSignIn: false,
     modelKey: null,
     browserSignIn: { account: 'New' },
-    cloud: { login: 'kept', browserSignIn: false, loginKinds: [] },
+    cloud: { login: 'kept', browserSignIn: false, loginKinds: [], modelProviders: [] },
   } as const;
 
   it('is offered what its support says, by the same names', () => {
@@ -153,6 +154,25 @@ describe('a flagged provider given only its own API key', () => {
       expect(keptOnCloudDevice(s(provider)), provider).toBe(false);
     for (const provider of ['cursor', 'antigravity'])
       expect(keptOnCloudDevice(s(provider)), provider).toBe(true);
+  });
+});
+
+describe('modelKeyOn', () => {
+  it('offers a CLI its model providers on a device, and on a box only those the box takes, with no endpoint', () => {
+    expect(modelKeyOn(s('goose'), false)).toEqual(s('goose').modelKey);
+    expect(modelKeyOn(s('goose'), true)).toEqual({
+      providers: ['anthropic', 'openai'],
+      model: 'required',
+      baseUrl: false,
+    });
+    expect(modelKeyOn(s('qwen'), true)?.providers).toEqual(['openai', 'anthropic']);
+    // Pi and Junie take model keys on a device, but not on a box.
+    expect(modelKeyOn(s('pi'), true)).toBeNull();
+    expect(modelKeyOn(s('junie'), true)).toBeNull();
+    expect(providerLoginKinds(s('goose'), false, true).map((kind) => kind.value)).toEqual([
+      'model-key',
+    ]);
+    expect(providerLoginKinds(s('pi'), false, true)).toEqual([]);
   });
 });
 

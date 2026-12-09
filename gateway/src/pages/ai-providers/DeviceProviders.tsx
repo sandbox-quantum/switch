@@ -13,6 +13,7 @@ import {
   browserSignInKind,
   browserSignInOffer,
   keptOnCloudDevice,
+  modelKeyOn,
   type ProviderSupport,
   providerLoginKinds,
 } from "@switch-console/chat-ui/model/provider-catalogue";
@@ -232,7 +233,7 @@ export function DeviceLoginForm({
       providerName={providerName}
       account={browserSignInAccount(support, providerName)}
       kinds={browser ? [browser, ...pasted] : pasted}
-      modelKey={support.modelKey}
+      modelKey={modelKeyOn(support, device.kind === "ec2")}
       thisComputer={false}
       browser={browser ? readyFirst(browserSignInHost(device, provider), ready) : null}
       browserNote={browserNote}

@@ -485,7 +485,13 @@ of these are needed:
      a provider whose API the gateway already forwards can be fronted
      (`agent-controller/src/box/provider-gateway.ts`). Add its plan to
      `gatewayPlanFor` in `box/gateway-logins.ts`, one per login kind in
-     `box.loginKinds`. A test in `gateway-logins.test.ts` holds each of those
+     `box.loginKinds`. A `model-key` login needs no plan of its own when the
+     CLI can be pointed at an endpoint (`modelKey.baseUrl`): set
+     `box.modelProviders` to the model providers the gateway fronts
+     (Anthropic, OpenAI), and the gateway hands the CLI what its own
+     `loginEnvironment` makes of the gateway as the endpoint and the agent's
+     token as the key, as for Goose and Qwen Code. Check first that the CLI
+     really calls that endpoint (Pi, for one, ignores the variable). A test in `gateway-logins.test.ts` holds each of those
      kinds to a plan, and every provider that is not `gateway` to none. Add
      words for a login the box can't use, and for a key the provider refused,
      to `unusableLoginMessage` and `loginRejected` in

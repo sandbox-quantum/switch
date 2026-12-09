@@ -35,6 +35,7 @@ def capabilities_wire(provider: AgentProvider) -> dict[str, Any]:
                 "login": cloud.login,
                 "browser_sign_in": cloud.browser_sign_in,
                 "login_kinds": list(cloud.login_kinds),
+                "model_providers": list(cloud.model_providers),
             }
         ),
         "local_sign_in": provider.local_sign_in,

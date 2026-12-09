@@ -22,7 +22,8 @@ checked against pinned checksums (Goose's from its GitHub release; Junie's from 
 `https://raw.githubusercontent.com/jetbrains-junie/junie/main/update-info.jsonl`). Their own update checks are off in
 the image's `ENV`, as each runtime's `selfUpdateOffEnv`, which the same test holds. `junie` is a small wrapper that
 keeps Junie's state in the agents' home (`JUNIE_HOME`): Junie otherwise follows the home `/etc/passwd` names, not
-`$HOME`. Kiro and Mistral Vibe stay out until their terms allow running them for people on Switch Cloud, and DeepSeek
+`$HOME`. Pi is in the image ahead of its Switch Cloud login: it reads no endpoint from its environment, so the box's
+gateway can't front its key yet. Kiro and Mistral Vibe stay out until their terms allow running them for people on Switch Cloud, and DeepSeek
 Harness while it is a 0.x preview. These add about 780 MB to the image (arm64: 806 MB before, 1.59 GB after, as
 `docker image inspect` sizes it).
 

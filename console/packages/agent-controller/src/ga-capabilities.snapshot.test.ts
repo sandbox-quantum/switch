@@ -16,7 +16,8 @@ import { BOX_PROVIDERS, PROVIDERS } from './providers';
  */
 describe('the GA five, as before provider capabilities became data', () => {
   it('a box offers the same providers, and those put on Switch Cloud since', () => {
-    // Cline, Copilot, Droid and Junie run on a box with their own API key, kept there.
+    // Cline, Copilot, Droid and Junie run on a box with their own API key, kept there;
+    // Goose and Qwen Code with an Anthropic or OpenAI key, through the gateway.
     expect([...BOX_PROVIDERS].sort()).toEqual([
       'antigravity',
       'claude',
@@ -25,8 +26,10 @@ describe('the GA five, as before provider capabilities became data', () => {
       'copilot',
       'cursor',
       'droid',
+      'goose',
       'junie',
       'opencode',
+      'qwen',
     ]);
   });
 

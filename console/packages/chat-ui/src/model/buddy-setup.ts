@@ -1,6 +1,12 @@
 import type { SetupStageState } from '../components/setup-checklist';
 import type { BrowserSignInState } from '../contracts/machine-logins';
-import type { LoginKindOption, MachineProviderOption, ProviderSupport } from './provider-catalogue';
+import type { ModelKeySupport } from './model-key-login';
+import {
+  type LoginKindOption,
+  type MachineProviderOption,
+  modelKeyOn,
+  type ProviderSupport,
+} from './provider-catalogue';
 
 /**
  * Setting switch-buddy up on a machine the person does not sit at (their
@@ -50,6 +56,8 @@ export type ProviderChoice = {
   browserNote: string | null;
   /** Whose account its browser sign-in is with (`browserSignInAccount`). */
   account: string;
+  /** How it takes a model provider key on the machine (`modelKeyOn`), where `logins` offers one; else null. */
+  modelKey: ModelKeySupport | null;
 };
 
 /**
@@ -73,7 +81,14 @@ export function providerChoices(input: {
   return input.options.map(({ id, name, ready, problem }) => {
     const { kinds: logins, browserNote } = input.logins(id);
     const support = input.support(id);
-    const card = { id, name, logins, browserNote, account: browserSignInAccount(support, name) };
+    const card = {
+      id,
+      name,
+      logins,
+      browserNote,
+      account: browserSignInAccount(support, name),
+      modelKey: modelKeyOn(support, cloud),
+    };
     if (ready)
       return {
         ...card,

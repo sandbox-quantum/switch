@@ -17,8 +17,9 @@ ARG AGY_SHA512_AMD64=bc704c0539f15dcf6f9b0661a68a2a5c18d63ef5e87061b677200e0c2f4
 ARG AGY_SHA512_ARM64=1a8bba2c2a1397b614be1df2101c5dad3f238a56332831ff464079ddafa1e893f6b5a68fb05a0f316e50ae4b5297acba93c1ddef230bcfe1192d23c14c49623d
 # The flagged providers Switch Cloud runs, each at the version Switch Console's Install puts on a device (the plugin's
 # pin, which a test holds these to): Copilot, Droid, Cline, Qwen Code and Pi from npm, Goose and Junie as release
-# archives pinned by version and checksum. Kiro and Mistral Vibe stay off Switch Cloud until their terms allow it, and
-# DeepSeek Harness while it is a 0.x preview.
+# archives pinned by version and checksum. Pi is here ahead of its Switch Cloud login (it reads no endpoint from its
+# environment, so the gateway can't front its key yet). Kiro and Mistral Vibe stay off Switch Cloud until their terms
+# allow it, and DeepSeek Harness while it is a 0.x preview.
 ARG COPILOT_VERSION=1.0.124
 ARG DROID_VERSION=1.30.0
 ARG CLINE_VERSION=3.0.76

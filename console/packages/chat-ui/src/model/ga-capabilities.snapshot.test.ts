@@ -94,7 +94,8 @@ describe('the GA five, as before provider capabilities became data', () => {
 
   it('the same providers can be picked on a cloud box before it has reported', () => {
     const onEveryCloudBox = REGISTERED_SUPPORT.filter((each) => each.cloud !== null);
-    // Cline, Copilot, Droid and Junie were put on Switch Cloud since, with their own API key.
+    // Cline, Copilot, Droid and Junie were put on Switch Cloud since, with their own API key,
+    // and Goose and Qwen Code with an Anthropic or OpenAI key.
     expect(onEveryCloudBox.map((each) => each.id).sort()).toEqual([
       'antigravity',
       'claude',
@@ -103,8 +104,10 @@ describe('the GA five, as before provider capabilities became data', () => {
       'copilot',
       'cursor',
       'droid',
+      'goose',
       'junie',
       'opencode',
+      'qwen',
     ]);
     const choices = providerChoices({
       options: machineProviderOptions(

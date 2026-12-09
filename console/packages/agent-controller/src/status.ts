@@ -315,6 +315,8 @@ export function unusableLoginMessage(login: Pick<GivenLogin, 'provider' | 'kind'
     return 'Switch Cloud uses an OpenCode sign-in file only when it holds a ChatGPT sign-in. Give OpenCode an OpenCode Go API key instead.';
   if (login.provider === 'claude' && login.kind === 'vertex')
     return "Switch Cloud can't use Vertex AI in this login's region. Give it a Claude setup token or API key, or a Vertex AI login in a region with its own endpoint.";
+  if (login.kind === 'model-key')
+    return `Switch Cloud runs ${login.provider} only on an Anthropic or OpenAI API key, with no endpoint of its own. Give it one of those instead.`;
   return `Switch Cloud can't use this ${login.provider} login. Give it an API key instead.`;
 }
 

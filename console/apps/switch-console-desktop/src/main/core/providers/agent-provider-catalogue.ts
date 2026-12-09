@@ -92,6 +92,7 @@ function providerSupportOf(
       login: box.login,
       browserSignIn: box.browserSignIn,
       loginKinds: [...box.loginKinds],
+      modelProviders: [...box.modelProviders],
     },
   };
 }

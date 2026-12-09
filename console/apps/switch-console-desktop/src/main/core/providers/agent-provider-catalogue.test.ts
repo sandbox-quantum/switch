@@ -142,6 +142,7 @@ describe('buildAgentProviderCatalogue', () => {
             browserSignIn: true,
             loginKinds: [],
             signInProxyHost: 'auth.acme.example',
+            modelProviders: [],
           },
         },
       ]
@@ -153,7 +154,7 @@ describe('buildAgentProviderCatalogue', () => {
       localSignIn: true,
       modelKey: null,
       browserSignIn: { account: 'Acme' },
-      cloud: { login: 'kept', browserSignIn: true, loginKinds: [] },
+      cloud: { login: 'kept', browserSignIn: true, loginKinds: [], modelProviders: [] },
     });
   });
 

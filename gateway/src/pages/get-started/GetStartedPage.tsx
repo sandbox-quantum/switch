@@ -23,6 +23,14 @@ import {
   RemoveOpenAiKeyDialog,
 } from "@switch-console/chat-ui/components/openai-key-panel";
 import { GiveMachineLogin } from "@switch-console/chat-ui/components/give-machine-login";
+import {
+  ModelKeyDetails,
+  type ModelKeyDraft,
+  modelKeyDraft,
+  modelKeyDraftReady,
+  ModelKeyProvider,
+} from "@switch-console/chat-ui/components/model-key-fields";
+import { type ModelKeySupport, modelKeyLoginCredential } from "@switch-console/chat-ui/model/model-key-login";
 import { isOpenCodeKey, OpenCodeKeySteps } from "@switch-console/chat-ui/components/opencode-key-steps";
 import {
   type LoginKind,
@@ -30,6 +38,7 @@ import {
   browserSignInOffer,
   loginHint,
   machineProviderOptions,
+  modelKeyOn,
   providerLoginKinds,
   providerReportSettled,
 } from "@switch-console/chat-ui/model/provider-catalogue";
@@ -829,6 +838,8 @@ type ProviderCard = {
   apiKeyOnly: boolean;
   /** Whose account its browser sign-in is with (`browserSignInAccount`). */
   account: string;
+  /** How it takes a model provider key on this device (`modelKeyOn`), or null. */
+  modelKey: ModelKeySupport | null;
 };
 
 /**
@@ -887,7 +898,15 @@ function providerCards(
     const pasted = providerLoginKinds(support, false, cloud);
     const logins = browser ? [browser, ...pasted] : pasted;
     const apiKeyOnly = codexOnCloud(id, cloud);
-    const card = { id, name, logins, browserNote, apiKeyOnly, account: browserSignInAccount(support, name) };
+    const card = {
+      id,
+      name,
+      logins,
+      browserNote,
+      apiKeyOnly,
+      account: browserSignInAccount(support, name),
+      modelKey: modelKeyOn(support, cloud),
+    };
     if (ready && apiKeyOnly && givenThroughSwitch(controller, id))
       return { ...card, tag: "Connected", tone: "ready", disabled: false };
     if (ready) return { ...card, tag: `Signed in on ${deviceName}`, tone: "ready", disabled: false };
@@ -1242,6 +1261,7 @@ function ProviderPage({
                   provider={selected.id}
                   name={selected.name}
                   kinds={selected.logins}
+                  modelKey={selected.modelKey}
                   onStart={(login) => onStart(selected.id, login)}
                   onUnusable={(kind) =>
                     reportBuddyStep("login_failed", {
@@ -1324,6 +1344,7 @@ function LoginForm({
   provider,
   name,
   kinds,
+  modelKey = null,
   onStart,
   onUnusable,
 }: {
@@ -1331,6 +1352,8 @@ function LoginForm({
   name: string;
   /** The logins it can be given here, the first picked at first. */
   kinds: LoginKindOption[];
+  /** How it takes a model provider key here, where `kinds` offers one. */
+  modelKey?: ModelKeySupport | null;
   onStart: (login: ProviderLogin | "browser") => void;
   /** What was given cannot be used, which is checked here before anything is sent. */
   onUnusable: (kind: LoginKindOption["value"]) => void;
@@ -1348,8 +1371,12 @@ function LoginForm({
   const vertex = shown.value === "vertex";
   const signInFile = shown.value === "auth-json";
   const typed = shown.value === "setup-token" || shown.value === "api-key" ? shown.value : null;
+  const modelKeyed = shown.value === "model-key" && modelKey !== null;
+  const [draft, setDraft] = useState<ModelKeyDraft | null>(() => (modelKey ? modelKeyDraft(modelKey) : null));
   const ready = browser
     ? true
+    : modelKeyed
+    ? credential.trim() !== "" && draft !== null && modelKeyDraftReady(modelKey, draft)
     : vertex
     ? file !== null && project.trim() !== "" && region.trim() !== ""
     : signInFile
@@ -1375,7 +1402,9 @@ function LoginForm({
             }
           : signInFile
             ? { kind: "auth-json", credential: signInFileCredential(file?.text ?? "") }
-            : typedLogin(typed, credential),
+            : modelKeyed && draft
+              ? { kind: "model-key", credential: modelKeyLoginCredential({ ...draft, key: credential }) }
+              : typedLogin(typed, credential),
       );
     } catch (caught) {
       onUnusable(shown.value);
@@ -1466,9 +1495,13 @@ function LoginForm({
       ) : signInFile ? (
         filePicker
       ) : (
+        <>
+          {modelKeyed && draft && (
+            <ModelKeyProvider support={modelKey} draft={draft} disabled={false} onChange={setDraft} />
+          )}
         <input
           type="password"
-          aria-label={shown.label}
+          aria-label={modelKeyed ? "API key" : shown.label}
           autoFocus
           placeholder={isOpenCodeKey(provider, shown.value) ? "oc_sk_…" : shown.label}
           autoComplete="off"
@@ -1476,6 +1509,10 @@ function LoginForm({
           value={credential}
           onChange={(event) => setCredential(event.target.value)}
         />
+          {modelKeyed && draft && (
+            <ModelKeyDetails support={modelKey} draft={draft} disabled={false} onChange={setDraft} />
+          )}
+        </>
       )}
       {!browser && (
         <p className="text-xs text-foreground-muted">

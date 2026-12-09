@@ -49,10 +49,11 @@ const IMAGE: Record<string, { binary: string; arg?: string; pin?: [string, strin
   droid: { binary: 'droid', arg: 'DROID_VERSION', pin: ['droid', 'DROID_VERSION'] },
   cline: { binary: 'cline', arg: 'CLINE_VERSION', pin: ['cline', 'CLINE_VERSION'] },
   junie: { binary: 'junie', arg: 'JUNIE_BUILD', pin: ['junie', 'JUNIE_BUILD'] },
-  // In the image ahead of their Switch Cloud logins (a model provider's key).
   qwen: { binary: 'qwen', arg: 'QWEN_VERSION', pin: ['qwen', 'QWEN_VERSION'] },
-  pi: { binary: 'pi', arg: 'PI_VERSION', pin: ['pi', 'PI_VERSION'] },
   goose: { binary: 'goose', arg: 'GOOSE_VERSION', pin: ['goose', 'GOOSE_VERSION'] },
+  // In the image ahead of its Switch Cloud login: Pi reads no endpoint from
+  // its environment, so the gateway can't front its key yet.
+  pi: { binary: 'pi', arg: 'PI_VERSION', pin: ['pi', 'PI_VERSION'] },
 };
 
 describe('the box image', () => {

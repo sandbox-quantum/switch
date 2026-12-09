@@ -8,6 +8,7 @@
       "login": "gateway",
       "browser_sign_in": true,
       "login_kinds": ["setup-token", "api-key", "vertex"],
+      "model_providers": [],
       "sign_in_proxy_host": "platform.claude.com"
     },
     "local_sign_in": false,
@@ -25,6 +26,7 @@
       "login": "gateway",
       "browser_sign_in": true,
       "login_kinds": ["api-key"],
+      "model_providers": [],
       "sign_in_proxy_host": "auth.openai.com"
     },
     "local_sign_in": true,
@@ -42,6 +44,7 @@
       "login": "gateway",
       "browser_sign_in": false,
       "login_kinds": ["api-key"],
+      "model_providers": [],
       "sign_in_proxy_host": "auth.openai.com"
     },
     "local_sign_in": true,
@@ -59,6 +62,7 @@
       "login": "kept",
       "browser_sign_in": true,
       "login_kinds": [],
+      "model_providers": [],
       "sign_in_proxy_host": "oauth2.googleapis.com"
     },
     "local_sign_in": true,
@@ -76,6 +80,7 @@
       "login": "kept",
       "browser_sign_in": true,
       "login_kinds": [],
+      "model_providers": [],
       "sign_in_proxy_host": "api2.cursor.sh"
     },
     "local_sign_in": false,
@@ -115,6 +120,7 @@
       "login": "kept",
       "browser_sign_in": false,
       "login_kinds": ["api-key"],
+      "model_providers": [],
       "sign_in_proxy_host": null
     },
     "local_sign_in": false,
@@ -146,7 +152,13 @@
   "goose": {
     "login_kinds": ["model-key"],
     "browser_sign_in": null,
-    "cloud": null,
+    "cloud": {
+      "login": "gateway",
+      "browser_sign_in": false,
+      "login_kinds": ["model-key"],
+      "model_providers": ["anthropic", "openai"],
+      "sign_in_proxy_host": null
+    },
     "local_sign_in": false,
     "supports_auto_mode": true,
     "new_agent_auto_mode": true,
@@ -160,7 +172,13 @@
   "qwen": {
     "login_kinds": ["model-key"],
     "browser_sign_in": null,
-    "cloud": null,
+    "cloud": {
+      "login": "gateway",
+      "browser_sign_in": false,
+      "login_kinds": ["model-key"],
+      "model_providers": ["anthropic", "openai"],
+      "sign_in_proxy_host": null
+    },
     "local_sign_in": false,
     "supports_auto_mode": true,
     "new_agent_auto_mode": true,
@@ -178,6 +196,7 @@
       "login": "kept",
       "browser_sign_in": false,
       "login_kinds": ["api-key"],
+      "model_providers": [],
       "sign_in_proxy_host": null
     },
     "local_sign_in": false,
@@ -193,6 +212,7 @@
       "login": "kept",
       "browser_sign_in": false,
       "login_kinds": ["api-key"],
+      "model_providers": [],
       "sign_in_proxy_host": null
     },
     "local_sign_in": false,
@@ -208,6 +228,7 @@
       "login": "kept",
       "browser_sign_in": false,
       "login_kinds": ["api-key"],
+      "model_providers": [],
       "sign_in_proxy_host": null
     },
     "local_sign_in": false,
