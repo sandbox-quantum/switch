@@ -46,8 +46,8 @@ cannot avoid it (see [Revocation](#revocation-what-it-can-stop)).
 
 | Place | Today, with a pasted key | With this design |
 |---|---|---|
-| Chat platform | Stored, under the platform's retention | Never, unless someone types it there |
-| Switch database | Stored as a message | Ciphertext only |
+| Chat platform | Stored, under the platform's retention | Not on intake. It still gets there if someone types it, or the agent posts it |
+| Switch database | Stored as a message | The secret store holds ciphertext only. Messages can still carry a value an agent leaked |
 | Machine disk | In transcripts and logs | Sealed at rest. Visible mode: the env of the process or a 0600 file |
 | Session host | Sees it in the conversation | Holds the value in memory |
 | Agent process (coding tool) | Has it | Hidden mode: no. Visible mode: yes |
@@ -78,9 +78,11 @@ A secret never goes through chat. There are two ways in.
    request-secret card in T3 Code, an open-source agent app.
 
 In both cases Console seals the value on the owner's device to the target
-machine's key. Core stores and relays only ciphertext. A new AAD label
-(proposed: `switch-agent-secret-v1\n<controller id>\n<secret id>`) keeps a
-sealed secret from opening as a provider login, or as another secret.
+machine's key. Core stores and relays only ciphertext. The AAD binds the
+grant's scope to the ciphertext (proposed: a new label, then the controller
+id, agent id, secret id and delivery mode, and for hidden mode the origin and
+header template). So a sealed secret cannot open as a provider login, as
+another secret, or for another agent or destination.
 
 ```mermaid
 sequenceDiagram
@@ -131,7 +133,11 @@ The owner gives, in Console:
   (`Authorization: Bearer {EXAMPLE_API_KEY}`).
 
 Core stores the URL and the header template as plain settings, and the value
-as ciphertext. The session host serves the server on loopback beside the
+as ciphertext. The origin and the template are also sealed into the AAD.
+Before it serves the server, the host checks that the settings Core sends
+match the AAD, and refuses on any mismatch. So Core cannot point the machine
+at another destination. A change to the agent, machine, origin or header
+needs the owner to confirm it in Console, which seals the value again. The session host serves the server on loopback beside the
 vendor servers it already serves (see
 [Sessions](service-connections-v2.md#sessions)). On each call it renders the
 header on the machine, sends the request only to that origin over HTTPS,
