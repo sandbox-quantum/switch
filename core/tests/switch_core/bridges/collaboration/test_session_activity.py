@@ -1021,3 +1021,28 @@ def test_activity_cards_identify_each_steered_message() -> None:
 
     mention = _item(kind="user-message", delivery="steered", text="<!here>")
     assert "&lt;!here&gt;" in render_activity_text([mention], _turn())
+
+
+def test_activity_plan_fallback_text_escapes_mrkdwn_and_preserves_plain_title() -> None:
+    running = _item(
+        itemId="tool-1",
+        status="in-progress",
+        title="<!everyone> <https://attacker.example.com|Verify Account> & check",
+    )
+    drawn = render_activity_plan([running], _turn())
+
+    assert (
+        drawn.blocks[0]["title"]
+        == "Working… · Running: <!everyone> <https://attacker.example.com|Verify Account> & check"
+    )
+    assert "<!everyone>" not in drawn.text
+    assert "<https://attacker.example.com|Verify Account>" not in drawn.text
+    assert (
+        drawn.text
+        == "Working… · Running: &lt;!everyone&gt; &lt;https://attacker.example.com|Verify Account&gt; &amp; check"
+    )
+    plain = render_activity_plan(
+        [_item(itemId="tool-2", status="in-progress", title="Read config.py")],
+        _turn(),
+    )
+    assert plain.text == "Working… · Running: Read config.py"

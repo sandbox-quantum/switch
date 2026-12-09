@@ -157,7 +157,7 @@ describe("OrganizationWorkspacesSettings", () => {
     // Stats: icon + number pairs, with a singular/plural aria label.
     expect(screen.getByRole("img", { name: "3 users" })).toBeTruthy();
     expect(screen.getByRole("img", { name: "1 agent" })).toBeTruthy();
-    expect(screen.getByRole("img", { name: "2 rooms" })).toBeTruthy();
+    expect(screen.getByRole("img", { name: "2 rooms in this workspace" })).toBeTruthy();
     expect(screen.getByRole("img", { name: "0 agents" })).toBeTruthy();
 
     // Admins: two names, then a muted "+N" listing the rest.

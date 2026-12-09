@@ -60,13 +60,13 @@
 artifacts:
   switch-core:
     description: The backend service, and the gateway API it serves.
-    version: 0.32.2
+    version: 0.33.2
     declared_in: core/pyproject.toml
     published_as: switch-core
 
   switch-console:
     description: The desktop app.
-    version: 0.41.1
+    version: 0.42.0
     declared_in: console/apps/switch-console-desktop/package.json
     # Which switch-core release this app build bundles and pulls for
     # local-server mode. DELIBERATELY NOT switch-core's version above.
@@ -78,14 +78,14 @@ artifacts:
     # main. This moves only when Switch Console is ready to bundle that release —
     # in lockstep with the bundled compose.
     pins:
-      switch-core: 0.32.1
+      switch-core: 0.33.0
     # What the canary build bundles instead, so a switch-core pre-release can be
     # tried on canary without moving stable. Never older than the stable pin
     # (`just artifacts` refuses it). When a stable switch-core release ships,
     # move `pins` to it; drop the canary pin back to it too unless a newer
     # pre-release is being tried.
     canary_pins:
-      switch-core: 0.33.0-rc.3
+      switch-core: 0.33.0
 
   agent-runtime:
     description: >-
@@ -284,12 +284,22 @@ contracts:
     # (`StartManifest`, with `only_owner`, and `ConvertManifest`), on the
     # server's connector apps and an organization's.
     #
+    # Revision 11 adds finishing a web dashboard sign-in by hand, from the
+    # address the browser landed on (`PastedAddress`).
+    #
+    # Revision 12 adds the `name_tag` a GitHub App made from the manifest is
+    # named with (`StartManifest`), and dropping repositories a grant no
+    # longer reaches (`DropBody`).
+    #
+    # Revision 13 adds the `choices` a connector app pins (an account) to
+    # saving it (`SaveApp`).
+    #
     # A strict request body changing is the change most easily missed, so
     # core/tests/switch_core/gateway/test_gateway_api_revision.py fails until
     # it is recorded against a raised `speaks`.
     artifacts:
-      switch-core: { speaks: 10, accepts: 2 }
-      switch-console: { speaks: 10, accepts: 1 }
+      switch-core: { speaks: 13, accepts: 2 }
+      switch-console: { speaks: 13, accepts: 1 }
 
   stack-compose:
     description: >-

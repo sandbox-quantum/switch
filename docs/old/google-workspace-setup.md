@@ -116,6 +116,22 @@ switchCore:
     google-workspace: drive-file
 ```
 
+### While Google reviews an External app
+
+Until Google verifies an External app, its consent page warns people that
+Google hasn't verified it. To tell them before they reach that page, and how
+to go on (Advanced, then the "Go to …" link), name the service in
+`SERVICE_APPS_IN_REVIEW`:
+
+```bash
+SERVICE_APPS_IN_REVIEW='["google-workspace", "bigquery"]'
+```
+
+With the Helm chart, set `switchCore.serviceAppsInReview`. The note is shown
+on the web dashboard and in Switch Console only to people signing in through
+the server's own app, never through an organization's. Take the service out
+once Google passes the app.
+
 ## Give Switch the client
 
 In Switch Console, open **Admin** in the sidebar and **Connector apps** under

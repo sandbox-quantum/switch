@@ -376,6 +376,7 @@ export const MeetBuddyPage = observer(function MeetBuddyPage({
           onCreated={onCreated}
           handOff={(provider) => settingUpHere(provider as AgentProviderId)}
           thisComputer={thisComputer}
+          startWith={null}
         />
       </ProviderScreen>
     );

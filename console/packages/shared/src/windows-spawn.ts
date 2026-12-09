@@ -68,14 +68,14 @@ const CMD_EXE_META = /([()\][%!^"`<>&|;, *?\t=])/g;
 const LINE_BREAK = /[\r\n]/;
 
 /**
- * cmd.exe expands `%VAR%` (including `%VAR:~start,length%` and `%VAR:old=new%`)
- * before it processes carets or quotes. Batch parameters (`%0`–`%9`, `%*`,
- * `%~…`) aren't expanded on a `cmd /c` command line, and the text a batch
- * file's `%*` substitutes isn't expanded again, so only a variable reference
- * within one value is refused: a lone `%` (`50%`, `%20`, `--format=%s`) is
- * fine.
+ * cmd.exe expands `%VAR%` (including `%VAR:~start,length%`, `%VAR:old=new%`
+ * and hidden dynamic variables such as `%=C:%` and `%=ExitCode%`) before it
+ * processes carets or quotes. Batch parameters (`%0`–`%9`, `%*`, `%~…`) aren't
+ * expanded on a `cmd /c` command line, and the text a batch file's `%*`
+ * substitutes isn't expanded again, so a lone `%` (`50%`, `%20`,
+ * `--format=%s`, `%1`) is fine.
  */
-const PERCENT_EXPANSION = /%[A-Za-z_][^%]*%/;
+const PERCENT_EXPANSION = /%[A-Za-z_=][^%]*%/;
 
 /** Thrown for a value that cannot be put on a cmd.exe command line safely. */
 export class CmdExeLineBreakError extends Error {
@@ -123,13 +123,14 @@ function hasWindowsPathSeparator(command: string): boolean {
 }
 
 /**
- * Resolves a bare command name to a concrete file by walking PATHEXT, the way
- * cmd.exe would. Returns null when the command already carries an extension or
- * no candidate exists.
+ * Resolves a command to a concrete file, walking PATHEXT when the command
+ * has no extension. Returns null when no
+ * candidate exists.
  *
- * `cwd` is only searched when supplied — cmd.exe searches the current directory
- * first, but an exec call resolving a bare name must not pick up a binary
- * sitting in the user's repository.
+ * Bare command names are only searched on `PATH` — `cmd.exe` searches the
+ * current directory first, but an exec call resolving a bare name must not pick
+ * up a binary sitting in the user's repository. `cwd` is only used to resolve
+ * relative command paths that contain a path separator.
  */
 export function resolveWindowsCommandPath({
   command,
@@ -144,24 +145,19 @@ export function resolveWindowsCommandPath({
   fileExists: FileExists;
   powershell?: boolean;
 }): string | null {
-  if (path.win32.extname(command)) {
-    return null;
-  }
-
   let baseCandidates: string[];
   if (path.win32.isAbsolute(command)) {
     baseCandidates = [command];
   } else if (hasWindowsPathSeparator(command)) {
     baseCandidates = cwd === undefined ? [] : [path.win32.join(cwd, command)];
   } else {
-    baseCandidates = [
-      ...(cwd === undefined ? [] : [path.win32.join(cwd, command)]),
-      ...getWindowsPathDirs(env).map((dir) => path.win32.join(dir, command)),
-    ];
+    baseCandidates = getWindowsPathDirs(env).map((dir) => path.win32.join(dir, command));
   }
 
+  const exts = path.win32.extname(command) ? [''] : getWindowsPathExts(env, { powershell });
+
   for (const base of baseCandidates) {
-    for (const ext of getWindowsPathExts(env, { powershell })) {
+    for (const ext of exts) {
       const candidate = `${base}${ext}`;
       if (fileExists(candidate)) return candidate;
     }
@@ -213,7 +209,15 @@ export function resolveExecFileSpawn({
     return { command, args, windowsVerbatimArguments: false };
   }
 
-  const resolved = resolveWindowsCommandPath({ command, cwd, env, fileExists }) ?? command;
+  // A bare name that isn't on PATH is left to fail in child_process rather
+  // than handed to cmd.exe, which would search the current directory first. A
+  // path the caller spelled out is theirs to run.
+  const resolved =
+    resolveWindowsCommandPath({ command, cwd, env, fileExists }) ??
+    (hasWindowsPathSeparator(command) ? command : null);
+  if (!resolved) {
+    return { command, args, windowsVerbatimArguments: false };
+  }
   const ext = path.win32.extname(resolved).toLowerCase();
 
   if (ext !== '.cmd' && ext !== '.bat') {
@@ -221,6 +225,11 @@ export function resolveExecFileSpawn({
   }
 
   const commandLine = [escapeCmdExeCommand(resolved), ...args.map(escapeCmdExeArgument)].join(' ');
+  // cmd.exe reads one line, so a `%` in one argument and a `%` in a later one
+  // still delimit a variable reference.
+  if (PERCENT_EXPANSION.test(args.join(' '))) {
+    throw new CmdExePercentExpansionError('arguments');
+  }
   return {
     command: getWindowsShellExecutable(env),
     args: ['/d', '/s', '/c', `"${commandLine}"`],

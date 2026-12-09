@@ -439,6 +439,6 @@ export function buddyChannelOpener(firstName: string | null, platform: string): 
   return [
     `Hi${firstName ? ` ${firstName}` : ''}, setup is done: ${platform} is connected and this is our private channel. 🎉`,
     'From here I can help you create agents and bring them into your team’s channels.',
-    'What do you mostly work on?',
+    'Let’s create a useful agent for you! What do you mostly work on?',
   ].join('\n\n');
 }

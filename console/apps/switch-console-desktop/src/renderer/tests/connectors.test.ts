@@ -50,6 +50,7 @@ import {
 } from '@renderer/features/connectors/github-grant';
 import {
   OPEN_AGENT_NOTE,
+  addAgentIntro,
   addableAgents,
   agentsSummary,
   agentsUnlistedText,
@@ -90,6 +91,8 @@ function entry(overrides: Partial<ConnectionCatalogEntry> = {}): ConnectionCatal
     server_setup_needed: false,
     read_only_reason: null,
     pass_through: true,
+    grant_levels: false,
+    levels_from_vendor: false,
     token_lifetime: 3600,
     agent_access_note: null,
     loopback_ports: null,
@@ -247,6 +250,27 @@ describe('what each person is told about a connector that cannot be used', () =>
     connectable: false,
     unavailable_reason: "GitHub can't be used on this server.",
     unavailable_code: 'needs_https',
+  });
+
+  it("says a key that never expires is disabled by policy, in the server's words", () => {
+    const marketo = entry({
+      slug: 'marketo',
+      name: 'Marketo',
+      auth_type: 'api_key',
+      connectable: false,
+      unavailable_reason:
+        "Marketo only issues keys that never expire, and this Switch server doesn't allow those.",
+      unavailable_code: 'key_never_expires',
+    });
+    for (const viewer of [OPERATOR, ADMIN, MEMBER])
+      expect(connectorCardState(marketo, viewer)).toEqual({
+        kind: 'unavailable',
+        label: 'Disabled by policy',
+        detail:
+          "Marketo only issues keys that never expire, and this Switch server doesn't allow those.",
+        tone: 'muted',
+        fix: null,
+      });
   });
 
   it('tells the operator to set the public address, and everyone else whom to ask', () => {
@@ -673,7 +697,13 @@ describe('the profile', () => {
       'Sign in at Atlassian'
     );
     expect(signInLabel(entry({ auth_type: 'api_key' }))).toBe('Key');
-    expect(signInLabel(entry({ slug: 'github', pass_through: false }))).toBe('GitHub App');
+    expect(signInLabel(entry({ publisher: 'Google', sign_in_app: 'server' }))).toBe(
+      "Sign in at Google, through Switch's app"
+    );
+    expect(signInLabel(entry({ publisher: 'Google', sign_in_app: 'organization' }))).toBe(
+      "Sign in at Google, through your organization's app"
+    );
+    expect(signInLabel(entry({ slug: 'github', pass_through: false }))).toBe('Sign in with GitHub');
     expect(
       signInLabel(
         entry({
@@ -683,9 +713,9 @@ describe('the profile', () => {
           github_app_slug: 'acme-switch',
         })
       )
-    ).toBe('Your organization’s GitHub App (acme-switch)');
+    ).toBe("Sign in with GitHub, through your organization's app (acme-switch)");
     expect(signInLabel(entry({ slug: 'github', pass_through: false, app_source: 'server' }))).toBe(
-      'Switch’s GitHub App'
+      "Sign in with GitHub, through Switch's app"
     );
     const pat: ServicePasteMethod = {
       method: 'token',
@@ -699,7 +729,7 @@ describe('the profile', () => {
     };
     const github = entry({ slug: 'github', name: 'GitHub', pass_through: false, paste: [pat] });
     expect(signInLabel(github)).toBe('Switch GitHub App, or a personal access token');
-    expect(signInLabel({ ...github, status: 'connected' })).toBe('GitHub App');
+    expect(signInLabel({ ...github, status: 'connected' })).toBe('Sign in with GitHub');
     expect(signInLabel({ ...github, sign_in_unavailable_reason: 'Not set up.' })).toBe(
       'A personal access token (the Switch GitHub App isn’t set up here)'
     );
@@ -718,6 +748,17 @@ describe('the profile', () => {
     expect(tokenLifetimeLabel(entry({ token_lifetime: null }))).toBe('Not stated');
     expect(tokenLifetimeLabel(entry({ auth_type: 'api_key' }))).toBe(
       "The key itself, which doesn't expire"
+    );
+  });
+
+  it('says agents added to keys handed to their machines share an integration identity', () => {
+    expect(addAgentIntro(entry({ name: 'Linear' }))).toBe(
+      'An agent you add acts as you at Linear, with what your connection allows.'
+    );
+    expect(
+      addAgentIntro(entry({ name: 'Marketo', auth_type: 'api_key', token_lifetime: 3600 }))
+    ).toBe(
+      'Agents share an integration identity in Marketo. Individual requests are not attributed to your personal account.'
     );
   });
 
@@ -889,6 +930,20 @@ describe('the agents on a connector page', () => {
     expect(offersAddAgent(entry({ pass_through: true }))).toBe(true);
     expect(offersAddAgent(entry({ pass_through: false }))).toBe(false);
     expect(offersAddAgent(entry({ slug: 'github', pass_through: false }))).toBe(true);
+  });
+
+  it('says an agent added to a service with levels starts at Read', () => {
+    expect(addAgentIntro(entry({ pass_through: true }))).toContain(
+      'with what your connection allows'
+    );
+    expect(addAgentIntro(entry({ pass_through: true, grant_levels: true }))).toContain(
+      'with Read: only the tools that look things up'
+    );
+    const labelled = addAgentIntro(
+      entry({ pass_through: true, grant_levels: true, levels_from_vendor: true })
+    );
+    expect(labelled).toContain('with Read: only the tools Example marks as read-only');
+    expect(labelled).toContain('based on Example-provided tool classifications');
   });
 
   it('starts a GitHub choice at the first account with nothing chosen, read only', () => {
@@ -1319,6 +1374,21 @@ describe('what a sign-in asks the person to pick first', () => {
     const picked = initialSignInChoices(datadog);
     expect(picked).toEqual({ site: 'datadoghq.eu' });
     expect(signInChoicesReady(datadog.sign_in_choices, picked)).toEqual({ site: 'datadoghq.eu' });
+  });
+
+  it('takes the one account an app pins without asking', () => {
+    const account = {
+      name: 'account',
+      label: 'Account',
+      secret: false,
+      help: null,
+      choices: ['acme-xy123'],
+      pinned: true,
+    };
+    expect(signInChoicesReady([account], {})).toEqual({ account: 'acme-xy123' });
+    expect(signInChoicesReady([account, site], {})).toBeNull();
+    // A list that happens to hold one value is still the person's to pick.
+    expect(signInChoicesReady([{ ...account, pinned: false }], {})).toBeNull();
   });
 
   it('forgets a site the service no longer offers', () => {

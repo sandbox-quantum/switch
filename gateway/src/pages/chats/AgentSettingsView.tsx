@@ -196,8 +196,9 @@ function PageMessage({ children }: { children: React.ReactNode }) {
  * instructions, permissions, where it runs and its advanced configuration,
  * all saved together from the bar that appears with the first change. The
  * rows Switch holds (who can talk to it, steering, managing agents) save as
- * they change. Someone who may not change the agent sees it read-only, and a
- * workspace admin is told that how someone else's agent runs is its owner's.
+ * they change. Someone who may not change the agent sees it read-only, and
+ * the platform operator is told that how someone else's agent runs is its
+ * owner's.
  */
 export function AgentSettingsView({
   agentId,
@@ -209,7 +210,8 @@ export function AgentSettingsView({
   agentId: string;
   /** The definition Switch runs it with, when the person owns it and Switch runs it; null otherwise. */
   managedAgent: ManagedAgentView | null;
-  /** Someone else's agent Switch runs, as a workspace admin sees it; null otherwise. */
+  /** Someone else's agent Switch runs, as the platform operator or a workspace
+   * admin sees it among the workspace's managed agents; null otherwise. */
   runForOwner: WorkspaceManagedAgent | null;
   onManagedChanged: () => Promise<unknown>;
   /** Opens the move dialog; null where the agent cannot be moved from here. */
@@ -261,7 +263,7 @@ function AgentSettings({
   onMove: (() => void) | null;
 }) {
   const navigate = useNavigate();
-  const { capabilities } = useAuth();
+  const { capabilities, user } = useAuth();
   const canEdit = agent.can_manage;
   const providerId = managed?.definition.provider ?? runForOwner?.provider ?? null;
   const providers = useQuery({ queryKey: ["ai-providers", "list"], queryFn: fetchProviders, enabled: providerId !== null });
@@ -422,7 +424,7 @@ function AgentSettings({
           titleActions: null,
           actions: !canEdit ? (
             <p className="text-sm text-foreground-muted">
-              You can see this agent, but only its owner and this workspace's admins can change it.
+              You can see this agent, but only its owner can change it.
             </p>
           ) : (
             runForOwner && (
@@ -452,6 +454,7 @@ function AgentSettings({
               <CanManageAgentsSetting
                 agentName={null}
                 machineWord="device"
+                ownedByViewer={agent.owner_id !== null && agent.owner_id === user?.id}
                 checked={agent.can_manage_agents}
                 disabled={!agent.can_change_manage_agents || canManageAgents.pending}
                 onChange={(checked) =>

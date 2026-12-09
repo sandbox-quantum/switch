@@ -171,6 +171,9 @@ async def test_whoever_edits_a_schedule_becomes_who_it_speaks_for(
     async with session_factory() as session:
         owner = await _user(session, "owner")
         admin = await _user(session, "admin")
+        # The operator: a workspace admin changes no schedule in a room they
+        # neither own nor administer.
+        admin.role = "admin"
         room = await _room(session, owner, write="private")
         agent = await _agent_in(session, room, owner)
         created = await create_room_schedule(

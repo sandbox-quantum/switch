@@ -111,6 +111,7 @@ async function render(machine: OwnedMachine, provider: AgentProviderId): Promise
           machine={machine}
           provider={provider}
           onClose={() => {}}
+          ready={async () => {}}
         />
       </QueryClientProvider>
     )
@@ -210,7 +211,7 @@ describe('signing a machine in through a browser', () => {
     });
     // Opened by itself, once, as soon as the machine names the page.
     expect(openExternal).toHaveBeenCalledExactlyOnceWith(PAGE);
-    expect(el.textContent).toContain('The sign-in page opened in your browser.');
+    expect(el.textContent).toContain('Sign in with your Claude account on the page that opened');
     const page = el.querySelector('a')!;
     expect(page.textContent).toContain('Open the page again');
     expect(page.getAttribute('href')).toBe(PAGE);

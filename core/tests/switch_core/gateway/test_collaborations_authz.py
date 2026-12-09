@@ -730,5 +730,11 @@ class TestWhoMayUnlinkAClaim:
                 for c in _claimants(claims, names, viewer)  # type: ignore[arg-type]
             }
 
-        assert unlinkable(Principal("me", False)) == {"me": True, "them": False}
-        assert unlinkable(Principal("me", True)) == {"me": True, "them": True}
+        assert unlinkable(Principal("me", is_admin=False, is_operator=False)) == {
+            "me": True,
+            "them": False,
+        }
+        assert unlinkable(Principal("me", is_admin=True, is_operator=False)) == {
+            "me": True,
+            "them": True,
+        }

@@ -2,7 +2,8 @@ import "@switch-console/chat-ui/theme.css";
 import { ConnectorsCatalog } from "@switch-console/chat-ui/components/connectors-catalog";
 import { LIST_PAGE_WIDTH } from "@switch-console/chat-ui/components/list-toolbar";
 import { ServerPage } from "@switch-console/chat-ui/components/server-page";
-import type { ConnectorsHost, ConnectorsTab } from "@switch-console/chat-ui/contracts/connectors";
+import { AppInReviewNotice } from "@switch-console/chat-ui/components/connector-profile";
+import { type ConnectorsHost, type ConnectorsTab } from "@switch-console/chat-ui/contracts/connectors";
 import { failureText } from "@switch-console/chat-ui/model/failures";
 import { SHARED_UI_CLASS } from "@switch-console/chat-ui/model/scope";
 import { Alert, AlertAction, AlertDescription } from "@switch-console/chat-ui/primitives/alert";
@@ -12,6 +13,7 @@ import { ArrowRight } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router";
 import { matchesQuery } from "../../components/connectors/CatalogueGrid";
+import ConfirmDialog from "../../components/ConfirmDialog";
 import SuccessSnackbar from "../../components/SuccessSnackbar";
 import {
   type ServiceConnection,
@@ -24,6 +26,7 @@ import ConnectorIcon from "./ConnectorIcon";
 import { cardViewer, catalogueMeta, connectWay, connectorCardView, isConnected, setUpPath } from "./connectorProfile";
 import KeyDialog from "./KeyDialog";
 import PasteDialog from "./PasteDialog";
+import ConnectWayDialog from "./ConnectWayDialog";
 import SignInChoicesDialog from "./SignInChoicesDialog";
 import { useLeaveToSignIn } from "./signIn";
 
@@ -73,7 +76,12 @@ export default function ConnectorsPage() {
   const [query, setQuery] = useState("");
   const [keyFor, setKeyFor] = useState<ServiceConnection | null>(null);
   const [pasteFor, setPasteFor] = useState<ServiceConnection | null>(null);
+  // Signing in through the server's app while the vendor still reviews it:
+  // what its sign-in page will warn, said before leaving for it.
+  const [reviewFor, setReviewFor] = useState<ServiceConnection | null>(null);
   const [choosingFor, setChoosingFor] = useState<ServiceConnection | null>(null);
+  // How to sign in, for a vendor whose admin must approve Switch first.
+  const [wayFor, setWayFor] = useState<ServiceConnection | null>(null);
   const [turningOn, setTurningOn] = useState<ReadonlySet<string>>(new Set());
   const { leaving, leave } = useLeaveToSignIn();
   const [toast, setToast] = useState<string | null>(null);
@@ -104,7 +112,9 @@ export default function ConnectorsPage() {
 
   const find = (slug: string) => connections?.find((connection) => connection.slug === slug);
 
-  const connect = (connection: ServiceConnection) => {
+  // `reviewed`: the person has already been told the vendor will warn that
+  // Switch's app is unverified, so it goes on to the sign-in.
+  const connect = (connection: ServiceConnection, reviewed: boolean): Promise<void> | undefined => {
     setConnectError(null);
     const way = connectWay(connection);
     if (way === "key") {
@@ -115,11 +125,21 @@ export default function ConnectorsPage() {
       setPasteFor(connection);
       return;
     }
+    if (connection.app_in_review && !reviewed) {
+      setReviewFor(connection);
+      return;
+    }
+    if (connection.manual_sign_in || connection.web_allow_list) {
+      setWayFor(connection);
+      return;
+    }
     if (connection.sign_in_choices?.length) {
       setChoosingFor(connection);
       return;
     }
-    leave(connection.slug, null, {}).catch((err: unknown) => setConnectError(errorText(err)));
+    const going = leave(connection.slug, null, {});
+    if (reviewed) return going;
+    going.catch((err: unknown) => setConnectError(errorText(err)));
   };
 
   const turnOn = async (connection: ServiceConnection) => {
@@ -152,7 +172,7 @@ export default function ConnectorsPage() {
     },
     connect: (slug) => {
       const found = find(slug);
-      if (found) connect(found);
+      if (found) connect(found, false);
     },
     requestConnector: () => window.open(CONNECTOR_REQUEST_URL, "_blank", "noopener,noreferrer"),
   };
@@ -258,11 +278,47 @@ export default function ConnectorsPage() {
           }}
         />
       )}
+      {reviewFor && (
+        <ConfirmDialog
+          open
+          title={`Connect ${reviewFor.name}`}
+          description={
+            <div className={SHARED_UI_CLASS}>
+              <AppInReviewNotice vendor={reviewFor.publisher ?? reviewFor.name} />
+            </div>
+          }
+          confirmLabel={`Continue to ${reviewFor.publisher ?? reviewFor.name}`}
+          tone="plain"
+          onConfirm={() => connect(reviewFor, true)}
+          onClose={() => setReviewFor(null)}
+        />
+      )}
       {choosingFor && (
         <SignInChoicesDialog
           connection={choosingFor}
           onClose={() => setChoosingFor(null)}
           onContinue={(choices) => leave(choosingFor.slug, null, choices)}
+        />
+      )}
+      {wayFor && (
+        <ConnectWayDialog
+          connection={wayFor}
+          workspaceId={session?.tenant?.id ?? null}
+          onClose={() => setWayFor(null)}
+          onDirect={(choices) => leave(wayFor.slug, null, choices)}
+          onUseToken={
+            wayFor.paste.length > 0
+              ? () => {
+                  setWayFor(null);
+                  setPasteFor(wayFor);
+                }
+              : null
+          }
+          onConnected={() => {
+            setToast(`${wayFor.name} is connected.`);
+            setWayFor(null);
+            void load();
+          }}
         />
       )}
       {pasteFor && (

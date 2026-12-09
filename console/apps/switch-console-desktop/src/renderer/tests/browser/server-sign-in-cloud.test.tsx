@@ -67,7 +67,15 @@ afterEach(async () => {
 
 const Harness = observer(function Harness({ cloud }: { cloud: boolean }) {
   const signIn = useServerSignIn('server');
-  return <ServerSignInFields signIn={signIn} cloud={cloud} idPrefix="test" onSignedIn={() => {}} />;
+  return (
+    <ServerSignInFields
+      signIn={signIn}
+      authKit="now"
+      cloud={cloud}
+      idPrefix="test"
+      onSignedIn={() => {}}
+    />
+  );
 });
 
 async function render(cloud: boolean): Promise<HTMLElement> {

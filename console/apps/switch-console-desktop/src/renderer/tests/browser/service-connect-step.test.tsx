@@ -51,6 +51,8 @@ const EXAMPLE: ConnectionCatalogEntry = {
   server_setup_needed: false,
   read_only_reason: null,
   pass_through: false,
+  grant_levels: false,
+  levels_from_vendor: false,
   token_lifetime: null,
   agent_access_note: null,
   loopback_ports: null,
@@ -196,6 +198,27 @@ it('says what limits agent access before the sign-in starts', async () => {
   expect(dialog().textContent).toContain('Agents have Example for the hour after each sign-in.');
 });
 
+it('says before the sign-in that the vendor will warn of an app it is still verifying', async () => {
+  await render(
+    <ServiceConnectStep
+      calls={serverServiceCalls('server')}
+      connection={{ ...EXAMPLE, publisher: 'Google', sign_in_app: 'server', app_in_review: true }}
+      reconnecting={false}
+      startOn={null}
+      onBack={() => {}}
+      onConnected={() => {}}
+    />
+  );
+
+  expect(dialog().textContent).toContain("Google will warn that this app isn't verified");
+});
+
+it('says nothing of a review for an app the vendor has verified', async () => {
+  await render(connectStep());
+
+  expect(dialog().textContent).not.toContain("isn't verified");
+});
+
 it('says nothing more for a service without such a limit', async () => {
   await render(connectStep());
 
@@ -260,6 +283,41 @@ it('asks for the site first, and signs in at the one picked', async () => {
   );
   await vi.waitFor(() => expect(dialog().textContent).toMatch(/Finish signing in in your browser/));
   expect(dialog().querySelector('[aria-label="Datadog site"]')).toBeNull();
+});
+
+it('shows the account an app pins as fixed, and signs in there', async () => {
+  switchServers.getServiceFlow.mockResolvedValue({
+    status: 'pending',
+    account: null,
+    error: null,
+    warning: null,
+  });
+  switchServers.startServiceConnection.mockResolvedValue({ id: 'flow-1', callbackUrl: null });
+  await render(
+    connectStep(() => {}, {
+      ...EXAMPLE,
+      sign_in_choices: [
+        {
+          name: 'account',
+          label: 'Account',
+          secret: false,
+          help: null,
+          choices: ['myorg-myaccount'],
+          pinned: true,
+        },
+      ],
+    })
+  );
+
+  await vi.waitFor(() => expect(button(/^connect example/i, dialog())!.disabled).toBe(false));
+  expect(dialog().querySelector('[aria-label="Account"]')).toBeNull();
+  expect(dialog().textContent).toContain('myorg-myaccount');
+  await act(async () => button(/^connect example/i, dialog())!.click());
+  expect(switchServers.startServiceConnection).toHaveBeenCalledExactlyOnceWith(
+    'server',
+    'example',
+    { account: 'myorg-myaccount' }
+  );
 });
 
 it('starts on the site the person connected at when they connect again', async () => {

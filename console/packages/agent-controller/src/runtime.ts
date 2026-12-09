@@ -202,7 +202,8 @@ export interface AgentRuntime extends AgentRunner, WarmsRooms {
     provider: Provider,
     binaryPath: string,
     cwd: string,
-    login: GivenLogin | null
+    login: GivenLogin | null,
+    options?: ProbeOptions
   ): Promise<ProviderReadiness>;
   /** The agent host's state root as the agent host sees it: where a given login's files go. */
   agentStateRoot(agentId: string): string;
@@ -324,15 +325,29 @@ const PROBE_TIMEOUT_MS = 90_000;
  * Asks a provider's CLI, through the shared-host bundle's `--probe`, whether
  * it is signed in, with the environment the agents would have.
  */
+/**
+ * `verify`: also try a login the CLI says it has with one real request, where
+ * the provider has such a test (Claude Code's test prompt). For a login given
+ * or rechecked, never a periodic check: it costs a request and a few seconds.
+ */
+export type ProbeOptions = { verify?: boolean };
+
 export async function probeProvider(
   bundlePath: string,
   provider: Provider,
   binaryPath: string,
   cwd: string,
   env: NodeJS.ProcessEnv,
-  options: { box: boolean; timeoutMs?: number } = { box: false }
+  options: { box: boolean; timeoutMs?: number; verify?: boolean } = { box: false }
 ): Promise<ProviderReadiness> {
-  const args = [bundlePath, '--probe', provider, cwd, binaryPath];
+  const args = [
+    bundlePath,
+    '--probe',
+    provider,
+    cwd,
+    binaryPath,
+    ...(options.verify ? ['--verify'] : []),
+  ];
   const stdout = options.box
     ? await runProbeGrouped(args, env, options.timeoutMs ?? PROBE_TIMEOUT_MS)
     : (
@@ -704,8 +719,22 @@ export class InProcessRuntime implements AgentRuntime {
 
   async forgetProviderLogin(agentId: string): Promise<void> {
     // Sessions here keep their state in the folder of the controller user's
-    // home, shared with every other agent's, so their copies are left.
+    // home, shared with every other agent's. Off a box their copies are left,
+    // as a session may run on the machine's own login. On a box every login
+    // is Switch's, so the agent's own sessions' copies go too, whether or not
+    // the marker of the login they came from is still there.
+    const sessions = this.deps.box
+      ? await (
+          await import('./box/agent-removal')
+        ).deleteSessionLoginCopies({ layout: this.deps.layout, log: this.deps.log }, agentId)
+      : null;
+    if (sessions?.failed.length)
+      this.deps.log.error('Could not remove a provider login from an agent’s sessions', {
+        agentId,
+        failed: sessions.failed,
+      });
     const removed = await forgetLoginIn(this.agentStateRoot(agentId), null, writeAtomic);
+    removed.push(...(sessions?.deleted ?? []));
     if (removed.length)
       this.deps.log.info('Removed a provider login from an agent’s directory', {
         agentId,
@@ -980,11 +1009,16 @@ export class InProcessRuntime implements AgentRuntime {
     provider: Provider,
     binaryPath: string,
     cwd: string,
-    login: GivenLogin | null
+    login: GivenLogin | null,
+    options: ProbeOptions = {}
   ): Promise<ProviderReadiness> {
     const box = this.deps.box !== null;
+    const verify = options.verify === true;
     if (!login)
-      return probeProvider(this.deps.bundlePath, provider, binaryPath, cwd, process.env, { box });
+      return probeProvider(this.deps.bundlePath, provider, binaryPath, cwd, process.env, {
+        box,
+        verify,
+      });
     const dir = join(this.deps.layout.root, 'login-check', provider);
     return probeWithLogin(dir, this.deps.log, provider, async () =>
       probeProvider(
@@ -993,7 +1027,7 @@ export class InProcessRuntime implements AgentRuntime {
         binaryPath,
         cwd,
         { ...process.env, ...(await loginProbeEnvironment(dir, login, binaryPath)) },
-        { box }
+        { box, verify }
       )
     );
   }

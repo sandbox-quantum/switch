@@ -1,7 +1,7 @@
 """`HOSTED_BOX_UPDATE`: the box image update Core enforces deadlines for.
 
 A setting that would misread the update fails Core at start, never quietly:
-an image named by a tag (whose content can change under it) or a severity
+an image named by a tag (whose content can change under it) or an urgency
 Core doesn't know.
 """
 
@@ -21,7 +21,7 @@ def _setting(**over: object) -> str:
     return json.dumps(
         {
             "image": f"registry.example/box@{DIGEST}",
-            "severity": "high",
+            "urgency": "high",
             "published_at": "2026-12-01T12:00:00Z",
             **over,
         }
@@ -32,7 +32,7 @@ def test_a_pinned_update_loads(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("HOSTED_BOX_UPDATE", _setting())
     update = _config().hosted_box_update
     assert update is not None
-    assert (update.image, update.severity) == (f"registry.example/box@{DIGEST}", "high")
+    assert (update.image, update.urgency) == (f"registry.example/box@{DIGEST}", "high")
 
 
 def test_none_set_means_no_update(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -46,9 +46,11 @@ def test_none_set_means_no_update(monkeypatch: pytest.MonkeyPatch) -> None:
         pytest.param("image", "registry.example/box:1.4.2", id="image-by-version-tag"),
         pytest.param("image", "registry.example/box:latest", id="image-by-latest-tag"),
         pytest.param("image", "registry.example/box", id="image-with-no-digest"),
-        pytest.param("severity", "urgent", id="unknown-severity"),
-        pytest.param("severity", "CRITICAL", id="upper-case-severity"),
-        pytest.param("severity", "", id="empty-severity"),
+        pytest.param("urgency", "urgent", id="unknown-urgency"),
+        pytest.param("urgency", "CRITICAL", id="upper-case-urgency"),
+        pytest.param("urgency", "medium", id="retired-medium-urgency"),
+        pytest.param("urgency", "now", id="urgency-now"),
+        pytest.param("urgency", "", id="empty-urgency"),
         pytest.param(
             "published_at", "2026-12-01T12:00:00", id="published-time-without-a-zone"
         ),

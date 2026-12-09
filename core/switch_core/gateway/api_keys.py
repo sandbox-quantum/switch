@@ -23,6 +23,7 @@ from switch_core.db.stores.agent_store import AgentStore
 from switch_core.db.stores.api_key_store import ApiKeyStore
 from switch_core.db.stores.user_store import UserStore
 from switch_core.gateway.auth import (
+    caller_principal,
     get_current_user,
     get_tenant_is_admin,
     require_tenant_admin,
@@ -129,7 +130,11 @@ async def list_api_keys(
     keys = await _page(api_key_store, session, response, user.id, limit, cursor)
     # What anyone may do with their own keys does not turn on their role.
     return await _details(
-        session, user_store, agent_store, keys, Principal(user.id, False)
+        session,
+        user_store,
+        agent_store,
+        keys,
+        Principal(user.id, is_admin=False, is_operator=False),
     )
 
 
@@ -149,7 +154,7 @@ async def list_workspace_api_keys(
     still its owner's alone (`GET /api-keys/{id}/reveal`)."""
     keys = await _page(api_key_store, session, response, None, limit, cursor)
     return await _details(
-        session, user_store, agent_store, keys, Principal(user.id, True)
+        session, user_store, agent_store, keys, caller_principal(user, True)
     )
 
 
@@ -293,7 +298,7 @@ async def delete_api_key(
     ):
         raise HTTPException(status_code=404, detail="API key not found")
     if not can_delete_api_key(
-        Principal(user.id, is_admin),
+        caller_principal(user, is_admin),
         key.user_id,
         key.type,
         an_agent_holds_it=False,

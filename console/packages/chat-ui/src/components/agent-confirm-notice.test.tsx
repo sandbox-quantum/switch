@@ -78,6 +78,7 @@ describe('ChatTimelineView structured system notice formatting', () => {
           activities={[]}
           onReply={() => {}}
           entrance={NO_ENTRANCE}
+          direct={false}
         />
       </ChatHostProvider>
     );
@@ -101,6 +102,7 @@ describe('ChatTimelineView structured system notice formatting', () => {
           activities={[]}
           onReply={() => {}}
           entrance={NO_ENTRANCE}
+          direct={false}
         />
       </ChatHostProvider>
     );
@@ -148,6 +150,7 @@ describe('ChatTimelineView agent change buttons', () => {
           activities={[]}
           onReply={() => {}}
           entrance={NO_ENTRANCE}
+          direct={false}
         />
       </ChatHostProvider>
     );

@@ -27,6 +27,8 @@ export const UI_ENTRY_POINTS = [
   'agent_page',
   /** A machine's page, which creates an agent on that machine. */
   'machine_page',
+  /** Settings → AI providers, which sets up Switch Cloud by creating its first agent. */
+  'ai_providers',
   'session_list',
   'room_row',
   'link',

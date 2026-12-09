@@ -3567,6 +3567,32 @@ class TestJoiningByDomain:
         assert response.status_code == 400
         assert "public e-mail provider" in response.json()["detail"]
 
+    async def test_an_open_workspace_is_offered_with_its_organizations_name(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        _admin_id, admin_cookie = await self._admin(session_factory, "ada@acme.example")
+        organization_id = f"org-{uuid.uuid4().hex[:8]}"
+        async with session_factory() as session:
+            session.add(
+                Organization(id=organization_id, slug=organization_id, name="Acme Corp")
+            )
+            await session.flush()
+            tenant = await session.get(Tenant, TENANT_A)
+            assert tenant is not None
+            tenant.organization_id = organization_id
+            await session.commit()
+        _joiner_id, cookie = await self._outsider(session_factory, "bo@acme.example")
+
+        async with _client(_app(session_factory), admin_cookie) as client:
+            await client.post(
+                f"/tenants/{TENANT_A}/join-domains", json={"domain": "acme.example"}
+            )
+        async with _client(_app(session_factory), cookie) as client:
+            offered = await client.get("/joinable-tenants")
+
+        assert offered.status_code == 200, offered.text
+        assert [o["organization_name"] for o in offered.json()] == ["Acme Corp"]
+
     async def test_someone_at_the_domain_sees_and_joins_it_as_a_member(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
@@ -3596,6 +3622,7 @@ class TestJoiningByDomain:
                 "tenant_id": TENANT_A,
                 "tenant_slug": TENANT_A,
                 "tenant_name": TENANT_A,
+                "organization_name": None,
                 "domain": "acme.example",
             }
         ]

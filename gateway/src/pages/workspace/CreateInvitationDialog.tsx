@@ -1,4 +1,4 @@
-import { ChevronLeft, Copy, Link as LinkIcon, X } from "lucide-react";
+import { Copy, Link as LinkIcon, Mail, X } from "lucide-react";
 import {
   Alert,
   Autocomplete,
@@ -24,6 +24,8 @@ import {
   type CreateInvitationInput,
   type CreatedInvitation,
   type Invitation,
+  type OrganizationInviteLink,
+  createOrganizationInviteLink,
   type OrganizationRole,
   inviteToOrganization,
   needsOrganizationSignIn,
@@ -44,6 +46,10 @@ import { WORKSPACE_ROLES, workspaceRoleLabel } from "./roles";
 
 /** Mirrors `MAX_INVITATION_USES` in the server's invitation schema. */
 const MAX_INVITATION_USES = 100;
+/** Mirrors `MAX_ORGANIZATION_LINK_USES` and `_HOURS`: a link to an
+ * organization kept in its account settings is narrower. */
+const MAX_ORGANIZATION_LINK_USES = 50;
+const MAX_ORGANIZATION_LINK_HOURS = 24 * 30;
 
 /** How long a link lasts, in hours: all within the server's limit of a year. */
 export const EXPIRY_CHOICES: readonly { hours: number; label: string }[] = [
@@ -52,6 +58,9 @@ export const EXPIRY_CHOICES: readonly { hours: number; label: string }[] = [
   { hours: 24 * 30, label: "30 days" },
   { hours: 24 * 90, label: "90 days" },
 ];
+const ORGANIZATION_EXPIRY_CHOICES = EXPIRY_CHOICES.filter(
+  (choice) => choice.hours <= MAX_ORGANIZATION_LINK_HOURS,
+);
 const DEFAULT_EXPIRY_HOURS = 24 * 7;
 const DEFAULT_LINK_USES = "10";
 
@@ -60,6 +69,20 @@ const EMAIL_INVITE = { expires_in_hours: DEFAULT_EXPIRY_HOURS, uses_remaining: 1
 
 // Loose on purpose: the server has the last word on what an address is.
 const LOOKS_LIKE_EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+// The same for an email domain, typed with or without its "@".
+const LOOKS_LIKE_DOMAIN = /^@?[a-z0-9-]+(\.[a-z0-9-]+)+$/i;
+
+/** What an organization invite link grants, said under it: "Joins as
+ * Member · Expires 9 Dec 2026 · 10 uses · Only for acme.com". */
+export function organizationLinkSummary(link: OrganizationInviteLink): string {
+  const parts = [
+    "Joins as Member",
+    `Expires ${SHORT_DATE.format(new Date(link.expires_at))}`,
+    link.uses_remaining === 1 ? "1 use" : `${link.uses_remaining} uses`,
+  ];
+  if (link.allowed_domains?.length) parts.push(`Only for ${link.allowed_domains.join(", ")}`);
+  return parts.join(" · ");
+}
 
 /** The addresses in what was typed or pasted: separated by commas,
  * semicolons or white space. */
@@ -83,11 +106,12 @@ function addEmails(current: string[], added: string[]): string[] {
 
 /** What became of one address: invited (with the link, shown only now, and
  * what happened to the e-mail), invited through the organization's account
- * settings (which e-mail it themselves), or refused. A refusal that asks for
+ * settings (which e-mail it themselves, and give the e-mail's link where
+ * they can, to send it yourself too), or refused. A refusal that asks for
  * the admin's sign-in to the organization says which one. */
 type EmailOutcome =
   | { email: string; created: CreatedInvitation; link: string }
-  | { email: string; sentByDirectory: true }
+  | { email: string; sentByDirectory: true; link: string | null }
   | { email: string; error: string };
 
 /** The roles of an organization whose members come from its account settings
@@ -105,7 +129,7 @@ type View =
   | { kind: "email" }
   | { kind: "link" }
   | { kind: "emailsDone"; outcomes: EmailOutcome[] }
-  | { kind: "linkDone"; link: string; created: CreatedInvitation };
+  | { kind: "linkDone"; link: string; summary: string };
 
 interface Props {
   open: boolean;
@@ -117,7 +141,8 @@ interface Props {
   emailEnabled: boolean;
   /** Invite to the organization through its account settings (WorkOS)
    * rather than to a workspace: Member or Admin, e-mailed by them, and no
-   * shareable link, as an invitation there is for one address. `tenantId`
+   * shareable link, as an invitation there is for one address; each address's
+   * own link is shown once sent, to pass on too. `tenantId`
    * and `fromOrganization` are then unused. Where the admin's sign-in to the
    * organization has to be done again, they are sent to do it and the
    * addresses not yet invited are invited on coming back
@@ -130,11 +155,13 @@ interface Props {
   onClose: () => void;
 }
 
-/** Invites people by e-mail by default: one invite per address, each good
- * once, for a week, and only for someone signed in with that address. A
- * shareable link, for anyone who has it, is the other way in, with its own
- * expiry and number of uses. A token is returned once, at creation, so any
- * link the admin has to pass on is shown here and nowhere else. */
+/** Invites people by e-mail: one invite per address, each good once, for a
+ * week, and only for someone signed in with that address. A shareable link,
+ * for anyone who has it, is the other way in, with its own expiry and number
+ * of uses. The dialog opens on e-mail, except through the directory, where
+ * it opens on the link: an e-mail invitation there shows no link to pass on.
+ * A token is returned once, at creation, so any link the admin has to pass
+ * on is shown here and nowhere else. */
 export default function CreateInvitationDialog({
   open,
   tenantId,
@@ -147,7 +174,8 @@ export default function CreateInvitationDialog({
   onInvited,
   onClose,
 }: Props) {
-  const [view, setView] = useState<View>({ kind: "email" });
+  const firstView: View = { kind: throughDirectory ? "link" : "email" };
+  const [view, setView] = useState<View>(firstView);
   // "member" is a role in both, of a workspace or of an organization;
   // "admin" only in the one and "org_admin" only in the other.
   const [role, setRole] = useState<TenantRole | OrganizationRole>("member");
@@ -155,19 +183,23 @@ export default function CreateInvitationDialog({
   const [typing, setTyping] = useState("");
   const [hours, setHours] = useState(DEFAULT_EXPIRY_HOURS);
   const [uses, setUses] = useState(DEFAULT_LINK_USES);
+  const [domains, setDomains] = useState<string[]>([]);
+  const [typingDomain, setTypingDomain] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const handleClose = useCallback(() => {
-    setView({ kind: "email" });
+    setView({ kind: throughDirectory ? "link" : "email" });
     setRole("member");
     setEmails([]);
     setTyping("");
     setHours(DEFAULT_EXPIRY_HOURS);
     setUses(DEFAULT_LINK_USES);
+    setDomains([]);
+    setTypingDomain("");
     setError(null);
     onClose();
-  }, [onClose]);
+  }, [onClose, throughDirectory]);
 
   const create = useCallback(
     (input: CreateInvitationInput) =>
@@ -191,8 +223,8 @@ export default function CreateInvitationDialog({
     for (const [index, email] of allEmails.entries()) {
       try {
         if (throughDirectory) {
-          await inviteToOrganization(email, role as OrganizationRole);
-          outcomes.push({ email, sentByDirectory: true });
+          const invitation = await inviteToOrganization(email, role as OrganizationRole);
+          outcomes.push({ email, sentByDirectory: true, link: invitation.accept_url ?? null });
         } else {
           const created = await create({ role: role as TenantRole, email, ...EMAIL_INVITE });
           outcomes.push({ email, created, link: inviteUrl(window.location.origin, created.token) });
@@ -230,31 +262,51 @@ export default function CreateInvitationDialog({
     setView({ kind: "emailsDone", outcomes });
   }, [allEmails, invalid.length, create, role, throughDirectory, organizationId, selfId, onInvited]);
 
+  // Whatever is still in the domain box counts, as with the addresses.
+  const allDomains = addEmails(domains, splitEmails(typingDomain));
+  const invalidDomains = allDomains.filter((domain) => !LOOKS_LIKE_DOMAIN.test(domain));
+
   const createLink = useCallback(async () => {
     setSubmitting(true);
     setError(null);
     try {
-      const created = await create({
-        role: role as TenantRole,
-        email: null,
-        expires_in_hours: hours,
-        uses_remaining: Number(uses),
-      });
-      setView({
-        kind: "linkDone",
-        link: inviteUrl(window.location.origin, created.token),
-        created,
-      });
+      if (throughDirectory) {
+        const made = await createOrganizationInviteLink({
+          expires_in_hours: hours,
+          uses_remaining: Number(uses),
+          allowed_domains: allDomains.length > 0 ? allDomains : null,
+        });
+        setView({
+          kind: "linkDone",
+          link: inviteUrl(window.location.origin, made.token),
+          summary: organizationLinkSummary(made),
+        });
+        onInvited?.();
+      } else {
+        const created = await create({
+          role: role as TenantRole,
+          email: null,
+          expires_in_hours: hours,
+          uses_remaining: Number(uses),
+        });
+        setView({
+          kind: "linkDone",
+          link: inviteUrl(window.location.origin, created.token),
+          summary: linkSummary(created),
+        });
+      }
       announceInvitationCreated();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not create the link");
     } finally {
       setSubmitting(false);
     }
-  }, [create, role, hours, uses]);
+  }, [create, role, hours, uses, throughDirectory, allDomains, onInvited]);
 
+  const maxUses = throughDirectory ? MAX_ORGANIZATION_LINK_USES : MAX_INVITATION_USES;
   const usesValid =
-    Number.isInteger(Number(uses)) && Number(uses) > 0 && Number(uses) <= MAX_INVITATION_USES;
+    Number.isInteger(Number(uses)) && Number(uses) > 0 && Number(uses) <= maxUses;
+  const linkValid = usesValid && (!throughDirectory || invalidDomains.length === 0);
 
   const roleOptions = throughDirectory
     ? DIRECTORY_ROLES.map((r) => ({
@@ -377,7 +429,16 @@ export default function CreateInvitationDialog({
         {view.kind === "link" && (
           <Stack spacing={2} sx={{ pt: 1 }}>
             {error && <Alert severity="error">{error}</Alert>}
-            {roleField}
+            {throughDirectory ? (
+              // Always a Member: an Org Admin is invited by email, one person
+              // at a time.
+              <Typography variant="body2" color="text.secondary">
+                Anyone who opens this link joins {workspaceName} as a Member. To make someone
+                an Admin, invite them by email.
+              </Typography>
+            ) : (
+              roleField
+            )}
             {/* Bottom-aligned: the uses box has no label of its own, it reads
                 on from "Link expires after". */}
             <Stack direction="row" spacing={2} sx={{ alignItems: "flex-end" }}>
@@ -388,7 +449,7 @@ export default function CreateInvitationDialog({
                 onChange={(e) => setHours(Number(e.target.value))}
                 fullWidth
               >
-                {EXPIRY_CHOICES.map((choice) => (
+                {(throughDirectory ? ORGANIZATION_EXPIRY_CHOICES : EXPIRY_CHOICES).map((choice) => (
                   <MenuItem key={choice.hours} value={choice.hours}>
                     {choice.label}
                   </MenuItem>
@@ -399,14 +460,70 @@ export default function CreateInvitationDialog({
                 value={uses}
                 onChange={(e) => setUses(e.target.value)}
                 error={!usesValid}
-                helperText={usesValid ? undefined : `From 1 to ${MAX_INVITATION_USES}`}
+                helperText={usesValid ? undefined : `From 1 to ${maxUses}`}
                 fullWidth
                 slotProps={{
                   input: { endAdornment: <InputAdornment position="end">uses</InputAdornment> },
-                  htmlInput: { min: 1, max: MAX_INVITATION_USES, "aria-label": "Uses" },
+                  htmlInput: { min: 1, max: maxUses, "aria-label": "Uses" },
                 }}
               />
             </Stack>
+            {throughDirectory && (
+              <Autocomplete
+                multiple
+                freeSolo
+                options={[]}
+                value={domains}
+                inputValue={typingDomain}
+                onInputChange={(_e, value, reason) => {
+                  if (reason === "input" && /[\s,;]/.test(value)) {
+                    const parts = value.split(/[\s,;]+/);
+                    const rest = /[\s,;]$/.test(value) ? "" : (parts.pop() ?? "");
+                    setDomains((current) => addEmails(current, parts.filter((p) => p !== "")));
+                    setTypingDomain(rest);
+                  } else {
+                    setTypingDomain(value);
+                  }
+                }}
+                onChange={(_e, value) =>
+                  setDomains(addEmails([], (value as string[]).flatMap(splitEmails)))
+                }
+                onBlur={() => {
+                  setDomains((current) => addEmails(current, splitEmails(typingDomain)));
+                  setTypingDomain("");
+                }}
+                renderValue={(value, getItemProps) =>
+                  value.map((domain, index) => {
+                    const { key, ...itemProps } = getItemProps({ index });
+                    return (
+                      <Chip
+                        key={key}
+                        label={domain}
+                        size="small"
+                        color={LOOKS_LIKE_DOMAIN.test(domain) ? "default" : "error"}
+                        {...itemProps}
+                      />
+                    );
+                  })
+                }
+                renderInput={(params) => (
+                  <TextField
+                    {...params}
+                    label="Limit to email domains (optional)"
+                    placeholder={
+                      domains.length === 0 ? "Anyone with the link" : "Add another domain…"
+                    }
+                    error={invalidDomains.length > 0}
+                    helperText={
+                      invalidDomains.length > 0
+                        ? `Not an email domain: ${invalidDomains.join(", ")}`
+                        : "Leave empty and anyone with the link can join. Add company.com to let in only people signed in with an address there."
+                    }
+                    slotProps={{ inputLabel: { shrink: true } }}
+                  />
+                )}
+              />
+            )}
           </Stack>
         )}
 
@@ -414,7 +531,7 @@ export default function CreateInvitationDialog({
           <Stack spacing={1.5} sx={{ pt: 1 }}>
             <CopyableLink label="Invite link" link={view.link} copyIcon={false} />
             <Typography variant="body2" color="text.secondary">
-              {linkSummary(view.created)}
+              {view.summary}
             </Typography>
             <ShownOnceNote />
           </Stack>
@@ -425,18 +542,14 @@ export default function CreateInvitationDialog({
       <DialogActions sx={{ px: 3, pb: 2 }}>
         {view.kind === "email" || view.kind === "link" ? (
           <>
-            {throughDirectory ? (
-              <Box sx={{ mr: "auto" }} />
-            ) : (
-              <Button
-                onClick={() => switchTo(view.kind === "email" ? "link" : "email")}
-                disabled={submitting}
-                startIcon={view.kind === "email" ? <LinkIcon size={18} /> : <ChevronLeft size={18} />}
-                sx={{ mr: "auto" }}
-              >
-                {view.kind === "email" ? "Get a shareable link" : "Invite by email"}
-              </Button>
-            )}
+            <Button
+              onClick={() => switchTo(view.kind === "email" ? "link" : "email")}
+              disabled={submitting}
+              startIcon={view.kind === "email" ? <LinkIcon size={18} /> : <Mail size={18} />}
+              sx={{ mr: "auto" }}
+            >
+              {view.kind === "email" ? "Get a shareable link" : "Invite by email"}
+            </Button>
             <Button onClick={handleClose} disabled={submitting}>
               Cancel
             </Button>
@@ -445,7 +558,7 @@ export default function CreateInvitationDialog({
               variant="contained"
               disabled={
                 submitting ||
-                (view.kind === "email" ? allEmails.length === 0 || invalid.length > 0 : !usesValid)
+                (view.kind === "email" ? allEmails.length === 0 || invalid.length > 0 : !linkValid)
               }
               startIcon={submitting ? <CircularProgress size={16} /> : undefined}
             >
@@ -462,13 +575,13 @@ export default function CreateInvitationDialog({
           </>
         ) : view.kind === "linkDone" ? (
           <CopyThenDone text={view.link} onDone={handleClose} />
-        ) : view.kind === "emailsDone" && toPassOn(view.outcomes).length > 0 ? (
+        ) : view.kind === "emailsDone" && toShare(view.outcomes).length > 0 ? (
           <CopyThenDone
-            label={toPassOn(view.outcomes).length > 1 ? "Copy all" : "Copy link"}
+            label={toShare(view.outcomes).length > 1 ? "Copy all" : "Copy link"}
             text={
-              toPassOn(view.outcomes).length > 1
-                ? emailLinkPairs(toPassOn(view.outcomes))
-                : toPassOn(view.outcomes)[0].link
+              toShare(view.outcomes).length > 1
+                ? emailLinkPairs(toShare(view.outcomes))
+                : toShare(view.outcomes)[0].link
             }
             onDone={handleClose}
           />
@@ -592,6 +705,7 @@ export function CopyableLink({
 
 type Made = Extract<EmailOutcome, { created: CreatedInvitation }>;
 type Refused = Extract<EmailOutcome, { error: string }>;
+type Directed = Extract<EmailOutcome, { sentByDirectory: true }>;
 
 /** The invites made whose link the admin has to pass on: no mail here, or
  * the e-mail failed. */
@@ -601,6 +715,19 @@ function toPassOn(outcomes: EmailOutcome[]): Made[] {
   );
 }
 
+/** The organization invitations the account settings e-mailed and gave the
+ * link of: the admin may send it too, in case the e-mail is slow or filtered. */
+function directoryLinks(outcomes: EmailOutcome[]): { email: string; link: string }[] {
+  return outcomes
+    .filter((o): o is Directed => "sentByDirectory" in o)
+    .flatMap((o) => (o.link === null ? [] : [{ email: o.email, link: o.link }]));
+}
+
+/** Every link the result offers to copy, the ones to pass on first. */
+function toShare(outcomes: EmailOutcome[]): { email: string; link: string }[] {
+  return [...toPassOn(outcomes), ...directoryLinks(outcomes)];
+}
+
 /** After sending: who was e-mailed, whose link the admin has to pass on, laid
  * out as a shareable link is, and what the server refused. */
 function EmailOutcomes({ outcomes }: { outcomes: EmailOutcome[] }) {
@@ -608,6 +735,7 @@ function EmailOutcomes({ outcomes }: { outcomes: EmailOutcome[] }) {
     (o) => "sentByDirectory" in o || ("created" in o && o.created.email_delivery === "sent"),
   );
   const passOn = toPassOn(outcomes);
+  const alsoShare = directoryLinks(outcomes);
   const refused = outcomes.filter((o): o is Refused => "error" in o);
   const failedToSend = passOn.some((o) => o.created.email_delivery === "failed");
   return (
@@ -618,6 +746,18 @@ function EmailOutcomes({ outcomes }: { outcomes: EmailOutcome[] }) {
             ? `Invite emailed to ${sent[0].email}.`
             : `Invites emailed to ${sent.length} people: ${sent.map((o) => o.email).join(", ")}.`}
         </Alert>
+      )}
+      {alsoShare.length > 0 && (
+        <Stack spacing={1.5}>
+          {alsoShare.map((o) => (
+            <CopyableLink key={o.email} label={o.email} link={o.link} />
+          ))}
+          <Typography variant="body2" color="text.secondary">
+            {alsoShare.length > 1
+              ? "Emails can land in spam. You can also send each person their link yourself."
+              : "Emails can land in spam. You can also send them this link yourself."}
+          </Typography>
+        </Stack>
       )}
       {passOn.length > 0 && (
         <Stack spacing={1.5}>

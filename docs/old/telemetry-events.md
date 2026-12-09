@@ -106,6 +106,30 @@ even `prod`:
 the reporting process runs, not anything inside the deployment, so it is not
 an identifier in the sense of the rule above.
 
+### Load tests
+
+A load test on a live deployment makes thousands of agents and messages that
+are nobody's usage, and the message events carry no identifier to take them
+out by afterwards. `TELEMETRY_EXCLUDED_WORKSPACES` (Helm
+`switchCore.telemetry.excludedWorkspaces`) names the workspaces whose events
+are never sent: a JSON list of shell-style patterns matched against a
+workspace's name, whatever its case, such as `["prod-loadtest-*"]`. It is empty
+by default.
+
+- An event is left out when the server is working in such a workspace as it
+  reports it: what its people and agents do there, its messages, and what is
+  reported once a change there commits.
+- The daily snapshot, the period counts and `room_became_active` leave those
+  workspaces out of their sums.
+- An event that belongs to no workspace is always sent: the snapshot itself,
+  a deployment's milestones, and what Switch Console and the dashboard report
+  for themselves.
+- A workspace's name is read on its first event and again every five minutes,
+  so one renamed to or from a pattern is taken up within that long.
+
+Anyone who can rename a workspace can name it to match, so use a pattern
+customers would not pick.
+
 ### Internal usage
 
 Staff use the product too, and their usage is real but is not adoption. Three
@@ -719,7 +743,7 @@ then rolls back is never reported.
 | `cloud_machine_requested` | `change`: `new` / `joined_workspace` (the owner's machine now serves another workspace) / `unretained` (a machine kept after its agents left, running again) / `restarted` (a stopped machine started by a claim) | a claim changed something; a claim on a machine already running is not reported. One event per claim, naming the first of these that applies, so a retained machine joined from another workspace is `joined_workspace` though it also runs again |
 | `cloud_machine_ready` | `new_machine` (boolean): the machine has never been ready before, however many attempts that took · `provisioning_seconds`: from the claim to the first controller report for a new machine, left out for a later start · `backend`: `vm` (hosted agents v1) / `box` | the machine's controller reported at its current revision |
 | `cloud_machine_failed` | `backend`, as above · `reason`: `not_scheduled` / `never_started` / `never_connected` (each after 10 minutes) / `owner_left` (its owner is in none of its workspaces) / `needs_attention` / `reported` (any other error the machine reported) | the machine went into error; not again while it stays there |
-| `cloud_machine_woken` | `trigger`: `message` (its agent was addressed) / `agent_placed` | Switch started a machine it had put to sleep when idle |
+| `cloud_machine_woken` | `trigger`: `message` (its agent was addressed) / `agent_placed` / `returned` (its owner came back to an app) / `provider_setup` (its owner signed a provider in or checked one) | Switch started a machine it had put to sleep when idle |
 | `cloud_machine_idle_stopped` | — | Switch put a running machine to sleep because it was idle |
 | `cloud_machine_started` | `stopped_by`: `idle` / `owner` / `unknown` (how it came to be stopped) | its owner started a stopped machine |
 | `cloud_machine_stopped` | — | its owner stopped a running machine |
@@ -1251,7 +1275,6 @@ How an agent's work goes once it is asked, reported as the agent's owner's
 | `approval_requested` | `kind`: `approval` (a permission request) / `questions` (a question form) · `known_agent_type` · `agent_origin` · `model_family` · `in_room` (boolean): it was shown in a room, not only in Switch Console | an agent's session asked a person for a decision |
 | `approval_answered` | `kind` · `decision`: `accept` / `accept_for_session` / `decline` / `cancel` (an approval) / `answered` (a question form) / `expired` (nobody answered in time) / `closed` (the session took it back) · `answered_via`: `room` / `console_chat` / `web` / `console_session` (Switch Console's session view) / `none` · `known_agent_type` · `model_family` · `seconds_to_answer` (number, left out when unknown) | the request was settled, by a person or not. An answer from a room's card is the chat account's that answered, and its linked person's when one is |
 | `provider_login_changed` | `provider` · `auth`: `ok` / `missing` / `expired` / `unknown` · `placement` | a device reported its login for an AI provider changed state. `missing` and `expired` are a provider failure someone has to fix; reported as the device's owner's |
-| `room_users_add_refused` | `reason`: `not_bridged` · `via`: `person` / `agent` | adding people to a room was refused because no messaging app carries the room, so it can never gain a person |
 
 `outcome` and `error_kind` together are the provider failures: a run of
 `rate_limited` or `overloaded` on one `model_family` is that provider's
@@ -1332,9 +1355,9 @@ be a time.
 | `page_viewed` | `page`: the route, every parameter written `:id` (`/chats/agents/:id`), from the dashboard's pages (`gateway/ui.py`, `PAGE_PATHS`), or `other` | a page of the dashboard opened. Never the URL, so no id in it can reach the wire |
 | `onboarding_page` | `page`: `sign_in` / `sign_up` / `password` / `license_read` (the sign-in page and its steps) / `choose_workspace` / `create_workspace` / `accept_invite` / `team_survey` / `license` / `meet_buddy` / `provider_setup` / `provider_login` / `setting_up` (Get started) / `welcome_chat` · `path`: `cloud` / `local` / `none` (how they will run switch-buddy, once the server has said) | a page of the way in opened; the last one a person reaches is where they stopped |
 | `onboarding_action` | `action`: `sign_in` / `sign_up` / `oidc_started` / `mode_switched` / `workspace_created` / `invite_opened` (an invitation link opened, and whether it could still be read) / `invitation_accepted` / `invitation_declined` / `workspace_opened` / `invite_link_entered` / `survey_answered` / `license_accepted` / `sent_to_get_started` / `finish_later` / `start_over` / `session_load_failed` · `outcome`: `success` / `failure` · `failure_reason`: `none` / `invalid_credentials` / `rate_limited` / `disabled` / `country` / `email_taken` / `refused` / `conflict` / `invite_invalid` / `invalid_input` / `server_error` / `timeout` / `network` / `other` | something done on the way in, and how it went, from the server's answer |
-| `buddy_step` | `action`: `start` / `skip` / `setup_opened` / `opened_existing` / `create_failed` (as Console's) / `provider_selected` / `choose_another` / `back` / `add_device` / `device_picked` / `use_console` / `login_given` / `login_failed` / `device_ready` / `device_failed` / `device_retry` / `created` / `try_again` / `long_setup` · `provider` · `path` · `login_kind`: `setup_token` / `api_key` / `auth_json` / `this_computer` / `vertex` / `browser` (the provider's own sign-in, in a browser, for the device) / `already_signed_in` / `none` · `failure_reason`: `none` / `https_required` / `device_not_ready` / `device_stopped_by_admin` / `device_error` / `login_timeout` / `login_refused` / `login_expired` / `invalid_login` (a login the page refused before sending: an unreadable sign-in file, an incomplete Vertex key) / `name_taken` / `template_refused` / `server_error` / `timeout` / `network` / `other` | a step on the way to switch-buddy in Get started |
+| `buddy_step` | `action`: `start` / `skip` / `setup_opened` / `opened_existing` / `create_failed` (as Console's) / `provider_selected` / `choose_another` / `back` / `add_device` / `device_picked` / `use_console` / `login_given` / `login_failed` / `device_ready` / `device_failed` / `device_retry` / `created` / `try_again` / `long_setup` · `provider` · `path` · `login_kind`: `setup_token` / `api_key` / `auth_json` / `this_computer` / `vertex` / `browser` (the provider's own sign-in, in a browser, for the device) / `already_signed_in` / `none` · `opened_from`: `get_started` / `pending_entry` (Get started opened from a pending switch-buddy entry on Home, Agents or Chats, to start with a provider already signed in) · `failure_reason`: `none` / `https_required` / `device_not_ready` / `device_stopped_by_admin` / `device_error` / `login_timeout` / `login_refused` / `login_expired` / `invalid_login` (a login the page refused before sending: an unreadable sign-in file, an incomplete Vertex key) / `name_taken` / `template_refused` / `server_error` / `timeout` / `network` / `other` | a step on the way to switch-buddy in Get started |
 | `buddy_setup_card` | `action`: `shown` / `platform_chosen` / `stayed_in_switch` / `connect_opened` / `link_opened` / `chat_created` / `retry` / `refused` / `opened_app` / `connect_another` · `step`: the card (`loading` … `done`) · `platform`: `slack` / `teams` / `discord` / `telegram` / `none` | something done on the cards in switch-buddy's Welcome chat that move it onto a messaging app |
-| `home_action` | `action`: `chip` / `connect_ai` / `message` / `finish_getting_started` · `chip`, as Console's | something done on Home |
+| `home_action` | `action`: `chip` / `connect_ai` / `start_buddy` / `message` / `finish_getting_started` · `chip`, as Console's | something done on Home (`start_buddy`: started switch-buddy with the provider already signed in on their device) |
 
 What a person does on the web that the server already reports (a room or chat
 made, a message, an agent, a cloud machine, a connector) is the server's own
@@ -1783,7 +1806,6 @@ and `management/`
   `expired`.
 - `provider_login_changed` — sign a device's provider CLI out, or let its login
   expire, and wait for the device to report.
-- `room_users_add_refused` — add a person to a room with no messaging app.
 
 **Reactions** — `bridges/collaboration/`
 

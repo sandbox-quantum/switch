@@ -13,10 +13,11 @@ import type {
   ServerConnectionStatus,
   SignupMachine,
   SignupParams,
+  SignInViewBounds,
   SwitchAuthConfig,
   SwitchServer,
   UpdateServerResult,
-  StoppedForDeletedAccount,
+  DeleteAccountProgress,
   TestAccountResetProgress,
 } from '@shared/core/switch-servers/switch-servers';
 import { gatewaySessionEndedChannel } from '@shared/events/switchServerEvents';
@@ -785,12 +786,16 @@ export class SwitchServersStore {
 
   /**
    * `provider`: one of the server's sign-in options, or null for its one SSO
-   * button. `inApp`: WorkOS AuthKit's page in a window of Console's own rather
-   * than the system browser, for a server signing in through AuthKit.
+   * button. `view`: where on this page WorkOS AuthKit's page is shown, for a
+   * server signing in through AuthKit; null for the system browser.
    */
-  async oidcLogin(serverId: string, provider: string | null, inApp: boolean): Promise<boolean> {
+  async oidcLogin(
+    serverId: string,
+    provider: string | null,
+    view: SignInViewBounds | null
+  ): Promise<boolean> {
     runInAction(() => this.signInErrors.delete(serverId));
-    const result = await rpc.switchServers.oidcLogin(serverId, provider, inApp);
+    const result = await rpc.switchServers.oidcLogin(serverId, provider, view);
     if (!result.success) {
       // A user-cancelled window is not an error worth shouting about.
       if (result.error.kind !== 'cancelled') {
@@ -811,10 +816,15 @@ export class SwitchServersStore {
     return true;
   }
 
-  /** Gives up a sign-in waiting on the system browser or in the AuthKit window; its
+  /** Gives up a sign-in waiting on the system browser or on AuthKit's page; its
    * `oidcLogin` resolves as cancelled. */
   cancelOidcLogin(serverId: string): void {
     void rpc.switchServers.cancelOidcLogin(serverId);
+  }
+
+  /** Moves AuthKit's page, shown for a sign-in under way, to `bounds` on this page. */
+  moveSignInView(serverId: string, bounds: SignInViewBounds): void {
+    void rpc.switchServers.moveSignInView(serverId, bounds);
   }
 
   async logout(serverId: string): Promise<void> {
@@ -830,18 +840,38 @@ export class SwitchServersStore {
   /**
    * Delete the signed-in account on `serverId`, confirmed by its email. Throws
    * with the server's reason when it refuses, for the dialog that asked to say.
+   * While it waits on a cloud box being removed it says what on, and the
+   * server keeps reading as signed out until it is asked again or
+   * {@link abandonAccountEnding} is called, as {@link resetTestAccount} does.
    */
-  async deleteAccount(serverId: string, email: string): Promise<StoppedForDeletedAccount> {
+  async deleteAccount(serverId: string, email: string): Promise<DeleteAccountProgress> {
     this.startEndingAccount(serverId);
-    let stopped: StoppedForDeletedAccount;
+    let progress: DeleteAccountProgress;
     try {
-      stopped = await rpc.switchServers.deleteAccount({ serverId, email });
+      progress = await rpc.switchServers.deleteAccount({ serverId, email });
     } catch (cause) {
       await this.abandonAccountEnding(serverId);
       throw cause;
     }
-    await this.finishEndingAccount(serverId);
-    return stopped;
+    if (progress.finished) await this.finishEndingAccount(serverId);
+    return progress;
+  }
+
+  /**
+   * Take a server whose account was just deleted out of this Console, for
+   * Switch Cloud, where no account is left to come back to, and re-read
+   * whether anything else is set up here. Answers whether Console is now
+   * empty, so its first-run pages are next; false when the removal failed,
+   * which leaves the server listed, signed out.
+   */
+  async removeServerAfterAccountDeleted(serverId: string): Promise<boolean> {
+    await this.removeServer(serverId);
+    if (this.servers.some((server) => server.id === serverId)) return false;
+    const installIsEmpty = await rpc.onboarding.installIsEmpty();
+    runInAction(() => {
+      this.installIsEmpty = installIsEmpty;
+    });
+    return installIsEmpty;
   }
 
   /**

@@ -2,7 +2,9 @@ import { observer } from 'mobx-react-lite';
 import { Fragment, type ReactNode, useEffect, useState } from 'react';
 import { readFreeBetaBeforeLanding } from '@renderer/features/free-beta/free-beta-landing';
 import { MANAGED_AGENTS_KEY } from '@renderer/features/managed-agents/use-managed-agents-key';
+import { findBuddy } from '@renderer/features/switch-buddy/buddy-identity';
 import { BuddyStep } from '@renderer/features/switch-buddy/buddy-step';
+import { reportBuddyStep } from '@renderer/features/switch-buddy/buddy-telemetry';
 import { openBuddyAfterOnboarding } from '@renderer/features/switch-buddy/open-buddy';
 import { ExternalServerStep, SignInStep } from '@renderer/features/switch-servers/AddServerModal';
 import { switchServersStore } from '@renderer/features/switch-servers/switch-servers-store';
@@ -15,12 +17,14 @@ import { queryClient } from '@renderer/lib/query-client';
 import { report } from '@renderer/lib/telemetry/report';
 import { WizardChromeProvider, type WizardExit } from '@renderer/lib/ui/wizard-frame';
 import { log } from '@renderer/utils/logger';
+import type { ManagedAgentView } from '@shared/core/managed-agents/managed-agents';
 import type {
   AddServerChoiceName,
   AddServerStepName,
 } from '@shared/core/switch-servers/add-server-steps';
 import type { SwitchServer } from '@shared/core/switch-servers/switch-servers';
 import type { RendererTelemetryEvents } from '@shared/core/telemetry/renderer-events';
+import { workspaceUnavailability } from '@shared/core/workspaces/workspaces';
 import { CreateWorkspacePage } from './create-workspace-page';
 import { type CloudChoiceState, HowToRunPage } from './how-to-run-page';
 import { LocalSetupProgress } from './local-setup-progress';
@@ -250,7 +254,7 @@ export const OnboardingFlow = observer(function OnboardingFlow() {
   const exit =
     onboardingStore.fromApp !== null
       ? { label: 'Back to the app', onExit: backToApp }
-      : server !== null
+      : server !== null && !nothingToOpenOn(server.id)
         ? { label: 'Finish later', onExit: () => finish(server.id, 'finish_later') }
         : onboardingStore.rehearsal
           ? { label: 'Back to the app', onExit: () => finish(null, 'back_to_app') }
@@ -305,6 +309,23 @@ export const OnboardingFlow = observer(function OnboardingFlow() {
     </WizardChromeProvider>
   );
 });
+
+/**
+ * Whether every workspace this install holds on `serverId` is one that can no
+ * longer be opened: what is left after leaving the only organization the
+ * account was in there. Finishing later would select one of them and open a
+ * Home refused on every read, with no way back out, so the flow offers no
+ * Finish later then; joining or setting up a workspace is the way on. A
+ * server's own first row, before it is matched to a workspace, can be opened,
+ * so a first sign-up there still may finish later.
+ */
+function nothingToOpenOn(serverId: string): boolean {
+  const held = workspacesStore.onServer(serverId);
+  return (
+    held.length > 0 &&
+    held.every((workspace) => workspaceUnavailability(workspace, held.length) !== null)
+  );
+}
 
 /**
  * The server the page on screen is the setup of, if it has one yet: the one a
@@ -408,13 +429,17 @@ function currentPage(
     case 'pickWorkspace':
     case 'createWorkspace':
       if (server === null) break;
-      return <OrganizationPlace server={server} goTo={goTo} back={back} />;
+      return (
+        <OrganizationPlace server={server} goTo={goTo} back={back} finishOnHome={finishOnHome} />
+      );
     case 'meetBuddy': {
       if (server === null) break;
       const workspaceId = workspacesStore.idOnServerInScope(server.id);
       // The buddy belongs to a workspace; with none open there is one to choose first.
       if (workspaceId === null)
-        return <OrganizationPlace server={server} goTo={goTo} back={back} />;
+        return (
+          <OrganizationPlace server={server} goTo={goTo} back={back} finishOnHome={finishOnHome} />
+        );
       return (
         <ServerSteps server={server} place="buddy">
           <MeetBuddyReached serverId={server.id}>
@@ -474,11 +499,31 @@ const OrganizationPlace = observer(function OrganizationPlace({
   server,
   goTo,
   back,
+  finishOnHome,
 }: {
   server: SwitchServer;
   goTo: (page: OnboardingPage) => void;
   back: () => void;
+  finishOnHome: (serverId: string, how: 'finished') => Promise<void>;
 }) {
+  // Someone who already has a switch-buddy in the workspace they picked has
+  // nothing to meet: the picker stays up while that is read, then the app
+  // opens, with no buddy page drawn for the moment in between.
+  const afterPicked = async () => {
+    let agents: ManagedAgentView[] | null;
+    try {
+      agents = await rpc.managedAgents.list(server.id);
+    } catch (cause) {
+      log.warn('onboarding: could not read the agents of the workspace picked', { cause });
+      // The buddy page reads them itself, and says so when it cannot.
+      goTo('meetBuddy');
+      return;
+    }
+    if (agents !== null && findBuddy(agents) !== null) {
+      reportBuddyStep('opened_existing', null, server.id);
+      await finishOnHome(server.id, 'finished');
+    } else goTo('meetBuddy');
+  };
   return (
     <ServerSteps server={server} place="organization">
       {onboardingStore.page === 'createWorkspace' ? (
@@ -493,7 +538,7 @@ const OrganizationPlace = observer(function OrganizationPlace({
         <PickWorkspacePage
           server={server}
           onBack={back}
-          onPicked={() => goTo('meetBuddy')}
+          onPicked={() => void afterPicked()}
           onCreate={() => goTo('createWorkspace')}
         />
       )}

@@ -5,9 +5,11 @@
  * account and its emailed code are all done in Console. It may load only the
  * Switch server, WorkOS's authorize endpoint the server sends it to, the
  * AuthKit domain that endpoint sends it on to, and the address on this computer
- * the sign-in is handed back to. Both WorkOS hosts are learned from the
+ * the sign-in is handed back to. The WorkOS hosts are learned from the
  * redirects themselves, each from the one before it, so nothing a page shows
- * can widen the list.
+ * can widen the list. A WorkOS environment with domains of its own has one
+ * more: WorkOS's authorize endpoint sends the sign-in to the same endpoint on
+ * the environment's authentication domain, which sends it on to AuthKit's.
  *
  * Anywhere else is an identity provider the person picked on AuthKit's page:
  * Google, GitHub, Microsoft, or their organization's own. Google refuses to
@@ -84,7 +86,8 @@ function parsed(url: string): URL | null {
 export class AuthKitNavigationPolicy {
   private readonly serverOrigins: Set<string>;
   private readonly handoff: URL;
-  private authorizeOrigin: string | null = null;
+  /** WorkOS's authorize endpoint, and the environment's own domain for it when it has one. */
+  private readonly authorizeOrigins = new Set<string>();
   private authKitOrigin: string | null = null;
   /** The origin of the page the window is on, or is being redirected from. */
   private current: string;
@@ -124,25 +127,21 @@ export class AuthKitNavigationPolicy {
       return this.allow(target);
     }
     const secure = target.protocol === 'https:';
-    if (
-      fromServer &&
-      secure &&
-      this.authorizeOrigin === null &&
-      target.pathname === AUTHORIZE_PATH
-    ) {
-      this.authorizeOrigin = origin;
+    const toAuthorize = secure && target.pathname === AUTHORIZE_PATH;
+    if (fromServer && toAuthorize && this.authorizeOrigins.size === 0) {
+      this.authorizeOrigins.add(origin);
       return this.allow(target);
     }
-    if (origin === this.authorizeOrigin) return this.allow(target);
+    if (this.authorizeOrigins.has(origin)) return this.allow(target);
     if (
       kind === 'redirect' &&
       secure &&
       this.authKitOrigin === null &&
-      this.authorizeOrigin !== null &&
-      this.current === this.authorizeOrigin &&
+      this.authorizeOrigins.has(this.current) &&
       directProviderFor(target.hostname) === null
     ) {
-      this.authKitOrigin = origin;
+      if (toAuthorize) this.authorizeOrigins.add(origin);
+      else this.authKitOrigin = origin;
       return this.allow(target);
     }
     if (origin === this.authKitOrigin) return this.allow(target);

@@ -92,6 +92,7 @@ function FirstRunSteps({ onboarding, children }: { onboarding: boolean; children
     <BuddyFrame carriedLineId={null} lastLineId={null} cardDelay={0} exit={null} actions={null} leaving={false}
       intro={signingUp ? buddyIntro(user?.name) : null}
       step="license"
+      wide
       title="Review the license"
       lines={signingUp ? [greeting(user?.name), ...licenseLines("first")] : licenseLines("changed")}
     >

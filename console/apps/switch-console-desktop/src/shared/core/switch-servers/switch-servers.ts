@@ -215,6 +215,12 @@ export type UpdateServerResult = {
   propagation: ServerApiUrlPropagation;
 };
 
+/**
+ * Where on the app's page the sign-in page of a server signing in through
+ * WorkOS AuthKit goes, in the page's own pixels from its top left corner.
+ */
+export type SignInViewBounds = { x: number; y: number; width: number; height: number };
+
 /** Authentication and account capabilities — read unauthenticated from
  * `GET /gateway/auth/config` so the UI shows the right options. */
 export type SwitchAuthConfig = {
@@ -229,8 +235,8 @@ export type SwitchAuthConfig = {
   oidcBrowserHandoff: boolean;
   /**
    * Who the server's browser sign-in goes through (`sign_in_provider`):
-   * `workos` for WorkOS AuthKit's hosted page, which Console can show in a
-   * window of its own; `oidc` for a generic OIDC provider. Null with no browser
+   * `workos` for WorkOS AuthKit's hosted page, which Console can show on its
+   * own sign-in page; `oidc` for a generic OIDC provider. Null with no browser
    * sign-in, and for a server predating the field, which keeps the browser.
    */
   signInProvider: 'workos' | 'oidc' | null;
@@ -278,6 +284,16 @@ export type StoppedForDeletedAccount = {
    */
   machineLeftRunning: 'another_account' | 'unconfirmed' | null;
 };
+
+/**
+ * Where deleting an account has got to: `finished` once it is gone, this
+ * Console signed out of it, and what this computer ran for it stopped (said in
+ * `stopped`); otherwise `waiting` says what it waits on (a cloud box still
+ * being removed), nothing of the account is gone yet, and asking again carries on.
+ */
+export type DeleteAccountProgress =
+  | { finished: true; stopped: StoppedForDeletedAccount }
+  | { finished: false; waiting: string | null };
 
 /** What a switch-core says about itself to an authenticated client (CHOO-1865).
  *
@@ -495,17 +511,17 @@ export type RemoteRoomSummary = {
   serverPermissions?: {
     canWrite: boolean;
     canChangeMembers: boolean;
-    /** Bringing agents in: being in the room, or a workspace admin. */
+    /** Bringing agents in: being in the room. */
     canInviteAgents: boolean;
-    /** Adding people and attaching resources: being in the room, or a workspace admin. */
+    /** Adding people and attaching resources: being in the room. */
     canAddPeople: boolean;
     canAttach: boolean;
-    /** Taking agents out: the room's owner, a room admin or a workspace admin. */
+    /** Taking agents out: the room's owner, a room admin or the platform operator. */
     canRemoveMembers: boolean;
     canManage: boolean;
-    /** Archiving and unarchiving: the room's owner, a room admin or a workspace admin. */
+    /** Archiving and unarchiving: the room's owner, a room admin or the platform operator. */
     canArchive: boolean;
-    /** Choosing the room's room admins: the room's owner or a workspace admin. */
+    /** Choosing the room's room admins: the room's owner or the platform operator. */
     canManageAdmins: boolean;
     canUnlink: boolean;
   };
@@ -581,7 +597,7 @@ export type RemoteRoomDetail = RemoteRoomSummary & {
 
 /**
  * One of a room's room admins (mirrors the gateway `RoomAdminEntry`): a person
- * in the room its owner, or a workspace admin, let change it as the owner does.
+ * in the room its owner, or the platform operator, let change it as the owner does.
  */
 export type RemoteRoomAdmin = {
   userId: string;
@@ -606,12 +622,12 @@ export type SetRoomTriageAgentParams = {
   agentId: string | null;
 };
 
-/** `public` lets every member of the workspace in; `private` only the owner and admins. */
+/** `public` lets every member of the workspace in; `private` only the owner (or the operator). */
 export type RoomVisibility = 'public' | 'private';
 
 /**
- * A room's access: who may see it. Changing a room is its owner's and the
- * admins' either way, so its write visibility is not read here, and a room
+ * A room's access: who may see it. Changing a room is its owner's (or the
+ * operator's) either way, so its write visibility is not read here, and a room
  * once "read & write" or "read only" is public like the rest.
  */
 export type RoomAccess = 'public' | 'private';
@@ -676,7 +692,7 @@ export type UpdateRoomParams = {
   name?: string;
   description?: string;
   instructions?: string;
-  /** Changing it is for the room's owner or an admin; the server refuses anyone else. */
+  /** Changing it is for the room's owner (or the platform operator); the server refuses anyone else. */
   readVisibility?: RoomVisibility;
 };
 
@@ -1438,6 +1454,15 @@ export type AddressingRule = {
 
 export type AddressingPolicy = {
   rules: AddressingRule[];
+};
+
+/** An agent's addressing policy, and what the signed-in user may do with it. */
+export type AgentAddressing = {
+  /** Null when the agent is open (no policy set). */
+  policy: AddressingPolicy | null;
+  /** They may let more people or agents address it: its owner, or a
+   * workspace admin when it acts for no person. */
+  canWiden: boolean;
 };
 
 /**

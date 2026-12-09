@@ -77,6 +77,7 @@ vi.mock('@renderer/features/workspaces/workspaces-store', () => ({
     setActive: setActiveWorkspace,
     create: createWorkspace,
     idOnServerInScope: () => active.workspaceId,
+    onServer: () => [],
   },
 }));
 
@@ -153,6 +154,8 @@ function workspace(id: string, name: string) {
     tenantId: `tenant-${id}`,
     slug: name.toLowerCase(),
     role: 'owner' as const,
+    organizationId: null,
+    organizationName: null,
     createdAt: '2026-01-01T00:00:00Z',
     updatedAt: '2026-01-01T00:00:00Z',
   };
@@ -490,7 +493,7 @@ describe('a server whose organizations live in the shared directory (production)
     expect(onboardingStore.page).toBe('createWorkspace');
     await click(el, 'Sign in again');
 
-    expect(oidcLogin).toHaveBeenCalledWith('srv-1', null, false);
+    expect(oidcLogin).toHaveBeenCalledWith('srv-1', null, null);
     expect(createWorkspace).toHaveBeenCalledTimes(2);
     expect(createWorkspace).toHaveBeenLastCalledWith('srv-1', 'Acme');
     // It does not onboard people, so there are no team questions.
@@ -680,7 +683,11 @@ function watchPainted(): { painted: () => string; stop: () => void } {
   };
 }
 
-const PICKER_TEXT = ['Choose your workspace', 'Checking which workspaces you’re in'];
+const PICKER_TEXT = [
+  'Choose your workspace',
+  'Choose your organization',
+  'Checking which workspaces you’re in',
+];
 
 describe('between the license and the organization', () => {
   beforeEach(() => serverKind({ onboarding: true }));

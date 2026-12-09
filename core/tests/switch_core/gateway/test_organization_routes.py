@@ -1364,7 +1364,9 @@ class TestListingOrganizationsAndWorkspaces:
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
         """A private room they are not in is not counted to them, nor another
-        person's agent: as their own Rooms and Agents lists hold them."""
+        person's agent: as their own Rooms and Agents lists hold them. The
+        organization's admin is counted every agent, and still only the rooms
+        they may read."""
         ada, carol, bob = _name("ada"), _name("carol"), _name("bob")
         tenant_id = await _workspace(
             session_factory,
@@ -1399,7 +1401,7 @@ class TestListingOrganizationsAndWorkspaces:
             [row] = response.json()
             counts[who] = (row["users"], row["agents"], row["rooms"])
 
-        assert counts == {ada: (3, 2, 2), bob: (3, 1, 1)}
+        assert counts == {ada: (3, 2, 1), bob: (3, 1, 1)}
 
     async def test_the_platform_operator_sees_every_workspace_of_it(
         self, session_factory: async_sessionmaker[AsyncSession]

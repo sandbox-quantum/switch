@@ -7,6 +7,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { Cloud, Laptop, Monitor, Server } from 'lucide-react';
 import { createElement, useRef, useState } from 'react';
 import { managedAgentLabel } from '@renderer/features/managed-agents/managed-agent-state';
+import { useDeviceRests } from '@renderer/features/managed-agents/use-machine-rest';
 import {
   MANAGED_AGENTS_KEY,
   useOwnedMachines,
@@ -30,6 +31,7 @@ type Props = BaseModalProps<void> & { agent: ManagedAgentView };
  */
 export function MoveAgentModal({ agent, onSuccess, onClose }: Props) {
   const machinesQuery = useOwnedMachines(agent.serverId);
+  const restOf = useDeviceRests(agent.serverId, machinesQuery.data);
   const queryClient = useQueryClient();
   const [moving, setMoving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -46,7 +48,8 @@ export function MoveAgentModal({ agent, onSuccess, onClose }: Props) {
     ? machinesQuery.data
         .filter((machine) => machine.id !== agent.machine?.id && machine.state !== 'revoked')
         .map((machine) => {
-          const target = moveTarget(machine, provider);
+          const rest = restOf(machine);
+          const target = moveTarget(machine, provider, rest);
           const Icon =
             machine.local?.kind === 'this-computer'
               ? Laptop
@@ -62,6 +65,7 @@ export function MoveAgentModal({ agent, onSuccess, onClose }: Props) {
             kindLabel: machineKindLabel(machine),
             icon: createElement(Icon, { className: 'size-4 text-foreground-muted' }),
             state: machine.state,
+            rest,
             thisComputer: machine.local?.kind === 'this-computer',
             selectable: target.selectable,
             selectabilityTone: target.tone,

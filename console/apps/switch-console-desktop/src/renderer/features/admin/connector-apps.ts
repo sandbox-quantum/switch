@@ -47,6 +47,10 @@ export interface Instruction {
   items: string[];
   /** Fields to fill in at the vendor, as one table: a value to copy, or the values to pick. */
   fields: SetupField[];
+  /** The step as an action, shown above its text; absent where the text says it all. */
+  title?: string;
+  /** Said after the step's link and values: what to do once they are in, or a limit to know. */
+  after?: string;
 }
 
 export interface SetupField {
@@ -69,10 +73,11 @@ const BIGQUERY = 'bigquery';
 const GITLAB = 'gitlab';
 const SALESFORCE = 'salesforce';
 const ASANA = 'asana';
+const SNOWFLAKE = 'snowflake';
 
 export function vendorName(app: Pick<ConnectorApp, 'slug' | 'kind' | 'name'>): string {
   if (app.kind === 'github_app') return 'GitHub';
-  if (app.slug === GOOGLE) return 'Google';
+  if (app.slug === GOOGLE || app.slug === BIGQUERY) return 'Google';
   return app.name;
 }
 
@@ -193,7 +198,7 @@ export function actionLabel(app: ConnectorApp, action: CardAction): string {
     case 'set_up':
       return `Set up ${app.kind === 'github_app' ? 'GitHub' : app.name}`;
     case 'manage_here':
-      return 'Manage it here instead';
+      return 'Move into Switch';
     case 'check':
       return 'Check it works';
     case 'update_secret':
@@ -230,6 +235,16 @@ export function configuredSentence(app: ConnectorApp): string {
   if (waitingForRestart(app))
     return `${from} A copy is saved here, same client. Remove the ${one ? 'variable' : 'variables'} and restart Switch to use the copy.`;
   return from;
+}
+
+/** Whether `value` is one `field` takes, as Core checks it: its pattern, in full. */
+export function fitsChoice(field: ConnectorApp['choice_fields'][number], value: string): boolean {
+  try {
+    return new RegExp(`^(?:${field.pattern})$`).test(value);
+  } catch {
+    // A pattern this renderer can't read: Core still checks the value.
+    return value !== '';
+  }
 }
 
 export function secretFields(app: Pick<ConnectorApp, 'kind'>): SecretField[] {
@@ -280,7 +295,7 @@ export function readOnlySentence(
 
 /** Google's choice of who may connect; it changes only the instructions. */
 export function asksWhoConnects(app: Pick<ConnectorApp, 'slug'>): boolean {
-  return app.slug === GOOGLE;
+  return app.slug === GOOGLE || app.slug === BIGQUERY;
 }
 
 /** Whether step 1 offers to turn its Setup steps into links to the person's own org. */
@@ -288,10 +303,46 @@ export function asksForOrgAddress(app: Pick<ConnectorApp, 'slug'>): boolean {
   return app.slug === SALESFORCE;
 }
 
-export function audienceText(audience: Audience): string {
-  return audience === 'internal'
-    ? "Under Audience, choose Internal. Only people in your Google organization can connect, and Google doesn't need to review the app."
-    : "Under Audience, choose External, and add the people who will try it as test users. Until Google verifies the app, only test users can connect, and they must reconnect every 7 days. Because Switch reads Drive, Google's review includes a security assessment renewed every year.";
+/** Whether a sign-in asks for all of Drive (`drive` or `drive.readonly`), which Google reviews more closely. */
+export function readsAllOfDrive(app: Pick<ConnectorApp, 'scopes'>): boolean {
+  return app.scopes.some(
+    (scope) => scope.endsWith('/auth/drive') || scope.endsWith('/auth/drive.readonly')
+  );
+}
+
+/** Google's Audience step: Internal, or External with test users until Google verifies the app. */
+export function audienceStep(audience: Audience, allOfDrive: boolean): Instruction {
+  const link = { label: 'Open Audience', href: `${GOOGLE_CLOUD}/auth/audience` };
+  if (audience === 'internal')
+    return {
+      title: 'Set the audience',
+      text: 'Select Internal. Google verification is not required for internal apps.',
+      after:
+        'Internal is only available for projects within a Google organization. Greyed out? Use a project in your organization, or choose Anyone with a Google account above.',
+      copy: [],
+      link,
+      items: [],
+      fields: [],
+    };
+  const review = allOfDrive
+    ? " Because Switch reads all of Drive, Google's review includes a security assessment renewed every year."
+    : " To let anyone connect, publish the app and submit it for Google's verification.";
+  return {
+    title: 'Set the audience',
+    text: 'Select External, and add the people who will try it as test users.',
+    after: `Until Google verifies the app, only test users can connect, they see a warning that it is unverified, and they reconnect every 7 days.${review}`,
+    copy: [],
+    link,
+    items: [],
+    fields: [],
+  };
+}
+
+/** Step 1's heading: what is made at the vendor. */
+export function createStepTitle(app: Pick<ConnectorApp, 'slug' | 'name' | 'kind'>): string {
+  return app.slug === GOOGLE || app.slug === BIGQUERY
+    ? 'Create an OAuth app'
+    : `Create the app at ${vendorName(app)}`;
 }
 
 const GOOGLE_CLOUD = 'https://console.cloud.google.com';
@@ -343,6 +394,25 @@ export function salesforceSetupBase(address: string): string | null {
 
 function salesforceLink(base: string | null, label: string, page: string): Instruction['link'] {
   return base === null ? null : { label, href: `${base}/lightning/setup/${page}` };
+}
+
+const SNOWFLAKE_MCP_DOCS =
+  'https://docs.snowflake.com/en/user-guide/snowflake-cortex/cortex-agents-mcp';
+
+/** The security integration Snowflake's administrator creates for Switch. */
+export function snowflakeIntegration(redirect: string | null): string {
+  return [
+    'CREATE SECURITY INTEGRATION SWITCH',
+    '  TYPE = OAUTH ENABLED = TRUE',
+    `  OAUTH_CLIENT = CUSTOM OAUTH_CLIENT_TYPE = 'CONFIDENTIAL'`,
+    `  OAUTH_REDIRECT_URI = '${redirect ?? `<Switch's callback URL>`}'`,
+    // Snowflake refuses an http redirect unless the integration allows it,
+    // as a local server's is.
+    ...(redirect?.startsWith('http://') ? ['  OAUTH_ALLOW_NON_TLS_REDIRECT_URI = TRUE'] : []),
+    '  OAUTH_ISSUE_REFRESH_TOKENS = TRUE',
+    '  OAUTH_USE_SECONDARY_ROLES = NONE',
+    `  ALLOWED_ROLES_LIST = ('<role>');`,
+  ].join('\n');
 }
 
 /** Step 1 of setting up: creating the app at the vendor, one page at a time. */
@@ -454,31 +524,44 @@ export function setupInstructions(
   if (app.slug === BIGQUERY)
     return [
       {
-        text: 'In Google Cloud, create a project for Switch, or pick one. The BigQuery API is on in a new project.',
+        title: 'Select a Google Cloud project',
+        text:
+          audience === 'internal'
+            ? 'Create or select a project under your organization. The BigQuery API is on in a new project.'
+            : 'Create or select a project. The BigQuery API is on in a new project.',
         copy: [],
-        link: { label: 'Create a project', href: `${GOOGLE_CLOUD}/projectcreate` },
+        link: { label: 'Open Google Cloud', href: `${GOOGLE_CLOUD}/home/dashboard` },
         items: [],
         fields: [],
       },
       {
-        text: 'In Google Auth Platform, under Branding, enter an app name people will recognise and a support email. Under Audience, choose who can sign in: Internal for your organization only, or External with each person added as a test user until the app is published. Until then, Google ends each sign-in after 7 days.',
+        title: 'Configure branding',
+        text: 'Enter an app name and support email.',
         copy: [],
         link: { label: 'Open Branding', href: `${GOOGLE_CLOUD}/auth/branding` },
         items: [],
         fields: [],
       },
+      audienceStep(audience, false),
       {
-        text: 'Under Clients, create a client of type Web application.',
+        title: 'Create an OAuth client',
+        text: 'Select Web application as the application type.',
         copy: [],
         link: { label: 'Open Clients', href: `${GOOGLE_CLOUD}/auth/clients` },
         items: [],
         fields: [],
       },
-      redirectStep(
-        'Under Authorized redirect URIs, add each of these, create the client, and copy its Client ID and Client secret:',
-        redirectUris(app)
-      ),
       {
+        title: 'Add the redirect URIs',
+        text: 'Paste each of these under Authorized redirect URIs.',
+        after: 'Create the client and save its Client ID and Client secret.',
+        copy: redirectUris(app),
+        link: null,
+        items: [],
+        fields: [],
+      },
+      {
+        title: 'Give people BigQuery roles',
         text: 'Give each person who connects the roles BigQuery MCP Tool User, BigQuery Job User and BigQuery Data Viewer on the project, or more where agents should change data.',
         copy: [],
         link: null,
@@ -525,6 +608,37 @@ export function setupInstructions(
         fields: [],
       },
     ];
+  if (app.slug === SNOWFLAKE)
+    return [
+      {
+        text: 'In Snowflake, as an account administrator, create the MCP server (CREATE MCP SERVER) and a role with USAGE on it, on a warehouse and on only the objects its tools need. Make it the default role of the people who will connect.',
+        copy: [],
+        link: { label: `Open Snowflake's guide`, href: SNOWFLAKE_MCP_DOCS },
+        items: [],
+        fields: [],
+      },
+      {
+        text: 'Create a security integration for Switch, putting that role in ALLOWED_ROLES_LIST:',
+        copy: [snowflakeIntegration(app.redirect_uri)],
+        link: null,
+        items: [],
+        fields: [],
+      },
+      {
+        text: 'Copy its client ID and client secret (OAUTH_CLIENT_ID and OAUTH_CLIENT_SECRET) from:',
+        copy: ["SELECT SYSTEM$SHOW_OAUTH_CLIENT_SECRETS('SWITCH');"],
+        link: null,
+        items: [],
+        fields: [],
+      },
+      {
+        text: 'Next, enter them with the account identifier from your account URL, and the database, schema and name of the MCP server.',
+        copy: [],
+        link: null,
+        items: [],
+        fields: [],
+      },
+    ];
   if (app.slug === ASANA)
     return [
       {
@@ -553,41 +667,44 @@ export function setupInstructions(
   if (app.slug === GOOGLE)
     return [
       {
-        text: 'In Google Cloud, create a project for Switch, or pick an existing one.',
+        title: 'Select a Google Cloud project',
+        text:
+          audience === 'internal'
+            ? 'Create or select a project under your organization.'
+            : 'Create or select a project.',
         copy: [],
-        link: { label: 'Create a project', href: `${GOOGLE_CLOUD}/projectcreate` },
+        link: { label: 'Open Google Cloud', href: `${GOOGLE_CLOUD}/home/dashboard` },
         items: [],
         fields: [],
       },
       {
-        text: 'In Google Auth Platform, under Branding, enter an app name people will recognise and a support email.',
+        title: 'Configure branding',
+        text: 'Enter an app name and support email.',
         copy: [],
         link: { label: 'Open Branding', href: `${GOOGLE_CLOUD}/auth/branding` },
         items: [],
         fields: [],
       },
+      audienceStep(audience, readsAllOfDrive(app)),
       {
-        text: audienceText(audience),
-        copy: [],
-        link: { label: 'Open Audience', href: `${GOOGLE_CLOUD}/auth/audience` },
-        items: [],
-        fields: [],
-      },
-      {
-        text: 'Under Clients, create a client of type Web application.',
+        title: 'Create an OAuth client',
+        text: 'Select Web application as the application type.',
         copy: [],
         link: { label: 'Open Clients', href: `${GOOGLE_CLOUD}/auth/clients` },
         items: [],
         fields: [],
       },
       {
-        text: 'Add this under Authorized redirect URIs, create the client, and copy its Client ID and Client secret:',
+        title: 'Add the redirect URI',
+        text: 'Paste this under Authorized redirect URIs.',
+        after: 'Create the client and save its Client ID and Client secret.',
         copy: present(redirect),
         link: null,
         items: [],
         fields: [],
       },
       {
+        title: 'Enable the APIs',
         text: 'Enable the Google Drive, Docs, Sheets, Slides and Calendar APIs for the project.',
         copy: [],
         link: { label: 'Open the API Library', href: `${GOOGLE_CLOUD}/apis/library` },
@@ -638,7 +755,10 @@ export function removeWarning(app: ConnectorApp): string {
 }
 
 export interface ChecklistItem {
+  title: string;
   text: string;
+  /** Done where Switch is deployed, not on this page. */
+  onServer: boolean;
   done: boolean;
 }
 
@@ -656,12 +776,24 @@ const HELM_VALUES: Record<string, string> = {
 export function moveChecklist(app: ConnectorApp): ChecklistItem[] {
   const helm = HELM_VALUES[app.slug];
   return [
-    { text: 'Copy into Switch. Nothing is retyped.', done: waitingForRestart(app) },
     {
+      title: 'Copy the app into Switch',
+      text: 'Switch saves the client and secret it uses now. Nothing is retyped.',
+      onServer: false,
+      done: waitingForRestart(app),
+    },
+    {
+      title: 'Remove it from the configuration',
       text: `Remove ${variables(app)} from the server's configuration.${helm ? ` For Helm, that is ${helm}.` : ''}`,
+      onServer: true,
       done: false,
     },
-    { text: 'Restart Switch.', done: false },
+    {
+      title: 'Restart Switch',
+      text: 'After the restart, Switch uses the copy and this page manages the app.',
+      onServer: true,
+      done: false,
+    },
   ];
 }
 
@@ -795,6 +927,10 @@ export function appDetails(
         ? row(detailLabel(name), value, false, `https://github.com/apps/${value}`)
         : row(detailLabel(name), value)
     );
+  }
+  for (const field of app.choice_fields) {
+    const value = app.choices[field.name];
+    if (value) credentials.push(row(field.label, value, true));
   }
   for (const [name, secret] of Object.entries(app.secrets)) {
     const label = detailLabel(name);

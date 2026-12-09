@@ -265,6 +265,7 @@ def test_a_download_stops_at_the_size_limit(served: list[_Served]) -> None:
         "https://evil-slack-gov.com/x",
         "https://.slack.com/x",
         "https://attacker.com\\.slack.com/x",
+        "https://@files.slack.com/x",
     ],
 )
 def test_a_url_off_slacks_hosts_is_refused(served: list[_Served], url: str) -> None:

@@ -379,6 +379,7 @@ class TestIssue:
                 tool_mode="deny",
                 tools=[],
                 resources={"installation_id": 1, "repository_ids": [2]},
+                chosen_resources={},
                 account_id="1001",
                 created_by=owner.id,
             )
@@ -524,10 +525,11 @@ class TestReadOnlyApp:
 
 class TestSwitchingWays:
     """Moving between the App's sign-in and a pasted token for the same
-    GitHub account drops the grants, whose shape no longer fits, and names
-    the agents to grant GitHub again."""
+    GitHub account keeps the grants, though their shape no longer fits: an
+    App grant gives no access on a pasted token, which can't be limited to
+    its repositories, and the reconnect names the agents."""
 
-    async def test_pasting_a_token_drops_the_app_grants(
+    async def test_pasting_a_token_keeps_the_app_grants_without_access(
         self, broker, session_factory, fake
     ) -> None:
         async with session_factory() as session:
@@ -545,6 +547,7 @@ class TestSwitchingWays:
                 tool_mode="deny",
                 tools=[],
                 resources={"installation_id": 1, "repository_ids": [2]},
+                chosen_resources={},
                 account_id="1001",
                 created_by=owner.id,
             )
@@ -553,10 +556,18 @@ class TestSwitchingWays:
         warning = await _pasted(broker, session_factory, owner)
 
         assert warning is not None
-        assert "Grant GitHub again to these agents: planner." in warning
-        assert await _grants(session_factory, agent) == []
+        assert (
+            "These agents' GitHub grants name repositories, which a pasted token "
+            "can't be limited to, so they give no access until you grant GitHub "
+            "to them again or sign in through the GitHub App: planner."
+        ) in warning
+        assert await _grants(session_factory, agent) == ["github"]
+        with pytest.raises(ServiceError) as refused:
+            await _issue(broker, session_factory, agent.id)
+        assert refused.value.code == "grant_no_access"
+        assert "names no repositories" in refused.value.message
 
-    async def test_signing_in_drops_the_token_grants(
+    async def test_signing_in_keeps_the_token_grants_without_access(
         self, broker, session_factory, fake
     ) -> None:
         owner, agent = await _connected(broker, session_factory)
@@ -565,8 +576,10 @@ class TestSwitchingWays:
         warning = await _signed_in(broker, session_factory, owner)
 
         assert warning is not None
-        assert "Grant GitHub again to these agents: planner." in warning
-        assert await _grants(session_factory, agent) == []
+        assert (
+            "Grant GitHub again to these agents, choosing their repositories: planner."
+        ) in warning
+        assert await _grants(session_factory, agent) == ["github"]
 
     async def test_a_new_token_keeps_the_grants(
         self, broker, session_factory, fake
@@ -640,6 +653,7 @@ class TestAppTakenAway:
                 tool_mode="deny",
                 tools=[],
                 resources={"installation_id": 1, "repository_ids": [2]},
+                chosen_resources={},
                 account_id="1001",
                 created_by=owner.id,
             )

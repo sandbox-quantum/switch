@@ -19,11 +19,15 @@ import {
 } from "@mui/material";
 import { useState } from "react";
 import { type ServiceConnection, type ServicePasteMethod, connectServiceWithPaste } from "../../data/api";
-import { CONSOLE_SIGN_IN_NOTE, initialChoices, pastedLasts, prefilledAccess } from "./connectorProfile";
+import { CONSOLE_SIGN_IN_NOTE, initialChoices, isPasted, pastedLasts, prefilledAccess } from "./connectorProfile";
 
 function blank(method: ServicePasteMethod): Record<string, string> {
   return Object.fromEntries(method.fields.map((field) => [field.name, ""]));
 }
+
+/** Said when GitHub, signed in through its App, is connected with a token instead. */
+export const SWITCH_TO_TOKEN_NOTE =
+  "This replaces your GitHub App sign-in. Your agents keep their grants, but a token can't be limited to their repositories, so those grants give no access until you sign in with the GitHub App again.";
 
 /**
  * Connecting a service that signs in only through Switch Console by pasting
@@ -190,7 +194,13 @@ export default function PasteDialog({
               ? method.access_note
               : `${pastedLasts(connection.name, method.expires)} ${method.access_note}`}
           </Typography>
-          {!replacing && !connection.web_sign_in && connection.sign_in_unavailable_reason === null && (
+          {!replacing && connection.slug === "github" && connection.status === "active" && !isPasted(connection) && (
+            <Alert severity="info">{SWITCH_TO_TOKEN_NOTE}</Alert>
+          )}
+          {!replacing &&
+            !connection.web_sign_in &&
+            !connection.manual_sign_in &&
+            connection.sign_in_unavailable_reason === null && (
             <Typography variant="caption" color="text.secondary">
               {CONSOLE_SIGN_IN_NOTE}
             </Typography>

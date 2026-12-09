@@ -80,6 +80,20 @@ export const serviceGrantSchema = z.object({
   access: z.enum(['read', 'write']),
   tool_mode: z.enum(['allow', 'deny']),
   tools: z.array(z.string()),
+  /**
+   * The only tools of the vendor's MCP servers the session may list and call,
+   * for a service Switch lists by level; null where the vendor's tools pass
+   * through as it lists them, and from a Switch that predates the lists.
+   */
+  listed_tools: z.array(z.string()).nullable().default(null),
+  /**
+   * True where the session may list and call only the tools the vendor's own
+   * annotations mark read-only (`readOnlyHint`): a read grant on a service
+   * whose levels follow the vendor's labels. False from a Switch from before it.
+   */
+  vendor_read_only: z.boolean().default(false),
+  /** Tools of the vendor's MCP servers no grant is offered, whatever their label. */
+  withheld_tools: z.array(z.string()).default([]),
   resources: z.record(z.string(), z.unknown()),
   /** Moves on every change to the grant. Absent from a Switch from before it. */
   revision: z.number().int().optional(),
@@ -197,9 +211,22 @@ export function endsServiceUse(code: string): boolean {
   );
 }
 
+/** A repository the grant chose that the token does not reach now, and why. */
+const missingRepositorySchema = z.object({
+  name: z.string().nullable(),
+  reason: z.string().nullable(),
+});
+export type MissingRepository = z.infer<typeof missingRepositorySchema>;
+
 /** What a session host is answered when it asks for a service token. */
 export const serviceTokenAnswerSchema = z.discriminatedUnion('kind', [
-  z.object({ kind: z.literal('token'), token: z.string().min(1), expiresAt: z.string() }),
+  z.object({
+    kind: z.literal('token'),
+    token: z.string().min(1),
+    expiresAt: z.string(),
+    /** Absent from a host from before it. */
+    missing: z.array(missingRepositorySchema).optional(),
+  }),
   z.object({
     kind: z.literal('refused'),
     code: z.string(),
@@ -224,6 +251,8 @@ export type IssuedServiceToken = {
   expiresAt: number;
   useUntil: number;
   grantRevision: number | null;
+  /** The repositories the grant chose that the token does not reach now. */
+  missingRepositories: MissingRepository[];
 };
 export type ServiceRefusal = { code: string; message: string; retryable: boolean };
 
@@ -236,6 +265,8 @@ const issuedSchema = z.object({
   expires_in: z.number().int().nonnegative().nullable().optional(),
   use_until: z.string().optional(),
   grant_revision: z.number().int().optional(),
+  // Additive; absent from a Switch that predates it.
+  missing_repositories: z.array(missingRepositorySchema).optional(),
 });
 const refusalSchema = z.object({
   error: z.object({ code: z.string(), message: z.string(), retryable: z.boolean() }),
@@ -253,7 +284,10 @@ export async function issueServiceToken(
 ): Promise<IssuedServiceToken | ServiceRefusal> {
   const url =
     switchEndpoint.endpoint.replace(/\/$/, '') +
-    `/agents/${encodeURIComponent(switchEndpoint.agentId)}/service-tokens/${encodeURIComponent(service)}`;
+    `/agents/${encodeURIComponent(switchEndpoint.agentId)}/service-tokens/${encodeURIComponent(service)}` +
+    // This host offers a grant only its level's vendor tools (`VendorServer`),
+    // which Switch asks of a host before it hands out a Stripe token.
+    '?tool_levels=true';
   let response: Response;
   try {
     response = await agentFetch(
@@ -292,6 +326,7 @@ export async function issueServiceToken(
       expiresAt: localUseUntil,
       useUntil: localUseUntil,
       grantRevision: issued.data.grant_revision ?? null,
+      missingRepositories: issued.data.missing_repositories ?? [],
     };
   }
   const expiresAt = Date.parse(issued.data.expires_at);
@@ -310,6 +345,7 @@ export async function issueServiceToken(
     expiresAt: localExpiry,
     useUntil: localExpiry - (expiresAt - useUntil),
     grantRevision: issued.data.grant_revision ?? null,
+    missingRepositories: issued.data.missing_repositories ?? [],
   };
 }
 

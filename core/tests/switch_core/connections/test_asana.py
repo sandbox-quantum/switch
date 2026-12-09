@@ -105,7 +105,11 @@ async def _identify(monkeypatch, vendor: _AsanaMcp) -> oauth.Identity:
     async with guarded_async_client(OutboundPolicy.parse("")) as http:
         adapter = OAuthAdapter(
             ASANA,
-            StaticClient(OAuthClientCredentials("synthetic-client", None, None)),
+            StaticClient(
+                OAuthClientCredentials(
+                    "synthetic-client", None, None, pinned_choices={}
+                )
+            ),
             http,
         )
         return await adapter.identify("example-bearer-value", {})

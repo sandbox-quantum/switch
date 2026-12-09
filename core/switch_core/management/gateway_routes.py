@@ -4,10 +4,11 @@ Cookie-authenticated through `get_current_user`, which binds the caller's
 tenant; every route then acts only on the caller's own controllers and
 agents, except that an admin of the workspace, or of its organization, sees
 every device and managed agent in it (`GET /workspace`), and removes any of
-them. Someone else's is otherwise answered exactly like one that does not
-exist, so these routes disclose nothing about another person's machines.
-The agent list (`gateway/agents.py`) names the device each agent is placed
-on to its owner and to workspace admins too.
+them (`authz.can_oversee`). Changing one, or what it runs, stays its owner's.
+Someone else's is otherwise answered exactly like one that does not exist, so
+these routes disclose nothing about another person's machines. The agent
+list (`gateway/agents.py`) names the device each agent is placed on to its
+owner and to workspace admins too.
 
 Failures use the same error envelope as the controller routes.
 """
@@ -20,7 +21,6 @@ from fastapi import APIRouter, Depends
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from switch_core.authz import Principal
 from switch_core.bridges.agent.protocol.agent_core import AgentCore
 from switch_core.config import DeploymentKind, SwitchConfig
 from switch_core.connections.broker import ServiceBroker, get_service_broker
@@ -33,7 +33,11 @@ from switch_core.db.models import (
 )
 from switch_core.db.stores.user_store import UserStore
 from switch_core.deeplinks import gateway_url_is_loopback, url_host_address
-from switch_core.gateway.auth import get_current_user, get_tenant_is_admin
+from switch_core.gateway.auth import (
+    caller_principal,
+    get_current_user,
+    get_tenant_is_admin,
+)
 from switch_core.gateway.dependencies import (
     current_telemetry,
     get_config,
@@ -231,16 +235,18 @@ async def list_workspace_devices(
     management: Management,
     user_store: Annotated[UserStore, Depends(get_user_store)],
 ) -> dict[str, list[dict[str, Any]]]:
-    """The workspace's devices, managed agents and operations, as the caller
-    may see them: everyone's to an admin, their own to anyone else, each
-    naming its owner and what the caller may do with it. Console reads the
-    caller's own from the lists below."""
+    """The caller's own devices and the operations sent to them, and the
+    workspace's managed agents as the caller may see them: everyone's to an
+    admin, their own to anyone else, each naming its owner and what the
+    caller may do with it. Console reads the caller's own from the lists
+    below."""
     return await workspace_devices(
         session,
         management,
         user_store,
         require_tenant_id(),
-        Principal(user.id, is_admin),
+        caller_principal(user, is_admin),
+        everyones_devices=False,
     )
 
 

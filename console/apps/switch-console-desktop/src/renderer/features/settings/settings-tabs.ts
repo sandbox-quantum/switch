@@ -93,7 +93,7 @@ export function settingsSections(audience: SettingsAudience): SettingsItem[][] {
   const main: SettingsItem[] = [
     { id: 'preferences', label: 'Preferences' },
     ...(audience.hasServer ? [{ id: 'messaging-apps' as const, label: 'Messaging apps' }] : []),
-    { id: 'clis-models', label: 'Agent providers' },
+    { id: 'clis-models', label: 'AI providers' },
     ...(audience.workspaceAdmin && audience.serviceConnections
       ? [{ id: 'connectors' as const, label: 'Connectors' }]
       : []),

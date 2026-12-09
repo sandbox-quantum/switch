@@ -60,6 +60,8 @@ const {
   fetchConnectorAppImpact,
   removeConnectorApp,
   removeServiceGrant,
+  checkServiceGrant,
+  dropServiceGrantRepositories,
   setServiceGrant,
   getGitHubConnection,
   startGitHubConnection,
@@ -143,6 +145,7 @@ const {
   updateManagedAgent,
   fetchAvatarSettings,
   fetchAgentIconChoices,
+  fetchAddressingPolicy,
 } = await import('./gateway-client');
 
 const SERVER = {
@@ -234,6 +237,8 @@ const CONNECTOR_APP = {
   connected_members: 3,
   workspaces: 1,
   stale_connections: 0,
+  choice_fields: [],
+  choices: {},
 };
 
 describe('gatewayFetch proactive session renewal', () => {
@@ -1203,6 +1208,38 @@ describe('agent display name', () => {
   });
 });
 
+describe('fetchAddressingPolicy', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.stubGlobal('fetch', fetchMock);
+    getSessionCookie.mockResolvedValue(makeJwt(24 * 60 * 60));
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("reads the agent's policy, and whether the signed-in user may let more in", async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse({ addressing_policy: ownerOnlyPolicy(), can_widen_addressing: false }) as never
+    );
+
+    expect(await fetchAddressingPolicy(SERVER, 'a1')).toEqual({
+      policy: ownerOnlyPolicy(),
+      canWiden: false,
+    });
+    expect((fetchMock.mock.calls[0] as unknown as [string])[0]).toBe(
+      'https://switch.example.com/gateway/agents/a1'
+    );
+  });
+
+  it('lets anyone who may change it widen it on a server too old to say, as that server does', async () => {
+    fetchMock.mockResolvedValue(jsonResponse({ addressing_policy: null }) as never);
+
+    expect(await fetchAddressingPolicy(SERVER, 'a1')).toEqual({ policy: null, canWiden: true });
+  });
+});
+
 describe('renameAgent', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -1583,6 +1620,8 @@ describe('GitHub connection transport', () => {
         github_app_slug: null,
         read_only_reason: null,
         pass_through: false,
+        grant_levels: false,
+        levels_from_vendor: false,
         token_lifetime: null,
         agent_access_note: null,
         loopback_ports: null,
@@ -1599,6 +1638,8 @@ describe('GitHub connection transport', () => {
         // A server without the workspace switch: no workspace layer.
         workspace_enabled: null,
         organization_locked: false,
+        sign_in_app: null,
+        app_in_review: false,
       },
       expect.objectContaining({ slug: 'jira', status: 'coming_soon', unavailable_reason: null }),
       expect.objectContaining({
@@ -1793,6 +1834,8 @@ describe('GitHub connection transport', () => {
         github_app_slug: null,
         read_only_reason: null,
         pass_through: false,
+        grant_levels: false,
+        levels_from_vendor: false,
         token_lifetime: null,
         agent_access_note: null,
         loopback_ports: null,
@@ -1808,6 +1851,8 @@ describe('GitHub connection transport', () => {
         consent: null,
         workspace_enabled: null,
         organization_locked: false,
+        sign_in_app: null,
+        app_in_review: false,
       },
     ]);
     const [url] = fetchMock.mock.calls.at(-1) as unknown as [string];
@@ -2063,12 +2108,12 @@ describe('GitHub connection transport', () => {
     fetchMock.mockResolvedValueOnce(
       new Response(JSON.stringify({ connected_members: 4, workspaces: 2 }))
     );
-    expect(await fetchConnectorAppImpact(SERVER, 'google-workspace', 'a b')).toEqual({
+    expect(await fetchConnectorAppImpact(SERVER, 'google-workspace', 'a b', false)).toEqual({
       connected_members: 4,
       workspaces: 2,
     });
     expect((fetchMock.mock.calls.at(-1) as unknown as [string])[0]).toBe(
-      'https://switch.example.com/gateway/connector-apps/google-workspace/impact?client_id=a+b'
+      'https://switch.example.com/gateway/connector-apps/google-workspace/impact?client_id=a+b&new_pins=false'
     );
 
     fetchMock.mockResolvedValueOnce(
@@ -2162,6 +2207,32 @@ describe('GitHub connection transport', () => {
     expect((fetchMock.mock.calls.at(-1) as unknown as [string, RequestInit])[1].method).toBe(
       'DELETE'
     );
+
+    // Checking a GitHub grant with GitHub again, and dropping what it no longer reaches.
+    const reach = {
+      state: 'ok',
+      checked_at: '2026-12-01T09:00:00Z',
+      repositories: [{ id: 70, name: 'example/app', state: 'ok', reason: null, fix_url: null }],
+    };
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ grant: { ...listed.grants[0], reach } }))
+    );
+    expect((await checkServiceGrant(SERVER, 'agent 1', 'github')).reach?.state).toBe('ok');
+    const [checkUrl, checkInit] = fetchMock.mock.calls.at(-1) as unknown as [string, RequestInit];
+    expect(checkUrl).toBe(
+      'https://switch.example.com/gateway/agents/agent%201/service-grants/github/check'
+    );
+    expect(checkInit.method).toBe('POST');
+
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ grant: { ...listed.grants[0], reach } }))
+    );
+    await dropServiceGrantRepositories(SERVER, 'agent 1', 'github', [72]);
+    const [dropUrl, dropInit] = fetchMock.mock.calls.at(-1) as unknown as [string, RequestInit];
+    expect(dropUrl).toBe(
+      'https://switch.example.com/gateway/agents/agent%201/service-grants/github/drop'
+    );
+    expect(JSON.parse(String(dropInit.body))).toEqual({ repository_ids: [72] });
   });
 });
 
@@ -3930,8 +4001,11 @@ describe('joining a workspace by e-mail domain', () => {
           tenant_id: 't9',
           tenant_slug: 'skunk',
           tenant_name: 'Skunkworks',
+          organization_name: 'Acme',
           domain: 'acme.example',
         },
+        // A server from before it named the organization.
+        { tenant_id: 't10', tenant_slug: 'old', tenant_name: 'Old', domain: 'acme.example' },
       ]) as never
     );
 
@@ -3942,7 +4016,15 @@ describe('joining a workspace by e-mail domain', () => {
     );
     expect(listed).toEqual({
       kind: 'listed',
-      workspaces: [{ tenantId: 't9', workspaceName: 'Skunkworks', domain: 'acme.example' }],
+      workspaces: [
+        {
+          tenantId: 't9',
+          workspaceName: 'Skunkworks',
+          organizationName: 'Acme',
+          domain: 'acme.example',
+        },
+        { tenantId: 't10', workspaceName: 'Old', organizationName: null, domain: 'acme.example' },
+      ],
     });
   });
 

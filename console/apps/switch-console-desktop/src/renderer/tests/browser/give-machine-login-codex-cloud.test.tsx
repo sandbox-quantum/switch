@@ -86,6 +86,7 @@ async function render(machine: OwnedMachine): Promise<HTMLElement> {
           machine={machine}
           provider="codex"
           onClose={() => {}}
+          ready={async () => {}}
         />
       </QueryClientProvider>
     )

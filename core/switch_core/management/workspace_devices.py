@@ -1,7 +1,8 @@
 """A workspace's devices, the agents managed on them and the operations sent
-to them, as one person may see them: everyone's to an admin of the workspace
-or of its organization, their own to anyone else. Removed devices are left
-out.
+to them, as one person may see them. Managed agents are everyone's to an
+admin of the workspace or of its organization and their own to anyone else.
+Devices are a person's own on the workspace's Devices page, admins included;
+Organization › Devices lists everyone's. Removed devices are left out.
 
 Organization › Devices reads each of its workspaces through this too, on
 that workspace's own session, so a row says nothing of which workspace it is
@@ -10,14 +11,17 @@ in.
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import Any, Literal
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from switch_core.authz import Principal
+from switch_core.authz import Principal, can_oversee
 from switch_core.config import ControllerRelease
 from switch_core.db.models import AgentController, AgentDefinition
+from switch_core.db.stores.hosted_machine_store import machines_of_controllers
 from switch_core.db.stores.user_store import UserStore
+from switch_core.gateway.hosted_machines import machine_rest
 from switch_core.management.placement import is_revoked
 from switch_core.management.schemas import (
     agent_status_from,
@@ -109,6 +113,7 @@ def _device(
     viewer: Principal,
     leases: ProcessLeases,
     release: ControllerRelease | None,
+    cloud_rest: dict[str, Any] | None,
 ) -> dict[str, Any]:
     owns = controller.owner_id == viewer.id
     cloud = controller.kind == "ec2"
@@ -140,7 +145,7 @@ def _device(
         # device (`service.refuse_cloud`).
         "can_edit": owns and not cloud,
         "can_recheck": owns,
-        "can_remove": (owns or viewer.is_admin) and not cloud,
+        "can_remove": can_oversee(viewer, controller.owner_id) and not cloud,
         # Its health, for whoever sees it: when it connected or why it went,
         # whether it runs the release Switch names, and each provider's
         # install and sign-in as it last reported them.
@@ -149,6 +154,11 @@ def _device(
         "update": _update_report(controller),
         "updated_by_console": updated_by_console(controller),
         "provider_reports": _provider_reports(controller),
+        # For a Switch Cloud device, what of its machine says whether it
+        # rests (`machine_rest`), so anyone who sees it is told it is asleep
+        # rather than offline. Null for any other device, and for a cloud
+        # device on no machine that serves the workspace.
+        "cloud_rest": cloud_rest,
     }
 
 
@@ -190,7 +200,7 @@ def _managed_agent(
         # Its owner starts, stops, restarts and edits it; it is stopped being
         # managed, or deleted, by its owner or an admin.
         "can_edit": owns,
-        "can_delete": owns or viewer.is_admin,
+        "can_delete": can_oversee(viewer, row.owner_id),
     }
 
 
@@ -200,19 +210,27 @@ async def workspace_devices(
     user_store: UserStore,
     tenant_id: str,
     viewer: Principal,
+    *,
+    everyones_devices: bool,
 ) -> dict[str, list[dict[str, Any]]]:
     """`{devices, managed_agents, operations}` in the workspace `session` is
-    bound to: everyone's when `viewer.is_admin`, else the viewer's own.
-    `viewer.is_admin` is the caller's to have checked; nothing here does."""
+    bound to. The managed agents are everyone's when `viewer.is_admin`, else
+    the viewer's own. The devices, and the operations sent to them, are
+    everyone's only when `everyones_devices` and `viewer.is_admin`, else the
+    viewer's own. `viewer.is_admin` is the caller's to have checked; nothing
+    here does."""
     if viewer.is_admin:
-        controllers = await management.controllers.list_for_tenant(session, tenant_id)
         definitions = await management.definitions.list_for_tenant(session, tenant_id)
     else:
         assert viewer.id is not None
-        controllers = await management.controllers.list_for_owner(
+        definitions = await management.definitions.list_for_owner(
             session, tenant_id, viewer.id
         )
-        definitions = await management.definitions.list_for_owner(
+    if viewer.is_admin and everyones_devices:
+        controllers = await management.controllers.list_for_tenant(session, tenant_id)
+    else:
+        assert viewer.id is not None
+        controllers = await management.controllers.list_for_owner(
             session, tenant_id, viewer.id
         )
     leases = await management.leases(session)
@@ -227,6 +245,11 @@ async def workspace_devices(
         if row.controller_id is not None:
             placed.setdefault(row.controller_id, []).append(row)
     release = management.settings.controller_release
+    listed = [c for c in controllers if not is_revoked(c)]
+    machines = await machines_of_controllers(
+        session, tenant_id, [c.id for c in listed if device_type(c) == "cloud"]
+    )
+    now = datetime.now(UTC)
     devices = [
         _device(
             c,
@@ -236,17 +259,16 @@ async def workspace_devices(
             viewer,
             leases,
             release,
+            None if c.id not in machines else machine_rest(*machines[c.id], c, now),
         )
-        for c in controllers
-        if not is_revoked(c)
+        for c in listed
     ]
     managed_agents = []
     for row, agent in definitions:
         controller = None if row.controller_id is None else by_id.get(row.controller_id)
         if row.controller_id is not None and controller is None:
-            # Placed on a device the viewer's list leaves out: someone else's,
-            # which placing never does, but a definition does not stop. The
-            # agent's own owner still sees where it is.
+            # Placed on a device the viewer's list leaves out: someone
+            # else's. The row still says where the agent is.
             controller = await management.controllers.get(
                 session, tenant_id, row.controller_id
             )

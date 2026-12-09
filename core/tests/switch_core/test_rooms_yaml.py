@@ -15,6 +15,7 @@ import time
 import uuid
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 import pytest_asyncio
@@ -60,6 +61,7 @@ from switch_core.db.stores.room_group_store import RoomGroupStore
 from switch_core.db.stores.room_link_store import RoomLinkStore
 from switch_core.db.stores.room_role_store import RoomRoleStore
 from switch_core.db.stores.room_store import RoomStore
+from switch_core.gateway.rooms import create_room_from_yaml
 from switch_core.room_invites import InviteRefused, not_addressable_refusal
 from switch_core.room_policy import visibility_for_channel
 from switch_core.room_service import RoomCreateConfig, RoomCreateResult
@@ -72,7 +74,9 @@ from switch_core.rooms_yaml import (
     ExistingReferenceById,
     GroupSpec,
     ParamSpec,
+    ParsedTemplate,
     RoomReader,
+    RoomSpec,
     RoomYamlService,
     coerce_param,
     interpolate,
@@ -113,9 +117,14 @@ class FakeRoomService:
         self.bridge_user_lookups: list[tuple[str, list[str]]] = []
         self.configs: list[RoomCreateConfig] = []
         self.deleted: list[str] = []
+        #: (room, agent) for each room an agent was said to have made.
+        self.told: list[tuple[str, str]] = []
 
     async def delete_room(self, room_id: str, *, retire_channel: bool) -> None:
         self.deleted.append(room_id)
+
+    async def tell_made_by_agent(self, room: Room, creator_agent_id: str) -> None:
+        self.told.append((room.id, creator_agent_id))
 
     async def resolve_bridge_users(
         self, bridge_id: str, names: list[str]
@@ -286,7 +295,7 @@ def _svc(env) -> RoomYamlService:
 
 def _reader(env) -> RoomReader:
     """Alice, a member, running a template herself."""
-    return RoomReader(Principal(env["user_id"], False))
+    return RoomReader(Principal(env["user_id"], is_admin=False, is_operator=False))
 
 
 def test_parse_minimal(env):
@@ -447,7 +456,9 @@ async def test_provision_basic_with_agents_roles_and_inline_ref(env):
               content: "# Onboarding\\nhello"
         """
     )
-    result = await _svc(env).provision(spec, user_id=env["user_id"], is_admin=False)
+    result = await _svc(env).provision(
+        spec, user_id=env["user_id"], is_admin=False, is_operator=False
+    )
 
     assert result.room_name == "Pilot"
     assert len(result.created_reference_ids) == 1
@@ -507,7 +518,7 @@ async def test_who_ran_a_template_is_who_made_its_room_references_and_docs(
     )
 
     await _svc(env).provision(
-        spec, user_id=env["user_id"], is_admin=False, origin=origin
+        spec, user_id=env["user_id"], is_admin=False, is_operator=False, origin=origin
     )
 
     assert [config.created_by_kind for config in configs] == [room_kind]
@@ -530,7 +541,9 @@ async def test_provision_no_agents_or_users(env):
             - { name: "D", description: "d", instructions: "i", content: "c" }
         """
     )
-    result = await _svc(env).provision(spec, user_id=env["user_id"], is_admin=False)
+    result = await _svc(env).provision(
+        spec, user_id=env["user_id"], is_admin=False, is_operator=False
+    )
     assert result.room_name == "Agentless"
     assert len(result.created_document_ids) == 1
     assert result.failed_attachments == []
@@ -558,7 +571,9 @@ async def test_a_room_gets_the_channel_type_it_names(env, channel_type_line, exp
           {channel_type_line}
         """
     )
-    await _svc(env).provision(spec, user_id=env["user_id"], is_admin=False)
+    await _svc(env).provision(
+        spec, user_id=env["user_id"], is_admin=False, is_operator=False
+    )
     assert env["rooms"].configs[-1].channel_type == expected
 
 
@@ -580,7 +595,9 @@ async def test_a_templates_private_channel_is_a_default_unless_required(
           {extra}
         """
     )
-    await _svc(env).provision(spec, user_id=env["user_id"], is_admin=False)
+    await _svc(env).provision(
+        spec, user_id=env["user_id"], is_admin=False, is_operator=False
+    )
     config = env["rooms"].configs[-1]
     assert config.channel_type == "channel_private"
     assert config.channel_type_is_default is is_default
@@ -608,7 +625,9 @@ async def test_provision_unknown_agent_fails_loud(env):
         """
     )
     with pytest.raises(ValueError, match="Unknown agents"):
-        await _svc(env).provision(spec, user_id=env["user_id"], is_admin=False)
+        await _svc(env).provision(
+            spec, user_id=env["user_id"], is_admin=False, is_operator=False
+        )
 
 
 @pytest.mark.asyncio
@@ -633,7 +652,9 @@ async def test_provision_unknown_reference_type_fails_before_the_room_exists(env
         """
     )
     with pytest.raises(ValueError, match="Unknown reference type 'never_registered'"):
-        await _svc(env).provision(spec, user_id=env["user_id"], is_admin=False)
+        await _svc(env).provision(
+            spec, user_id=env["user_id"], is_admin=False, is_operator=False
+        )
 
     async with env["session_factory"]() as session:
         rooms = (
@@ -684,7 +705,9 @@ async def test_provision_inline_ref_of_a_user_defined_type(env):
               value: { urls: ["https://example.com/notion/spec"] }
         """
     )
-    result = await _svc(env).provision(spec, user_id=env["user_id"], is_admin=False)
+    result = await _svc(env).provision(
+        spec, user_id=env["user_id"], is_admin=False, is_operator=False
+    )
     assert len(result.created_reference_ids) == 1
     assert result.failed_attachments == []
 
@@ -696,8 +719,7 @@ async def test_provision_attach_reference_by_name(env):
         ref = await env["resource_service"].create_reference(
             session,
             created_by_kind="user",
-            owner_id=env["user_id"],
-            is_admin=False,
+            owner=Principal(env["user_id"], is_admin=False, is_operator=False),
             read_visibility="private",
             write_visibility="private",
             type="confluence",
@@ -718,7 +740,9 @@ async def test_provision_attach_reference_by_name(env):
             - { name: "Team space" }
         """
     )
-    result = await _svc(env).provision(spec, user_id=env["user_id"], is_admin=False)
+    result = await _svc(env).provision(
+        spec, user_id=env["user_id"], is_admin=False, is_operator=False
+    )
     assert result.attached_reference_ids == [ref_id]
     assert result.created_reference_ids == []
 
@@ -735,7 +759,9 @@ async def test_provision_attach_reference_by_name_unknown_fails(env):
         """
     )
     with pytest.raises(ValueError, match="No reference named"):
-        await _svc(env).provision(spec, user_id=env["user_id"], is_admin=False)
+        await _svc(env).provision(
+            spec, user_id=env["user_id"], is_admin=False, is_operator=False
+        )
 
 
 @pytest.mark.asyncio
@@ -745,8 +771,7 @@ async def test_provision_ambiguous_reference_name_fails(env):
             await env["resource_service"].create_reference(
                 session,
                 created_by_kind="user",
-                owner_id=env["user_id"],
-                is_admin=False,
+                owner=Principal(env["user_id"], is_admin=False, is_operator=False),
                 read_visibility="private",
                 write_visibility="private",
                 type="github",
@@ -767,7 +792,9 @@ async def test_provision_ambiguous_reference_name_fails(env):
         """
     )
     with pytest.raises(ValueError, match="Ambiguous reference name"):
-        await _svc(env).provision(spec, user_id=env["user_id"], is_admin=False)
+        await _svc(env).provision(
+            spec, user_id=env["user_id"], is_admin=False, is_operator=False
+        )
 
 
 async def _make_package(
@@ -831,7 +858,9 @@ async def test_provision_attaches_packages_by_id_and_by_name(env):
             - {{ name: "Payments context" }}
         """
     )
-    result = await _svc(env).provision(spec, user_id=env["user_id"], is_admin=False)
+    result = await _svc(env).provision(
+        spec, user_id=env["user_id"], is_admin=False, is_operator=False
+    )
 
     assert result.attached_package_ids == [by_id, by_name]
     assert result.failed_attachments == []
@@ -855,7 +884,9 @@ async def test_provision_attaches_a_public_package_of_another_user_by_name(env):
             - { name: "Shared context" }
         """
     )
-    result = await _svc(env).provision(spec, user_id=env["user_id"], is_admin=False)
+    result = await _svc(env).provision(
+        spec, user_id=env["user_id"], is_admin=False, is_operator=False
+    )
     assert result.attached_package_ids == [pkg_id]
 
 
@@ -871,7 +902,9 @@ async def test_provision_unknown_package_id_fails_before_the_room_exists(env):
         """
     )
     with pytest.raises(ValueError, match="Package not found: does-not-exist"):
-        await _svc(env).provision(spec, user_id=env["user_id"], is_admin=False)
+        await _svc(env).provision(
+            spec, user_id=env["user_id"], is_admin=False, is_operator=False
+        )
 
     async with env["session_factory"]() as session:
         rooms = (
@@ -894,13 +927,15 @@ async def test_provision_unknown_package_name_fails(env):
         """
     )
     with pytest.raises(ValueError, match="No package named 'no such package'"):
-        await _svc(env).provision(spec, user_id=env["user_id"], is_admin=False)
+        await _svc(env).provision(
+            spec, user_id=env["user_id"], is_admin=False, is_operator=False
+        )
 
 
 @pytest.mark.asyncio
 async def test_provision_private_package_of_another_user_fails(env):
     """A template attaches only what its runner could attach by hand: another
-    user's private package is refused by id and invisible by name."""
+    user's private package is not found by id and invisible by name."""
     other = await _other_user(env)
     pkg_id = await _make_package(env, "Secret context", owner_id=other)
 
@@ -913,8 +948,10 @@ async def test_provision_private_package_of_another_user_fails(env):
             - {{ id: "{pkg_id}" }}
         """
     )
-    with pytest.raises(PermissionError, match=f"Cannot attach package '{pkg_id}'"):
-        await _svc(env).provision(by_id, user_id=env["user_id"], is_admin=False)
+    with pytest.raises(ValueError, match=f"Package not found: {pkg_id}"):
+        await _svc(env).provision(
+            by_id, user_id=env["user_id"], is_admin=False, is_operator=False
+        )
 
     by_name, _ = _svc(env).parse(
         """
@@ -926,7 +963,9 @@ async def test_provision_private_package_of_another_user_fails(env):
         """
     )
     with pytest.raises(ValueError, match="No package named 'Secret context'"):
-        await _svc(env).provision(by_name, user_id=env["user_id"], is_admin=False)
+        await _svc(env).provision(
+            by_name, user_id=env["user_id"], is_admin=False, is_operator=False
+        )
 
 
 @pytest.mark.asyncio
@@ -943,7 +982,9 @@ async def test_provision_ambiguous_package_name_fails(env):
         """
     )
     with pytest.raises(ValueError, match="Ambiguous package name 'dup'"):
-        await _svc(env).provision(spec, user_id=env["user_id"], is_admin=False)
+        await _svc(env).provision(
+            spec, user_id=env["user_id"], is_admin=False, is_operator=False
+        )
 
 
 @pytest.mark.asyncio
@@ -958,7 +999,9 @@ async def test_provision_duplicate_doc_name_is_best_effort(env):
             - { name: "Same", description: "d", instructions: "i", content: "b" }
         """
     )
-    result = await _svc(env).provision(spec, user_id=env["user_id"], is_admin=False)
+    result = await _svc(env).provision(
+        spec, user_id=env["user_id"], is_admin=False, is_operator=False
+    )
     # Room + first doc created; the duplicate is reported, not raised.
     assert len(result.created_document_ids) == 1
     assert len(result.failed_attachments) == 1
@@ -977,7 +1020,9 @@ async def test_provision_users_without_bridge_fails(env):
         """
     )
     with pytest.raises(ValueError, match="without a bridge|no bridge"):
-        await _svc(env).provision(spec, user_id=env["user_id"], is_admin=False)
+        await _svc(env).provision(
+            spec, user_id=env["user_id"], is_admin=False, is_operator=False
+        )
 
 
 # ── the invite rule ──────────────────────────────────────────────────────────
@@ -1026,12 +1071,14 @@ async def test_a_room_from_a_template_holds_no_agent_its_maker_may_not_address(e
 
     spec, _ = svc.parse(_room_naming("bobs-private"))
     with pytest.raises(InviteRefused) as refused:
-        await svc.provision(spec, user_id=env["user_id"], is_admin=True)
+        await svc.provision(
+            spec, user_id=env["user_id"], is_admin=True, is_operator=False
+        )
     assert str(refused.value) == not_addressable_refusal(private)
     assert await _room_names(env) == []
 
     spec, _ = svc.parse(_room_naming("bobs-open"))
-    await svc.provision(spec, user_id=env["user_id"], is_admin=False)
+    await svc.provision(spec, user_id=env["user_id"], is_admin=False, is_operator=False)
     assert await _room_names(env) == ["Mine"]
 
 
@@ -1057,9 +1104,17 @@ async def test_an_agent_making_a_room_from_a_template_is_judged_as_for_create_ro
 
     spec, _ = svc.parse(_room_naming("bobs-private"))
     with pytest.raises(InviteRefused, match="bobs-private"):
-        await svc.provision(spec, user_id=env["user_id"], is_admin=False, origin=origin)
+        await svc.provision(
+            spec,
+            user_id=env["user_id"],
+            is_admin=False,
+            is_operator=False,
+            origin=origin,
+        )
     spec, _ = svc.parse(_room_naming("bobs-trusting"))
-    await svc.provision(spec, user_id=env["user_id"], is_admin=False, origin=origin)
+    await svc.provision(
+        spec, user_id=env["user_id"], is_admin=False, is_operator=False, origin=origin
+    )
     assert await _room_names(env) == ["Mine"]
 
 
@@ -1083,7 +1138,9 @@ rooms:
     )
 
     with pytest.raises(InviteRefused, match="bobs-private"):
-        await _svc(env).provision_group(spec, user_id=env["user_id"], is_admin=True)
+        await _svc(env).provision_group(
+            spec, user_id=env["user_id"], is_admin=True, is_operator=False
+        )
     async with env["session_factory"]() as session:
         assert (await session.execute(select(RoomGroup))).scalars().all() == []
     assert await _room_names(env) == []
@@ -1136,7 +1193,9 @@ async def test_export_round_trips_within_import_surface(env):
               content: "line1\\nline2"
         """
     )
-    result = await _svc(env).provision(spec, user_id=env["user_id"], is_admin=False)
+    result = await _svc(env).provision(
+        spec, user_id=env["user_id"], is_admin=False, is_operator=False
+    )
 
     yaml_text = await _svc(env).export(result.room_id)
     reparsed, _ = _svc(env).parse(yaml_text)
@@ -1167,14 +1226,18 @@ async def test_export_emits_packages_and_round_trips(env):
             - { name: "Payments context" }
         """
     )
-    result = await _svc(env).provision(spec, user_id=env["user_id"], is_admin=False)
+    result = await _svc(env).provision(
+        spec, user_id=env["user_id"], is_admin=False, is_operator=False
+    )
 
     yaml_text = await _svc(env).export(result.room_id)
     assert yaml.safe_load(yaml_text)["room"]["packages"] == [{"id": pkg_id}]
 
     reparsed, _ = _svc(env).parse(yaml_text)
     assert reparsed.packages == [ExistingPackageById(id=pkg_id)]
-    again = await _svc(env).provision(reparsed, user_id=env["user_id"], is_admin=False)
+    again = await _svc(env).provision(
+        reparsed, user_id=env["user_id"], is_admin=False, is_operator=False
+    )
     assert await _room_package_ids(env, again.room_id) == [pkg_id]
 
     without = await _svc(env).export(result.room_id, packages=False)
@@ -1195,7 +1258,9 @@ async def test_export_toggles_drop_sections(env):
             - { name: "D", description: "d", instructions: "i", content: "c" }
         """
     )
-    result = await _svc(env).provision(spec, user_id=env["user_id"], is_admin=False)
+    result = await _svc(env).provision(
+        spec, user_id=env["user_id"], is_admin=False, is_operator=False
+    )
 
     yaml_text = await _svc(env).export(
         result.room_id, agents=False, roles=False, docs=False
@@ -1642,11 +1707,15 @@ async def test_provision_template_two_owners(env):
     spec1, _ = svc.parse(
         TEMPLATE, inputs={"owner": "alice", "deploy_agent": "claude-code.alice"}
     )
-    r1 = await svc.provision(spec1, user_id=env["user_id"], is_admin=False)
+    r1 = await svc.provision(
+        spec1, user_id=env["user_id"], is_admin=False, is_operator=False
+    )
     spec2, _ = svc.parse(
         TEMPLATE, inputs={"owner": "bob", "deploy_agent": "claude-code.bob"}
     )
-    r2 = await svc.provision(spec2, user_id=env["user_id"], is_admin=False)
+    r2 = await svc.provision(
+        spec2, user_id=env["user_id"], is_admin=False, is_operator=False
+    )
     assert r1.room_name == "alice local-deploy"
     assert r2.room_name == "bob local-deploy"
     assert r1.room_id != r2.room_id
@@ -1667,11 +1736,8 @@ async def test_provision_template_two_owners(env):
 async def test_endpoint_json_body(env):
     """Call the real create_room_from_yaml with a JSON request."""
     import json
-    from unittest.mock import AsyncMock
 
     from fastapi import HTTPException
-
-    from switch_core.gateway.rooms import create_room_from_yaml
 
     svc = _svc(env)
     user_id = env["user_id"]
@@ -1704,6 +1770,44 @@ async def test_endpoint_json_body(env):
         with pytest.raises(HTTPException) as exc_info:
             await create_room_from_yaml(request, session, svc, user, is_admin)
     assert exc_info.value.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_endpoint_checks_bridges_and_invites_before_provisioning():
+    """create_room_from_yaml runs check_bridges and check_invites before
+    provisioning, refusing unauthorized invites with 403 and invalid bridges
+    with 400."""
+
+    user = User(name="alice", email="alice@example.com", role="member")
+    object.__setattr__(user, "id", "user-alice")
+
+    request = AsyncMock()
+    request.headers = {"content-type": "application/x-yaml"}
+    request.body.return_value = (
+        b'room:\n  name: "Test"\n  description: "d"\n  agents: ["restricted"]\n'
+    )
+
+    parsed = ParsedTemplate(
+        spec=RoomSpec(name="Test", description="d", agents=["restricted"]),
+        kickoff=None,
+        params={},
+        values={},
+    )
+    rooms_yaml = AsyncMock()
+    rooms_yaml.resolve_defaults.return_value = None
+    rooms_yaml.builtins_for.return_value = {"$creator": "alice"}
+    rooms_yaml.read_template.return_value = parsed
+    rooms_yaml.check_invites.side_effect = InviteRefused("Cannot invite restricted")
+
+    with pytest.raises(HTTPException) as exc_info:
+        await create_room_from_yaml(request, AsyncMock(), rooms_yaml, user, False)
+    assert exc_info.value.status_code == 403
+    rooms_yaml.check_bridges.assert_awaited_once_with(parsed, creator="alice")
+    rooms_yaml.check_invites.assert_awaited_once_with(
+        parsed, user_id="user-alice", agent_id=None
+    )
+    rooms_yaml.provision.assert_not_awaited()
+    rooms_yaml.provision_group.assert_not_awaited()
 
 
 # ── kickoff ─────────────────────────────────────────────────────────────────
@@ -1801,6 +1905,7 @@ async def test_provision_kickoff_posts_as_platform_on_behalf_of_creator(env):
         kickoff=kickoff,
         user_id=env["user_id"],
         is_admin=False,
+        is_operator=False,
         creator_name="alice",
     )
     assert result.failed_attachments == []
@@ -1830,7 +1935,7 @@ async def test_provision_kickoff_send_failure_is_reported_not_fatal(env):
     svc, _ = _with_kickoff(env, admin)
     spec, kickoff = svc.parse(KICKOFF_TEMPLATE, inputs={"coder": "claude-code.alice"})
     result = await svc.provision(
-        spec, kickoff=kickoff, user_id=env["user_id"], is_admin=False
+        spec, kickoff=kickoff, user_id=env["user_id"], is_admin=False, is_operator=False
     )
     assert result.room_id
     assert result.failed_attachments == [
@@ -1847,7 +1952,7 @@ async def test_provision_kickoff_none_event_id_is_a_failure(env):
     svc, _ = _with_kickoff(env, admin)
     spec, kickoff = svc.parse(KICKOFF_TEMPLATE, inputs={"coder": "claude-code.alice"})
     result = await svc.provision(
-        spec, kickoff=kickoff, user_id=env["user_id"], is_admin=False
+        spec, kickoff=kickoff, user_id=env["user_id"], is_admin=False, is_operator=False
     )
     assert [f["error"] for f in result.failed_attachments] == [
         "the platform could not post the kickoff"
@@ -1865,7 +1970,7 @@ async def test_provision_kickoff_waits_for_agents_and_reports_the_late(env):
     lifecycle.agent_clients[(agent.tenant_id, agent.id)] = FakeAgentClient(joined=False)
     spec, kickoff = svc.parse(KICKOFF_TEMPLATE, inputs={"coder": "claude-code.alice"})
     result = await svc.provision(
-        spec, kickoff=kickoff, user_id=env["user_id"], is_admin=False
+        spec, kickoff=kickoff, user_id=env["user_id"], is_admin=False, is_operator=False
     )
     assert [f["error"] for f in result.failed_attachments] == [
         "did not join the room in time to see the kickoff: claude-code.alice"
@@ -1886,7 +1991,7 @@ async def test_provision_kickoff_does_not_wait_on_another_tenants_client(env):
     )
     spec, kickoff = svc.parse(KICKOFF_TEMPLATE, inputs={"coder": "claude-code.alice"})
     result = await svc.provision(
-        spec, kickoff=kickoff, user_id=env["user_id"], is_admin=False
+        spec, kickoff=kickoff, user_id=env["user_id"], is_admin=False, is_operator=False
     )
     assert result.failed_attachments == []
     assert len(admin.sent) == 2
@@ -1899,7 +2004,7 @@ async def test_provision_kickoff_not_posted_when_platform_never_joins(env):
     svc, _ = _with_kickoff(env, admin)
     spec, kickoff = svc.parse(KICKOFF_TEMPLATE, inputs={"coder": "claude-code.alice"})
     result = await svc.provision(
-        spec, kickoff=kickoff, user_id=env["user_id"], is_admin=False
+        spec, kickoff=kickoff, user_id=env["user_id"], is_admin=False, is_operator=False
     )
     assert admin.sent == []
     assert result.failed_attachments[0]["error"].startswith("did not join")
@@ -1910,7 +2015,7 @@ async def test_provision_kickoff_without_admin_client_is_reported(env):
     svc, _ = _with_kickoff(env, None)
     spec, kickoff = svc.parse(KICKOFF_TEMPLATE, inputs={"coder": "claude-code.alice"})
     result = await svc.provision(
-        spec, kickoff=kickoff, user_id=env["user_id"], is_admin=False
+        spec, kickoff=kickoff, user_id=env["user_id"], is_admin=False, is_operator=False
     )
     assert result.failed_attachments == [
         {
@@ -1927,7 +2032,9 @@ async def test_provision_without_kickoff_posts_nothing(env):
     svc, _ = _with_kickoff(env, admin)
     spec, kickoff = svc.parse("room:\n  name: quiet\n  description: d\n")
     assert kickoff is None
-    await svc.provision(spec, kickoff=kickoff, user_id=env["user_id"], is_admin=False)
+    await svc.provision(
+        spec, kickoff=kickoff, user_id=env["user_id"], is_admin=False, is_operator=False
+    )
     assert admin.sent == []
 
 
@@ -2422,7 +2529,7 @@ async def test_check_entity_params_bridge_must_exist_and_run(env):
 async def test_check_entity_params_room_must_exist(env):
     svc = _svc(env)
     spec, _ = svc.parse("room:\n  name: ops\n  description: d\n")
-    await svc.provision(spec, user_id=env["user_id"], is_admin=False)
+    await svc.provision(spec, user_id=env["user_id"], is_admin=False, is_operator=False)
 
     ok = svc.parse_template(_entity_template("room"), inputs={"pick": "ops"})
     await svc.check_entity_params(ok, reader=_reader(env))
@@ -2652,7 +2759,9 @@ async def test_provision_group_two_rooms_linked(env):
     svc = _svc(env)
     spec = _group(env, GROUP_TEMPLATE, {"newcomer": "dana"})
 
-    result = await svc.provision_group(spec, user_id=env["user_id"], is_admin=True)
+    result = await svc.provision_group(
+        spec, user_id=env["user_id"], is_admin=True, is_operator=False
+    )
 
     assert result.group_name == "Onboarding"
     assert [r.room_name for r in result.rooms] == ["dana lobby", "dana workroom"]
@@ -2679,7 +2788,9 @@ async def test_a_template_group_is_reported(env):
     svc._telemetry, sink = recording_telemetry()
     spec = _group(env, GROUP_TEMPLATE, {"newcomer": "dana"})
 
-    await svc.provision_group(spec, user_id=env["user_id"], is_admin=True)
+    await svc.provision_group(
+        spec, user_id=env["user_id"], is_admin=True, is_operator=False
+    )
 
     assert sink.events("room_group_created") == [{"has_parent": False}]
 
@@ -2690,7 +2801,9 @@ async def test_provision_group_needs_a_workspace_admin(env):
     spec = _group(env, GROUP_TEMPLATE, {"newcomer": "dana"})
 
     with pytest.raises(PermissionError, match="workspace admin"):
-        await svc.provision_group(spec, user_id=env["user_id"], is_admin=False)
+        await svc.provision_group(
+            spec, user_id=env["user_id"], is_admin=False, is_operator=False
+        )
 
     async with env["session_factory"]() as session:
         assert (await session.execute(select(RoomGroup))).scalars().all() == []
@@ -2717,7 +2830,9 @@ links:
     label: next
 """,
     )
-    result = await svc.provision_group(spec, user_id=env["user_id"], is_admin=True)
+    result = await svc.provision_group(
+        spec, user_id=env["user_id"], is_admin=True, is_operator=False
+    )
 
     assert [r.room_name for r in result.rooms] == ["safe room"]
     assert result.errors[0]["room_name"] == "boom room"
@@ -2751,7 +2866,11 @@ rooms:
 """,
     )
     await svc.provision_group(
-        spec, user_id=env["user_id"], is_admin=True, creator_name="alice"
+        spec,
+        user_id=env["user_id"],
+        is_admin=True,
+        is_operator=False,
+        creator_name="alice",
     )
     assert posted == [("A", "start A")]
 
@@ -2782,9 +2901,6 @@ rooms:
 async def test_endpoint_json_body_group(env):
     """The /from-yaml endpoint provisions a group document, for an admin."""
     import json
-    from unittest.mock import AsyncMock
-
-    from switch_core.gateway.rooms import create_room_from_yaml
 
     svc = _svc(env)
     user = User(name="alice", email="alice@example.com", role="member")
@@ -2820,7 +2936,9 @@ rooms:
       claude-code.alice: greeter
 """,
     )
-    result = await svc.provision_group(spec, user_id=env["user_id"], is_admin=True)
+    result = await svc.provision_group(
+        spec, user_id=env["user_id"], is_admin=True, is_operator=False
+    )
     room_id = result.rooms[0].room_id
     # FakeRoomService does not seed aliases; write the row the real one would.
     async with env["session_factory"]() as session:
@@ -2853,7 +2971,11 @@ async def test_provision_reports_a_kickoff_that_raises(env, monkeypatch):
     monkeypatch.setattr(svc, "_send_kickoff", boom)
     parsed = svc.parse_template("room:\n  name: r\n  description: d\nkickoff: hi\n")
     result = await svc.provision(
-        parsed.spec, kickoff=parsed.kickoff, user_id=env["user_id"], is_admin=False
+        parsed.spec,
+        kickoff=parsed.kickoff,
+        user_id=env["user_id"],
+        is_admin=False,
+        is_operator=False,
     )
     assert result.room_name == "r"
     assert result.failed_attachments == [
@@ -2882,7 +3004,9 @@ async def test_export_parameterize_round_trip(env):
           agents: ["claude-code.alice"]
         """
     )
-    result = await _svc(env).provision(spec, user_id=env["user_id"], is_admin=False)
+    result = await _svc(env).provision(
+        spec, user_id=env["user_id"], is_admin=False, is_operator=False
+    )
 
     yaml_text = await _svc(env).export(result.room_id)
 
@@ -2990,13 +3114,21 @@ async def test_someone_elses_private_room_reads_as_missing(env):
     assert messages[0] == messages[1]
 
 
-async def test_an_admin_may_name_any_room(env):
+async def test_the_operator_may_name_any_room_and_an_admin_only_what_they_see(env):
     await _seed_room(env["session_factory"], "Layoffs Q1")
     svc = _svc(env)
     parsed = svc.parse_template(_entity_template("room"), inputs={"pick": "Layoffs Q1"})
 
+    with pytest.raises(ValueError, match="no room named 'Layoffs Q1'"):
+        await svc.check_entity_params(
+            parsed,
+            reader=RoomReader(
+                Principal(env["user_id"], is_admin=True, is_operator=False)
+            ),
+        )
     await svc.check_entity_params(
-        parsed, reader=RoomReader(Principal(env["user_id"], True))
+        parsed,
+        reader=RoomReader(Principal(env["user_id"], is_admin=True, is_operator=True)),
     )
 
 
@@ -3016,7 +3148,11 @@ async def test_an_agent_may_name_a_private_room_it_is_in(env):
     with pytest.raises(ValueError, match="no room named 'Ops'"):
         await svc.check_entity_params(parsed, reader=_reader(env))
     await svc.check_entity_params(
-        parsed, reader=RoomReader(Principal(env["user_id"], False), agent_id=agent.id)
+        parsed,
+        reader=RoomReader(
+            Principal(env["user_id"], is_admin=False, is_operator=False),
+            agent_id=agent.id,
+        ),
     )
 
 
@@ -3042,7 +3178,9 @@ async def test_a_switch_console_room_is_internal_with_its_runner_in_it(env):
     await svc.check_entity_params(parsed, reader=_reader(env))
     await svc.check_bridges(parsed, creator="alice")
 
-    result = await svc.provision(parsed.spec, user_id=env["user_id"], is_admin=False)
+    result = await svc.provision(
+        parsed.spec, user_id=env["user_id"], is_admin=False, is_operator=False
+    )
 
     (config,) = env["rooms"].configs
     assert (config.internal_only, config.bridge_id) == (True, None)
@@ -3068,7 +3206,9 @@ async def test_switch_console_is_refused_without_a_chat_service(env):
     with pytest.raises(ValueError, match="Switch Console rooms"):
         await svc.check_bridges(parsed, creator="alice")
     with pytest.raises(ValueError, match="Switch Console rooms"):
-        await svc.provision(parsed.spec, user_id=env["user_id"], is_admin=False)
+        await svc.provision(
+            parsed.spec, user_id=env["user_id"], is_admin=False, is_operator=False
+        )
     assert env["rooms"].configs == []
 
 
@@ -3086,7 +3226,9 @@ async def test_a_switch_console_room_names_no_users_but_its_runner(env):
         text, inputs={"bridge": CONSOLE_ROOM}, builtins={"$creator": "alice"}
     )
     await svc.check_bridges(parsed, creator="alice")
-    await svc.provision(parsed.spec, user_id=env["user_id"], is_admin=False)
+    await svc.provision(
+        parsed.spec, user_id=env["user_id"], is_admin=False, is_operator=False
+    )
     (config,) = env["rooms"].configs
     assert config.user_names is None
 
@@ -3095,7 +3237,9 @@ async def test_a_switch_console_room_names_no_users_but_its_runner(env):
         f"  bridge: {CONSOLE_ROOM}\n  users: [alice, someone]\n"
     )
     with pytest.raises(ValueError, match="leave out someone"):
-        await svc.provision(other, user_id=env["user_id"], is_admin=False)
+        await svc.provision(
+            other, user_id=env["user_id"], is_admin=False, is_operator=False
+        )
     with pytest.raises(ValueError, match="leave out someone"):
         await svc.check_bridges(
             svc.parse_template(
@@ -3114,7 +3258,9 @@ async def test_a_switch_console_room_its_runner_cannot_join_is_deleted(env):
     parsed = svc.parse_template(CONSOLE_TEXT, inputs={"bridge": CONSOLE_ROOM})
 
     with pytest.raises(ValueError, match="could not be added.*not a member"):
-        await svc.provision(parsed.spec, user_id=env["user_id"], is_admin=False)
+        await svc.provision(
+            parsed.spec, user_id=env["user_id"], is_admin=False, is_operator=False
+        )
 
     assert len(env["rooms"].configs) == 1
     assert len(env["rooms"].deleted) == 1

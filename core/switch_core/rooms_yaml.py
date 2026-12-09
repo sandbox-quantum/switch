@@ -1168,6 +1168,7 @@ class RoomYamlService:
         *,
         user_id: str,
         is_admin: bool,
+        is_operator: bool,
         kickoff: str | None = None,
         creator_name: str | None = None,
         group_id: str | None = None,
@@ -1193,7 +1194,12 @@ class RoomYamlService:
         called; the invite rule is asked here, of every caller
         (``_require_invitable``). ``template_name`` is what the room's run is
         listed under.
+
+        ``is_admin`` and ``is_operator`` are the person's standing: filing the
+        room in a group takes an admin, and attaching someone else's private
+        reference or package takes the operator, as it does by hand.
         """
+        acting = Principal(user_id, is_admin=is_admin, is_operator=is_operator)
         console = is_console_room(spec.bridge)
         owner: User | None = None
         if console:
@@ -1226,10 +1232,10 @@ class RoomYamlService:
         )
 
         attached_ref_ids, inline_refs = await self._resolve_references(
-            spec.references, user_id=user_id, is_admin=is_admin
+            spec.references, acting=acting
         )
         attached_package_ids = await self._resolve_packages(
-            spec.packages, user_id=user_id, is_admin=is_admin
+            spec.packages, acting=acting
         )
 
         config = RoomCreateConfig(
@@ -1254,6 +1260,7 @@ class RoomYamlService:
             owner_id=user_id,
             acting_user_id=user_id,
             acting_is_admin=is_admin,
+            acting_is_operator=is_operator,
             read_visibility=spec.read_visibility,
             roles=spec.roles or None,
             reference_ids=attached_ref_ids or None,
@@ -1265,6 +1272,8 @@ class RoomYamlService:
         if console:
             assert owner is not None and self._console_rooms is not None
             await self._add_console_owner(result.room, owner, self._console_rooms)
+        if origin is not None:
+            await self._rooms.tell_made_by_agent(result.room, origin.agent_id)
         if on_room_made is not None:
             await on_room_made(result.room.name, room_id)
         failures: list[dict[str, Any]] = list(result.failed_attachments)
@@ -1272,8 +1281,7 @@ class RoomYamlService:
         created_ref_ids = await self._create_inline_references(
             room_id,
             inline_refs,
-            user_id=user_id,
-            is_admin=is_admin,
+            acting=acting,
             created_by_kind="agent" if origin is not None else "system",
             failures=failures,
         )
@@ -1318,6 +1326,7 @@ class RoomYamlService:
         *,
         user_id: str,
         is_admin: bool,
+        is_operator: bool,
         creator_name: str | None = None,
         origin: AgentOrigin | None = None,
         template_name: str | None = None,
@@ -1366,6 +1375,7 @@ class RoomYamlService:
                     room_spec,
                     user_id=user_id,
                     is_admin=is_admin,
+                    is_operator=is_operator,
                     kickoff=room_spec.kickoff,
                     creator_name=creator_name,
                     origin=origin,
@@ -1540,7 +1550,7 @@ class RoomYamlService:
         return matches[0].id
 
     async def _resolve_references(
-        self, entries: list[ExternalReferenceEntry], *, user_id: str, is_admin: bool
+        self, entries: list[ExternalReferenceEntry], *, acting: Principal
     ) -> tuple[list[str], list[InlineExternalReference]]:
         """Resolve attach-existing references up front (fail loud on missing /
         ambiguous / no-access) and check every inline entry's type resolves for
@@ -1548,7 +1558,8 @@ class RoomYamlService:
         attached_ids: list[str] = []
         inline: list[InlineExternalReference] = []
         async with self._session_factory() as session:
-            visible = await self._resources.list_references_for_user(session, user_id)
+            assert acting.id is not None
+            visible = await self._resources.list_references_for_user(session, acting.id)
             by_name: dict[str, list[str]] = {}
             for ref in visible:
                 by_name.setdefault(ref.name, []).append(ref.id)
@@ -1556,7 +1567,7 @@ class RoomYamlService:
                 if isinstance(entry, ExistingReferenceById):
                     # Raises if missing or the user cannot read it.
                     await self._resources.get_reference_for_user(
-                        session, entry.id, user_id, is_admin=is_admin
+                        session, entry.id, acting
                     )
                     attached_ids.append(entry.id)
                 elif isinstance(entry, ExistingReferenceByName):
@@ -1576,20 +1587,21 @@ class RoomYamlService:
                     # read it — here, before create_room, so provisioning
                     # aborts with nothing created.
                     await self._resources.resolve_type_for_principal(
-                        session, entry.type, user_id=user_id, is_admin=is_admin
+                        session, entry.type, acting
                     )
                     inline.append(entry)
         return attached_ids, inline
 
     async def _resolve_packages(
-        self, entries: list[PackageEntry], *, user_id: str, is_admin: bool
+        self, entries: list[PackageEntry], *, acting: Principal
     ) -> list[str]:
         """Resolve the packages to attach up front, failing loud on a missing,
         ambiguous or unreadable one, so the room is not created without it.
         Attaching needs read access, as it does by hand."""
         attached_ids: list[str] = []
         async with self._session_factory() as session:
-            visible = await self._resources.list_packages_for_user(session, user_id)
+            assert acting.id is not None
+            visible = await self._resources.list_packages_for_user(session, acting.id)
             by_name: dict[str, list[str]] = {}
             for pkg in visible:
                 by_name.setdefault(pkg.name, []).append(pkg.id)
@@ -1597,7 +1609,7 @@ class RoomYamlService:
                 if isinstance(entry, ExistingPackageById):
                     try:
                         await self._resources.get_package_for_user(
-                            session, entry.id, user_id, is_admin=is_admin
+                            session, entry.id, acting
                         )
                     except PermissionError as e:
                         raise PermissionError(
@@ -1624,8 +1636,7 @@ class RoomYamlService:
         room_id: str,
         entries: list[InlineExternalReference],
         *,
-        user_id: str,
-        is_admin: bool,
+        acting: Principal,
         created_by_kind: Literal["agent", "system"],
         failures: list[dict[str, Any]],
     ) -> list[str]:
@@ -1639,8 +1650,7 @@ class RoomYamlService:
                 try:
                     ref = await self._resources.create_reference(
                         session,
-                        owner_id=user_id,
-                        is_admin=is_admin,
+                        owner=acting,
                         read_visibility=entry.read_visibility,
                         write_visibility=entry.write_visibility,
                         type=entry.type,
@@ -1651,7 +1661,7 @@ class RoomYamlService:
                         created_by_kind=created_by_kind,
                     )
                     await self._resources.attach_reference_to_room(
-                        session, room_id, ref.id, user_id=user_id, is_admin=is_admin
+                        session, room_id, ref.id, principal=acting
                     )
                     created.append(ref.id)
                 except Exception as e:

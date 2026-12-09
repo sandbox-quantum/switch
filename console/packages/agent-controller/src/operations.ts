@@ -51,6 +51,14 @@ export type OperationDeps = {
     provider: BrowserSignInProvider
   ) => Promise<OperationResult>;
   /**
+   * Signs the provider out where this machine keeps its login itself (a box's
+   * Cursor or Antigravity sign-in), then checks it again: its status, or why
+   * it couldn't sign out. Absent where the controller keeps no such login.
+   */
+  signOut?: (
+    provider: Provider
+  ) => Promise<{ status: ProviderStatus } | { problem: { code: string; message: string } }>;
+  /**
    * Arranges for this controller to end, once the running operations are
    * reported, for whatever runs it to start it again; resolves with why it
    * cannot (nothing would start it again), or null.
@@ -66,7 +74,8 @@ function failed(code: string, message: string): OperationResult {
 /**
  * Runs one claimed operation: `agent.restart`, `controller.restart`,
  * `provider.recheck`, `provider.login` with `method: "sealed"` or
- * `"browser"`, and `provider.check_login`; anything else is refused.
+ * `"browser"`, `provider.check_login` and `provider.sign_out`; anything else
+ * is refused.
  */
 export async function executeOperation(
   operation: Operation,
@@ -158,6 +167,22 @@ export async function executeOperation(
         'login_not_checked',
         `Couldn't reach the provider to check this ${provider} login.`
       );
+    }
+    case 'provider.sign_out': {
+      const provider = operation.params.provider;
+      if (typeof provider !== 'string' || !isProvider(provider))
+        return failed(
+          'validation_error',
+          `provider.sign_out needs params.provider set to a provider this controller runs; got ${JSON.stringify(provider)}.`
+        );
+      if (!deps.signOut)
+        return failed(
+          'operation_unsupported',
+          'This controller keeps no sign-in of its own to sign out of: Switch takes back a login it gave instead.'
+        );
+      const signedOut = await deps.signOut(provider);
+      if ('problem' in signedOut) return failed(signedOut.problem.code, signedOut.problem.message);
+      return { outcome: 'succeeded', output: { provider: signedOut.status } };
     }
     default:
       return failed(

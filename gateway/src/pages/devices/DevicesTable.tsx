@@ -5,14 +5,15 @@ import DataTable, { type FilterOption, type SelectFilter, type TableColumn } fro
 import RowActionsMenu, { type RowAction } from "../../components/RowActionsMenu";
 import type { DeviceType, WorkspaceDevice } from "../../data/management";
 import { EM_DASH, MONO_SX, absoluteTitle, formatRelative } from "../../theme/format";
-import type { MachinePresentation } from "@switch-console/chat-ui/model/cloud-machine-state";
+import { MACHINE_REST_BADGE, type MachineRest } from "@switch-console/chat-ui/model/cloud-machine-state";
 import { connectionDetail, deviceProblems } from "./deviceHealth";
 
-/** A device as the table shows it. `cloud` is its owner's cloud machine as
- *  they see it, shown in place of online and offline; `workspace_name` is for
- *  a table across several workspaces. */
+/** A device as the table shows it. `rest` is why a Switch Cloud device that
+ *  is not connected rests (`deviceRest`), shown in place of offline; null
+ *  where that is not known. `workspace_name` is for a table across several
+ *  workspaces. */
 export interface DeviceTableRow extends WorkspaceDevice {
-  cloud?: MachinePresentation;
+  rest: MachineRest | null;
   workspace_name?: string;
 }
 
@@ -30,15 +31,12 @@ const STATES: Record<WorkspaceDevice["state"], { label: string; color: "success"
 };
 
 /** The state the row's chip says, and what it says on hover: when it
- *  connected, or when and why it went. A cloud machine that is not ready
- *  says what it is doing instead. */
+ *  connected, or when and why it went. A resting Switch Cloud device says
+ *  why it rests instead, as the devices page does. */
 export function deviceState(row: DeviceTableRow): { label: string; color: "success" | "warning" | "default"; detail: string } {
-  if (row.cloud && row.cloud.label !== "Ready") {
-    return {
-      label: row.cloud.label,
-      color: row.cloud.problem ? "warning" : "default",
-      detail: row.cloud.problem ?? `Your cloud device is ${row.cloud.label.toLowerCase()}.`,
-    };
+  if (row.state !== "online" && row.state !== "revoked" && row.rest !== null) {
+    const badge = MACHINE_REST_BADGE[row.rest];
+    return { label: badge.label, color: badge.tone === "warning" ? "warning" : "default", detail: badge.title };
   }
   return { ...STATES[row.state], detail: connectionDetail(row) };
 }

@@ -19,6 +19,7 @@ const cloud: NewAgentDevice = {
   name: 'Switch Cloud',
   cloud: true,
   online: true,
+  rest: null,
   tag: 'cloud',
   icon: 'cloud',
   os: 'linux',
@@ -275,6 +276,15 @@ describe('NewAgentDialog', () => {
     expect((screen.getByRole('button', { name: 'Add agent' }) as HTMLButtonElement).disabled).toBe(
       true
     );
+  });
+
+  it('says a sleeping Switch Cloud device is asleep rather than offline', () => {
+    show(hostWith({ devices: [{ ...cloud, online: false, rest: 'asleep' }] }));
+    fill('fresh', 'Helps');
+    expect(screen.queryByText(/is offline/)).toBeNull();
+    expect(
+      screen.getAllByText('Switch Cloud is asleep. It wakes on the next message.').length
+    ).toBeGreaterThan(0);
   });
 
   it('holds Add agent while an addressing rule can never match', async () => {

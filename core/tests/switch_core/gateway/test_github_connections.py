@@ -267,6 +267,11 @@ async def test_browser_handoff_completes_through_console_and_saves_encrypted(
     )
     assert status.json()["sso_hidden_organizations"] == []
     assert status.json()["can_revoke"] is True
+    assert status.json()["app"] == {
+        "slug": "example-app",
+        "url": "https://github.com/apps/example-app",
+        "source": "server",
+    }
     assert "SYNTHETIC-ACCESS" not in status.text
     async with factory() as session:
         row = await session.scalar(
@@ -999,6 +1004,7 @@ async def test_with_no_app_every_sign_in_route_says_why_github_cannot_be_used(
     assert status.json() == {
         "status": "not_connected",
         "install_url": None,
+        "app": None,
         "can_revoke": False,
     }
     answer = await _start(client)
@@ -1291,6 +1297,12 @@ class TestOrganizationsApp:
         app.state.github_connections = None
 
         async with await _client(app) as client:
+            # The Connectors page names whose App it is.
+            assert (await client.get(BASE)).json()["app"] == {
+                "slug": "organization-app",
+                "url": "https://github.com/apps/organization-app",
+                "source": "organization",
+            }
             state = secrets.token_urlsafe(32)
             started = await client.post(
                 BASE + "/flows",

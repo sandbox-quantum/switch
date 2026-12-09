@@ -131,6 +131,7 @@ async def test_people_named_with_a_room_made_elsewhere_are_not_console_adds(
         room_id,
         user_names=["bob"],
         user_ids=[],
+        announce=False,
     )
 
     assert unresolved == []

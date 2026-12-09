@@ -335,7 +335,8 @@ class TestTakingAway:
     ) -> None:
         """Ending access that came only from being `org_admin` leaves what Ada
         owns in that workspace with someone who can still reach it, as a
-        removal does."""
+        removal does: what the workspace may see, while what she kept private
+        stays hers."""
         owner = rls_harness.owner
         world = await _World.make(owner)
         cleo = _id("cleo")
@@ -353,18 +354,29 @@ class TestTakingAway:
                 name="kit",
                 description="",
                 instructions="",
+                read_visibility="public",
+                write_visibility="private",
+            )
+            private_package = Package(
+                tenant_id=world.reached,
+                owner_id=world.ada,
+                name="own-kit",
+                description="",
+                instructions="",
                 read_visibility="private",
                 write_visibility="private",
             )
-            session.add(package)
+            session.add_all([package, private_package])
             await session.commit()
-            package_id = package.id
+            package_id, private_package_id = package.id, private_package.id
 
         await _apply(rls_harness, world, "member")
 
         async with owner() as session:
             moved = await session.get(Package, package_id)
             assert moved is not None and moved.owner_id == cleo
+            kept = await session.get(Package, private_package_id)
+            assert kept is not None and kept.owner_id == world.ada
             ended = await session.scalar(
                 select(AuditEvent).where(
                     AuditEvent.tenant_id == world.reached,

@@ -3,8 +3,8 @@ bridged chat.
 
 Run against real Postgres with real stores for everything that decides who
 may act: the sender is a person on a chat platform, known to Switch only
-through the Switch users who linked that account, and only the agent's owner
-or a workspace admin may rename or delete it. The rename and delete
+through the Switch users who linked that account. Only the agent's owner, or
+the operator, may rename it; its owner or a workspace admin may delete it. The rename and delete
 themselves are AgentCore's, covered in their own tests; here they are faked
 so each test can say exactly what the command asked for.
 """
@@ -96,6 +96,7 @@ class _World:
     owner_chat: str
     stranger_chat: str
     admin_chat: str
+    operator_chat: str
     unlinked_chat: str
     agent_chat: str
     owner_console: str
@@ -164,8 +165,15 @@ async def _console_person(session: AsyncSession, name: str, user_id: str) -> str
     return client.transport_user_id
 
 
-async def _user(session: AsyncSession, name: str, *, role: str | None) -> str:
-    user = User(name=name, email=f"{name}@test", role="user", password_hash="x")
+async def _user(
+    session: AsyncSession, name: str, *, role: str | None, operator: bool = False
+) -> str:
+    user = User(
+        name=name,
+        email=f"{name}@test",
+        role="admin" if operator else "user",
+        password_hash="x",
+    )
     session.add(user)
     await session.flush()
     if role is not None:
@@ -179,12 +187,16 @@ async def world(session_factory: async_sessionmaker[AsyncSession]) -> _World:
         owner = await _user(session, "owner", role="member")
         stranger = await _user(session, "stranger", role="member")
         admin = await _user(session, "admin", role="admin")
+        operator = await _user(session, "operator", role=None, operator=True)
         bridge_id = await _bridge(session)
         owner_chat = await _person(session, bridge_id, "owner", claimed_by=owner)
         stranger_chat = await _person(
             session, bridge_id, "stranger", claimed_by=stranger
         )
         admin_chat = await _person(session, bridge_id, "admin", claimed_by=admin)
+        operator_chat = await _person(
+            session, bridge_id, "operator", claimed_by=operator
+        )
         unlinked_chat = await _person(session, bridge_id, "unlinked", claimed_by=None)
         owner_console = await _console_person(session, "owner", owner)
         stranger_console = await _console_person(session, "stranger", stranger)
@@ -240,6 +252,7 @@ async def world(session_factory: async_sessionmaker[AsyncSession]) -> _World:
         owner_chat=owner_chat,
         stranger_chat=stranger_chat,
         admin_chat=admin_chat,
+        operator_chat=operator_chat,
         unlinked_chat=unlinked_chat,
         agent_chat=agent_chat,
         owner_console=owner_console,
@@ -308,16 +321,26 @@ class TestRenameCommand:
 
         assert world.core.renamed[0]["new_name"] == "meeting-scribe"
 
-    async def test_an_admin_may_rename_someone_elses_agent(self, world: _World) -> None:
-        await _rename(world, "@notes-taker meeting-scribe", world.admin_chat)
+    async def test_the_operator_may_rename_someone_elses_agent(
+        self, world: _World
+    ) -> None:
+        await _rename(world, "@notes-taker meeting-scribe", world.operator_chat)
 
         assert len(world.core.renamed) == 1
+
+    async def test_an_admin_may_not_rename_someone_elses_agent(
+        self, world: _World
+    ) -> None:
+        await _rename(world, "@notes-taker hijacked", world.admin_chat)
+
+        assert world.core.renamed == []
+        assert "Only the agent's owner can rename it" in world.replies[0]
 
     async def test_someone_else_is_refused(self, world: _World) -> None:
         await _rename(world, "@notes-taker hijacked", world.stranger_chat)
 
         assert world.core.renamed == []
-        assert "Only the agent's owner or a workspace admin" in world.replies[0]
+        assert "Only the agent's owner can rename it" in world.replies[0]
 
     async def test_an_unlinked_chat_account_is_told_how_to_link(
         self, world: _World
@@ -533,7 +556,7 @@ class TestAfterADelete:
 
 class TestConsoleChatUsers:
     """Signed-in Switch Console users (member clients) can rename and delete
-    agents under the same owner-or-admin rule as linked chat accounts."""
+    agents under the same rules as linked chat accounts."""
 
     async def test_the_owner_renames_from_console(self, world: _World) -> None:
         await _rename(world, "@notes-taker meeting-scribe", world.owner_console)
@@ -547,10 +570,10 @@ class TestConsoleChatUsers:
         ]
         assert "Renamed `notes-taker`" in world.replies[0]
 
-    async def test_an_admin_renames_from_console(self, world: _World) -> None:
+    async def test_an_admin_is_refused_rename_from_console(self, world: _World) -> None:
         await _rename(world, "@notes-taker meeting-scribe", world.admin_console)
 
-        assert len(world.core.renamed) == 1
+        assert world.core.renamed == []
 
     async def test_someone_else_in_console_is_refused_rename(
         self, world: _World
@@ -558,7 +581,7 @@ class TestConsoleChatUsers:
         await _rename(world, "@notes-taker hijacked", world.stranger_console)
 
         assert world.core.renamed == []
-        assert "Only the agent's owner or a workspace admin" in world.replies[0]
+        assert "Only the agent's owner can rename it" in world.replies[0]
 
     async def test_the_owner_deletes_from_console(self, world: _World) -> None:
         await _delete(world, "@notes-taker", world.owner_console)

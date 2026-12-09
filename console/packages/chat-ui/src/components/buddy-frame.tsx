@@ -72,23 +72,27 @@ export function firstRunShown(): boolean {
   return frameShown;
 }
 
-/** The frame alone, buddy on the left and nothing said yet: what shows while
- * a first-run page loads, so the step before runs straight on into it.
- * `header` is the app's own top of the page (its wordmark), or null. */
+/** What shows while a first-run page loads. Straight on from a frame, that
+ * frame with nothing said yet: buddy on the left under `header`, the app's
+ * own top of the page (its wordmark), or null. Before any frame, the
+ * background alone, so the page that loads makes its own entrance, buddy's
+ * introduction included, rather than replacing a frame shown for a moment. */
 export function BuddyFrameBackdrop({ header }: { header: ReactNode }) {
-  useEffect(() => {
-    frameShown = true;
-  }, []);
+  const [seen] = useState(() => frameShown);
   return (
     <div
       className={`${SHARED_UI_CLASS} relative flex min-h-screen flex-col items-center px-4 pt-10 pb-6 ${FIRST_RUN_BACKGROUND}`}
     >
-      {header}
-      <div className="relative mt-12 w-full max-w-[560px]">
-        <div className="mb-3 sm:absolute sm:top-0 sm:-left-[72px] sm:mb-0">
-          <BuddyAvatar />
-        </div>
-      </div>
+      {seen && (
+        <>
+          {header}
+          <div className="relative mt-12 w-full max-w-[560px]">
+            <div className="mb-3 sm:absolute sm:top-0 sm:-left-[72px] sm:mb-0">
+              <BuddyAvatar />
+            </div>
+          </div>
+        </>
+      )}
     </div>
   );
 }
@@ -120,6 +124,8 @@ export type BuddyFrameProps = {
   intro: BuddyIntro | null;
   /** The step's card; null for none. */
   children: ReactNode;
+  /** A wider column, for a card with a long text to read (the license). */
+  wide?: boolean;
 };
 
 /**
@@ -150,6 +156,7 @@ export function BuddyFrame({
   footer,
   intro,
   children,
+  wide = false,
 }: BuddyFrameProps) {
   const reduced = useReducedMotion() ?? false;
   const [seen] = useState(() => frameShown);
@@ -217,7 +224,7 @@ export function BuddyFrame({
       </motion.div>
       <h1 className="sr-only">{title}</h1>
       <motion.div
-        className="mt-12 w-full max-w-[560px]"
+        className={`mt-12 w-full ${wide ? 'max-w-[820px]' : 'max-w-[560px]'}`}
         animate={{ opacity: leaving ? 0 : 1 }}
         transition={{ duration: 0.3 }}
       >

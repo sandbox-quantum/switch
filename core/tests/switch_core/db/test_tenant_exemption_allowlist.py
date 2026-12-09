@@ -257,6 +257,12 @@ _ALLOWED_MODULES = {
     "switch_core.visibility.hosted_migration",
     # Making the first workspace asks whether the organization has any, before one is bound.
     "switch_core.gateway.workspace_creation",
+    # An organization invite link stops when its maker stops being the
+    # organization's `org_admin`, whichever of its workspaces it sits in and
+    # whatever their membership there: enumerate the organization's
+    # workspaces, then revoke each one's links with it bound. The WorkOS
+    # mirror calls this with nothing bound at all.
+    "switch_core.invitation_revocation",
 }
 
 # Every module allowed to open a session straight from the factory. Not short,
@@ -278,6 +284,9 @@ _RAW_SESSION_FACTORY_MODULES = {
     "switch_core.bridges.agent.operations.context",
     "switch_core.bridges.agent.operations.definitions",
     "switch_core.bridges.agent.operations.agent_management",
+    # `request_agent_rule` and `suggest_agent_rule`: agent operations, run
+    # from an authenticated agent call like the two modules above.
+    "switch_core.bridges.agent.operations.rule_links",
     # An agent's risky change is held from its authenticated operation and
     # applied from the owner's `!agent-change` command, which `commands`
     # below runs with the room's tenant bound.

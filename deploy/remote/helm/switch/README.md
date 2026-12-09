@@ -363,16 +363,16 @@ switchCore:
   allowNonExpiringKeys: true
 ```
 
-- `serviceSignInRedirect`: for a connector that can come back either way
-  (Atlassian, Datadog, Linear). Unset, it comes back the first way the
-  service's entry lists: `loopback` for Atlassian and Datadog, `core` for
+- `serviceSignInRedirect`: where sign-ins from Switch Console come back, for
+  a connector that can come back either way. Unset, it comes back the first
+  way the service's entry lists: `loopback` for Atlassian, Datadog, Notion,
+  Sentry and the other connectors Console signed in alone before, `core` for
   Linear where `GATEWAY_PUBLIC_URL` is set. `loopback` is Switch Console on
   the person's computer. `core` is
   `<GATEWAY_PUBLIC_URL>/gateway/service-connections/<service>/flows/callback`,
-  which an Atlassian or Datadog admin must allow-list first. If you change it, Switch
-  registers a new client at the vendor, and everyone reconnects that service
-  once. A service or way the catalog does not list stops switch-core at
-  startup.
+  which an Atlassian, Pendo or Datadog admin must allow first. Sign-ins
+  started in the dashboard always come back to `core`. A service or way the
+  catalog does not list stops switch-core at startup.
 - Restart all replicas together to change `serviceSignInRedirect`. With more
   than one replica, a chart upgrade is a rolling update. Upgrade with
   `switchCore.replicaCount: 0`, then upgrade again with your count. Otherwise

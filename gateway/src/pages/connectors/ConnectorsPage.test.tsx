@@ -199,6 +199,42 @@ describe("the Connectors catalogue", () => {
     expect(calls).toContainEqual({ method: "POST", path: "/service-connections/google-workspace/flows/web" });
   });
 
+  it("says Google will warn of an unverified app before leaving for it, from the card's plus", async () => {
+    signedIn();
+    answer({
+      "GET /service-connections": { connections: [{ ...google, publisher: "Google", app_in_review: true }] },
+      "POST /service-connections/google-workspace/flows/web": { id: "flow-1", url: "https://switch.example.test/authorize?state=flow-1" },
+    });
+    renderPage();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Connect Google Workspace" }));
+    const dialog = await screen.findByRole("dialog", { name: "Connect Google Workspace" });
+    expect(within(dialog).getByText("Google will warn that this app isn't verified")).toBeTruthy();
+    expect(assign).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Continue to Google" }));
+    await waitFor(() => expect(assign).toHaveBeenCalledWith("https://switch.example.test/authorize?state=flow-1"));
+  });
+
+  it("asks how to sign in, from the card's plus, where the vendor's admin must approve Switch first", async () => {
+    signedIn();
+    const calls = answer({
+      "GET /service-connections": {
+        connections: [serviceConnection({ slug: "atlassian", name: "Atlassian", publisher: "Atlassian", web_sign_in: true, manual_sign_in: true })],
+      },
+      "POST /service-connections/atlassian/flows/web": { id: "flow-4", url: "https://switch.example.test/authorize?state=flow-4" },
+    });
+    renderPage();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Connect Atlassian" }));
+    const dialog = await screen.findByRole("dialog", { name: "Connect Atlassian" });
+    expect(assign).not.toHaveBeenCalled();
+    expect(calls.some((call) => call.method === "POST")).toBe(false);
+    expect((within(dialog).getByRole("radio", { name: /Sign in with a manual step/ }) as HTMLInputElement).checked).toBe(true);
+    fireEvent.click(within(dialog).getByRole("radio", { name: /Sign in directly/ }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Sign in at Atlassian" }));
+    await waitFor(() => expect(assign).toHaveBeenCalledWith("https://switch.example.test/authorize?state=flow-4"));
+  });
+
   it("asks for the region a sign-in needs before leaving for it", async () => {
     signedIn();
     answer({

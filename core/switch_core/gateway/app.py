@@ -22,6 +22,7 @@ from switch_core.clients.client_lifecycle_service import ClientLifecycleService
 from switch_core.config import SwitchConfig
 from switch_core.connections.app_credentials import ConnectorApps, install_github_app
 from switch_core.connections.flows import ServiceFlows
+from switch_core.connections.loader import CATALOG, apps_in_review
 from switch_core.connections.sign_in_flows import SignInFlows
 from switch_core.db.stores.agent_store import AgentStore
 from switch_core.db.stores.api_key_store import ApiKeyStore
@@ -74,6 +75,9 @@ from switch_core.gateway.organization_connector_apps import (
 )
 from switch_core.gateway.organization_guardrails import (
     router as organization_guardrails_router,
+)
+from switch_core.gateway.organization_invite_links import (
+    router as organization_invite_links_router,
 )
 from switch_core.gateway.organization_services import (
     router as organization_services_router,
@@ -282,6 +286,8 @@ def create_gateway_app(
         config.gateway_public_url,
         config.service_sign_in_redirect,
         app.state.sign_in_flows,
+        config.service_manual_sign_in,
+        apps_in_review(CATALOG, config.service_apps_in_review),
     )
     app.include_router(service_connections_router, tags=["service-connections"])
     app.include_router(service_flows_router, tags=["service-connections"])
@@ -349,6 +355,7 @@ def create_gateway_app(
     app.include_router(tenants_router, tags=["tenants"])
     app.include_router(organizations_router, tags=["organizations"])
     app.include_router(organization_workspaces_router, tags=["organizations"])
+    app.include_router(organization_invite_links_router, tags=["organizations"])
     app.include_router(rooms_router, prefix="/rooms", tags=["rooms"])
     app.include_router(room_auto_route_router, prefix="/rooms", tags=["rooms"])
     app.include_router(routing_router, tags=["routing"])

@@ -427,7 +427,7 @@ describe('signing in through the browser', () => {
     oidcLogin.mockResolvedValue({ success: true, data: true });
     listServers.mockResolvedValue([server('a', { dashboardUrl: 'https://a.example.com' })]);
 
-    expect(await store.oidcLogin('a', null, false)).toBe(true);
+    expect(await store.oidcLogin('a', null, null)).toBe(true);
 
     expect(store.servers[0]?.dashboardUrl).toBe('https://a.example.com');
   });
@@ -865,7 +865,7 @@ describe('a failed sign-in', () => {
       error: { kind: 'failed', message: 'Sign-in failed.' },
     });
 
-    await store.oidcLogin('srv-a', null, false);
+    await store.oidcLogin('srv-a', null, null);
 
     expect(store.signInError('srv-a')).toBe('Sign-in failed.');
     expect(store.signInError('srv-b')).toBeNull();
@@ -1014,15 +1014,15 @@ describe('deleting the signed-in account', () => {
     // between, the agents list comes back without switch-buddy and the app
     // offers to set one up for an account that is going.
     const store = signedInStore();
-    const request = deferred<typeof STOPPED>();
+    const request = deferred<unknown>();
     deleteAccount.mockReturnValueOnce(request.promise);
 
     const deleting = store.deleteAccount('srv-a', 'ada@example.com');
     expect(store.isConnected('srv-a')).toBe(false);
     expect(getConnectionStatus).not.toHaveBeenCalled();
 
-    request.resolve(STOPPED);
-    await expect(deleting).resolves.toEqual(STOPPED);
+    request.resolve({ finished: true, stopped: STOPPED });
+    await expect(deleting).resolves.toEqual({ finished: true, stopped: STOPPED });
     expect(getConnectionStatus).toHaveBeenCalledWith('srv-a');
     expect(store.endingAccounts.has('srv-a')).toBe(false);
     expect(store.isConnected('srv-a')).toBe(false);
@@ -1030,15 +1030,35 @@ describe('deleting the signed-in account', () => {
 
   it('does not re-check a session the server ends while the account is going', async () => {
     const store = signedInStore();
-    const request = deferred<typeof STOPPED>();
+    const request = deferred<unknown>();
     deleteAccount.mockReturnValueOnce(request.promise);
 
     const deleting = store.deleteAccount('srv-a', 'ada@example.com');
     await store.noteSessionEnded('srv-a');
     expect(getConnectionStatus).not.toHaveBeenCalled();
 
-    request.resolve(STOPPED);
+    request.resolve({ finished: true, stopped: STOPPED });
     await deleting;
+  });
+
+  it('keeps reading as signed out while it waits on the cloud box, until the wait is given up', async () => {
+    // Nothing of the account is gone yet, but asking again carries on: the
+    // dialog asks again by itself, and gives the wait up only when it closes.
+    const store = signedInStore();
+    getConnectionStatus.mockResolvedValue({ serverId: 'srv-a', connected: true, user: null });
+    deleteAccount.mockResolvedValueOnce({ finished: false, waiting: 'Your cloud box is going.' });
+
+    await expect(store.deleteAccount('srv-a', 'ada@example.com')).resolves.toEqual({
+      finished: false,
+      waiting: 'Your cloud box is going.',
+    });
+    expect(store.endingAccounts.has('srv-a')).toBe(true);
+    expect(store.isConnected('srv-a')).toBe(false);
+    expect(getConnectionStatus).not.toHaveBeenCalled();
+
+    await store.abandonAccountEnding('srv-a');
+    expect(store.endingAccounts.has('srv-a')).toBe(false);
+    expect(store.isConnected('srv-a')).toBe(true);
   });
 
   it('reads as signed in again, and raises, when the server refuses', async () => {
@@ -1052,6 +1072,44 @@ describe('deleting the signed-in account', () => {
     expect(store.endingAccounts.has('srv-a')).toBe(false);
     expect(store.isConnected('srv-a')).toBe(true);
     expect(getConnectionStatus).toHaveBeenCalledWith('srv-a');
+  });
+});
+
+describe('removing a server whose account was deleted', () => {
+  it('takes it out and says Console is empty when nothing else is set up', async () => {
+    const store = newStore([server('srv-a')]);
+    removeServer.mockResolvedValueOnce(undefined);
+    listServers.mockResolvedValueOnce([]);
+    selectServer(null);
+    installIsEmpty.mockResolvedValueOnce(true);
+
+    await expect(store.removeServerAfterAccountDeleted('srv-a')).resolves.toBe(true);
+    expect(removeServer).toHaveBeenCalledWith('srv-a');
+    expect(store.servers).toEqual([]);
+    expect(store.installIsEmpty).toBe(true);
+  });
+
+  it('says Console is not empty while another server or setup is left', async () => {
+    const store = newStore([server('srv-a'), server('srv-b')]);
+    removeServer.mockResolvedValueOnce(undefined);
+    listServers.mockResolvedValueOnce([server('srv-b')]);
+    selectServer('srv-b');
+    installIsEmpty.mockResolvedValueOnce(false);
+
+    await expect(store.removeServerAfterAccountDeleted('srv-a')).resolves.toBe(false);
+    expect(store.servers.map((each) => each.id)).toEqual(['srv-b']);
+    expect(store.installIsEmpty).toBe(false);
+  });
+
+  it('leaves the server listed, and Console not empty, when the removal fails', async () => {
+    const store = newStore([server('srv-a')]);
+    removeServer.mockRejectedValueOnce(new Error('still in use'));
+    installIsEmpty.mockClear();
+
+    await expect(store.removeServerAfterAccountDeleted('srv-a')).resolves.toBe(false);
+    expect(store.servers.map((each) => each.id)).toEqual(['srv-a']);
+    expect(store.error).not.toBeNull();
+    expect(installIsEmpty).not.toHaveBeenCalled();
   });
 });
 

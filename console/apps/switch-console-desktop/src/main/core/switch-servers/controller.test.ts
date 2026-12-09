@@ -1,12 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as WorkspaceSession from '@main/core/workspaces/workspace-session';
 import { HostUnreachableError } from '@shared/core/remote-hosts/reachability';
+import { signInMovedToBrowserChannel } from '@shared/events/switchServerEvents';
 import type * as ServerAddress from './server-address';
 
 const fetchMe = vi.hoisted(() => vi.fn());
 const probeGateway = vi.hoisted(() => vi.fn());
 const resetMyTestAccount = vi.hoisted(() => vi.fn());
 const deleteMyAccount = vi.hoisted(() => vi.fn());
+const leaveOrganization = vi.hoisted(() => vi.fn());
+const fetchLeavePreview = vi.hoisted(() => vi.fn());
+const fetchMyOrganizations = vi.hoisted(() => vi.fn());
 const MockGatewayError = vi.hoisted(
   () =>
     class GatewayError extends Error {
@@ -104,9 +108,11 @@ vi.mock('@main/core/workspaces/reconcile-workspaces', () => ({
   reconcileServerWorkspaces,
   listServersWithoutMembership: () => [...serversWithoutMembership],
 }));
+const moveOffWorkspaceLeft = vi.hoisted(() => vi.fn());
 vi.mock('@main/core/workspaces/workspaces-store', () => ({
   getActiveWorkspaceId,
   listWorkspacesForServer,
+  moveOffWorkspaceLeft,
   requireWorkspaceForServer,
 }));
 // Writes to the app's log file, which a test has no business creating.
@@ -114,6 +120,11 @@ vi.mock('@main/lib/logger', () => ({
   log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
 vi.mock('./auth', () => ({ oidcLogin, passwordLogin, signup }));
+vi.mock('./authkit-view', () => ({ moveAuthKitView: vi.fn() }));
+const recentAuthConfig = vi.hoisted(() => vi.fn());
+vi.mock('./recent-auth-config', () => ({ rememberAuthConfig: vi.fn(), recentAuthConfig }));
+const emitEvent = vi.hoisted(() => vi.fn());
+vi.mock('@main/lib/events', () => ({ events: { emit: emitEvent } }));
 // Reads this install's own agent rows, and through them the database client.
 vi.mock('./backfill-agent-icons', () => ({ backfillAgentIcons: vi.fn() }));
 // Reaches the encrypted secrets store, and through it the database client.
@@ -162,6 +173,9 @@ vi.mock('./gateway-client', () => ({
   probeGateway,
   resetMyTestAccount,
   deleteMyAccount,
+  leaveOrganization,
+  fetchLeavePreview,
+  fetchMyOrganizations,
   fetchOnboardingSteps,
   fetchLicenseStep,
   fetchTeamSurveyStep,
@@ -318,39 +332,64 @@ describe('where a browser sign-in is done', () => {
     getServer.mockResolvedValue(server({}));
     managedServerHostBlocked.mockReturnValue(null);
     oidcLogin.mockResolvedValue(CANCELLED);
+    recentAuthConfig.mockReturnValue(null);
   });
 
+  const VIEW = { x: 10, y: 20, width: 400, height: 580 };
+
   it.each([
-    ['AuthKit’s page in Console’s window, asked for', config({}), true, 'authKitWindow'],
-    ['the browser, when the browser was asked for', config({}), false, 'browser'],
+    ['the browser, when the browser was asked for', config({}), null, 'browser'],
     [
       'the browser on a server signing in through another provider',
       config({ signInProvider: 'oidc' }),
-      true,
+      VIEW,
       'browser',
     ],
     [
       'the browser on a server predating the field',
       config({ signInProvider: null }),
-      true,
+      VIEW,
       'browser',
     ],
     [
       'the cookie-reading window on a server that cannot hand back',
       config({ oidcBrowserHandoff: false }),
-      true,
+      VIEW,
       'window',
     ],
-  ])('signs in in %s', async (_case, authConfig, inApp, place) => {
+  ])('signs in in %s', async (_case, authConfig, view, place) => {
     fetchAuthConfig.mockResolvedValue(authConfig);
 
-    await expect(switchServersController.oidcLogin('srv', null, inApp)).resolves.toEqual(CANCELLED);
+    await expect(switchServersController.oidcLogin('srv', null, view)).resolves.toEqual(CANCELLED);
 
     expect(oidcLogin).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ id: 'srv' }),
       null,
       place
     );
+  });
+
+  it('goes by the sign-in settings read a moment ago rather than reading them again', async () => {
+    recentAuthConfig.mockReturnValueOnce(config({ oidcBrowserHandoff: false }));
+
+    await switchServersController.oidcLogin('srv', null, VIEW);
+
+    expect(recentAuthConfig).toHaveBeenCalledWith(server({}).url);
+    expect(fetchAuthConfig).not.toHaveBeenCalled();
+    expect(oidcLogin).toHaveBeenCalledExactlyOnceWith(expect.anything(), null, 'window');
+  });
+
+  it('shows AuthKit’s page where the app’s page asked, and says when it goes on in the browser', async () => {
+    fetchAuthConfig.mockResolvedValue(config({}));
+
+    await expect(switchServersController.oidcLogin('srv', null, VIEW)).resolves.toEqual(CANCELLED);
+
+    const place = oidcLogin.mock.calls[0]![2];
+    expect(place).toMatchObject({ authKitView: VIEW });
+    place.movedToBrowser();
+    expect(emitEvent).toHaveBeenCalledExactlyOnceWith(signInMovedToBrowserChannel, {
+      serverId: 'srv',
+    });
   });
 });
 
@@ -420,7 +459,7 @@ describe('an action a server whose host has gone down cannot take', () => {
     managedServerHostBlocked.mockReturnValue(null);
     fetchAuthConfig.mockRejectedValue(new Error('502 from the server'));
 
-    await expect(switchServersController.oidcLogin('srv', null, false)).rejects.toThrow('502');
+    await expect(switchServersController.oidcLogin('srv', null, null)).rejects.toThrow('502');
 
     expect(trackEvent).toHaveBeenCalledWith(
       'server_sign_in',
@@ -1578,10 +1617,11 @@ describe('deleteAccount', () => {
       machineLeftRunning: null,
     };
     stopForDeletedAccount.mockResolvedValue(stopped);
+    deleteMyAccount.mockResolvedValue({ finished: true, waiting: null });
 
     await expect(
       switchServersController.deleteAccount({ serverId: 'srv', email: 'ada@example.test' })
-    ).resolves.toEqual(stopped);
+    ).resolves.toEqual({ finished: true, stopped });
 
     expect(deleteMyAccount).toHaveBeenCalledOnce();
     expect(deleteSessionCookie).toHaveBeenCalledWith('srv');
@@ -1601,5 +1641,96 @@ describe('deleteAccount', () => {
 
     expect(deleteSessionCookie).not.toHaveBeenCalled();
     expect(stopForDeletedAccount).not.toHaveBeenCalled();
+  });
+
+  it('keeps the session and stops nothing while the cloud box is still being removed', async () => {
+    deleteMyAccount.mockResolvedValue({ finished: false, waiting: 'Your cloud box is going.' });
+
+    await expect(
+      switchServersController.deleteAccount({ serverId: 'srv', email: 'ada@example.test' })
+    ).resolves.toEqual({ finished: false, waiting: 'Your cloud box is going.' });
+
+    expect(deleteSessionCookie).not.toHaveBeenCalled();
+    expect(stopForDeletedAccount).not.toHaveBeenCalled();
+  });
+});
+
+describe('leaving an organization', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    reconcileServerWorkspaces.mockReset().mockResolvedValue(undefined);
+    getServer.mockResolvedValue(server({}));
+    managedServerHostBlocked.mockReturnValue(null);
+  });
+
+  it('lists the account’s organizations and previews leaving one on the server asked', async () => {
+    fetchMyOrganizations.mockResolvedValue({ kind: 'unsupported' });
+    fetchLeavePreview.mockResolvedValue({ kind: 'unsupported' });
+
+    await expect(switchServersController.listMyOrganizations('srv')).resolves.toEqual({
+      kind: 'unsupported',
+    });
+    await expect(
+      switchServersController.leavePreview({ serverId: 'srv', organizationId: 'o1' })
+    ).resolves.toEqual({ kind: 'unsupported' });
+
+    expect(fetchMyOrganizations).toHaveBeenCalledWith(expect.objectContaining({ id: 'srv' }));
+    expect(fetchLeavePreview).toHaveBeenCalledWith(expect.objectContaining({ id: 'srv' }), 'o1');
+  });
+
+  it('passes the deletion confirmation on, then matches the server’s workspaces again', async () => {
+    leaveOrganization.mockResolvedValue({ warning: null });
+
+    await expect(
+      switchServersController.leaveOrganization({
+        serverId: 'srv',
+        organizationId: 'o1',
+        deleteOwned: true,
+      })
+    ).resolves.toEqual({ warning: null });
+
+    expect(leaveOrganization).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'srv' }),
+      'o1',
+      true
+    );
+    expect(reconcileServerWorkspaces).toHaveBeenCalledWith('srv');
+    expect(leaveOrganization.mock.invocationCallOrder[0]).toBeLessThan(
+      reconcileServerWorkspaces.mock.invocationCallOrder[0]!
+    );
+    // Then off the workspace just left, once the rows say it was.
+    expect(reconcileServerWorkspaces.mock.invocationCallOrder[0]).toBeLessThan(
+      moveOffWorkspaceLeft.mock.invocationCallOrder[0]!
+    );
+  });
+
+  // The leave itself went through; reporting it as failed would offer to
+  // leave again an organization already left.
+  it('still reports the leave when the workspaces cannot be read afterwards', async () => {
+    leaveOrganization.mockResolvedValue({ warning: null });
+    reconcileServerWorkspaces.mockRejectedValue(new Error('gateway unreachable'));
+
+    await expect(
+      switchServersController.leaveOrganization({
+        serverId: 'srv',
+        organizationId: 'o1',
+        deleteOwned: false,
+      })
+    ).resolves.toEqual({ warning: null });
+    expect(log.warn).toHaveBeenCalled();
+  });
+
+  it('changes nothing here when the server refuses', async () => {
+    leaveOrganization.mockRejectedValue(new Error('Make someone else an Org Admin first.'));
+
+    await expect(
+      switchServersController.leaveOrganization({
+        serverId: 'srv',
+        organizationId: 'o1',
+        deleteOwned: false,
+      })
+    ).rejects.toThrow('Org Admin');
+    expect(reconcileServerWorkspaces).not.toHaveBeenCalled();
+    expect(moveOffWorkspaceLeft).not.toHaveBeenCalled();
   });
 });

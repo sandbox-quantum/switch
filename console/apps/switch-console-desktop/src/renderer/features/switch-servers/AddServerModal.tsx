@@ -45,6 +45,8 @@ import {
   machineUnavailableReason,
   type SignedIn,
   ServerSignInFields,
+  SignInOpening,
+  signsInWithAuthKit,
   useServerSignIn,
 } from './server-sign-in';
 import { affectedSentence } from './shared-consoles';
@@ -1491,12 +1493,17 @@ export const SignInStep = observer(function SignInStep({
           onBack();
         };
 
+  // Switch Cloud's sign-in is AuthKit's page over the whole window: while its
+  // sign-in settings are read, the window is as it will be just before that
+  // page, rather than a page of Console's own for a moment.
+  if (cloud && !signIn.config && !signIn.configCheckFailed) return <SignInOpening />;
+
   return (
     <WizardFrame
       title={
         signingUp
           ? `Create an account on ${server.name}`
-          : cloud
+          : cloud && !(signIn.config && signsInWithAuthKit(signIn.config))
             ? 'Sign in or sign up for Switch Cloud'
             : `Sign in to ${server.name}`
       }
@@ -1537,6 +1544,7 @@ export const SignInStep = observer(function SignInStep({
       <ServerSignInFields
         signIn={signIn}
         cloud={cloud}
+        authKit="now"
         idPrefix="connect-server-sign-in"
         serverUrl={server.url}
         onSignedIn={onSignedIn}

@@ -52,13 +52,17 @@ async def _older_releases_none(
 
 
 async def _user(
-    session_factory: async_sessionmaker[AsyncSession], name: str, role: str
+    session_factory: async_sessionmaker[AsyncSession],
+    name: str,
+    role: str,
+    *,
+    operator: bool = False,
 ) -> str:
     async with session_factory() as session:
         user = User(
             name=name,
             email=f"{name}-{uuid.uuid4().hex[:6]}@example.invalid",
-            role="user",
+            role="admin" if operator else "user",
         )
         session.add(user)
         await session.flush()
@@ -399,7 +403,7 @@ class TestTheTriageAgent:
 
         await _run(host, "on")
         assert posted[-1] == (
-            "Only the room's owner, a room admin or a workspace admin can change "
+            "Only the room's owner or a room admin can change "
             "this room's settings. Nothing was changed."
         )
         assert not await _on(session_factory, room_id)
@@ -416,35 +420,44 @@ class TestTheTriageAgent:
         host, posted = _host(session_factory, room_id, sender=member)
 
         await _run(host, "fallback @triage")
-        assert posted[-1].startswith(
-            "Only the room's owner, a room admin or a workspace admin can change"
-        )
+        assert posted[-1].startswith("Only the room's owner or a room admin can change")
         assert "Nothing was changed" in posted[-1]
         assert await _fallback(session_factory, room_id) is None
 
         owner, _ = _host(session_factory, room_id)
         await _run(owner, "fallback @triage")
         await _run(host, "fallback off")
-        assert posted[-1].startswith(
-            "Only the room's owner, a room admin or a workspace admin"
-        )
+        assert posted[-1].startswith("Only the room's owner or a room admin")
         assert await _fallback(session_factory, room_id) == agents["triage"].id
 
         await _run(host, "fallback")
         assert "go to **triage (AI agent)**" in posted[-1]
 
-    async def test_a_workspace_admin_may_name_it(
+    async def test_the_operator_may_name_it(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
         room_id = await _room(session_factory)
         agents = await _agents(session_factory, room_id)
-        admin = await _user(session_factory, "admin", "admin")
-        host, posted = _host(session_factory, room_id, sender=admin)
+        operator = await _user(session_factory, "operator", "member", operator=True)
+        host, posted = _host(session_factory, room_id, sender=operator)
 
         await _run(host, "fallback @triage")
 
         assert "is now this room's triage agent" in posted[-1]
         assert await _fallback(session_factory, room_id) == agents["triage"].id
+
+    async def test_a_workspace_admin_may_not(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        room_id = await _room(session_factory)
+        await _agents(session_factory, room_id)
+        admin = await _user(session_factory, "admin", "admin")
+        host, posted = _host(session_factory, room_id, sender=admin)
+
+        await _run(host, "fallback @triage")
+
+        assert "Only the room's owner or a room admin" in posted[-1]
+        assert await _fallback(session_factory, room_id) is None
 
     async def test_an_agent_not_in_the_room_is_refused(
         self, session_factory: async_sessionmaker[AsyncSession]

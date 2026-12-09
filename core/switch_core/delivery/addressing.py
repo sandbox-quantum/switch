@@ -85,8 +85,8 @@ def named_agents(
 # it there. The message is demoted to unaddressed room chatter; this reply is
 # the sender's only feedback that the attempt was rejected.
 ADDRESSING_DENIED_MESSAGE = (
-    "You can't give me instructions in this room: my owner has limited who can "
-    "talk to me here. To use me, ask them to let you in."
+    "You can't talk to me in this room: my owner has limited who can talk to "
+    "me here. To use me, ask them to let you in."
 )
 
 
@@ -97,7 +97,7 @@ ADDRESSING_DENIED_MESSAGE = (
 # more often a colleague with no Switch account, who needs the owner to let
 # them in (GitHub #1185). It says both, owner's half first.
 ADDRESSING_UNCLAIMED_MESSAGE = (
-    "I only take instructions from my owner, and this chat account isn't "
+    "I only talk to my owner, and this chat account isn't "
     "linked to a Switch user, so I can't tell whether that's you. If you're my "
     "owner, link this account in Switch and try again. Otherwise, ask "
     "my owner to let you in: they can change who can talk to me in my settings."
@@ -107,9 +107,31 @@ ADDRESSING_UNCLAIMED_MESSAGE = (
 # the unlinked sender is then almost certainly someone else, and telling them
 # to link an account would send them after something that cannot help them.
 ADDRESSING_OWNER_ONLY_MESSAGE = (
-    "I only take instructions from my owner. To use me, ask them to let you "
+    "I only talk to my owner. To use me, ask them to let you "
     "in: they can change who can talk to me in my settings."
 )
+
+
+def ask_owner_to_let_in(refusal: str, owner_handle: str, asker_handle: str) -> str:
+    """`refusal` with the agent's owner named and asked, where they can be
+    named in the room: the person turned away has nobody to ask otherwise,
+    and "my owner" is no one they can find. The owner's "yes" reaches the
+    agent as a message from someone it does answer; the agent then asks for
+    the rule, which only the owner can approve.
+
+    Only for the two refusals an owner settles by letting the sender in. The
+    third (`ADDRESSING_UNCLAIMED_MESSAGE`) may be the owner's own account,
+    which linking it settles."""
+    opening = (
+        f"I only talk to my owner, @{owner_handle}."
+        if refusal == ADDRESSING_OWNER_ONLY_MESSAGE
+        else f"You can't talk to me in this room: my owner, @{owner_handle}, "
+        "has limited who can talk to me here."
+    )
+    return (
+        f"{opening} @{owner_handle}, do you want to let @{asker_handle} talk "
+        "to me in this room? Reply yes here and I'll ask you to approve it."
+    )
 
 
 @dataclass(frozen=True)

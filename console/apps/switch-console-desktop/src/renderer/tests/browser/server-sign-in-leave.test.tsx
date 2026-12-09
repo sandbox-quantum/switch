@@ -80,7 +80,15 @@ afterEach(async () => {
 
 const Harness = observer(function Harness() {
   const signIn = useServerSignIn('server');
-  return <ServerSignInFields signIn={signIn} cloud={false} idPrefix="test" onSignedIn={() => {}} />;
+  return (
+    <ServerSignInFields
+      signIn={signIn}
+      authKit="now"
+      cloud={false}
+      idPrefix="test"
+      onSignedIn={() => {}}
+    />
+  );
 });
 
 async function render(): Promise<HTMLElement> {

@@ -17,9 +17,12 @@ import { failureReason } from "../../telemetry/failure";
 import { reportDone, reportFailed, useOnboardingPage } from "../../telemetry/onboarding";
 
 /** "Join Acme in Acme Inc as Member": what the person is about to join,
- * before they accept. */
+ * before they accept. An organization invite link joins the organization,
+ * so it names that alone: "Join Acme Inc as Member". */
 export function joinSentence(preview: InvitationPreview): string {
   const role = workspaceRoleLabel(preview.role);
+  if (preview.joins_organization && preview.organization_name !== null)
+    return `Join ${preview.organization_name} as ${role}`;
   // An organization named as its workspace is said once.
   return preview.organization_name === null || preview.organization_name === preview.workspace_name
     ? `Join ${preview.workspace_name} as ${role}`
@@ -100,7 +103,10 @@ export default function AcceptInvitePage({ token }: { token: string }) {
     preview === null ? "You've been invited to a Switch workspace." : `${joinSentence(preview)}?`;
 
   return (
-    <CenteredCard title="Join a workspace" subtitle={subtitle}>
+    <CenteredCard
+      title={preview?.joins_organization ? "Join an organization" : "Join a workspace"}
+      subtitle={subtitle}
+    >
       {alreadyIn !== null ? (
         <div className="flex flex-col gap-3">
           <Alert variant="info">{alreadyIn}</Alert>

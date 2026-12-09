@@ -28,10 +28,12 @@ OPERATOR_CANNOT_CREATE = (
 )
 
 # The members service answered with an organization the creator made before
-# and is no longer in.
+# and is no longer in. It hands a creator back the one they made, so a new one
+# can't be made with this sign-in while that one exists.
 NOT_IN_IT_ANY_MORE = (
-    "You're no longer a member of the organization you created in your "
-    "organization's account. Ask its admin to add you back."
+    "This account already created an organization, and isn't a member of it "
+    "any more, so it can't create another one. Ask that organization's admin "
+    "to add you back, or sign up with a different account."
 )
 # `directory_failed`'s outcome once the members service has answered: the
 # organization is there, and creating it again connects the same one.

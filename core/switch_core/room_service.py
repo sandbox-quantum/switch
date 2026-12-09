@@ -29,7 +29,6 @@ from switch_core.aliases import validate_alias_format, validate_alias_map
 from switch_core.authz import (
     VISIBILITIES,
     Principal,
-    can,
     require_group_filing,
 )
 from switch_core.bridges.collaboration.models import (
@@ -44,6 +43,8 @@ from switch_core.bridges.collaboration.models import (
 )
 from switch_core.bridges.resource.service import ResourceService
 from switch_core.chats import is_console_chat
+from switch_core.clients.actor import SystemActor
+from switch_core.clients.admin_messages import AdminMessageType
 from switch_core.clients.client_lifecycle_service import ClientLifecycleService
 from switch_core.db.audit import AuditAction, record_audit_event, request_actor
 from switch_core.db.models import (
@@ -56,6 +57,8 @@ from switch_core.db.models import (
     RoomGroup,
     RoomRole,
     TenantMember,
+    User,
+    require_tenant_id,
 )
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.agent_store import AgentStore
@@ -66,6 +69,7 @@ from switch_core.db.stores.room_store import (
     LINKED_CHANNEL_NAME_KEY,
     NAME_SOURCE_KEY,
     RoomStore,
+    readable_by,
 )
 from switch_core.db.tenant_lookup import all_tenant_ids
 from switch_core.provisioning import Provisioning
@@ -96,7 +100,7 @@ from switch_core.telemetry.snapshot import (
     room_had_human_activity,
 )
 from switch_core.telemetry.templates import template_of_room
-from switch_core.tenant_context import tenant_scope
+from switch_core.tenant_context import current_tenant_id, tenant_scope
 
 if TYPE_CHECKING:
     from switch_core.bridges.collaboration.collaboration_core import CollaborationCore
@@ -107,6 +111,15 @@ if TYPE_CHECKING:
     from switch_core.transport.room_cache import RoomDeliveryCache
 
 logger = logging.getLogger(__name__)
+
+
+def _in_bound_tenant(room: Room | None) -> Room | None:
+    if room is None:
+        return None
+    bound = current_tenant_id()
+    if bound is not None and getattr(room, "tenant_id", bound) != bound:
+        return None
+    return room
 
 
 async def _announce_connection(
@@ -158,6 +171,13 @@ class RoleSpec(BaseModel):
     exclusive: bool = False
 
 
+def _listed(names: list[str]) -> str:
+    """ "Ada", "Ada and Bea", "Ada, Bea and Cy"."""
+    if len(names) < 3:
+        return " and ".join(names)
+    return f"{', '.join(names[:-1])} and {names[-1]}"
+
+
 class RoomCreateConfig(BaseModel):
     name: str
     description: str
@@ -201,7 +221,7 @@ class RoomCreateConfig(BaseModel):
     # rooms). `created_by` is immutable audit; `owner_id` is what `can()` reads.
     owner_id: str | None = None
     # Who may see the room: "public" (everyone in the workspace) or "private"
-    # (those taking part, its owner and admins). Left unset, the room takes it
+    # (those taking part and its owner). Left unset, the room takes it
     # from its channel: see `visibility_for_channel`. A room carries no write
     # visibility of its own any more; changing a room is its owner's
     # (`room_policy`), so every room is stored write-private.
@@ -220,7 +240,12 @@ class RoomCreateConfig(BaseModel):
     # `@<alias>` then addresses that agent in the room like its real name.
     aliases: dict[str, str] | None = None
     acting_user_id: str | None = None
+    # Whether the acting person administers the workspace, which filing the
+    # room in a group needs, and whether they are the operator, the one
+    # standing that reaches what other people keep private: their private
+    # references, packages and rooms, and a private channel they are not in.
     acting_is_admin: bool = False
+    acting_is_operator: bool = False
     # Not derivable from `created_by`, which holds the *agent's owner* on the
     # agent path. Stamped into the room's metadata so it survives. `system` is
     # a channel the platform delivered to the bridge, so it is the one kind
@@ -241,6 +266,18 @@ class RoomCreateConfig(BaseModel):
     # The linked channel's name when the room is named after it (a bridge's
     # own room), so it follows the channel's renames (`NAME_SOURCE_KEY`).
     named_after_channel: str | None = None
+
+
+def _acting(config: RoomCreateConfig) -> Principal:
+    """Who `config` acts for, as a `Principal`: the person whose read access
+    attaching its references and packages takes."""
+    if config.acting_user_id is None:
+        raise ValueError("acting_user_id is required to attach references or packages")
+    return Principal(
+        config.acting_user_id,
+        is_admin=config.acting_is_admin,
+        is_operator=config.acting_is_operator,
+    )
 
 
 class RoomCreateResult(BaseModel):
@@ -466,14 +503,110 @@ class RoomService:
         return self._chats
 
     async def _join_people(
-        self, tenant_id: str, room_id: str, user_names: list[str], user_ids: list[str]
+        self,
+        tenant_id: str,
+        room_id: str,
+        user_names: list[str],
+        user_ids: list[str],
+        *,
+        announce: bool,
     ) -> list[str]:
         """`ChatService.join_people`; the names that did not make it."""
         if not user_names and not user_ids:
             return []
         return await self.chats.join_people(
-            tenant_id, room_id, user_names=user_names, user_ids=user_ids
+            tenant_id,
+            room_id,
+            user_names=user_names,
+            user_ids=user_ids,
+            announce=announce,
         )
+
+    async def tell_added(self, room: Room, names: list[str]) -> None:
+        """Say in `room` that `names` were added to it. Only a room no
+        messaging app carries is told: a channel's own app says who joined
+        it. The line is what makes the room unread for the people in it,
+        the one sign someone put in a room gets."""
+        if not names:
+            return
+        verb = "was" if len(names) == 1 else "were"
+        await self._tell(room, f"{_listed(names)} {verb} added to this room.")
+
+    async def tell_made_by_agent(self, room: Room, creator_agent_id: str) -> None:
+        """`tell_added` for a room an agent made: who made it, and with
+        whom. The people it was made for were not there to see it made, so
+        this is asked once they are all in it: someone who joins after the
+        line starts reading past it."""
+        if room.bridge_id is not None:
+            return
+        async with tenant_session(self._session_factory, room.tenant_id) as session:
+            creator = await self._agent_store.get(session, creator_agent_id)
+            agents = [
+                agent
+                for agent_id in await self._room_store.get_agent_ids(session, room.id)
+                if agent_id != creator_agent_id
+                and (agent := await self._agent_store.get(session, agent_id))
+                is not None
+            ]
+            people = (
+                [user.name for user, _ in await self._chats.members(session, room)]
+                if self._chats is not None
+                else []
+            )
+        await self.tell_created(
+            room,
+            creator.display_name or creator.name if creator is not None else None,
+            [*people, *(agent.display_name or agent.name for agent in agents)],
+        )
+
+    async def tell_created(
+        self, room: Room, creator: str | None, names: list[str]
+    ) -> None:
+        """Say in `room` who made it and with whom, as `tell_added` does."""
+        made = (
+            f"{creator} created this room"
+            if creator is not None
+            else "This room was created"
+        )
+        await self._tell(
+            room, f"{made} with {_listed(names)}." if names else f"{made}."
+        )
+
+    def _admin(self, tenant_id: str) -> SystemActor | None:
+        """The workspace's admin client, which posts Switch's own notices."""
+        return next(
+            (
+                client
+                for client in self._client_lifecycle.get_by_type("admin", tenant_id)
+                if isinstance(client, SystemActor)
+            ),
+            None,
+        )
+
+    async def _tell(self, room: Room, body: str) -> None:
+        if room.bridge_id is not None:
+            return
+        admin = self._admin(room.tenant_id)
+        if admin is None:
+            logger.warning(
+                "No admin client is running for tenant %s, so room %s was not told: %s",
+                room.tenant_id,
+                room.id,
+                body,
+            )
+            return
+        # The membership is already committed: a line that does not land is
+        # reported, and the add stands.
+        try:
+            with tenant_scope(room.tenant_id):
+                await admin.send_admin(
+                    room.transport_room_id,
+                    body,
+                    message_type=AdminMessageType.ROOM_MEMBERSHIP,
+                    thread_root_id=None,
+                )
+        except Exception:
+            logger.warning("Could not tell room %s: %s", room.id, body, exc_info=True)
 
     def on_room_agents_changed(
         self, listener: Callable[[str, list[str]], Awaitable[None]]
@@ -550,6 +683,14 @@ class RoomService:
                 result.append(child.id)
         return result
 
+    async def _shown_names(
+        self, tenant_id: str, agent_ids: Collection[str]
+    ) -> list[str]:
+        """The agents as people are shown them: by display name, else name."""
+        async with tenant_session(self._session_factory, tenant_id) as session:
+            agents = [await self._agent_store.get(session, i) for i in agent_ids]
+        return [a.display_name or a.name for a in agents if a is not None]
+
     async def _resolve_ids_to_names(self, agent_ids: list[str]) -> list[str]:
         async with self._session_factory() as session:
             names = []
@@ -576,6 +717,10 @@ class RoomService:
         provisioning anything. Race-time failures during attach are caught later
         and surfaced via failed_attachments; this catches the common cases
         (bad ids, no access) cheaply.
+
+        Something the caller may not see at all is not found, exactly as an
+        unknown id is, so trying ids here confirms nothing; something they may
+        see but not attach or link is refused, saying so.
         """
         has_attachments = bool(
             config.reference_ids or config.package_ids or config.linked_rooms
@@ -588,29 +733,40 @@ class RoomService:
                     "acting_user_id is required to attach references or packages"
                 )
         async with self._session_factory() as session:
-            principal = Principal(config.acting_user_id, config.acting_is_admin)
+            principal = Principal(
+                config.acting_user_id,
+                is_admin=config.acting_is_admin,
+                is_operator=config.acting_is_operator,
+            )
             for ref_id in config.reference_ids or []:
-                ref = await self._resource_service._references.get(session, ref_id)
-                if ref is None:
-                    raise ValueError(f"Reference not found: {ref_id}")
-                if not can(principal, "read", ref):
+                try:
+                    await self._resource_service.get_reference_for_user(
+                        session, ref_id, principal
+                    )
+                except PermissionError as e:
                     raise PermissionError(
                         f"User {config.acting_user_id} cannot attach reference {ref_id}"
-                    )
+                    ) from e
             for pkg_id in config.package_ids or []:
-                pkg = await self._resource_service._packages.get(session, pkg_id)
-                if pkg is None:
-                    raise ValueError(f"Package not found: {pkg_id}")
-                if not can(principal, "read", pkg):
+                try:
+                    await self._resource_service.get_package_for_user(
+                        session, pkg_id, principal
+                    )
+                except PermissionError as e:
                     raise PermissionError(
                         f"User {config.acting_user_id} cannot attach package {pkg_id}"
-                    )
+                    ) from e
             for link in config.linked_rooms or []:
-                target = await self._room_store.get(session, link.target_room_id)
-                if target is None:
+                target = _in_bound_tenant(
+                    await self._room_store.get(session, link.target_room_id)
+                )
+                if target is None or not await self._room_store.visible_room_ids(
+                    session, [target.id], readable_by(principal)
+                ):
                     raise ValueError(f"Linked room not found: {link.target_room_id}")
                 # A link shows its target's name and description in the new
-                # room, so linking needs read access to the target.
+                # room to everyone in it, so linking needs the target to be
+                # visible from outside, not only to someone who is in it.
                 if not visible_from_outside(principal, target):
                     raise PermissionError(
                         f"User {config.acting_user_id} cannot link to room "
@@ -630,11 +786,7 @@ class RoomService:
             for ref_id in config.reference_ids or []:
                 try:
                     await self._resource_service.attach_reference_to_room(
-                        session,
-                        room_id,
-                        ref_id,
-                        user_id=config.acting_user_id,  # type: ignore[arg-type]
-                        is_admin=config.acting_is_admin,
+                        session, room_id, ref_id, principal=_acting(config)
                     )
                 except Exception as e:
                     failures.append(
@@ -643,11 +795,7 @@ class RoomService:
             for pkg_id in config.package_ids or []:
                 try:
                     await self._resource_service.attach_package_to_room(
-                        session,
-                        room_id,
-                        pkg_id,
-                        user_id=config.acting_user_id,  # type: ignore[arg-type]
-                        is_admin=config.acting_is_admin,
+                        session, room_id, pkg_id, principal=_acting(config)
                     )
                 except Exception as e:
                     failures.append({"kind": "package", "id": pkg_id, "error": str(e)})
@@ -772,7 +920,7 @@ class RoomService:
         external_channel_id: str,
         *,
         acting_user_id: str | None,
-        acting_is_admin: bool,
+        acting_is_operator: bool,
         except_room_id: str | None = None,
     ) -> None:
         """Everything asked of a channel named by id before a room is bound to
@@ -797,7 +945,7 @@ class RoomService:
             bridge_id,
             external_channel_id,
             acting_user_id=acting_user_id,
-            acting_is_admin=acting_is_admin,
+            acting_is_operator=acting_is_operator,
         )
 
     async def _require_private_channel_access(
@@ -807,18 +955,19 @@ class RoomService:
         external_channel_id: str,
         *,
         acting_user_id: str | None,
-        acting_is_admin: bool,
+        acting_is_operator: bool,
     ) -> None:
         """Refuse to bind a private channel for someone who cannot read it.
 
         A room bound to a channel receives everything posted there, so binding
-        a private one is reading it. A workspace admin may; anyone else only
-        when an account they linked to Switch and confirmed is in the channel
-        now. Every channel type but a public channel counts as private, and a
-        platform that cannot say who is in a channel leaves it to admins. A
-        lookup that fails refuses the bind with the platform's reason.
+        a private one is reading it. The operator may; anyone else, a
+        workspace admin included, only when an account they linked to Switch
+        and confirmed is in the channel now. Every channel type but a public
+        channel counts as private, and a platform that cannot say who is in a
+        channel leaves it to the operator. A lookup that fails refuses the
+        bind with the platform's reason.
         """
-        if acting_is_admin:
+        if acting_is_operator:
             return
         adapter = collaboration_core.adapter
         if channel_is_public(await adapter.get_channel_type(external_channel_id)):
@@ -826,17 +975,16 @@ class RoomService:
         platform = adapter.platform_name
         if not adapter.checks_channel_membership:
             raise PrivateChannelBindRefused(
-                f"Only a workspace admin can connect a private {platform} "
-                "channel to a room."
+                f"Switch can't check who is in a private {platform} channel, so "
+                "only the server's operator can connect one to a room."
             )
         accounts = await self._confirmed_accounts(bridge_id, acting_user_id)
         if not accounts:
             raise PrivateChannelBindRefused(
-                f"Only a workspace admin, or a member of the channel, can connect "
-                f"a private {platform} channel to a room, and you have no "
-                f"{platform} account linked to Switch to show you are in it. Link "
-                f"your {platform} account in Switch Console under Settings → "
-                "Messaging apps, or ask a workspace admin."
+                f"Only a member of the channel can connect a private {platform} "
+                f"channel to a room, and you have no {platform} account linked "
+                f"to Switch to show you are in it. Link your {platform} account "
+                "in Switch Console under Settings → Messaging apps."
             )
         for account in accounts:
             if await adapter.is_channel_member(
@@ -844,10 +992,9 @@ class RoomService:
             ):
                 return
         raise PrivateChannelBindRefused(
-            f"Only a workspace admin, or a member of the channel, can connect a "
-            f"private {platform} channel to a room, and the {platform} account "
-            "linked to you is not in it. Join the channel first, or ask a "
-            "workspace admin."
+            f"Only a member of the channel can connect a private {platform} "
+            f"channel to a room, and the {platform} account linked to you is "
+            "not in it. Join the channel first."
         )
 
     async def _keep_private_channel_private(
@@ -855,24 +1002,22 @@ class RoomService:
         session: AsyncSession,
         room: Room,
         channel_type: ChannelType,
-        *,
-        bound_by_id: bool,
     ) -> None:
-        """Make a room private when it is bound to an existing channel that
-        is not public, in the same transaction as the binding.
+        """Make a room private when it is bound to a channel that is not
+        public, in the same transaction as the binding.
 
         A public room is open to the whole workspace, so one left public on a
         private channel would show that channel's messages to everyone, the
-        admin's move as much as anyone's. A channel made for the room follows
-        the room's own visibility instead, so is left alone.
+        admin's move as much as anyone's.
         """
-        if not bound_by_id or channel_is_public(channel_type):
+        if channel_is_public(channel_type):
             return
-        if room.read_visibility == "private":
+        if getattr(room, "read_visibility", "private") == "private":
             return
         await self._room_store.update_fields(
             session, room.id, read_visibility="private"
         )
+        room.read_visibility = "private"
         logger.warning(
             "Room %s made private: it is now bound to a %s, whose messages only "
             "the channel's members may read",
@@ -1313,7 +1458,7 @@ class RoomService:
                 bridge_id,  # type: ignore[arg-type]
                 external_channel_id,
                 acting_user_id=config.acting_user_id,
-                acting_is_admin=config.acting_is_admin,
+                acting_is_operator=config.acting_is_operator,
             )
             channel_type = await collaboration_core.adapter.get_channel_type(
                 external_channel_id
@@ -1711,6 +1856,7 @@ class RoomService:
                     room.id,
                     config.user_names or [],
                     [creator_id] if creator_id else [],
+                    announce=False,
                 )
             ]
 
@@ -1795,7 +1941,7 @@ class RoomService:
         does not stop the room being deleted: it comes back as `failed`.
         """
         async with self._session_factory() as session:
-            room = await self._room_store.get(session, room_id)
+            room = _in_bound_tenant(await self._room_store.get(session, room_id))
             if room is None:
                 raise ValueError(f"Room not found: {room_id}")
 
@@ -1952,7 +2098,7 @@ class RoomService:
                 else set(join_event_listeners)
             )
         async with self._session_factory() as session:
-            room = await self._room_store.get(session, room_id)
+            room = _in_bound_tenant(await self._room_store.get(session, room_id))
             if room is None:
                 raise ValueError(f"Room not found: {room_id}")
 
@@ -2008,6 +2154,10 @@ class RoomService:
         logger.info("Added %d agents to room %s", len(agent_ids), room_id)
         await self.room_agents_changed(room.tenant_id, [room.id])
         self.room_changed(room.tenant_id, room.id)
+        if room.bridge_id is None:
+            await self.tell_added(
+                room, await self._shown_names(room.tenant_id, inserted)
+            )
 
         if inserted:
             emit_safely(
@@ -2037,7 +2187,7 @@ class RoomService:
         in particular did.
         """
         async with self._session_factory() as session:
-            room = await self._room_store.get(session, room_id)
+            room = _in_bound_tenant(await self._room_store.get(session, room_id))
             if room is None:
                 raise ValueError(f"Room not found: {room_id}")
 
@@ -2079,9 +2229,10 @@ class RoomService:
 
         Nothing is cached: no caller here holds a room for longer than a call.
         """
-        async with self._session_factory() as session:
+        tenant_id = require_tenant_id()
+        async with tenant_session(self._session_factory, tenant_id) as session:
             room = await self._room_store.get(session, room_id)
-        if room is None:
+        if room is None or room.tenant_id != tenant_id:
             raise ValueError(f"Room not found: {room_id}")
         return room
 
@@ -2108,7 +2259,28 @@ class RoomService:
                 raise ValueError(
                     f"A room's name must be 1 to {ROOM_NAME_MAX} characters."
                 )
-        tenant_id = await self._room_tenant(room_id)
+        room = await self._load_room(room_id)
+        if read_visibility == "public" and (
+            getattr(room, "bridge_id", None) is not None
+            or getattr(room, "external_channel_id", None) is not None
+            or getattr(room, "channel_type", None) in FIXED_MEMBERSHIP
+            or "retired_bridge" in (getattr(room, "metadata_", None) or {})
+        ):
+            channel_type = getattr(room, "channel_type", None)
+            if channel_type is None:
+                raise ValueError(
+                    "This room's channel type was never recorded, so Switch cannot "
+                    "tell whether the channel is public, and the room cannot be "
+                    "public until it is. A workspace admin can look the channel up "
+                    "from the private-channel rooms clean-up."
+                )
+            if not channel_is_public(channel_type):
+                raise ValueError(
+                    f"A room on a {_CHANNEL_WORDS.get(channel_type, channel_type)} "
+                    "cannot be public: only the channel's members can read the "
+                    "channel, so the room must be private too."
+                )
+        tenant_id = room.tenant_id
         async with tenant_session(self._session_factory, tenant_id) as session:
             await self._room_store.update_fields(
                 session,
@@ -2408,31 +2580,30 @@ class RoomService:
         self,
         room_id: str,
         user_names: list[str],
-        *,
-        via: Literal["person", "agent"],
     ) -> list[str]:
-        """Add users to a bridged room; returns the names that did not make it
-        (added users are omitted from the result).
+        """Add people to a room; returns the names that did not make it
+        (added people are omitted from the result).
 
-        Two ways to miss. The bridge may have no external user for the name —
-        the person has not yet signed into that workspace — or the platform may
-        refuse to add someone it does know. Both come back here, because to the
-        caller they are the same fact: that person is not in the room.
+        A room on a messaging app takes them by their names there. Two ways
+        to miss: the bridge may have no external user for the name — the
+        person has not yet signed into that workspace — or the platform may
+        refuse to add someone it does know. Both come back here, because to
+        the caller they are the same fact: that person is not in the room.
 
-        A room no messaging app carries can gain nobody, and that refusal is
-        counted (`room_users_add_refused`), with whether a person or an agent
-        asked (`via`)."""
+        A room no messaging app carries takes members of its workspace, each
+        by their Switch name or the email of their account
+        (`ChatService.join_people`); a name that matches nobody there, or more
+        than one person, did not make it."""
         async with self._session_factory() as session:
-            room = await self._room_store.get(session, room_id)
+            room = _in_bound_tenant(await self._room_store.get(session, room_id))
             if room is None:
                 raise ValueError(f"Room not found: {room_id}")
-        if not room.bridge_id or not room.external_channel_id:
-            emit_safely(
-                self._telemetry,
-                "room_users_add_refused",
-                {"reason": "not_bridged", "via": via},
+        if not room.bridge_id:
+            return await self._join_people(
+                room.tenant_id, room.id, user_names, [], announce=True
             )
-            raise ValueError(f"Room {room_id} is not bridged")
+        if not room.external_channel_id:
+            raise ValueError(f"Room {room_id} has no channel on its messaging app")
         collaboration_core = self._collab_lifecycle.get(room.bridge_id)
         if collaboration_core is None:
             raise ValueError(f"Bridge not running: {room.bridge_id}")
@@ -2493,23 +2664,37 @@ class RoomService:
     async def remove_users_from_room(
         self, room_id: str, user_names: list[str], *, removed_by: str
     ) -> list[RemovalMiss]:
-        """Take people out of a bridged room by their names on its platform,
-        at someone's request: out of the platform channel first, and then
-        the room, so the two agree. Returns who did not go: a name nobody in
-        the room goes by, or someone the platform would not remove from its
-        channel (who stays in the room until they are removed there, when
-        Switch hears of it and follows).
+        """Take people out of a room by name, at someone's request. Returns
+        who did not go.
+
+        In a room on a messaging app they are named as its platform names
+        them, and go out of the platform channel first and then the room, so
+        the two agree: a miss is a name nobody in the room goes by, or
+        someone the platform would not remove from its channel (who stays in
+        the room until they are removed there, when Switch hears of it and
+        follows). In a room on none they are its workspace members, by
+        Switch name or email (`ChatService.remove_people`).
 
         Names are matched among the room's own members, so a removal never
         has to ask the platform who someone is.
         """
         async with self._session_factory() as session:
-            room = await self._room_store.get(session, room_id)
+            room = _in_bound_tenant(await self._room_store.get(session, room_id))
             if room is None:
                 raise ValueError(f"Room not found: {room_id}")
             members = await ExternalUserStore().get_by_room(session, room_id)
-        if not room.bridge_id or not room.external_channel_id:
-            raise ValueError(f"Room {room_id} is not bridged")
+        if not room.bridge_id:
+            return [
+                RemovalMiss(name=name, reason="not_in_room")
+                for name in await self.chats.remove_people(
+                    room.tenant_id,
+                    room.id,
+                    user_names=user_names,
+                    removed_by=removed_by,
+                )
+            ]
+        if not room.external_channel_id:
+            raise ValueError(f"Room {room_id} has no channel on its messaging app")
         by_name = {
             name: member.external_user_id
             for name, member in _members_by_name(room, members).items()
@@ -2564,7 +2749,7 @@ class RoomService:
         remove, and is not an error.
         """
         async with self._session_factory() as session:
-            room = await self._room_store.get(session, room_id)
+            room = _in_bound_tenant(await self._room_store.get(session, room_id))
             if room is None:
                 raise ValueError(f"Room not found: {room_id}")
         if not room.bridge_id or not room.external_channel_id:
@@ -2658,20 +2843,21 @@ class RoomService:
         external_channel_id: str | None = None,
         *,
         acting_user_id: str | None,
-        acting_is_admin: bool,
+        acting_is_operator: bool,
     ) -> None:
         async with self._session_factory() as session:
-            room = await self._room_store.get(session, room_id)
+            room = _in_bound_tenant(await self._room_store.get(session, room_id))
             if room is None:
                 raise ValueError(f"Room not found: {room_id}")
 
         await self._require_tenant_bridge(bridge_id)
         collaboration_core = self._collab_lifecycle.get(bridge_id)
+        if collaboration_core is None:
+            raise ValueError(f"Bridge not running: {bridge_id}")
 
         created_channel_name: str | None = None
         creator: ExternalUser | None = None
-        bound_by_id = False
-        if external_channel_id is None and collaboration_core is not None:
+        if external_channel_id is None:
             await self._require_channel_creation(bridge_id)
             created, creator = await self._create_channel(
                 collaboration_core,
@@ -2683,14 +2869,13 @@ class RoomService:
             )
             external_channel_id = created.id
             created_channel_name = created.name
-        elif external_channel_id is not None and collaboration_core is not None:
-            bound_by_id = True
+        else:
             await self._check_existing_channel(
                 collaboration_core,
                 bridge_id,
                 external_channel_id,
                 acting_user_id=acting_user_id,
-                acting_is_admin=acting_is_admin,
+                acting_is_operator=acting_is_operator,
                 except_room_id=room_id,
             )
             channel_type = await collaboration_core.adapter.get_channel_type(
@@ -2706,9 +2891,7 @@ class RoomService:
                     channel_type=channel_type,
                     external_channel_id=external_channel_id,
                 )
-                await self._keep_private_channel_private(
-                    session, room, channel_type, bound_by_id=bound_by_id
-                )
+                await self._keep_private_channel_private(session, room, channel_type)
                 if created_channel_name is not None:
                     await self._room_store.set_created_channel_name(
                         session, room_id, created_channel_name
@@ -2717,37 +2900,34 @@ class RoomService:
             except IntegrityError as error:
                 raise self._channel_in_use(error, external_channel_id) from error
 
-        if collaboration_core and external_channel_id:
-            collaboration_core.add_room_mapping(
-                room.id, room.transport_room_id, external_channel_id, room.tenant_id
+        collaboration_core.add_room_mapping(
+            room.id, room.transport_room_id, external_channel_id, room.tenant_id
+        )
+        self._collab_lifecycle.rooms_changed(bridge_id)
+        await _announce_connection(collaboration_core, external_channel_id, room.id)
+        await self._ensure_channel_capture(
+            collaboration_core, external_channel_id, channel_type
+        )
+        # Only a private channel the owner cannot get into is an error:
+        # a public one they can still join themselves.
+        if (
+            await self._add_creator_to_channel(
+                collaboration_core,
+                room.id,
+                room.transport_room_id,
+                external_channel_id,
+                creator,
+                channel_type,
             )
-        if external_channel_id:
-            self._collab_lifecycle.rooms_changed(bridge_id)
-        if collaboration_core and external_channel_id:
-            await _announce_connection(collaboration_core, external_channel_id, room.id)
-            await self._ensure_channel_capture(
-                collaboration_core, external_channel_id, channel_type
-            )
-            # Only a private channel the owner cannot get into is an error:
-            # a public one they can still join themselves.
-            if (
-                await self._add_creator_to_channel(
-                    collaboration_core,
-                    room.id,
-                    room.transport_room_id,
-                    external_channel_id,
-                    creator,
-                    channel_type,
-                )
-                and channel_type == "channel_private"
-            ):
-                raise self._creator_left_out(collaboration_core)
+            and channel_type == "channel_private"
+        ):
+            raise self._creator_left_out(collaboration_core)
 
         logger.info("Linked bridge %s to room %s", bridge_id, room_id)
 
     async def unlink_bridge_from_room(self, room_id: str) -> None:
         async with self._session_factory() as session:
-            room = await self._room_store.get(session, room_id)
+            room = _in_bound_tenant(await self._room_store.get(session, room_id))
             if room is None:
                 raise ValueError(f"Room not found: {room_id}")
 
@@ -2881,7 +3061,11 @@ class RoomService:
             )
         owners = [i for i in dict.fromkeys((room.owner_id, room.created_by)) if i]
         await self._join_people(
-            tenant_id, room.id, [], [*(user_id for user_id, _ in linked), *owners]
+            tenant_id,
+            room.id,
+            [],
+            [*(user_id for user_id, _ in linked), *owners],
+            announce=False,
         )
         for user_id, external_user_id in linked:
             logger.warning(
@@ -2946,7 +3130,7 @@ class RoomService:
         channel_type: ChannelType | None = None,
         external_channel_id: str | None = None,
         acting_user_id: str | None,
-        acting_is_admin: bool,
+        acting_is_operator: bool,
     ) -> None:
         """Move a room onto a different collaboration bridge.
 
@@ -2961,8 +3145,9 @@ class RoomService:
         for the id being a real channel on that bridge whose bridge bot is a
         member, and the bridge refuses one that is not its own to bind
         (`require_bindable_channel`); agents are still (re-)added to it. A
-        private channel is bound only for a workspace admin or a member of it
-        (``acting_user_id``, ``acting_is_admin``: the person the move is for).
+        private channel is bound only for the operator or a member of it
+        (``acting_user_id``, ``acting_is_operator``: the person the move is
+        for).
         The channel's type is then the platform's, whatever ``channel_type``
         says, and a room bound to one that is not public is made private in
         the same write, so the move shows its messages to nobody new.
@@ -2987,7 +3172,7 @@ class RoomService:
         was None): the teardown step is simply skipped.
         """
         async with self._session_factory() as session:
-            room = await self._room_store.get(session, room_id)
+            room = _in_bound_tenant(await self._room_store.get(session, room_id))
             if room is None:
                 raise ValueError(f"Room not found: {room_id}")
             agent_ids = await self._room_store.get_agent_ids(session, room_id)
@@ -3019,7 +3204,6 @@ class RoomService:
         created_channel_name: str | None = None
         creator: ExternalUser | None = None
         creator_left_out = False
-        bound_by_id = external_channel_id is not None
         if external_channel_id is None:
             await self._require_channel_creation(bridge_id)
             created, creator = await self._create_channel(
@@ -3038,7 +3222,7 @@ class RoomService:
                 bridge_id,
                 external_channel_id,
                 acting_user_id=acting_user_id,
-                acting_is_admin=acting_is_admin,
+                acting_is_operator=acting_is_operator,
                 except_room_id=room_id,
             )
             resolved_channel_type = await new_bridge.adapter.get_channel_type(
@@ -3068,7 +3252,6 @@ class RoomService:
                             session,
                             room,
                             resolved_channel_type,
-                            bound_by_id=bound_by_id,
                         )
                         if created_channel_name is not None:
                             await self._room_store.set_created_channel_name(
@@ -3302,18 +3485,19 @@ class RoomService:
         `external_user_ids` (account ids on that bridge), ahead of the agents
         as in `create_room`.
         """
-        if room.bridge_id is not None and room.external_channel_id is not None:
-            collaboration_core = self._collab_lifecycle.get(room.bridge_id)
-            if collaboration_core is None:
-                raise ValueError(f"Bridge not running: {room.bridge_id}")
-            await self._provisioning.invite_to_room(
-                room.transport_room_id,
-                collaboration_core._workspace_consumer_transport_user_id,
-            )
-            await collaboration_core.ensure_external_users_in_room(
-                room.id, room.transport_room_id, external_user_ids
-            )
-        await self._reconcile_one_room(room)
+        with tenant_scope(room.tenant_id):
+            if room.bridge_id is not None and room.external_channel_id is not None:
+                collaboration_core = self._collab_lifecycle.get(room.bridge_id)
+                if collaboration_core is None:
+                    raise ValueError(f"Bridge not running: {room.bridge_id}")
+                await self._provisioning.invite_to_room(
+                    room.transport_room_id,
+                    collaboration_core._workspace_consumer_transport_user_id,
+                )
+                await collaboration_core.ensure_external_users_in_room(
+                    room.id, room.transport_room_id, external_user_ids
+                )
+            await self._reconcile_one_room(room)
 
     async def _reconcile_one_room(self, room: Room) -> None:
         with tenant_scope(room.tenant_id):
@@ -3422,10 +3606,18 @@ async def names_the_owner(
     session: AsyncSession, room: Room, user_names: list[str]
 ) -> bool:
     """Whether any of `user_names`, matched as `remove_users_from_room`
-    matches them, is a platform account the room's owner has claimed:
-    removing them takes the owner tier (`remove_owner`)."""
-    if room.owner_id is None or not room.bridge_id:
+    matches them, is the room's owner: a platform account they have claimed,
+    or in a room on no messaging app, the owner by Switch name or email.
+    Removing them takes the owner tier (`remove_owner`)."""
+    if room.owner_id is None:
         return False
+    if not room.bridge_id:
+        owner = await session.get(User, room.owner_id)
+        return owner is not None and any(
+            name.strip().removeprefix("@").casefold()
+            in (owner.name.casefold(), owner.email.casefold())
+            for name in user_names
+        )
     members = _members_by_name(
         room, await ExternalUserStore().get_by_room(session, room.id)
     )
