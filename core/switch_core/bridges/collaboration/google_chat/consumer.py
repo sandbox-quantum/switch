@@ -8,7 +8,7 @@ import re
 import time
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from switch_core.bridges.collaboration.google_chat.client import GoogleChatClient
@@ -61,7 +61,10 @@ NAME_RETRY_SECONDS = 300
 # on, so an event that can never be handled does not come back forever, and
 # how many failing events are counted at once.
 MAX_HANDLER_ATTEMPTS = 5
-FAILING_EVENTS_REMEMBERED = 1000
+FAILING_EVENTS_REMEMBERED = 10_000
+# How old another consumer's unfinished claim is before its owner is taken to
+# have stopped. Well past the ack deadline a working consumer keeps extending.
+CLAIM_TAKEOVER_SECONDS = 180
 
 _CHAT_EVENT_PREFIX = "google.workspace.chat."
 # An RFC 3339 time's fraction beyond microseconds, which `datetime` cannot read.
@@ -161,6 +164,11 @@ class InboundConsumer:
         self._edit_times: OrderedDict[str, datetime] = OrderedDict()
         # How many times each event's handler has failed, by claim key.
         self._failed_attempts: OrderedDict[str, int] = OrderedDict()
+        # Receipts whose handler failed in this process, which it may run
+        # again at once, and receipts handled here whose completion write
+        # failed, which it must not run again.
+        self._failed_here: OrderedDict[str, bool] = OrderedDict()
+        self._handled_unmarked: OrderedDict[str, bool] = OrderedDict()
 
         # Callbacks registered by adapter
         self.on_message: Callable[[InboundMessage], Awaitable[None]] | None = None
@@ -358,19 +366,22 @@ class InboundConsumer:
         self._seen_events[dedupe_key] = now
         return False
 
-    async def _claim_event(self, dedupe_key: str) -> tuple[bool, str | None]:
-        """Claim an event for processing, returning (claimed, receipt_id).
+    async def _claim_event(self, dedupe_key: str) -> tuple[str, str | None]:
+        """Whether to handle an event now, and the receipt it is handled under.
+
+        "new" for an event nobody has taken, "retry" for one to handle again,
+        "busy" for one another consumer is likely still handling, "unmarked"
+        for one handled here whose completion was not written, and "done" for
+        one seen all the way through.
 
         The receipt key carries the bridge id: the receipts' unique index is per
         tenant and platform, and two Google Chat bridges in one tenant can both
-        see the same message. An event whose receipt was never marked handled
-        is claimed again under that receipt, as core does for a post: its
-        handler failed, or the pod running it stopped. Without a database
-        (unit tests) an in-memory set stands in. A database error propagates,
-        so the Pub/Sub message is left unacked and redelivered.
+        see the same message. Without a database (unit tests) an in-memory set
+        stands in. A database error propagates, so the Pub/Sub message is left
+        unacked and redelivered.
         """
         if self.session_factory is None or self.tenant_id is None:
-            return not self._is_duplicate_and_mark(dedupe_key), None
+            return ("done" if self._is_duplicate_and_mark(dedupe_key) else "new"), None
         if self.bridge_id is None:
             raise RuntimeError(
                 "Google Chat consumer has a database but no bridge id to scope its receipts."
@@ -383,7 +394,7 @@ class InboundConsumer:
             if receipt is not None:
                 receipt_id = receipt.id
                 await session.commit()
-                return True, receipt_id
+                return "new", receipt_id
             taken = await self.receipt_store.find(
                 session, platform="google_chat", external_event_id=source
             )
@@ -393,23 +404,41 @@ class InboundConsumer:
                 "gone before it could be read."
             )
         if taken.handled_at is not None:
-            return False, None
-        return True, taken.id
+            return "done", None
+        if taken.id in self._handled_unmarked:
+            return "unmarked", taken.id
+        if taken.id in self._failed_here:
+            return "retry", taken.id
+        # Someone else's unfinished claim. A consumer keeps a delivery it is
+        # handling out of redelivery, so one that comes round this soon after
+        # the claim has an owner still at work, and is left for later. Past
+        # that, the owner stopped part way and the event is handled again.
+        age = (datetime.now(UTC) - taken.received_at).total_seconds()
+        if age < CLAIM_TAKEOVER_SECONDS:
+            return "busy", None
+        return "retry", taken.id
 
-    async def _mark_handled(self, receipt_id: str | None) -> None:
-        """Mark claimed event handled in the database and prune expired receipts."""
-        if receipt_id and self.session_factory and self.tenant_id:
-            try:
-                async with tenant_session(
-                    self.session_factory, self.tenant_id
-                ) as session:
-                    await self.receipt_store.mark_handled(
-                        session, receipt_id=receipt_id
-                    )
-                    await self.receipt_store.prune(session)
-                    await session.commit()
-            except Exception as exc:
-                logger.warning("Failed to mark receipt %s handled: %s", receipt_id, exc)
+    async def _mark_handled(self, receipt_id: str | None) -> bool:
+        """Write that a claimed event was seen through. False when the write
+        failed, so the caller does not treat the event as finished."""
+        if not (receipt_id and self.session_factory and self.tenant_id):
+            return True
+        try:
+            async with tenant_session(self.session_factory, self.tenant_id) as session:
+                await self.receipt_store.mark_handled(session, receipt_id=receipt_id)
+                await session.commit()
+        except Exception as exc:
+            logger.warning("Failed to mark receipt %s handled: %s", receipt_id, exc)
+            return False
+        self._handled_unmarked.pop(receipt_id, None)
+        self._failed_here.pop(receipt_id, None)
+        try:
+            async with tenant_session(self.session_factory, self.tenant_id) as session:
+                await self.receipt_store.prune(session)
+                await session.commit()
+        except Exception as exc:
+            logger.warning("Failed to prune Google Chat event receipts: %s", exc)
+        return True
 
     async def _handle_claimed(
         self, dedupe_key: str, work: Callable[[], Awaitable[None]]
@@ -420,15 +449,24 @@ class InboundConsumer:
         Only an event handled all the way through is a duplicate the next time
         it arrives. A handler that fails leaves the claim unfinished and the
         message unacked, so Pub/Sub delivers it again and it is handled again;
-        so does a pod that stops part way. After `MAX_HANDLER_ATTEMPTS`
-        failures in this process the event is given up on and acked, and its
-        receipt stays unhandled, which is how a lost event shows up in the
-        receipts table.
+        so does a pod that stops part way, once its claim has aged. An event
+        handled whose completion could not be written is not handled twice by
+        this process: the write alone is tried again. After
+        `MAX_HANDLER_ATTEMPTS` failures here the event is given up on, and
+        its receipt is marked so that no later delivery runs it.
         """
-        claimed, receipt_id = await self._claim_event(dedupe_key)
-        if not claimed:
+        state, receipt_id = await self._claim_event(dedupe_key)
+        if state == "done":
             logger.debug("Duplicate Google Chat event %s dropped.", dedupe_key)
             return True
+        if state == "busy":
+            logger.debug(
+                "Google Chat event %s is being handled elsewhere; left for redelivery.",
+                dedupe_key,
+            )
+            return False
+        if state == "unmarked":
+            return await self._mark_handled(receipt_id)
         try:
             await work()
         except Exception:
@@ -436,6 +474,10 @@ class InboundConsumer:
             self._remember(
                 self._failed_attempts, dedupe_key, attempts, FAILING_EVENTS_REMEMBERED
             )
+            if receipt_id is not None:
+                self._remember(
+                    self._failed_here, receipt_id, True, FAILING_EVENTS_REMEMBERED
+                )
             if attempts >= MAX_HANDLER_ATTEMPTS:
                 logger.error(
                     "Google Chat event %s failed %d times; giving up on it. It "
@@ -444,7 +486,7 @@ class InboundConsumer:
                     attempts,
                     exc_info=True,
                 )
-                return True
+                return await self._mark_handled(receipt_id)
             self._seen_events.pop(dedupe_key, None)
             logger.warning(
                 "Google Chat event %s failed (attempt %d of %d); leaving it for "
@@ -456,8 +498,13 @@ class InboundConsumer:
             )
             return False
         self._failed_attempts.pop(dedupe_key, None)
-        await self._mark_handled(receipt_id)
-        return True
+        if await self._mark_handled(receipt_id):
+            return True
+        if receipt_id is not None:
+            self._remember(
+                self._handled_unmarked, receipt_id, True, FAILING_EVENTS_REMEMBERED
+            )
+        return False
 
     async def _ack_extender_loop(self) -> None:
         """Periodically extend ack deadline for in-flight slow turn messages."""

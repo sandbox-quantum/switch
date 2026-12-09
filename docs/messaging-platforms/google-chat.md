@@ -151,7 +151,7 @@ Depending on your organization's Google Workspace policies, certain setup action
 - **Refused and rate-limited posts**:
   A post Google declines is reported in the Switch room with the reason. A rate-limited post is retried, then held and posted later.
 - **Events that fail**:
-  An event from Google Chat that Switch could not handle, or was handling when the server stopped, is delivered again and handled again. After five failures in a row the event is dropped and the server log says so.
+  An event from Google Chat that Switch could not handle is delivered again and handled again. One that was being handled when the server stopped is handled again a few minutes later, once it is clear nobody is still working on it. After five failures in a row the event is dropped and the server log says so.
 
 ---
 

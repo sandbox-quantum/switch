@@ -4,7 +4,7 @@ import asyncio
 import base64
 import json
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -1024,7 +1024,9 @@ class TestGoogleChatPubSubAckAndLeaseSafety:
             if external_event_id in receipts:
                 return None
             receipts[external_event_id] = MagicMock(
-                id=f"receipt-{len(receipts)}", handled_at=None
+                id=f"receipt-{len(receipts)}",
+                handled_at=None,
+                received_at=datetime.now(UTC),
             )
             return receipts[external_event_id]
 
@@ -1073,14 +1075,92 @@ class TestGoogleChatPubSubAckAndLeaseSafety:
             await pod_a.consumer._process_single_pubsub_message("ack-a", message)
         assert [r.handled_at for r in receipts.values()] == [None]
 
+        # So soon after the claim its owner may still be at work: the next
+        # pod leaves the delivery unacked instead of handling it alongside.
         heard = AsyncMock()
         pod_b = pod(heard)
+        assert not await _deliver_pubsub(pod_b, message)
+        heard.assert_not_awaited()
+
+        for receipt in receipts.values():
+            receipt.received_at = datetime.now(UTC) - timedelta(minutes=10)
         assert await _deliver_pubsub(pod_b, message)
         heard.assert_awaited_once()
         assert [r.handled_at for r in receipts.values()] == ["now"]
 
         assert await _deliver_pubsub(pod_b, message)
         heard.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_an_event_handled_but_not_recorded_is_not_handled_twice(
+        self,
+    ) -> None:
+        """The completion write can fail after the work is done. The delivery
+        stays unacked and the next one only writes the completion."""
+        receipt = MagicMock(id="r1", handled_at=None, received_at=datetime.now(UTC))
+        store = MagicMock()
+        store.claim = AsyncMock(side_effect=[receipt, None, None])
+        store.find = AsyncMock(return_value=receipt)
+        writes = [RuntimeError("database away"), None]
+
+        async def mark_handled(session: Any, *, receipt_id: str) -> None:
+            outcome = writes.pop(0)
+            if outcome is not None:
+                raise outcome
+            receipt.handled_at = "now"
+
+        store.mark_handled = AsyncMock(side_effect=mark_handled)
+        store.prune = AsyncMock()
+        session_factory = MagicMock()
+        session_factory.return_value.__aenter__.return_value = AsyncMock()
+
+        adapter = GoogleChatAdapter(_make_config())
+        adapter.consumer.receipt_store = store
+        adapter.set_tenant_id("tenant-1")
+        adapter.set_bridge_id("bridge-1")
+        adapter.set_session_factory(session_factory)
+        work = AsyncMock()
+
+        assert not await adapter.consumer._handle_claimed("k1", work)
+        work.assert_awaited_once()
+        assert await adapter.consumer._handle_claimed("k1", work)
+        work.assert_awaited_once()
+        assert receipt.handled_at == "now"
+        assert await adapter.consumer._handle_claimed("k1", work)
+        work.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_an_event_given_up_on_is_recorded_so_nobody_runs_it_again(
+        self,
+    ) -> None:
+        receipt = MagicMock(id="r1", handled_at=None, received_at=datetime.now(UTC))
+        store = MagicMock()
+        store.claim = AsyncMock(side_effect=[receipt] + [None] * 10)
+        store.find = AsyncMock(return_value=receipt)
+
+        async def mark_handled(session: Any, *, receipt_id: str) -> None:
+            receipt.handled_at = "now"
+
+        store.mark_handled = AsyncMock(side_effect=mark_handled)
+        store.prune = AsyncMock()
+        session_factory = MagicMock()
+        session_factory.return_value.__aenter__.return_value = AsyncMock()
+
+        adapter = GoogleChatAdapter(_make_config())
+        adapter.consumer.receipt_store = store
+        adapter.set_tenant_id("tenant-1")
+        adapter.set_bridge_id("bridge-1")
+        adapter.set_session_factory(session_factory)
+        work = AsyncMock(side_effect=RuntimeError("always fails"))
+
+        # Its own failed claim is retried at once, with no wait for it to age.
+        results = [await adapter.consumer._handle_claimed("k1", work) for _ in range(5)]
+        assert results == [False, False, False, False, True]
+        assert work.await_count == 5
+        assert receipt.handled_at == "now"
+
+        assert await adapter.consumer._handle_claimed("k1", work)
+        assert work.await_count == 5
 
     @pytest.mark.asyncio
     async def test_failed_message_fetch_is_left_for_redelivery(self) -> None:

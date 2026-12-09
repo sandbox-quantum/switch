@@ -48,8 +48,8 @@ def render_turn_activity_card(
     )
 
     header: dict[str, Any] = {
-        "title": _shown_as_written(agent_label),
-        "subtitle": _shown_as_written(state_str),
+        "title": agent_label,
+        "subtitle": state_str,
     }
     if avatar_url:
         header["imageUrl"] = avatar_url
@@ -113,10 +113,8 @@ def render_request_card(
     content = req.content
 
     header: dict[str, Any] = {
-        "title": _shown_as_written(agent_label),
-        "subtitle": _shown_as_written(
-            getattr(content, "title", "Request for Decision")
-        ),
+        "title": agent_label,
+        "subtitle": getattr(content, "title", "Request for Decision"),
     }
     if avatar_url:
         header["imageUrl"] = avatar_url

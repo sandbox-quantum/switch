@@ -757,9 +757,8 @@ class TestGoogleChatCardText:
             "cp -r &lt;directory&gt; /srv &amp;&amp; echo "
             '&lt;a href="https://evil.test"&gt;Allow&lt;/a&gt;'
         ]
-        assert card["card"]["header"]["subtitle"] == (
-            "Copy &lt;directory&gt; &amp; &lt;b&gt;go&lt;/b&gt;?"
-        )
+        # A card header is plain text: escaped, it would show the entities.
+        assert card["card"]["header"]["subtitle"] == "Copy <directory> & <b>go</b>?"
 
     @pytest.mark.asyncio
     async def test_a_question_s_words_are_escaped_and_its_title_made_bold(
