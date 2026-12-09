@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Install one provider's CLI at the version its conformance run last passed on
-# (the "Known provider limits" table in ../README.md), for the scheduled CI
-# lanes: provider-conformance.yml, and the provider lane in e2e.yml.
+# Install one provider's CLI at the version Switch installs for people (the
+# pinned install command in packages/plugins/src/agents/impl/<id>), for the
+# scheduled CI lanes: provider-conformance.yml, and the provider lane in
+# e2e.yml. CI tests what people get.
 #
 #   install-pinned-cli.sh <provider id>
 #
@@ -9,9 +10,8 @@
 # a runner), uv's tool directory, or ~/.local/bin for the vendors' own scripts.
 # Under GitHub Actions, ~/.local/bin is added to the PATH of later steps.
 #
-# A pin moves when a conformance run on the newer version is recorded. Where a
-# plugin's install command (packages/plugins/src/agents/impl/<id>) names a
-# version, it names this one.
+# Move a pin here and in the plugin together; record the conformance run on
+# the new version in ../README.md.
 set -euo pipefail
 
 provider="${1:-}"
@@ -22,34 +22,34 @@ export PATH="$LOCAL_BIN:$PATH"
 
 case "$provider" in
   copilot)
-    binary=copilot version=1.0.105
+    binary=copilot version=1.0.124
     npm install -g "@github/copilot@$version" ;;
   pi)
-    binary=pi version=1.5.0
+    binary=pi version=1.8.0
     npm install -g "@earendil-works/pi-coding-agent@$version" ;;
   droid)
     # The doctor wording the sign-in check reads is droid 1.5.0's.
-    binary=droid version=1.5.0
+    binary=droid version=1.30.0
     npm install -g --include=optional "@factory/cli@$version" ;;
   qwen)
-    binary=qwen version=0.26.1
+    binary=qwen version=0.29.7
     npm install -g "@qwen-code/qwen-code@$version" ;;
   cline)
-    binary=cline version=3.0.74
+    binary=cline version=3.0.76
     npm install -g "cline@$version" ;;
   goose)
-    binary=goose version=1.57.0
+    binary=goose version=1.62.0
     # The script downloads into the directory it runs in.
     (cd "$(mktemp -d)" && curl -fsSL "https://github.com/aaif-goose/goose/releases/download/v$version/download_cli.sh" \
       | GOOSE_VERSION="v$version" GOOSE_BIN_DIR="$LOCAL_BIN" CONFIGURE=false bash) ;;
   junie)
-    binary=junie version=3959.5
+    binary=junie version=4289.3
     curl -fsSL https://junie.jetbrains.com/install.sh | JUNIE_VERSION="$version" bash ;;
   mistral-vibe)
-    binary=vibe-acp version=3.1.0
+    binary=vibe-acp version=3.2.2
     uv tool install "mistral-vibe==$version" ;;
   kiro)
-    binary=kiro-cli version=3.0.0
+    binary=kiro-cli version=3.10.0
     # --force: the script refuses to run without a terminal otherwise.
     curl -fsSL https://cli.kiro.dev/install | bash -s -- --force --no-modify-path --version "$version" ;;
   deepseek-harness)
