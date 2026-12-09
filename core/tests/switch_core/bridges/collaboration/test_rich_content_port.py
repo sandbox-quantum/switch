@@ -17,13 +17,25 @@ import pytest
 
 from switch_core.bridges.collaboration.adapter import (
     AgentIdentity,
+    MessagePartlySent,
     PlatformAdapter,
+    PlatformThrottled,
     RequestCard,
     RichContentFailed,
+    RichContentThrottled,
     TurnActivity,
 )
-from switch_core.bridges.collaboration.session.renderers import RequestReference
-from switch_core.bridges.collaboration.session.renderers.neutral import turn_summary
+from switch_core.bridges.collaboration.session.renderers import (
+    MARKDOWN,
+    RequestReference,
+)
+from switch_core.bridges.collaboration.session.renderers.neutral import (
+    request_record,
+    turn_summary,
+)
+from switch_core.db.models import ApprovalRequest
+from switch_core.session_activity.cards import approval_request
+from switch_core.sessions.contract import DecidedBy
 
 from .session_fixtures import _item, _turn, open_request
 
@@ -260,3 +272,107 @@ async def test_a_settled_request_says_what_was_decided_rather_than_how_to_answer
 
 def test_rich_fallback_limit_defaults_to_discords() -> None:
     assert _BareAdapter().rich_fallback_limit() == 2000
+
+
+def _answered_card() -> RequestCard:
+    row = ApprovalRequest(
+        agent_id="agent",
+        session_id="session",
+        request_id="req-1",
+        turn_id="turn-1",
+        kind="approval",
+        title="Write the file?",
+        detail=None,
+        options=[
+            {"id": "allow", "label": "Allow", "decision": "accept"},
+            {"id": "deny", "label": "Deny", "decision": "decline"},
+        ],
+        questions=[],
+        state="answered",
+        answer="allow",
+        answers=None,
+        expires_at=None,
+    )
+    decided_by = DecidedBy(actor_id="Ada", surface="console", command_id="req-1")
+    return RequestCard(
+        approval_request(row, decided_by), RequestReference(token="tok", handle="A1")
+    )
+
+
+async def test_a_requests_outcome_is_its_record_line_replied_beside_the_card() -> None:
+    """For a platform that cannot redraw a settled card: one line under it,
+    in the card's thread, saying what was decided and by whom."""
+    adapter = _BareAdapter()
+    card = _answered_card()
+
+    ref = await adapter.post_request_outcome("C1", "agent", card, "C1:card", "C1:root")
+
+    assert ref == "C1:1.0"
+    [(channel_id, sender_name, content, thread_root_id)] = adapter.sent
+    assert (channel_id, sender_name, thread_root_id) == ("C1", "agent", "C1:root")
+    assert content == request_record(
+        card.request,
+        card.reference,
+        escape=_rich_escape(adapter),
+        limit=adapter.rich_fallback_limit(),
+        markup=MARKDOWN,
+        responder=None,
+    )
+    assert content.startswith("Approved by Ada from the console · Allow")
+    assert content.endswith("request `A1`")
+
+
+async def test_a_requests_outcome_outside_a_thread_replies_to_the_card() -> None:
+    adapter = _BareAdapter()
+
+    await adapter.post_request_outcome("C1", "agent", _answered_card(), "C1:card", None)
+
+    assert adapter.sent[0][3] == "C1:card"
+
+
+@pytest.mark.parametrize("fails", ["returns None", "raises"])
+async def test_a_requests_outcome_that_does_not_land_raises(fails: str) -> None:
+    def _send(_content: str) -> str | None:
+        if fails == "raises":
+            raise RuntimeError("bot_connector_error: 500")
+        return None
+
+    adapter = _BareAdapter(send=_send)
+
+    with pytest.raises(RichContentFailed) as excinfo:
+        await adapter.post_request_outcome(
+            "C1", "agent", _answered_card(), "C1:card", None
+        )
+
+    assert "A1" in str(excinfo.value)
+    assert excinfo.value.text.endswith("request `A1`")
+
+
+async def test_a_requests_outcome_the_platform_holds_back_says_how_long() -> None:
+    def _throttled(_content: str) -> str | None:
+        raise PlatformThrottled("slow down", retry_after=7.0)
+
+    adapter = _BareAdapter(send=_throttled)
+
+    with pytest.raises(RichContentThrottled) as excinfo:
+        await adapter.post_request_outcome(
+            "C1", "agent", _answered_card(), "C1:card", None
+        )
+
+    assert excinfo.value.retry_after == 7.0
+
+
+async def test_a_requests_outcome_sent_in_part_is_not_called_a_failure() -> None:
+    """A failure is sent again, and the part already there would show twice."""
+
+    def _partly(_content: str) -> str | None:
+        raise MessagePartlySent(
+            platform="Stub", first_ref="C1:1.0", delivered=1, total=2
+        )
+
+    adapter = _BareAdapter(send=_partly)
+
+    with pytest.raises(MessagePartlySent):
+        await adapter.post_request_outcome(
+            "C1", "agent", _answered_card(), "C1:card", None
+        )

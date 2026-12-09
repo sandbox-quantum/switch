@@ -65,6 +65,7 @@ from switch_core.bridges.collaboration.session.renderers import (
     RequestReference,
 )
 from switch_core.bridges.collaboration.session.renderers.neutral import (
+    request_record,
     request_summary,
     turn_summary,
 )
@@ -641,6 +642,10 @@ class PlatformAdapter(ABC):
     #: the one message it is drawn in; this is the exception, because a failure
     #: has to arrive as something a reader is notified about rather than as an
     #: edit to a message they have already scrolled past.
+    #:
+    #: Where `edits_messages` is False nothing can be reused or cleared, so
+    #: each new problem gets a post of its own and one that goes away gets
+    #: nothing.
     separate_attention_slot: ClassVar[bool] = False
 
     #: Whether a mention is the only way an attention post reaches anyone.
@@ -748,6 +753,20 @@ class PlatformAdapter(ABC):
     #: turn is running or done is a second status nobody needs; the adapter
     #: implements `remove_publication`.
     removes_cleared_attention: ClassVar[bool] = False
+
+    #: Whether a message this bridge sent can be edited or taken back.
+    #:
+    #: False where the platform allows neither (WhatsApp's Cloud API), and
+    #: then the core never calls `update_rich`, `update_message`,
+    #: `delete_message` or `remove_publication` on the adapter. A turn gets no
+    #: status message, only the marks on the asking message; each new problem
+    #: gets an attention post of its own; and a request card, which cannot be
+    #: redrawn as answered, gets one reply saying what became of it
+    #: (`post_request_outcome`). Registration refuses an adapter that says
+    #: False and also sets anything that needs an edit or a removal
+    #: (`redraws_for_elapsed_time`, `removes_finished_status`,
+    #: `removes_cleared_attention`, `removes_answered_cards`).
+    edits_messages: ClassVar[bool] = True
 
     supports_activity_reactions: ClassVar[bool] = False
 
@@ -1973,6 +1992,68 @@ class PlatformAdapter(ABC):
         prefer it: a rebuilt address is the weaker of the two.
         """
         return thread_root_id or message_ref
+
+    async def post_request_outcome(
+        self,
+        channel_id: str,
+        agent_name: str,
+        card: RequestCard,
+        card_ref: str,
+        thread_root_id: str | None,
+    ) -> str:
+        """Reply beside a settled request's card with what became of it, on a
+        platform that cannot redraw the card (`edits_messages` False).
+
+        One line, `request_record`'s: the outcome, who decided and which card,
+        so the card above, still asking its question, reads as settled. Sent
+        under the agent's name to `notice_address`, where the card's readers
+        are. `card.request` is settled (resolved or closed); an open one has no
+        outcome and raises `ValueError`.
+
+        The person who answered is named by their Switch identity: this base
+        cannot turn `responder_external_id` into a name. An adapter that can,
+        or that says it differently, overrides this.
+
+        Raises `RichContentFailed` when nothing reached the platform, as
+        `post_rich` does, and `RichContentThrottled` where the platform asked
+        for a wait, so the caller sends it again. `MessagePartlySent` is let
+        through: part of the reply is there, and sending it again would repeat
+        that part.
+        """
+        text = request_record(
+            card.request,
+            card.reference,
+            escape=self._rich_escape,
+            limit=self.rich_fallback_limit(),
+            markup=self.rich_markup(),
+            responder=None,
+        )
+        try:
+            ref = await self.send_message(
+                channel_id,
+                agent_name,
+                text,
+                self.notice_address(card_ref, thread_root_id),
+            )
+        except MessagePartlySent:
+            raise
+        except PlatformThrottled as throttled:
+            raise RichContentThrottled(
+                retry_after=throttled.retry_after, text=text
+            ) from throttled
+        except Exception as error:
+            raise RichContentFailed(
+                f"{self.platform_name} could not send the outcome of request "
+                f"{card.reference.handle} in channel {channel_id}: {error}",
+                text=text,
+            ) from error
+        if ref is None:
+            raise RichContentFailed(
+                f"{self.platform_name} did not accept the outcome of request "
+                f"{card.reference.handle} in channel {channel_id}.",
+                text=text,
+            )
+        return ref
 
     def rich_fallback_text(self, content: RichContent) -> str:
         """The neutral text form of `content`, for `post_rich` / `update_rich`'s

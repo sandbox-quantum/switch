@@ -30,6 +30,10 @@ from switch_core.bridges.collaboration.telegram.adapter import (
 )
 from switch_core.keys import Keyring
 from tests.ownership import SoleOwner
+from tests.switch_core.bridges.collaboration.test_lifecycle_tenant_binding import (
+    _StubAdapter,
+    _StubConfig,
+)
 
 
 def _service() -> CollaborationBridgeLifecycleService:
@@ -129,6 +133,36 @@ def test_get_config_schema_exposes_required_fields() -> None:
     # bridge — which receives nothing at all without one — is the model
     # validator, not this form.
     assert set(schema["required"]) == {"bot_token", "workspace_id"}
+
+
+@pytest.mark.parametrize(
+    "flag",
+    [
+        "redraws_for_elapsed_time",
+        "removes_finished_status",
+        "removes_cleared_attention",
+        "removes_answered_cards",
+    ],
+)
+def test_an_adapter_that_cannot_edit_but_asks_for_edits_is_refused(flag: str) -> None:
+    contradictory = type(
+        "Contradictory", (_StubAdapter,), {"edits_messages": False, flag: True}
+    )
+    service = _service()
+
+    with pytest.raises(ValueError, match=flag):
+        service.register_adapter("contradictory", contradictory, _StubConfig)
+
+    assert service.get_registered_types() == []
+
+
+def test_an_adapter_that_cannot_edit_registers_on_its_own() -> None:
+    uneditable = type("Uneditable", (_StubAdapter,), {"edits_messages": False})
+    service = _service()
+
+    service.register_adapter("uneditable", uneditable, _StubConfig)
+
+    assert service.get_registered_types() == ["uneditable"]
 
 
 def test_get_config_schema_unknown_type_raises() -> None:

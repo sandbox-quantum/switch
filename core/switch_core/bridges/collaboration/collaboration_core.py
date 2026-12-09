@@ -6240,6 +6240,16 @@ class CollaborationCore:
 
         channel_id = mapping.external_channel_id
         message_ref = mapping.external_post_id
+        if not self._adapter.edits_messages:
+            logger.error(
+                "Protection asked to %s message %s in channel %s, but %s cannot "
+                "edit or delete a sent message, so it stays as posted.",
+                "delete" if new_content is None else "edit",
+                message_ref,
+                channel_id,
+                self._adapter.platform_name,
+            )
+            return
         if new_content is None:
             await self._adapter.delete_message(channel_id, message_ref)
             # The post is gone; drop the mapping so it can't resolve later.
