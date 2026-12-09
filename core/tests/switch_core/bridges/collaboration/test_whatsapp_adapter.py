@@ -57,6 +57,7 @@ APP_ID = "1234567890123456"
 PHONE_NUMBER_ID = "106540352242922"
 BUSINESS_NUMBER = "15550783881"
 PERSON = "16505551234"
+PERSON_ID = "US.13491208655302741918"
 CONFIG = {
     "access_token": "EAAtest-token",
     "app_id": APP_ID,
@@ -210,13 +211,24 @@ def envelope(value: dict[str, Any]) -> dict[str, Any]:
 
 
 def inbound(
-    message: dict[str, Any], *, sender: str = PERSON, name: str = "Ada Lovelace"
+    message: dict[str, Any],
+    *,
+    sender: str = PERSON,
+    user_id: str = PERSON_ID,
+    name: str = "Ada Lovelace",
 ) -> dict[str, Any]:
     return envelope(
         {
-            "contacts": [{"profile": {"name": name}, "wa_id": sender}],
+            "contacts": [
+                {"profile": {"name": name}, "wa_id": sender, "user_id": user_id}
+            ],
             "messages": [
-                {"from": sender, "timestamp": "1761700000", **message},
+                {
+                    "from": sender,
+                    "from_user_id": user_id,
+                    "timestamp": "1761700000",
+                    **message,
+                },
             ],
         }
     )
@@ -287,6 +299,33 @@ class TestTheAdapterDeclaresItself:
             WhatsAppAdapter.claimed_workspace(
                 {k: v for k, v in CONFIG.items() if k != "app_id"}
             )
+
+
+class TestPeopleAreNamedWithoutTheirNumber:
+    def test_a_scoped_id_or_a_phone_number_is_a_placeholder_name(
+        self, adapter: WhatsAppAdapter
+    ) -> None:
+        assert adapter.is_placeholder_username(PERSON_ID)
+        assert adapter.is_placeholder_username(PERSON)
+        assert not adapter.is_placeholder_username("ada")
+        assert not adapter.is_placeholder_username(f"AdaLovelace_{PERSON_ID}")
+
+    def test_the_account_search_shows_the_profile_name_not_the_id(
+        self, adapter: WhatsAppAdapter
+    ) -> None:
+        made_up = adapter.known_user_label(PERSON_ID, f"AdaLovelace_{PERSON_ID}")
+        assert (made_up.display_name, made_up.has_handle) == ("AdaLovelace", False)
+
+        chosen = adapter.known_user_label(PERSON_ID, "ada")
+        assert (chosen.display_name, chosen.has_handle) == ("ada", True)
+
+    @pytest.mark.parametrize("stored", [PERSON_ID, PERSON])
+    def test_a_person_with_no_name_is_never_shown_by_number_or_id(
+        self, adapter: WhatsAppAdapter, stored: str
+    ) -> None:
+        label = adapter.known_user_label(stored, stored)
+        assert label.display_name == "WhatsApp user (no profile name)"
+        assert label.has_handle is False
 
 
 # ── Connection config ─────────────────────────────────────────────────────────
@@ -714,10 +753,10 @@ class TestInboundMessages:
         await deliver(adapter, text("wamid.in1", "*urgent*: ~old~ plan"))
 
         (message,) = heard.messages
-        assert message.channel_id == PERSON
+        assert message.channel_id == PERSON_ID
         assert message.channel_type == "direct"
-        assert message.sender_id == PERSON
-        assert message.sender_name == f"AdaLovelace_{PERSON}"
+        assert message.sender_id == PERSON_ID
+        assert message.sender_name == f"AdaLovelace_{PERSON_ID}"
         assert message.channel_name == "Ada Lovelace"
         assert message.content == "*urgent*: ~old~ plan"
         assert adapter.translate_inbound(message.content) == (
@@ -903,7 +942,7 @@ class TestInboundMessages:
         assert heard.messages == []
         (command,) = heard.commands
         assert (command.command, command.args) == ("invite-agent", "reviewer")
-        assert command.channel_id == PERSON
+        assert command.channel_id == PERSON_ID
         assert command.message_ref == "wamid.in8"
 
     async def test_a_person_with_a_username_is_addressed_by_their_scoped_id(
@@ -934,12 +973,23 @@ class TestInboundMessages:
 
         assert heard.messages[0].channel_id == "US.13491208655302741918"
         assert heard.messages[0].channel_name == "ada"
+        assert heard.messages[0].sender_name == "ada"
         (sent,) = graph.sends()
         assert sent["recipient"] == "US.13491208655302741918"
         assert "to" not in sent
 
-    async def test_a_chat_keyed_by_phone_number_keeps_it_once_a_scoped_id_arrives(
+    async def test_a_chat_is_keyed_by_the_scoped_id_even_with_a_phone_number(
         self, adapter: WhatsAppAdapter, heard: Heard
+    ) -> None:
+        await deliver(adapter, text("wamid.in10", "hello"))
+
+        (message,) = heard.messages
+        assert message.channel_id == PERSON_ID
+        assert message.sender_id == PERSON_ID
+        assert PERSON not in message.sender_name
+
+    async def test_a_message_without_a_scoped_id_is_not_relayed(
+        self, adapter: WhatsAppAdapter, heard: Heard, caplog: pytest.LogCaptureFixture
     ) -> None:
         payload = envelope(
             {
@@ -947,8 +997,7 @@ class TestInboundMessages:
                 "messages": [
                     {
                         "from": PERSON,
-                        "from_user_id": "US.13491208655302741918",
-                        "id": "wamid.in10",
+                        "id": "wamid.in11",
                         "timestamp": "1761700000",
                         "type": "text",
                         "text": {"body": "hello"},
@@ -957,9 +1006,47 @@ class TestInboundMessages:
             }
         )
 
-        await deliver(adapter, payload)
+        with caplog.at_level(logging.ERROR):
+            await deliver(adapter, payload)
 
-        assert heard.messages[0].channel_id == PERSON
+        assert heard.messages == []
+        assert "no business-scoped user id" in caplog.text
+
+    async def test_a_number_change_is_logged_without_the_numbers_and_relays_nothing(
+        self,
+        adapter: WhatsAppAdapter,
+        heard: Heard,
+        graph: FakeGraph,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        payload = envelope(
+            {
+                "messages": [
+                    {
+                        "from": PERSON,
+                        "id": "wamid.in12",
+                        "timestamp": "1761700000",
+                        "type": "system",
+                        "system": {
+                            "body": f"User Ada changed from {PERSON} to 16505559999",
+                            "wa_id": "16505559999",
+                            "type": "user_changed_number",
+                            "user_id": "US.99999999999999999999",
+                            "previous_user_id": PERSON_ID,
+                        },
+                    }
+                ],
+            }
+        )
+
+        with caplog.at_level(logging.WARNING):
+            await deliver(adapter, payload)
+
+        assert heard.messages == [] and heard.commands == []
+        assert graph.sends() == []
+        assert "user_changed_number" in caplog.text
+        assert PERSON_ID in caplog.text
+        assert PERSON not in caplog.text and "16505559999" not in caplog.text
 
     async def test_a_status_callback_dispatches_nothing(
         self, adapter: WhatsAppAdapter, heard: Heard, graph: FakeGraph

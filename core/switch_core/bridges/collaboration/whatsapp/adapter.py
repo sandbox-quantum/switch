@@ -5,8 +5,9 @@ import hmac
 import json
 import logging
 import mimetypes
+import re
 from collections.abc import Awaitable, Callable
-from typing import Any, ClassVar
+from typing import Any, ClassVar, NamedTuple
 
 import httpx
 from pydantic import Field, ValidationInfo, field_validator
@@ -42,6 +43,7 @@ from switch_core.bridges.collaboration.models import (
     InboundCommand,
     InboundMessage,
     InboundUserJoin,
+    KnownUserLabel,
 )
 from switch_core.bridges.collaboration.session.renderers import Markup
 from switch_core.bridges.collaboration.session.renderers.neutral import turn_status
@@ -94,6 +96,9 @@ _MEDIA_TYPES = ("image", "video", "audio", "document", "sticker")
 _WORKING_REACTION = "\U0001f440"
 
 _TURN_REF_PREFIX = "turn:"
+
+# A business-scoped user id: the country code, a dot, then letters or digits.
+_USER_ID = re.compile(r"[A-Z]{2}\.\w+")
 
 
 def _media_kind(mimetype: str) -> tuple[str, int]:
@@ -352,6 +357,29 @@ class WhatsAppAdapter(PlatformAdapter):
             return "network"
         return None
 
+    def is_placeholder_username(self, username: str) -> bool:
+        """A business-scoped id stands in for a person who wrote with no
+        profile name, and an all-digit name is a phone number recorded before
+        people were known by their business-scoped id. Either is repaired the
+        next time they write with a name."""
+        return _is_user_id(username) or username.isdigit()
+
+    def known_user_label(
+        self, external_user_id: str, external_username: str
+    ) -> KnownUserLabel:
+        """A person is shown by their WhatsApp username when they have one, and
+        otherwise by their profile name without the id Switch appended to it.
+        Never by a phone number or an id: the account search is seen by the
+        whole workspace."""
+        stem = external_username.removesuffix(f"_{external_user_id}")
+        if stem != external_username:
+            return KnownUserLabel(display_name=stem, has_handle=False)
+        if self.is_placeholder_username(external_username):
+            return KnownUserLabel(
+                display_name="WhatsApp user (no profile name)", has_handle=False
+            )
+        return KnownUserLabel(display_name=external_username, has_handle=True)
+
     # ── Lifecycle ────────────────────────────────────────────────────────────
 
     async def start(
@@ -501,7 +529,7 @@ class WhatsAppAdapter(PlatformAdapter):
                 "WhatsApp message %s is %s", status.get("id"), status.get("status")
             )
             return
-        recipient = status.get("recipient_id") or status.get("recipient_user_id")
+        recipient = status.get("recipient_user_id") or status.get("recipient_id")
         for error in status.get("errors") or [{}]:
             if error.get("code") == REENGAGEMENT_REQUIRED:
                 logger.error(
@@ -524,15 +552,14 @@ class WhatsAppAdapter(PlatformAdapter):
         contacts: list[dict[str, Any]],
         business_number: str,
     ) -> None:
-        sender = message.get("from") or message.get("from_user_id")
         wamid = message.get("id")
-        if not sender or not wamid:
-            logger.warning(
-                "Ignoring a WhatsApp message with no sender or id (type %s)",
-                message.get("type"),
-            )
+        kind = str(message.get("type", ""))
+        if not wamid:
+            logger.warning("Ignoring a WhatsApp %s message with no id", kind)
             return
-        sender = str(sender)
+        if kind == "system":
+            _log_system_message(message)
+            return
         if message.get("group_id"):
             logger.warning(
                 "Ignoring WhatsApp message %s from a group: this bridge relays "
@@ -544,13 +571,24 @@ class WhatsAppAdapter(PlatformAdapter):
             business_number
         ):
             return
-        kind = str(message.get("type", ""))
-        if kind in ("reaction", "system", "request_welcome"):
+        sender_id = message.get("from_user_id")
+        if not sender_id:
+            logger.error(
+                "Not relaying WhatsApp message %s: it carries no business-scoped "
+                "user id (from_user_id), which is how Switch tells people "
+                "apart. WhatsApp sends one with every message, so the webhook "
+                "is not from the WhatsApp Business Cloud API as Switch expects.",
+                wamid,
+            )
+            return
+        sender = str(sender_id)
+        if kind in ("reaction", "request_welcome"):
             logger.debug("Not relaying WhatsApp %s message %s", kind, wamid)
             return
 
-        profile_name = _profile_name(contacts, message)
-        sender_name = _handle(profile_name, sender)
+        profile = _profile(contacts, sender)
+        profile_name = profile.name or profile.username
+        sender_name = _handle(profile, sender)
         root_id = (message.get("context") or {}).get("id")
         text = self._text_of(message, kind)
 
@@ -1204,28 +1242,63 @@ def _digits(text: str) -> str:
     return "".join(c for c in text if c.isdigit())
 
 
-def _profile_name(
-    contacts: list[dict[str, Any]], message: dict[str, Any]
-) -> str | None:
-    """The name the person gave their WhatsApp profile, if WhatsApp sent it."""
-    ids = {message.get("from"), message.get("from_user_id")} - {None}
+class _Profile(NamedTuple):
+    #: The name the person gave their WhatsApp profile: free text, not unique.
+    name: str | None
+    #: The WhatsApp username they chose, unique on WhatsApp, when they have one.
+    username: str | None
+
+
+def _profile(contacts: list[dict[str, Any]], user_id: str) -> _Profile:
+    """What WhatsApp says about the person with business-scoped id `user_id`."""
     for contact in contacts:
-        if contact.get("wa_id") in ids or contact.get("user_id") in ids:
-            profile = contact.get("profile") or {}
-            name = profile.get("name") or profile.get("username")
-            return str(name).lstrip("@") if name else None
-    return None
+        if contact.get("user_id") != user_id:
+            continue
+        profile = contact.get("profile") or {}
+        name = str(profile.get("name") or "").strip()
+        username = str(profile.get("username") or "").strip().lstrip("@")
+        return _Profile(name=name or None, username=username or None)
+    return _Profile(name=None, username=None)
 
 
-def _handle(profile_name: str | None, sender: str) -> str:
+def _handle(profile: _Profile, user_id: str) -> str:
     """The handle Switch addresses this person by.
 
-    A profile name is free text and not unique, so it is joined up to survive
-    being written as `@name` and the sender's id is appended, as Telegram's
-    adapter does: two people sharing a handle would share a room identity.
+    A WhatsApp username is unique, so it is the handle as it stands, as a
+    Telegram username is. A profile name is free text and not unique, so it is
+    joined up to survive being written as `@name` and the person's id is
+    appended, as Telegram's adapter does: two people sharing a handle would
+    share a room identity. The id is the business-scoped one, never the phone
+    number, which would otherwise be shown wherever the handle is.
     """
-    joined = "".join((profile_name or "").split())
-    return f"{joined}_{sender}" if joined else sender
+    if profile.username:
+        return profile.username
+    joined = "".join((profile.name or "").split())
+    return f"{joined}_{user_id}" if joined else user_id
+
+
+def _is_user_id(text: str) -> bool:
+    """Whether `text` is a business-scoped user id (`US.13491208655302741918`)."""
+    return _USER_ID.fullmatch(text) is not None
+
+
+def _log_system_message(message: dict[str, Any]) -> None:
+    """Say that a person's WhatsApp identity changed.
+
+    A number change gives the person a new business-scoped id, so their next
+    message arrives as someone Switch has not met: it is told to link its
+    account, and linking again is how they carry on. Nothing is sent from
+    here. The system message's own text names both phone numbers, so it is
+    not logged."""
+    system = message.get("system") or {}
+    logger.warning(
+        "WhatsApp reports %s for user %s (previously %s). Their next message "
+        "is from a new WhatsApp id, so they have to link their Switch account "
+        "again.",
+        system.get("type") or "an identity change",
+        system.get("user_id") or "unknown",
+        system.get("previous_user_id") or "unknown",
+    )
 
 
 def _parse_command(text: str) -> tuple[str, str] | None:
