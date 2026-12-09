@@ -449,7 +449,7 @@ async def _run(config: SwitchConfig, arguments: argparse.Namespace) -> int:
             "(GATEWAY_SIGN_IN_PROVIDER=workos, or GATEWAY_OIDC_*) configured "
             "against the WorkOS environment."
         )
-    engine = create_engine_from_config(config)
+    engine = create_engine_from_config(config, "switch-link-workos")
     try:
         async with guarded_async_client(config.outbound_policy) as http:
             # Linking reads WorkOS and changes nobody's membership there.

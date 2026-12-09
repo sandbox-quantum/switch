@@ -25,6 +25,7 @@ import json
 import logging
 import sys
 import time
+import uuid
 from collections.abc import Awaitable, Callable
 
 from sqlalchemy import func, select
@@ -33,7 +34,11 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 from switch_core.bridges.agent.protocol.agent_connections import AgentConnectionRegistry
 from switch_core.bridges.agent.protocol.event_buffer import EventBuffer
 from switch_core.config import SwitchConfig
-from switch_core.db.engine import create_engine_from_config, create_session_factory
+from switch_core.db.engine import (
+    connection_name,
+    create_engine_from_config,
+    create_session_factory,
+)
 from switch_core.db.models import User, agent_event_boot_sequence
 from switch_core.db.runtime_role import RuntimeRoleError, verify_restricted_role
 from switch_core.db.stores.agent_session_store import AgentSessionStore
@@ -287,7 +292,9 @@ async def remove(
 
 
 async def _run(config: SwitchConfig, arguments: argparse.Namespace) -> int:
-    engine = create_engine_from_config(config)
+    engine = create_engine_from_config(
+        config, connection_name(f"room-moderation-{uuid.uuid4().hex[:8]}", "pool")
+    )
     try:
         # Every write here is scoped to the workspace by its session, so on a
         # connection the tenant policies do not bind it would not be.

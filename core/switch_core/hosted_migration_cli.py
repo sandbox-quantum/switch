@@ -31,6 +31,7 @@ import argparse
 import asyncio
 import json
 import sys
+import uuid
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -39,7 +40,11 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.box_cluster import set_box_cluster
 from switch_core.config import SwitchConfig
-from switch_core.db.engine import create_engine_from_config, create_session_factory
+from switch_core.db.engine import (
+    connection_name,
+    create_engine_from_config,
+    create_session_factory,
+)
 from switch_core.db.models import CloudMachine
 from switch_core.db.stores.agent_controller_operation_store import (
     AgentControllerOperationStore,
@@ -247,7 +252,9 @@ async def _run(config: SwitchConfig, arguments: argparse.Namespace) -> int:
         if getattr(arguments, "copy_report", None) is not None
         else None
     )
-    engine = create_engine_from_config(config)
+    engine = create_engine_from_config(
+        config, connection_name(f"hosted-migration-{uuid.uuid4().hex[:8]}", "pool")
+    )
     try:
         factory = create_session_factory(engine)
         migrations = _migrations(config, factory)

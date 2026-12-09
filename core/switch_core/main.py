@@ -138,6 +138,7 @@ from switch_core.db import encrypted_json
 from switch_core.db.boot_lock import boot_lock
 from switch_core.db.connection_budget import check_connection_budget
 from switch_core.db.engine import (
+    connection_name,
     create_engine_from_config,
     create_lease_engine,
     create_session_factory,
@@ -851,7 +852,9 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
     # the schema owner's connection where one is configured, and neither
     # belongs on the pooled application engine built below.
     encrypted_json.configure(config.keyring)
-    engine = create_engine_from_config(config, poolclass=WaitTimedQueuePool)
+    engine = create_engine_from_config(
+        config, connection_name(process_id, "pool"), poolclass=WaitTimedQueuePool
+    )
     tenants_isolated = await _check_tenant_isolation(config, engine)
     await check_connection_budget(config, engine)
     session_factory = create_session_factory(engine)
@@ -876,11 +879,15 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
     # heartbeat through the driver, so SQLAlchemy's cursor events never fire
     # and the listeners would record nothing at all. That this connection is
     # alive is answered by the `message_listener` readiness check instead.
-    message_listener = MessageListener(lambda: create_unpooled_engine(config))
+    message_listener = MessageListener(
+        lambda: create_unpooled_engine(config, connection_name(process_id, "messages"))
+    )
     # The same arrangement for session activity and approval requests: their
     # tables announce each change with the row attached, and this pushes it on.
     session_activity_listener = AgentSessionActivityListener(
-        lambda: create_unpooled_engine(config)
+        lambda: create_unpooled_engine(
+            config, connection_name(process_id, "session-activity")
+        )
     )
     # Every `NOTIFY` this process sends from its own code, after the commits
     # they announce, one transaction per batch (`announcer.py`): the router's
@@ -890,7 +897,7 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
     # arrangement again, carrying "who should look" rather than a room's rows.
     signal_bus = SignalBus(
         session_factory,
-        lambda: create_unpooled_engine(config),
+        lambda: create_unpooled_engine(config, connection_name(process_id, "signals")),
         process_id=process_id,
         announcer=announcer,
     )
@@ -901,7 +908,7 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
     # fill the pool cannot make it lapse and drop everything this process
     # holds (`create_lease_engine`). Booting until its ownership can take work
     # (`ownership.py`).
-    lease_engine = create_lease_engine(config)
+    lease_engine = create_lease_engine(config, connection_name(process_id, "lease"))
     instrument_queries(lease_engine)
     process_lease = ProcessLease(
         process_id=process_id,
@@ -1007,7 +1014,10 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
     # Listens for the `NOTIFY` that each insert into `agent_events` sends, and
     # wakes this process's streams for that agent, whichever process wrote it.
     agent_event_listener = AgentEventListener(
-        lambda: create_unpooled_engine(config), event_buffer
+        lambda: create_unpooled_engine(
+            config, connection_name(process_id, "agent-events")
+        ),
+        event_buffer,
     )
 
     # ── Product telemetry ────────────────────────────────────────────────────
@@ -1713,7 +1723,9 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
     # for this process to hear too, as the CLI does.
     purge_signals = SignalBus(
         session_factory,
-        lambda: create_unpooled_engine(config),
+        lambda: create_unpooled_engine(
+            config, connection_name(process_id, "purge-signals")
+        ),
         process_id=f"{process_id}-purge",
         announcer=announcer,
     )
@@ -1813,13 +1825,15 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
                     for check in (decision_client.health_check(),)
                     if check is not None
                 ],
-                db_server_engine=lambda: create_unpooled_engine(config),
+                db_server_engine=lambda: create_unpooled_engine(
+                    config, connection_name(process_id, "health")
+                ),
             )
             # `gateway_app`, not the lifespan's `app` (the outer agent bridge
             # app): the keyed-id key is loaded onto the gateway's state, and
             # with the wrong app both workers stayed off (boot smoke test).
             alerts_task = (
-                _start_hosted_alerts(config, gateway_app, session_factory)
+                _start_hosted_alerts(config, process_id, gateway_app, session_factory)
                 if box_cluster
                 else None
             )
@@ -3040,7 +3054,10 @@ def main() -> None:
 
 
 def _start_hosted_alerts(
-    config: SwitchConfig, app: object, session_factory: async_sessionmaker
+    config: SwitchConfig,
+    process_id: str,
+    app: object,
+    session_factory: async_sessionmaker,
 ) -> asyncio.Task[None] | None:
     """The hosted alerts evaluator: on with `hosted_agents`
     and a keyed-id key, since a box alert names its box only by keyed id.
@@ -3060,7 +3077,9 @@ def _start_hosted_alerts(
         )
         return None
     evaluator = AlertEvaluator(
-        lambda: create_unpooled_engine(config),
+        lambda: create_unpooled_engine(
+            config, connection_name(process_id, "hosted-alerts")
+        ),
         session_factory,
         key,
         latest_cluster_report,

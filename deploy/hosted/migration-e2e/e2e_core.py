@@ -92,7 +92,7 @@ async def seed(person: str, agents: int, workspaces: int = 1) -> dict:
     and agents (the v1 disk's second seat). Returns the agents' ids, each with
     its workspace, for the history check to find them again after the move."""
     config = _Config()
-    engine = create_engine_from_config(config)  # type: ignore[arg-type]
+    engine = create_engine_from_config(config, "migration-e2e pool")  # type: ignore[arg-type]
     factory = create_session_factory(engine)
     placed: dict[str, str] = {}
     try:
@@ -168,7 +168,7 @@ async def seed(person: str, agents: int, workspaces: int = 1) -> dict:
 async def operator(name: str) -> dict:
     """A plain user for `--operator` (the audit's actor); the run lists it."""
     config = _Config()
-    engine = create_engine_from_config(config)  # type: ignore[arg-type]
+    engine = create_engine_from_config(config, "migration-e2e pool")  # type: ignore[arg-type]
     factory = create_session_factory(engine)
     try:
         with tenant_scope(TENANT_ZERO_ID):
@@ -183,7 +183,7 @@ async def operator(name: str) -> dict:
 
 async def machine_state(machine_id: str, state: str) -> dict:
     config = _Config()
-    engine = create_engine_from_config(config)  # type: ignore[arg-type]
+    engine = create_engine_from_config(config, "migration-e2e pool")  # type: ignore[arg-type]
     factory = create_session_factory(engine)
     try:
         with no_tenant():
@@ -207,7 +207,7 @@ async def box_enrols(machine_id: str) -> dict:
     the enrolment writes it: each replaces its workspace's controller, and
     takes the agents unless the move holds them."""
     config = _Config()
-    engine = create_engine_from_config(config)  # type: ignore[arg-type]
+    engine = create_engine_from_config(config, "migration-e2e pool")  # type: ignore[arg-type]
     factory = create_session_factory(engine)
     enrolled = []
     try:
@@ -252,7 +252,7 @@ async def disk_spec(person_id: str) -> list[dict]:
     controller and that controller's agents (ids and names). Read before the
     flip, while the v1 controllers are still the workspaces'."""
     config = _Config()
-    engine = create_engine_from_config(config)  # type: ignore[arg-type]
+    engine = create_engine_from_config(config, "migration-e2e pool")  # type: ignore[arg-type]
     factory = create_session_factory(engine)
     seats = []
     try:
@@ -298,7 +298,7 @@ async def claim(person_id: str) -> dict:
     settings = load_hosted_settings(os.environ["HOSTED_CONTROLLER_CONFIG_PATH"])
     if not set_box_cluster(settings, load_keyed_id_key(config._config)):
         raise SystemExit("no box cluster: the claim would be refused for that alone")
-    engine = create_engine_from_config(config)  # type: ignore[arg-type]
+    engine = create_engine_from_config(config, "migration-e2e pool")  # type: ignore[arg-type]
     factory = create_session_factory(engine)
     try:
         with tenant_scope(TENANT_ZERO_ID):
