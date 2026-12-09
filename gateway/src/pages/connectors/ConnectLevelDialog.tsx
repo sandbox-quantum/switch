@@ -7,6 +7,7 @@ import { Button } from "@switch-console/chat-ui/primitives/button";
 import {
   Dialog,
   DialogContent,
+  DialogContentArea,
   DialogDescription,
   DialogFooter,
   DialogHeader,
@@ -39,11 +40,13 @@ export default function ConnectLevelDialog({
       <DialogContent>
         <DialogHeader>
           <DialogTitle>Connect {connection.name}</DialogTitle>
-          <DialogDescription>What should agents be able to do in {connection.name}?</DialogDescription>
         </DialogHeader>
-        {level !== null && (
-          <ConnectLevelChoice name={connection.name} levels={levels} value={level} onChange={setLevel} />
-        )}
+        <DialogContentArea className="gap-3">
+          <DialogDescription>What should agents be able to do in {connection.name}?</DialogDescription>
+          {level !== null && (
+            <ConnectLevelChoice name={connection.name} levels={levels} value={level} onChange={setLevel} />
+          )}
+        </DialogContentArea>
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>
             Cancel
