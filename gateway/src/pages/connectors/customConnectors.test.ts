@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { nameFromHost, serverHost } from "./customConnectors";
+import { customBadge, linkValid, nameFromHost, serverHost, signInLine } from "./customConnectors";
 import { faviconHosts, faviconUrl } from "./favicon";
 
 describe("faviconHosts", () => {
@@ -30,5 +30,27 @@ describe("nameFromHost", () => {
   it("names the server after its domain", () => {
     expect(nameFromHost("mcp.acme.com")).toBe("Acme");
     expect(nameFromHost("linear.app")).toBe("Linear");
+  });
+});
+
+describe("linkValid", () => {
+  it("takes an https address or nothing", () => {
+    expect(linkValid("")).toBe(true);
+    expect(linkValid("https://docs.example.com")).toBe(true);
+    expect(linkValid("http://docs.example.com")).toBe(false);
+    expect(linkValid("docs.example.com")).toBe(false);
+  });
+});
+
+describe("signInLine and customBadge", () => {
+  it("say how it signs in and whose it is", () => {
+    const url = "https://mcp.acme.com/mcp";
+    expect(signInLine({ signIn: "oauth", header: null, url })).toBe("Sign in at mcp.acme.com");
+    expect(signInLine({ signIn: "api_key", header: { name: "X-Api-Key", prefix: "" }, url })).toBe(
+      "API key in the X-Api-Key header",
+    );
+    expect(signInLine({ signIn: "none", header: null, url })).toBe("None");
+    expect(customBadge({ audience: "me" }).label).toBe("Custom");
+    expect(customBadge({ audience: "workspace" }).label).toBe("Your workspace");
   });
 });

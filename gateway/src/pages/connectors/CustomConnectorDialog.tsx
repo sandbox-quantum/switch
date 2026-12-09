@@ -1,9 +1,8 @@
-import { Eye, EyeOff, PencilLine } from "lucide-react";
+import { ChevronDown, ChevronRight, Eye, EyeOff } from "lucide-react";
 import {
   Alert,
   Box,
   Button,
-  Chip,
   CircularProgress,
   Dialog,
   DialogActions,
@@ -12,8 +11,6 @@ import {
   DialogTitle,
   IconButton,
   InputAdornment,
-  Radio,
-  RadioGroup,
   Stack,
   TextField,
   ToggleButton,
@@ -23,11 +20,13 @@ import {
 import { useEffect, useState } from "react";
 import { CustomConnectorIcon } from "./ConnectorIcon";
 import { pastedLasts } from "./connectorProfile";
+import { AudienceChoice, LinkFields, ToolChips, changesDataNote, linksValid } from "./CustomConnectorFields";
 import {
   type CustomAudience,
   type CustomConnector,
   type CustomSignIn,
   type CustomTool,
+  NO_LINKS,
   SIGN_IN_LABEL,
   addCustomConnector,
   discoverSignIn,
@@ -43,33 +42,6 @@ const SIGN_IN_HELP: Record<CustomSignIn, (host: string) => string> = {
   none: () => "Switch connects without credentials. Use this only for a public MCP server.",
 };
 
-/** A tool list as chips, the ones that change data marked. */
-export function ToolChips({ tools }: { tools: CustomTool[] }) {
-  return (
-    <Stack direction="row" spacing={0.75} useFlexGap sx={{ flexWrap: "wrap" }} aria-label="Tools">
-      {tools.map((tool) => (
-        <Chip
-          key={tool.name}
-          size="small"
-          variant="outlined"
-          color={tool.changesData ? "warning" : "default"}
-          icon={tool.changesData ? <PencilLine size={12} /> : undefined}
-          title={tool.changesData ? "Changes data" : undefined}
-          label={tool.name}
-          sx={{ fontFamily: "monospace" }}
-        />
-      ))}
-    </Stack>
-  );
-}
-
-/** What a tool list says about the tools that change data. */
-export function changesDataNote(tools: CustomTool[]): string | null {
-  const writes = tools.filter((tool) => tool.changesData).length;
-  if (writes === 0) return null;
-  return writes === 1 ? "1 tool changes data." : `${writes} tools change data.`;
-}
-
 /**
  * Adding a custom connector: a remote MCP server the catalogue does not
  * list, by its address. The name and icon follow the address until the
@@ -79,12 +51,14 @@ export function changesDataNote(tools: CustomTool[]): string | null {
 export default function CustomConnectorDialog({
   admin,
   workspaceName,
+  me,
   onClose,
   onAdded,
 }: {
   /** Whether the person may share it with everyone in the workspace. */
   admin: boolean;
   workspaceName: string;
+  me: CustomConnector["addedBy"];
   onClose: () => void;
   onAdded: (connector: CustomConnector) => void;
 }) {
@@ -103,6 +77,8 @@ export default function CustomConnectorDialog({
   const [audience, setAudience] = useState<CustomAudience>("me");
   const [testing, setTesting] = useState(false);
   const [tools, setTools] = useState<CustomTool[] | null>(null);
+  const [showLinks, setShowLinks] = useState(false);
+  const [links, setLinks] = useState(NO_LINKS);
 
   const host = serverHost(url);
   const [iconHost, setIconHost] = useState<string | null>(null);
@@ -113,7 +89,8 @@ export default function CustomConnectorDialog({
   const iconUrl = useFavicon(iconHost);
 
   const urlError = urlTouched && url.trim() !== "" && host === null;
-  const complete = host !== null && name.trim() !== "" && (signIn !== "api_key" || key.trim() !== "");
+  const complete =
+    host !== null && name.trim() !== "" && (signIn !== "api_key" || key.trim() !== "") && linksValid(links);
 
   const changeUrl = (next: string) => {
     setUrl(next);
@@ -142,27 +119,18 @@ export default function CustomConnectorDialog({
       addCustomConnector({
         name: name.trim(),
         description: description.trim(),
+        category: "Custom",
         url: url.trim(),
+        foundIconUrl: iconUrl,
         iconUrl,
+        links: Object.fromEntries(Object.entries(links).map(([field, link]) => [field, link.trim()])) as typeof links,
+        addedBy: me,
         signIn,
         header: signIn === "api_key" ? { name: headerName.trim(), prefix: prefix.trim() } : null,
         audience,
         tools: tools ?? [],
       }),
     );
-
-  const audiences: { value: CustomAudience; label: string; description: string }[] = [
-    { value: "me", label: "Only me", description: "For the agents you choose." },
-    ...(admin
-      ? [
-          {
-            value: "workspace" as const,
-            label: `Everyone in ${workspaceName}`,
-            description: "Anyone here can connect it.",
-          },
-        ]
-      : []),
-  ];
 
   return (
     <Dialog open onClose={checking || testing ? undefined : onClose} maxWidth="sm" fullWidth>
@@ -218,6 +186,23 @@ export default function CustomConnectorDialog({
             value={description}
             onChange={(event) => setDescription(event.target.value)}
           />
+
+          <Box>
+            <Button
+              size="small"
+              onClick={() => setShowLinks(!showLinks)}
+              startIcon={showLinks ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
+              aria-expanded={showLinks}
+              sx={{ ml: -1 }}
+            >
+              More info (optional)
+            </Button>
+            {showLinks && (
+              <Box sx={{ pt: 1.5 }}>
+                <LinkFields links={links} onChange={setLinks} />
+              </Box>
+            )}
+          </Box>
 
           <Stack spacing={1} component="section" aria-label="Sign-in">
             <Typography variant="subtitle2" component="h3">
@@ -292,50 +277,7 @@ export default function CustomConnectorDialog({
             )}
           </Stack>
 
-          <Stack spacing={1} component="section" aria-label="Who can use it">
-            <Typography variant="subtitle2" component="h3">
-              Who can use it
-            </Typography>
-            <RadioGroup
-              aria-label="Who can use it"
-              value={audience}
-              onChange={(event) => setAudience(event.target.value as CustomAudience)}
-            >
-              <Stack direction="row" spacing={1} sx={{ width: "100%" }}>
-                {audiences.map((option) => {
-                  const selected = option.value === audience;
-                  return (
-                    <Box
-                      key={option.value}
-                      component="label"
-                      sx={{
-                        flex: 1,
-                        display: "flex",
-                        gap: 1,
-                        alignItems: "flex-start",
-                        p: 1.5,
-                        borderRadius: "12px",
-                        cursor: "pointer",
-                        border: "1px solid",
-                        borderColor: selected ? "var(--sw-foreground)" : "var(--sw-border)",
-                        backgroundColor: selected ? "var(--sw-muted)" : "transparent",
-                      }}
-                    >
-                      <Radio value={option.value} size="small" sx={{ p: 0.25, mt: "1px" }} />
-                      <Box>
-                        <Typography variant="body2" sx={{ fontWeight: 500 }}>
-                          {option.label}
-                        </Typography>
-                        <Typography variant="caption" color="text.secondary">
-                          {option.description}
-                        </Typography>
-                      </Box>
-                    </Box>
-                  );
-                })}
-              </Stack>
-            </RadioGroup>
-          </Stack>
+          <AudienceChoice admin={admin} workspaceName={workspaceName} value={audience} onChange={setAudience} />
 
           <Stack spacing={1.25} component="section" aria-label="Test connector">
             <Stack direction="row" spacing={1.5} sx={{ alignItems: "center" }}>
