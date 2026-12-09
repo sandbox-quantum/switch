@@ -17,7 +17,7 @@ from switch_core.bridges.collaboration.telegram.adapter import (
     TelegramAdapter,
     TelegramConnectionConfig,
 )
-from switch_core.invite_offers import InviteOffer
+from switch_core.invite_offers import InviteOffer, invite_offers_in
 
 # When the Switch app is invited to (or addressed in) a bridged channel that has
 # no room yet, a room is auto-created even if no agent can be associated with it
@@ -63,19 +63,6 @@ def _fake_bridge(  # noqa: ANN202
             notices.append((channel_id, content, message_type))
             return "C123:999.9"
 
-        async def admin_invite_message(
-            self,
-            channel_id: str,
-            content: str,
-            thread_root_id: str | None,
-            *,
-            message_type: str | None,
-            offers: list[InviteOffer],
-        ) -> str:
-            notices.append((channel_id, content, message_type))
-            invite_notices.append((channel_id, content, list(offers)))
-            return "C123:999.9"
-
     class _RoomService:
         def __init__(self) -> None:
             self.configs: list[Any] = []
@@ -92,7 +79,32 @@ def _fake_bridge(  # noqa: ANN202
     def add_room_mapping(
         room_id: str, transport_room_id: str, channel_id: str, tenant_id: str
     ) -> None:
-        pass
+        bridge._channel_to_room[channel_id] = (room_id, transport_room_id)
+
+    class _Admin:
+        """The workspace's system client: what it posts in the room, by the
+        channel the room is bridged to."""
+
+        async def send_admin(
+            self,
+            room_id: str,
+            body: str,
+            *,
+            message_type: str,
+            thread_root_id: str | None,
+            extra_content: dict[str, object] | None = None,
+        ) -> str:
+            channel = next(
+                c for c, (_r, t) in bridge._channel_to_room.items() if t == room_id
+            )
+            notices.append((channel, body, message_type))
+            offers = invite_offers_in(extra_content or {})
+            if offers:
+                invite_notices.append((channel, body, offers))
+            return "$notice"
+
+    async def _room_tenant(room_id: str) -> str:
+        return "tenant-1"
 
     async def _owner_from_platform_account(
         external_user_id: str | None, channel_id: str
@@ -115,6 +127,8 @@ def _fake_bridge(  # noqa: ANN202
         _adopt_existing_room=_adopt_existing_room,
         _owner_from_platform_account=_owner_from_platform_account,
         _suggested_invites=_suggested_invites,
+        _admin_actor=lambda tenant_id: _Admin(),
+        _room_tenant=_room_tenant,
         add_room_mapping=add_room_mapping,
         _provisioning_channels=set(),
         _sync_members_soon=lambda channel_ids: None,
@@ -340,6 +354,28 @@ async def test_the_welcome_has_no_buttons_when_nothing_is_suggested() -> None:
     assert len(bridge.notices) == 1
 
 
+async def test_with_no_system_client_the_welcome_goes_straight_to_the_channel(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Without the room's poster it is still said, without its buttons, and
+    the log says why."""
+    offer = InviteOffer(agent_id="agent-1", agent_label="Helper", message_id=None)
+    bridge = _fake_bridge(agent_ids=[], suggested=[offer])
+    bridge._admin_actor = lambda tenant_id: None
+
+    await CollaborationCore._create_room_for_channel(
+        bridge,
+        channel_id="C1",
+        channel_type="channel_public",
+        channel_name="general",
+    )
+
+    assert bridge.invite_notices == []
+    [(channel, _content, message_type)] = bridge.notices
+    assert (channel, message_type) == ("C1", "no_agents")
+    assert "no admin client is running" in caplog.text
+
+
 async def _waited(agent_ids: list[str]) -> list[tuple[str, str, str | None]]:
     bridge = _fake_bridge(agent_ids=[])
 
@@ -355,6 +391,7 @@ async def _waited(agent_ids: list[str]) -> list[tuple[str, str, str | None]]:
             return None
 
     bridge._room_store = _Rooms()
+    bridge._channel_to_room["C1"] = ("room-uuid", "!m:switch.local")
     bridge._bridge_tenant_id = "tenant-1"
     bridge._session_factory = lambda: _Session()
     await CollaborationCore._run_no_agents_notice(bridge, "room-uuid", "C1", None)

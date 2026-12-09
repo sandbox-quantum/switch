@@ -118,7 +118,6 @@ from switch_core.bridges.collaboration.session.renderers.neutral import (
     render_request,
     turn_status,
 )
-from switch_core.invite_offers import INVITE_ACTION, InviteOffer
 from switch_core.outbound import (
     OutboundPolicy,
     OutboundURLRefused,
@@ -140,6 +139,7 @@ from switch_core.ui_spec import (
     TextProps,
     UISpec,
     button_action,
+    card_buttons,
     to_text,
 )
 
@@ -193,11 +193,6 @@ _REACTION: dict[ActivityMark, str] = {
 # one case it exists for. `patch_post` leaves props it is not given alone, so
 # editing the status in place cannot drop it.
 _PUBLICATION_PROP = "switch_publication"
-
-# The Invite buttons on a Switch notice (`admin_invite_message`), each as its
-# action id, the agent it invites and its label. What redraws the buttons left
-# once one is pressed: the post Mattermost hands back has no integrations.
-_INVITES_PROP = "switch_invites"
 
 # Where a post's buttons live. Mattermost carries interactive actions inside a
 # message attachment in the post's props, and keeps each action's `integration`
@@ -467,6 +462,13 @@ def _defuse_at(text: str) -> str:
     return text.replace("@", "@" + ZERO_WIDTH_SPACE)
 
 
+def _direct_notice(rendered: str) -> str:
+    """An admin notice as posted in a 1:1 DM, which cannot admit a third bot:
+    the agent bot that owns the DM posts it, marked so it reads as a system
+    notice rather than the agent's own voice."""
+    return f"_Switch:_ {rendered}"
+
+
 def _md_url(url: str) -> str:
     return url.replace(" ", "%20").replace("(", "%28").replace(")", "%29")
 
@@ -475,25 +477,6 @@ def _md_table(rows: list[list[str]], align: Sequence[str] | None) -> str:
     head, *body = rows
     rule = [_TABLE_ALIGN[a] for a in align] if align else ["---"] * len(head)
     return "\n".join("| " + " | ".join(row) + " |" for row in [head, rule, *body])
-
-
-def _invite_actions(
-    key: str, url: str, channel_id: str, invites: Sequence[Mapping[str, Any]]
-) -> list[dict[str, Any]]:
-    """A signed Invite button for each of a notice's `invites` (`_INVITES_PROP`)."""
-    return [
-        card_action(
-            key,
-            url,
-            channel_id,
-            invite["id"],
-            invite["name"],
-            None,
-            INVITE_ACTION,
-            invite["agent_id"],
-        )
-        for invite in invites
-    ]
 
 
 def _ephemeral(text: str) -> dict[str, Any]:
@@ -1543,18 +1526,20 @@ class MattermostAdapter(PlatformAdapter):
         conversion belongs here rather than at each of them — one of them
         forgetting is how a notice reached a channel with its markup showing.
         """
-        poster = await self._admin_poster(channel_id, content, drawn)
+        poster = await self._admin_poster(
+            channel_id, self._admin_body(self.translate_outbound(content), drawn)
+        )
         if poster is None:
             return None
         driver, body = poster
         return await self._create_posts(driver, channel_id, body, thread_root_id)
 
     async def _admin_poster(
-        self, channel_id: str, content: str, drawn: str | None
+        self, channel_id: str, rendered: str
     ) -> tuple[Driver, str] | None:
-        """Who an admin notice in `channel_id` is posted as, and the body it
-        is posted with (`admin_message`). None, logged, when nobody can post it."""
-        content = self._admin_body(self.translate_outbound(content), drawn)
+        """Who posts an admin notice in `channel_id`, and the body the
+        `rendered` notice is posted as (`admin_message`). None, logged, when
+        nobody here can post it."""
         loop = self._main_loop
         if loop is None:
             logger.error("Cannot post admin message: event loop not initialized")
@@ -1569,7 +1554,7 @@ class MattermostAdapter(PlatformAdapter):
             if driver is None:
                 logger.error("No driver to post admin message in DM %s", channel_id)
                 return None
-            return driver, f"_Switch:_ {content}"
+            return driver, _direct_notice(rendered)
 
         driver = self._admin_bot_driver
         if driver is None:
@@ -1583,32 +1568,35 @@ class MattermostAdapter(PlatformAdapter):
             await self._ensure_admin_bot_in_channel(channel_id)
         if driver is None:
             return None
-        return driver, content
+        return driver, rendered
 
-    async def admin_invite_message(
+    async def admin_card(
         self,
         channel_id: str,
         content: str,
+        spec: UISpec,
         thread_root_id: str | None,
         *,
-        message_type: str | None,
-        offers: Sequence[InviteOffer],
+        fallback: str,
+        expires_at: datetime | None,
     ) -> str | None:
-        """The notice as `admin_message` posts it, with an attachment of Invite
-        buttons under it. Each is signed as a card button is (`card_action`),
-        carrying `INVITE_ACTION` and the agent's id, so a press reads back
-        through `_handle_callback` with this post as its `message_ref`. The
-        buttons are also listed in the post's props, which is what
-        `settle_invite_press` redraws the rest from.
+        """The notice as `admin_message` posts it, with the card's buttons
+        under it (`_admin_card_attachments`). The post's id is returned, which
+        is what a press on one of its buttons carries as `message_ref`.
 
-        Posted alone where no press can reach this bridge, where the notice
-        takes more than one post, or where Mattermost refuses the buttons."""
-        address = self._button_address()
-        if address is None:
-            return await self.admin_message(
-                channel_id, content, thread_root_id, message_type=message_type
+        Where no press can reach this bridge, where the notice takes more than
+        one post, or where Mattermost refuses the buttons, it goes as
+        `fallback`, which says what to type instead. A post whose outcome is
+        unknown is not followed by the text: it may have landed."""
+        if self._button_address() is None:
+            logger.warning(
+                "A notice in Mattermost channel %s is posted as its typed text, "
+                "without its buttons: this bridge has no callback address for "
+                "a press to reach",
+                channel_id,
             )
-        poster = await self._admin_poster(channel_id, content, None)
+            return await self.admin_message(channel_id, fallback, thread_root_id)
+        poster = await self._admin_poster(channel_id, self.translate_outbound(content))
         if poster is None:
             return None
         driver, body = poster
@@ -1616,95 +1604,137 @@ class MattermostAdapter(PlatformAdapter):
         if len(body) > limit:
             logger.warning(
                 "A notice for Mattermost channel %s is %d characters, over the %d "
-                "one post takes; it is posted without its Invite buttons",
+                "one post takes; posting its typed text without its buttons",
                 channel_id,
                 len(body),
                 limit,
             )
-            return await self._create_posts(driver, channel_id, body, thread_root_id)
-        invites = [
-            {
-                "id": f"switchinvite{index}",
-                "agent_id": offer.agent_id,
-                "name": offer.button_label,
-            }
-            for index, offer in enumerate(offers)
-        ]
-        url, key = address
-        props: dict[str, Any] = {
-            _INVITES_PROP: invites,
-            _ATTACHMENTS_PROP: [
-                {"actions": _invite_actions(key, url, channel_id, invites)}
-            ],
-        }
+            return await self.admin_message(channel_id, fallback, thread_root_id)
+        attachments = self._admin_card_attachments(channel_id, spec, expires_at)
         try:
             return await self._post_or_raise(
-                driver, channel_id, body, thread_root_id, props
+                driver,
+                channel_id,
+                body,
+                thread_root_id,
+                {_ATTACHMENTS_PROP: attachments} if attachments else None,
             )
         except _MATTERMOST_REFUSALS as error:
             logger.warning(
-                "Mattermost refused a notice's Invite buttons in %s (%s); posting "
-                "the notice alone",
+                "Mattermost refused the buttons on a notice in %s (%s); posting "
+                "its typed text",
                 channel_id,
                 error,
             )
-            return await self._create_posts(driver, channel_id, body, thread_root_id)
+            return await self.admin_message(channel_id, fallback, thread_root_id)
         except Exception as error:
             logger.error(
                 "Failed to send Mattermost message to %s: %s", channel_id, error
             )
             return None
 
-    async def settle_invite_press(
-        self, interaction: InboundInteraction, line: str
+    def draws_admin_cards(self) -> bool:
+        return self._button_address() is not None
+
+    async def update_admin_card(
+        self,
+        channel_id: str,
+        message_ref: str,
+        content: str,
+        spec: UISpec | None,
+        expires_at: datetime | None,
     ) -> None:
-        """Take the pressed Invite button off the notice and say `line` in its
-        footer, after any line an earlier press left there. Mattermost cannot
-        disable a button, and hands a post back without its actions'
-        integrations, so the buttons left are signed again from the post's
-        props. With no callback address left to sign them for, they all go."""
+        """Rewrite the notice as `content`, with the buttons of `spec` signed
+        afresh, or none. Drawn from the arguments alone: the process that
+        posted the notice may not be this one, and Mattermost hands a post
+        back without its actions' integrations. Of the post itself only the
+        props the server put there are kept. With no callback address left to
+        sign for, the buttons go."""
         driver, loop = self._admin_driver, self._main_loop
-        ref = interaction.message_ref
-        if driver is None or loop is None or ref is None:
+        if driver is None or loop is None:
             logger.warning(
-                "Cannot grey out the Invite button pressed in Mattermost channel "
-                "%s: not connected or no post, so it stays pressable",
-                interaction.channel_id,
+                "Cannot update the notice %s in Mattermost channel %s: not "
+                "connected, so it stays as it was",
+                message_ref,
+                channel_id,
             )
             return
+        if spec is not None and self._button_address() is None:
+            logger.warning(
+                "The notice %s in Mattermost channel %s is redrawn without its "
+                "buttons: this bridge has no callback address left for a press "
+                "to reach",
+                message_ref,
+                channel_id,
+            )
         try:
-            post = await loop.run_in_executor(None, driver.posts.get_post, ref)
+            body = self.translate_outbound(content)
+            if await self.get_channel_type(channel_id) == "direct":
+                body = _direct_notice(body)
+            limit = await self._post_limit(body)
+            if len(body) > limit:
+                logger.warning(
+                    "Cannot update the notice %s in Mattermost channel %s: its "
+                    "new text is %d characters, over the %d one post takes, so "
+                    "it stays as it was",
+                    message_ref,
+                    channel_id,
+                    len(body),
+                    limit,
+                )
+                return
+            post = await loop.run_in_executor(None, driver.posts.get_post, message_ref)
             props = dict(post.get("props") or {})
-            invites = [
-                invite
-                for invite in props.get(_INVITES_PROP) or []
-                if invite.get("agent_id") != interaction.value
-            ]
-            address = self._button_address()
-            actions: list[dict[str, Any]] = []
-            if address is not None:
-                url, key = address
-                actions = _invite_actions(key, url, interaction.channel_id, invites)
-            drawn = props.get(_ATTACHMENTS_PROP) or [{}]
-            earlier = drawn[-1].get("footer")
-            settled = _defuse_at(line)
-            attachment: dict[str, Any] = {
-                "footer": f"{earlier} · {settled}" if earlier else settled
-            }
-            if actions:
-                attachment["actions"] = actions
-            props[_INVITES_PROP] = invites
-            props[_ATTACHMENTS_PROP] = [attachment]
+            attachments = self._admin_card_attachments(channel_id, spec, expires_at)
+            if attachments:
+                props[_ATTACHMENTS_PROP] = attachments
+            else:
+                props.pop(_ATTACHMENTS_PROP, None)
             await loop.run_in_executor(
-                None, driver.posts.patch_post, ref, {"props": props}
+                None,
+                driver.posts.patch_post,
+                message_ref,
+                {"message": body, "props": props},
             )
         except Exception as error:
             logger.warning(
-                "Could not grey out the Invite button pressed on Mattermost post "
-                "%s, so it stays pressable: %s",
-                ref,
+                "Mattermost refused to update the notice %s in %s (%s), so it "
+                "stays as it was",
+                message_ref,
+                channel_id,
                 error,
             )
+
+    def _admin_card_attachments(
+        self, channel_id: str, spec: UISpec | None, expires_at: datetime | None
+    ) -> list[dict[str, Any]]:
+        """What goes under an admin card's text: one attachment holding an
+        action for each of the card's buttons, signed as an agent card's are
+        (`card_action`) with the button's action id and value, and when the
+        card expires as its footer. Only the buttons are drawn; the text is
+        the post's message. A press is resolved by action id and value against
+        the room's copy of the card, never by where the button sat, since a
+        redraw can take buttons away. No buttons where a press cannot reach
+        this bridge."""
+        attachment: dict[str, Any] = {}
+        address = self._button_address()
+        if spec is not None and address is not None:
+            url, key = address
+            attachment["actions"] = [
+                card_action(
+                    key,
+                    url,
+                    channel_id,
+                    f"switchui{index}",
+                    button.label,
+                    button.style,
+                    *button_action(button),
+                )
+                for index, button in enumerate(card_buttons(spec))
+            ]
+        if expires_at is not None:
+            attachment["footer"] = f"Expires at {expires_at.astimezone(UTC):%H:%M} UTC"
+        return [attachment] if attachment else []
 
     def direct_prompt_unavailable(self) -> str | None:
         if (

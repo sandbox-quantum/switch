@@ -752,7 +752,8 @@ the limit. Don't retry, and don't split the work to get round it.
   once the call is made. That is not made by the call:
   Switch posts it in your connected room (connect to one first), with the
   other managed fields of the same call, and it waits for your owner to press
-  the notice's Approve or Drop button (Slack, Discord, Switch Console) or send
+  the notice's Approve or Drop button (Slack, Discord, Teams, Telegram,
+  Mattermost, Switch Console) or send
   `!agent-change <name> confirm` (or `!agent-change <name> drop`) there within
   ten minutes. Otherwise it expires and the notice says so; your owner can
   reopen it, unchanged, for another ten minutes with the notice's Ask again

@@ -107,7 +107,6 @@ from switch_core.bridges.collaboration.slack.mrkdwn import (
 from switch_core.bridges.collaboration.slack.ui_blocks import ui_spec_to_blocks
 from switch_core.chat_account_links import ACCOUNT_COMMANDS
 from switch_core.clients.mentions import sub_outside_inline_code
-from switch_core.invite_offers import INVITE_ACTION, InviteOffer
 from switch_core.outbound import OutboundPolicy
 from switch_core.room_wide_mention import (
     CODE_AND_URLS,
@@ -2840,129 +2839,6 @@ class SlackAdapter(PlatformAdapter):
                 error,
             )
 
-    async def admin_invite_message(
-        self,
-        channel_id: str,
-        content: str,
-        thread_root_id: str | None,
-        *,
-        message_type: str | None,
-        offers: Sequence[InviteOffer],
-    ) -> str | None:
-        """The notice as section blocks posted as the Switch app, as
-        `admin_card` draws one, with a row of Invite buttons under it. Each
-        button's `action_id` names its agent, since Slack wants them unique on
-        a message, and a press reads back as `INVITE_ACTION`
-        (`_handle_interactive`). A notice too long for one message, or blocks
-        Slack refuses, posts as the plain notice."""
-        text = self.translate_outbound(content)
-        if not self._web_client or len(text) > _MESSAGE_TEXT_MAX:
-            return await self.admin_message(
-                channel_id, content, thread_root_id, message_type=message_type
-            )
-        blocks: list[dict[str, Any]] = [
-            *self._admin_card_blocks(text, None),
-            {
-                "type": "actions",
-                "elements": [
-                    {
-                        "type": "button",
-                        "action_id": f"{INVITE_ACTION}:{offer.agent_id}",
-                        "value": offer.agent_id,
-                        "text": {
-                            "type": "plain_text",
-                            "text": offer.button_label,
-                            "emoji": True,
-                        },
-                    }
-                    for offer in offers
-                ],
-            },
-        ]
-        thread_ts = (
-            self._parse_message_ref(thread_root_id)[1]
-            if thread_root_id and ":" in thread_root_id
-            else thread_root_id
-        )
-        arguments: dict[str, Any] = dict(
-            channel=channel_id,
-            text=text,
-            blocks=blocks,
-            thread_ts=thread_ts,
-            unfurl_links=False,
-            unfurl_media=False,
-        )
-        client = self._web_client
-        what = f"post a notice to channel {channel_id}"
-        try:
-            result = await self._waiting_out_rate_limits(
-                lambda: client.chat_postMessage(**arguments), what=what
-            )
-        except SlackApiError as exc:
-            if exc.response.get("error") not in _BLOCK_FORMAT_ERRORS:
-                raise
-            logger.warning(
-                "Slack rejected a notice's Invite buttons in %s (%s); posting the "
-                "notice alone",
-                channel_id,
-                exc.response.get("error"),
-            )
-            return await self.admin_message(
-                channel_id, content, thread_root_id, message_type=message_type
-            )
-        ts = str(result.get("ts", ""))
-        if not ts:
-            raise RuntimeError(
-                f"Slack accepted a notice in channel {channel_id} without "
-                "returning its message reference."
-            )
-        return f"{channel_id}:{ts}"
-
-    async def settle_invite_press(
-        self, interaction: InboundInteraction, line: str
-    ) -> None:
-        """Take the pressed Invite button off the notice and say `line` under
-        it, leaving the notice's other buttons. Edits the message as the press
-        saw it (`_pressed_cards`)."""
-        ref = interaction.message_ref
-        pressed = self._pressed_cards.get(ref) if ref is not None else None
-        message = pressed[-1] if pressed else None
-        if ref is None or message is None:
-            logger.warning(
-                "Cannot grey out the Invite button pressed in %s: Slack sent no "
-                "message with the press, so it stays pressable",
-                interaction.channel_id,
-            )
-            return
-        blocks: list[dict[str, Any]] = []
-        for block in message.get("blocks") or []:
-            if block.get("type") == "actions":
-                elements = [
-                    element
-                    for element in block.get("elements") or []
-                    if element.get("value") != interaction.value
-                ]
-                if not elements:
-                    continue
-                block = {**block, "elements": elements}
-            blocks.append(block)
-        blocks.append(
-            {
-                "type": "context",
-                "elements": [{"type": "mrkdwn", "text": escape_mrkdwn(line)}],
-            }
-        )
-        try:
-            await self._write_blocks(
-                interaction.channel_id, ref, message.get("text") or "", blocks, {}
-            )
-        except Exception as error:
-            logger.warning(
-                "Could not grey out the Invite button pressed in %s: %s",
-                interaction.channel_id,
-                _failure_without_message(error),
-            )
-
     async def send_attachment(
         self,
         channel_id: str,
@@ -4869,14 +4745,7 @@ class SlackAdapter(PlatformAdapter):
             value = str(action.get("value") or "")
             if not action_id or not value:
                 continue
-            if action_id.startswith(f"{INVITE_ACTION}:"):
-                # One per agent on the notice, as Slack wants them unique.
-                action_id = INVITE_ACTION
-            card_ref = (
-                message_ref
-                if action_id.startswith(UI_ACTION_PREFIX) or action_id == INVITE_ACTION
-                else None
-            )
+            card_ref = message_ref if action_id.startswith(UI_ACTION_PREFIX) else None
             message = payload.get("message") or {}
             if card_ref is not None:
                 self._pressed_cards.setdefault(card_ref, []).append(message)

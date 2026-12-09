@@ -257,6 +257,7 @@ def _answer(**settled: Any) -> InboundMessage:
 
 async def test_an_admin_notice_with_buttons_goes_to_admin_card() -> None:
     adapter = _RecordingAdapter()
+    adapter.draws_cards = True
     event = _event(admin=True)
     event.content.update(_notice_content())
 
@@ -266,6 +267,19 @@ async def test_an_admin_notice_with_buttons_goes_to_admin_card() -> None:
         (NOTICE_TEXT, parse_ui_spec(notice_card("n-1")), BODY, EXPIRES)
     ]
     assert adapter.admin_calls == []
+
+
+async def test_a_platform_that_draws_no_buttons_posts_the_notice_as_its_text() -> None:
+    """What `admin_card` would post there anyway, without it saying each
+    time that the buttons could not be drawn."""
+    adapter = _RecordingAdapter()
+    event = _event(admin=True)
+    event.content.update(_notice_content())
+
+    await _bridge(adapter).handle_outbound_message(RoomRef("!r:switch.local"), event)
+
+    assert adapter.card_calls == []
+    assert adapter.admin_calls == [BODY]
 
 
 async def test_a_notice_whose_card_text_is_missing_is_posted_as_its_text() -> None:

@@ -26,7 +26,10 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.account_links import is_prompt_token
-from switch_core.agent_display_name import defuse_label_markup
+from switch_core.agent_display_name import (
+    agent_label_with_identifier,
+    defuse_label_markup,
+)
 from switch_core.attachments import parse_attachment_group
 from switch_core.box_cluster import box_cluster_on
 from switch_core.bridges.agent.agent_change_requests import (
@@ -141,10 +144,13 @@ from switch_core.delivery.addressing import AddressingResolver
 from switch_core.delivery.send_limits import MessageRefused, SendRateLimited
 from switch_core.events import typed_command
 from switch_core.invite_offers import (
-    INVITE_ACTION,
+    INVITE_OFFERS_KEY,
     InviteOffer,
+    invite_card,
+    invite_notice_text,
+    invite_offers_content,
     invite_offers_in,
-    invite_settled_line,
+    pressed_offer,
     suggested_invites,
 )
 from switch_core.logging_context import log_context
@@ -628,6 +634,11 @@ def _post_source(bridge_id: str, channel_id: str, message_ref: str) -> str:
     webhook platform retries a delivery it saw fail. The second delivery finds
     the rows written and writes nothing new."""
     return f"{bridge_id}\x1f{channel_id}\x1f{message_ref}"
+
+
+# How many times a press draws its invite notice again while presses beside
+# it keep changing who is in the room (`_redraw_invite_notice`).
+_INVITE_REDRAWS = 4
 
 
 def _invite_read_only_notice(state: ReadOnlyState) -> str:
@@ -4202,7 +4213,10 @@ class CollaborationCore:
     ) -> None:
         """The agentless room's welcome, with an Invite button for each agent
         it suggests (`suggested_invites`). `added_by` is the platform account
-        that brought Switch in, None when the platform did not say."""
+        that brought Switch in, None when the platform did not say.
+
+        Posted in the room, as every notice with buttons is, so a press on one
+        of them finds the notice and its offers; the bridge relays it out."""
         text = _no_agents_notice(
             self._adapter.slash_invite_hint(channel_id),
             self._adapter.replies_and_commands_hint()
@@ -4210,17 +4224,41 @@ class CollaborationCore:
             else None,
         )
         offers = await self._suggested_invites(room_id, added_by)
-        if not offers:
+        room_ids = self._channel_to_room.get(channel_id)
+        tenant_id = await self._room_tenant(room_id)
+        admin = self._admin_actor(tenant_id)
+        if room_ids is None or admin is None:
+            logger.error(
+                "Posting the no-agents notice straight to channel %s, without its "
+                "Invite buttons: %s",
+                channel_id,
+                "the channel maps to no room"
+                if room_ids is None
+                else f"no admin client is running for tenant {tenant_id}",
+            )
             await self._adapter.admin_message(
                 channel_id, text, message_type=AdminMessageType.NO_AGENTS
             )
             return
-        await self._adapter.admin_invite_message(
-            channel_id,
-            text,
+        with tenant_scope(tenant_id):
+            await admin.send_admin(
+                room_ids[1],
+                text,
+                message_type=AdminMessageType.NO_AGENTS,
+                thread_root_id=None,
+                extra_content=invite_offers_content(offers) if offers else None,
+            )
+
+    def _admin_actor(self, tenant_id: str) -> SystemActor | None:
+        """The workspace's system client, which posts Switch's own notices in
+        its rooms; None when none is running in this process."""
+        return next(
+            (
+                client
+                for client in self._client_lifecycle.get_by_type("admin", tenant_id)
+                if isinstance(client, SystemActor)
+            ),
             None,
-            message_type=AdminMessageType.NO_AGENTS,
-            offers=offers,
         )
 
     async def _suggested_invites(
@@ -4469,9 +4507,6 @@ class CollaborationCore:
         if interaction.action_id == INTERRUPT_ACTION:
             await self._handle_stop_press(interaction)
             return
-        if interaction.action_id == INVITE_ACTION:
-            await self._handle_invite_press(interaction)
-            return
         if is_prompt_token(interaction.value):
             await answer_prompt(
                 interaction,
@@ -4614,206 +4649,6 @@ class CollaborationCore:
             "message will say when it has."
         )
 
-    async def _handle_invite_press(self, interaction: InboundInteraction) -> None:
-        """Someone pressed Invite under one of Switch's notices
-        (`invite_offers`).
-
-        It is them typing `!invite-agent` for the agent the button names: who
-        pressed it is who the platform says, the agent is the button's value,
-        and the rule that decides is the one the command takes
-        (`chat_invite_refusal`). A room that takes no posts (frozen or
-        archived) refuses it as it refuses the command. A refusal is told to
-        them alone and leaves the button as it was. Once the agent is in, the
-        button is greyed out, and when the notice's offer names the message
-        that tagged the agent, the agent is handed that message
-        (`Provisioning.hand_over`), whether this press or something else put
-        it in the room.
-        """
-
-        async def tell(text: str) -> None:
-            await self._adapter.tell_actor(
-                interaction.channel_id,
-                interaction.sender_id,
-                interaction.sender_name,
-                interaction.thread_ref,
-                text,
-            )
-
-        room_ids = self._channel_to_room.get(interaction.channel_id)
-        if room_ids is None:
-            logger.warning(
-                "Ignoring an invite press in %s on bridge %s: the channel maps to "
-                "no room",
-                interaction.channel_id,
-                self._bridge_id,
-            )
-            await tell(
-                "This channel is no longer linked to a Switch room, so no agent "
-                "was invited."
-            )
-            return
-        room_id, transport_room_id = room_ids
-        try:
-            human_actor = await self._ensure_human_in_room(
-                external_user_id=interaction.sender_id,
-                external_username=interaction.sender_name,
-                room_id=room_id,
-                transport_room_id=transport_room_id,
-            )
-        except BridgeLimitReached as reached:
-            logger.warning(
-                "Refused an invite press in room %s by %s: %s",
-                room_id,
-                interaction.sender_id,
-                reached,
-            )
-            await tell(f"🚫 No agent was invited. {reached}")
-            return
-        if human_actor is None:
-            logger.warning(
-                "Ignoring an invite press in room %s: no Switch identity for %s on "
-                "bridge %s",
-                room_id,
-                interaction.sender_id,
-                self._bridge_id,
-            )
-            await tell(
-                "Switch couldn't identify your account, so no agent was invited."
-            )
-            return
-        refusal: str | None = None
-        async with self._session_factory() as session:
-            room = await self._room_store.get(session, room_id)
-            target = await self._agent_store.get(session, interaction.value)
-            in_room = target is not None and target.id in (
-                await self._room_store.get_agent_ids(session, room_id)
-            )
-            state = read_only_state(room) if room is not None else None
-            if target is not None and not in_room and state is None:
-                refusal = await chat_invite_refusal(
-                    AddressingResolver(
-                        room_store=self._room_store,
-                        room_role_store=RoomRoleStore(),
-                        client_store=self._client_store,
-                        agent_store=self._agent_store,
-                        external_user_store=self._external_user_store,
-                        live_connection_ids=self._connections.live_connection_ids,
-                    ),
-                    session,
-                    target=target,
-                    room_id=room_id,
-                    sender=human_actor.transport_user_id,
-                    markdown=False,
-                )
-        if state is not None:
-            logger.info(
-                "Refused an invite press in room %s by %s: the room is %s",
-                room_id,
-                interaction.sender_id,
-                state,
-            )
-            await tell(_invite_read_only_notice(state))
-            return
-        if target is None:
-            await tell("That agent no longer exists, so it wasn't invited.")
-            return
-        label = target.display_name or target.name
-        if not in_room:
-            if refusal is not None:
-                logger.info(
-                    "Refused an invite press for %s in room %s by %s",
-                    target.name,
-                    room_id,
-                    interaction.sender_id,
-                )
-                await tell(refusal)
-                return
-            try:
-                added = await self._room_service.add_agents_to_room(
-                    room_id, agent_names=[target.name]
-                )
-            except RoomAgentsFull as full:
-                await tell(f"🚫 {label} can't join this room: {full}")
-                return
-            in_room = not added
-        if in_room:
-            await self._adapter.settle_invite_press(
-                interaction, f"✅ {label} is in the room"
-            )
-            await tell(f"{label} is already in this room.")
-        else:
-            await self._adapter.settle_invite_press(
-                interaction,
-                invite_settled_line(
-                    answerer_name(interaction.sender_display_name), label
-                ),
-            )
-        offer = await self._pressed_offer(interaction, room_id, target.id)
-        if offer is None or offer.message_id is None:
-            return
-        try:
-            await self._provisioning.hand_over(
-                await self._room_tenant(room_id), room_id, offer.message_id, target.id
-            )
-        except Exception:
-            logger.error(
-                "Agent %s is in room %s but could not be handed message %s",
-                target.name,
-                room_id,
-                offer.message_id,
-                exc_info=True,
-            )
-            await tell(
-                f"{label} is in the room, but Switch couldn't pass it the message "
-                "that tagged it. Mention it again to ask it."
-            )
-
-    async def _pressed_offer(
-        self, interaction: InboundInteraction, room_id: str, agent_id: str
-    ) -> InviteOffer | None:
-        """The offer for `agent_id` on the notice `interaction` was pressed
-        on, read off the notice's room row. None for a notice with no room
-        row, which is the welcome: it is posted straight to the platform and
-        hands nothing over. A row that carries no such offer is logged, since
-        an agent invited from it then never sees what it was asked."""
-        if interaction.message_ref is None:
-            return None
-        event_id = await self._event_for_external_post(interaction.message_ref)
-        if event_id is None:
-            logger.debug(
-                "Invite press on %s in room %s: the post maps to no room message, "
-                "as the welcome's does, so nothing is handed over",
-                interaction.message_ref,
-                room_id,
-            )
-            return None
-        async with self._session_factory() as session:
-            notice = await self._message_store.get_by_transport_event_id(
-                session, event_id
-            )
-        offer = (
-            next(
-                (
-                    offer
-                    for offer in invite_offers_in(notice.content)
-                    if offer.agent_id == agent_id
-                ),
-                None,
-            )
-            if notice is not None and notice.room_id == room_id
-            else None
-        )
-        if offer is None:
-            logger.warning(
-                "Invite press on %s in room %s: its room message %s offers no "
-                "invite of agent %s, so nothing is handed over",
-                interaction.message_ref,
-                room_id,
-                event_id,
-                agent_id,
-            )
-        return offer
-
     async def _handle_card_press(self, interaction: InboundInteraction) -> None:
         """Someone pressed a button on an agent's card (`ui_spec`).
 
@@ -4861,12 +4696,22 @@ class CollaborationCore:
             )
             return
         room_id, transport_room_id = room_ids
-        human_actor = await self._ensure_human_in_room(
-            external_user_id=interaction.sender_id,
-            external_username=interaction.sender_name,
-            room_id=room_id,
-            transport_room_id=transport_room_id,
-        )
+        try:
+            human_actor = await self._ensure_human_in_room(
+                external_user_id=interaction.sender_id,
+                external_username=interaction.sender_name,
+                room_id=room_id,
+                transport_room_id=transport_room_id,
+            )
+        except BridgeLimitReached as reached:
+            logger.warning(
+                "Ignoring a card press on %s by %s: %s",
+                card_event_id,
+                interaction.sender_id,
+                reached,
+            )
+            await tell(f"🚫 Your press was not taken. {reached}")
+            return
         if human_actor is None or human_actor.transport is None:
             logger.warning(
                 "Ignoring a card press on %s: no Switch identity for %s on bridge %s",
@@ -4885,6 +4730,20 @@ class CollaborationCore:
             and AGENT_CHANGE_KEY in card.content
         ):
             await self._press_agent_change(interaction, card, card_event_id, tell)
+            return
+        if (
+            card is not None
+            and ADMIN_MARKER in card.content
+            and INVITE_OFFERS_KEY in card.content
+        ):
+            await self._press_invite(
+                interaction,
+                card,
+                card_event_id,
+                (room_id, transport_room_id),
+                human_actor.transport_user_id,
+                tell,
+            )
             return
         spec: UISpec | None = None
         button: ButtonProps | None = None
@@ -5020,6 +4879,213 @@ class CollaborationCore:
             author=card.sender_name,
             spec=spec,
             body=card.content["body"],
+        )
+
+    async def _press_invite(
+        self,
+        interaction: InboundInteraction,
+        card: Message,
+        card_event_id: str,
+        room_ids: tuple[str, str],
+        presser: str,
+        tell: Callable[[str], Awaitable[None]],
+    ) -> None:
+        """Invite pressed on one of Switch's notices (`invite_offers`): run as
+        the presser (`presser`, who they post as here) typing `!invite-agent`
+        for the agent the button's offer names.
+
+        The agent comes from the notice's own offers, never the press, and
+        the rule that decides is the one the command takes
+        (`chat_invite_refusal`). A room that takes no posts (frozen or
+        archived) refuses it as it refuses the command. A refusal is told to
+        the presser alone and changes nothing. Once the agent is in, the room
+        is told who added it, the notice is drawn again from who is in the
+        room (`_redraw_invite_notice`), and when the offer names the message
+        that tagged the agent, the agent is handed that message
+        (`Provisioning.hand_over`), whether this press or something else put
+        it in the room. `room_ids` are the notice's room and its transport
+        id."""
+        room_id, transport_room_id = room_ids
+        offer = pressed_offer(
+            invite_offers_in(card.content), interaction.action_id, interaction.value
+        )
+        if offer is None:
+            logger.warning(
+                "Ignoring a press on invite notice %s: %s/%s is not one of its buttons",
+                card_event_id,
+                interaction.action_id,
+                interaction.value,
+            )
+            await tell("That button isn't on this notice, so no agent was invited.")
+            return
+        refusal: str | None = None
+        async with self._session_factory() as session:
+            room = await self._room_store.get(session, room_id)
+            target = await self._agent_store.get(session, offer.agent_id)
+            in_room = target is not None and target.id in (
+                await self._room_store.get_agent_ids(session, room_id)
+            )
+            state = read_only_state(room) if room is not None else None
+            if target is not None and not in_room and state is None:
+                refusal = await chat_invite_refusal(
+                    AddressingResolver(
+                        room_store=self._room_store,
+                        room_role_store=RoomRoleStore(),
+                        client_store=self._client_store,
+                        agent_store=self._agent_store,
+                        external_user_store=self._external_user_store,
+                        live_connection_ids=self._connections.live_connection_ids,
+                    ),
+                    session,
+                    target=target,
+                    room_id=room_id,
+                    sender=presser,
+                    markdown=False,
+                )
+        if state is not None:
+            logger.info(
+                "Refused an invite press in room %s by %s: the room is %s",
+                room_id,
+                interaction.sender_id,
+                state,
+            )
+            await tell(_invite_read_only_notice(state))
+            return
+        if target is None:
+            await tell("That agent no longer exists, so it wasn't invited.")
+            return
+        label = target.display_name or target.name
+        if not in_room:
+            if refusal is not None:
+                logger.info(
+                    "Refused an invite press for %s in room %s by %s",
+                    target.name,
+                    room_id,
+                    interaction.sender_id,
+                )
+                await tell(refusal)
+                return
+            inviter = _inert(answerer_name(interaction.sender_display_name))
+            added_label = agent_label_with_identifier(target.display_name, target.name)
+
+            async def say_added() -> None:
+                await self._tell_room_changed(
+                    room_id,
+                    transport_room_id,
+                    f"{inviter} added **{added_label}** to this room.",
+                    card.thread_root_event_id or card_event_id,
+                )
+
+            try:
+                added = await self._room_service.add_agents_to_room(
+                    room_id, agent_names=[target.name], once_recorded=say_added
+                )
+            except RoomAgentsFull as full:
+                await tell(f"🚫 {label} can't join this room: {full}")
+                return
+            in_room = not added
+        if in_room:
+            await tell(f"{label} is already in this room.")
+        await self._redraw_invite_notice(interaction.channel_id, card_event_id)
+        if offer.message_id is None:
+            return
+        try:
+            await self._provisioning.hand_over(
+                await self._room_tenant(room_id), room_id, offer.message_id, target.id
+            )
+        except Exception:
+            logger.error(
+                "Agent %s is in room %s but could not be handed message %s",
+                target.name,
+                room_id,
+                offer.message_id,
+                exc_info=True,
+            )
+            await tell(
+                f"{label} is in the room, but Switch couldn't pass it the message "
+                "that tagged it. Mention it again to ask it."
+            )
+
+    async def _tell_room_changed(
+        self, room_id: str, transport_room_id: str, body: str, thread_root_id: str
+    ) -> None:
+        """Say in the room, as Switch, that it changed: what a room command
+        answers once it changed the room. Logged when it cannot be said."""
+        tenant_id = await self._room_tenant(room_id)
+        admin = self._admin_actor(tenant_id)
+        if admin is None:
+            logger.error(
+                "Room %s was not told, as no admin client is running for tenant %s: %s",
+                room_id,
+                tenant_id,
+                body,
+            )
+            return
+        with tenant_scope(tenant_id):
+            await admin.send_admin(
+                transport_room_id,
+                body,
+                message_type=AdminMessageType.ROOM_CHANGE,
+                thread_root_id=thread_root_id,
+            )
+
+    async def _redraw_invite_notice(self, channel_id: str, notice_id: str) -> None:
+        """Draw the invite notice `notice_id` again from who is in its room
+        now: an Invite button for each offered agent still out, and a line for
+        each one in (`invite_card`, `invite_notice_text`).
+
+        What it shows is read from the room, not from what any process drew,
+        so it can be drawn from whichever process took the press. Two presses
+        drawing at once could each draw what they read; so after drawing, the
+        room is read again, and the notice drawn again until what it shows is
+        what the room holds."""
+        drawn: frozenset[str] | None = None
+        for _ in range(_INVITE_REDRAWS):
+            async with self._session_factory() as session:
+                notice = await self._message_store.get_by_transport_event_id(
+                    session, notice_id
+                )
+                agent_ids = (
+                    set(await self._room_store.get_agent_ids(session, notice.room_id))
+                    if notice is not None
+                    else set()
+                )
+            offers = invite_offers_in(notice.content) if notice is not None else []
+            if notice is None or not offers:
+                logger.warning(
+                    "Not drawing invite notice %s in %s again: it is gone or offers "
+                    "nothing",
+                    notice_id,
+                    channel_id,
+                )
+                return
+            in_room = frozenset(
+                offer.agent_id for offer in offers if offer.agent_id in agent_ids
+            )
+            if in_room == drawn:
+                return
+            ref = await self._external_post_for_event(notice_id)
+            if ref is None:
+                logger.warning(
+                    "Invite notice %s has no post in %s, so it stays as it was",
+                    notice_id,
+                    channel_id,
+                )
+                return
+            await self._adapter.update_admin_card(
+                channel_id,
+                ref,
+                invite_notice_text(notice.body or "", offers, in_room),
+                invite_card(offers, in_room),
+                None,
+            )
+            drawn = in_room
+        logger.warning(
+            "Invite notice %s in %s was still changing after %d redraws; it shows "
+            "the room as it was at the last",
+            notice_id,
+            channel_id,
+            _INVITE_REDRAWS,
         )
 
     async def _press_agent_change(
@@ -5981,7 +6047,11 @@ class CollaborationCore:
                 # its buttons refused) also gets the brief, which names no
                 # command; recording how each notice was drawn would fix it.
                 body = settled["brief"]
-            if isinstance(change, dict) and UI_CONTENT_KEY in event_content:
+            if (
+                isinstance(change, dict)
+                and UI_CONTENT_KEY in event_content
+                and self._adapter.draws_admin_cards()
+            ):
                 try:
                     spec = parse_ui_spec(event_content[UI_CONTENT_KEY])
                     text, expires_at = change["text"], change["expires_at"]
@@ -6003,13 +6073,19 @@ class CollaborationCore:
                         error,
                     )
             offers = invite_offers_in(event_content)
-            if offers:
-                return await self._adapter.admin_invite_message(
+            invites = (
+                invite_card(offers, ())
+                if offers and self._adapter.draws_admin_cards()
+                else None
+            )
+            if invites is not None:
+                return await self._adapter.admin_card(
                     channel_id,
                     body,
+                    invites,
                     thread_root_ref,
-                    message_type=message_type,
-                    offers=offers,
+                    fallback=body,
+                    expires_at=None,
                 )
             return await self._adapter.admin_message(
                 channel_id,
@@ -6820,14 +6896,7 @@ class CollaborationCore:
         body: str,
     ) -> bool:
         """Post the relay-failure notice; whether the room now has it."""
-        admin = next(
-            (
-                client
-                for client in self._client_lifecycle.get_by_type("admin", tenant_id)
-                if isinstance(client, SystemActor)
-            ),
-            None,
-        )
+        admin = self._admin_actor(tenant_id)
         if admin is None:
             logger.error(
                 "[BRIDGE-OUT] no admin client is running for tenant %s, so room "

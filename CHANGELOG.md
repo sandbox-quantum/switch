@@ -59,12 +59,16 @@ version of their own to them without also giving them a release of their own.
   invite themselves: their own first, then agents open to anyone, most
   recently active first. The notice that a tagged agent isn't in the room has
   an Invite button for that agent. Pressing one works like typing
-  `!invite-agent`, with the same check on who may invite, and is refused in a
-  frozen or archived room. The pressed button is then greyed out on Discord,
-  or taken off elsewhere, with a line saying who added the agent, and an
-  agent invited from that notice picks up the message that tagged it. The
-  buttons appear on Slack, Discord, Microsoft Teams, Telegram and Mattermost
-  (on Mattermost, where the bridge has a callback address).
+  `!invite-agent`: the same check on who may invite, refused in a frozen or
+  archived room, and the room is told who added the agent. The button is then
+  replaced by a line saying the agent is in the room, and an agent invited
+  from that notice picks up the message that tagged it. The buttons appear on
+  Slack, Discord, Microsoft Teams, Telegram and Mattermost (on Mattermost,
+  where the bridge has a callback address).
+- **Telegram and Mattermost draw buttons on Switch's notices.** The notice
+  asking an owner to approve an agent change has Approve and Drop buttons
+  there too, with its expiry (on Mattermost, where the bridge has a callback
+  address).
 
 ### [0.33.3] - 2026-12-09
 

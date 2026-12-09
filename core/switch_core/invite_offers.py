@@ -3,14 +3,22 @@
 Two of the notices Switch posts in a bridged channel are about agents a person
 may want in the room: the one posted when a channel is linked and no agent is
 in its room yet, and the one telling a sender that an agent they tagged is not
-in the room. Each can carry an offer per agent, which a platform that draws
-buttons on the app's own posts shows as an Invite button under the notice.
+in the room. Each carries an offer per agent (`INVITE_OFFERS_KEY` on its room
+message), which the bridge draws as an admin card (`PlatformAdapter.admin_card`)
+with an Invite button per offer, where the platform draws buttons, and as the
+notice alone where it does not: the notice says how to invite by typing.
+
+The card is not stored with the notice, only the offers it is drawn from
+(`invite_card`), so a surface that draws a message's own card, such as Switch
+Console's chats, shows no button it cannot act on.
 
 A press is the presser typing `!invite-agent` for that agent: the same rule
 decides whether they may (`room_invites.chat_invite_refusal`), and the agent is
 added the same way. An offer on the second notice also names the message that
 tagged the agent, and the agent is handed that message once it is in, so it
-answers what it was asked rather than waiting to be asked again.
+answers what it was asked rather than waiting to be asked again. After a press
+the notice is drawn again from who is in the room now (`invite_notice_text`),
+so what it shows never depends on which process drew it last.
 
 The welcome's suggestions start simple: the agents whoever added Switch could
 invite themselves, their own first, each most recently active first.
@@ -18,7 +26,7 @@ invite themselves, their own first, each most recently active first.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING
@@ -26,18 +34,20 @@ from typing import TYPE_CHECKING
 from sqlalchemy import func, select
 
 from switch_core.addressing import can_address, parse_policy
+from switch_core.agent_display_name import defuse_label_markup
 from switch_core.db.models import Agent, AgentSession
+from switch_core.ui_spec import (
+    UI_POSITION_PREFIX,
+    UISpec,
+    parse_ui_spec,
+    pressed_button,
+)
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
-# The action a platform's Invite button carries, with the agent's id as its
-# value. Short enough, with an id, for the tightest payload a platform allows
-# (Telegram's 64 bytes of callback data).
-INVITE_ACTION = "switch:invite-agent"
-
 # Where an admin notice's room row keeps its offers, so the bridge relaying it
-# draws them and a press can find the message an offer hands over.
+# draws them and a press can find the agent and the message an offer names.
 INVITE_OFFERS_KEY = "com.switch.invite_offers"
 
 # How many agents the welcome suggests. A row of buttons, not a directory.
@@ -49,6 +59,10 @@ MAX_NOTICE_INVITES = 5
 
 # A button is one line on a phone; the agent's name is cut to fit.
 _MAX_BUTTON_NAME = 40
+
+# An Invite button's id is this and the offer's place among the notice's
+# offers, which never changes however the notice is drawn again.
+_BUTTON_PREFIX = "invite-"
 
 
 @dataclass(frozen=True)
@@ -121,9 +135,77 @@ def invite_offers_in(content: Mapping[str, object]) -> list[InviteOffer]:
     return offers
 
 
-def invite_settled_line(inviter: str, agent_label: str) -> str:
-    """What a notice says once an Invite on it worked, in place of the button."""
-    return f"✅ {inviter} added {agent_label}"
+def invite_card(
+    offers: Sequence[InviteOffer], in_room: Collection[str]
+) -> UISpec | None:
+    """The card under a notice: an Invite button for each offer whose agent
+    (by id) is not in `in_room`, or None when every offered agent is in.
+
+    Each button carries the offer's agent as its value and its place among
+    the offers in its id, so a press names the same offer however many
+    buttons the notice shows by then."""
+    open_offers = [
+        (index, offer)
+        for index, offer in enumerate(offers)
+        if offer.agent_id not in in_room
+    ]
+    if not open_offers:
+        return None
+    buttons = {
+        f"{_BUTTON_PREFIX}{index}": {
+            "type": "Button",
+            "props": {
+                "id": f"{_BUTTON_PREFIX}{index}",
+                "label": offer.button_label,
+                "value": offer.agent_id,
+            },
+            "children": [],
+        }
+        for index, offer in open_offers
+    }
+    return parse_ui_spec(
+        {
+            "root": "card",
+            "elements": {
+                "card": {"type": "Card", "props": {}, "children": ["actions"]},
+                "actions": {
+                    "type": "Actions",
+                    "props": {},
+                    "children": list(buttons),
+                },
+                **buttons,
+            },
+        }
+    )
+
+
+def invite_notice_text(
+    body: str, offers: Sequence[InviteOffer], in_room: Collection[str]
+) -> str:
+    """A notice's text with a line for each offered agent already in the
+    room, in place of its button."""
+    lines = [
+        f"✅ {defuse_label_markup(offer.agent_label)} is in the room"
+        for offer in offers
+        if offer.agent_id in in_room
+    ]
+    return "\n\n".join([body, "\n".join(lines)]) if lines else body
+
+
+def pressed_offer(
+    offers: Sequence[InviteOffer], action_id: str, value: str
+) -> InviteOffer | None:
+    """The offer an Invite press names, or None when it names none of
+    `offers`: a button the notice never drew, or one named by its position,
+    which a notice drawn again with fewer buttons no longer means."""
+    if action_id.startswith(UI_POSITION_PREFIX):
+        return None
+    card = invite_card(offers, ())
+    button = pressed_button(card, action_id, value) if card is not None else None
+    if button is None:
+        return None
+    offer = offers[int(button.id.removeprefix(_BUTTON_PREFIX))]
+    return offer if offer.agent_id == button.value else None
 
 
 async def suggested_invites(

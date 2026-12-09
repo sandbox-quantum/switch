@@ -87,7 +87,6 @@ if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
     from switch_core.db.models import Agent
-    from switch_core.invite_offers import InviteOffer
 
 logger = logging.getLogger(__name__)
 
@@ -1640,41 +1639,6 @@ class PlatformAdapter(ABC):
             self._admin_body(self.translate_outbound(content), drawn),
             thread_root_id,
         )
-
-    async def admin_invite_message(
-        self,
-        channel_id: str,
-        content: str,
-        thread_root_id: str | None,
-        *,
-        message_type: str | None,
-        offers: Sequence[InviteOffer],
-    ) -> str | None:
-        """`admin_message`, with an Invite button under the notice for each of
-        `offers` (`invite_offers`).
-
-        Each button carries `INVITE_ACTION` and the offer's `agent_id` the way
-        this platform's buttons carry theirs, so a press arrives on the
-        ordinary interaction path, and is labelled `offer.button_label`. Drawn
-        only where a press can reach this bridge. This base draws none and
-        posts the notice alone, which still says how to invite by typing.
-        """
-        return await self.admin_message(
-            channel_id, content, thread_root_id, message_type=message_type
-        )
-
-    async def settle_invite_press(
-        self, interaction: InboundInteraction, line: str
-    ) -> None:
-        """Grey out the Invite button `interaction` pressed (its `value` is
-        the agent's id) now that the agent is in the room, and say `line`
-        (plain words) on the notice. The notice's other Invite buttons stay
-        pressable: one invite does not answer the others.
-
-        Best effort, and must not raise: the agent is in the room already,
-        and a button left showing only invites a press that says so. Only a
-        platform that draws Invite buttons has anything to do."""
-        return None
 
     def _admin_body(self, rendered: str, drawn: str | None) -> str:
         """A rendered notice, and under it whatever the adapter already drew."""
