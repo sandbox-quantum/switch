@@ -518,12 +518,7 @@ class ServiceFlows:
             refusal = vendor_refusal(
                 flow.name, params["error"], params.get("error_description")
             )
-            await self._flows.advance(
-                flow.stored,
-                expect=("authorizing",),
-                to="failed",
-                changes={"error": refusal},
-            )
+            await self._fail(flow.stored, expect=("authorizing",), error=refusal)
             raise PasteEndedError(refusal)
         if state is None:
             raise FlowError(NOT_THIS_SIGN_IN)
@@ -736,12 +731,7 @@ class ServiceFlows:
             raise FlowError("The sign-in could not be verified.")
         if not code:
             refusal = vendor_refusal(flow.name, error, description)
-            await self._flows.advance(
-                flow.stored,
-                expect=("authorizing",),
-                to="failed",
-                changes={"error": refusal},
-            )
+            await self._fail(flow.stored, expect=("authorizing",), error=refusal)
             raise SignInRefusedError(refusal)
 
     async def finish_web(
@@ -799,11 +789,10 @@ class ServiceFlows:
             raise FlowError(
                 f"{flow.name} sign-in could not be verified. Connect again."
             )
-        failed = await self._flows.advance(
+        failed = await self._fail(
             flow.stored,
             expect=("authorizing",),
-            to="failed",
-            changes={"error": vendor_refusal(flow.name, error, description)},
+            error=vendor_refusal(flow.name, error, description),
         )
         if failed is None:
             raise FlowError(
@@ -957,20 +946,34 @@ class ServiceFlows:
         )
 
     async def failed(self, flow: StoredFlow, error: str) -> None:
-        await self._flows.advance(
-            flow, expect=("checking",), to="failed", changes={"error": error}
-        )
+        await self._fail(flow, expect=("checking",), error=error)
 
     async def refuse(self, flow: StoredFlow, error: str) -> None:
         """The sign-in was refused before Core took a code: the flow fails
         with `error`, for Console to read at once, rather than wait to
         expire."""
-        await self._flows.advance(
-            flow,
-            expect=("pending", "authorizing", "delivered"),
-            to="failed",
-            changes={"error": error},
+        await self._fail(
+            flow, expect=("pending", "authorizing", "delivered"), error=error
         )
+
+    async def _fail(
+        self, flow: StoredFlow, *, expect: tuple[str, ...], error: str
+    ) -> StoredFlow | None:
+        """Fail the flow with `error`, the sentence the person is shown, and
+        log it: the flow is deleted once dismissed, and the log is then the
+        only record of why a sign-in failed."""
+        failed = await self._flows.advance(
+            flow, expect=expect, to="failed", changes={"error": error}
+        )
+        if failed is not None:
+            logger.warning(
+                "%s sign-in failed: tenant=%s user=%s: %s",
+                flow.service,
+                flow.tenant_id,
+                flow.user_id,
+                error,
+            )
+        return failed
 
     async def discard(self, flow: ServiceFlow) -> None:
         await self._flows.discard(flow.stored)
