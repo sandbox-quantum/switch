@@ -29,6 +29,9 @@ export function switchConsoleReleaseUrl(version: string | undefined): string {
 export function switchConsoleReleaseApiUrl(version: string): string {
   return `${SWITCH_CONSOLE_RELEASES_API_URL}/tags/${switchConsoleReleaseTag(version)}`;
 }
+/** The Switch AI privacy policy, which covers this app and the usage data it shares. */
+export const SWITCH_PRIVACY_POLICY_URL = 'https://docs.switchagents.ai/legal/privacy-policy';
+
 /**
  * The published documentation site. Deep-link to the page that answers the
  * question at hand; {@link SWITCH_CONSOLE_DOCS_URL} is the entry point for a
