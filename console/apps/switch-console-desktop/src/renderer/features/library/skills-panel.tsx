@@ -4,6 +4,13 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft, Bot, Trash2 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { failureText } from '@renderer/lib/errors/describe-failure';
+import {
+  parseSkillFrontmatter,
+  setFrontmatterKeyInPlace,
+  slugifySkillTitle,
+  validateSkillDescriptionInput,
+  validateSkillNameInput,
+} from './skill-frontmatter';
 import { rpc } from '@renderer/lib/ipc';
 import { useNavigate } from '@renderer/lib/layout/navigation-provider';
 import { SearchInput } from '@renderer/lib/ui/search-input';
@@ -332,11 +339,66 @@ function SkillEditor({
   const [error, setError] = useState<string | null>(null);
   const [dirty, setDirty] = useState(false);
 
+  const nameError = slug || dirty ? validateSkillNameInput(slug) : null;
+  const descriptionError = description || dirty ? validateSkillDescriptionInput(description) : null;
+  const formValid =
+    !validateSkillNameInput(slug) &&
+    !validateSkillDescriptionInput(description) &&
+    Boolean(content.trim());
+
   const handleTitleChange = (next: string) => {
     setTitle(next);
     setDirty(true);
     setSaved(false);
-    if (!slugTouched) setSlug(slugify(next));
+    if (!slugTouched) {
+      const nextSlug = slugifySkillTitle(next);
+      setSlug(nextSlug);
+      if (nextSlug) {
+        setContent((prev) => (prev ? setFrontmatterKeyInPlace(prev, 'name', nextSlug) : prev));
+      }
+    }
+  };
+
+  const handleSlugChange = (next: string) => {
+    setSlugTouched(true);
+    setSlug(next);
+    setDirty(true);
+    setSaved(false);
+    if (next.trim()) {
+      setContent((prev) =>
+        prev ? setFrontmatterKeyInPlace(prev, 'name', next.trim()) : prev
+      );
+    }
+  };
+
+  const handleDescriptionChange = (next: string) => {
+    setDescription(next);
+    setDirty(true);
+    setSaved(false);
+    if (next.trim()) {
+      setContent((prev) =>
+        prev ? setFrontmatterKeyInPlace(prev, 'description', next.trim()) : prev
+      );
+    }
+  };
+
+  const handleContentChange = (next: string) => {
+    setContent(next);
+    setDirty(true);
+    setSaved(false);
+    const parsed = parseSkillFrontmatter(next);
+    if (parsed.hasFrontmatter) {
+      if (parsed.name !== null) {
+        setSlug(parsed.name);
+        setSlugTouched(true);
+        if (!title.trim() && parsed.name) {
+          setTitle(parsed.name);
+        }
+      }
+      if (parsed.description !== null) {
+        setDescription(parsed.description);
+      }
+    }
   };
 
   const handleBack = () => {
@@ -346,6 +408,7 @@ function SkillEditor({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!formValid) return;
     setError(null);
     setSaved(false);
     setSaving(true);
@@ -385,14 +448,13 @@ function SkillEditor({
 
       <div className="grid grid-cols-1 gap-4 rounded-lg border border-border bg-card p-4 sm:grid-cols-2">
         <label className="flex flex-col gap-1.5 text-xs font-medium text-foreground">
-          Title
+          Title (optional)
           <input
             type="text"
             value={title}
             onChange={(e) => handleTitleChange(e.target.value)}
             placeholder="Release checklist"
             className="rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground"
-            required
           />
         </label>
 
@@ -401,17 +463,18 @@ function SkillEditor({
           <input
             type="text"
             value={slug}
-            onChange={(e) => {
-              setSlugTouched(true);
-              setSlug(e.target.value);
-            }}
+            onChange={(e) => handleSlugChange(e.target.value)}
             placeholder="release-checklist"
             className="rounded-md border border-input bg-background px-3 py-2 font-mono text-sm text-foreground"
             required
           />
-          <span className="font-normal text-muted-foreground">
-            Lowercase letters, digits, hyphens or underscores.
-          </span>
+          {nameError ? (
+            <span className="font-normal text-destructive">{nameError}</span>
+          ) : (
+            <span className="font-normal text-muted-foreground">
+              Synced with frontmatter <code className="font-mono">name</code> (max 64 chars).
+            </span>
+          )}
         </label>
 
         <label className="flex flex-col gap-1.5 text-xs font-medium text-foreground sm:col-span-2">
@@ -419,28 +482,27 @@ function SkillEditor({
           <input
             type="text"
             value={description}
-            onChange={(e) => {
-              setDescription(e.target.value);
-              setDirty(true);
-              setSaved(false);
-            }}
+            onChange={(e) => handleDescriptionChange(e.target.value)}
             placeholder="Steps to verify, tag, and announce a release."
             className="rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground"
             required
           />
+          {descriptionError ? (
+            <span className="font-normal text-destructive">{descriptionError}</span>
+          ) : (
+            <span className="font-normal text-muted-foreground">
+              Synced with frontmatter <code className="font-mono">description</code> (max 1024 chars).
+            </span>
+          )}
         </label>
 
         <label className="flex flex-col gap-1.5 text-xs font-medium text-foreground sm:col-span-2">
           SKILL.md
           <textarea
             value={content}
-            onChange={(e) => {
-              setContent(e.target.value);
-              setDirty(true);
-              setSaved(false);
-            }}
+            onChange={(e) => handleContentChange(e.target.value)}
             rows={14}
-            placeholder="# Release checklist&#10;&#10;1. Check CI is green on main..."
+            placeholder={"---\nname: release-checklist\ndescription: Steps to verify, tag, and announce a release.\n---\n\n# Release checklist\n\n1. Check CI is green on main..."}
             className="rounded-md border border-input bg-background p-3 font-mono text-xs leading-relaxed text-foreground"
             required
           />
@@ -451,11 +513,7 @@ function SkillEditor({
         <div>{footerLeft}</div>
         <div className="flex items-center gap-2">
           {saved && <span className="text-xs text-muted-foreground">Saved</span>}
-          <Button
-            type="submit"
-            size="sm"
-            disabled={saving || !slug.trim() || !description.trim() || !content.trim()}
-          >
+          <Button type="submit" size="sm" disabled={saving || !formValid}>
             {saving ? 'Saving…' : submitLabel}
           </Button>
         </div>

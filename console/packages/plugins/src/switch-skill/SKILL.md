@@ -1634,6 +1634,7 @@ Every Switch tool you call in normal operation, one line each.
 - `list_references` — re-fetch the room's references, documents and packages.
 - `list_all_references` — every reference your owner can read, instance-wide.
 - `load_internal_documents` — read the content of attached internal documents.
+- `read_skill` — read a Switch skill attached to you (`SKILL.md` and any companion files by relative `path`).
 - `create_room_document` — author a document scoped to the connected room.
 - `update_room_document` — change a document you created, or one the room's template made if your owner can edit the room.
 - `delete_room_document` — remove a document you created, or one the room's template made if your owner can edit the room.

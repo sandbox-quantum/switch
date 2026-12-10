@@ -20,6 +20,12 @@ import PageHeader from "../../components/PageHeader";
 import { agentPath } from "../../data/agentPaths";
 import { type SkillDetail, deleteSkill, loadSkill, updateSkill } from "../../data/api";
 import { MONO_SX, formatDateTime } from "../../theme/format";
+import {
+  parseSkillFrontmatter,
+  setFrontmatterKeyInPlace,
+  validateSkillDescriptionInput,
+  validateSkillNameInput,
+} from "./skillFrontmatter";
 
 export default function SkillDetailPage() {
   const { id } = useParams<{ id: string }>();
@@ -62,6 +68,41 @@ export default function SkillDetailPage() {
     void fetchDetail();
   }, [fetchDetail]);
 
+  const nameError = validateSkillNameInput(slug);
+  const descriptionError = validateSkillDescriptionInput(description);
+  const formValid = !nameError && !descriptionError && Boolean(content.trim());
+
+  const handleSlugChange = (next: string) => {
+    setSlug(next);
+    setDirty(true);
+    setSaved(false);
+    if (next.trim()) {
+      setContent((prev) => (prev ? setFrontmatterKeyInPlace(prev, "name", next.trim()) : prev));
+    }
+  };
+
+  const handleDescriptionChange = (next: string) => {
+    setDescription(next);
+    setDirty(true);
+    setSaved(false);
+    if (next.trim()) {
+      setContent((prev) =>
+        prev ? setFrontmatterKeyInPlace(prev, "description", next.trim()) : prev,
+      );
+    }
+  };
+
+  const handleContentChange = (next: string) => {
+    setContent(next);
+    setDirty(true);
+    setSaved(false);
+    const parsed = parseSkillFrontmatter(next);
+    if (parsed.hasFrontmatter) {
+      if (parsed.name !== null) setSlug(parsed.name);
+      if (parsed.description !== null) setDescription(parsed.description);
+    }
+  };
+
   const handleBack = () => {
     if (dirty && !window.confirm("Discard unsaved changes to this skill?")) return;
     navigate("/resources?tab=skills");
@@ -69,7 +110,7 @@ export default function SkillDetailPage() {
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!id) return;
+    if (!id || !formValid) return;
     setSaveError(null);
     setSaved(false);
     setSaving(true);
@@ -165,24 +206,21 @@ export default function SkillDetailPage() {
           {saveError && <Alert severity="error">{saveError}</Alert>}
           <Stack direction={{ xs: "column", sm: "row" }} spacing={2}>
             <TextField
-              label="Title"
+              label="Title (optional)"
               value={title}
               onChange={(e) => {
                 setTitle(e.target.value);
                 setDirty(true);
                 setSaved(false);
               }}
-              required
               fullWidth
             />
             <TextField
               label="Short name"
               value={slug}
-              onChange={(e) => {
-                setSlug(e.target.value);
-                setDirty(true);
-                setSaved(false);
-              }}
+              onChange={(e) => handleSlugChange(e.target.value)}
+              error={Boolean(nameError)}
+              helperText={nameError ?? "Synced with frontmatter name (max 64 chars)."}
               required
               fullWidth
               slotProps={{ htmlInput: { style: { fontFamily: "monospace" } } }}
@@ -191,22 +229,16 @@ export default function SkillDetailPage() {
           <TextField
             label="When should an agent use this skill?"
             value={description}
-            onChange={(e) => {
-              setDescription(e.target.value);
-              setDirty(true);
-              setSaved(false);
-            }}
+            onChange={(e) => handleDescriptionChange(e.target.value)}
+            error={Boolean(descriptionError)}
+            helperText={descriptionError ?? "Synced with frontmatter description (max 1024 chars)."}
             required
             fullWidth
           />
           <TextField
             label="SKILL.md"
             value={content}
-            onChange={(e) => {
-              setContent(e.target.value);
-              setDirty(true);
-              setSaved(false);
-            }}
+            onChange={(e) => handleContentChange(e.target.value)}
             multiline
             minRows={14}
             required
@@ -222,7 +254,7 @@ export default function SkillDetailPage() {
             <Button
               type="submit"
               variant="contained"
-              disabled={saving || !dirty || !slug.trim() || !description.trim() || !content.trim()}
+              disabled={saving || !dirty || !formValid}
             >
               {saving ? "Saving…" : "Save changes"}
             </Button>

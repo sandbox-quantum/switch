@@ -1582,12 +1582,59 @@ class Skill(TenantScoped, Base):
     title: Mapped[str] = mapped_column(Text, nullable=False)
     description: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
     owner_id: Mapped[str] = mapped_column(Text, ForeignKey("users.id"), nullable=False)
-    content: Mapped[str] = mapped_column(Text, nullable=False)
-    # Extra files in the skill folder (`{ relative_path: text_content }`),
-    # stored from day one even while the MVP UI edits SKILL.md alone.
-    files: Mapped[dict[str, str]] = mapped_column(
-        JSONB, nullable=False, server_default=text("'{}'::jsonb")
+    created_at: Mapped[str] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
     )
+    updated_at: Mapped[str] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False,
+    )
+
+
+class SkillBlob(Base):
+    """Content-addressed raw bytes for skill files, scoped per tenant."""
+
+    __tablename__ = "skill_blobs"
+    __table_args__ = (Index("ix_skill_blobs_tenant_id", "tenant_id"),)
+
+    tenant_id: Mapped[str] = mapped_column(
+        Text, ForeignKey("tenants.id"), primary_key=True, default=require_tenant_id
+    )
+    content_sha256: Mapped[str] = mapped_column(Text, primary_key=True)
+    data: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    size_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
+    created_at: Mapped[str] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+
+class SkillFile(TenantScoped, Base):
+    """Manifest entry for a file belonging to a skill (``SKILL.md`` or companion files)."""
+
+    __tablename__ = "skill_files"
+    __table_args__ = (
+        Index("ix_skill_files_tenant_id", "tenant_id"),
+        Index("ix_skill_files_skill_id", "skill_id"),
+        Index("ix_skill_files_tenant_sha256", "tenant_id", "content_sha256"),
+        UniqueConstraint("skill_id", "path", name="uq_skill_files_skill_path"),
+        ForeignKeyConstraint(
+            ["tenant_id", "skill_id"],
+            ["skills.tenant_id", "skills.id"],
+            name="fk_skill_files_skill",
+            ondelete="CASCADE",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True, default=_uuid)
+    skill_id: Mapped[str] = mapped_column(Text, nullable=False)
+    path: Mapped[str] = mapped_column(Text, nullable=False)
+    size_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
+    content_type: Mapped[str] = mapped_column(
+        Text, nullable=False, server_default="text/markdown; charset=utf-8"
+    )
+    content_sha256: Mapped[str] = mapped_column(Text, nullable=False)
     created_at: Mapped[str] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )

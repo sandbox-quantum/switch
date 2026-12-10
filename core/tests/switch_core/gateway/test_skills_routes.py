@@ -301,14 +301,16 @@ class TestSkillsCRUDAndAttachments:
             assert exc.value.status_code == 422
 
             # Assignment entry merges system + rendered Library skill with frontmatter & files.
-            attached = await _SKILL_STORE.list_for_agents(session, [agent.id])
+            attached = await _SKILL_STORE.list_bundles_for_agents(session, [agent.id])
             wire_attached = [
                 {
-                    "name": s.slug,
-                    "content": render_skill_markdown(s.slug, s.description, s.content),
-                    **({"files": dict(s.files)} if s.files else {}),
+                    "name": b.skill.slug,
+                    "content": render_skill_markdown(
+                        b.skill.slug, b.skill.description, b.content
+                    ),
+                    **({"files": dict(b.files)} if b.files else {}),
                 }
-                for s in attached[agent.id]
+                for b in attached[agent.id]
             ]
             entry = assignment_entry(
                 row, agent, workspace_archived=False, attached_skills=wire_attached
@@ -327,3 +329,241 @@ class TestSkillsCRUDAndAttachments:
             )
             assert len(bumped) == 1
             assert bumped[0].revision == 2
+
+    async def test_frontmatter_hybrid_preserves_comments_and_extra_keys_and_enforces_limits(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        from pydantic import ValidationError
+        from sqlalchemy import func, select
+
+        from switch_core.db.models import SkillBlob
+        from switch_core.skill_validation import MAX_SKILL_DESCRIPTION_CHARS
+
+        # Description > 1024 chars is rejected.
+        with pytest.raises(ValidationError):
+            SkillCreateRequest(
+                slug="too-long",
+                description="x" * (MAX_SKILL_DESCRIPTION_CHARS + 1),
+                content="# Body",
+            )
+
+        pasted = (
+            "---\n"
+            "# Keep this comment\n"
+            "name: pasted-skill\n"
+            "allowed-tools: Read, Grep\n"
+            "description: Imported from another repo.\n"
+            "---\n\n"
+            "# Steps\n1. Do the thing.\n"
+        )
+        async with session_factory() as session:
+            alice = await add_user(session, name="alice4")
+            # Create with slug omitted: parsed from SKILL.md frontmatter.
+            created = await create_skill(
+                SkillCreateRequest(content=pasted),
+                alice,
+                session,
+                _SKILL_STORE,
+            )
+            assert created.slug == "pasted-skill"
+            assert created.title == "pasted-skill"
+            assert created.description == "Imported from another repo."
+            assert "# Keep this comment" in created.content
+            assert "allowed-tools: Read, Grep" in created.content
+
+            # Updating description edits in-place, preserving comment and key order.
+            updated = await update_skill(
+                created.id,
+                SkillUpdateRequest(description="Updated summary."),
+                alice,
+                session,
+                _SKILL_STORE,
+            )
+            assert updated.description == "Updated summary."
+            assert "# Keep this comment" in updated.content
+            assert "allowed-tools: Read, Grep" in updated.content
+            assert updated.content.index("name: pasted-skill") < updated.content.index(
+                "allowed-tools: Read, Grep"
+            )
+            assert updated.content.index("allowed-tools: Read, Grep") < updated.content.index(
+                "description: Updated summary."
+            )
+
+            # Deleting the skill prunes its unreferenced blob row.
+            before_blobs = (
+                await session.execute(select(func.count()).select_from(SkillBlob))
+            ).scalar_one()
+            assert before_blobs >= 1
+            await delete_skill(created.id, alice, session, _SKILL_STORE)
+            after_blobs = (
+                await session.execute(select(func.count()).select_from(SkillBlob))
+            ).scalar_one()
+            assert after_blobs == before_blobs - 1
+
+    async def test_e2e_lifecycle_create_attach_deliver_edit_detach(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        from switch_core.db.models import AgentDefinition, require_tenant_id
+        from switch_core.management.schemas import assignment_entry
+        from switch_core.skill_validation import render_skill_markdown
+
+        async with session_factory() as session:
+            alice = await add_user(session, name="alice5")
+            agent = await add_agent(session, name="lifecycle-bot", owner_id=alice.id)
+            row = AgentDefinition(
+                tenant_id=require_tenant_id(),
+                agent_id=agent.id,
+                owner_id=alice.id,
+                controller_id=None,
+                revision=1,
+                desired_state="running",
+                definition={"provider": "claude", "instructions": "Helpful."},
+            )
+            session.add(row)
+            await session.flush()
+
+            async def delivered_skills() -> list[dict[str, object]]:
+                attached = await _SKILL_STORE.list_bundles_for_agents(
+                    session, [agent.id]
+                )
+                wire = [
+                    {
+                        "name": b.skill.slug,
+                        "content": render_skill_markdown(
+                            b.skill.slug, b.skill.description, b.content
+                        ),
+                        **({"files": dict(b.files)} if b.files else {}),
+                    }
+                    for b in attached.get(agent.id, ())
+                ]
+                return assignment_entry(
+                    row, agent, workspace_archived=False, attached_skills=wire
+                )["definition"].get("skills", [])
+
+            # 1. Create
+            created = await create_skill(
+                SkillCreateRequest(
+                    slug="canary",
+                    description="Canary v1.",
+                    content="# Canary v1\nReturn ALPHA.\n",
+                ),
+                alice,
+                session,
+                _SKILL_STORE,
+            )
+            assert await delivered_skills() == []
+
+            # 2. Attach -> delivered
+            await attach_skill_to_agent(
+                agent.id, created.id, alice, session, _AGENT_STORE, _SKILL_STORE
+            )
+            v1 = await delivered_skills()
+            assert len(v1) == 1
+            assert v1[0]["name"] == "canary"
+            assert "ALPHA" in str(v1[0]["content"])
+
+            # 3. Edit -> updated delivery
+            await update_skill(
+                created.id,
+                SkillUpdateRequest(
+                    description="Canary v2.",
+                    content="# Canary v2\nReturn BRAVO.\n",
+                ),
+                alice,
+                session,
+                _SKILL_STORE,
+            )
+            v2 = await delivered_skills()
+            assert len(v2) == 1
+            assert "BRAVO" in str(v2[0]["content"])
+            assert "description: Canary v2." in str(v2[0]["content"])
+
+            # 4. Detach -> removed from delivery
+            await detach_skill_from_agent(
+                agent.id, created.id, alice, session, _AGENT_STORE, _SKILL_STORE
+            )
+            assert await delivered_skills() == []
+
+    async def test_read_skill_operation_serves_builtin_and_library_skills_and_companion_files(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        from types import SimpleNamespace
+
+        from switch_core.bridges.agent.operations.callctx import (
+            CallContext,
+            call_context,
+        )
+        from switch_core.bridges.agent.operations.context import (
+            init_operations_protocol,
+        )
+        from switch_core.bridges.agent.operations.skills import read_skill
+        from switch_core.db.models import AgentDefinition, require_tenant_id
+
+        async with session_factory() as session:
+            alice = await add_user(session, name="alice6")
+            agent = await add_agent(session, name="reader-bot", owner_id=alice.id)
+            row = AgentDefinition(
+                tenant_id=require_tenant_id(),
+                agent_id=agent.id,
+                owner_id=alice.id,
+                controller_id=None,
+                revision=1,
+                desired_state="running",
+                definition={
+                    "provider": "cursor",
+                    "instructions": "Helpful.",
+                    "skills": [
+                        {
+                            "name": "builtin-guide",
+                            "content": "---\nname: builtin-guide\ndescription: Built-in\n---\n# Built-in\n",
+                            "files": {"refs/extra.md": "Extra built-in note"},
+                        }
+                    ],
+                },
+            )
+            session.add(row)
+            await session.flush()
+
+            created = await create_skill(
+                SkillCreateRequest(
+                    slug="release-checklist",
+                    description="Release steps.",
+                    content="# Release\nCheck CI.\n",
+                    files={"templates/announce.md": "We shipped!"},
+                ),
+                alice,
+                session,
+                _SKILL_STORE,
+            )
+            await attach_skill_to_agent(
+                agent.id, created.id, alice, session, _AGENT_STORE, _SKILL_STORE
+            )
+            await session.commit()
+
+            init_operations_protocol(
+                SimpleNamespace(session_factory=session_factory)  # type: ignore[arg-type]
+            )
+            with call_context(
+                CallContext(agent_id=agent.id, session_key=None, session=None)
+            ):
+                # Built-in skill + companion file
+                b_main = await read_skill("builtin-guide")
+                assert b_main["path"] == "SKILL.md"
+                assert "# Built-in" in b_main["content"]
+                assert b_main["files"] == ["refs/extra.md"]
+                b_extra = await read_skill("builtin-guide", "refs/extra.md")
+                assert b_extra["content"] == "Extra built-in note"
+
+                # Library skill + companion file
+                l_main = await read_skill("release-checklist")
+                assert l_main["path"] == "SKILL.md"
+                assert "description: Release steps." in l_main["content"]
+                assert l_main["files"] == ["templates/announce.md"]
+                l_extra = await read_skill("release-checklist", "templates/announce.md")
+                assert l_extra["content"] == "We shipped!"
+
+                # Path traversal and unknown skills are refused.
+                with pytest.raises(ValueError, match="Invalid skill file path"):
+                    await read_skill("release-checklist", "../secret.txt")
+                with pytest.raises(ValueError, match="not attached"):
+                    await read_skill("nonexistent-skill")

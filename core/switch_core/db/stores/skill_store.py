@@ -1,30 +1,148 @@
-"""Persistence for Library skills and their agent attachments."""
+"""Persistence for Library skills, their file manifests, blobs, and agent attachments."""
 
 from __future__ import annotations
 
+import mimetypes
+from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from sqlalchemy import CursorResult, delete, func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import defer
 
-from switch_core.db.models import Agent, Skill, agent_skills, require_tenant_id
-
-_WITHOUT_BODIES = (
-    defer(Skill.content, raiseload=True),
-    defer(Skill.files, raiseload=True),
+from switch_core.db.models import (
+    Agent,
+    Skill,
+    SkillFile,
+    agent_skills,
+    require_tenant_id,
 )
+from switch_core.db.stores.skill_blob_store import (
+    PostgresSkillBlobStore,
+    SkillBlobStore,
+)
+
+SKILL_MAIN_PATH = "SKILL.md"
+
+
+@dataclass(slots=True)
+class SkillBundle:
+    """A skill row paired with its decoded ``SKILL.md`` and companion text files."""
+
+    skill: Skill
+    content: str
+    files: dict[str, str]
+    file_count: int
+
+
+def _guess_content_type(path: str) -> str:
+    if path.lower().endswith(".md"):
+        return "text/markdown; charset=utf-8"
+    guessed, _ = mimetypes.guess_type(path)
+    if guessed:
+        if guessed.startswith("text/") or guessed in {
+            "application/json",
+            "application/yaml",
+            "application/xml",
+        }:
+            return f"{guessed}; charset=utf-8"
+        return guessed
+    return "text/plain; charset=utf-8"
+
+
+def _decode_bundle(
+    skill: Skill,
+    manifest: list[SkillFile],
+    blobs: dict[str, bytes],
+) -> SkillBundle:
+    content = ""
+    extra: dict[str, str] = {}
+    for entry in sorted(manifest, key=lambda f: f.path):
+        raw = blobs.get(entry.content_sha256, b"")
+        text = raw.decode("utf-8", errors="replace")
+        if entry.path == SKILL_MAIN_PATH:
+            content = text
+        else:
+            extra[entry.path] = text
+    return SkillBundle(
+        skill=skill,
+        content=content,
+        files=extra,
+        file_count=max(len(manifest), 1),
+    )
 
 
 class SkillStore:
-    async def create(self, session: AsyncSession, skill: Skill) -> Skill:
+    def __init__(self, blob_store: SkillBlobStore | None = None) -> None:
+        self._blobs: SkillBlobStore = blob_store or PostgresSkillBlobStore()
+
+    async def _write_files(
+        self,
+        session: AsyncSession,
+        skill_id: str,
+        content: str,
+        files: dict[str, str],
+    ) -> list[SkillFile]:
+        now = datetime.now(UTC)
+        all_files: list[tuple[str, bytes]] = [
+            (SKILL_MAIN_PATH, content.encode("utf-8")),
+            *((path, text.encode("utf-8")) for path, text in sorted(files.items())),
+        ]
+        manifest: list[SkillFile] = []
+        for path, raw in all_files:
+            digest, size = await self._blobs.put_blob(session, raw)
+            row = SkillFile(
+                skill_id=skill_id,
+                path=path,
+                size_bytes=size,
+                content_type=_guess_content_type(path),
+                content_sha256=digest,
+                created_at=now,
+                updated_at=now,
+            )
+            session.add(row)
+            manifest.append(row)
+        await session.flush()
+        return manifest
+
+    async def create_with_files(
+        self,
+        session: AsyncSession,
+        skill: Skill,
+        *,
+        content: str,
+        files: dict[str, str] | None = None,
+    ) -> SkillBundle:
         session.add(skill)
         await session.flush()
-        return skill
+        extra = dict(files) if files else {}
+        manifest = await self._write_files(session, skill.id, content, extra)
+        return SkillBundle(
+            skill=skill,
+            content=content,
+            files=extra,
+            file_count=len(manifest),
+        )
 
     async def get(self, session: AsyncSession, skill_id: str) -> Skill | None:
         return await session.get(Skill, skill_id, populate_existing=True)
+
+    async def get_bundle(
+        self, session: AsyncSession, skill_id: str
+    ) -> SkillBundle | None:
+        skill = await session.get(Skill, skill_id, populate_existing=True)
+        if skill is None:
+            return None
+        manifest_rows = await session.execute(
+            select(SkillFile)
+            .where(SkillFile.skill_id == skill.id)
+            .order_by(SkillFile.path.asc())
+        )
+        manifest = list(manifest_rows.scalars().all())
+        blobs = await self._blobs.get_blobs(
+            session, (entry.content_sha256 for entry in manifest)
+        )
+        return _decode_bundle(skill, manifest, blobs)
 
     async def get_by_owner_slug(
         self, session: AsyncSession, owner_id: str, slug: str
@@ -37,10 +155,7 @@ class SkillStore:
     async def list_for_user(self, session: AsyncSession, user_id: str) -> list[Skill]:
         """List a user's private skills, ordered by slug."""
         result = await session.execute(
-            select(Skill)
-            .where(Skill.owner_id == user_id)
-            .order_by(Skill.slug.asc())
-            .options(*_WITHOUT_BODIES)
+            select(Skill).where(Skill.owner_id == user_id).order_by(Skill.slug.asc())
         )
         return list(result.scalars().all())
 
@@ -54,36 +169,63 @@ class SkillStore:
         description: str | None = None,
         content: str | None = None,
         files: dict[str, str] | None = None,
-    ) -> Skill:
-        skill = await session.get(Skill, skill_id, populate_existing=True)
-        if skill is None:
+    ) -> SkillBundle:
+        bundle = await self.get_bundle(session, skill_id)
+        if bundle is None:
             raise ValueError(f"Skill not found: {skill_id}")
+        skill = bundle.skill
         if slug is not None:
             skill.slug = slug
         if title is not None:
             skill.title = title
         if description is not None:
             skill.description = description
-        if content is not None:
-            skill.content = content
-        if files is not None:
-            skill.files = dict(files)
+
+        next_content = content if content is not None else bundle.content
+        next_files = dict(files) if files is not None else dict(bundle.files)
+
+        if content is not None or files is not None:
+            old_rows = await session.execute(
+                select(SkillFile.content_sha256).where(SkillFile.skill_id == skill.id)
+            )
+            old_hashes = [row[0] for row in old_rows.all()]
+            await session.execute(
+                delete(SkillFile).where(SkillFile.skill_id == skill.id)
+            )
+            await session.flush()
+            manifest = await self._write_files(session, skill.id, next_content, next_files)
+            await self._blobs.delete_unreferenced_blobs(session, old_hashes)
+            file_count = len(manifest)
+        else:
+            file_count = bundle.file_count
+
         skill.updated_at = datetime.now(UTC)
         await session.flush()
         await session.refresh(skill)
-        return skill
+        return SkillBundle(
+            skill=skill,
+            content=next_content,
+            files=next_files,
+            file_count=file_count,
+        )
 
     async def delete(self, session: AsyncSession, skill_id: str) -> list[str]:
-        """Delete a skill and return the IDs of agents it was attached to."""
+        """Delete a skill, prune unreferenced blobs, and return attached agent IDs."""
         rows = await session.execute(
             select(agent_skills.c.agent_id).where(agent_skills.c.skill_id == skill_id)
         )
         agent_ids = [row[0] for row in rows.all()]
+        blob_rows = await session.execute(
+            select(SkillFile.content_sha256).where(SkillFile.skill_id == skill_id)
+        )
+        old_hashes = [row[0] for row in blob_rows.all()]
         await session.execute(
             delete(agent_skills).where(agent_skills.c.skill_id == skill_id)
         )
+        await session.execute(delete(SkillFile).where(SkillFile.skill_id == skill_id))
         await session.execute(delete(Skill).where(Skill.id == skill_id))
         await session.flush()
+        await self._blobs.delete_unreferenced_blobs(session, old_hashes)
         return agent_ids
 
     async def attach_to_agent(
@@ -119,7 +261,7 @@ class SkillStore:
     async def list_agent_skills(
         self, session: AsyncSession, agent_id: str
     ) -> list[Skill]:
-        """Return Library skills attached to an agent, with content and files."""
+        """Return Library skills attached to an agent (metadata only), ordered by slug."""
         result = await session.execute(
             select(Skill)
             .join(agent_skills, agent_skills.c.skill_id == Skill.id)
@@ -128,21 +270,43 @@ class SkillStore:
         )
         return list(result.scalars().all())
 
-    async def list_for_agents(
+    async def list_bundles_for_agents(
         self, session: AsyncSession, agent_ids: list[str]
-    ) -> dict[str, list[Skill]]:
-        """Batch-load Library skills attached to any of `agent_ids`, keyed by agent_id."""
+    ) -> dict[str, list[SkillBundle]]:
+        """Batch-load Library skill bundles attached to any of ``agent_ids``."""
         if not agent_ids:
             return {}
-        result = await session.execute(
+        rows = await session.execute(
             select(agent_skills.c.agent_id, Skill)
             .join(Skill, agent_skills.c.skill_id == Skill.id)
             .where(agent_skills.c.agent_id.in_(agent_ids))
             .order_by(Skill.slug.asc())
         )
-        grouped: dict[str, list[Skill]] = {}
-        for agent_id, skill in result.all():
-            grouped.setdefault(agent_id, []).append(skill)
+        pairs = list(rows.all())
+        if not pairs:
+            return {}
+
+        skill_ids = list(dict.fromkeys(skill.id for _, skill in pairs))
+        manifest_rows = await session.execute(
+            select(SkillFile)
+            .where(SkillFile.skill_id.in_(skill_ids))
+            .order_by(SkillFile.path.asc())
+        )
+        by_skill: dict[str, list[SkillFile]] = {}
+        all_hashes: list[str] = []
+        for entry in manifest_rows.scalars().all():
+            by_skill.setdefault(entry.skill_id, []).append(entry)
+            all_hashes.append(entry.content_sha256)
+
+        blobs = await self._blobs.get_blobs(session, all_hashes)
+        bundle_by_id: dict[str, SkillBundle] = {}
+        grouped: dict[str, list[SkillBundle]] = {}
+        for agent_id, skill in pairs:
+            bundle = bundle_by_id.get(skill.id)
+            if bundle is None:
+                bundle = _decode_bundle(skill, by_skill.get(skill.id, []), blobs)
+                bundle_by_id[skill.id] = bundle
+            grouped.setdefault(agent_id, []).append(bundle)
         return grouped
 
     async def list_skill_agents(
@@ -172,13 +336,12 @@ class SkillStore:
     async def file_counts(
         self, session: AsyncSession, skill_ids: list[str]
     ) -> dict[str, int]:
-        """Total file count per skill (SKILL.md plus any extra files)."""
+        """Total file count per skill (SKILL.md plus any companion files)."""
         if not skill_ids:
             return {}
         result = await session.execute(
-            select(Skill.id, Skill.files).where(Skill.id.in_(skill_ids))
+            select(SkillFile.skill_id, func.count())
+            .where(SkillFile.skill_id.in_(skill_ids))
+            .group_by(SkillFile.skill_id)
         )
-        return {
-            row[0]: 1 + (len(row[1]) if isinstance(row[1], dict) else 0)
-            for row in result.all()
-        }
+        return {row[0]: int(row[1]) for row in result.all()}

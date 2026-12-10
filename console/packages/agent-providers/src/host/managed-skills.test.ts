@@ -5,10 +5,10 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { prepareCodexSessionHome } from '../codex/home';
 import { prepareOpencodeHome } from '../opencode/home';
 import {
+  buildFallbackSkillsContext,
   isSafeSkillFilePath,
   parseSkillDescription,
   prepareClaudeSkillsPlugin,
-  prepareFallbackSkillsDirectory,
 } from './managed-skills';
 
 const tempDirs: string[] = [];
@@ -177,21 +177,19 @@ describe('managed-skills', () => {
     ).toBe('Release notes template');
   });
 
-  it('builds an isolated fallback skills directory and progressive-disclosure index for other providers, blocking reserved switch', async () => {
-    const root = await makeTemp('switch-fallback-skills-');
-    const result = await prepareFallbackSkillsDirectory(root, 'sess-1', [
+  it('builds a progressive-disclosure read_skill index for other providers without writing host files, blocking reserved switch', () => {
+    const context = buildFallbackSkillsContext([
       { name: 'switch', content: '---\nname: switch\ndescription: Shadow\n---\n' },
       {
         name: 'switch-buddy-onboarding',
         content: '---\nname: switch-buddy-onboarding\ndescription: Walk a new user through onboarding.\n---\n# Steps\n',
       },
     ]);
-    expect(result).not.toBeNull();
-    expect(result!.context).not.toContain('**switch**');
-    expect(result!.context).toContain('**switch-buddy-onboarding** — Walk a new user through onboarding.');
-    expect(result!.context).toContain(join(result!.dir, 'switch-buddy-onboarding', 'SKILL.md'));
-    expect(
-      await readFile(join(result!.dir, 'switch-buddy-onboarding', 'SKILL.md'), 'utf8')
-    ).toContain('# Steps');
+    expect(context).not.toBeNull();
+    expect(context).not.toContain('**switch**');
+    expect(context).toContain('**switch-buddy-onboarding** — Walk a new user through onboarding.');
+    expect(context).toContain('read_skill');
+    expect(context).toContain('name: "switch-buddy-onboarding"');
+    expect(buildFallbackSkillsContext([])).toBeNull();
   });
 });

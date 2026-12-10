@@ -153,38 +153,26 @@ export function parseSkillDescription(content: string): string {
 }
 
 /**
- * For providers without native skill directory discovery (ACP providers, pi),
- * materialize skills into an isolated folder under `root` (never `<cwd>`) and
- * return a compact progressive-disclosure index for `systemContext`.
+ * For providers without native session-scoped skill discovery (ACP providers,
+ * pi), build a compact progressive-disclosure index for `systemContext` that
+ * directs the agent to fetch the full `SKILL.md` (and any companion files) via
+ * the `read_skill` tool on the `switch` MCP server. No host files are written.
  */
-export async function prepareFallbackSkillsDirectory(
-  root: string,
-  sessionId: string,
-  skills: readonly ManagedSkill[]
-): Promise<{ dir: string; context: string } | null> {
-  const key = createHash('sha256').update(sessionId).digest('hex');
-  const skillsRoot = join(root, 'provider-home', 'skills', key);
+export function buildFallbackSkillsContext(skills: readonly ManagedSkill[]): string | null {
   const filtered = skills.filter(
     (s) => SKILL_NAME_RE.test(s.name) && !RESERVED_SKILL_NAMES.has(s.name)
   );
-  if (filtered.length === 0) {
-    await rm(skillsRoot, { recursive: true, force: true });
-    return null;
-  }
-  const written = await syncSkillsDir(skillsRoot, filtered);
-  if (written.length === 0) return null;
-  const bullets = written.map(({ skill, dir }) => {
+  if (filtered.length === 0) return null;
+  const bullets = filtered.map((skill) => {
     const desc = parseSkillDescription(skill.content);
-    const skillPath = join(dir, 'SKILL.md');
     return desc
-      ? `- **${skill.name}** — ${desc} (read \`${skillPath}\` in full when relevant)`
-      : `- **${skill.name}** (read \`${skillPath}\` in full when relevant)`;
+      ? `- **${skill.name}** — ${desc} (call \`read_skill\` with \`name: "${skill.name}"\` when relevant)`
+      : `- **${skill.name}** (call \`read_skill\` with \`name: "${skill.name}"\` when relevant)`;
   });
-  const context = [
+  return [
     '## Available Switch skills (read on demand)',
     '',
-    'These skills are delivered by Switch for this session. Read a skill file in full only when the task calls for it:',
+    'These skills are delivered by Switch for this session. Call the `read_skill` tool on the `switch` MCP server to load a skill (and any companion files) only when the task calls for it:',
     ...bullets,
   ].join('\n');
-  return { dir: skillsRoot, context };
 }

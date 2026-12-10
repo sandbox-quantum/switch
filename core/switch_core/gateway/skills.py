@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from switch_core.db.models import Agent, Skill, User, require_tenant_id
 from switch_core.db.stores.agent_definition_store import AgentDefinitionStore
 from switch_core.db.stores.agent_store import AgentStore
-from switch_core.db.stores.skill_store import SkillStore
+from switch_core.db.stores.skill_store import SkillBundle, SkillStore
 from switch_core.db.stores.user_store import UserStore
 from switch_core.gateway.auth import get_current_user
 from switch_core.gateway.dependencies import (
@@ -24,7 +24,10 @@ from switch_core.management.dependencies import get_management_optional
 from switch_core.skill_validation import (
     MAX_SKILLS,
     extract_frontmatter_description,
+    extract_frontmatter_name,
+    render_skill_markdown,
     validate_skill_content,
+    validate_skill_description,
     validate_skill_files,
     validate_skill_name,
     validate_skill_total_bytes,
@@ -83,7 +86,7 @@ class SkillDetail(SkillSummary):
 class SkillCreateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    slug: str
+    slug: str | None = None
     title: str | None = None
     description: str = ""
     content: str
@@ -91,8 +94,15 @@ class SkillCreateRequest(BaseModel):
 
     @field_validator("slug")
     @classmethod
-    def _slug_ok(cls, v: str) -> str:
+    def _slug_ok(cls, v: str | None) -> str | None:
+        if v is None or not v.strip():
+            return None
         return validate_skill_name(v)
+
+    @field_validator("description")
+    @classmethod
+    def _description_ok(cls, v: str) -> str:
+        return validate_skill_description(v)
 
     @field_validator("content")
     @classmethod
@@ -106,6 +116,17 @@ class SkillCreateRequest(BaseModel):
 
     @model_validator(mode="after")
     def _total_ok(self) -> SkillCreateRequest:
+        if self.slug is None:
+            fm_name = extract_frontmatter_name(self.content)
+            if not fm_name:
+                raise ValueError(
+                    "skill name is required (either in `slug` or SKILL.md frontmatter `name`)"
+                )
+            self.slug = validate_skill_name(fm_name)
+        if not self.description:
+            fm_desc = extract_frontmatter_description(self.content)
+            if fm_desc:
+                self.description = validate_skill_description(fm_desc)
         validate_skill_total_bytes(self.content, self.files)
         return self
 
@@ -123,6 +144,11 @@ class SkillUpdateRequest(BaseModel):
     @classmethod
     def _slug_ok(cls, v: str | None) -> str | None:
         return None if v is None else validate_skill_name(v)
+
+    @field_validator("description")
+    @classmethod
+    def _description_ok(cls, v: str | None) -> str | None:
+        return None if v is None else validate_skill_description(v)
 
     @field_validator("content")
     @classmethod
@@ -157,12 +183,12 @@ def _to_summary(
 
 
 def _to_detail(
-    skill: Skill,
+    bundle: SkillBundle,
     *,
     owner_name: str | None,
     attached_agents: list[Agent],
 ) -> SkillDetail:
-    files = dict(skill.files) if isinstance(skill.files, dict) else {}
+    skill = bundle.skill
     return SkillDetail(
         id=skill.id,
         slug=skill.slug,
@@ -171,11 +197,11 @@ def _to_detail(
         owner_id=skill.owner_id,
         owner_name=owner_name,
         attached_agents_count=len(attached_agents),
-        file_count=1 + len(files),
+        file_count=bundle.file_count,
         created_at=str(skill.created_at),
         updated_at=str(skill.updated_at),
-        content=skill.content,
-        files=files,
+        content=bundle.content,
+        files=dict(bundle.files),
         attached_agents=[
             SkillAttachedAgent(
                 id=a.id, name=a.name, display_name=a.display_name
@@ -192,6 +218,15 @@ async def _require_owned_skill(
     if skill is None or skill.owner_id != user.id:
         raise HTTPException(status_code=404, detail="Skill not found")
     return skill
+
+
+async def _require_owned_bundle(
+    session: AsyncSession, store: SkillStore, skill_id: str, user: User
+) -> SkillBundle:
+    bundle = await store.get_bundle(session, skill_id)
+    if bundle is None or bundle.skill.owner_id != user.id:
+        raise HTTPException(status_code=404, detail="Skill not found")
+    return bundle
 
 
 async def _require_owned_agent(
@@ -235,28 +270,33 @@ async def create_skill(
     session: Annotated[AsyncSession, Depends(get_session)],
     store: Annotated[SkillStore, Depends(get_skill_store)],
 ) -> SkillDetail:
+    assert body.slug is not None
     existing = await store.get_by_owner_slug(session, user.id, body.slug)
     if existing is not None:
         raise HTTPException(
             status_code=409,
             detail=f"You already have a skill named '{body.slug}'",
         )
-    description = body.description.strip() or extract_frontmatter_description(
-        body.content
-    )
+    description = body.description
+    canonical_content = render_skill_markdown(body.slug, description, body.content)
+    try:
+        validate_skill_content(canonical_content)
+        validate_skill_total_bytes(canonical_content, body.files)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     skill = Skill(
         tenant_id=require_tenant_id(),
         slug=body.slug,
         title=(body.title or "").strip() or body.slug,
         description=description,
         owner_id=user.id,
-        content=body.content,
-        files=dict(body.files),
     )
     try:
-        created = await store.create(session, skill)
+        created = await store.create_with_files(
+            session, skill, content=canonical_content, files=body.files
+        )
         await session.commit()
-        await session.refresh(created)
+        await session.refresh(created.skill)
     except IntegrityError as exc:
         await session.rollback()
         raise HTTPException(
@@ -274,11 +314,11 @@ async def get_skill(
     store: Annotated[SkillStore, Depends(get_skill_store)],
     user_store: Annotated[UserStore, Depends(get_user_store)],
 ) -> SkillDetail:
-    skill = await _require_owned_skill(session, store, skill_id, user)
-    owner = await user_store.get(session, skill.owner_id)
-    agents = await store.list_skill_agents(session, skill.id)
+    bundle = await _require_owned_bundle(session, store, skill_id, user)
+    owner = await user_store.get(session, bundle.skill.owner_id)
+    agents = await store.list_skill_agents(session, bundle.skill.id)
     return _to_detail(
-        skill,
+        bundle,
         owner_name=owner.name if owner else None,
         attached_agents=agents,
     )
@@ -292,24 +332,53 @@ async def update_skill(
     session: Annotated[AsyncSession, Depends(get_session)],
     store: Annotated[SkillStore, Depends(get_skill_store)],
 ) -> SkillDetail:
-    skill = await _require_owned_skill(session, store, skill_id, user)
-    next_content = body.content if body.content is not None else skill.content
-    next_files = (
-        body.files
-        if body.files is not None
-        else (dict(skill.files) if isinstance(skill.files, dict) else {})
+    bundle = await _require_owned_bundle(session, store, skill_id, user)
+    skill = bundle.skill
+
+    effective_slug = body.slug
+    if effective_slug is None and body.content is not None:
+        fm_name = extract_frontmatter_name(body.content)
+        if fm_name:
+            try:
+                effective_slug = validate_skill_name(fm_name)
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
+    next_slug = effective_slug if effective_slug is not None else skill.slug
+
+    effective_desc = body.description
+    if effective_desc is None and body.content is not None:
+        fm_desc = extract_frontmatter_description(body.content)
+        if fm_desc:
+            try:
+                effective_desc = validate_skill_description(fm_desc)
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
+    next_desc = effective_desc if effective_desc is not None else skill.description
+
+    raw_content = body.content if body.content is not None else bundle.content
+    content_changed = (
+        body.content is not None
+        or effective_slug is not None
+        or effective_desc is not None
     )
+    next_content = (
+        render_skill_markdown(next_slug, next_desc, raw_content)
+        if content_changed
+        else bundle.content
+    )
+    next_files = dict(body.files) if body.files is not None else dict(bundle.files)
     try:
+        validate_skill_content(next_content)
         validate_skill_total_bytes(next_content, next_files)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
-    if body.slug is not None and body.slug != skill.slug:
-        clash = await store.get_by_owner_slug(session, user.id, body.slug)
+    if next_slug != skill.slug:
+        clash = await store.get_by_owner_slug(session, user.id, next_slug)
         if clash is not None and clash.id != skill.id:
             raise HTTPException(
                 status_code=409,
-                detail=f"You already have a skill named '{body.slug}'",
+                detail=f"You already have a skill named '{next_slug}'",
             )
         attached_agents = await store.list_skill_agents(session, skill.id)
         for attached_agent in attached_agents:
@@ -317,33 +386,30 @@ async def update_skill(
                 session, require_tenant_id(), attached_agent.id
             )
             if def_row is not None and any(
-                isinstance(s, dict) and s.get("name") == body.slug
+                isinstance(s, dict) and s.get("name") == next_slug
                 for s in (def_row.definition.get("skills") or [])
             ):
                 raise HTTPException(
                     status_code=409,
                     detail=(
                         f"Agent '{attached_agent.name}' already has a built-in "
-                        f"skill named '{body.slug}'"
+                        f"skill named '{next_slug}'"
                     ),
                 )
     next_title = (
-        (body.title.strip() or (body.slug or skill.slug))
-        if body.title is not None
-        else None
+        (body.title.strip() or next_slug) if body.title is not None else None
     )
-    next_desc = body.description.strip() if body.description is not None else None
     try:
         updated = await store.update_fields(
             session,
             skill.id,
-            slug=body.slug,
+            slug=next_slug if next_slug != skill.slug else None,
             title=next_title,
-            description=next_desc,
-            content=body.content,
+            description=next_desc if next_desc != skill.description else None,
+            content=next_content if content_changed else None,
             files=body.files,
         )
-        agents = await store.list_skill_agents(session, updated.id)
+        agents = await store.list_skill_agents(session, updated.skill.id)
         revisions = await _notify_agent_skills_changed(
             session, [a.id for a in agents]
         )
@@ -352,7 +418,7 @@ async def update_skill(
         await session.rollback()
         raise HTTPException(
             status_code=409,
-            detail=f"You already have a skill named '{body.slug}'",
+            detail=f"You already have a skill named '{next_slug}'",
         ) from exc
     _nudge_after_commit(revisions)
     return _to_detail(updated, owner_name=user.name, attached_agents=agents)
@@ -385,12 +451,13 @@ async def list_agent_skills(
     skills = await store.list_agent_skills(session, agent_id)
     ids = [s.id for s in skills]
     counts = await store.attached_agent_counts(session, ids)
+    file_counts = await store.file_counts(session, ids)
     return [
         _to_summary(
             s,
             owner_name=user.name if s.owner_id == user.id else None,
             attached_agents_count=counts.get(s.id, 0),
-            file_count=1 + (len(s.files) if isinstance(s.files, dict) else 0),
+            file_count=file_counts.get(s.id, 1),
         )
         for s in skills
     ]
@@ -440,11 +507,12 @@ async def attach_skill_to_agent(
     await session.commit()
     _nudge_after_commit(revisions)
     counts = await store.attached_agent_counts(session, [skill.id])
+    file_counts = await store.file_counts(session, [skill.id])
     return _to_summary(
         skill,
         owner_name=user.name,
         attached_agents_count=counts.get(skill.id, 0),
-        file_count=1 + (len(skill.files) if isinstance(skill.files, dict) else 0),
+        file_count=file_counts.get(skill.id, 1),
     )
 
 

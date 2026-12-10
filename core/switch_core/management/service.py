@@ -904,21 +904,21 @@ class ManagementService:
             session, principal.tenant_id, controller.id
         )
         archived = await is_archived(session, principal.tenant_id)
-        attached_by_agent = await SkillStore().list_for_agents(
+        attached_by_agent = await SkillStore().list_bundles_for_agents(
             session, [agent.id for _, agent in rows]
         )
 
         def _wire_skills(agent_id: str) -> list[dict[str, Any]]:
             wire: list[dict[str, Any]] = []
-            for skill in attached_by_agent.get(agent_id, ()):
+            for bundle in attached_by_agent.get(agent_id, ()):
                 entry: dict[str, Any] = {
-                    "name": skill.slug,
+                    "name": bundle.skill.slug,
                     "content": render_skill_markdown(
-                        skill.slug, skill.description, skill.content
+                        bundle.skill.slug, bundle.skill.description, bundle.content
                     ),
                 }
-                if isinstance(skill.files, dict) and skill.files:
-                    entry["files"] = dict(skill.files)
+                if bundle.files:
+                    entry["files"] = dict(bundle.files)
                 wire.append(entry)
             return wire
 

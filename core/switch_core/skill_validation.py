@@ -13,8 +13,10 @@ MAX_SKILLS = 16
 MAX_SKILL_BYTES = 64 * 1024
 MAX_SKILL_EXTRA_FILES = 20
 MAX_SKILL_TOTAL_BYTES = 256 * 1024
+MAX_SKILL_DESCRIPTION_CHARS = 1024
 
-_FRONTMATTER_RE = re.compile(r"^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)")
+_FRONTMATTER_RE = re.compile(r"^---(\r?\n)([\s\S]*?)(\r?\n)---(?:\r?\n|$)")
+_KEY_LINE_RE = re.compile(r"^([A-Za-z0-9_-]+)\s*:(.*)$")
 
 
 def validate_skill_name(value: str) -> str:
@@ -27,6 +29,15 @@ def validate_skill_name(value: str) -> str:
     if slug in RESERVED_SKILL_NAMES:
         raise ValueError(f"skill name {slug!r} is reserved")
     return slug
+
+
+def validate_skill_description(value: str) -> str:
+    cleaned = value.strip()
+    if len(cleaned) > MAX_SKILL_DESCRIPTION_CHARS:
+        raise ValueError(
+            f"skill description must be at most {MAX_SKILL_DESCRIPTION_CHARS} characters"
+        )
+    return cleaned
 
 
 def validate_skill_content(value: str) -> str:
@@ -76,40 +87,111 @@ def validate_skill_total_bytes(content: str, files: dict[str, str] | None) -> No
         )
 
 
-def extract_frontmatter_description(content: str) -> str:
-    """Return the `description` from SKILL.md YAML frontmatter, or empty string."""
+def _parse_frontmatter_dict(content: str) -> dict[str, object]:
     match = _FRONTMATTER_RE.match(content)
     if not match:
-        return ""
+        return {}
     try:
-        parsed = yaml.safe_load(match.group(1))
+        parsed = yaml.safe_load(match.group(2))
     except yaml.YAMLError:
-        return ""
-    if isinstance(parsed, dict) and isinstance(parsed.get("description"), str):
-        return parsed["description"].strip()
-    return ""
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def extract_frontmatter_name(content: str) -> str:
+    """Return the `name` from SKILL.md YAML frontmatter, or empty string."""
+    val = _parse_frontmatter_dict(content).get("name")
+    return val.strip() if isinstance(val, str) else ""
+
+
+def extract_frontmatter_description(content: str) -> str:
+    """Return the `description` from SKILL.md YAML frontmatter, or empty string."""
+    val = _parse_frontmatter_dict(content).get("description")
+    return val.strip() if isinstance(val, str) else ""
+
+
+def _yaml_scalar(value: str) -> str:
+    """Format a single-line YAML scalar cleanly, quoting only when needed."""
+    if not value:
+        return '""'
+    if (
+        "\n" in value
+        or "\r" in value
+        or value[0] in "-?:,[]{}#&*!|>'\"%@`"
+        or ": " in value
+        or " #" in value
+        or value.endswith(":")
+        or value != value.strip()
+        or value.lower() in {"true", "false", "null", "yes", "no", "on", "off", "~"}
+    ):
+        escaped = value.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
+        return f'"{escaped}"'
+    return value
+
+
+def _set_frontmatter_key_in_place(lines: list[str], key: str, value: str) -> list[str]:
+    """Replace a top-level YAML key in-place, preserving comments and key order."""
+    formatted = f"{key}: {_yaml_scalar(value)}"
+    out: list[str] = []
+    found = False
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        m = _KEY_LINE_RE.match(line)
+        if m and m.group(1) == key and not line.startswith((" ", "\t")):
+            if not found:
+                out.append(formatted)
+                found = True
+            i += 1
+            # Skip indented continuation lines belonging to this key (multiline scalar).
+            while i < len(lines) and (
+                lines[i].startswith((" ", "\t")) or lines[i].strip() == ""
+            ):
+                if lines[i].strip() == "":
+                    # Keep blank line if next non-blank line is another top-level key/comment.
+                    j = i + 1
+                    while j < len(lines) and lines[j].strip() == "":
+                        j += 1
+                    if j >= len(lines) or not lines[j].startswith((" ", "\t")):
+                        break
+                i += 1
+            continue
+        out.append(line)
+        i += 1
+    if not found:
+        if key == "name":
+            out.insert(0, formatted)
+        else:
+            # Insert right after `name:` if present, else at the start.
+            insert_at = 0
+            for idx, line in enumerate(out):
+                if _KEY_LINE_RE.match(line) and line.startswith("name:"):
+                    insert_at = idx + 1
+                    break
+            out.insert(insert_at, formatted)
+    return out
 
 
 def render_skill_markdown(slug: str, description: str, content: str) -> str:
     """Ensure SKILL.md starts with valid YAML frontmatter whose `name` matches
-    `slug` and whose `description` is populated so every provider (Claude,
-    Codex, OpenCode) discovers it reliably."""
-    match = _FRONTMATTER_RE.match(content)
-    meta: dict[str, object] = {}
-    body = content
-    if match:
-        try:
-            parsed = yaml.safe_load(match.group(1))
-            if isinstance(parsed, dict):
-                meta = dict(parsed)
-        except yaml.YAMLError:
-            meta = {}
-        body = content[match.end() :]
-    meta["name"] = slug
+    `slug` and whose `description` is populated, preserving any other keys,
+    key order, and YAML comments in-place."""
     effective_desc = description.strip() or (
-        str(meta.get("description") or "").strip() or slug
+        extract_frontmatter_description(content) or slug
     )
-    meta["description"] = effective_desc
-    header = yaml.safe_dump(meta, sort_keys=False, allow_unicode=True).strip()
-    body_clean = body.lstrip("\r\n")
+    match = _FRONTMATTER_RE.match(content)
+    if match:
+        nl = match.group(1)
+        header_lines = match.group(2).splitlines()
+        header_lines = _set_frontmatter_key_in_place(header_lines, "name", slug)
+        header_lines = _set_frontmatter_key_in_place(
+            header_lines, "description", effective_desc
+        )
+        new_header = nl.join(header_lines)
+        body = content[match.end() :].lstrip("\r\n")
+        if body:
+            return f"---{nl}{new_header}{nl}---{nl}{nl}{body}"
+        return f"---{nl}{new_header}{nl}---{nl}"
+    header = f"name: {_yaml_scalar(slug)}\ndescription: {_yaml_scalar(effective_desc)}"
+    body_clean = content.lstrip("\r\n")
     return f"---\n{header}\n---\n\n{body_clean}" if body_clean else f"---\n{header}\n---\n"

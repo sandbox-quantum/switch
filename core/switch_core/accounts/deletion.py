@@ -105,6 +105,7 @@ from switch_core.db.models import (
     ServiceGrant,
     ServiceTokenIssuance,
     Skill,
+    SkillFile,
     Template,
     Tenant,
     TenantJoinDomain,
@@ -116,6 +117,7 @@ from switch_core.db.rls_ddl import GLOBAL_TABLES
 from switch_core.db.session_scope import organization_session, tenant_session
 from switch_core.db.stores.erasure_store import FORMER_MEMBER_NAME, ErasureStore
 from switch_core.db.stores.hosted_machine_store import lock_claims
+from switch_core.db.stores.skill_blob_store import PostgresSkillBlobStore
 from switch_core.db.tenant_lookup import all_tenant_ids
 from switch_core.invitation_revocation import revoke_invitations_made_by
 from switch_core.organization_admin_notices import (
@@ -1451,7 +1453,18 @@ class AccountDeletion:
         await session.execute(
             update(Room).where(Room.created_by == user_id).values(created_by=None)
         )
+        skill_blob_rows = await session.execute(
+            select(SkillFile.content_sha256)
+            .join(Skill, Skill.id == SkillFile.skill_id)
+            .where(Skill.owner_id == user_id)
+        )
+        candidate_skill_blobs = [row[0] for row in skill_blob_rows.all()]
         await session.execute(delete(Skill).where(Skill.owner_id == user_id))
+        if candidate_skill_blobs:
+            await session.flush()
+            await PostgresSkillBlobStore().delete_unreferenced_blobs(
+                session, candidate_skill_blobs
+            )
 
     async def _hand_over(
         self, session: AsyncSession, user_id: str, successor: str | None

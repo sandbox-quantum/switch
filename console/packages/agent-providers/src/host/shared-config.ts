@@ -12,7 +12,7 @@ import { agentHasOwnUser } from './host-permissions';
 import {
   managedSkillSchema,
   prepareClaudeSkillsPlugin,
-  prepareFallbackSkillsDirectory,
+  buildFallbackSkillsContext,
 } from './managed-skills';
 import { type HostedCredential, hostedCredentialSchema } from './provider-login';
 import { roomConnectionSchema } from './room-inbox';
@@ -224,12 +224,7 @@ export async function prepareSharedConfig(
       const pluginDir = await prepareClaudeSkillsPlugin(root, config.session.sessionId, agentSkills);
       if (pluginDir) pluginDirs = [pluginDir];
     } else if (config.start.provider !== 'codex' && config.start.provider !== 'opencode') {
-      const fallback = await prepareFallbackSkillsDirectory(
-        root,
-        config.session.sessionId,
-        agentSkills
-      );
-      if (fallback) fallbackSkillsContext = fallback.context;
+      fallbackSkillsContext = buildFallbackSkillsContext(agentSkills);
     }
     // The skills of the agent's grants join the context for every provider
     // but OpenCode, which loads them as files (`adapterFor`), as it does the

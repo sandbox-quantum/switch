@@ -271,6 +271,7 @@ export const READ_ONLY_SWITCH_TOOLS = new Set([
   'list_templates',
   'load_internal_documents',
   'read_context',
+  'read_skill',
   'suggest_agent_rule',
 ]);
 
