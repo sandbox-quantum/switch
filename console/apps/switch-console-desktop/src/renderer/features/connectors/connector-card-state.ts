@@ -5,7 +5,7 @@ import type {
 } from '@switch-console/chat-ui/contracts/connectors';
 import type { ConnectionCatalogEntry } from '@shared/core/switch-servers/connection-catalog';
 import type { ConnectorAppsPage } from '@shared/core/switch-servers/dashboard-pages';
-import { cardQuickAction } from './connectors-catalog';
+import { cardQuickAction, isYours } from './connectors-catalog';
 
 export type ConnectorCardKind =
   | 'coming_soon'
@@ -283,7 +283,11 @@ export function connectorCardView(
         : limit !== null
           ? { label: 'Limited', tone: 'muted' }
           : null,
-    detail: replaced ? 'Now separate connectors. Yours keeps working.' : (state.detail ?? limit),
+    detail: replaced
+      ? isYours(entry)
+        ? 'Now separate connectors. Yours keeps working.'
+        : 'Now separate connectors.'
+      : (state.detail ?? limit),
     quick: cardQuickAction(entry, state),
     busy,
   };
